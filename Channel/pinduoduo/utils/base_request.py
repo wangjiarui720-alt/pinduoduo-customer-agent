@@ -2,12 +2,19 @@ import requests
 import json
 import time
 import random
+import threading
+from time import monotonic
 from typing import Dict, Any, Optional, Union, Callable
 from utils.logger_loguru import get_logger
 from database import db_manager
 
 # 延迟导入，避免循环导入
 import importlib
+
+_refresh_locks = {}
+_refresh_locks_guard = threading.Lock()
+_refresh_last_attempt = {}
+_REFRESH_COOLDOWN_SECONDS = 60.0
 
 
 class BaseRequest:
@@ -111,6 +118,8 @@ class BaseRequest:
         if (response_data.get('error_code') == self.SESSION_EXPIRED_ERROR_CODE and 
             '会话已过期' in str(response_data.get('error_msg', ''))):
             self.logger.warning(f"检测到账号 {self.account_name} 会话过期")
+            # 先由请求重试流程尝试 refresh_cookies；只有刷新失败后才标记离线，
+            # 避免短暂过期响应导致 UI 立刻弹出扫码并中断其他店铺。
             return True
             
         return False
@@ -154,15 +163,28 @@ class BaseRequest:
 
         return username, password
 
-    def _relogin_and_update_cookies(self) -> bool:
+    def _relogin_and_update_cookies(self) -> Optional[bool]:
         """
         重新获取cookies并更新
         优先使用refresh_cookies（无需重新输入密码），失败时回退到完整重新登录
 
         Returns:
-            是否重新获取cookies成功
+            True 表示刷新/重登成功；False 表示已实际尝试但失败；
+            None 表示当前处于并发锁或冷却期，暂不重复刷新。
         """
+        refresh_key = f"{self.channel_name}:{self.shop_id}:{self.user_id}"
+        with _refresh_locks_guard:
+            lock = _refresh_locks.setdefault(refresh_key, threading.Lock())
+        if not lock.acquire(blocking=False):
+            self.logger.warning(f"账号 {self.account_name} 正在刷新cookies，跳过并发刷新")
+            return None
         try:
+            now = monotonic()
+            last_attempt = _refresh_last_attempt.get(refresh_key, 0.0)
+            if now - last_attempt < _REFRESH_COOLDOWN_SECONDS:
+                self.logger.warning(f"账号 {self.account_name} cookies刷新处于冷却期，跳过重复刷新")
+                return None
+            _refresh_last_attempt[refresh_key] = now
             credentials = self._get_account_credentials()
             if not credentials:
                 return False
@@ -179,10 +201,22 @@ class BaseRequest:
                 )
 
                 if refresh_result and isinstance(refresh_result, dict):
+                    if refresh_result.get("status") == "UNAVAILABLE":
+                        self.logger.warning(
+                            f"账号 {self.account_name} 刷新驱动暂不可用，保留旧cookies，等待下一轮巡检"
+                        )
+                        return None
                     new_cookies = refresh_result.get('cookies')
                     if new_cookies:
                         self._apply_new_cookies(new_cookies)
-                        self.logger.info(f"账号 {self.account_name} cookies刷新成功")
+                        # Cookie refresh only proves that Playwright exported a
+                        # profile cookie set.  It does not prove that the
+                        # platform token or WebSocket business auth works.
+                        # Keep the existing DB status until the lifecycle's
+                        # explicit WS AUTH_OK callback marks the account online.
+                        self.logger.info(
+                            f"账号 {self.account_name} cookies刷新成功，等待平台认证确认在线"
+                        )
                         return True
                     else:
                         self.logger.warning(f"账号 {self.account_name} cookies刷新返回无效数据")
@@ -208,7 +242,12 @@ class BaseRequest:
                     new_cookies = login_result.get('cookies')
                     if new_cookies:
                         self._apply_new_cookies(new_cookies)
-                        self.logger.info(f"账号 {self.account_name} 完整重新登录成功，cookies已更新")
+                        # Complete login supplies fresh cookies, but online is
+                        # still a transport/business-auth fact.  The
+                        # WebSocket auth gate owns the transition to status=1.
+                        self.logger.info(
+                            f"账号 {self.account_name} 完整重新登录成功，等待平台认证确认在线"
+                        )
                         return True
                     else:
                         self.logger.error(f"账号 {self.account_name} 完整重新登录失败：未获取到有效cookies")
@@ -224,6 +263,8 @@ class BaseRequest:
         except Exception as e:
             self.logger.error(f"账号 {self.account_name} 重新获取cookies过程中发生错误: {str(e)}")
             return False
+        finally:
+            lock.release()
     
     def _should_retry(self, response: requests.Response = None, exception: Exception = None) -> bool:
         """
@@ -300,11 +341,20 @@ class BaseRequest:
                         self.logger.info(f"检测到会话过期，尝试重新登录...")
                         relogin_attempted = True
                         
-                        if self._relogin_and_update_cookies():
+                        relogin_result = self._relogin_and_update_cookies()
+                        if relogin_result is True:
                             self.logger.info(f"重新登录成功，重试请求...")
                             # 重新登录成功，继续下一次循环重试请求
                             continue
+                        if relogin_result is None:
+                            # 另一请求正在刷新或刚刚刷新过；不能据此认定账号离线。
+                            # 返回平台原始响应，让上层按当前请求失败处理，后续巡检再重试。
+                            self.logger.warning(
+                                f"账号 {self.account_name} 刷新处于并发/冷却期，暂不标记离线"
+                            )
+                            return response_data
                         else:
+                            self._mark_account_offline()
                             self.logger.error(f"重新登录失败，请求终止")
                             return response_data
                     
@@ -345,6 +395,21 @@ class BaseRequest:
             self.logger.error(f"重试 {self.max_retries} 次后仍然失败，最后状态码: {last_response.status_code}")
         
         return None
+
+    def _mark_account_offline(self) -> None:
+        """仅在无感刷新和完整登录都失败后标记账号离线。"""
+        if not self.shop_id or not self.user_id:
+            return
+        try:
+            updated = db_manager.update_account_status(
+                self.channel_name, self.shop_id, self.user_id, 3
+            )
+            if updated:
+                self.logger.info(f"账号 {self.account_name} 已标记为离线，等待重新登录")
+            else:
+                self.logger.error(f"账号 {self.account_name} 离线状态更新失败")
+        except Exception as e:
+            self.logger.error(f"标记账号 {self.account_name} 离线时出错: {e}")
     
     def _merge_headers(self, headers: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         """
