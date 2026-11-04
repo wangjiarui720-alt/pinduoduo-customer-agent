@@ -186,3 +186,18 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 补偿策略页改为可滚动内容和固定底部操作栏，修复 480×400 中等级下拉被压缩及控件重叠；320×250 的按钮可见与草稿保留也已隔离验证。保留读取与保存信号、原服务、人工审批设置，不执行补偿或平台操作。模拟截图为 `temp/codex-compensation-compact-top.png` 与 `temp/codex-compensation-compact-bottom.png`。
 - 新增补偿布局及评价草稿 UI 专项测试，验证小窗口、自动刷新、切任务/筛选/手动刷新、任务隔离与保存失败。知识库四页签及搜索、数量上限、ID 冒烟通过；交付自检 FAIL 0 / WARN 2（商品知识空壳和一条案例质量仍待内容侧核查）。没有触及数据库服务、接待发送、DeepSeek/JEV，也没有真实平台验收。
 - `run_regression.py --changed ui.review_recovery_ui,ui.compensation_policy_ui`：18 模块、277 用例、失败 0；最终补充保存范围说明后，评价草稿、补偿布局和评价恢复专项共 12 项重新通过。隔离草稿提示预览 `temp/review-draft-protection.png`。
+
+## 第十五轮：接待空态及评价备注修正
+
+- 对照 `resources/onedesk_ref/images_guide_current_add.png`，未选店铺时显示中央工作台示意和平台标识；保留原页面栈与添加店铺入口。仅展示抖音、拼多多，登录有效才能恢复、过期需重新登录，不以空态表示已在线。`temp/empty-reception-850.png` / `temp/empty-reception-320.png` 是离线预览，窄窗口可以滚动。
+- 隔离审计复现：买家原文包含“处理结果备注：”时，原来的字符串分割会把原文误写为人工备注。现将原文及建议设为只读展示，备注使用独立编辑区并原样传给现有服务；草稿按任务保存和小窗口滚动保持可用。
+- 隔离审计复现：恢复旧草稿时，用户未修改的任务状态可能覆盖另一端的新状态。现在恢复时仅覆盖用户实际修改的字段，提交时未修改字段传 `None`，不再回写旧建议话术。此措施不能代替服务端原子并发控制；同一字段在读取与保存之间被另一端修改时仍可能冲突。
+- 补偿建议当前基于任务已保存的订单号及客户价值。界面检测到相关字段尚未保存时暂停计算并提示；后台订单或客户价值变化后，旧建议提示重新计算。单独填写计算金额或产生建议不会永久暂停定时刷新，临时输入和结果会在本进程内保留。备注和任务详情分离后，右侧内容支持滚动。
+- 上述改动不涉及 `core/`、`database/`、DeepSeek/JEV、平台登录或发送；本轮测试均为模拟数据，没有真实业务验收。知识库四页签、搜索防抖、500 行及 ID 冒烟通过；交付自检 FAIL 0 / WARN 2，知识数据警告仍待内容侧核查。
+- 相关页面、备注、接待空态、页面栈与评价恢复共 31 项专项测试通过。包含 `ui.native_reception` 的完整 `run_regression.py` 共 43 模块、626 用例，5 个模块失败：`tests.test_douyin_pilot_ui_controls`、`tests.test_native_reception`、`tests.test_pilot_qt_cdp_integration`、`tests.test_reception_pdd_status_contract`、`tests.test_reception_store_wiring`；未更改测试以消除失败。
+- 针对评价任务和空态模块另跑 `run_regression.py --changed ui.review_recovery_ui,ui.reception_empty`：18 模块、284 用例通过；这不能替代上述接待整合回归失败结果。
+- 用 `git show HEAD:ui/native_reception.py` 导出的本轮修改前接待页面，在同一工作区隔离加载并运行以上 5 组测试，141 项出现 13 个失败与 8 个错误，复现 OFF/BLOCKED、接待状态、值班显示和按钮文案等同类差异；其中部分测试读取当前源码，不足以独立证明每一项失败的根因。结合本轮 `native_reception.py` 差异仅替换空态，建议 CodeBuddy 核查当前接待实现与测试契约，不能把本轮回归标为全绿。诊断日志 `temp/codex-baseline-native-tests.log` 不包含平台真实操作。
+
+### 留给 CodeBuddy 核查：订单状态跨端竞态
+
+`ui/review_recovery_ui.py` 发起订单 A 的查询后，如果同任务订单号在查询结束前由另一操作保存为 B，`_on_order_status` 仍按 task_id 调用 `update_review_task` 写入 A 的状态；该服务没有 task_id + 订单号的原子条件。当前界面的订单号提示无法保护数据库或阻止其他进程更新。建议内容侧增加按任务、订单号及需要时版本校验的原子更新接口，并覆盖查询中改绑、跨端写入及延迟回调；本轮不改其业务路径，不声称竞态已修复。

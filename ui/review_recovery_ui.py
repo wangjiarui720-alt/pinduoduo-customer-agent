@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QSplitter, QTextEdit, QVBoxLayout, QInputDialog
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QSplitter, QTextEdit, QPlainTextEdit, QVBoxLayout, QInputDialog, QScrollArea, QLayout
 from qfluentwidgets import BodyLabel, CaptionLabel, ComboBox, LineEdit, PrimaryPushButton, PushButton, SubtitleLabel, SpinBox
 from core.review_recovery import list_review_tasks, update_review_task, create_review_task
 
@@ -48,27 +48,41 @@ class ReviewRecoveryUI(QFrame):
         self.refresh_notice.setWordWrap(True)
         root.addWidget(self.refresh_notice)
         split = QSplitter(Qt.Orientation.Horizontal); left=QFrame(); left.setObjectName("task-panel"); ll=QVBoxLayout(left); ll.addWidget(BodyLabel("任务列表")); self.list=QListWidget(); self.list.currentRowChanged.connect(self.show_detail); ll.addWidget(self.list,1)
-        right=QFrame(); right.setObjectName("task-panel"); rl=QVBoxLayout(right); rl.addWidget(BodyLabel("任务详情"))
+        right=QFrame(); right.setObjectName("task-panel"); rl=QVBoxLayout(right); rl.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize); rl.addWidget(BodyLabel("任务详情"))
         controls=QHBoxLayout(); controls.addWidget(CaptionLabel("状态")); self.status_edit=ComboBox(); self.status_edit.addItems(["待人工审核", "处理中", "已完成", "失败"]); controls.addWidget(self.status_edit)
         controls.addWidget(CaptionLabel("客户价值")); self.value_edit=ComboBox(); self.value_edit.addItems(["unknown", "低", "中", "高"]); controls.addWidget(self.value_edit); controls.addStretch(1); rl.addLayout(controls)
         order_row=QHBoxLayout(); order_row.addWidget(CaptionLabel("订单号")); self.order_edit=LineEdit(); self.order_edit.setPlaceholderText("核对后填写，可留空"); order_row.addWidget(self.order_edit,1); rl.addLayout(order_row)
         amount_row=QHBoxLayout(); amount_row.addWidget(CaptionLabel("订单金额")); self.amount_edit=SpinBox(); self.amount_edit.setRange(0,100000000); self.amount_edit.setSuffix(" 分"); amount_row.addWidget(self.amount_edit); self.calc_compensation=PushButton("计算补偿建议"); self.calc_compensation.clicked.connect(self.calculate_compensation); amount_row.addWidget(self.calc_compensation); rl.addLayout(amount_row)
+        self.compensation_inputs_note = CaptionLabel(""); self.compensation_inputs_note.setWordWrap(True); rl.addWidget(self.compensation_inputs_note)
         self.compensation_status=CaptionLabel("补偿建议：未计算"); rl.addWidget(self.compensation_status)
         self.order_status=CaptionLabel("订单状态：未同步"); rl.addWidget(self.order_status)
         self.sync_order=PushButton("同步订单状态"); self.sync_order.clicked.connect(self.sync_order_status); self.sync_order.setEnabled(False); rl.addWidget(self.sync_order)
-        self.detail=QTextEdit(); self.detail.setReadOnly(False); rl.addWidget(self.detail,1)
-        self.save_scope_note = CaptionLabel("保存状态、客户价值、订单号及“处理结果备注”；其他文本和订单金额不会由此按钮保存。")
+        self.detail=QTextEdit(); self.detail.setReadOnly(True); rl.addWidget(self.detail,1)
+        rl.addWidget(CaptionLabel("处理结果备注"))
+        self.result_note_edit = QPlainTextEdit()
+        self.result_note_edit.setAccessibleName("处理结果备注")
+        self.result_note_edit.setPlaceholderText("填写处理结果或人工审核备注")
+        self.result_note_edit.setMaximumHeight(90)
+        rl.addWidget(self.result_note_edit)
+        self.save_scope_note = CaptionLabel("保存状态、客户价值、订单号和处理结果备注；订单金额不会由此按钮保存。")
         self.save_scope_note.setWordWrap(True); rl.addWidget(self.save_scope_note)
         self.save=PrimaryPushButton("保存审核结果"); self.save.clicked.connect(self.save_detail); rl.addWidget(self.save)
-        split.addWidget(left); split.addWidget(right); split.setSizes([360,640]); root.addWidget(split,1); self.tasks=[]; self._order_worker=None; self._order_snapshots={}; self._editor_baseline=None; self._displayed_task_id=None; self._drafts={}; self.reload()
+        self.detail_scroll = QScrollArea(); self.detail_scroll.setWidgetResizable(True)
+        self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.detail_scroll.setWidget(right)
+        split.addWidget(left); split.addWidget(self.detail_scroll); split.setSizes([360,640]); root.addWidget(split,1); self.tasks=[]; self._order_worker=None; self._order_snapshots={}; self._editor_baseline=None; self._displayed_task_id=None; self._drafts={}; self.reload()
         self.order_edit.textChanged.connect(self._update_order_snapshot_notice)
+        self.order_edit.textChanged.connect(self._update_compensation_availability)
+        self.value_edit.currentTextChanged.connect(self._update_compensation_availability)
+        self._update_compensation_availability()
         self._task_timer = QTimer(self); self._task_timer.setInterval(10000); self._task_timer.timeout.connect(self._reload_if_idle); self._task_timer.start()
 
     def _reload_if_idle(self):
-        if self._editor_baseline is not None and self._editor_state() != self._editor_baseline:
+        state = self._editor_state()
+        if self._editor_baseline is not None and any(state[i] != self._editor_baseline[i] for i in (0, 1, 2, 4)):
             self.refresh_notice.setText("有未保存的修改，自动刷新暂缓；切换后可返回当前任务继续编辑。")
             return
-        if self.detail.hasFocus() or (self._order_worker and self._order_worker.isRunning()):
+        if self.detail.hasFocus() or self.result_note_edit.hasFocus() or (self._order_worker and self._order_worker.isRunning()):
             return
         row = self.list.currentRow()
         selected = self.tasks[row].task_id if 0 <= row < len(self.tasks) else None
@@ -83,7 +97,7 @@ class ReviewRecoveryUI(QFrame):
     def _editor_state(self):
         return (self.status_edit.currentText(), self.value_edit.currentText(),
                 self.order_edit.text(), self.amount_edit.value(),
-                self.detail.toPlainText(), self.compensation_status.text())
+                self.result_note_edit.toPlainText(), self.compensation_status.text())
 
     def _stash_draft(self):
         if self._displayed_task_id is None or self._editor_baseline is None:
@@ -92,22 +106,31 @@ class ReviewRecoveryUI(QFrame):
         if state == self._editor_baseline:
             self._drafts.pop(self._displayed_task_id, None)
         else:
-            self._drafts[self._displayed_task_id] = (state, self.detail.verticalScrollBar().value())
+            self._drafts[self._displayed_task_id] = (self._editor_baseline, state, self.result_note_edit.verticalScrollBar().value())
 
     def _restore_draft(self, task_id):
         draft = self._drafts.get(task_id)
         if draft is None:
             return
-        state, scroll = draft
-        status, value, order, amount, text, compensation = state
+        original, state, scroll = draft
+        # Restore only fields edited by the user, retaining newer values for
+        # untouched fields loaded from the service in show_detail().
+        current = self._editor_state()
+        status, value, order, amount, text, compensation = tuple(
+            edited if edited != before else latest
+            for before, edited, latest in zip(original, state, current)
+        )
+        if (original[1], original[2]) != (current[1], current[2]):
+            compensation = "补偿建议：订单或客户价值已变化，请重新计算"
         self.status_edit.setCurrentText(status)
         self.value_edit.setCurrentText(value)
         self.order_edit.setText(order)
         self.amount_edit.setValue(amount)
-        self.detail.setPlainText(text)
+        self.result_note_edit.setPlainText(text)
         self.compensation_status.setText(compensation)
-        self.detail.verticalScrollBar().setValue(scroll)
-        self.refresh_notice.setText("已恢复该任务未保存的修改；保存后才会写入。")
+        self.result_note_edit.verticalScrollBar().setValue(scroll)
+        has_edits = any(state[i] != original[i] for i in (0, 1, 2, 4))
+        self.refresh_notice.setText("已恢复该任务未保存的修改；保存后才会写入。" if has_edits else "已保留该任务的计算输入和建议。")
 
     def reload(self):
         self._stash_draft()
@@ -121,11 +144,14 @@ class ReviewRecoveryUI(QFrame):
         else:
             self.list.addItem(QListWidgetItem("暂无评价恢复任务\n可点击右上角“人工创建任务”开始记录"))
             self.detail.setPlainText("当前没有评价恢复任务。\n\n你可以：\n1. 点击“人工创建任务”\n2. 从聊天风险中自动生成任务\n3. 再进行人工审核和结果记录")
+            self.result_note_edit.clear()
+            self.result_note_edit.setEnabled(False)
             self.order_status.setText("订单状态：未同步")
             self.sync_order.setEnabled(False)
             self._editor_baseline = None
             self._displayed_task_id = None
             self.refresh_notice.setText("有未保存的任务修改；返回对应任务可继续编辑。" if self._drafts else "")
+            self._update_compensation_availability()
 
     def create_manual(self):
         shop, ok = QInputDialog.getText(self, "创建评价恢复任务", "店铺 ID：")
@@ -146,7 +172,8 @@ class ReviewRecoveryUI(QFrame):
         if self._displayed_task_id != task.task_id:
             self._stash_draft()
         self._displayed_task_id = task.task_id
-        self.refresh_notice.setText("其他任务有未保存的修改。" if self._drafts else "")
+        self.result_note_edit.setEnabled(True)
+        self.refresh_notice.setText("其他任务有未保存输入或计算结果。" if self._drafts else "")
         self.amount_edit.setValue(0)
         self.compensation_status.setText("补偿建议：未计算")
         self.order_edit.setText(str(getattr(task, "order_id", "") or ""))
@@ -159,9 +186,11 @@ class ReviewRecoveryUI(QFrame):
         status_map={"pending_review":"待人工审核", "in_progress":"处理中", "completed":"已完成", "failed":"失败"}
         self.status_edit.setCurrentText(status_map.get(task.status, "待人工审核"))
         self.value_edit.setCurrentText(task.customer_value if task.customer_value in {"unknown", "低", "中", "高"} else "unknown")
-        self.detail.setPlainText(f"任务ID：{task.task_id}\n店铺：{task.shop_id}\n客户：{task.customer_uid}\n订单号：{getattr(task, 'order_id', '') or '未关联'}\n问题类型：{task.problem_type}\n风险等级：{task.risk_level}\n客户价值：{task.customer_value}\n状态：{task.status}\n\n原始内容：\n{task.source_text}\n\n建议话术：\n{task.suggested_reply}\n\n处理结果备注：\n{task.result_note or ''}")
+        self.detail.setPlainText(f"任务ID：{task.task_id}\n店铺：{task.shop_id}\n客户：{task.customer_uid}\n订单号：{getattr(task, 'order_id', '') or '未关联'}\n问题类型：{task.problem_type}\n风险等级：{task.risk_level}\n客户价值：{task.customer_value}\n状态：{task.status}\n\n原始内容：\n{task.source_text}\n\n建议话术：\n{task.suggested_reply}")
+        self.result_note_edit.setPlainText(task.result_note or "")
         self._editor_baseline = self._editor_state()
         self._restore_draft(task.task_id)
+        self._update_compensation_availability()
         if snapshot:
             self._show_order_snapshot(snapshot)
 
@@ -175,7 +204,22 @@ class ReviewRecoveryUI(QFrame):
         if snapshot:
             self._show_order_snapshot(snapshot)
 
+    def _update_compensation_availability(self):
+        row = self.list.currentRow()
+        if not 0 <= row < len(self.tasks):
+            self.calc_compensation.setEnabled(False)
+            self.compensation_inputs_note.clear()
+            return False
+        task = self.tasks[row]
+        saved_value = task.customer_value if task.customer_value in {"unknown", "低", "中", "高"} else "unknown"
+        matching = (self.value_edit.currentText() == saved_value and
+                    self.order_edit.text().strip() == str(getattr(task, "order_id", "") or "").strip())
+        self.calc_compensation.setEnabled(matching)
+        self.compensation_inputs_note.setText("订单号或客户价值已修改；请先保存并重新计算，已有建议不适用于当前输入。" if not matching else "")
+        return matching
+
     def calculate_compensation(self):
+        if not self._update_compensation_availability(): return
         row=self.list.currentRow()
         if row<0 or row>=len(self.tasks): return
         task=self.tasks[row]
@@ -229,10 +273,17 @@ class ReviewRecoveryUI(QFrame):
         row=self.list.currentRow()
         if row<0 or row>=len(self.tasks): return
         task=self.tasks[row]
-        text=self.detail.toPlainText(); marker="处理结果备注："
-        note=text.split(marker,1)[1].strip() if marker in text else ""
+        state = self._editor_state()
+        baseline = self._editor_baseline
+        if baseline is None:
+            return
+        changed = [state[i] != baseline[i] for i in range(len(state))]
+        if not any(changed[i] for i in (0, 1, 2, 4)):
+            self.refresh_notice.setText("没有可保存的字段修改；订单金额和补偿建议不会由此按钮保存。")
+            return
+        note=state[4].strip() if changed[4] else None
         status_map={"待人工审核":"pending_review", "处理中":"in_progress", "已完成":"completed", "失败":"failed"}
-        if not update_review_task(task.task_id, status=status_map.get(self.status_edit.currentText(), "in_progress"), customer_value=self.value_edit.currentText(), order_id=self.order_edit.text(), suggested_reply=task.suggested_reply, result_note=note):
+        if not update_review_task(task.task_id, status=status_map.get(state[0], "in_progress") if changed[0] else None, customer_value=state[1] if changed[1] else None, order_id=state[2] if changed[2] else None, result_note=note):
             self.refresh_notice.setText("保存未成功，修改仍保留在当前页面。")
             return
         self._drafts.pop(task.task_id, None)
