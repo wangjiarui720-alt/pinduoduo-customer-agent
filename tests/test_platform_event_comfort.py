@@ -25,17 +25,26 @@ class PlatformEventComfortTests(unittest.TestCase):
             classify_platform_event("消费者反馈的订单问题，已为您创建为工单，请您及时跟进处理"),
             "ticket_created")
         self.assertEqual(classify_platform_event("[纠纷预警，请立即跟进]"), "dispute_warning")
+        self.assertEqual(
+            classify_platform_event("请尽快解决售后问题，避免平台介入退款"),
+            "after_sales_urge")
+        self.assertEqual(
+            classify_platform_event("平台已帮您梳理售后问题，以便于您更好地解决"),
+            "after_sales_sorted")
         self.assertIsNone(classify_platform_event("你好，什么时候发货"))
         self.assertIsNone(classify_platform_event(""))
 
     def test_platform_intervention_never_comforted(self):
         """平台接管类通知永不自动回复。"""
         self.assertIsNone(classify_platform_event("[平台主动介入]"))
+        self.assertIsNone(classify_platform_event("平台暂时介入，为消费者提供售后方案"))
+        self.assertIsNone(classify_platform_event("识别到您未解决消费者的问题，平台已介入为消费者提供售后方案"))
         self.assertIsNone(classify_platform_event("责任澄清单待处理"))
         self.assertIsNone(classify_platform_event("机器人已暂停接待"))
 
     def test_comfort_text_neutral_default(self):
-        for category in ("refund_done", "return_signed", "ticket_created", "dispute_warning"):
+        for category in ("refund_done", "return_signed", "ticket_created", "dispute_warning",
+                         "after_sales_urge", "after_sales_sorted"):
             text = comfort_text(category)
             self.assertTrue(text)
             for banned in ("微信", "qq", "电话", "保证", "赔偿"):

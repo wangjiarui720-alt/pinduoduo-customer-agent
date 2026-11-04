@@ -182,17 +182,18 @@ class ChatRecordService:
     def _is_system_push_message(content: str) -> bool:
         """平台系统推送/技术载荷被记成买家消息，不是买家提问，不能进入学习。
 
-        真实流量审计发现的三类（2026-11-04）：不支持的消息类型推送、
-        平台工单通知（「已为您创建为工单」）、JSON 技术载荷
-        （如 {"user_id": null}，单店存量 2228 条）。买家正常消息
-        不会以花括号/方括号开头，按前缀拦截风险极低。
+        保守拦截（2026-11-04 审计）：不支持的消息类型推送、平台工单通知
+        （「已为您创建为工单」）、JSON 技术载荷（如 {"user_id": null}，
+        单店存量 2228 条）。买家正常消息不会以花括号/方括号开头。
+
+        2026-11-05 扩展：接入 core/platform_notice.py 统一词表——历史 SKIPPED
+        审计发现「机器人未找到对应的回复」「避免平台介入退款」「退货商品已签收」
+        等不以方括号开头的平台事件也会流入 chat_records，此前会被当买家提问
+        配对学习，污染案例库检索。词表用平台专用长措辞，避免误伤买家正常消息。
         """
-        text = (content or "").strip()
-        return (text.startswith("不支持的消息类型")
-                or ": system_push" in text
-                or "已为您创建为工单" in text
-                or text.startswith("{")
-                or text.startswith("["))
+        from core.platform_notice import is_platform_notice
+
+        return is_platform_notice((content or "").strip())
 
     def mark_learned(self, record_ids: List[int]) -> int:
         if not record_ids:

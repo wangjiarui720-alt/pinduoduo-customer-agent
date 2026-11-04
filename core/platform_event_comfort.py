@@ -14,10 +14,11 @@
   便于运营按店铺反馈持续打磨——这就是这类场景的"学习"入口。
 """
 import json
-import os
 import threading
 from datetime import date
 from pathlib import Path
+
+from core.platform_notice import PLATFORM_INTERVENTION_PHRASES
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OVERRIDES_PATH = PROJECT_ROOT / "runtime" / "comfort_overrides.json"
@@ -29,17 +30,12 @@ DEFAULT_COMFORT_TEXTS = {
     "return_signed": "亲，您的退货我们已签收，会尽快为您核实处理，有结果第一时间同步您，请耐心等待～",
     "ticket_created": "亲，您反馈的问题我们已收到并登记跟进，会尽快给您答复，请放心～",
     "dispute_warning": "亲，给您带来不便非常抱歉，我们会尽快核实并积极与您沟通处理，请您放心～",
+    "after_sales_urge": "亲，您的售后问题我们已收到，正在加急核实处理，会尽快给您答复，请您放心～",
+    "after_sales_sorted": "亲，您的售后问题我们正在按流程加急处理，有结果第一时间同步您，请您放心～",
 }
 
-# 明确不回的平台接管/操作类通知（优先级最高）。
-NEVER_COMFORT_KEYWORDS = (
-    "平台主动介入",
-    "平台已介入",
-    "机器人已暂停",
-    "责任澄清单",
-    "让机器人学会此回复",
-    "机器人点数少于",
-)
+# 明确不回的平台接管/操作类通知（优先级最高，词表见 core/platform_notice.py）。
+NEVER_COMFORT_KEYWORDS = PLATFORM_INTERVENTION_PHRASES
 
 # 白名单：事件关键词 -> 类别（取第一个命中）。
 EVENT_KEYWORDS = (
@@ -48,6 +44,8 @@ EVENT_KEYWORDS = (
     ("return_signed", "请您尽快处理售后"),
     ("ticket_created", "已为您创建为工单"),
     ("dispute_warning", "纠纷预警"),
+    ("after_sales_urge", "避免平台介入退款"),
+    ("after_sales_sorted", "平台已帮您梳理售后"),
 )
 
 _lock = threading.Lock()
