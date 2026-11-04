@@ -2,9 +2,9 @@
 知识库管理UI模块
 ==============
 
-提供产品知识和客服知识管理界面，包含：
+提供产品知识、案例库、场景知识库和通用规则管理界面，包含：
 - 顶部店铺选择器
-- 两个标签页：产品知识 / 客服知识
+- 四个标签页：产品知识 / 案例库 / 场景知识库 / 通用规则
 - 自动同步产品知识（拼多多API + LLM提取）
 - 客服知识人工添加/编辑/删除
 """
@@ -584,6 +584,10 @@ class KnowledgeUI(QWidget):
         main_layout.setContentsMargins(16, 16, 16, 16)
         main_layout.setSpacing(12)
 
+        title = QLabel("知识库", self)
+        title.setObjectName("knowledge-title")
+        main_layout.addWidget(title)
+
         # 顶部店铺选择栏
         shop_bar = QHBoxLayout()
         shop_bar.setSpacing(8)
@@ -591,6 +595,8 @@ class KnowledgeUI(QWidget):
         shop_label = QLabel("当前店铺:")
         shop_label.setFixedWidth(60)
         self.shop_combo = ComboBox()
+        self.shop_combo.setMinimumWidth(180)
+        self.shop_combo.setMaximumWidth(320)
         self.shop_combo.currentIndexChanged.connect(self._on_shop_changed)
 
         shop_bar.addWidget(shop_label)
@@ -601,7 +607,7 @@ class KnowledgeUI(QWidget):
 
         # SegmentedWidget 标签切换
         self.pivot = SegmentedWidget(self)
-        self.pivot.setFixedWidth(520)
+        self.pivot.setMaximumWidth(520)
         self.stacked_widget = QStackedWidget(self)
 
         # 初始化页面
@@ -639,16 +645,17 @@ class KnowledgeUI(QWidget):
         )
         self.pivot.setCurrentItem("product")
 
-        # 居中放置 SegmentedWidget
+        # 与参考配置页对齐：标签靠左，窄窗口允许收缩。
         pivot_layout = QHBoxLayout()
-        pivot_layout.addStretch()
-        pivot_layout.addWidget(self.pivot)
+        pivot_layout.addWidget(self.pivot, 1)
         pivot_layout.addStretch()
         main_layout.addLayout(pivot_layout)
 
         main_layout.addWidget(self.stacked_widget)
 
         self.setLayout(main_layout)
+        from ui.knowledge_visual import apply_knowledge_visual
+        apply_knowledge_visual(self)
         logger.info("KnowledgeUI 初始化完成")
 
     def _load_shops(self):
@@ -855,8 +862,8 @@ class KnowledgeUI(QWidget):
         self.cs_hint_label = QLabel("")
         self.cs_hint_label.setStyleSheet("color: #888888;")
         search_row.addWidget(self.cs_search_edit, 1)
-        search_row.addWidget(self.cs_hint_label)
         layout.addLayout(search_row)
+        layout.addWidget(self.cs_hint_label)
 
         # 客服知识表格
         self.cs_table = TableWidget()

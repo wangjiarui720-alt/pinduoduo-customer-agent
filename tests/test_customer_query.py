@@ -229,6 +229,10 @@ class CustomerQueryTests(unittest.TestCase):
             "什么布料", "这款页面没标退货包运费服务，就是没有。"))
         self.assertTrue(is_topic_matched(
             "什么布料", "这款是涤纶面料，也就是聚酯纤维。"))
+        # 「好的亲」类尾缀变体（2026-11-04 真实流量里 3 次出现未被拦）
+        self.assertTrue(is_pure_acknowledgement("好的亲"))
+        self.assertTrue(is_pure_acknowledgement("收到亲"))
+        self.assertFalse(is_pure_acknowledgement("质量怎么样亲"))
         # 承接型问句：回复绑定前文细节，不能当独立问答（存量真实形态）
         self.assertTrue(is_context_bound_question("人工"))
         self.assertTrue(is_context_bound_question("看到了吗"))
