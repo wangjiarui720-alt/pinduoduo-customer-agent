@@ -5,6 +5,7 @@ Reference: resources/onedesk_ref/images_guide_current_products.png.
 """
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
+from qfluentwidgets import PrimaryPushButton
 
 
 KNOWLEDGE_QSS = """
@@ -49,6 +50,16 @@ def apply_knowledge_visual(page):
     font.setPixelSize(14)  # WPF resource sizes are logical pixels, not Qt points.
     page.setFont(font)
     page.setStyleSheet(KNOWLEDGE_QSS)
+    # Fluent buttons own a local style sheet, which wins over the page QSS.
+    for button in page.findChildren(PrimaryPushButton):
+        button.setStyleSheet("""
+            QPushButton { background: #4E6EF2; color: #FFFFFF;
+                border: 1px solid #4E6EF2; border-radius: 4px;
+                padding: 6px 12px; font-size: 14px; }
+            QPushButton:hover { background: #3A54CC; }
+            QPushButton:disabled { background: #F5F7FA;
+                color: #B0B8C1; border-color: #E4E7ED; }
+        """)
     for table in (page.product_table, page.cs_table,
                   page.scene_product_table, page.base_rules_table):
         table.setStyleSheet("")

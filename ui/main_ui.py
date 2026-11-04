@@ -410,9 +410,16 @@ class MainWindow(FluentWindow):
         self.native_reception_view.tool_requested.connect(self.open_tool)
         self.titleBar.set_tools_ready()
         # 延迟切换到接待页面，确保所有布局完成后显示接待界面
-        QTimer.singleShot(500, lambda: self.switchTo(self.native_reception_view))
+        QTimer.singleShot(500, self._show_initial_reception)
         # All store creation, login and deletion lives in native reception.
         self.logger.info(f"延迟视图初始化耗时: {time.perf_counter() - t0:.2f}s")
+
+    def _show_initial_reception(self):
+        """Complete startup only while the user is still on the loading page."""
+        if (not self._closing
+                and self.stackedWidget.currentWidget() is self._startup_page
+                and self.native_reception_view is not None):
+            self.switchTo(self.native_reception_view)
 
     # 初始化导航栏
     def initNavigation(self):

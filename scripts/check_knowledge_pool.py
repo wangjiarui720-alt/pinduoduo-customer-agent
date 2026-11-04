@@ -26,12 +26,23 @@ from core.customer_query import (  # noqa: E402
     is_topic_matched,
 )
 
+# 人工确认保留的保守误报（2026-11-04 逐条核实，备份在 runtime/*.json）。
+# 门禁按主题词交集判"跑题"，但人工客服常有跨主题的合理处置：
+#   - 2253: 质量问题 -> 引导申诉售后（售后处置，不带质量词）
+#   - 1816: 弹力紧绷 -> 建议换大一码（尺码方案，不带面料词）
+# 出现在这里 ≠ 永久豁免：若案例内容被编辑过需重新人工核实。
+KNOWN_FALSE_POSITIVES = {
+    2253: "质量问题引导申诉售后，跨主题但合理（2026-11-04 人工确认）",
+    1816: "弹力紧绷建议换码，跨主题但合理（2026-11-04 人工确认改写后保留）",
+}
+
 
 def scan_pool(service) -> dict:
     """扫描全部启用案例，返回 {total, breakdown, bad}。
 
     bad 每项含 id/shop_id/title/reason，按严重度排序（跑题 > 答案 >
-    问句 > 承接型 > 纯确认）。
+    问句 > 承接型 > 纯确认）。KNOWN_FALSE_POSITIVES 中已人工确认的
+    条目不计入 bad（避免 WARN 信号疲劳），总数仍含它们。
     """
     from sqlalchemy import select
 
@@ -53,15 +64,20 @@ def scan_pool(service) -> dict:
     for row in rows:
         question = (row.title or "").strip()
         answer = (row.content or "").strip()
+        reason = None
         for name, check in checks:
             if check(question, answer):
-                breakdown[name] += 1
-                bad.append({
-                    "id": row.id, "shop_id": row.shop_id,
-                    "title": question, "answer": answer,
-                    "reason": name,
-                })
+                reason = name
                 break
+        if reason is not None and row.id in KNOWN_FALSE_POSITIVES:
+            continue
+        if reason is not None:
+            breakdown[reason] += 1
+            bad.append({
+                "id": row.id, "shop_id": row.shop_id,
+                "title": question, "answer": answer,
+                "reason": reason,
+            })
     return {"total": len(rows), "breakdown": breakdown, "bad": bad}
 
 
