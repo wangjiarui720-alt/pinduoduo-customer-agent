@@ -69,7 +69,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.details_button.setArrowType(Qt.ArrowType.RightArrow)
         summary_row.addWidget(self.details_button)
         root.addLayout(summary_row)
-        self.details = QLabel("按客户本次消息匹配规则。新规则默认关闭；参考回复由 DeepSeek 润色后交 JEV 判断，直接回复也须通过发送守卫。更新规则会暂停接待自动回复，请核对后重新启用。未保存草稿按规则保留，退出软件前请保存。\n\n导出全部已保存规则（含平台、官方店铺与商品范围，不含启用状态）。仅支持本页 v1 UTF-8 JSON，最多64MB；导入整批校验并追加为停用规则，UUID重复整批拒绝，不覆盖。规则正文也会导出，请勿填写凭据；未保存草稿不会导出。")
+        self.details = QLabel("按客户本次消息匹配规则。新规则默认关闭；参考回复由 DeepSeek 生成，JVE 提供建议，不作为发送评分门禁；直接回复仍需通过其他发送条件。更新规则会暂停接待自动回复，请核对后重新启用。未保存草稿按规则保留，退出软件前请保存。\n\n导出全部已保存规则（含平台、官方店铺与商品范围，不含启用状态）。仅支持本页 v1 UTF-8 JSON，最多64MB；导入整批校验并追加为停用规则，UUID重复整批拒绝，不覆盖。规则正文也会导出，请勿填写凭据；未保存草稿不会导出。")
         self.details.setWordWrap(True)
         self.details.hide()
         root.addWidget(self.details)
@@ -167,8 +167,11 @@ class ReceptionStrategyEditorUI(QFrame):
         form.addRow("优先级（数值高优先）", self.priority_spin)
         self.direct_check = QCheckBox("直接采用规则回复；关闭时作为 AI 参考内容")
         form.addRow("回复方式", self.direct_check)
-        self.handoff_check = QCheckBox("命中后转人工：不自动发送，只留草稿待人工处理")
+        self.handoff_check = QCheckBox("规则命中时请求转人工")
         form.addRow("转人工", self.handoff_check)
+        self.handoff_note = QLabel("与高风险信号同时命中的处理仍待核查，不能保证阻止自动发送；此设置不会执行平台转接。")
+        self.handoff_note.setWordWrap(True)
+        form.addRow("", self.handoff_note)
         self.reply_edit = QPlainTextEdit()
         self.reply_edit.setPlaceholderText("填写实际回复或 AI 参考内容，最多 2000 字")
         self.reply_edit.setMinimumHeight(130)
@@ -337,6 +340,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.rules_changed.emit()
         self.search.clear()
         if not self.refresh_rules(select_id=imported[0]["id"]):
+            self.status.setText("规则已导入，但列表重新读取失败；请修复后刷新核对。" + self.status.text())
             return False
         self.status.setText(f"已导入 {len(imported)} 条规则，全部停用；原规则未覆盖。自动回复已通知暂停，请核对后按需启用。")
         return True
@@ -396,6 +400,10 @@ class ReceptionStrategyEditorUI(QFrame):
         self._filter_rules()
 
     def _filter_rules(self):
+        if self._read_error:
+            self.overview.set_rules([])
+            self.overview.empty.setText('策略读取失败，请修复文件后点击刷新。')
+            return
         selected = self._current_id
         query = self.search.text().strip().casefold()
         self.rule_list.blockSignals(True)
@@ -556,6 +564,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self._editor_loaded = False
         self.rules_changed.emit()
         if not self.refresh_rules(select_id=saved["id"]):
+            self.status.setText("规则已写入，但列表重新读取失败；请修复后刷新核对。" + self.status.text())
             return False
         self.status.setText("规则已写入本地。" + ("已启用匹配；店铺自动回复开关保持不变。" if saved["enabled"] else "当前停用，不参与匹配。"))
         return True
@@ -580,6 +589,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.enabled_check.setChecked(saved["enabled"])
         self.rules_changed.emit()
         if not self.refresh_rules(select_id=saved["id"]):
+            self.status.setText("规则启停状态已写入，但列表重新读取失败；请修复后刷新核对。" + self.status.text())
             return False
         self.status.setText(("已启用规则；店铺自动回复开关保持不变。" if saved["enabled"] else "已停用规则。")
                             + ("其他未保存编辑仍保留，尚未生效。" if saved["id"] in self._drafts else ""))
@@ -605,6 +615,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self._editor_loaded = False
         self._current_id = None
         if not self.refresh_rules():
+            self.status.setText("规则已删除，但列表重新读取失败；请修复后刷新核对。" + self.status.text())
             return False
         self.status.setText("规则及本条未保存草稿已删除；其他规则草稿仍保留。")
         return True

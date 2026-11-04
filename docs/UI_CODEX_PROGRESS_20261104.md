@@ -236,3 +236,11 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - `ChatRecordService.clear_records()` 将数据库异常与无匹配记录都返回为 0，原界面会显示“已清空 0 条”。现对 0 或无法识别的返回值显示“结果待核实”，仅在返回正整数时显示已清空条数；原确认、店铺核验和服务调用未改。真实原因仍需内容侧提供可区分的服务结果，UI 不将未知结果当作成功。
 - 聊天学习安全、紧凑布局、策略总览与编辑器专项合计 33 项通过；知识库四页签、搜索和 ID 冒烟通过；交付自检 FAIL 0 / WARN 2。全部验证使用隔离或模拟数据，没有清空真实记录，也未更改数据库服务、DeepSeek/JEV、接待或平台发送。此前接待整合回归的 5 个失败模块仍未修复，本轮不能宣称完整交付。
 - `run_regression.py --changed ui.chat_learning_ui,ui.reception_strategy_overview`：19 模块、282 用例、失败 0；这是局部回归，不代表先前接待整合失败已消除。
+
+## 第二十轮：策略读取失败提示与转人工说明
+
+- 旧策略复选框写“命中后不自动发送”，但此前已确认风险信号和规则转人工同时命中的执行顺序仍待内容侧核查。界面改为“规则命中时请求转人工”，明确同时命中时不能保证阻止发送、不会执行平台转接；说明中明确 JVE 仅提供建议。没有修改规则字段、DeepSeek/JEV 调用或接待执行。
+- 使用隔离临时规则文件复现：启停写入成功后，列表重读抛错，`_overview_toggle()` 后续筛选把“读取失败”覆盖为“暂无策略”。现筛选在读取失败时保留失败空态；保存、启停、导入或删除写入成功但重读失败时，状态文字说明操作已写入且需刷新核对，不把已写入误当未操作。重读恢复后按实际存储状态展示。
+- `tests.test_reception_strategy_editor`、`tests.test_reception_strategy_overview_visual` 和 `tests.test_reception_reply_strategies` 共 42 项通过；隔离复现脚本 `temp/codex_strategy_failure_audit.py` 输出写入成功但读取失败及正确提示。`temp/codex_strategy_table_preview.py` 验证紧凑窗口、导航和草稿，无规则写入或平台操作。知识库四页签及搜索/ID 冒烟通过；交付自检 FAIL 0 / WARN 2。
+- 尚未更改 `core/` / `database/`、接待发送或 JVE 运行方式；风险信号与转人工同时命中的业务顺序仍需内容侧核查。此前接待整合回归 5 个失败模块未在本轮处理，不代表真实自动接待完成。
+- `run_regression.py --changed ui.reception_strategy_editor`：17 模块、293 用例、失败 0；运行期间补充保存与删除后读取失败测试，最终上述 42 项专项重新通过。局部回归不替代接待整合验证。

@@ -151,6 +151,55 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.assertTrue(self.ui.refresh_rules())
         self.assertIn('暂无可显示', self.ui.overview.empty.text())
 
+    def test_toggle_write_then_read_failure_stays_visible_through_filter(self):
+        rule = self.store.save_rule({'name': '演示规则', 'keywords': ['咨询'], 'reply': '演示回复'})
+        self.ui.refresh_rules()
+        checkbox = self.ui.overview.table.cellWidget(0, 1).findChild(QCheckBox)
+        with patch.object(self.store, 'list_rules', side_effect=ReceptionReplyStrategyError('模拟读取失败')):
+            checkbox.click()
+            self.assertTrue(self.ui._read_error)
+            self.assertEqual(self.ui.overview.table.rowCount(), 0)
+            self.assertIn('读取失败', self.ui.overview.empty.text())
+            self.assertIn('启停状态已写入', self.ui.status.text())
+            self.assertIn('读取失败', self.ui.status.text())
+            self.ui.search.setText('演示')
+            self.assertIn('读取失败', self.ui.overview.empty.text())
+            self.assertFalse(self.ui.new_button.isEnabled())
+        self.assertTrue(self.store.list_rules()[0]['enabled'])
+        self.assertTrue(self.ui.refresh_rules(select_id=rule['id']))
+        self.assertTrue(self.ui.overview.table.cellWidget(0, 1).findChild(QCheckBox).isChecked())
+
+    def test_handoff_explains_unconfirmed_risk_interaction_without_saving(self):
+        before = self.store.path.exists()
+        self.assertIn('JVE 提供建议', self.ui.details.text())
+        self.assertIn('高风险信号同时命中', self.ui.handoff_note.text())
+        self.assertIn('不能保证', self.ui.handoff_note.text())
+        self.assertNotIn('不自动发送', self.ui.handoff_check.text())
+        self.ui.handoff_check.setChecked(True)
+        self.assertTrue(self.ui._form()['handoff'])
+        self.assertEqual(self.store.path.exists(), before)
+        self.changed.assert_not_called()
+
+    def test_save_write_then_read_failure_reports_saved_and_requires_refresh(self):
+        self.fill_rule()
+        with patch.object(self.store, 'list_rules', side_effect=ReceptionReplyStrategyError('模拟读取失败')):
+            self.assertFalse(self.ui.save_rule())
+            self.assertIn('规则已写入', self.ui.status.text())
+            self.assertIn('读取失败', self.ui.overview.empty.text())
+        self.assertEqual(self.store.list_rules()[0]['name'], '发货问答')
+        self.assertTrue(self.ui.refresh_rules())
+
+    def test_delete_write_then_read_failure_reports_deletion(self):
+        rule = self.store.save_rule({'name': '待删除', 'keywords': ['咨询'], 'reply': '回复'})
+        self.ui.refresh_rules(select_id=rule['id'])
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                patch.object(self.store, 'list_rules', side_effect=ReceptionReplyStrategyError('模拟读取失败')):
+            self.assertFalse(self.ui.delete_rule())
+            self.assertIn('规则已删除', self.ui.status.text())
+            self.assertIn('读取失败', self.ui.overview.empty.text())
+        self.assertEqual(self.store.list_rules(), [])
+        self.assertTrue(self.ui.refresh_rules())
+
     def test_empty_is_read_only_and_scope_contains_only_verified_native_accounts(self):
         self.assertFalse(self.store.path.exists())
         self.assertFalse(self.ui.enabled_check.isChecked())
