@@ -129,6 +129,7 @@ class ChatRecordService:
                     # 泄漏、万金油反问不值得学（问句管像不像问题，答案管值
                     # 不值得学）。任一不达标整对出窗，保持扫描窗口前进。
                     if (self._is_goods_card_message(question)
+                            or self._is_system_push_message(question)
                             or self._is_goods_card_message(answer)
                             or not is_learnable_question(question)
                             or is_pure_acknowledgement(question)
@@ -176,6 +177,13 @@ class ChatRecordService:
             )):
                 return True
         return False
+
+    @staticmethod
+    def _is_system_push_message(content: str) -> bool:
+        """平台系统推送被记成买家消息（如「不支持的消息类型: system_push」），
+        不是买家提问，不能进入学习（2026-11-04 真实流量审计发现）。"""
+        text = (content or "").strip()
+        return text.startswith("不支持的消息类型") or ": system_push" in text
 
     def mark_learned(self, record_ids: List[int]) -> int:
         if not record_ids:

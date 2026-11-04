@@ -114,6 +114,22 @@ class ChatRecordServiceTest(unittest.TestCase):
         self.assertEqual(pairs[0]["question"], "什么面料")
         self.assertEqual(len(processed), 4)
 
+    def test_consume_rejects_system_push(self):
+        """平台系统推送被记成买家消息（2026-11-04 真实流量），不能进学习。"""
+        self.service.add_record(
+            "shop_test", "测试店铺", "uid_a", "customer",
+            "不支持的消息类型: system_push")
+        self.service.add_record("shop_test", "测试店铺", "uid_a", "assistant", "现货48小时内发出")
+        self.service.add_record("shop_test", "测试店铺", "uid_b", "customer", "衣长多少")
+
+        # system_push 出窗；「衣长多少」落单（无 assistant 配对）也出窗
+        pairs, processed = self.service.consume_learnable_pairs("shop_test")
+        self.assertEqual(pairs, [])
+        self.assertEqual(len(processed), 3)
+        self.assertTrue(
+            self.service._is_system_push_message("不支持的消息类型: system_push"))
+        self.assertFalse(self.service._is_system_push_message("有货吗"))
+
 
 if __name__ == "__main__":
     unittest.main()
