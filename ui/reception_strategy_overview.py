@@ -1,0 +1,99 @@
+"""Read-only strategy overview with actions delegated to the existing editor."""
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout,
+                             QHeaderView, QLabel, QPushButton, QTableWidget,
+                             QTableWidgetItem, QVBoxLayout, QWidget)
+
+
+class ReceptionStrategyOverview(QWidget):
+    edit_requested = pyqtSignal(str)
+    toggle_requested = pyqtSignal(str)
+    delete_requested = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(['策略名称', '启用', '匹配条件', '回复内容', '操作'])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(64)
+        header = self.table.horizontalHeader()
+        header.setMinimumSectionSize(66)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(1, 68)
+        self.table.setColumnWidth(4, 132)
+        self.table.setStyleSheet('''
+            QTableWidget {background:#FFFFFF; color:#2C3E50; border:0;
+                selection-background-color:#D6E4FF; selection-color:#2C3E50;}
+            QHeaderView::section {background:#F5F7FA; color:#2C3E50; border:0; padding:8px;}
+        ''')
+        self.table.cellDoubleClicked.connect(self._edit_row)
+        layout.addWidget(self.table, 1)
+        self.empty = QLabel('暂无可显示的策略，可调整筛选条件或新增规则。')
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setStyleSheet('color:#7F8C8D;')
+        layout.addWidget(self.empty)
+
+    def _edit_row(self, row, _column):
+        item = self.table.item(row, 0)
+        if item is not None:
+            self.edit_requested.emit(item.data(Qt.ItemDataRole.UserRole))
+
+    def set_rules(self, rules):
+        self.table.setRowCount(len(rules))
+        self.empty.setText('暂无可显示的策略，可调整筛选条件或新增规则。')
+        self.empty.setVisible(not rules)
+        for row, rule in enumerate(rules):
+            rule_id = rule['id']
+            name = QTableWidgetItem(rule['name'])
+            name.setData(Qt.ItemDataRole.UserRole, rule_id)
+            scope = rule.get('shop_id') or '全部店铺'
+            name.setToolTip(f"{rule['name']}\n平台：{rule['platform']}；店铺：{scope}\n优先级：{rule['priority']}")
+            self.table.setItem(row, 0, name)
+            enabled = QCheckBox()
+            enabled.setAccessibleName(f"{'停用' if rule['enabled'] else '启用'}策略 {rule['name']}")
+            enabled.setChecked(rule['enabled'])
+            enabled.clicked.connect(lambda _checked=False, rid=rule_id: self.toggle_requested.emit(rid))
+            cell = QWidget()
+            cell_layout = QHBoxLayout(cell)
+            cell_layout.setContentsMargins(0, 0, 0, 0)
+            cell_layout.addWidget(enabled, 0, Qt.AlignmentFlag.AlignCenter)
+            self.table.setCellWidget(row, 1, cell)
+            modes = {'contains': '包含', 'whole': '整句', 'regex': '正则'}
+            mode = modes.get(rule.get('match_mode', 'contains'), '包含')
+            condition = '、'.join(rule['keywords'])
+            if mode != '包含':
+                condition = f'[{mode}] ' + condition
+            reply = ('[转人工] ' if rule.get('handoff') else '') + rule['reply']
+            condition_tip = (f"匹配方式：{mode}；轮次：{rule.get('turn_scope', 'any')}\n"
+                             f"关键词：{'、'.join(rule['keywords'])}\n"
+                             f"排除词：{'、'.join(rule.get('excluded_keywords', [])) or '无'}\n"
+                             f"商品限制：{'、'.join(rule.get('goods_ids', [])) or '无'}")
+            reply_tip = ('直接回复' if rule['direct_reply'] else 'AI 参考') + '\n' + reply
+            for column, value, tooltip in ((2, condition, condition_tip), (3, reply, reply_tip)):
+                item = QTableWidgetItem(value.replace('\n', ' '))
+                item.setToolTip(tooltip)
+                self.table.setItem(row, column, item)
+            actions = QWidget()
+            action_layout = QHBoxLayout(actions)
+            action_layout.setContentsMargins(4, 4, 4, 4)
+            action_layout.setSpacing(4)
+            edit = QPushButton('编辑')
+            edit.setAccessibleName('编辑策略 ' + rule['name'])
+            edit.clicked.connect(lambda _checked=False, rid=rule_id: self.edit_requested.emit(rid))
+            delete = QPushButton('删除')
+            delete.setAccessibleName('删除策略 ' + rule['name'])
+            delete.setStyleSheet('QPushButton {color:#D93025;background:#FFF2F2;border:0;}')
+            delete.clicked.connect(lambda _checked=False, rid=rule_id: self.delete_requested.emit(rid))
+            action_layout.addWidget(edit)
+            action_layout.addWidget(delete)
+            self.table.setCellWidget(row, 4, actions)

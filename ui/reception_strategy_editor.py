@@ -5,11 +5,12 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (QFrame, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
     QLineEdit, QPlainTextEdit, QCheckBox, QComboBox, QSpinBox, QPushButton, QListWidget,
-    QListWidgetItem, QSplitter, QScrollArea, QMessageBox, QFileDialog, QToolButton)
+    QListWidgetItem, QSplitter, QScrollArea, QMessageBox, QFileDialog, QToolButton, QStackedWidget)
 from qfluentwidgets import SubtitleLabel
 
 from core.reception_reply_strategies import (ReceptionReplyStrategyStore,
     ReceptionReplyStrategyError, official_id_present)
+from ui.reception_strategy_overview import ReceptionStrategyOverview
 
 
 _PLATFORM_NAMES = {"all": "全部平台", "pinduoduo": "拼多多", "douyin": "抖音"}
@@ -188,14 +189,28 @@ class ReceptionStrategyEditorUI(QFrame):
         splitter.addWidget(self.editor_scroll)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 3)
-        root.addWidget(splitter, 1)
+        self.content_stack = QStackedWidget()
+        self.overview = ReceptionStrategyOverview()
+        self.overview.edit_requested.connect(self._overview_edit)
+        self.overview.toggle_requested.connect(self._overview_toggle)
+        self.overview.delete_requested.connect(self._overview_delete)
+        self.content_stack.addWidget(self.overview)
+        editor_page = QWidget()
+        editor_layout = QVBoxLayout(editor_page)
+        editor_layout.setContentsMargins(0, 0, 0, 0)
+        self.back_to_overview = QPushButton('返回策略列表')
+        self.back_to_overview.clicked.connect(self._show_overview)
+        editor_layout.addWidget(self.back_to_overview, 0, Qt.AlignmentFlag.AlignLeft)
+        editor_layout.addWidget(splitter, 1)
+        self.content_stack.addWidget(editor_page)
+        root.addWidget(self.content_stack, 1)
         self.status = QLabel("")
         self.status.setObjectName("rule-status")
         self.status.setWordWrap(True)
         root.addWidget(self.status)
         self.search.textChanged.connect(self._filter_rules)
         self.rule_list.currentItemChanged.connect(self._load_selected)
-        self.new_button.clicked.connect(self.new_rule)
+        self.new_button.clicked.connect(self._new_rule_from_overview)
         self.refresh_button.clicked.connect(self.refresh_rules)
         self.import_button.clicked.connect(self.import_rules)
         self.export_button.clicked.connect(self.export_rules)
@@ -204,6 +219,38 @@ class ReceptionStrategyEditorUI(QFrame):
         self.delete_button.clicked.connect(self.delete_rule)
         self.scope_combo.currentIndexChanged.connect(self._scope_changed)
         self.refresh_rules()
+
+    def _show_overview(self):
+        self._stash_draft()
+        if self._drafts:
+            self.status.setText(f"当前有 {len(self._drafts)} 项未保存草稿；列表显示已保存规则。")
+        self.content_stack.setCurrentWidget(self.overview)
+
+    def _new_rule_from_overview(self):
+        self.new_rule()
+        self.content_stack.setCurrentIndex(1)
+
+    def _select_overview_rule(self, rule_id):
+        for index in range(self.rule_list.count()):
+            item = self.rule_list.item(index)
+            if item.data(Qt.ItemDataRole.UserRole) == rule_id:
+                self.rule_list.setCurrentItem(item)
+                if self._current_id != rule_id:
+                    self._load_selected(item)
+                return self._current_id == rule_id
+        return False
+
+    def _overview_edit(self, rule_id):
+        if self._select_overview_rule(rule_id):
+            self.content_stack.setCurrentIndex(1)
+
+    def _overview_toggle(self, rule_id):
+        if not self._select_overview_rule(rule_id) or not self.toggle_rule():
+            self._filter_rules()
+
+    def _overview_delete(self, rule_id):
+        if self._select_overview_rule(rule_id):
+            self.delete_rule()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -244,6 +291,8 @@ class ReceptionStrategyEditorUI(QFrame):
             self._read_error = True
             self._rules = []
             self.rule_list.clear()
+            self.overview.set_rules([])
+            self.overview.empty.setText('策略读取失败，请修复文件后点击刷新。')
             for button in (self.new_button, self.save_button, self.toggle_button, self.delete_button,
                            self.import_button, self.export_button):
                 button.setEnabled(False)
@@ -351,6 +400,7 @@ class ReceptionStrategyEditorUI(QFrame):
         query = self.search.text().strip().casefold()
         self.rule_list.blockSignals(True)
         self.rule_list.clear()
+        visible_rules = []
         for rule in self._rules:
             if self._list_shop_scope is False:
                 continue
@@ -360,6 +410,7 @@ class ReceptionStrategyEditorUI(QFrame):
                     continue
             if query and query not in " ".join([rule["name"], rule["reply"], *rule["keywords"]]).casefold():
                 continue
+            visible_rules.append(rule)
             scope = _PLATFORM_NAMES[rule["platform"]] + (" · 指定店铺" if rule["shop_id"] else " · 全部店铺")
             mode = "直接回复" if rule["direct_reply"] else "AI参考"
             if rule.get("handoff") is True:
@@ -373,6 +424,7 @@ class ReceptionStrategyEditorUI(QFrame):
             if rule["id"] == selected:
                 self.rule_list.setCurrentItem(item)
         self.rule_list.blockSignals(False)
+        self.overview.set_rules(visible_rules)
 
     def _form(self):
         return {"name": self.name_edit.text(), "enabled": self.enabled_check.isChecked(),

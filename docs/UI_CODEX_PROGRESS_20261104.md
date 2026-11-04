@@ -121,3 +121,14 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - `tests.test_reception_shop_settings_ui` 与 `tests.test_reception_shop_copy`：30 项通过，覆盖原配置保存、跨店复制、草稿和新增长摘要测试。
 - 核心回归 `scripts/run_regression.py --changed ui.reception_shop_setup`：15 模块、256 用例、失败 0。知识库 offscreen 冒烟通过；交付自检 FAIL 0、WARN 2（商品知识空壳与一条案例质量，内容侧核查）。
 - 完成页参考截图仅支持静态视觉对照；保留产品自身复制功能，未以模拟截图宣称所有模块或真实生产运行完成。
+
+## 第九轮：回复策略总览表
+
+- 参考 `resources/onedesk_ref/images_guide_current_strategy.png`，将策略页默认内容从列表加表单改为“策略名称 / 启用 / 匹配条件 / 回复内容 / 操作”表格。新增、双击或编辑进入原有编辑器，返回列表时保留未保存草稿并提示；缩小窗口时保留编辑、删除按钮可见。
+- 规则列表仍是唯一筛选、选中与草稿状态源；总览按规则 ID 映射回原路径，显示已保存内容。启停复用原有身份核验和 `rules_changed` 信号；删除复用原有确认流程。没有直接调用存储服务或改变发送机制。
+- 策略表展示非默认匹配方式及转人工标识；店铺范围、排除条件、商品限制和回复方式可通过提示查看。列表读取失败时显示失败与刷新提示，不伪装为空数据。
+- `tests.test_reception_strategy_editor`：20 项通过，新增同名不同 ID、筛选、跨规则草稿恢复、未核验店铺启用拒绝、取消/确认删除、成功启停、紧凑视口和读取失败恢复测试。
+- 最终 `run_regression.py --changed ui.reception_strategy_editor,ui.reception_strategy_overview`：17 模块、288 用例、失败 0。
+- `scripts/preview_integrated_workbench.py` 离线预览退出码 0，平台操作 0；`temp/codex_strategy_table_preview.py` 验证 960×600 下总览与编辑导航、草稿保留且规则文件无写入。截图为 `temp/onedesk-rea/integrated-rules-preview.png`、`strategy-overview-compact.png` 和 `strategy-edit-compact.png`。
+- 知识库 offscreen 冒烟通过；交付自检 FAIL 0 / WARN 2（250 条商品知识空壳及 1 条案例待内容侧核实）。没有修改服务层、数据库结构或 DeepSeek/JEV 调用，没有真实发送验收。
+- 该页当前按参考结构对齐，仍保留项目特有的安全提示与范围控制；与 OneDesk 的所有 DPI、交互细节及其他页面尚未完成 1:1 核验。

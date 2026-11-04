@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication, QMessageBox, QFileDialog
+from PyQt6.QtWidgets import QApplication, QMessageBox, QFileDialog, QCheckBox, QPushButton
 from core.reception_reply_strategies import ReceptionReplyStrategyStore, ReceptionReplyStrategyError
 from ui.reception_strategy_editor import ReceptionStrategyEditorUI
 
@@ -47,7 +47,9 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.changed.reset_mock()
         self.ui.resize(480, 525)
         self.ui.show()
+        self.ui._overview_edit(first['id'])
         self.app.processEvents()
+        self.assertTrue(self.ui.editor_scroll.isVisible())
         self.assertEqual(self.ui.rule_splitter.orientation(), Qt.Orientation.Vertical)
         self.assertGreaterEqual(self.ui.editor_scroll.height(), 140)
         self.assertFalse(self.ui.details.isVisible())
@@ -63,6 +65,91 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.assertEqual(self.store.path.read_bytes(), before)
         self.changed.assert_not_called()
         self.ui.hide()
+
+    def test_overview_maps_duplicate_names_by_id_and_preserves_drafts(self):
+        first = self.store.save_rule({'name': '同名策略', 'keywords': ['甲'], 'reply': '第一条'})
+        second = self.store.save_rule({'name': '同名策略', 'keywords': ['乙'], 'reply': '第二条'})
+        self.ui.refresh_rules(select_id=first['id'])
+        table = self.ui.overview.table
+        self.assertEqual(table.rowCount(), 2)
+        rows = {table.item(i, 0).data(Qt.ItemDataRole.UserRole): i for i in range(table.rowCount())}
+        self.assertEqual(set(rows), {first['id'], second['id']})
+        before = self.store.path.read_bytes()
+        self.changed.reset_mock()
+        table.cellDoubleClicked.emit(rows[first['id']], 0)
+        self.ui.reply_edit.setPlainText('第一条未保存草稿')
+        self.ui.back_to_overview.click()
+        table.cellDoubleClicked.emit(rows[second['id']], 0)
+        self.assertEqual(self.ui._current_id, second['id'])
+        self.assertEqual(self.ui.reply_edit.toPlainText(), '第二条')
+        self.ui.reply_edit.setPlainText('第二条未保存草稿')
+        self.ui.back_to_overview.click()
+        table.cellDoubleClicked.emit(rows[first['id']], 0)
+        self.assertEqual(self.ui.reply_edit.toPlainText(), '第一条未保存草稿')
+        self.ui.search.setText('乙')
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), second['id'])
+        self.assertEqual(self.ui.reply_edit.toPlainText(), '第一条未保存草稿')
+        self.ui.search.clear()
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.changed.assert_not_called()
+
+    def test_overview_actions_preserve_identity_guards_and_confirmation(self):
+        rule = self.store.save_rule({'name': '未核验店铺', 'keywords': ['A'], 'reply': 'A',
+                                     'platform': 'douyin', 'shop_id': 'missing-shop'})
+        self.ui.refresh_rules()
+        table = self.ui.overview.table
+        before = self.store.path.read_bytes()
+        checkbox = table.cellWidget(0, 1).findChild(QCheckBox)
+        checkbox.click()
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertFalse(table.cellWidget(0, 1).findChild(QCheckBox).isChecked())
+        self.assertIn('未核验', self.ui.status.text())
+        delete = next(button for button in table.cellWidget(0, 4).findChildren(QPushButton)
+                      if button.text() == '删除')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+            delete.click()
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.changed.assert_not_called()
+
+    def test_overview_toggle_and_confirmed_delete_target_exact_rule_id(self):
+        first = self.store.save_rule({'name': '同名', 'keywords': ['甲'], 'reply': '甲'})
+        second = self.store.save_rule({'name': '同名', 'keywords': ['乙'], 'reply': '乙'})
+        self.ui.refresh_rules()
+        table = self.ui.overview.table
+        rows = {table.item(i, 0).data(Qt.ItemDataRole.UserRole): i for i in range(table.rowCount())}
+        table.cellWidget(rows[second['id']], 1).findChild(QCheckBox).click()
+        state = {r['id']: r for r in self.store.list_rules()}
+        self.assertTrue(state[second['id']]['enabled'])
+        self.assertFalse(state[first['id']]['enabled'])
+        rows = {table.item(i, 0).data(Qt.ItemDataRole.UserRole): i for i in range(table.rowCount())}
+        delete = next(button for button in table.cellWidget(rows[first['id']], 4).findChildren(QPushButton)
+                      if button.text() == '删除')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            delete.click()
+        self.assertEqual([r['id'] for r in self.store.list_rules()], [second['id']])
+        self.assertEqual(self.changed.call_count, 2)
+
+    def test_overview_actions_fit_compact_view(self):
+        self.store.save_rule({'name': '演示规则', 'keywords': ['咨询'], 'reply': '演示回复'})
+        self.ui.refresh_rules()
+        self.ui.resize(480, 525)
+        self.ui.show()
+        self.app.processEvents()
+        table = self.ui.overview.table
+        self.assertTrue(table.isVisible())
+        self.assertLessEqual(table.columnViewportPosition(4) + table.columnWidth(4), table.viewport().width())
+        self.assertEqual(len(table.cellWidget(0, 4).findChildren(QPushButton)), 2)
+        self.ui.hide()
+
+    def test_overview_read_failure_is_not_presented_as_empty_list(self):
+        with patch.object(self.store, 'list_rules', side_effect=ReceptionReplyStrategyError('模拟读取失败')):
+            self.assertFalse(self.ui.refresh_rules())
+        self.assertIn('读取失败', self.ui.overview.empty.text())
+        self.assertEqual(self.ui.overview.table.rowCount(), 0)
+        self.assertFalse(self.ui.new_button.isEnabled())
+        self.assertTrue(self.ui.refresh_rules())
+        self.assertIn('暂无可显示', self.ui.overview.empty.text())
 
     def test_empty_is_read_only_and_scope_contains_only_verified_native_accounts(self):
         self.assertFalse(self.store.path.exists())
