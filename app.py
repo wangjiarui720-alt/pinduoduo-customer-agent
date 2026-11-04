@@ -147,6 +147,14 @@ def main(*, store_runtime_factory=None):
     except Exception as e:
         logger.warning(f"CDP 监听启动失败: {e}")
 
+    # 平台侧待回复积压快照周期采集（daemon 线程，低频只读）
+    try:
+        from core.comfort_metrics import start_periodic_collector
+        if start_periodic_collector():
+            logger.info("积压快照周期采集已启动（每 30 分钟）")
+    except Exception as e:
+        logger.warning(f"积压快照采集启动失败: {e}")
+
     # 运行 Qt 事件循环
     sys.exit(app.exec())
 

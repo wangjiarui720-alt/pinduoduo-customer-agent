@@ -13,6 +13,7 @@
 import json
 import re
 import sqlite3
+import threading
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -387,3 +388,45 @@ def collect_pending_snapshot(*, port=None, timeout=15):
     except Exception:
         pass
     return snaps
+
+# ---------------------------------------------------------------------------
+# 周期采集（daemon 线程，随 app 启动；低频只读，不干扰主线程）
+# ---------------------------------------------------------------------------
+
+def start_periodic_collector(interval_minutes=30, *, first_delay_seconds=120):
+    """启动积压快照周期采集线程。
+
+    每隔 interval_minutes 采集一次平台侧待回复快照；首次延迟
+    first_delay_seconds（等店铺页面就绪）。daemon 线程，随主进程退出。
+    返回线程对象（便于测试注入）；已有采集线程在跑则直接返回 None。
+    """
+    global _collector_thread
+
+    def _loop():
+        import time as _time
+        _time.sleep(first_delay_seconds)
+        while True:
+            try:
+                collect_pending_snapshot()
+            except Exception:
+                pass
+            _time.sleep(interval_minutes * 60)
+
+    with _collector_lock:
+        if _collector_thread is not None and _collector_thread.is_alive():
+            return None
+        _collector_thread = threading.Thread(target=_loop, daemon=True,
+                                             name="pending-snapshot-collector")
+        _collector_thread.start()
+        return _collector_thread
+
+
+def stop_periodic_collector():
+    """标记采集线程退出（daemon 线程不强制杀，仅置位）。"""
+    global _collector_thread
+    with _collector_lock:
+        _collector_thread = None
+
+
+_collector_thread = None
+_collector_lock = threading.Lock()
