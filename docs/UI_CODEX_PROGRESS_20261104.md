@@ -55,3 +55,19 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 ### 可交接与未完成范围
 
 本次增量可以交给 CodeBuddy 合并/运行验证；没有修改服务层与模型 API。仍未完成所有 OneDesk 页面、弹窗及字体/DPI 的逐像素双向比较，因此不标记“全软件 1:1 可交付”。后续按模块继续对照真实参考界面，禁止把本地回归通过当作生产自动回复送达。
+
+## 第三轮：知识库编辑弹窗
+
+- 接手时主窗口、店铺管理及相关测试已有协作方未提交修改，本轮避开这些文件，仅修改 `ui/Knowledge_ui.py`、`ui/knowledge_visual.py` 并增加独立弹窗测试。
+- 产品知识、案例、通用规则、场景知识四种编辑弹窗统一为已有参照色、14px 字号、4px 输入边框及明确的保存/取消按钮；未选复选框增加边界，选中状态使用主色。
+- 案例标签由八项单行改成四列两行，560×500 下操作区可见。
+- 案例编辑从 `setText` 改为 `setPlainText`，防止带 HTML 标记的知识原文在编辑时被解析丢失。编辑器禁用富文本粘贴；获取数据、服务签名、保存信号及启停/删除逻辑不变。
+- 来源：`resources/onedesk_ref/images_guide_current_detail.png` 与已有颜色契约；四种本地编辑器并非参考软件的已证实一一对应弹窗，记录为视觉统一增量，不标记像素级一致。
+
+### 验证
+
+- `run_regression.py --changed ui.Knowledge_ui,ui.knowledge_visual`：17 模块、268 用例、失败 0。
+- `tests.test_knowledge_dialog_visual`：3 项通过，覆盖原文/标签/停用状态保留、紧凑布局、四种编辑器保存与取消语义；样式复核调整后再次通过。
+- `verify_delivery.py`：10 项，FAIL 0 / WARN 1；商品知识空壳由内容侧处理。
+- `temp/codex_dialog_preview.py`：生成 8 张隔离截图，位于 `temp/codex-knowledge-dialogs/`。正常/紧凑窗口使用演示数据，不连接服务、不保存业务数据、不发送消息。
+- 全软件逐页对齐与真实生产验收仍未完成，不以本轮回归代替。

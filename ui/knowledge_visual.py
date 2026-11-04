@@ -6,6 +6,7 @@ Reference: resources/onedesk_ref/images_guide_current_products.png.
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from qfluentwidgets import PrimaryPushButton
+from PyQt6.QtWidgets import QDialogButtonBox, QLabel, QTextEdit
 
 
 KNOWLEDGE_QSS = """
@@ -41,6 +42,51 @@ QWidget#KnowledgeUI QHeaderView::section {
     padding: 8px; font-size: 14px; font-weight: 400;
 }
 """
+
+
+def apply_knowledge_dialog(dialog):
+    """Apply the reference palette to existing editors, preserving save handlers."""
+    dialog.setObjectName("knowledge-editor-dialog")
+    dialog.setMinimumSize(440, 400)
+    font = QFont(dialog.font())
+    font.setPixelSize(14)
+    dialog.setFont(font)
+    dialog.layout().setContentsMargins(20, 16, 20, 16)
+    dialog.layout().setSpacing(10)
+    dialog.setStyleSheet("""
+        QDialog#knowledge-editor-dialog { background:#FFFFFF; color:#2C3E50; }
+        QLabel, QCheckBox { color:#2C3E50; background:transparent; font-size:14px; }
+        QCheckBox::indicator { width:14px; height:14px; border:1px solid #7F8C8D;
+            border-radius:3px; background:#FFFFFF; }
+        QCheckBox::indicator:checked { background:#4E6EF2; border-color:#4E6EF2; }
+        QLineEdit, QTextEdit, QSpinBox {
+            background:#F5F7FA; color:#2C3E50; border:1px solid #E4E7ED;
+            border-radius:4px; padding:6px; font-size:14px;
+            selection-background-color:#D6E4FF; selection-color:#2C3E50;
+        }
+        QLineEdit:focus, QTextEdit:focus, QSpinBox:focus { border-color:#4E6EF2; }
+        QPushButton { background:#FFFFFF; color:#2C3E50; border:1px solid #E4E7ED;
+            border-radius:4px; padding:6px 18px; min-width:60px; font-size:14px; }
+        QPushButton:hover { background:#ECF5FF; }
+        QPushButton#knowledge-save { background:#4E6EF2; color:#FFFFFF; border-color:#4E6EF2; }
+        QPushButton#knowledge-save:hover { background:#3A54CC; }
+        QPushButton:focus { border:1px solid #3A54CC; }
+        QPushButton:disabled { background:#F5F7FA; color:#B0B8C1; }
+    """)
+    for label in dialog.findChildren(QLabel):
+        label.setWordWrap(True)
+    for editor in dialog.findChildren(QTextEdit):
+        editor.setAcceptRichText(False)
+    for box in dialog.findChildren(QDialogButtonBox):
+        save = box.button(QDialogButtonBox.StandardButton.Ok)
+        cancel = box.button(QDialogButtonBox.StandardButton.Cancel)
+        if save is not None:
+            save.setObjectName("knowledge-save")
+            save.setText("保存")
+            save.style().unpolish(save)
+            save.style().polish(save)
+        if cancel is not None:
+            cancel.setText("取消")
 
 
 def apply_knowledge_visual(page):

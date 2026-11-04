@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QStackedWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QPushButton, QMessageBox, QDialog, QDialogButtonBox,
-    QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox
+    QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer
 from qfluentwidgets import (
@@ -29,6 +29,7 @@ from database.knowledge_service import KnowledgeService
 from database.product_sync import ProductSyncService, SyncProgress
 from database.models import ProductKnowledge, CustomerServiceKnowledge, KnowledgeMetaEntry, Shop
 from utils.logger_loguru import get_logger
+from ui.knowledge_visual import apply_knowledge_dialog
 
 if TYPE_CHECKING:
     from database.knowledge_service import KnowledgeService
@@ -160,6 +161,7 @@ class ProductDetailDialog(QDialog):
         self.setWindowTitle("产品知识详情")
         self.resize(700, 500)
         self._init_ui()
+        apply_knowledge_dialog(self)
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -210,6 +212,7 @@ class CsAddEditDialog(QDialog):
         self.setWindowTitle("添加客服知识" if not existing else "编辑客服知识")
         self.resize(650, 500)
         self._init_ui()
+        apply_knowledge_dialog(self)
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -227,7 +230,7 @@ class CsAddEditDialog(QDialog):
         self.content_edit = QTextEdit()
         self.content_edit.setPlaceholderText("输入客服知识内容，例如：退换货政策说明...")
         if self.existing:
-            self.content_edit.setText(self.existing.content)
+            self.content_edit.setPlainText(self.existing.content)
         layout.addWidget(self.content_label)
         layout.addWidget(self.content_edit)
 
@@ -241,14 +244,15 @@ class CsAddEditDialog(QDialog):
             existing_tags = [t.strip() for t in self.existing.tags.split(',') if t.strip()]
 
         tags_frame = QFrame()
-        tags_layout = QHBoxLayout(tags_frame)
+        tags_layout = QGridLayout(tags_frame)
+        tags_layout.setContentsMargins(0, 0, 0, 0)
         tags_layout.setSpacing(8)
 
-        for tag in self.default_tags:
+        for index, tag in enumerate(self.default_tags):
             cb = QCheckBox(tag)
             if tag in existing_tags:
                 cb.setChecked(True)
-            tags_layout.addWidget(cb)
+            tags_layout.addWidget(cb, index // 4, index % 4)
             self.tag_checkboxes.append(cb)
 
         layout.addWidget(tags_frame)
@@ -320,6 +324,7 @@ class BaseRuleEditDialog(QDialog):
         self.setWindowTitle(f"编辑通用规则 - {rule.section_title or rule.scenario or ''}")
         self.resize(620, 440)
         self._init_ui()
+        apply_knowledge_dialog(self)
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -370,6 +375,7 @@ class SceneKnowledgeEditDialog(QDialog):
         self.resize(760, 560)
         self.setStyleSheet(SCENE_KNOWLEDGE_LIGHT_STYLE)
         self._init_ui()
+        apply_knowledge_dialog(self)
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
