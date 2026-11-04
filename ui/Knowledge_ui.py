@@ -579,6 +579,8 @@ class KnowledgeUI(QWidget):
         self._scene_loaded = False
         self._base_rules_loaded = False
         self._scene_products: List[ProductKnowledge] = []
+        self._product_cache: List[ProductKnowledge] = []
+        self._product_cache_shop_id: Optional[int] = None
         # 标签缓存，避免重复重建下拉框
         self._last_cs_tags: tuple = ()
 
@@ -680,6 +682,10 @@ class KnowledgeUI(QWidget):
             self._product_loaded = self._cs_loaded = self._scene_loaded = False
             self._last_cs_tags = ()
             self._scene_products = []
+            self._product_cache = []
+            self._product_cache_shop_id = None
+            self._product_search_timer.stop()
+            self.product_hint_label.clear()
             with QSignalBlocker(self.tag_combo):
                 self.tag_combo.clear()
                 self.tag_combo.addItem("全部", None)
@@ -732,6 +738,13 @@ class KnowledgeUI(QWidget):
         """店铺切换（懒加载，只刷新当前可见标签页）"""
         shop_id = self.shop_combo.itemData(index)
         if shop_id is not None:
+            if shop_id != self.current_shop_id:
+                # 不让旧店缓存或未触发的防抖回调显示在新店下。
+                self._product_search_timer.stop()
+                self._product_cache = []
+                self._product_cache_shop_id = None
+                self.product_table.setRowCount(0)
+                self.product_hint_label.clear()
             self.current_shop_id = shop_id
             self._product_loaded = False
             self._cs_loaded = False
@@ -759,9 +772,41 @@ class KnowledgeUI(QWidget):
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(8)
 
+        filters = QGridLayout()
+        filters.setHorizontalSpacing(8)
+        self.product_id_search = QLineEdit()
+        self.product_id_search.setPlaceholderText("输入商品 ID")
+        self.product_id_search.setClearButtonEnabled(True)
+        self.product_name_search = QLineEdit()
+        self.product_name_search.setPlaceholderText("输入商品名称")
+        self.product_name_search.setClearButtonEnabled(True)
+        self.product_content_filter = ComboBox()
+        for label, value in (("全部", "all"), ("已有内容", "present"), ("暂无内容", "empty")):
+            self.product_content_filter.addItem(label, userData=value)
+        self.product_hint_label = QLabel("")
+        self.product_hint_label.setWordWrap(True)
+        filters.addWidget(QLabel("商品 ID"), 0, 0)
+        filters.addWidget(self.product_id_search, 0, 1)
+        filters.addWidget(QLabel("商品名称"), 0, 2)
+        filters.addWidget(self.product_name_search, 0, 3)
+        filters.addWidget(QLabel("内容状态"), 1, 0)
+        filters.addWidget(self.product_content_filter, 1, 1)
+        filters.addWidget(self.product_hint_label, 1, 2, 1, 2)
+        filters.setColumnStretch(1, 1)
+        filters.setColumnStretch(3, 1)
+        layout.addLayout(filters)
+        self._product_search_timer = QTimer(self)
+        self._product_search_timer.setSingleShot(True)
+        self._product_search_timer.setInterval(300)
+        self._product_search_timer.timeout.connect(self._render_product_table)
+        self.product_id_search.textChanged.connect(lambda _text: self._product_search_timer.start())
+        self.product_name_search.textChanged.connect(lambda _text: self._product_search_timer.start())
+        self.product_content_filter.currentIndexChanged.connect(self._render_product_table)
+
         # 顶部工具栏
         toolbar = QHBoxLayout()
         self.sync_btn = PrimaryPushButton("同步产品知识")
+        self.sync_btn.setToolTip("现有同步流程使用拼多多商家后台；其他平台尚未验证。")
         self.sync_btn.clicked.connect(self._on_sync_clicked)
         self.clear_btn = PushButton("清空全部")
         self.clear_btn.clicked.connect(self._on_clear_clicked)
@@ -770,6 +815,10 @@ class KnowledgeUI(QWidget):
         toolbar.addWidget(self.clear_btn)
         toolbar.addStretch()
         layout.addLayout(toolbar)
+        sync_scope = QLabel("当前商品同步流程面向拼多多；其他平台尚未验证。")
+        sync_scope.setObjectName("product-sync-scope")
+        sync_scope.setWordWrap(True)
+        layout.addWidget(sync_scope)
 
         # 进度条
         self.progress_bar = QProgressBar()
@@ -788,8 +837,8 @@ class KnowledgeUI(QWidget):
 
         # 产品表格
         self.product_table = TableWidget()
-        self.product_table.setColumnCount(5)
-        self.product_table.setHorizontalHeaderLabels(["商品ID", "商品名称", "价格", "同步时间", "操作"])
+        self.product_table.setColumnCount(6)
+        self.product_table.setHorizontalHeaderLabels(["商品ID", "商品名称", "价格", "同步时间", "内容状态", "操作"])
         self.product_table.setAlternatingRowColors(True)  # 交替行颜色
         self.product_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)  # 选择整行
         self.product_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)  # 单选
@@ -797,8 +846,9 @@ class KnowledgeUI(QWidget):
         self.product_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.product_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.product_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.product_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        self.product_table.setColumnWidth(4, 180)  # 操作列固定宽度
+        self.product_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.product_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        self.product_table.setColumnWidth(5, 180)  # 操作列固定宽度
         self.product_table.verticalHeader().setDefaultSectionSize(50)  # 设置默认行高
         layout.addWidget(self.product_table)
 
@@ -999,17 +1049,41 @@ class KnowledgeUI(QWidget):
         if self.current_shop_id is None:
             return
 
-        products = self.knowledge_service.list_products_by_shop(self.current_shop_id)
+        self._product_cache = self.knowledge_service.list_products_by_shop(self.current_shop_id)
+        self._product_cache_shop_id = self.current_shop_id
+        self._render_product_table()
+
+    def _render_product_table(self, *_args):
+        """仅筛选本页已读取的商品；不影响回复知识检索。"""
+        id_query = self.product_id_search.text().strip().casefold()
+        name_query = self.product_name_search.text().strip().casefold()
+        state = self.product_content_filter.currentData()
+        products = []
+        source = self._product_cache if (self.current_shop_id is not None
+                                          and self._product_cache_shop_id == self.current_shop_id) else []
+        for product in source:
+            has_content = bool((product.extracted_content or '').strip())
+            if id_query and id_query not in str(product.goods_id).casefold():
+                continue
+            if name_query and name_query not in (product.goods_name or '').casefold():
+                continue
+            if (state == 'present' and not has_content) or (state == 'empty' and has_content):
+                continue
+            products.append(product)
+        self.product_hint_label.setText(f"显示 {len(products)} / {len(source)} 条")
         self.product_table.setRowCount(len(products))
 
         for row, product in enumerate(products):
             # 商品ID
             item = QTableWidgetItem(str(product.goods_id))
+            item.setData(Qt.ItemDataRole.UserRole, product.id)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.product_table.setItem(row, 0, item)
 
             # 商品名称
             item = QTableWidgetItem(product.goods_name)
+            sync_time = product.last_extracted_at.strftime("%Y-%m-%d %H:%M") if product.last_extracted_at else "未记录"
+            item.setToolTip(f"商品 ID：{product.goods_id}\n价格：{product.price or '未记录'}\n同步时间：{sync_time}")
             self.product_table.setItem(row, 1, item)
 
             # 价格
@@ -1024,6 +1098,11 @@ class KnowledgeUI(QWidget):
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.product_table.setItem(row, 3, item)
 
+            item = QTableWidgetItem("已有内容" if (product.extracted_content or '').strip() else "暂无内容")
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item.setToolTip("表示是否保存了产品知识内容，并非平台学习状态。")
+            self.product_table.setItem(row, 4, item)
+
             # 操作按钮 - 详情/编辑 删除
             # 使用容器放按钮
             cell_widget = QWidget()
@@ -1032,14 +1111,16 @@ class KnowledgeUI(QWidget):
             btn_layout.setSpacing(4)
 
             detail_btn = PushButton("详情")
-            detail_btn.clicked.connect(lambda _, r=row: self._view_product(r))
+            detail_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id:
+                                       self._view_product_identity(sid, gid, pid))
             delete_btn = PushButton("删除")
-            delete_btn.clicked.connect(lambda _, r=row: self._on_delete_product(r))
+            delete_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id:
+                                       self._delete_product_identity(sid, gid, pid))
 
             btn_layout.addWidget(detail_btn)
             btn_layout.addWidget(delete_btn)
             cell_widget.setLayout(btn_layout)
-            self.product_table.setCellWidget(row, 4, cell_widget)
+            self.product_table.setCellWidget(row, 5, cell_widget)
 
     def _refresh_scene_products(self):
         """刷新场景知识商品列表，只加载商品摘要。"""
@@ -1195,11 +1276,16 @@ class KnowledgeUI(QWidget):
 
     def _view_product(self, row: int):
         """查看/编辑产品详情"""
-        # 获取商品ID
-        product_id = self.product_table.item(row, 0).text()
-        goods_id = int(product_id)
-        product = self.knowledge_service.get_product_by_goods_id(self.current_shop_id, goods_id)
-        if not product:
+        item = self.product_table.item(row, 0)
+        if item is not None:
+            self._view_product_identity(self.current_shop_id, int(item.text()), item.data(Qt.ItemDataRole.UserRole))
+
+    def _view_product_identity(self, shop_id, goods_id, product_id):
+        if shop_id != self.current_shop_id:
+            self._show_message("warning", "店铺已切换，请重新选择商品")
+            return
+        product = self.knowledge_service.get_product_by_goods_id(shop_id, goods_id)
+        if not product or product.id != product_id:
             QMessageBox.warning(self, "错误", "产品不存在")
             return
 
@@ -1208,6 +1294,10 @@ class KnowledgeUI(QWidget):
             data = dialog.get_data()
             # 更新
             if product.extracted_content != data["extracted_content"] or product.goods_name != data["goods_name"]:
+                current = self.knowledge_service.get_product_by_goods_id(shop_id, goods_id)
+                if self.current_shop_id != shop_id or not current or current.id != product_id:
+                    self._show_message("warning", "店铺或商品已变化，请重新打开详情")
+                    return
                 with self.knowledge_service.get_session() as session:
                     prod = session.get(ProductKnowledge, product.id)
                     if prod:
@@ -1219,11 +1309,16 @@ class KnowledgeUI(QWidget):
 
     def _on_delete_product(self, row: int):
         """删除产品"""
-        # 获取商品ID（第0列）
-        product_id = self.product_table.item(row, 0).text()
-        goods_id = int(product_id)
-        product = self.knowledge_service.get_product_by_goods_id(self.current_shop_id, goods_id)
-        if not product:
+        item = self.product_table.item(row, 0)
+        if item is not None:
+            self._delete_product_identity(self.current_shop_id, int(item.text()), item.data(Qt.ItemDataRole.UserRole))
+
+    def _delete_product_identity(self, shop_id, goods_id, product_id):
+        if shop_id != self.current_shop_id:
+            self._show_message("warning", "店铺已切换，请重新选择商品")
+            return
+        product = self.knowledge_service.get_product_by_goods_id(shop_id, goods_id)
+        if not product or product.id != product_id:
             QMessageBox.warning(self, "错误", "产品不存在")
             return
 
@@ -1233,6 +1328,10 @@ class KnowledgeUI(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if confirm == QMessageBox.StandardButton.Yes:
+            current = self.knowledge_service.get_product_by_goods_id(shop_id, goods_id)
+            if self.current_shop_id != shop_id or not current or current.id != product_id:
+                self._show_message("warning", "店铺或商品已变化，请重新选择")
+                return
             success = self.knowledge_service.delete_product(product.id)
             if success:
                 self._show_message("success", "删除成功")
@@ -1244,14 +1343,18 @@ class KnowledgeUI(QWidget):
         """清空全部产品知识"""
         if self.current_shop_id is None:
             return
+        target_shop_id = self.current_shop_id
 
         confirm = QMessageBox.question(
             self, "确认清空",
-            f"确定要清空当前店铺的所有产品知识吗？\n\n清空后无法恢复，请谨慎操作。",
+            f"确定要清空当前店铺的所有产品知识吗？\n\n此操作不受当前筛选限制，清空后无法恢复。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if confirm == QMessageBox.StandardButton.Yes:
-            total_deleted = self.knowledge_service.clear_products_by_shop(self.current_shop_id)
+            if self.current_shop_id != target_shop_id:
+                self._show_message("warning", "店铺已切换，请重新确认清空范围")
+                return
+            total_deleted = self.knowledge_service.clear_products_by_shop(target_shop_id)
             self._show_message("success", f"已清空，共删除 {total_deleted} 条记录")
             self._refresh_product_table()
 
@@ -1316,6 +1419,7 @@ class KnowledgeUI(QWidget):
         # 显示进度条
         self.progress_bar.setVisible(True)
         self.progress_label.setVisible(True)
+        self.cancel_sync_btn.setEnabled(True)
         self.cancel_sync_btn.setVisible(True)
         self.sync_btn.setEnabled(False)
 
@@ -1550,6 +1654,14 @@ class KnowledgeUI(QWidget):
             position=InfoBarPosition.TOP,
             parent=self,
         )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'product_table'):
+            compact = self.width() < 650
+            # 紧凑窗口保留身份、内容状态和操作；价格与时间仍可在商品名称提示中查看。
+            self.product_table.setColumnHidden(2, compact)
+            self.product_table.setColumnHidden(3, compact)
 
     def showEvent(self, event):
         """显示时刷新"""

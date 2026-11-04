@@ -1,0 +1,167 @@
+"""Offline product-list filtering and shop identity; no platform operations."""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import unittest
+from types import SimpleNamespace as Row
+from unittest.mock import Mock, patch
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt6.QtTest import QTest
+from qfluentwidgets import PushButton
+from ui.Knowledge_ui import KnowledgeUI
+
+
+def product(goods_id, name, content):
+    return Row(id=goods_id, goods_id=goods_id, goods_name=name, extracted_content=content,
+               price='¥29', last_extracted_at=None)
+
+
+class KnowledgeProductFilterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.service = Mock()
+        self.service.get_all_shops.return_value = [Row(id=1, shop_name='店铺 A'), Row(id=2, shop_name='店铺 B')]
+        self.service.list_base_rules.return_value = []
+        self.products = {1: [product(101, '棉衣 Alpha', '商品知识'), product(102, '棉衣 Beta', '   ')],
+                         2: [product(102, '另一家店 Beta', '本店商品知识')]}
+        self.service.list_products_by_shop.side_effect = lambda shop: list(self.products[shop])
+        with patch('ui.Knowledge_ui.container.get', return_value=self.service), \
+             patch('ui.Knowledge_ui.ProductSyncService'):
+            self.page = KnowledgeUI()
+
+    def tearDown(self):
+        self.page._product_search_timer.stop()
+        self.page.close()
+        self.page.deleteLater()
+        self.app.processEvents()
+
+    def test_filters_are_debounced_and_only_read_existing_page_data(self):
+        self.assertEqual(self.page.product_table.rowCount(), 2)
+        self.assertEqual(self.page.product_table.item(0, 4).text(), '已有内容')
+        self.assertEqual(self.page.product_table.item(1, 4).text(), '暂无内容')
+        before = self.service.list_products_by_shop.call_count
+        self.assertEqual(self.page._product_search_timer.interval(), 300)
+        self.assertTrue(self.page._product_search_timer.isSingleShot())
+        self.page.product_name_search.setText('bEtA')
+        self.assertTrue(self.page._product_search_timer.isActive())
+        QTest.qWait(350)
+        self.assertEqual(self.page.product_table.rowCount(), 1)
+        self.assertEqual(self.page.product_table.item(0, 0).text(), '102')
+        self.assertEqual(self.page.product_hint_label.text(), '显示 1 / 2 条')
+        self.page.product_content_filter.setCurrentIndex(1)
+        self.assertEqual(self.page.product_table.rowCount(), 0)
+        self.page.product_content_filter.setCurrentIndex(2)
+        self.assertEqual(self.page.product_table.rowCount(), 1)
+        self.assertEqual(self.service.list_products_by_shop.call_count, before)
+
+    def test_filtered_detail_uses_correct_id_and_current_shop(self):
+        self.page.product_id_search.setText('102')
+        self.page._product_search_timer.stop()
+        self.page._render_product_table()
+        target = self.products[1][1]
+        self.service.get_product_by_goods_id.return_value = target
+        with patch('ui.Knowledge_ui.ProductDetailDialog') as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            buttons = self.page.product_table.cellWidget(0, 5).findChildren(PushButton)
+            next(button for button in buttons if button.text() == '详情').click()
+        self.service.get_product_by_goods_id.assert_called_once_with(1, 102)
+        dialog.assert_called_once_with(target, self.page)
+        self.service.delete_product.assert_not_called()
+
+    def test_product_row_carries_db_identity_and_rejects_replaced_record(self):
+        from PyQt6.QtCore import Qt
+        self.assertEqual(self.page.product_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 101)
+        self.service.get_product_by_goods_id.return_value = product(999, '已替换', '内容')
+        with patch('ui.Knowledge_ui.QMessageBox.warning') as warning, \
+             patch('ui.Knowledge_ui.ProductDetailDialog') as dialog:
+            self.page._view_product_identity(1, 101, 101)
+        warning.assert_called_once()
+        dialog.assert_not_called()
+
+    def test_delete_confirmation_rechecks_shop_before_deleting(self):
+        self.service.get_product_by_goods_id.return_value = self.products[1][1]
+        def switch_shop(*_args):
+            self.page.current_shop_id = 2
+            return QMessageBox.StandardButton.Yes
+        with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=switch_shop), \
+             patch.object(self.page, '_show_message') as message:
+            self.page._delete_product_identity(1, 102, 102)
+        self.service.delete_product.assert_not_called()
+        message.assert_called_once()
+        self.assertIn('已变化', message.call_args.args[1])
+
+    def test_switch_shop_invalidates_old_cache_and_pending_search(self):
+        self.page.product_name_search.setText('Beta')
+        self.assertTrue(self.page._product_search_timer.isActive())
+        self.page._switch_to_base_rules_tab()
+        self.page.shop_combo.setCurrentIndex(1)
+        self.assertFalse(self.page._product_search_timer.isActive())
+        self.assertEqual(self.page.product_table.rowCount(), 0)
+        self.assertEqual(self.page._product_cache, [])
+        self.page._switch_to_product_tab()
+        self.assertEqual(self.page.current_shop_id, 2)
+        self.assertEqual(self.page.product_table.rowCount(), 1)
+        self.assertEqual(self.page.product_table.item(0, 1).text(), '另一家店 Beta')
+        self.service.list_products_by_shop.assert_called_with(2)
+
+    def test_no_shop_stops_queued_filter_and_cannot_restore_old_products(self):
+        self.page.product_name_search.setText('棉衣')
+        self.assertTrue(self.page._product_search_timer.isActive())
+        self.service.get_all_shops.return_value = []
+        self.page._load_shops()
+        self.assertIsNone(self.page.current_shop_id)
+        self.assertFalse(self.page._product_search_timer.isActive())
+        self.page._render_product_table()
+        self.assertEqual(self.page.product_table.rowCount(), 0)
+        self.assertEqual(self.page._product_cache, [])
+
+    def test_compact_columns_keep_actions_visible_and_restore_on_wide_view(self):
+        self.page.resize(480, 650)
+        self.page.show()
+        self.app.processEvents()
+        table = self.page.product_table
+        self.assertTrue(table.isColumnHidden(2))
+        self.assertTrue(table.isColumnHidden(3))
+        self.assertLessEqual(table.columnViewportPosition(5) + table.columnWidth(5), table.viewport().width())
+        self.assertIn('价格：¥29', table.item(0, 1).toolTip())
+        self.page.resize(1100, 650)
+        self.app.processEvents()
+        self.assertFalse(table.isColumnHidden(2))
+        self.assertFalse(table.isColumnHidden(3))
+        self.assertEqual(table.rowCount(), 2)
+
+    def test_clear_confirmation_explains_it_applies_to_whole_shop(self):
+        self.page.product_name_search.setText('Beta')
+        self.page._product_search_timer.stop()
+        self.page._render_product_table()
+        with patch('ui.Knowledge_ui.QMessageBox.question', return_value=QMessageBox.StandardButton.No) as confirm:
+            self.page._on_clear_clicked()
+        self.assertIn('不受当前筛选限制', confirm.call_args.args[2])
+        self.service.clear_products_by_shop.assert_not_called()
+
+    def test_clear_aborts_if_shop_changes_during_confirmation(self):
+        def switch_shop(*_args):
+            self.page.current_shop_id = 2
+            return QMessageBox.StandardButton.Yes
+        with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=switch_shop), \
+             patch.object(self.page, '_show_message') as message:
+            self.page._on_clear_clicked()
+        self.service.clear_products_by_shop.assert_not_called()
+        self.assertIn('店铺已切换', message.call_args.args[1])
+
+    def test_cancel_button_is_enabled_for_a_later_sync(self):
+        worker = Mock()
+        worker.isRunning.return_value = True
+        shop = Row(id=1, shop_id='demo', accounts=[Row(user_id='demo-user')])
+        with patch('ui.Knowledge_ui.SyncWorker', return_value=worker), patch.object(self.page, '_show_message'):
+            self.page._start_sync(shop, False)
+            self.page._on_cancel_sync()
+            self.assertFalse(self.page.cancel_sync_btn.isEnabled())
+            self.page.product_sync.cancel.assert_called_once()
+            finish = worker.sync_finished.connect.call_args.args[0]
+            finish(0, 0, True)
+            self.page._start_sync(shop, False)
+            self.assertTrue(self.page.cancel_sync_btn.isEnabled())
+        self.assertEqual(worker.start.call_count, 2)

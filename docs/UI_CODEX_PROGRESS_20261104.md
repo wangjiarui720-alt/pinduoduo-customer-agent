@@ -144,3 +144,14 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 ### 留给内容侧的服务依赖问题
 
 `core/reception_reply_timing.py::ReceptionReplyTimingStore.get()` 遇到 `_read()` 的 `ReceptionReplyTimingError` 会返回 `DEFAULT_TIMING`，与“该店没有配置”不可区分；因此本轮 UI 的禁存提示只能处理实际向外抛出的异常，不能判断此静默回退。建议内容侧评估在不改变既有 `get` 签名和默认语义的前提下增加可区分读取失败的公开只读状态接口；UI 后续接入。未修改该服务或声称此情形已经修复。
+
+## 第十一轮：产品知识筛选与窄窗口
+
+- 对照 `resources/onedesk_ref/images_guide_current_products.png`，增加商品 ID、名称、内容状态筛选和结果数。筛选只使用当前店铺已读取的产品列表，输入 300ms 防抖；不接入或改写 AI 知识检索服务。状态为“已有内容/暂无内容”，不等同于平台学习成功。
+- 缓存附店铺 ID，切店或移除店铺时停止旧搜索定时器并清除缓存；渲染时再次核验缓存所属店铺。商品操作捕获店铺、商品 ID 和数据库记录 ID，不依赖筛选后行号；详情/删除前以及确认后核对身份，变化时中止。清空确认明确写明不受筛选限制，并在确认后防止切店误清空。
+- 480px 内容区优先显示 ID、名称、内容状态和操作，价格与同步时间可在名称提示中查看；较宽时恢复完整列。现有“取消同步”下一轮重新启用。
+- 已读取的同步脚本面向拼多多商家后台，页面明确提示其他平台尚未验证；不据此宣称抖音商品同步、跨平台批量学习或平台学习状态已接通。未加载远程商品图片。
+- `tests.test_knowledge_product_filter`：10 项通过，包括过滤与防抖、正确店铺/商品、删除和清空期间切店保护、最后店铺移除、取消同步可再用和紧凑视图。与原有店铺状态、空表、弹窗组合测试通过；知识库四页签 mock 冒烟通过。
+- `run_regression.py --changed ui.Knowledge_ui,ui.knowledge_visual`：20 模块、290 用例、失败 0。最后添加同步范围提示文字后，相关产品专项与 offscreen 冒烟复跑通过。
+- `temp/codex_product_preview.py`：480px 和 1100px Qt 离线预览，截图 `temp/product-knowledge-480.png`、`temp/product-knowledge-1100.png`；为模拟数据，无平台操作。交付自检 FAIL 0 / WARN 2（商品知识空壳及一条案例质量，由内容侧核查）。
+- 本轮不改 `database/`、`core/`、DeepSeek/JEV；未进行真实平台同步。OneDesk 的跨平台学习进度、批量操作与产品图片等与现有数据/服务不等同，仍需独立核验，不能标记整页 1:1 已完成。

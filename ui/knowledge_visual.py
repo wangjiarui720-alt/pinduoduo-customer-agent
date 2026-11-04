@@ -14,6 +14,7 @@ QWidget#KnowledgeUI { background: #FFFFFF; color: #2C3E50; }
 QWidget#KnowledgeUI QLabel { color: #2C3E50; background: transparent; }
 QWidget#KnowledgeUI QLabel#knowledge-title { font-size: 16px; font-weight: 600; }
 QWidget#KnowledgeUI QLabel#knowledge-count { color: #7F8C8D; font-size: 12px; }
+QWidget#KnowledgeUI QLabel#product-sync-scope { color: #64748B; font-size: 12px; }
 QWidget#KnowledgeUI QLineEdit, QWidget#KnowledgeUI ComboBox {
     background: #FFFFFF; color: #2C3E50; border: 1px solid #E4E7ED;
     border-radius: 4px; padding: 6px 10px; font-size: 14px;
@@ -141,7 +142,7 @@ def apply_knowledge_visual(page):
         # Edits must use the existing dialogs/services, never transient cell text.
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     for table, message in (
-        (page.product_table, "暂无可显示的产品知识\n选择店铺后，可同步产品知识"),
+        (page.product_table, "暂无可显示的产品知识\n可调整筛选条件，或选择店铺后同步"),
         (page.cs_table, "暂无可显示的案例\n可调整搜索或标签筛选，也可添加、导入案例"),
         (page.scene_product_table, "暂无可显示的商品\n请先选择店铺，或调整商品搜索条件"),
         (page.base_rules_table, "暂无可显示的通用规则\n可点击刷新重新读取"),
