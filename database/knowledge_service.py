@@ -442,16 +442,37 @@ class KnowledgeService:
                     )
                     continue
 
-                # 重复检测：同店铺下标题+内容完全相同
+                # 重复检测①：同店铺下启用案例的标题+内容完全相同。
+                # 已停用的不拦——停用后重新导入同一内容是合法操作。
                 stmt = select(CustomerServiceKnowledge).where(
                     and_(
                         CustomerServiceKnowledge.shop_id == shop_id,
                         CustomerServiceKnowledge.title == title,
                         CustomerServiceKnowledge.content == content,
+                        CustomerServiceKnowledge.enabled.is_(True),
                     )
                 )
                 if session.scalar(stmt) is not None:
                     skipped += 1
+                    continue
+
+                # 重复检测②：同店铺下启用案例的内容完全相同（标题不同）。
+                # 自动学习按问句入库，同一口径的答案配不同问法会反复积累
+                # （审计实测单组最多 23 条）；检索按标题打分、注入内容一致，
+                # 内容重复只浪费上下文且无新信息，故一并跳过。
+                dup_content = select(CustomerServiceKnowledge).where(
+                    and_(
+                        CustomerServiceKnowledge.shop_id == shop_id,
+                        CustomerServiceKnowledge.enabled.is_(True),
+                        CustomerServiceKnowledge.content == content,
+                    )
+                )
+                if session.scalar(dup_content) is not None:
+                    skipped += 1
+                    logger.info(
+                        f"批量导入跳过（同店已有相同内容案例）: shop_id={shop_id}, "
+                        f"title={title!r}"
+                    )
                     continue
 
                 cs = CustomerServiceKnowledge(

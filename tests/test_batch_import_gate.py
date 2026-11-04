@@ -73,5 +73,36 @@ class BatchImportGateTests(unittest.TestCase):
         self.assertEqual((success, skipped), (0, 1))
 
 
+
+    def test_same_content_different_title_skipped(self):
+        """Same content with a different title is also skipped.
+
+        Auto-learning stores by question title; one shared answer with
+        many titles used to accumulate up to 23 copies per group.
+        Retrieval scores by title but injects content, so duplicates
+        add no information.
+        """
+        first = [{"title": "T1", "content": "现货48小时内发出。", "tags": ""}]
+        second = [{"title": "T2", "content": "现货48小时内发出。", "tags": ""}]
+        self.service.batch_import_customer_service(3, first)
+        success, skipped = self.service.batch_import_customer_service(3, second)
+        self.assertEqual((success, skipped), (0, 1))
+        self.assertEqual(self._titles(), ["T1"])
+        third = [{"title": "T2", "content": "预售商品按商品页标注时间发货。", "tags": ""}]
+        success, _ = self.service.batch_import_customer_service(3, third)
+        self.assertEqual(success, 1)
+
+    def test_disabled_case_does_not_block_import(self):
+        """A disabled duplicate does not block re-import."""
+        rows = [{"title": "T1", "content": "现货48小时内发出。", "tags": ""}]
+        self.service.batch_import_customer_service(3, rows)
+        with self.Session() as session:
+            row = session.scalars(select(CustomerServiceKnowledge)).first()
+            row.enabled = False
+            session.commit()
+        success, skipped = self.service.batch_import_customer_service(3, rows)
+        self.assertEqual((success, skipped), (1, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
