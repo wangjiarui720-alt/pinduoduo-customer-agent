@@ -4,6 +4,8 @@ import os
 import sys
 import unittest
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -18,6 +20,10 @@ from core.platform_event_comfort import (
 
 
 class PlatformEventComfortTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
     def test_classify_events(self):
         self.assertEqual(classify_platform_event("退款成功通知"), "refund_done")
         self.assertEqual(classify_platform_event("退货商品已签收，请您尽快处理售后"), "return_signed")
@@ -58,19 +64,27 @@ class PlatformEventComfortTests(unittest.TestCase):
 
     def test_invalid_buyer_uid_skipped(self):
         """广播类通知（uid=shop_id 或非数字）不发。"""
-        self.assertIsNone(comfort_if_platform_event("退款成功通知", "348438542", "348438542"))
-        self.assertIsNone(comfort_if_platform_event("退款成功通知", "348438542", ""))
-        self.assertIsNone(comfort_if_platform_event("退款成功通知", "348438542", "system-1"))
+        with mock.patch("core.platform_event_comfort.LOG_PATH",
+                        Path(self._tmp.name) / "comfort.jsonl"), \
+             mock.patch("core.platform_event_comfort.OBSERVE_LOG",
+                        Path(self._tmp.name) / "observe.jsonl"):
+            self.assertIsNone(comfort_if_platform_event("退款成功通知", "348438542", "348438542"))
+            self.assertIsNone(comfort_if_platform_event("退款成功通知", "348438542", ""))
+            self.assertIsNone(comfort_if_platform_event("退款成功通知", "348438542", "system-1"))
 
     def test_daily_dedupe(self):
         """同买家同类别当天只发一次；不同类别互不影响。"""
         today = date.today().isoformat()
-        record_comfort("111", "222", "refund_done", today=today)
-        self.assertTrue(already_comforted_today("111", "222", "refund_done", today=today))
-        self.assertFalse(already_comforted_today("111", "222", "return_signed", today=today))
-        self.assertFalse(already_comforted_today("111", "333", "refund_done", today=today))
-        self.assertIsNone(comfort_if_platform_event("退款成功通知", "111", "222"))
-        self.assertTrue(comfort_if_platform_event("退款成功通知", "111", "444"))
+        with mock.patch("core.platform_event_comfort.LOG_PATH",
+                        Path(self._tmp.name) / "comfort.jsonl"), \
+             mock.patch("core.platform_event_comfort.OBSERVE_LOG",
+                        Path(self._tmp.name) / "observe.jsonl"):
+            record_comfort("111", "222", "refund_done", today=today)
+            self.assertTrue(already_comforted_today("111", "222", "refund_done", today=today))
+            self.assertFalse(already_comforted_today("111", "222", "return_signed", today=today))
+            self.assertFalse(already_comforted_today("111", "333", "refund_done", today=today))
+            self.assertIsNone(comfort_if_platform_event("退款成功通知", "111", "222"))
+            self.assertTrue(comfort_if_platform_event("退款成功通知", "111", "444"))
 
 
 if __name__ == "__main__":

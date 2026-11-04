@@ -4,6 +4,8 @@ import os
 import sys
 import unittest
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -62,6 +64,12 @@ class SharedNoticeTableTests(unittest.TestCase):
 
 
 class ComfortV2Tests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._comfort_log = Path(self._tmp.name) / "comfort.jsonl"
+        self._observe_log = Path(self._tmp.name) / "observe.jsonl"
+
     def test_new_categories(self):
         self.assertEqual(
             classify_platform_event("请尽快解决售后问题，避免平台介入退款"), "after_sales_urge")
@@ -81,8 +89,11 @@ class ComfortV2Tests(unittest.TestCase):
 
     def test_dedupe_still_works_for_new_categories(self):
         today = date.today().isoformat()
-        record_comfort("900", "901", "after_sales_urge", today=today)
-        self.assertIsNone(comfort_if_platform_event("请尽快解决售后问题，避免平台介入退款", "900", "901"))
+        with mock.patch("core.platform_event_comfort.LOG_PATH", self._comfort_log), \
+             mock.patch("core.platform_event_comfort.OBSERVE_LOG", self._observe_log):
+            record_comfort("900", "901", "after_sales_urge", today=today)
+            self.assertIsNone(
+                comfort_if_platform_event("请尽快解决售后问题，避免平台介入退款", "900", "901"))
 
 
 if __name__ == "__main__":
