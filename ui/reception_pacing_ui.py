@@ -11,7 +11,8 @@ Two independent groups live here:
 Both are fail-closed. A group that cannot be read keeps its conservative
 behaviour and tells the operator instead of silently switching protection off.
 """
-from PyQt6.QtWidgets import QFrame, QVBoxLayout, QFormLayout, QComboBox, QSpinBox, QPlainTextEdit
+from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QFormLayout, QComboBox,
+                             QSpinBox, QPlainTextEdit, QScrollArea, QWidget, QLayout, QPushButton)
 from qfluentwidgets import (SubtitleLabel, CaptionLabel, CheckBox, PrimaryPushButton,
                             InfoBar, InfoBarPosition)
 
@@ -19,7 +20,7 @@ from core.auto_reply_policy import AutoReplyPolicyError, load_handoff_policy, sa
 from core.reception_reply_timing import (DEFAULT_TIMING, MAX_DELAY_SECONDS, MAX_FALLBACK_CHARS,
                                          MAX_HUMAN_WAIT_SECONDS, MAX_TIMEOUT_SECONDS,
                                          MIN_HUMAN_WAIT_SECONDS, MIN_TIMEOUT_SECONDS,
-                                         ReceptionReplyTimingStore)
+                                         ReceptionReplyTimingStore, ReceptionReplyTimingError)
 
 
 class ReceptionPacingUI(QFrame):
@@ -28,18 +29,43 @@ class ReceptionPacingUI(QFrame):
         self.config_store = config_store
         self.store = timing_store if timing_store is not None else ReceptionReplyTimingStore()
         self.shop_lister = shop_lister
+        self._handoff_load_failed = False
+        self._timing_load_failed = False
         self.setObjectName("回复节奏")
-        root = QVBoxLayout(self)
-        root.setContentsMargins(32, 26, 32, 26)
-        root.setSpacing(14)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.settings_scroll = QScrollArea(self)
+        self.settings_scroll.setWidgetResizable(True)
+        self.settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        content.setObjectName("pacing-content")
+        self.settings_scroll.setWidget(content)
+        outer.addWidget(self.settings_scroll, 1)
+        root = QVBoxLayout(content)
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(12)
+        root.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.setStyleSheet("""
+            QFrame#回复节奏, QWidget#pacing-content { background:#F5F7FA; color:#2C3E50; }
+            QComboBox, QSpinBox, QPlainTextEdit { background:#FFFFFF; color:#2C3E50;
+                border:1px solid #E4E7ED; border-radius:4px; padding:6px; }
+        """)
 
         root.addWidget(SubtitleLabel("高风险转人工"))
-        root.addWidget(CaptionLabel("命中后不自动发送，只保留草稿待人工处理；不会执行任何平台转接，"
-                                    "回复中也不会声称已转人工。"))
+        risk_note = CaptionLabel("命中后不自动发送，只保留草稿待人工处理；不会执行任何平台转接，"
+                                 "回复中也不会声称已转人工。")
+        risk_note.setWordWrap(True)
+        root.addWidget(risk_note)
         risk_form = QFormLayout()
-        self.risk_check = CheckBox("高风险消息转人工（投诉、举报、假货、维权、起诉等）")
+        risk_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.risk_check = CheckBox("高风险消息转人工")
+        self.risk_check.setAccessibleName("高风险消息转人工（投诉、举报、假货、维权、起诉等）")
+        self.risk_check.setToolTip("投诉、举报、假货、维权、起诉等")
         self.risk_check.setChecked(True)
         risk_form.addRow("高风险", self.risk_check)
+        risk_examples = CaptionLabel("例如：投诉、举报、假货、维权、起诉等")
+        risk_examples.setWordWrap(True)
+        risk_form.addRow("", risk_examples)
         self.risk_words = QPlainTextEdit()
         self.risk_words.setPlaceholderText("可选，每行一个追加风险词；普通退款、退货不在默认词表内")
         self.risk_words.setMaximumHeight(84)
@@ -47,8 +73,12 @@ class ReceptionPacingUI(QFrame):
         root.addLayout(risk_form)
 
         root.addWidget(SubtitleLabel("回复节奏"))
-        root.addWidget(CaptionLabel("按已核验店铺配置。默认关闭，关闭时保持当前的即时回复行为。"))
+        pacing_note = CaptionLabel("按已核验店铺配置。默认关闭，关闭时保持当前的即时回复行为。")
+        pacing_note.setWordWrap(True)
+        root.addWidget(pacing_note)
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.shop_combo = QComboBox()
         form.addRow("店铺", self.shop_combo)
         self.enabled_check = CheckBox("启用节奏控制（人工优先等待 + 拟人延时）")
@@ -79,10 +109,17 @@ class ReceptionPacingUI(QFrame):
 
         self.status = CaptionLabel("")
         self.status.setWordWrap(True)
-        root.addWidget(self.status)
+        footer = QHBoxLayout()
+        footer.setContentsMargins(24, 8, 24, 12)
+        footer.addWidget(self.status, 1)
+        self.reload_button = QPushButton("重读（放弃修改）")
+        self.reload_button.setToolTip("重新读取配置会丢弃本页未保存的修改")
+        self.reload_button.clicked.connect(self.load_settings)
+        footer.addWidget(self.reload_button)
         self.save_button = PrimaryPushButton("保存设置")
         self.save_button.clicked.connect(self.save)
-        root.addWidget(self.save_button)
+        footer.addWidget(self.save_button)
+        outer.addLayout(footer)
         self.shop_combo.currentIndexChanged.connect(self._shop_changed)
         root.addStretch(1)
         self._load_shops()
@@ -125,22 +162,29 @@ class ReceptionPacingUI(QFrame):
         try:
             policy = load_handoff_policy(config_store=self.config_store)
         except AutoReplyPolicyError as exc:
+            self._handoff_load_failed = True
             self.risk_check.setChecked(True)
             self.risk_check.setEnabled(False)
             self.status.setText(str(exc))
+            self._update_save_availability()
             return False
+        self._handoff_load_failed = False
+        self.risk_check.setEnabled(True)
         self.risk_check.setChecked(policy["risk_handoff"] is True)
         self.risk_words.setPlainText("\n".join(policy["risk_words"]))
+        self._update_save_availability()
         return True
 
     def load_timing(self):
         shop = self._current_shop()
         values = dict(DEFAULT_TIMING)
+        self._timing_load_failed = False
         if shop is not None:
             try:
                 values = self.store.get(shop[0], shop[1])
             except ReceptionReplyTimingError:
                 values = dict(DEFAULT_TIMING)
+                self._timing_load_failed = True
         self.enabled_check.setChecked(values["enabled"] is True)
         self.human_wait.setValue(int(values["human_wait_seconds"]))
         self.first_delay.setValue(int(values["first_reply_delay_seconds"]))
@@ -148,12 +192,27 @@ class ReceptionPacingUI(QFrame):
         self.fallback_check.setChecked(values["timeout_fallback_enabled"] is True)
         self.fallback_seconds.setValue(int(values["timeout_fallback_seconds"]))
         self.fallback_text.setPlainText(values["fallback_text"])
-        if shop is None:
+        if self._timing_load_failed:
+            self.status.setText("店铺节奏设置读取失败，暂不能保存；请检查后重新读取。")
+        elif self._handoff_load_failed:
+            self.status.setText("高风险设置读取失败，暂不能保存；请检查后重新读取。")
+        elif shop is None:
             self.status.setText("未选择已核验店铺；节奏设置需要先选择店铺。")
-        return True
+        else:
+            self.status.clear()
+        self._update_save_availability()
+        return not self._timing_load_failed
+
+    def _update_save_availability(self):
+        failed = self._handoff_load_failed or self._timing_load_failed
+        self.save_button.setEnabled(not failed)
+        self.reload_button.setVisible(failed)
 
     # ---- saving ----------------------------------------------------------
     def save(self):
+        if self._handoff_load_failed or self._timing_load_failed:
+            self.status.setText("配置读取失败，暂不能保存；请检查后重新读取。")
+            return False
         try:
             save_handoff_policy(risk_handoff=self.risk_check.isChecked(),
                                 risk_words=[line.strip() for line in

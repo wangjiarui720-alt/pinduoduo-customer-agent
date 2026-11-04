@@ -132,3 +132,15 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - `scripts/preview_integrated_workbench.py` 离线预览退出码 0，平台操作 0；`temp/codex_strategy_table_preview.py` 验证 960×600 下总览与编辑导航、草稿保留且规则文件无写入。截图为 `temp/onedesk-rea/integrated-rules-preview.png`、`strategy-overview-compact.png` 和 `strategy-edit-compact.png`。
 - 知识库 offscreen 冒烟通过；交付自检 FAIL 0 / WARN 2（250 条商品知识空壳及 1 条案例待内容侧核实）。没有修改服务层、数据库结构或 DeepSeek/JEV 调用，没有真实发送验收。
 - 该页当前按参考结构对齐，仍保留项目特有的安全提示与范围控制；与 OneDesk 的所有 DPI、交互细节及其他页面尚未完成 1:1 核验。
+
+## 第十轮：回复节奏与兜底设置的紧凑布局
+
+- 对照 `resources/onedesk_ref/images_guide_current_ai.png` 和 `images_guide_current_fallback.png`：保留现有高风险转人工、店铺级节奏与兜底字段及其原说明；内容改为可滚动、保存栏固定。未把参考图的全局规则假冒为已实现功能。
+- 480×525 的离线截图为 `temp/pacing-compact-top.png` 和 `temp/pacing-compact-bottom.png`。风险词例子换行，保存按钮可见；滚动不清空已输入内容，不自动保存或开启接待。
+- 修复 UI 中缺少 `ReceptionReplyTimingError` 导入的问题。遇到服务明确抛出的节奏配置错误，或高风险配置读取失败时，界面标明失败并禁止保存，允许用户选择“重读（放弃修改）”；验证恢复后才重新启用保存。没有改变服务签名、发送守卫或 JEV 模式。
+- 最终核心回归 `run_regression.py --changed ui.reception_pacing_ui`：16 模块、260 用例、失败 0。随后只增加成功保存接口范围测试，未更改生产代码；`tests.test_reception_pacing_visual` 与 `tests.test_reception_reply_timing` 独立复跑 14 项通过，覆盖小窗口、草稿、失败后禁存与重试、成功保存的店铺身份和字段。
+- 离线 `temp/codex_pacing_preview.py` 使用模拟服务、无配置写入。知识库 offscreen 冒烟通过；交付自检 FAIL 0 / WARN 2（250 条商品知识空壳与一条案例质量，内容侧核查）。
+
+### 留给内容侧的服务依赖问题
+
+`core/reception_reply_timing.py::ReceptionReplyTimingStore.get()` 遇到 `_read()` 的 `ReceptionReplyTimingError` 会返回 `DEFAULT_TIMING`，与“该店没有配置”不可区分；因此本轮 UI 的禁存提示只能处理实际向外抛出的异常，不能判断此静默回退。建议内容侧评估在不改变既有 `get` 签名和默认语义的前提下增加可区分读取失败的公开只读状态接口；UI 后续接入。未修改该服务或声称此情形已经修复。
