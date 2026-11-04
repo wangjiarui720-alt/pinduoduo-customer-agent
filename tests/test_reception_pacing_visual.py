@@ -56,6 +56,36 @@ class ReceptionPacingVisualTests(unittest.TestCase):
         self.store.save.assert_not_called()
         self.save_handoff.assert_not_called()
 
+    def test_wide_settings_keep_controls_bounded_and_drafts_unchanged(self):
+        self.page.resize(1100, 780)
+        self.page.show()
+        self.page.risk_words.setPlainText('未保存风险词')
+        self.page.human_wait.setValue(32)
+        self.app.processEvents()
+        self.assertLessEqual(self.page.shop_combo.width(), 340)
+        for control in (self.page.human_wait, self.page.first_delay,
+                        self.page.followup_delay, self.page.fallback_seconds):
+            self.assertLessEqual(control.width(), 160)
+        self.page.resize(480, 525)
+        self.app.processEvents()
+        self.assertEqual(self.page.risk_words.toPlainText(), '未保存风险词')
+        self.assertEqual(self.page.human_wait.value(), 32)
+        self.store.save.assert_not_called()
+        self.save_handoff.assert_not_called()
+
+    def test_bounded_shop_name_remains_available_in_tooltip(self):
+        self.page.shop_lister = lambda: [
+            {'platform': 'douyin', 'shop_id': 'one', 'display_name': '演示店铺名称很长' * 8},
+            {'platform': 'pinduoduo', 'shop_id': 'two', 'display_name': '另一个演示店铺'},
+        ]
+        self.page._load_shops()
+        self.assertEqual(self.page.shop_combo.toolTip(), self.page.shop_combo.itemText(0))
+        self.page.shop_combo.setCurrentIndex(1)
+        self.assertEqual(self.page.shop_combo.toolTip(), self.page.shop_combo.itemText(1))
+        self.assertEqual(self.page.shop_combo.currentData(), ('pinduoduo', 'two'))
+        self.store.save.assert_not_called()
+        self.save_handoff.assert_not_called()
+
     def test_timing_read_error_disables_save_until_explicit_retry_succeeds(self):
         self.store.get.side_effect = ReceptionReplyTimingError('模拟读取失败')
         self.assertFalse(self.page.load_timing())

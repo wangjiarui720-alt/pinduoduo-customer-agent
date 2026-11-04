@@ -201,3 +201,11 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 ### 留给 CodeBuddy 核查：订单状态跨端竞态
 
 `ui/review_recovery_ui.py` 发起订单 A 的查询后，如果同任务订单号在查询结束前由另一操作保存为 B，`_on_order_status` 仍按 task_id 调用 `update_review_task` 写入 A 的状态；该服务没有 task_id + 订单号的原子条件。当前界面的订单号提示无法保护数据库或阻止其他进程更新。建议内容侧增加按任务、订单号及需要时版本校验的原子更新接口，并覆盖查询中改绑、跨端写入及延迟回调；本轮不改其业务路径，不声称竞态已修复。
+
+## 第十六轮：设置页与说明页的紧凑布局
+
+- 对照 `resources/onedesk_ref/images_guide_current_ai.png` 和 `images_guide_current_fallback.png`，回复节奏页改为白色画布、分区细线和宽屏有限宽的店铺及时间控件；完整店名可从选择框提示查看，切换时保持对应平台和店铺 ID。保留风险说明、当前店铺粒度、读写/失败状态、滚动及固定保存栏；没有新增参考图中尚未实现的全局兜底能力。离线预览 `temp/pacing-white-compact-top.png` 与 `temp/pacing-white-wide-top.png`。
+- 使用说明页 400×300 时原目录按钮挤压、末行越界，正文过窄；现窄窗口使用下拉目录，宽而矮的窗口目录可滚动。保留六章节与返回信号，并实测目录跳转使正文滚动。离线截图 `temp/help-before-400.png` 为修复后界面（文件名沿用探针）。
+- 状态回归继续只读核查：`tests/test_reception_store_wiring.py` 的合成 Source 缺少 `metadata()`，当前界面按异常显示“消息接收状态暂不可读取”；项目中的消息源实现有该接口。拼多多契约测试的模拟对象缺少 `_refresh_risk_review_badge`；现有“本店自动接待”文字与测试的“全店自动接待”预期不同。以上只定位了部分测试契约差异，不代表真实平台接待正常，也不移除状态保护；其余失败仍需接待负责人核查。
+- 没有修改接待状态业务、数据库、DeepSeek/JEV、登录或发送；CodeBuddy 正在修改的主导航和店铺管理文件保持原样。交付自检 FAIL 0 / WARN 2，知识库四页签及搜索/ID 隔离冒烟通过；尚无本轮真实平台验收。
+- `run_regression.py --changed ui.reception_help,ui.reception_pacing_ui` 为 17 模块、265 用例、失败 0；此后补充长店名提示，`tests.test_reception_help_compact`、`tests.test_reception_pacing_visual` 和 `tests.test_reception_reply_timing` 共 19 项重新通过。此前涉及接待状态的 5 个失败模块未在本轮声明修复，此次局部回归不能替代完整接待验收。

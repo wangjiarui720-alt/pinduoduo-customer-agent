@@ -11,6 +11,7 @@ Two independent groups live here:
 Both are fail-closed. A group that cannot be read keeps its conservative
 behaviour and tells the operator instead of silently switching protection off.
 """
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QFormLayout, QComboBox,
                              QSpinBox, QPlainTextEdit, QScrollArea, QWidget, QLayout, QPushButton)
 from qfluentwidgets import (SubtitleLabel, CaptionLabel, CheckBox, PrimaryPushButton,
@@ -46,12 +47,16 @@ class ReceptionPacingUI(QFrame):
         root.setSpacing(12)
         root.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.setStyleSheet("""
-            QFrame#回复节奏, QWidget#pacing-content { background:#F5F7FA; color:#2C3E50; }
+            QFrame#回复节奏, QWidget#pacing-content { background:#FFFFFF; color:#19365B; }
+            QFrame#pacing-separator { background:#E6ECF4; border:0; }
+            QLabel#pacing-section-title { color:#172D4D; }
             QComboBox, QSpinBox, QPlainTextEdit { background:#FFFFFF; color:#2C3E50;
                 border:1px solid #E4E7ED; border-radius:4px; padding:6px; }
         """)
 
-        root.addWidget(SubtitleLabel("高风险复核"))
+        risk_title = SubtitleLabel("高风险复核")
+        risk_title.setObjectName("pacing-section-title")
+        root.addWidget(risk_title)
         self.risk_note = CaptionLabel("原生接待中，命中风险信号且符合发送条件时，可能先自动回复，"
                                       "再尝试生成待复核记录。与转人工规则同时命中的处理仍待核查；"
                                       "此设置不会执行平台转接。")
@@ -73,7 +78,13 @@ class ReceptionPacingUI(QFrame):
         risk_form.addRow("追加风险词", self.risk_words)
         root.addLayout(risk_form)
 
-        root.addWidget(SubtitleLabel("回复节奏"))
+        separator = QFrame()
+        separator.setObjectName("pacing-separator")
+        separator.setFixedHeight(1)
+        root.addWidget(separator)
+        pacing_title = SubtitleLabel("回复节奏")
+        pacing_title.setObjectName("pacing-section-title")
+        root.addWidget(pacing_title)
         pacing_note = CaptionLabel("按已核验店铺配置。默认关闭，关闭时保持当前的即时回复行为。")
         pacing_note.setWordWrap(True)
         root.addWidget(pacing_note)
@@ -81,24 +92,29 @@ class ReceptionPacingUI(QFrame):
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.shop_combo = QComboBox()
+        self.shop_combo.setMaximumWidth(340)
         form.addRow("店铺", self.shop_combo)
         self.enabled_check = CheckBox("启用节奏控制（人工优先等待 + 拟人延时）")
         form.addRow("节奏控制", self.enabled_check)
         self.human_wait = QSpinBox()
+        self.human_wait.setMaximumWidth(160)
         self.human_wait.setRange(MIN_HUMAN_WAIT_SECONDS, MAX_HUMAN_WAIT_SECONDS)
         self.human_wait.setSuffix(" 秒")
         form.addRow("人工优先等待", self.human_wait)
         self.first_delay = QSpinBox()
+        self.first_delay.setMaximumWidth(160)
         self.first_delay.setRange(0, MAX_DELAY_SECONDS)
         self.first_delay.setSuffix(" 秒")
         form.addRow("首问延时", self.first_delay)
         self.followup_delay = QSpinBox()
+        self.followup_delay.setMaximumWidth(160)
         self.followup_delay.setRange(0, MAX_DELAY_SECONDS)
         self.followup_delay.setSuffix(" 秒")
         form.addRow("追问延时", self.followup_delay)
         self.fallback_check = CheckBox("未答超时后发送兜底回复（每条消息最多一次）")
         form.addRow("超时兜底", self.fallback_check)
         self.fallback_seconds = QSpinBox()
+        self.fallback_seconds.setMaximumWidth(160)
         self.fallback_seconds.setRange(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
         self.fallback_seconds.setSuffix(" 秒")
         form.addRow("未答超时", self.fallback_seconds)
@@ -145,13 +161,16 @@ class ReceptionPacingUI(QFrame):
                 continue
             name = str(shop.get("display_name") or shop_id)
             self.shop_combo.addItem(f"{name}（{platform}）", (platform, shop_id))
+            self.shop_combo.setItemData(self.shop_combo.count() - 1, f"{name}（{platform}）", Qt.ItemDataRole.ToolTipRole)
         self.shop_combo.blockSignals(False)
+        self.shop_combo.setToolTip(self.shop_combo.currentText())
 
     def _current_shop(self):
         data = self.shop_combo.currentData()
         return data if isinstance(data, tuple) and len(data) == 2 else None
 
     def _shop_changed(self):
+        self.shop_combo.setToolTip(self.shop_combo.currentText())
         self.load_timing()
 
     # ---- loading ---------------------------------------------------------

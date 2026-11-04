@@ -1,6 +1,7 @@
 """Local help for implemented reception features; no network or account access."""
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QFrame, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QTextBrowser
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QFrame, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QTextBrowser, QComboBox, QScrollArea, QWidget
 from ui.reception_visual import PALETTE
 
 
@@ -25,14 +26,28 @@ class ReceptionHelpUI(QFrame):
         root.setContentsMargins(24, 20, 24, 20)
         header = QHBoxLayout()
         title = QLabel("使用说明书 · 从店铺登录到日常接待")
+        title.setWordWrap(True)
         title.setStyleSheet("font-size:16px;font-weight:600;color:#2C3E50")
         header.addWidget(title, 1)
-        back = QPushButton("返回聊天")
-        back.clicked.connect(self.return_requested.emit)
-        header.addWidget(back)
+        self.back_button = QPushButton("返回聊天")
+        self.back_button.clicked.connect(self.return_requested.emit)
+        header.addWidget(self.back_button)
         root.addLayout(header)
+        self.compact_directory = QComboBox()
+        self.compact_directory.setAccessibleName("使用说明快速目录")
+        self.compact_directory.addItems([f"{i + 1:02d}  {name}" for i, (name, _) in enumerate(SECTIONS)])
+        self.compact_directory.activated.connect(lambda index: self.document.scrollToAnchor(f"chapter-{index}"))
+        root.addWidget(self.compact_directory)
         body = QHBoxLayout()
-        directory = QVBoxLayout()
+        self.directory_scroll = QScrollArea()
+        self.directory_scroll.setWidgetResizable(True)
+        self.directory_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.directory_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.directory_scroll.setMaximumWidth(200)
+        directory_widget = QWidget()
+        self.directory_scroll.setWidget(directory_widget)
+        directory = QVBoxLayout(directory_widget)
+        directory.setContentsMargins(0, 0, 0, 0)
         directory.addWidget(QLabel("快速目录"))
         self.document = QTextBrowser()
         self.document.setOpenExternalLinks(False)
@@ -46,7 +61,17 @@ class ReceptionHelpUI(QFrame):
             directory.addWidget(button)
             content.append(f'<h2 id="{key}" style="font-size:16px">{index + 1:02d} {name}</h2><p>{text}</p><br>')
         directory.addStretch(1)
-        body.addLayout(directory)
+        body.addWidget(self.directory_scroll)
         body.addWidget(self.document, 1)
         root.addLayout(body, 1)
         self.document.setHtml("".join(content))
+        self._update_directory_layout()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_directory_layout()
+
+    def _update_directory_layout(self):
+        compact = self.width() < 640
+        self.directory_scroll.setVisible(not compact)
+        self.compact_directory.setVisible(compact)
