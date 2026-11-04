@@ -333,14 +333,15 @@ class BaseRuleEditDialog(QDialog):
         self.scenario_edit = QLineEdit(self.rule.scenario or "")
         layout.addWidget(self.scenario_edit)
 
-        layout.addWidget(QLabel("买家问法（用 | 分隔，命中任意一个就会注入这条规则）:"))
+        layout.addWidget(QLabel("买家问法（用 | 分隔）:"))
         self.aliases_edit = QTextEdit()
         self.aliases_edit.setFixedHeight(90)
         self.aliases_edit.setPlainText(self.rule.aliases or "")
         self.aliases_edit.setPlaceholderText("例如：掉色|破损|破洞|脱线|起球|瑕疵")
         layout.addWidget(self.aliases_edit)
 
-        layout.addWidget(QLabel("处理口径（直接写进提示词，模型照这个处理）:"))
+        layout.addWidget(QLabel("处理口径:"))
+        layout.addWidget(QLabel("可使用 {发货地}、{默认快递}、{发货时效}；从店铺六步配置读取，缺少被引用的事实时跳过本条规则。"))
         self.answer_edit = QTextEdit()
         self.answer_edit.setPlainText(self.rule.answer or "")
         layout.addWidget(self.answer_edit)
@@ -898,8 +899,8 @@ class KnowledgeUI(QWidget):
         layout.setSpacing(8)
 
         toolbar = QHBoxLayout()
-        hint = QLabel("不分店铺，所有店铺生效：买家的问法命中「买家问法」里的任意一个，"
-                      "这条处理口径就会写进提示词。双击一行可编辑，改完下一条消息立即生效。")
+        hint = QLabel("通用规则由所有店铺共享，双击一行编辑。支持 {发货地}、{默认快递}、{发货时效}："
+                      "按各店六步配置替换；缺少被引用的事实时跳过本条规则。")
         hint.setWordWrap(True)
         toolbar.addWidget(hint, 1)
         self.base_rules_refresh_btn = PushButton("刷新")

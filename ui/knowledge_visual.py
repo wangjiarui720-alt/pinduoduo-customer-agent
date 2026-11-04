@@ -3,10 +3,10 @@
 Palette: docs/ONEDESK_UI_RESOURCE_CONTRACT_20261026.json.
 Reference: resources/onedesk_ref/images_guide_current_products.png.
 """
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QEvent
 from PyQt6.QtGui import QFont
 from qfluentwidgets import PrimaryPushButton
-from PyQt6.QtWidgets import QDialogButtonBox, QLabel, QTextEdit
+from PyQt6.QtWidgets import QDialogButtonBox, QLabel, QTextEdit, QAbstractItemView
 
 
 KNOWLEDGE_QSS = """
@@ -89,6 +89,31 @@ def apply_knowledge_dialog(dialog):
             cancel.setText("取消")
 
 
+class KnowledgeEmptyHint(QLabel):
+    """Presentation driven only by the existing table model; no extra query."""
+    def __init__(self, table, text):
+        super().__init__(text, table.viewport())
+        self.table = table
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setWordWrap(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setStyleSheet("color:#7F8C8D; background:transparent; font-size:14px;")
+        table.viewport().installEventFilter(self)
+        model = table.model()
+        for signal in (model.rowsInserted, model.rowsRemoved, model.modelReset):
+            signal.connect(self.update_hint)
+        self.update_hint()
+
+    def update_hint(self, *_args):
+        self.setGeometry(self.table.viewport().rect().adjusted(16, 8, -16, -8))
+        self.setVisible(self.table.rowCount() == 0)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize:
+            self.update_hint()
+        return super().eventFilter(watched, event)
+
+
 def apply_knowledge_visual(page):
     """Style the existing controls without replacing their signals or models."""
     page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -112,6 +137,16 @@ def apply_knowledge_visual(page):
         table.setShowGrid(False)
         table.setAlternatingRowColors(False)
         table.horizontalHeader().setMinimumHeight(38)
+        table.horizontalHeader().setMinimumSectionSize(80)
+        # Edits must use the existing dialogs/services, never transient cell text.
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    for table, message in (
+        (page.product_table, "暂无可显示的产品知识\n选择店铺后，可同步产品知识"),
+        (page.cs_table, "暂无可显示的案例\n可调整搜索或标签筛选，也可添加、导入案例"),
+        (page.scene_product_table, "暂无可显示的商品\n请先选择店铺，或调整商品搜索条件"),
+        (page.base_rules_table, "暂无可显示的通用规则\n可点击刷新重新读取"),
+    ):
+        table.empty_hint = KnowledgeEmptyHint(table, message)
     page.cs_hint_label.setObjectName("knowledge-count")
     page.cs_hint_label.setStyleSheet("")
     page.cs_hint_label.setWordWrap(True)
