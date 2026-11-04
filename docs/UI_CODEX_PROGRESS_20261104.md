@@ -26,7 +26,7 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 
 ## 尚未验收
 
-### 最终回归状态
+### 第一轮回归状态（已由下方第二轮结果取代）
 
 `python -X utf8 scripts/run_regression.py --changed ui.Knowledge_ui,ui.knowledge_visual,ui.main_ui`：20 模块、287 用例，18 模块通过、2 模块失败。导航模块复跑通过，隔离冒烟通过；交付自检复跑仍为 FAIL 0 / WARN 2。不是全绿交付。
 
@@ -35,3 +35,23 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 不改这两项测试或服务，避免与 CodeBuddy 并发修改范围交叉。全部绿灯前不能标记完成交付。
 
 本轮不是全软件 1:1 完成：主框架、全部配置页、弹窗及不同 DPI 下的 OneDesk 双向截图仍待逐页核验。知识库四页签是项目保留契约，不冒称参考软件具有同样四页签。没有重启或开启正式接待，没有真实发送验收。
+
+## 第二轮：配置导航与紧凑窗口交付增量
+
+- 恢复 OneDesk 配置页 200px 导航，接待页隐藏导航释放聊天宽度；共用店铺栏不重建。
+- 顶栏按钮使用 14px 字号，减少间距；不改窗口尺寸与任何接待开关。
+- 店铺 AI 配置表单改为可滚动内容，店铺选择与工具分行、操作按钮分行，文本编辑器保留可用高度。960×600 下可通过滚动访问内容，草稿不丢失；极窄配置区域保留水平滚动。
+- 修复旧测试夹具与当前架构不一致：检查 `_load_views` 中的 legacy 初始化且确认调用路径；关闭测试补齐启动定时器并验证任务停止发生在接受关闭之前。没有删除或跳过测试，没有降低禁用旧自动发送器的断言。
+- 导航断言按参照调整为配置页可见、接待页隐藏，保留文本宽度、图标、窗口尺寸、关闭延迟等断言；增加延时启动不得抢走已选配置页的回归。
+
+### 已验证结果
+
+- `scripts/run_regression.py --changed ui.Knowledge_ui,ui.knowledge_visual,ui.main_ui,ui.reception_shop_settings`：22 模块、316 用例、失败 0。
+- 随后补充的 `test_compact_form_can_scroll_without_saving_or_losing_draft` 单独通过（1 项），没有再改生产代码。
+- `scripts/verify_delivery.py`：10 项、FAIL 0、WARN 1（250 条商品知识空壳，内容侧待处理）。同期内容侧已处理案例警告；不是 UI 修改成果。
+- `scripts/preview_integrated_workbench.py` 完整退出码 0，平台操作 0；覆盖主框架、店铺管理、策略页、AI配置、六步向导、复制弹窗。预览含合成平台页面，不能当作真实业务验收。
+- `temp/codex_settings_compact.py` 通过：960×600 窗口、480×525 配置页可滚动，未保存草稿保留，无模型或平台调用。截图 `temp/onedesk-rea/settings-compact-scroll.png`。
+
+### 可交接与未完成范围
+
+本次增量可以交给 CodeBuddy 合并/运行验证；没有修改服务层与模型 API。仍未完成所有 OneDesk 页面、弹窗及字体/DPI 的逐像素双向比较，因此不标记“全软件 1:1 可交付”。后续按模块继续对照真实参考界面，禁止把本地回归通过当作生产自动回复送达。

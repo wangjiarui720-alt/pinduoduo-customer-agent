@@ -160,7 +160,7 @@ class VutideTitleBar(FluentTitleBar):
         shortcuts = QWidget(self)
         shortcut_layout = QHBoxLayout(shortcuts)
         shortcut_layout.setContentsMargins(0, 0, 0, 0)
-        shortcut_layout.setSpacing(24)
+        shortcut_layout.setSpacing(8)
         self.shortcut_buttons = {}
         button_style = """
             QPushButton {
@@ -187,9 +187,12 @@ class VutideTitleBar(FluentTitleBar):
         for key, text in (("settings", "通用设置"), ("ai_management", "AI配置"), ("help", "使用说明书"), ("contact", "联系客服")):
             button = PushButton(text, shortcuts)
             button.setObjectName("shell-shortcut-" + key)
-            button.setFont(preferred_font(10))
+            font = preferred_font(10)
+            font.setPixelSize(14)
+            button.setFont(font)
+            button.setStyleSheet(button_style)
             button.setFixedHeight(38)
-            button.setMinimumWidth(96)
+            button.setMinimumWidth(88)
             button.setFlat(True)
             button.setEnabled(False)
             button.clicked.connect(lambda checked=False, route=key: parent.open_tool(route))
@@ -527,11 +530,10 @@ class MainWindow(FluentWindow):
         self._tune_navigation_colors()
 
     def _sync_shell_navigation(self, _index=None):
-        """始终隐藏左侧导航栏，配置入口通过顶部按钮访问。"""
+        """参考配置页显示 200px 导航，接待页将空间留给原生聊天。"""
         reception = getattr(self, "native_reception_view", None)
         reception_selected = reception is not None and self.stackedWidget.currentWidget() is reception
-        # 始终隐藏左侧AI配置侧边栏
-        self.navigationInterface.setVisible(False)
+        self.navigationInterface.setVisible(reception is not None and not reception_selected)
         heading = getattr(self, "configuration_heading", None)
         if heading is not None:
             current = self.stackedWidget.currentWidget()

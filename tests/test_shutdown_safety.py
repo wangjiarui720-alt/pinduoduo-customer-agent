@@ -44,11 +44,14 @@ class ShutdownSafetyTests(unittest.TestCase):
         self.assertEqual(manager.running_accounts, {})
 
     def test_main_window_close_stops_reply_manager_before_accepting(self):
-        target = SimpleNamespace(logger=Mock())
+        target = SimpleNamespace(logger=Mock(), _startup_timer=Mock())
         event = Mock()
         with patch("ui.auto_reply.manager.auto_reply_manager") as manager:
+            manager.stop_all.side_effect = lambda: self.assertFalse(event.accept.called)
             MainWindow.closeEvent(target, event)
 
+        target._startup_timer.stop.assert_called_once_with()
+        self.assertTrue(target._closing)
         manager.stop_all.assert_called_once_with()
         event.accept.assert_called_once_with()
 

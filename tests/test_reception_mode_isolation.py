@@ -120,14 +120,19 @@ class ReceptionModeIsolationTests(unittest.TestCase):
         main = ast.parse((ROOT / "ui/main_ui.py").read_text(encoding="utf-8-sig"))
         lazy = next(node for node in ast.walk(main)
                     if isinstance(node, ast.FunctionDef) and node.name == "lazy_load_views")
-        initializers = [node for node in ast.walk(lazy) if isinstance(node, ast.Call)
+        loader = next(node for node in ast.walk(main)
+                      if isinstance(node, ast.FunctionDef) and node.name == "_load_views")
+        self.assertTrue(any(isinstance(node, ast.Call) and
+                            isinstance(node.func, ast.Attribute) and node.func.attr == "_load_views"
+                            for node in ast.walk(lazy)))
+        initializers = [node for node in ast.walk(loader) if isinstance(node, ast.Call)
                         and isinstance(node.func, ast.Name) and node.func.id == "AutoReplyUI"]
         self.assertEqual(len(initializers), 1)
         self.assertTrue(any(keyword.arg == "automatic_restore" and
                             isinstance(keyword.value, ast.Constant) and keyword.value.value is False
                             for keyword in initializers[0].keywords))
         self.assertFalse(any(isinstance(node, ast.Attribute) and node.attr == "start_all_silent"
-                             for node in ast.walk(lazy)))
+                             for method in (lazy, loader) for node in ast.walk(method)))
 
 
 if __name__ == "__main__":

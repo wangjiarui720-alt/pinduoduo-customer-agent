@@ -258,9 +258,8 @@ class MainNavigationTests(unittest.TestCase):
         self.assertEqual(window.titleBar.height(), 75)
         self.assertEqual(window.titleBar.geometry().x(), 0)
         self.assertEqual(window.titleBar.width(), window.width())
-        # 当前外壳是顶部按钮式：左侧导航栏始终隐藏（配置入口在标题栏），
-        # 内容区必须从 75px 标题栏之下开始，不能被标题栏盖住。
-        self.assertFalse(window.navigationInterface.isVisible())
+        # 配置导航可见，内容从 75px 标题栏之下开始，不能被盖住。
+        self.assertTrue(window.navigationInterface.isVisible())
         self.assertGreaterEqual(window.stackedWidget.y(), 75)
         self.assertFalse(hasattr(window, "_sidebar_background"))
         self.assertFalse(hasattr(window, "_workbench_background"))
@@ -281,15 +280,16 @@ class MainNavigationTests(unittest.TestCase):
                 window.resize(width, 800)
                 window.switchTo(window.knowledge_view)
                 self.app.processEvents()
-                # 当前外壳不显示左侧导航栏，内容区始终占满窗口宽度。
-                self.assertTrue(window.navigationInterface.isHidden())
-                self.assertEqual(window.stackedWidget.x(), 0)
+                # OneDesk 配置页有 200px 导航，回接待后释放给聊天区域。
+                self.assertFalse(window.navigationInterface.isHidden())
+                self.assertEqual(window.navigationInterface.width(), 200)
+                self.assertGreaterEqual(window.stackedWidget.x(), 200)
                 management_width = window.stackedWidget.width()
                 window.switchTo(reception)
                 self.app.processEvents()
                 self.assertTrue(window.navigationInterface.isHidden())
                 self.assertEqual(window.stackedWidget.x(), 0)
-                self.assertGreaterEqual(window.stackedWidget.width(), management_width - 2)
+                self.assertGreaterEqual(window.stackedWidget.width(), management_width + 198)
                 self.assertEqual(window.titleBar.height(), 75)
                 self.assertIs(window.native_reception_view, reception)
         reception.pause_native_auto.assert_not_called()
@@ -330,8 +330,7 @@ class MainNavigationTests(unittest.TestCase):
             actions[page.objectName()].trigger()
             self.app.processEvents()
             self.assertIs(window.stackedWidget.currentWidget(), page)
-            # 左侧导航栏在当前外壳里始终隐藏，入口在标题栏按钮。
-            self.assertTrue(window.navigationInterface.isHidden())
+            self.assertEqual(window.navigationInterface.isHidden(), page is window.native_reception_view)
         actions[window.native_reception_view.objectName()].trigger()
         self.app.processEvents()
         self.assertTrue(window.navigationInterface.isHidden())
@@ -345,8 +344,16 @@ class MainNavigationTests(unittest.TestCase):
         window.switchTo(window.knowledge_view)
         with patch("ui.main_ui.TeachingTip.create") as create:
             window.titleBar.more_actions["contact_us"].trigger()
-        # 导航栏已隐藏，提示始终锚定到可见的标题栏按钮。
-        self.assertIs(create.call_args.kwargs["target"], window.titleBar.more_button)
+        self.assertIs(create.call_args.kwargs["target"], window.navigationInterface)
+
+    def test_delayed_startup_does_not_replace_selected_configuration_page(self):
+        window = self.window
+        window.switchTo(window.knowledge_view)
+        window._show_initial_reception()
+        QTest.qWait(600)
+        self.assertIs(window.stackedWidget.currentWidget(), window.knowledge_view)
+        self.assertFalse(window.navigationInterface.isHidden())
+        window.native_reception_view.pause_native_auto.assert_not_called()
 
     def test_close_pauses_and_defers_until_draft_or_disposal_completes(self):
         reception = self.window.native_reception_view

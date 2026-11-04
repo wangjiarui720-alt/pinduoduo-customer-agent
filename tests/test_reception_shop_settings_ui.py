@@ -65,6 +65,22 @@ class ReceptionShopSettingsUiTests(unittest.TestCase):
         self.host.auto_controller.set_enabled.assert_not_called()
         self.assertEqual(self.registry.path.read_bytes(), self.registry_before)
 
+    def test_compact_form_can_scroll_without_saving_or_losing_draft(self):
+        self.select(self.a)
+        self.ui.resize(480, 525)
+        self.ui.show()
+        self.ui.instructions_edit.setPlainText("尚未保存的店铺指令")
+        self.app.processEvents()
+        scroll = self.ui.settings_scroll
+        self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+        scroll.ensureWidgetVisible(self.ui.copy_button)
+        self.app.processEvents()
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), "尚未保存的店铺指令")
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.changed, [])
+        self.host.auto_controller.set_enabled.assert_not_called()
+        self.ui.hide()
+
     def test_basic_copy_preserves_other_shop_data_and_emits_only_target_scope(self):
         from core.reception_service_profile import DEFAULT_PROFILE
         self.select(self.a)
