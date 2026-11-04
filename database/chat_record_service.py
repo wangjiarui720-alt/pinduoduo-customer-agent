@@ -115,6 +115,17 @@ class ChatRecordService:
                 records = list(session.scalars(stmt))
             pairs: List[Dict[str, str]] = []
             processed: List[int] = []
+            # 平台事件文本（系统通知被记成 customer）不参与配对：它不是买家
+            # 提问，且会隔断「真实问题 → 人工兜底回复」的配对——事件夹在
+            # 中间时整对被拒出窗，人工答案学不到（人工介入率的反面损失）。
+            # 这里透明移除事件记录（标记已处理），让前后真实消息相邻配对。
+            scan: List[ChatRecord] = []
+            for rec in records:
+                if rec.role == "customer" and self._is_system_push_message(rec.content):
+                    processed.append(rec.id)
+                    continue
+                scan.append(rec)
+            records = scan
             i = 0
             while i < len(records):
                 current = records[i]

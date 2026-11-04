@@ -33,6 +33,26 @@ class ChatRecordServiceTest(unittest.TestCase):
     def tearDown(self):
         self.service.clear_records("shop_test")
 
+    def test_event_between_question_and_human_reply(self):
+        """平台事件夹在真问题与人工回复之间，人工答案仍被学到。
+
+        「退款成功通知」是平台通知不是买家提问；它插在 customer(问题)
+        与 assistant(人工兜底回复) 之间时应被透明移除，前后真实消息
+        正常配对——人工兜底回复必须进案例库（降人工介入率的学习闭环）。
+        """
+        add = self.service.add_record
+        self.assertTrue(add("shop_test", "测试店铺", "uid_ev", "customer", "这件衣服有货吗"))
+        self.assertTrue(add("shop_test", "测试店铺", "uid_ev", "customer", "退款成功通知"))
+        self.assertTrue(add("shop_test", "测试店铺", "uid_ev", "assistant",
+                            "有货的，现在下单当天就能给您发货"))
+        pairs, processed = self.service.consume_learnable_pairs("shop_test")
+        self.assertEqual(len(pairs), 1)
+        self.assertIn("有货", pairs[0]["question"])
+        self.assertIn("有货", pairs[0]["answer"])
+        # 成功配对的问答对带 record_ids 由调用方标记；事件记录随同轮出窗。
+        self.assertEqual(len(pairs[0]["record_ids"]), 2)
+        self.assertEqual(len(processed), 1)
+
     def test_add_and_list_records(self):
         self.assertTrue(
             self.service.add_record("shop_test", "测试店铺", "uid_1", "customer", "这件有货吗")
