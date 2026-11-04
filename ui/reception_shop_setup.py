@@ -2,8 +2,8 @@
 import copy
 import re
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtCore import Qt, QRectF
+from PyQt6.QtGui import QColor, QPalette, QPainter, QPen, QFont
 from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
     QSlider, QStackedWidget, QVBoxLayout, QWidget)
@@ -52,6 +52,54 @@ class _StyleStep(QWidget):
                                   else QBoxLayout.Direction.TopToBottom)
 
 
+class _SetupStepButton(QPushButton):
+    """Keyboard-accessible step, displaying a numbered circle and connector."""
+    def __init__(self, index, text, parent=None):
+        super().__init__(parent)
+        self.index, self.label, self.progress = index, text, 0
+        self.setCheckable(True)
+        self.setAccessibleName(f"第 {index + 1} 步：{text}")
+        self.setToolTip(text)
+        self.setMinimumWidth(96)
+        self.setFixedHeight(68)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_progress(self, index):
+        self.progress = index
+        self.setChecked(self.index == index)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        active = self.index <= self.progress
+        blue, muted = QColor('#4E6EF2'), QColor('#C8D3E2')
+        center_x, center_y = self.width() / 2, 22.0
+        painter.setPen(QPen(blue if self.index <= self.progress else muted, 1.5))
+        if self.index > 0:
+            painter.drawLine(QRectF(0, center_y, center_x - 15, 0).topLeft(),
+                             QRectF(0, center_y, center_x - 15, 0).topRight())
+        if self.index < 5:
+            painter.setPen(QPen(blue if self.index < self.progress else muted, 1.5))
+            painter.drawLine(QRectF(center_x + 15, center_y, self.width() - center_x - 15, 0).topLeft(),
+                             QRectF(center_x + 15, center_y, self.width() - center_x - 15, 0).topRight())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(blue if active else QColor('#E4E7ED'))
+        painter.drawEllipse(QRectF(center_x - 15, center_y - 15, 30, 30))
+        font = QFont(self.font()); font.setPixelSize(14); font.setBold(self.index == self.progress)
+        painter.setFont(font)
+        painter.setPen(QColor('#FFFFFF') if active else QColor('#52647D'))
+        painter.drawText(QRectF(center_x - 15, center_y - 15, 30, 30), Qt.AlignmentFlag.AlignCenter, str(self.index + 1))
+        font.setPixelSize(13); painter.setFont(font)
+        painter.setPen(blue if self.index == self.progress else QColor('#2C3E50'))
+        painter.drawText(QRectF(0, 43, self.width(), 22), Qt.AlignmentFlag.AlignCenter, self.label)
+        if self.hasFocus():
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor('#3A54CC'), 1, Qt.PenStyle.DashLine))
+            painter.drawRoundedRect(QRectF(2, 2, self.width() - 4, self.height() - 4), 4, 4)
+
+
 class ReceptionShopSetupDialog(QDialog):
     STEPS = ("引导界面", "客服风格", "物流设置", "发货政策", "售后政策", "完成设置")
 
@@ -90,21 +138,17 @@ class ReceptionShopSetupDialog(QDialog):
         shop.setTextFormat(Qt.TextFormat.PlainText)
         shop.setWordWrap(True)
         outer.addWidget(shop)
-        body = QHBoxLayout()
-        rail = QVBoxLayout()
+        rail = QHBoxLayout()
+        rail.setSpacing(0)
         self.step_buttons = []
         for index, text in enumerate(self.STEPS):
-            button = QPushButton(f"{index + 1}  {text}")
-            button.setCheckable(True)
-            button.setMinimumWidth(130)
+            button = _SetupStepButton(index, text)
             button.clicked.connect(lambda _=False, page=index: self.set_step(page))
             self.step_buttons.append(button)
             rail.addWidget(button)
-        rail.addStretch(1)
-        body.addLayout(rail)
+        outer.addLayout(rail)
         self.pages = QStackedWidget()
-        body.addWidget(self.pages, 1)
-        outer.addLayout(body, 1)
+        outer.addWidget(self.pages, 1)
         forms = []
         for title in self.STEPS:
             scroll = QScrollArea()
@@ -433,7 +477,7 @@ class ReceptionShopSetupDialog(QDialog):
             self.summary.setPlainText("客服风格：" + self.style_combo.currentText() + "\n\n" + (facts or "尚未填写物流或售后事实。") + "\n\n未配置的项目不会被解释为支持或不支持。保存不会开启自动回复。")
         self.pages.setCurrentIndex(index)
         for i, button in enumerate(self.step_buttons):
-            button.setChecked(i == index)
+            button.set_progress(index)
         self.previous_button.setEnabled(index > 0)
         self.next_button.setVisible(index < 5)
         self.save_button.setVisible(index == 5)

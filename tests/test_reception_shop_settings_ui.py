@@ -219,6 +219,39 @@ class ReceptionShopSettingsUiTests(unittest.TestCase):
         dialog.reject()
         self.assertFalse(self.path.exists())
 
+    def test_wizard_top_steps_fit_and_preserve_draft_on_navigation_and_cancel(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        self.select(self.a)
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        callback = Mock(return_value=True)
+        dialog.save_callback = callback
+        dialog.resize(720, 480)
+        dialog.show()
+        self.app.processEvents()
+        dialog.controls['origins'].setPlainText('演示仓库')
+        positions = [button.mapTo(dialog, QPoint()) for button in dialog.step_buttons]
+        self.assertEqual(len({point.y() for point in positions}), 1)
+        for i, (button, point) in enumerate(zip(dialog.step_buttons, positions)):
+            self.assertGreaterEqual(point.x(), 0)
+            self.assertLessEqual(point.x() + button.width(), dialog.width())
+            self.assertTrue(button.isVisible())
+            self.assertIn(str(i + 1), button.accessibleName())
+            button.click()
+            self.assertEqual(dialog.pages.currentIndex(), i)
+            self.assertTrue(button.isChecked())
+            self.assertEqual(dialog.controls['origins'].toPlainText(), '演示仓库')
+        self.assertTrue(dialog.save_button.isVisible())
+        self.assertLessEqual(dialog.save_button.mapTo(dialog, QPoint()).y() + dialog.save_button.height(), dialog.height())
+        dialog.step_buttons[1].setFocus()
+        QTest.keyClick(dialog.step_buttons[1], Qt.Key.Key_Space)
+        self.assertEqual(dialog.pages.currentIndex(), 1)
+        dialog.reject()
+        callback.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.changed, [])
+
     def test_style_cards_preview_locally_and_cancel_preserves_parent_draft(self):
         self.select(self.a)
         self.ui.instructions_edit.setPlainText("未保存的商家草稿")

@@ -102,3 +102,13 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 一次完整回归在内容侧并行更新时，`tests.test_batch_import_gate` 出现 1 次失败与 1 次错误；未修改服务或测试以掩盖。该模块随后按当前工作区单独复跑 7 项通过，完整回归已重新执行，以最终结果为准。
 - 最终 `run_regression.py --changed ui.reception_strategy_editor`：17 模块、283 用例、失败 0。
 - 交付自检 FAIL 0 / WARN 2（250 条商品知识空壳和一条未过门禁案例，内容侧核查）。实际截图中的参考策略页为表格结构，本项目仍为列表加编辑器，因此不能宣称该页已 1:1；六步信息助手顶部横向步骤条亦待下一轮对照。
+
+## 第七轮：六步店铺信息助手导航
+
+- 参考 `resources/onedesk_ref/images_guide_current_setup.png`，将原先左侧纵向导航调整为顶部横向的六个编号、标签和连接线；当前步骤和已走到的步骤以颜色区分。保留原 `step_buttons`、`set_step`、页面、校验、保存与取消入口。
+- 控件仍为可聚焦 QPushButton，附带步骤编号与文字的 accessibleName，支持键盘空格；当最终步骤校验不通过时，原有逻辑仍保留当前页与选中状态。没有更改服务、数据结构、API 或策略执行。
+- 离线集成预览 `scripts/preview_integrated_workbench.py` 退出码 0，平台操作 0；查看 `temp/onedesk-rea/integrated-shop-setup-6.png`、`integrated-shop-setup-6-compact.png` 与 `integrated-shop-setup-3-compact.png`。720×480 下所有步骤、底部操作及表单滚动可用。
+- `tests.test_reception_shop_settings_ui`：23 项通过；新增测试覆盖六个按钮、键盘切换、当前页与草稿、取消不写入、紧凑窗口按钮边界。原有条件校验及风格布局测试保留。
+- 核心 `run_regression.py --changed ui.reception_shop_setup`：15 模块、256 用例、失败 0；布局专项与核心回归为独立结果。
+- 知识库四页签隔离冒烟通过；交付自检 FAIL 0 / WARN 2（250 条商品知识空壳、1 条案例待内容侧核实）。
+- 参考图直接证明完成页的横向步骤布局；其他页面内部、真实窗口与不同 DPI 的完整对照仍待验收。没有连接真实平台、保存店铺配置或发送消息。
