@@ -83,7 +83,28 @@ assert ui.cs_table.rowCount() > 0
 不要顺手修 `core/`、`database/`。在 commit message 或交接记录里写明
 复现步骤与期望行为，留给内容侧处理。服务层当前基线：
 
-- 学习门禁五重校验（`core/customer_query.py`），案例池 1414 条已复扫；
+- 学习门禁五重校验（`core/customer_query.py`），案例池已复扫全绿；
 - 批量导入有答案侧门禁（`batch_import_customer_service`）；
 - 知识检索双链路（UI 侧 `search_knowledge` 与原生接待 `_read_local_knowledge`）
   打分层共享，候选集守卫不同是有意设计，不要试图“统一”。
+
+## 六、商用化：基础规则占位符与新用户冷启动（2026-11-04 新增）
+
+本产品面向商用交付。通用基础规则（`knowledge_meta_entries` 表 shop_id=0）
+的答案支持店铺事实占位符，**店铺事实与知识模板已分离**：
+
+- 占位符：`{发货地}`、`{默认快递}`、`{发货时效}`
+- 数据源：店铺六步基础配置 `service_profile`（`origins` / `couriers` /
+  `shipping_time` 字段），存储于 `runtime/reception_shop_settings.json`
+- 渲染逻辑：`core/reception_service_profile.py::render_base_rule_answer`
+  —— 双检索链路（原生接待 + UI 检索）已同步接入
+- **fail-closed**：被引用的事实缺失时整条规则跳过，不输出未核实的承诺
+
+新用户上线路径（产品目标）：填六步基础配置（发货地/快递/时效等）→
+表格导入案例（Excel，有答案侧门禁）→ 聊天自动学习积累 → 即刻可用，
+无需逐条调试知识。
+
+UI 侧相关：`ui/reception_shop_setup.py`（六步配置窗口）与
+`ui/reception_shop_copy.py`（跨店复制）是既有入口；重写 UI 时保留这两处
+功能。若需要新增「基础设置」引导页，服务层接口已就绪
+（`ReceptionShopSettingsStore.get/save`），不要新建平行存储。

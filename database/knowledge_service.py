@@ -13,7 +13,7 @@ import re
 from utils.logger_loguru import get_logger
 from database.models import (
     Base, ProductKnowledge, CustomerServiceKnowledge, KnowledgeMetaEntry, Shop,
-    PresaleKnowledge, InsaleKnowledge, AftersaleKnowledge,
+    Channel, PresaleKnowledge, InsaleKnowledge, AftersaleKnowledge,
 )
 from database.db_manager import db_manager
 from database.vector_retriever import VectorItem, VectorRetriever
@@ -2106,6 +2106,32 @@ class KnowledgeService:
                                 f"scene={scene_key}, query={query!r}"
                             )
                     result["base_rules"] = self._search_base_rules(session, query or "", limit=3)
+                # 与原生链路（reception_reply_engine._read_local_knowledge）保持一致：
+                # 基础规则答案的 {发货地}/{默认快递}/{发货时效} 占位符按该店
+                # 六步基础配置渲染；未配置的事实按 fail-closed 跳过该条。
+                if result.get("base_rules"):
+                    from core.reception_service_profile import render_base_rule_answer
+                    from core.reception_shop_settings import ReceptionShopSettingsStore
+                    official = session.execute(
+                        select(Shop.shop_id, Channel.channel_name)
+                        .join(Channel, Shop.channel_id == Channel.id)
+                        .where(Shop.id == db_shop_id)
+                    ).first()
+                    profile = None
+                    if official is not None:
+                        try:
+                            stored = ReceptionShopSettingsStore().get(
+                                official.channel_name, official.shop_id)
+                            profile = (stored or {}).get("service_profile")
+                        except Exception:
+                            profile = None
+                    rendered_rules = []
+                    for rule in result["base_rules"]:
+                        answer = render_base_rule_answer(str(rule.get("answer") or ""), profile)
+                        if answer is None:
+                            continue
+                        rendered_rules.append({**rule, "answer": answer})
+                    result["base_rules"] = rendered_rules
                 return result
 
             if search_scope in ("all", "product"):

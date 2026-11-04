@@ -248,6 +248,8 @@ def _read_local_knowledge(platform, shop_id, goods_id, query, *, session_factory
     parts = [service.format_scene_results(rows)] if rows else []
 
     # 通用基础规则优先于店铺案例：它规定了「怎么处理」的口径，且跨店一致。
+    # 答案支持 {发货地}/{默认快递}/{发货时效} 占位符，值取自该店六步基础配置
+    # （service_profile）；未配置的店铺事实按 fail-closed 跳过该条规则。
     rule_hits = []
     for entry in global_meta:
         if entry.enabled is not True or not str(entry.answer or "").strip():
@@ -257,11 +259,22 @@ def _read_local_knowledge(platform, shop_id, goods_id, query, *, session_factory
             rule_hits.append((score, entry.id or 0, entry))
     rule_hits.sort(key=lambda item: (-item[0], item[1]))
     if rule_hits:
+        service_profile = None
+        try:
+            native_settings = _native_shop_settings(platform, str(shop_id))
+            service_profile = (native_settings or {}).get("service_profile")
+        except Exception:
+            service_profile = None
+        from core.reception_service_profile import render_base_rule_answer
         blocks = []
         for index, (_, _, entry) in enumerate(rule_hits[:2], 1):
+            rendered = render_base_rule_answer(str(entry.answer or "").strip(), service_profile)
+            if rendered is None:
+                continue
             title = str(entry.section_title or entry.scenario or "基础规则").strip()
-            blocks.append(f"{index}. {title}\n  {str(entry.answer or '').strip()}")
-        parts.append("【客服基础规则】\n" + "\n".join(blocks))
+            blocks.append(f"{len(blocks) + 1}. {title}\n  {rendered}")
+        if blocks:
+            parts.append("【客服基础规则】\n" + "\n".join(blocks))
 
     # The previous native adapter never searched these existing general Q&A
     # tables. Reuse their local rankers over an already restricted candidate set

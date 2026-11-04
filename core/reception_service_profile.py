@@ -90,3 +90,42 @@ def service_profile_context(value):
     if profile["reply_length"]:
         lines.append("回复长度偏好：" + profile["reply_length"])
     return "\n".join(lines)
+
+
+# 通用基础规则的答案支持店铺事实占位符（商用冷启动：新店填六步基础配置，
+# 基础规则即自动个性化，无需逐条改写知识）。值缺失时整条跳过——fail-closed：
+# 没有核实的店铺事实就不输出具体承诺（与原生链路 scope guard 同一原则）。
+BASE_RULE_PLACEHOLDERS = (
+    ("{发货地}", "origins"),
+    ("{默认快递}", "couriers"),
+    ("{发货时效}", "shipping_time"),
+)
+
+
+def render_base_rule_answer(answer, profile):
+    """按店铺六步配置渲染基础规则答案里的占位符。
+
+    Returns:
+        渲染后的文本；配置缺失或存在未识别占位符时返回 None（调用方跳过该条）。
+    """
+    if not isinstance(answer, str) or not answer.strip():
+        return None
+    data = profile if isinstance(profile, dict) else {}
+    values = {}
+    for token, key in BASE_RULE_PLACEHOLDERS:
+        if key == "shipping_time":
+            value = str(data.get(key) or "").strip()
+        else:
+            items = [str(item).strip() for item in (data.get(key) or []) if str(item).strip()]
+            value = "、".join(items)
+        values[token] = value
+    result = answer
+    for token, value in values.items():
+        if token in result:
+            if not value:
+                return None
+            result = result.replace(token, value)
+    # 模板写错的占位符不能原样发给模型。
+    if re.search(r"\{[^{}]{1,12}\}", result):
+        return None
+    return result
