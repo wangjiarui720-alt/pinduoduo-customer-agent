@@ -23,6 +23,10 @@ from core.platform_notice import PLATFORM_INTERVENTION_PHRASES
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OVERRIDES_PATH = PROJECT_ROOT / "runtime" / "comfort_overrides.json"
 LOG_PATH = PROJECT_ROOT / "runtime" / "platform_comfort_log.jsonl"
+OBSERVE_LOG = PROJECT_ROOT / "runtime" / "platform_event_log.jsonl"
+
+# 不可安抚事件在观察账本里的统一类别名。
+NEVER_CATEGORY = "never_comfort"
 
 # 事件类别 -> 默认安抚话术。中性、不认责、不承诺。
 DEFAULT_COMFORT_TEXTS = {
@@ -52,16 +56,42 @@ _lock = threading.Lock()
 
 
 def classify_platform_event(text):
-    """识别平台事件类别；返回类别名或 None。平台接管类显式返回 None。"""
+    """识别平台事件类别；返回可安抚类别或 None。
+
+    平台接管/操作类（NEVER 词表）返回 None——不自动安抚。
+    """
+    category = identify_event(text)
+    return None if category == NEVER_CATEGORY else category
+
+
+def identify_event(text):
+    """识别事件类别（含不可安抚类 never_comfort），供观察统计使用。"""
     text = str(text or "")
     if not text:
         return None
     if any(k in text for k in NEVER_COMFORT_KEYWORDS):
-        return None
+        return NEVER_CATEGORY
     for category, keyword in EVENT_KEYWORDS:
         if keyword in text:
             return category
     return None
+
+
+def record_event_observation(shop_id, buyer_uid, category, action, *, today=None):
+    """事件观察账本：无论是否发送都记录，供人工介入率日报统计。
+
+    action ∈ sent / never / invalid_uid / deduped。
+    """
+    today = today or date.today().isoformat()
+    row = {"date": today, "shop_id": str(shop_id), "buyer_uid": str(buyer_uid),
+           "category": str(category), "action": str(action)}
+    try:
+        with _lock:
+            OBSERVE_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with OBSERVE_LOG.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def _load_overrides():
@@ -129,16 +159,25 @@ def record_comfort(shop_id, buyer_uid, category, *, today=None):
 
 
 def comfort_if_platform_event(text, shop_id, buyer_uid):
-    """组合入口：命中安全事件且未超频控时返回安抚话术，否则返回 None。"""
-    category = classify_platform_event(text)
+    """组合入口：命中安全事件且未超频控时返回安抚话术，否则返回 None。
+
+    所有可识别事件（含不可安抚类）都会写观察账本，供日报统计事件量与
+    安抚覆盖率。
+    """
+    category = identify_event(text)
     if category is None:
         return None
-    if not _valid_buyer_uid(shop_id, buyer_uid):
-        return None
-    if already_comforted_today(shop_id, buyer_uid, category):
-        return None
-    reply = comfort_text(category)
-    if not reply:
+    if category == NEVER_CATEGORY:
+        action = "never"
+    elif not _valid_buyer_uid(shop_id, buyer_uid):
+        action = "invalid_uid"
+    elif already_comforted_today(shop_id, buyer_uid, category):
+        action = "deduped"
+    else:
+        action = "sent"
+    record_event_observation(shop_id, buyer_uid, category, action)
+    if action != "sent":
         return None
     record_comfort(shop_id, buyer_uid, category)
-    return reply
+    reply = comfort_text(category)
+    return reply or None
