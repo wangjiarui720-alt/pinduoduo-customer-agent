@@ -4,6 +4,8 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout,
                              QHeaderView, QLabel, QPushButton, QTableWidget,
                              QTableWidgetItem, QVBoxLayout, QWidget)
 
+_PREVIEW_CHAR_LIMIT = 512
+
 
 class ReceptionStrategyOverview(QWidget):
     edit_requested = pyqtSignal(str)
@@ -20,8 +22,12 @@ class ReceptionStrategyOverview(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setShowGrid(False)
+        self.table.setWordWrap(True)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(64)
+        # Keep rendering bounded for large imports; full text remains in the
+        # tooltip and user data, while two-line replies fit comfortably.
+        self.table.verticalHeader().setDefaultSectionSize(76)
         header = self.table.horizontalHeader()
         header.setMinimumSectionSize(66)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -80,7 +86,9 @@ class ReceptionStrategyOverview(QWidget):
                              f"商品限制：{'、'.join(rule.get('goods_ids', [])) or '无'}")
             reply_tip = ('直接回复' if rule['direct_reply'] else 'AI 参考') + '\n' + reply
             for column, value, tooltip in ((2, condition, condition_tip), (3, reply, reply_tip)):
-                item = QTableWidgetItem(value.replace('\n', ' '))
+                preview = value if len(value) <= _PREVIEW_CHAR_LIMIT else value[:_PREVIEW_CHAR_LIMIT] + '…'
+                item = QTableWidgetItem(preview)
+                item.setData(Qt.ItemDataRole.UserRole, value)
                 item.setToolTip(tooltip)
                 self.table.setItem(row, column, item)
             actions = QWidget()

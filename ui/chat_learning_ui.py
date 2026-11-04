@@ -72,31 +72,42 @@ class ChatLearningUI(QFrame):
         main.addWidget(title)
 
         desc = CaptionLabel("自动收集买家与AI回复，并可将连续问答一键学习到知识库。")
+        desc.setWordWrap(True)
         main.addWidget(desc)
 
-        toolbar = QHBoxLayout()
-        toolbar.addWidget(QLabel("店铺:"))
+        self.toolbar = QHBoxLayout()
+        self.toolbar.addWidget(QLabel("店铺:"))
         self.shop_combo = ComboBox()
         self.shop_combo.setMinimumWidth(220)
         self.shop_combo.currentIndexChanged.connect(self.on_shop_changed)
-        toolbar.addWidget(self.shop_combo)
+        self.toolbar.addWidget(self.shop_combo)
 
         self.refresh_btn = PushButton("刷新")
         self.learn_btn = PrimaryPushButton("从记录学习")
         self.clear_btn = PushButton("清空当前店铺记录")
-        toolbar.addWidget(self.refresh_btn)
-        toolbar.addWidget(self.learn_btn)
-        toolbar.addStretch()
+        self.toolbar.addWidget(self.refresh_btn)
+        self.toolbar.addStretch()
+        main.addLayout(self.toolbar)
 
-        # 自动学习开关
-        toolbar.addWidget(QLabel("自动学习:"))
+        self.actions = QHBoxLayout()
+        self.actions.setSpacing(3)
+        self.actions.addWidget(self.learn_btn)
+        self.actions.addWidget(QLabel("自动学习:"))
         self.auto_learn_switch = SwitchButton()
         self.auto_learn_switch.setChecked(False)
         self.auto_learn_switch.checkedChanged.connect(self.on_auto_learn_toggled)
-        toolbar.addWidget(self.auto_learn_switch)
+        self.actions.addWidget(self.auto_learn_switch)
+        self.actions.addStretch()
 
-        toolbar.addWidget(self.clear_btn)
-        main.addLayout(toolbar)
+        self.actions.addWidget(self.clear_btn)
+        main.addLayout(self.actions)
+        self.clear_overflow = QWidget()
+        self.clear_overflow_layout = QHBoxLayout(self.clear_overflow)
+        self.clear_overflow_layout.setContentsMargins(0, 0, 0, 0)
+        self.clear_overflow_layout.addStretch()
+        main.addWidget(self.clear_overflow)
+        self._compact_toolbar = None
+        self._reflow_toolbar()
 
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["时间", "店铺", "买家ID", "角色", "内容", "已学习"])
@@ -110,6 +121,25 @@ class ChatLearningUI(QFrame):
         self.refresh_btn.clicked.connect(self.load_records)
         self.learn_btn.clicked.connect(self.learn_from_records)
         self.clear_btn.clicked.connect(self.clear_records)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_compact_toolbar"):
+            self._reflow_toolbar()
+
+    def _reflow_toolbar(self):
+        compact = self.width() < 400
+        if compact == self._compact_toolbar:
+            return
+        self._compact_toolbar = compact
+        self.shop_combo.setMinimumWidth(120 if compact else 220)
+        if compact:
+            self.actions.removeWidget(self.clear_btn)
+            self.clear_overflow_layout.addWidget(self.clear_btn)
+        else:
+            self.clear_overflow_layout.removeWidget(self.clear_btn)
+            self.actions.addWidget(self.clear_btn)
+        self.clear_overflow.setVisible(compact)
 
     def on_auto_learn_toggled(self, checked):
         """自动学习开关切换。"""
@@ -180,19 +210,21 @@ class ChatLearningUI(QFrame):
             self.shop_combo.addItem("全部店铺", None)
             for key, name in shops:
                 label = name or key
-                self.shop_combo.addItem(label, key)
+                self.shop_combo.addItem(label, userData=key)
             self.shop_combo.blockSignals(False)
             if shops:
                 self.shop_combo.setCurrentIndex(1)
                 self.current_shop_key = self.shop_combo.currentData()
             else:
                 self.current_shop_key = None
+            self.shop_combo.setToolTip(self.shop_combo.currentText())
             self.load_records()
         except Exception as e:
             self.logger.error(f"加载店铺失败: {e}")
 
     def on_shop_changed(self):
         self.current_shop_key = self.shop_combo.currentData()
+        self.shop_combo.setToolTip(self.shop_combo.currentText())
         self.load_records()
 
     def load_records(self):

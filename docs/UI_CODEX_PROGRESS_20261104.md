@@ -209,3 +209,15 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 状态回归继续只读核查：`tests/test_reception_store_wiring.py` 的合成 Source 缺少 `metadata()`，当前界面按异常显示“消息接收状态暂不可读取”；项目中的消息源实现有该接口。拼多多契约测试的模拟对象缺少 `_refresh_risk_review_badge`；现有“本店自动接待”文字与测试的“全店自动接待”预期不同。以上只定位了部分测试契约差异，不代表真实平台接待正常，也不移除状态保护；其余失败仍需接待负责人核查。
 - 没有修改接待状态业务、数据库、DeepSeek/JEV、登录或发送；CodeBuddy 正在修改的主导航和店铺管理文件保持原样。交付自检 FAIL 0 / WARN 2，知识库四页签及搜索/ID 隔离冒烟通过；尚无本轮真实平台验收。
 - `run_regression.py --changed ui.reception_help,ui.reception_pacing_ui` 为 17 模块、265 用例、失败 0；此后补充长店名提示，`tests.test_reception_help_compact`、`tests.test_reception_pacing_visual` 和 `tests.test_reception_reply_timing` 共 19 项重新通过。此前涉及接待状态的 5 个失败模块未在本轮声明修复，此次局部回归不能替代完整接待验收。
+
+## 第十七轮：聊天学习窄屏与回复策略展示
+
+- 隔离复现聊天学习页工具栏在 480px 和 800px 下发生重叠，店铺选择框覆盖刷新/学习按钮；现分行布局，并在更窄窗口调整按钮位置。320、480、800px 的模拟预览为 `temp/chat-learning-320.png` / `480.png` / `800.png`；320×400 下表格仅 92px 高，仍可见并可滚动，属于紧凑视图。
+- 原 `qfluentwidgets.ComboBox.addItem(label, key)` 将 key 作为图标参数而非 userData，导致切店时 `currentData()` 为空。改用显式 `userData=key`，同名不同 ID 的模拟店铺可分别读取。保留已有定时器、偏好开关、服务方法和按钮信号；测试中服务、学习/清空及偏好写入均为 mock，未操作真实店铺或学习数据。
+- 对照 `resources/onedesk_ref/images_guide_current_strategy.png`，回复策略总览保留文字换行、启用自动换行并约束行高；长文本预览限制 512 字，完整文本保留在提示和数据中。规则选择与编辑/删除仍按原 ID 信号，保存、草稿和策略执行未改。模拟截图为 `temp/strategy-multiline-preview.png`。
+- `tests.test_chat_learning_compact`、`tests.test_reception_strategy_overview_visual` 与既有策略编辑器专项共 24 项通过；知识库四页签及搜索/ID 冒烟通过；交付自检 FAIL 0 / WARN 2，商品知识空壳与一条案例质量待内容侧核查。没有真实平台验收，前述 5 个接待整合回归失败仍待负责人核查。
+- `run_regression.py --changed ui.chat_learning_ui,ui.reception_strategy_overview`：18 模块、273 用例、失败 0；该局部回归不能替代前述完整接待验收。
+
+### 留给内容侧核查：聊天学习依赖注入
+
+`ui/chat_learning_ui.py` 在本轮之前即直接实例化 `ChatRecordService` 与 `KnowledgeService`，而 `docs/HANDOFF_UI_CODEX.md` 要求 UI 通过依赖注入获取服务；当前标准容器注册了 `KnowledgeService`，未发现 `ChatRecordService` 注册。本轮为避免影响并行学习链路保留原有构造方式，没有新增直接实例化；请内容侧确认服务注册与生命周期后协同迁移。
