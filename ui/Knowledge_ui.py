@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QMessageBox, QDialog, QDialogButtonBox,
     QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker
 from qfluentwidgets import (
     PrimaryPushButton, PushButton,
     InfoBar, InfoBarPosition, TableWidget, SegmentedWidget,
@@ -666,34 +666,40 @@ class KnowledgeUI(QWidget):
         logger.info("KnowledgeUI 初始化完成")
 
     def _load_shops(self):
-        """加载店铺列表到下拉框"""
+        """重载店铺列表；同一店铺仍存在时保留页签、筛选与当前表格。"""
+        previous_id = self.current_shop_id
+        shops = self.knowledge_service.get_all_shops()
+        blocker = QSignalBlocker(self.shop_combo)
         self.shop_combo.clear()
         self._shop_cache.clear()
-        shops = self.knowledge_service.get_all_shops()
         if not shops:
             self.shop_combo.addItem("请先在账号管理添加店铺")
             self.shop_combo.setItemData(0, None)
+            del blocker
+            self.current_shop_id = None
+            self._product_loaded = self._cs_loaded = self._scene_loaded = False
+            self._last_cs_tags = ()
+            self._scene_products = []
+            with QSignalBlocker(self.tag_combo):
+                self.tag_combo.clear()
+                self.tag_combo.addItem("全部", None)
+            for table in (self.product_table, self.cs_table, self.scene_product_table):
+                table.setRowCount(0)
+            self.cs_hint_label.clear()
             return
 
+        selected_index = 0
         for i, shop in enumerate(shops):
             self.shop_combo.addItem(shop.shop_name)
             self.shop_combo.setItemData(i, shop.id)
             self._shop_cache[shop.id] = shop.shop_name
-
-        # 默认选中第一个
-        if len(shops) > 0:
-            self.shop_combo.setCurrentIndex(0)
-            self.current_shop_id = shops[0].id
-            # 懒加载：只刷新当前可见的标签页（通用规则与店铺无关，不刷新）
-            if self.stacked_widget.currentWidget() == self.product_tab:
-                self._refresh_product_table()
-                self._product_loaded = True
-            elif self.stacked_widget.currentWidget() == self.cs_tab:
-                self._refresh_cs_table()
-                self._cs_loaded = True
-            elif self.stacked_widget.currentWidget() == self.scene_tab:
-                self._refresh_scene_products()
-                self._scene_loaded = True
+            if shop.id == previous_id:
+                selected_index = i
+        self.shop_combo.setCurrentIndex(selected_index)
+        selected_id = self.shop_combo.itemData(selected_index)
+        del blocker
+        if selected_id != previous_id:
+            self._on_shop_changed(selected_index)
 
     def _switch_to_product_tab(self):
         """切换到产品知识标签页（懒加载）"""
@@ -720,8 +726,7 @@ class KnowledgeUI(QWidget):
         """切换到通用规则标签页（不分店铺，懒加载）。"""
         self.stacked_widget.setCurrentWidget(self.base_rules_tab)
         if not self._base_rules_loaded:
-            self._refresh_base_rules_table()
-            self._base_rules_loaded = True
+            self._base_rules_loaded = self._refresh_base_rules_table()
 
     def _on_shop_changed(self, index: int):
         """店铺切换（懒加载，只刷新当前可见标签页）"""
@@ -933,7 +938,12 @@ class KnowledgeUI(QWidget):
             rules = self.knowledge_service.list_base_rules()
         except Exception as exc:
             logger.warning(f"读取通用规则失败: {type(exc).__name__}: {exc}")
-            return
+            self._base_rules_loaded = False
+            if self.base_rules_table.rowCount() == 0:
+                self.base_rules_table.empty_hint.setText("通用规则读取失败\n请点击刷新重试")
+            self._show_message("warning", "通用规则读取失败，请点击刷新重试")
+            return False
+        self.base_rules_table.empty_hint.setText("暂无可显示的通用规则\n可点击刷新重新读取")
         self._base_rules = rules
         self.base_rules_table.setRowCount(len(rules))
         for row, rule in enumerate(rules):
@@ -956,6 +966,8 @@ class KnowledgeUI(QWidget):
                     item = self.base_rules_table.item(row, column)
                     if item:
                         item.setForeground(Qt.GlobalColor.gray)
+        self._base_rules_loaded = True
+        return True
 
     def _on_edit_base_rule(self, row: int):
         """双击编辑一条通用规则。"""
@@ -1534,7 +1546,8 @@ class KnowledgeUI(QWidget):
         method(
             title="",
             content=content,
-            orient=InfoBarPosition.TOP,
+            orient=Qt.Orientation.Horizontal,
+            position=InfoBarPosition.TOP,
             parent=self,
         )
 
@@ -1543,10 +1556,3 @@ class KnowledgeUI(QWidget):
         super().showEvent(event)
         # 刷新店铺列表，可能有新增
         self._load_shops()
-        if self.current_shop_id is not None:
-            if self.stacked_widget.currentWidget() == self.product_tab:
-                self._refresh_product_table()
-                self._product_loaded = True
-            else:
-                self._refresh_scene_products()
-                self._scene_loaded = True
