@@ -21,8 +21,15 @@ from core.comfort_metrics import daily_stats, render_report  # noqa: E402
 def main():
     parser = argparse.ArgumentParser(description="人工介入率日报")
     parser.add_argument("--days", type=int, default=7, help="统计天数（默认 7）")
+    parser.add_argument("--collect", action="store_true",
+                        help="先通过 CDP 采集平台侧待回复积压快照（只读）")
     parser.add_argument("--json", action="store_true", help="写 runtime/comfort_report_latest.json")
     args = parser.parse_args()
+
+    if args.collect:
+        from core.comfort_metrics import collect_pending_snapshot
+        snaps = collect_pending_snapshot()
+        print(f"已采集 {len(snaps)} 个拼多多页面积压快照\n")
 
     stats = daily_stats(args.days)
     print(render_report(args.days))

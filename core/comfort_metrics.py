@@ -11,6 +11,7 @@
     # 命令行：python scripts/comfort_report.py --days 7
 """
 import json
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
@@ -252,4 +253,137 @@ def render_report(days=7):
     if cat:
         top = ", ".join(f"{k}={v}" for k, v in cat.most_common(6))
         lines.append(f"事件类别 TOP：{top}")
+    latest = latest_pending_snapshots()
+    if latest:
+        lines.append("")
+        lines.append(f"平台侧积压快照（{latest[0].get('ts', '')}）：")
+        for snap in latest:
+            lines.append(f"  待复核 {snap.get('auto_replied_review')}"
+                         f"  待回复 {snap.get('pending_items')}"
+                         f"  | {snap.get('page_title', '')}")
+            for title in (snap.get("pending_titles") or [])[:3]:
+                lines.append(f"    · {title}")
     return "\n".join(lines)
+
+
+def latest_pending_snapshots():
+    """最新一轮平台侧积压快照列表（同一 ts 为一轮；无则空列表）。"""
+    try:
+        rows = [json.loads(x) for x in
+                PENDING_SNAPSHOTS.read_text(encoding="utf-8").splitlines() if x.strip()]
+    except Exception:
+        return []
+    if not rows:
+        return []
+    ts = rows[-1].get("ts")
+    return [r for r in rows if r.get("ts") == ts]
+
+# ---------------------------------------------------------------------------
+# 平台侧待回复积压采集（CDP 只读页面文本）
+# ---------------------------------------------------------------------------
+
+PENDING_SNAPSHOTS = PROJECT_ROOT / "runtime" / "pending_snapshots.jsonl"
+
+# 面板内固定 UI 词与时间词，不构成待回复项。
+_PANEL_UI_WORDS = (
+    "待回复", "转移会话", "加载更多会话", "昨天", "前天", "今天", "刚刚",
+    "分钟前", "小时前",
+)
+_TIME_RE = re.compile(r"^\d{1,2}:\d{2}$")
+_REVIEW_RE = re.compile(r"已被自动回复\s*(\d+)\s*个对话待复核")
+
+
+def parse_pending_panel(text):
+    """从工作台页面文本解析 (auto_replied_review, pending_items)。
+
+    auto_replied_review：「已被自动回复 N 个对话待复核」的 N（AI 已回、
+    等人工复核的量）；pending_items：待回复面板里的可见会话数（去 UI 词）。
+    """
+    text = str(text or "")
+    review = None
+    m = _REVIEW_RE.search(text)
+    if m:
+        review = int(m.group(1))
+    # 待回复面板位于「待回复」标题与「3分钟人工回复率」之间。
+    items = []
+    start = text.find("待回复")
+    end = text.find("3分钟人工回复率")
+    if 0 <= start < end or (0 <= start and end == -1):
+        seg = text[start + len("待回复"):end] if end > start else text[start + 3:start + 600]
+        for raw in seg.splitlines():
+            line = raw.strip()
+            if not line or line in _PANEL_UI_WORDS or _TIME_RE.match(line):
+                continue
+            # 「待回复」面板的计数占位符（**）、纯数字行与复核提示行不是会话。
+            if set(line) <= {"*"} or line.isdigit() or "已被自动回复" in line:
+                continue
+            for w in _PANEL_UI_WORDS:
+                if w in line and len(line) <= len(w) + 2:
+                    break
+            else:
+                items.append(line)
+    return review, items
+
+
+def collect_pending_snapshot(*, port=None, timeout=15):
+    """通过 CDP 读取各拼多多店页面待回复面板，快照落盘。返回快照列表。
+
+    只读操作（Runtime.evaluate 读 innerText），不点击不发送。
+    """
+    import urllib.request
+    import websocket
+
+    if port is None:
+        try:
+            port = json.loads((PROJECT_ROOT / "runtime" / "reception_fleet_status.json")
+                              .read_text(encoding="utf-8")).get("owned_debugging_port")
+        except Exception:
+            port = None
+    if not port:
+        return []
+    try:
+        targets = json.loads(urllib.request.urlopen(
+            "http://127.0.0.1:%s/json/list" % port, timeout=5).read())
+    except Exception:
+        return []
+    pages = [t for t in targets
+             if t.get("type") == "page" and "pinduoduo" in (t.get("url") or "")]
+    now = datetime.now().isoformat(timespec="seconds")
+    snaps = []
+    for t in pages:
+        snap = {"ts": now, "page_title": (t.get("title") or "")[:40],
+                "auto_replied_review": None, "pending_items": None,
+                "pending_titles": []}
+        ws = None
+        try:
+            ws = websocket.create_connection(t["webSocketDebuggerUrl"], timeout=timeout)
+            ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
+                "expression": "document.body.innerText.slice(0,4000)",
+                "returnByValue": True}}))
+            deadline = __import__("time").time() + timeout
+            while __import__("time").time() < deadline:
+                msg = json.loads(ws.recv())
+                if msg.get("id") == 1:
+                    text = msg.get("result", {}).get("result", {}).get("value") or ""
+                    review, items = parse_pending_panel(text)
+                    snap["auto_replied_review"] = review
+                    snap["pending_items"] = len(items)
+                    snap["pending_titles"] = items[:5]
+                    break
+        except Exception:
+            pass
+        finally:
+            try:
+                if ws is not None:
+                    ws.close()
+            except Exception:
+                pass
+        snaps.append(snap)
+    try:
+        PENDING_SNAPSHOTS.parent.mkdir(parents=True, exist_ok=True)
+        with PENDING_SNAPSHOTS.open("a", encoding="utf-8") as fh:
+            for snap in snaps:
+                fh.write(json.dumps(snap, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return snaps
