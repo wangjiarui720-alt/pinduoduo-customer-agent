@@ -657,6 +657,23 @@ class MessageHandlerMixin:
                     is_system_identity = is_system_receipt_payload(customer_content)
                     is_system_push = customer_content.lower().startswith("不支持的消息类型: system_push")
                     if customer_content and not is_system_identity and not is_system_push and from_uid not in {"", "-1", "4", str(user_id)}:
+                        # 平台事件安抚：退款成功/退货签收/工单创建/纠纷预警等安全事件
+                        # 自动回一条中性话术，让平台侧会话转"已回复"，降低人工介入率。
+                        # 模块内部做白名单、买家 uid 校验与当日频控，失败不影响主链路。
+                        try:
+                            from core.platform_event_comfort import comfort_if_platform_event
+                            comfort_reply = comfort_if_platform_event(customer_content, str(shop_id), from_uid)
+                            if comfort_reply:
+                                from Channel.pinduoduo.utils.API.send_message import SendMessage
+                                await asyncio.to_thread(
+                                    SendMessage(shop_id, user_id).send_text, from_uid, comfort_reply)
+                                self.logger.info(
+                                    f"P0_COMFORT_SENT shop_id={shop_id} buyer_id={from_uid} msg_id={pdd_message.msg_id}"
+                                )
+                        except Exception as comfort_error:
+                            self.logger.warning(
+                                f"P0_COMFORT_ERROR shop_id={shop_id} buyer_id={from_uid}: {comfort_error}"
+                            )
                         # 先写入统一 Inbox，再进入现有记录和 AI 链路；重复 WebSocket 包不会重复入库。
                         try:
                             from core.message_source import WebSocketSource
