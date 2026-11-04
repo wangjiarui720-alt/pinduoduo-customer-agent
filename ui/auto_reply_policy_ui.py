@@ -1,4 +1,4 @@
-from PyQt6.QtWidgets import QFrame, QVBoxLayout, QFormLayout
+from PyQt6.QtWidgets import QFrame, QVBoxLayout, QHBoxLayout, QFormLayout, QScrollArea, QWidget
 from qfluentwidgets import SubtitleLabel, CaptionLabel, CheckBox, PrimaryPushButton, InfoBar, InfoBarPosition
 from core.auto_reply_policy import AutoReplyPolicyError, load_auto_reply_policy, save_auto_reply_policy
 
@@ -8,26 +8,48 @@ class AutoReplyPolicyUI(QFrame):
         super().__init__(parent)
         self.config_store = config_store
         self.setObjectName("自动回复策略")
-        root=QVBoxLayout(self); root.setContentsMargins(32,26,32,26); root.setSpacing(14)
+        self.setStyleSheet("""
+            QFrame#自动回复策略, QWidget#policy-content { background: #FFFFFF; color: #172D4D; }
+        """)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.settings_scroll = QScrollArea(self)
+        self.settings_scroll.setWidgetResizable(True)
+        self.settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        content.setObjectName("policy-content")
+        self.settings_scroll.setWidget(content)
+        outer.addWidget(self.settings_scroll, 1)
+        root=QVBoxLayout(content); root.setContentsMargins(28,24,28,20); root.setSpacing(14)
         root.addWidget(SubtitleLabel("自动回复策略"))
         intro = CaptionLabel("全局自动回复范围；仅限制自动发送，不会自动启用任何店铺。")
         intro.setWordWrap(True)
         root.addWidget(intro)
         form=QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setVerticalSpacing(12)
         self.logistics=CheckBox("普通物流咨询"); self.logistics.setChecked(True); form.addRow("低风险白名单", self.logistics)
-        self.presale=CheckBox("普通售前咨询"); self.presale.setChecked(True); form.addRow("低风险白名单", self.presale)
-        self.goods=CheckBox("颜色、尺码、库存、材质"); self.goods.setChecked(True); form.addRow("低风险白名单", self.goods)
+        self.presale=CheckBox("普通售前咨询"); self.presale.setChecked(True); form.addRow("", self.presale)
+        self.goods=CheckBox("颜色、尺码、库存、材质"); self.goods.setChecked(True); form.addRow("", self.goods)
         # Kept for compatibility with callers; this was never a saved setting.
         self.high=CheckBox(self); self.high.setChecked(True); self.high.setEnabled(False); self.high.hide()
         self.risk_note = CaptionLabel("原生接待的风险消息符合发送条件时可能先回复，再尝试生成待复核记录；与转人工规则同时命中的处理仍待核查。")
         self.risk_note.setWordWrap(True)
         form.addRow("高风险提示", self.risk_note)
         root.addLayout(form)
+        root.addStretch(1)
         self.status = CaptionLabel("")
         self.status.setWordWrap(True)
-        root.addWidget(self.status)
+        footer = QVBoxLayout()
+        footer.setContentsMargins(28, 8, 28, 12)
+        footer.setSpacing(6)
+        footer.addWidget(self.status)
         self.save_button=PrimaryPushButton("保存策略"); self.save_button.clicked.connect(self.save)
-        root.addWidget(self.save_button); root.addStretch(1)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        actions.addWidget(self.save_button)
+        footer.addLayout(actions)
+        outer.addLayout(footer)
         self.load_policy()
 
     def load_policy(self):

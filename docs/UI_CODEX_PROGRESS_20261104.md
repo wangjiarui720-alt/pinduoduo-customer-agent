@@ -169,3 +169,11 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - `core/reception_reply_engine.py` 的风险检查在 `strategy_handoff`、`_claims_unperformed_action`、`scope_checker` 之前；命中时提前返回，而 `core/reception_auto_reply.py` 会把带文本的 `risk_handoff` 转为可准备发送。请核查同时命中时是否可能跳过规则转人工、动作声明校验及配置范围判断，并核对异常路径的语义；这是代码路径风险，并非已证实发生于生产，此处只报告，不改业务代码。
 - `core/auto_reply_policy.py` 的配置读取异常仍携带“已按转人工处理”的原始错误文案，界面会显示该异常；请结合上述路径核查文案与实际处理是否一致。
 - `ui/main_ui.py` 的导航提示仍有“高风险转人工”文字，该文件正在由 CodeBuddy 并行修改，本轮未触碰，请其同步核对。
+
+## 第十三轮：回复范围与商品详情的紧凑布局
+
+- 对照 `resources/onedesk_ref/images_guide_current_ai.png` 的白色设置页和底部操作布局，自动回复范围页使用明确白底、内容滚动区与固定保存栏；合并重复的分组标签。保留三个范围字段和读取/保存回调，保留风险提示，不启用店铺或更改接待、JEV 与发送逻辑。320×250 隔离测试验证滚动与缩放保留未保存选择、按钮可见、配置文件未写入；480×400 预览 `temp/policy-compact-after.png`。
+- 对照 `resources/onedesk_ref/images_guide_current_detail.png` 的顶部摘要及知识正文，商品详情显示本地商品名称和已有 ID、下方大文本编辑区；保留原 `name_edit`、`content_edit`、`get_data()`、确认取消与外部身份核验。不加载远程图片，不添加尚未接通的学习功能或把内容描述为已学习。
+- 详情与知识库相关 15 项隔离测试通过；单独测试确认 440×400 实际窗口尺寸、草稿和取消不改原对象。离线截图 `temp/codex-knowledge-dialogs/1-normal.png` 与 `1-compact.png` 为 700×500、560×500 演示。知识库四页签、搜索 300ms 防抖、500 行上限和 ID 身份冒烟通过。
+- 两处修改合并后的 `run_regression.py --changed ui.Knowledge_ui,ui.auto_reply_policy_ui`：22 模块、297 用例、失败 0；自动回复范围页专项 5 项通过。
+- 本次交付自检 FAIL 0 / WARN 2：250 条商品知识空壳、1 条案例质量问题仍待内容侧核查。没有连接平台、发送消息或改动数据库服务、回复引擎、DeepSeek/JEV API；静态参考与隔离测试不足以证明所有界面 1:1 或真实接待成功。

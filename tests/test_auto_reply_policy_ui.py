@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import QPoint
 
 from config import Config
 from core.auto_reply_policy import check_configured_reply_scope
@@ -76,6 +77,23 @@ class AutoReplyPolicyUiTests(unittest.TestCase):
         self.assertTrue(page.high.isHidden())
         payload = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertFalse(payload["native_shops"]["test-shop"]["armed"])
+
+    def test_compact_resize_scroll_preserves_unsaved_choices_and_footer(self):
+        page = self.page()
+        before = self.path.read_bytes()
+        page.resize(320, 250)
+        page.show()
+        page.logistics.setChecked(False)
+        self.app.processEvents()
+        self.assertGreater(page.settings_scroll.verticalScrollBar().maximum(), 0)
+        page.settings_scroll.ensureWidgetVisible(page.risk_note)
+        self.app.processEvents()
+        self.assertTrue(page.save_button.isVisible())
+        self.assertLessEqual(page.save_button.mapTo(page, QPoint()).y() + page.save_button.height(), page.height())
+        page.resize(800, 600)
+        self.app.processEvents()
+        self.assertFalse(page.logistics.isChecked())
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_bad_json_blocks_initial_ui_and_cannot_be_overwritten_by_save(self):
         self.path.write_text("{broken", encoding="utf-8")

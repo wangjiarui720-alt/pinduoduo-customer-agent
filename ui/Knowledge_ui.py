@@ -162,23 +162,43 @@ class ProductDetailDialog(QDialog):
         self.resize(700, 500)
         self._init_ui()
         apply_knowledge_dialog(self)
+        self.setStyleSheet(self.styleSheet() + """
+            QFrame#product-summary { background:#F3F7FA; border:0; border-radius:6px; }
+            QLabel#product-summary-caption { color:#6C7F91; font-size:12px; }
+            QLabel#product-knowledge-heading { color:#263A54; font-size:15px; font-weight:600; }
+        """)
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
 
-        # 商品名称
-        self.name_label = QLabel("商品名称:")
+        # The summary uses local product facts only; no remote image is loaded.
+        summary = QFrame()
+        summary.setObjectName("product-summary")
+        summary_layout = QVBoxLayout(summary)
+        summary_layout.setContentsMargins(14, 10, 14, 10)
+        summary_layout.setSpacing(6)
+        self.name_label = QLabel("商品名称")
         self.name_edit = QLineEdit(self.product.goods_name)
-        layout.addWidget(self.name_label)
-        layout.addWidget(self.name_edit)
+        self.name_edit.setAccessibleName("商品名称")
+        summary_layout.addWidget(self.name_label)
+        summary_layout.addWidget(self.name_edit)
+        goods_id = getattr(self.product, "goods_id", None)
+        if goods_id is not None:
+            self.product_id_label = QLabel(f"商品 ID：{goods_id}")
+            self.product_id_label.setObjectName("product-summary-caption")
+            self.product_id_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            summary_layout.addWidget(self.product_id_label)
+        layout.addWidget(summary)
 
         # 提取内容
-        self.content_label = QLabel("提取知识:")
+        self.content_label = QLabel("商品知识")
+        self.content_label.setObjectName("product-knowledge-heading")
         self.content_edit = QTextEdit()
         self.content_edit.setPlainText(self.product.extracted_content or "")
-        self.content_edit.setPlaceholderText("LLM提取的产品知识会显示在这里，你可以手动编辑")
+        self.content_edit.setAccessibleName("商品知识内容")
+        self.content_edit.setPlaceholderText("暂无商品知识，可在这里手动编辑")
         layout.addWidget(self.content_label)
-        layout.addWidget(self.content_edit)
+        layout.addWidget(self.content_edit, 1)
 
         # 按钮
         buttons = QDialogButtonBox(
