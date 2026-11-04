@@ -112,3 +112,12 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 核心 `run_regression.py --changed ui.reception_shop_setup`：15 模块、256 用例、失败 0；布局专项与核心回归为独立结果。
 - 知识库四页签隔离冒烟通过；交付自检 FAIL 0 / WARN 2（250 条商品知识空壳、1 条案例待内容侧核实）。
 - 参考图直接证明完成页的横向步骤布局；其他页面内部、真实窗口与不同 DPI 的完整对照仍待验收。没有连接真实平台、保存店铺配置或发送消息。
+
+## 第八轮：六步助手完成页
+
+- 对照 `resources/onedesk_ref/images_guide_current_setup.png`，将完成页待保存数据改为居中摘要卡，限制卡片最大宽度 540px；720px 对话框调整分配比例减少不必要的换行。使用现有已填写配置生成摘要，不复用参考图里的示例店铺事实。
+- “保存并完成”设置为蓝色主按钮，保留原保存回调、目标店铺校验、失败保留草稿及复制配置入口。未配置仍标记未配置，不宣称设置完成或自动开启接待。
+- 完整集成预览 `scripts/preview_integrated_workbench.py` 退出码 0、平台操作 0。正常与 720×480 离线截图：`temp/onedesk-rea/integrated-shop-setup-6.png`、`integrated-shop-setup-6-compact.png`；长摘要、输入值、滚动与取消不写入通过隔离测试。
+- `tests.test_reception_shop_settings_ui` 与 `tests.test_reception_shop_copy`：30 项通过，覆盖原配置保存、跨店复制、草稿和新增长摘要测试。
+- 核心回归 `scripts/run_regression.py --changed ui.reception_shop_setup`：15 模块、256 用例、失败 0。知识库 offscreen 冒烟通过；交付自检 FAIL 0、WARN 2（商品知识空壳与一条案例质量，内容侧核查）。
+- 完成页参考截图仅支持静态视觉对照；保留产品自身复制功能，未以模拟截图宣称所有模块或真实生产运行完成。

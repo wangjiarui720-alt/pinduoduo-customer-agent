@@ -128,6 +128,11 @@ class ReceptionShopSetupDialog(QDialog):
             QLineEdit,QPlainTextEdit,QComboBox {font-size:14px;}
             QPushButton {font-size:13px;}
             QPushButton:checked {background:#D6E4FF;color:#3A54CC;border-color:#4E6EF2;}
+            QPushButton#setup-save {background:#4E6EF2;color:#FFFFFF;border:1px solid #4E6EF2;}
+            QPushButton#setup-save:hover {background:#3A54CC;}
+            QPushButton#setup-save:disabled {background:#E4E7ED;color:#7F8C8D;border-color:#E4E7ED;}
+            QFrame#setup-summary-card {background:#F5F7FA;border:1px solid #E4E7ED;border-radius:6px;}
+            QPlainTextEdit#setup-summary-text {background:#F5F7FA;border:none;color:#2C3E50;}
         """)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 20, 24, 20)
@@ -205,10 +210,27 @@ class ReceptionShopSetupDialog(QDialog):
         self.controls["compensation_limit"] = amount
         forms[4].addRow("小额补偿上限（元）", amount)
         self._text(forms[4], "compensation_note", "补偿说明")
+        summary_wrap = QWidget()
+        summary_row = QHBoxLayout(summary_wrap)
+        summary_row.setContentsMargins(0, 8, 0, 8)
+        self.summary_card = QFrame()
+        self.summary_card.setObjectName("setup-summary-card")
+        self.summary_card.setMaximumWidth(540)
+        card_layout = QVBoxLayout(self.summary_card)
+        card_layout.setContentsMargins(20, 16, 20, 16)
+        summary_title = QLabel("你的店铺信息摘要：")
+        summary_title.setStyleSheet("font-size:16px;font-weight:600;color:#2C3E50;")
+        card_layout.addWidget(summary_title)
         self.summary = QPlainTextEdit()
+        self.summary.setObjectName("setup-summary-text")
+        self.summary.setAccessibleName("本店待保存信息摘要")
         self.summary.setReadOnly(True)
-        self.summary.setMinimumHeight(280)
-        forms[5].addRow("核对本店信息后保存", self.summary)
+        self.summary.setMinimumHeight(220)
+        card_layout.addWidget(self.summary)
+        summary_row.addStretch(1)
+        summary_row.addWidget(self.summary_card, 3)
+        summary_row.addStretch(1)
+        forms[5].addRow(summary_wrap)
         self.copy_button = QPushButton("复制配置到其他店铺")
         self.copy_button.setEnabled(callable(copy_callback))
         self.copy_button.clicked.connect(self.copy_settings)
@@ -226,6 +248,7 @@ class ReceptionShopSetupDialog(QDialog):
         self.next_button = QPushButton("下一步")
         self.next_button.clicked.connect(lambda: self.set_step(self.pages.currentIndex() + 1))
         self.save_button = QPushButton("保存并完成")
+        self.save_button.setObjectName("setup-save")
         self.save_button.clicked.connect(self.save)
         for button in (self.previous_button, self.next_button, self.save_button):
             buttons.addWidget(button)
