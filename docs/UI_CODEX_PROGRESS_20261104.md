@@ -92,3 +92,13 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - `tests/test_knowledge_shop_state.py` 隔离测试覆盖保留选店、页签、标签与案例 ID；删除店铺、空店铺、共享规则不重复读取、参数校验提醒以及读取失败重试。现有四页签、防抖、500 行与身份等冒烟通过。
 - 最终 `run_regression.py --changed ui.Knowledge_ui`：19 模块、277 用例、失败 0；对应测试和 offscreen 冒烟均使用隔离测试数据。重进同一店铺保留已有表格，切换页签会按现有逻辑重新读取。
 - `verify_delivery.py`：FAIL 0、WARN 2，商品知识空壳及一条案例质量由内容侧核实；未修改数据库、业务服务、模型 API 或真实店铺账号。
+
+## 第六轮：回复策略页窄窗口
+
+- 本轮仅修改 `ui/reception_strategy_editor.py` 及其测试。参照 `resources/onedesk_ref/images_guide_current_strategy.png`，现有页面保留店铺范围、草稿、JSON 导入导出等既有功能；不改回复引擎与模型调用。
+- 960×600 主窗口的策略页在原布局里列表和编辑器仅约 120px 高，水平编辑区约 208px 宽。将说明整合为可展开区域，常驻提示保留停用、接待暂停与未保存草稿信息；搜索独立一行；窄页面列表与编辑器垂直排列，较宽页面恢复水平排列。调整时不重建控件、不切换规则、不触发保存。
+- 离线 Qt 预览 `temp/codex_rules_compact.py` 使用临时注册表和模拟页面，退出码 0：同尺寸策略页编辑区 440×187px，截图 `temp/onedesk-rea/rules-compact-after.png`；完整集成预览 `scripts/preview_integrated_workbench.py` 退出码 0、平台操作 0。
+- `tests.test_reception_strategy_editor`：15 项通过，包括紧凑/宽屏切换保留选中规则和草稿、说明可展开、规则文件不写入且不发接待变更信号。知识库四页签 offscreen 冒烟通过。
+- 一次完整回归在内容侧并行更新时，`tests.test_batch_import_gate` 出现 1 次失败与 1 次错误；未修改服务或测试以掩盖。该模块随后按当前工作区单独复跑 7 项通过，完整回归已重新执行，以最终结果为准。
+- 最终 `run_regression.py --changed ui.reception_strategy_editor`：17 模块、283 用例、失败 0。
+- 交付自检 FAIL 0 / WARN 2（250 条商品知识空壳和一条未过门禁案例，内容侧核查）。实际截图中的参考策略页为表格结构，本项目仍为列表加编辑器，因此不能宣称该页已 1:1；六步信息助手顶部横向步骤条亦待下一轮对照。

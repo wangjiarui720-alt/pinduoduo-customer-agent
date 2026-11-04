@@ -2,9 +2,10 @@
 import re
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (QFrame, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
     QLineEdit, QPlainTextEdit, QCheckBox, QComboBox, QSpinBox, QPushButton, QListWidget,
-    QListWidgetItem, QSplitter, QScrollArea, QMessageBox, QFileDialog)
+    QListWidgetItem, QSplitter, QScrollArea, QMessageBox, QFileDialog, QToolButton)
 from qfluentwidgets import SubtitleLabel
 
 from core.reception_reply_strategies import (ReceptionReplyStrategyStore,
@@ -48,26 +49,45 @@ class ReceptionStrategyEditorUI(QFrame):
             QLabel#rule-status { color:#52647D; }
         """)
         root = QVBoxLayout(self)
+        font = QFont(self.font())
+        font.setPixelSize(14)
+        self.setFont(font)
         from ui.reception_visual import apply_reception_palette
         apply_reception_palette(self)
-        root.setContentsMargins(24, 22, 24, 22)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 14, 20, 14)
+        root.setSpacing(8)
         root.addWidget(SubtitleLabel("接待回复规则"))
-        note = QLabel("按客户本次消息匹配规则。新规则默认关闭；参考回复由 DeepSeek 润色后交 JEV 判断，直接回复也须通过发送守卫。更新规则会暂停接待自动回复，请核对后重新启用。未保存草稿按规则保留，退出软件前请保存。")
-        note.setWordWrap(True)
-        root.addWidget(note)
-        tools = QHBoxLayout()
+        summary_row = QHBoxLayout()
+        summary = QLabel("新规则默认关闭；修改暂停接待，退出前请保存草稿。")
+        summary.setWordWrap(True)
+        summary_row.addWidget(summary, 1)
+        self.details_button = QToolButton()
+        self.details_button.setText("规则与导入说明")
+        self.details_button.setCheckable(True)
+        self.details_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.details_button.setArrowType(Qt.ArrowType.RightArrow)
+        summary_row.addWidget(self.details_button)
+        root.addLayout(summary_row)
+        self.details = QLabel("按客户本次消息匹配规则。新规则默认关闭；参考回复由 DeepSeek 润色后交 JEV 判断，直接回复也须通过发送守卫。更新规则会暂停接待自动回复，请核对后重新启用。未保存草稿按规则保留，退出软件前请保存。\n\n导出全部已保存规则（含平台、官方店铺与商品范围，不含启用状态）。仅支持本页 v1 UTF-8 JSON，最多64MB；导入整批校验并追加为停用规则，UUID重复整批拒绝，不覆盖。规则正文也会导出，请勿填写凭据；未保存草稿不会导出。")
+        self.details.setWordWrap(True)
+        self.details.hide()
+        root.addWidget(self.details)
+        self.details_button.toggled.connect(self.details.setVisible)
+        self.details_button.toggled.connect(lambda opened: self.details_button.setArrowType(
+            Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow))
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索规则名称、关键词或回复内容")
+        root.addWidget(self.search)
+        tools = QHBoxLayout()
         self.new_button = QPushButton("新增规则")
         self.import_button = QPushButton("导入 JSON")
         self.export_button = QPushButton("导出 JSON")
         self.refresh_button = QPushButton("刷新")
-        tools.addWidget(self.search, 1)
         tools.addWidget(self.new_button)
         tools.addWidget(self.import_button)
         tools.addWidget(self.export_button)
         tools.addWidget(self.refresh_button)
+        tools.addStretch(1)
         root.addLayout(tools)
         context = QHBoxLayout()
         self.shop_filter_note = QLabel("规则列表：全部店铺")
@@ -88,10 +108,8 @@ class ReceptionStrategyEditorUI(QFrame):
         self.clear_shop_filter_button.hide()
         context.addWidget(self.clear_shop_filter_button)
         root.addLayout(context)
-        exchange_note = QLabel("导出全部已保存规则（含平台、官方店铺与商品范围，不含启用状态）。仅支持本页 v1 UTF-8 JSON，最多64MB；导入整批校验并追加为停用规则，UUID重复整批拒绝，不覆盖。规则正文也会导出，请勿填写凭据；未保存草稿不会导出。")
-        exchange_note.setWordWrap(True)
-        root.addWidget(exchange_note)
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.rule_splitter = splitter
         self.rule_list = QListWidget()
         self.rule_list.setMinimumWidth(220)
         splitter.addWidget(self.rule_list)
@@ -186,6 +204,19 @@ class ReceptionStrategyEditorUI(QFrame):
         self.delete_button.clicked.connect(self.delete_rule)
         self.scope_combo.currentIndexChanged.connect(self._scope_changed)
         self.refresh_rules()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, 'rule_splitter'):
+            return
+        compact = self.width() < 700
+        desired = Qt.Orientation.Vertical if compact else Qt.Orientation.Horizontal
+        if self.rule_splitter.orientation() != desired:
+            self.rule_splitter.setOrientation(desired)
+            if compact:
+                self.rule_splitter.setSizes([100, 300])
+            else:
+                self.rule_splitter.setSizes([220, 660])
 
     def _reload_scopes(self):
         self.scope_combo.blockSignals(True)
