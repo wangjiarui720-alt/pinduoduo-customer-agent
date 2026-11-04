@@ -155,3 +155,17 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - `run_regression.py --changed ui.Knowledge_ui,ui.knowledge_visual`：20 模块、290 用例、失败 0。最后添加同步范围提示文字后，相关产品专项与 offscreen 冒烟复跑通过。
 - `temp/codex_product_preview.py`：480px 和 1100px Qt 离线预览，截图 `temp/product-knowledge-480.png`、`temp/product-knowledge-1100.png`；为模拟数据，无平台操作。交付自检 FAIL 0 / WARN 2（商品知识空壳及一条案例质量，由内容侧核查）。
 - 本轮不改 `database/`、`core/`、DeepSeek/JEV；未进行真实平台同步。OneDesk 的跨平台学习进度、批量操作与产品图片等与现有数据/服务不等同，仍需独立核验，不能标记整页 1:1 已完成。
+
+## 第十二轮：风险提示与实际接待行为
+
+- 原“命中后不自动发送”“高风险始终转人工”文案与原生接待实现不一致：`core/reception_auto_reply.py` 对带候选文本的 `risk_handoff` 可在其余条件允许时准备发送并标记复核；独立返回 `human_handoff` 时仍拦截，但同时命中的检查顺序需要核查。消息发送状态落定后才尝试写复核记录，写入失败被服务捕获，因此界面使用“可能”“尝试生成”，不保证记录必然生成。
+- 更新回复节奏与全局回复范围的提示，移除没有对应保存字段的“高风险人工”禁用勾选展示。保留兼容属性、风险识别开关、配置字段、服务调用和 JEV 建议模式；没有修改回复引擎、数据库或任何平台状态。
+- 隔离测试 `tests.test_auto_reply_policy_ui`、`tests.test_reception_pacing_visual`、`tests.test_reception_risk_review` 共 15 项通过；480×525 离线截图为 `temp/pacing-compact-top.png` 和 `temp/pacing-compact-bottom.png`。知识库四页签、300ms 防抖、500 行上限、按 ID 操作及切店冒烟通过。
+- `run_regression.py --changed ui.reception_pacing_ui,ui.auto_reply_policy_ui`：18 模块、278 用例、失败 0；回归运行时最后调整了风险提示措辞，调整后的 15 项风险与界面专项重新通过。
+- `verify_delivery.py`：FAIL 0 / WARN 2，250 条商品知识空壳和 1 条案例质量仍待内容侧核查。以上均非真实平台发送验收。
+
+### 请内容侧核查
+
+- `core/reception_reply_engine.py` 的风险检查在 `strategy_handoff`、`_claims_unperformed_action`、`scope_checker` 之前；命中时提前返回，而 `core/reception_auto_reply.py` 会把带文本的 `risk_handoff` 转为可准备发送。请核查同时命中时是否可能跳过规则转人工、动作声明校验及配置范围判断，并核对异常路径的语义；这是代码路径风险，并非已证实发生于生产，此处只报告，不改业务代码。
+- `core/auto_reply_policy.py` 的配置读取异常仍携带“已按转人工处理”的原始错误文案，界面会显示该异常；请结合上述路径核查文案与实际处理是否一致。
+- `ui/main_ui.py` 的导航提示仍有“高风险转人工”文字，该文件正在由 CodeBuddy 并行修改，本轮未触碰，请其同步核对。

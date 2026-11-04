@@ -48,6 +48,14 @@ class ReceptionPacingVisualTests(unittest.TestCase):
         self.store.save.assert_not_called()
         self.save_handoff.assert_not_called()
 
+    def test_risk_notice_describes_possible_send_and_review(self):
+        self.assertIn('可能先自动回复', self.page.risk_note.text())
+        self.assertIn('尝试生成待复核记录', self.page.risk_note.text())
+        self.assertIn('与转人工规则同时命中', self.page.risk_note.text())
+        self.assertIn('识别', self.page.risk_check.text())
+        self.store.save.assert_not_called()
+        self.save_handoff.assert_not_called()
+
     def test_timing_read_error_disables_save_until_explicit_retry_succeeds(self):
         self.store.get.side_effect = ReceptionReplyTimingError('模拟读取失败')
         self.assertFalse(self.page.load_timing())

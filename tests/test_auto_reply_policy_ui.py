@@ -68,6 +68,15 @@ class AutoReplyPolicyUiTests(unittest.TestCase):
         self.assertIn("保存失败", page.status.text())
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_risk_notice_explains_native_reception_without_changing_shop_state(self):
+        page = self.page()
+        self.assertIn("可能先回复", page.risk_note.text())
+        self.assertIn("尝试生成待复核记录", page.risk_note.text())
+        self.assertIn("与转人工规则同时命中", page.risk_note.text())
+        self.assertTrue(page.high.isHidden())
+        payload = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertFalse(payload["native_shops"]["test-shop"]["armed"])
+
     def test_bad_json_blocks_initial_ui_and_cannot_be_overwritten_by_save(self):
         self.path.write_text("{broken", encoding="utf-8")
         page = self.page()

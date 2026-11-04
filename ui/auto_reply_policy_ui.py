@@ -10,12 +10,18 @@ class AutoReplyPolicyUI(QFrame):
         self.setObjectName("自动回复策略")
         root=QVBoxLayout(self); root.setContentsMargins(32,26,32,26); root.setSpacing(14)
         root.addWidget(SubtitleLabel("自动回复策略"))
-        root.addWidget(CaptionLabel("全局自动回复范围；仅限制自动发送，不会自动启用任何店铺。高风险售后始终转人工。"))
+        intro = CaptionLabel("全局自动回复范围；仅限制自动发送，不会自动启用任何店铺。")
+        intro.setWordWrap(True)
+        root.addWidget(intro)
         form=QFormLayout()
         self.logistics=CheckBox("普通物流咨询"); self.logistics.setChecked(True); form.addRow("低风险白名单", self.logistics)
         self.presale=CheckBox("普通售前咨询"); self.presale.setChecked(True); form.addRow("低风险白名单", self.presale)
         self.goods=CheckBox("颜色、尺码、库存、材质"); self.goods.setChecked(True); form.addRow("低风险白名单", self.goods)
-        self.high=CheckBox("退款、投诉、差评、赔付"); self.high.setChecked(True); self.high.setEnabled(False); form.addRow("高风险人工", self.high)
+        # Kept for compatibility with callers; this was never a saved setting.
+        self.high=CheckBox(self); self.high.setChecked(True); self.high.setEnabled(False); self.high.hide()
+        self.risk_note = CaptionLabel("原生接待的风险消息符合发送条件时可能先回复，再尝试生成待复核记录；与转人工规则同时命中的处理仍待核查。")
+        self.risk_note.setWordWrap(True)
+        form.addRow("高风险提示", self.risk_note)
         root.addLayout(form)
         self.status = CaptionLabel("")
         self.status.setWordWrap(True)
@@ -48,6 +54,6 @@ class AutoReplyPolicyUI(QFrame):
             self.status.setText("保存失败，未确认全局自动回复范围已更新；请检查配置后重试。")
             InfoBar.error("保存失败", "自动回复范围未确认写入配置，请检查后重试。", position=InfoBarPosition.TOP, parent=self)
             return False
-        self.status.setText("全局范围已保存；不会自动启用任何店铺，高风险仍转人工，其他发送条件仍须通过。")
+        self.status.setText("全局范围已保存；不会自动启用任何店铺，其他发送条件仍须通过。")
         InfoBar.success("已保存", "全局自动回复范围已写入配置，店铺启用状态保持不变。", position=InfoBarPosition.TOP, parent=self)
         return True

@@ -2,9 +2,9 @@
 
 Two independent groups live here:
 
-* high-risk handoff (global): adversarial or unrecoverable buyer messages are
-  held as drafts instead of being answered automatically. No platform transfer
-  is performed, so no reply may claim the buyer was transferred.
+* high-risk signals (global): native reception can send an eligible reply and
+  then attempt to record it for review. Interactions with other rules require
+  verification; this setting does not perform a platform transfer.
 * pacing (per verified shop): how long an automatic reply waits, and the shop's
   own sentence for a message that stayed unanswered past its timeout.
 
@@ -51,15 +51,16 @@ class ReceptionPacingUI(QFrame):
                 border:1px solid #E4E7ED; border-radius:4px; padding:6px; }
         """)
 
-        root.addWidget(SubtitleLabel("高风险转人工"))
-        risk_note = CaptionLabel("命中后不自动发送，只保留草稿待人工处理；不会执行任何平台转接，"
-                                 "回复中也不会声称已转人工。")
-        risk_note.setWordWrap(True)
-        root.addWidget(risk_note)
+        root.addWidget(SubtitleLabel("高风险复核"))
+        self.risk_note = CaptionLabel("原生接待中，命中风险信号且符合发送条件时，可能先自动回复，"
+                                      "再尝试生成待复核记录。与转人工规则同时命中的处理仍待核查；"
+                                      "此设置不会执行平台转接。")
+        self.risk_note.setWordWrap(True)
+        root.addWidget(self.risk_note)
         risk_form = QFormLayout()
         risk_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        self.risk_check = CheckBox("高风险消息转人工")
-        self.risk_check.setAccessibleName("高风险消息转人工（投诉、举报、假货、维权、起诉等）")
+        self.risk_check = CheckBox("启用高风险信号识别")
+        self.risk_check.setAccessibleName("启用高风险信号识别（投诉、举报、假货、维权、起诉等）")
         self.risk_check.setToolTip("投诉、举报、假货、维权、起诉等")
         self.risk_check.setChecked(True)
         risk_form.addRow("高风险", self.risk_check)
@@ -220,13 +221,13 @@ class ReceptionPacingUI(QFrame):
                                 config_store=self.config_store)
         except AutoReplyPolicyError as exc:
             self.status.setText(str(exc))
-            InfoBar.error("保存失败", "高风险转人工设置未确认写入，请检查后重试。",
+            InfoBar.error("保存失败", "高风险识别设置未确认写入，请检查后重试。",
                           position=InfoBarPosition.TOP, parent=self)
             return False
         shop = self._current_shop()
         if shop is None:
-            self.status.setText("高风险转人工已保存；未选择店铺，节奏设置未改动。")
-            InfoBar.warning("部分保存", "高风险转人工已保存；请先在上方选择店铺再保存节奏设置。",
+            self.status.setText("高风险识别设置已保存；未选择店铺，节奏设置未改动。")
+            InfoBar.warning("部分保存", "高风险识别设置已保存；请先在上方选择店铺再保存节奏设置。",
                             position=InfoBarPosition.TOP, parent=self)
             return False
         try:
@@ -245,6 +246,6 @@ class ReceptionPacingUI(QFrame):
                           position=InfoBarPosition.TOP, parent=self)
             return False
         self.status.setText("已保存；不会自动启用任何店铺，其他发送条件仍须通过。")
-        InfoBar.success("已保存", "高风险转人工与回复节奏已写入配置。",
+        InfoBar.success("已保存", "高风险识别与回复节奏已写入配置。",
                         position=InfoBarPosition.TOP, parent=self)
         return True
