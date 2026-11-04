@@ -28,6 +28,7 @@ class ChatLearningUI(QFrame):
         self.service = ChatRecordService()
         self.knowledge_service = KnowledgeService()
         self.current_shop_key = None
+        self._shop_load_error = False
         # 默认开启：只有用户显式关闭过（偏好文件 auto_enabled=false）才保持关闭。
         self._auto_learn_enabled = self._load_auto_pref()
         self.setup_ui()
@@ -74,6 +75,10 @@ class ChatLearningUI(QFrame):
         desc = CaptionLabel("自动收集买家与AI回复，并可将连续问答一键学习到知识库。")
         desc.setWordWrap(True)
         main.addWidget(desc)
+        self.load_status = CaptionLabel("")
+        self.load_status.setWordWrap(True)
+        self.load_status.hide()
+        main.addWidget(self.load_status)
 
         self.toolbar = QHBoxLayout()
         self.toolbar.addWidget(QLabel("店铺:"))
@@ -118,7 +123,7 @@ class ChatLearningUI(QFrame):
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         main.addWidget(self.table, 1)
 
-        self.refresh_btn.clicked.connect(self.load_records)
+        self.refresh_btn.clicked.connect(self._refresh_records_or_shops)
         self.learn_btn.clicked.connect(self.learn_from_records)
         self.clear_btn.clicked.connect(self.clear_records)
 
@@ -204,14 +209,20 @@ class ChatLearningUI(QFrame):
 
     def load_shops(self):
         try:
-            self.shop_combo.blockSignals(True)
-            self.shop_combo.clear()
-            shops = self.service.get_shop_keys()
-            self.shop_combo.addItem("全部店铺", None)
-            for key, name in shops:
-                label = name or key
-                self.shop_combo.addItem(label, userData=key)
-            self.shop_combo.blockSignals(False)
+            shops = list(self.service.get_shop_keys())
+            previous_blocked = self.shop_combo.blockSignals(True)
+            try:
+                self.shop_combo.clear()
+                self.shop_combo.addItem("全部店铺", None)
+                for key, name in shops:
+                    label = name or key
+                    self.shop_combo.addItem(label, userData=key)
+            finally:
+                self.shop_combo.blockSignals(previous_blocked)
+            self._shop_load_error = False
+            self.shop_combo.setEnabled(True)
+            self.learn_btn.setEnabled(True)
+            self.clear_btn.setEnabled(True)
             if shops:
                 self.shop_combo.setCurrentIndex(1)
                 self.current_shop_key = self.shop_combo.currentData()
@@ -219,18 +230,47 @@ class ChatLearningUI(QFrame):
                 self.current_shop_key = None
             self.shop_combo.setToolTip(self.shop_combo.currentText())
             self.load_records()
+            return True
         except Exception as e:
             self.logger.error(f"加载店铺失败: {e}")
+            self._shop_load_error = True
+            self.current_shop_key = None
+            previous_blocked = self.shop_combo.blockSignals(True)
+            try:
+                self.shop_combo.clear()
+            finally:
+                self.shop_combo.blockSignals(previous_blocked)
+            self.shop_combo.setEnabled(False)
+            self.learn_btn.setEnabled(False)
+            self.clear_btn.setEnabled(False)
+            self.table.setRowCount(0)
+            self.load_status.setText("店铺列表读取失败，已停止单店操作；请点击刷新重试。")
+            self.load_status.show()
+            return False
+
+    def _refresh_records_or_shops(self):
+        if self._shop_load_error:
+            self.load_shops()
+        else:
+            self.load_records()
 
     def on_shop_changed(self):
+        if self._shop_load_error:
+            return
         self.current_shop_key = self.shop_combo.currentData()
         self.shop_combo.setToolTip(self.shop_combo.currentText())
         self.load_records()
 
     def load_records(self):
+        if self._shop_load_error:
+            return
         try:
-            records = self.service.list_records(limit=1000, shop_key=self.current_shop_key)
+            records = self.service.list_records(limit=1000, shop_key=self.current_shop_key, strict=True)
             self.table.setRowCount(0)
+            self.load_status.clear()
+            self.load_status.hide()
+            self.learn_btn.setEnabled(True)
+            self.clear_btn.setEnabled(True)
             for record in records:
                 row = self.table.rowCount()
                 self.table.insertRow(row)
@@ -243,6 +283,11 @@ class ChatLearningUI(QFrame):
                 self.table.setItem(row, 5, QTableWidgetItem("是" if record.is_learned else "否"))
         except Exception as e:
             self.logger.error(f"加载聊天记录失败: {e}")
+            self.table.setRowCount(0)
+            self.load_status.setText("聊天记录读取失败，请点击刷新重试。")
+            self.load_status.show()
+            self.learn_btn.setEnabled(False)
+            self.clear_btn.setEnabled(False)
 
     def learn_from_records(self):
         if not self.current_shop_key:
@@ -317,11 +362,23 @@ class ChatLearningUI(QFrame):
         return True
 
     def clear_records(self):
-        if not self.current_shop_key:
+        target_shop_key = self.current_shop_key
+        if not target_shop_key or self.shop_combo.currentData() != target_shop_key:
             return
-        reply = QMessageBox.question(self, "确认清空", "确定清空当前店铺的聊天记录吗？", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if not self._has_unique_shop_key(target_shop_key):
+            QMessageBox.warning(self, "店铺标识重复", "该店铺标识对应多个列表项，无法安全确认清空范围。")
+            return
+        target_label = self.shop_combo.currentText()
+        reply = QMessageBox.question(self, "确认清空", f"确定清空店铺“{target_label}”（店铺 ID：{target_shop_key}）的聊天记录吗？", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if reply != QMessageBox.StandardButton.Yes:
             return
-        count = self.service.clear_records(self.current_shop_key)
+        if (self.current_shop_key != target_shop_key or self.shop_combo.currentData() != target_shop_key
+                or not self._has_unique_shop_key(target_shop_key)):
+            QMessageBox.warning(self, "店铺已变化", "店铺选择已变化，本次没有清空记录；请重新核对后操作。")
+            return
+        count = self.service.clear_records(target_shop_key)
         QMessageBox.information(self, "完成", f"已清空 {count} 条聊天记录。")
         self.load_records()
+
+    def _has_unique_shop_key(self, key):
+        return sum(self.shop_combo.itemData(i) == key for i in range(self.shop_combo.count())) == 1

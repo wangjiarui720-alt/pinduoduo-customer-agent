@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker
+from PyQt6.QtGui import QColor
 from qfluentwidgets import (
     PrimaryPushButton, PushButton,
     InfoBar, InfoBarPosition, TableWidget, SegmentedWidget,
@@ -1118,8 +1119,11 @@ class KnowledgeUI(QWidget):
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.product_table.setItem(row, 3, item)
 
-            item = QTableWidgetItem("已有内容" if (product.extracted_content or '').strip() else "暂无内容")
+            has_content = bool((product.extracted_content or '').strip())
+            item = QTableWidgetItem("已有内容" if has_content else "暂无内容")
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item.setForeground(QColor("#13835A" if has_content else "#66758A"))
+            item.setBackground(QColor("#E7F7EF" if has_content else "#F2F4F7"))
             item.setToolTip("表示是否保存了产品知识内容，并非平台学习状态。")
             self.product_table.setItem(row, 4, item)
 

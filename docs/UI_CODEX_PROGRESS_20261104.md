@@ -221,3 +221,11 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 ### 留给内容侧核查：聊天学习依赖注入
 
 `ui/chat_learning_ui.py` 在本轮之前即直接实例化 `ChatRecordService` 与 `KnowledgeService`，而 `docs/HANDOFF_UI_CODEX.md` 要求 UI 通过依赖注入获取服务；当前标准容器注册了 `KnowledgeService`，未发现 `ChatRecordService` 注册。本轮为避免影响并行学习链路保留原有构造方式，没有新增直接实例化；请内容侧确认服务注册与生命周期后协同迁移。
+
+## 第十八轮：聊天学习目标核验与商品状态呈现
+
+- 聊天学习清空记录前捕获店铺 key，确认文案展示店名与 ID；确认后复核当前选择及 key 唯一性，切店、重复标识或取消时不调用清空。隔离 mock 模拟确认期间回调切店、选择框身份变化、重复 key 和正常确认；未清除真实记录。由于聊天记录模型只有 shop_key 而没有平台维度，即使列表没有重复项也不能证明跨平台同 ID 永不混合，仍需内容侧核查数据模型。
+- 店铺列表读取抛错时恢复下拉信号、清除旧 key/旧表格、禁用单店操作并支持刷新重试；切店时记录读取抛错则清空旧店行并提示。记录读取调用服务已有的 `strict=True`，不改服务签名。`get_shop_keys()` 自身捕获异常并返回空列表，UI 不能区分内部读取失败与真实空列表，需服务侧提供可区分的读取结果；未声称该边界已解决。
+- 对照 `resources/onedesk_ref/images_guide_current_products.png`，商品表中“已有内容/暂无内容”增加绿色/灰色区分；其含义仅为是否保存知识内容，不表示平台学习成功。保留表格项、商品 ID、店铺筛选和操作。离线预览 `temp/product-knowledge-480.png` / `temp/product-knowledge-1100.png`，基于 mock 数据。
+- 隔离的聊天学习、记录服务和商品过滤专项共 31 项通过；知识库四页签、300ms 防抖、500 行及 ID 冒烟通过；交付自检 FAIL 0 / WARN 2。没有修改数据库服务、DeepSeek/JEV、平台接待或真实数据；前述 5 个接待整合回归失败尚未解决。
+- `run_regression.py --changed ui.chat_learning_ui,ui.Knowledge_ui`：23 模块、303 用例、失败 0；这是本次变更范围回归，不能取代前述完整接待回归或真实平台验证。

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import QPoint, QRect
-from PyQt6.QtWidgets import QApplication, QWidget
+from PyQt6.QtWidgets import QApplication, QWidget, QTableWidgetItem
 from ui.chat_learning_ui import ChatLearningUI
 
 
@@ -72,17 +72,53 @@ class ChatLearningCompactTests(unittest.TestCase):
         self.assertEqual(self.page.shop_combo.itemData(1), "one")
         self.assertEqual(self.page.shop_combo.itemData(2), "two")
         self.assertEqual(self.page.current_shop_key, "one")
-        self.records.list_records.assert_called_with(limit=1000, shop_key="one")
+        self.records.list_records.assert_called_with(limit=1000, shop_key="one", strict=True)
         self.page.shop_combo.setCurrentIndex(2)
         self.assertEqual(self.page.current_shop_key, "two")
         self.assertEqual(self.page.shop_combo.toolTip(), "同名演示店")
-        self.records.list_records.assert_called_with(limit=1000, shop_key="two")
+        self.records.list_records.assert_called_with(limit=1000, shop_key="two", strict=True)
         self.page.learn_btn.click()
         self.page.clear_btn.click()
         self.learn.assert_called_once()
         self.clear.assert_called_once()
         self.page.auto_learn_switch.setChecked(True)
         self.save_pref.assert_called_once_with(True)
+
+    def test_shop_list_error_resets_identity_and_refresh_recovers(self):
+        self.page.table.setRowCount(1)
+        self.page.table.setItem(0, 4, QTableWidgetItem("旧店记录"))
+        self.records.get_shop_keys.side_effect = RuntimeError("模拟读取失败")
+        self.assertFalse(self.page.load_shops())
+        self.assertFalse(self.page.shop_combo.signalsBlocked())
+        self.assertIsNone(self.page.current_shop_key)
+        self.assertEqual(self.page.table.rowCount(), 0)
+        self.assertFalse(self.page.learn_btn.isEnabled())
+        self.assertFalse(self.page.clear_btn.isEnabled())
+        self.assertIn("读取失败", self.page.load_status.text())
+        self.records.get_shop_keys.side_effect = None
+        self.page.refresh_btn.click()
+        self.assertTrue(self.page.shop_combo.isEnabled())
+        self.assertTrue(self.page.learn_btn.isEnabled())
+        self.page.shop_combo.setCurrentIndex(2)
+        self.assertEqual(self.page.current_shop_key, "two")
+        self.records.list_records.assert_called_with(limit=1000, shop_key="two", strict=True)
+        self.learn.assert_not_called()
+        self.clear.assert_not_called()
+
+    def test_record_load_failure_never_keeps_previous_shop_rows(self):
+        self.page.table.setRowCount(1)
+        self.page.table.setItem(0, 4, QTableWidgetItem("旧店记录"))
+        self.records.list_records.side_effect = RuntimeError("模拟读取失败")
+        self.page.shop_combo.setCurrentIndex(2)
+        self.assertEqual(self.page.current_shop_key, "two")
+        self.assertEqual(self.page.table.rowCount(), 0)
+        self.assertIn("聊天记录读取失败", self.page.load_status.text())
+        self.assertFalse(self.page.learn_btn.isEnabled())
+        self.assertFalse(self.page.clear_btn.isEnabled())
+        self.records.list_records.side_effect = None
+        self.page.refresh_btn.click()
+        self.assertTrue(self.page.learn_btn.isEnabled())
+        self.assertTrue(self.page.clear_btn.isEnabled())
 
 
 if __name__ == "__main__":

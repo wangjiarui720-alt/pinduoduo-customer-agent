@@ -56,6 +56,36 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         self.assertEqual(self.page.product_table.rowCount(), 1)
         self.assertEqual(self.service.list_products_by_shop.call_count, before)
 
+    def test_content_indicators_keep_identity_and_correct_status_across_shop_and_filter(self):
+        from PyQt6.QtCore import Qt
+        table = self.page.product_table
+        self.assertEqual(table.item(0, 4).foreground().color().name(), '#13835a')
+
+    def test_same_name_products_keep_individual_identity_with_content_indicators(self):
+        from PyQt6.QtCore import Qt
+        self.products[1] = [product(101, '同名商品', '有内容'), product(102, '同名商品', '')]
+        self.page._refresh_product_table()
+        self.page.product_name_search.setText('同名')
+        self.page._product_search_timer.stop()
+        self.page._render_product_table()
+        table = self.page.product_table
+        self.assertEqual([table.item(i, 0).data(Qt.ItemDataRole.UserRole) for i in range(2)], [101, 102])
+        self.assertEqual([table.item(i, 4).text() for i in range(2)], ['已有内容', '暂无内容'])
+        self.assertEqual(table.item(0, 4).background().color().name(), '#e7f7ef')
+        self.assertEqual(table.item(1, 4).foreground().color().name(), '#66758a')
+        self.assertEqual(table.item(1, 4).background().color().name(), '#f2f4f7')
+        self.assertIn('并非平台学习状态', table.item(0, 4).toolTip())
+        self.page.product_content_filter.setCurrentIndex(2)
+        self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 102)
+        self.assertEqual(table.item(0, 4).text(), '暂无内容')
+        self.page.product_content_filter.setCurrentIndex(0)
+        self.page.product_name_search.clear()
+        self.page._product_search_timer.stop()
+        self.page.shop_combo.setCurrentIndex(1)
+        self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 102)
+        self.assertEqual(table.item(0, 4).text(), '已有内容')
+        self.assertEqual(table.item(0, 4).foreground().color().name(), '#13835a')
+
     def test_filtered_detail_uses_correct_id_and_current_shop(self):
         self.page.product_id_search.setText('102')
         self.page._product_search_timer.stop()
