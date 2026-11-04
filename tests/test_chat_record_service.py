@@ -121,7 +121,6 @@ class ChatRecordServiceTest(unittest.TestCase):
             "不支持的消息类型: system_push")
         self.service.add_record("shop_test", "测试店铺", "uid_a", "assistant", "现货48小时内发出")
         self.service.add_record("shop_test", "测试店铺", "uid_b", "customer", "衣长多少")
-
         # system_push 出窗；「衣长多少」落单（无 assistant 配对）也出窗
         pairs, processed = self.service.consume_learnable_pairs("shop_test")
         self.assertEqual(pairs, [])
@@ -129,6 +128,25 @@ class ChatRecordServiceTest(unittest.TestCase):
         self.assertTrue(
             self.service._is_system_push_message("不支持的消息类型: system_push"))
         self.assertFalse(self.service._is_system_push_message("有货吗"))
+
+    def test_consume_rejects_payload_and_gongdan(self):
+        """JSON 技术载荷与平台工单通知（2026-11-04 第二轮审计），不能进学习。"""
+        self.service.add_record(
+            "shop_test", "测试店铺", "uid_c", "customer", '{"user_id": null}')
+        self.service.add_record("shop_test", "测试店铺", "uid_c", "assistant", "现货48小时内发出")
+        self.service.add_record("shop_test", "测试店铺", "uid_d", "customer", "布料是什么")
+        self.service.add_record(
+            "shop_test", "测试店铺", "uid_e", "customer",
+            "消费者反馈的订单问题，已为您创建为工单，请您及时跟进处理")
+        self.service.add_record("shop_test", "测试店铺", "uid_e", "assistant", "会尽快跟进")
+        # JSON pair（2 条）+ 「布料是什么」落单（1 条）+ 工单 pair（2 条）全出窗
+        pairs, processed = self.service.consume_learnable_pairs("shop_test")
+        self.assertEqual(pairs, [])
+        self.assertEqual(len(processed), 5)
+        self.assertTrue(self.service._is_system_push_message('{"user_id": null}'))
+        self.assertTrue(self.service._is_system_push_message(
+            "消费者反馈的订单问题，已为您创建为工单，请您及时跟进处理"))
+        self.assertFalse(self.service._is_system_push_message("布料是什么"))
 
 
 if __name__ == "__main__":

@@ -180,10 +180,19 @@ class ChatRecordService:
 
     @staticmethod
     def _is_system_push_message(content: str) -> bool:
-        """平台系统推送被记成买家消息（如「不支持的消息类型: system_push」），
-        不是买家提问，不能进入学习（2026-11-04 真实流量审计发现）。"""
+        """平台系统推送/技术载荷被记成买家消息，不是买家提问，不能进入学习。
+
+        真实流量审计发现的三类（2026-11-04）：不支持的消息类型推送、
+        平台工单通知（「已为您创建为工单」）、JSON 技术载荷
+        （如 {"user_id": null}，单店存量 2228 条）。买家正常消息
+        不会以花括号/方括号开头，按前缀拦截风险极低。
+        """
         text = (content or "").strip()
-        return text.startswith("不支持的消息类型") or ": system_push" in text
+        return (text.startswith("不支持的消息类型")
+                or ": system_push" in text
+                or "已为您创建为工单" in text
+                or text.startswith("{")
+                or text.startswith("["))
 
     def mark_learned(self, record_ids: List[int]) -> int:
         if not record_ids:
