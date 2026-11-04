@@ -43,5 +43,11 @@
     "night_mode": {
         "start": "00:00",
         "end": "08:00"
+    },
+    "shipping_policy": {
+        "origin": "广州",
+        "dispatch_hours": 48,
+        "presale_rule": "按商品页面标注的预售时间发货",
+        "carrier": "申通快递"
     }
 }

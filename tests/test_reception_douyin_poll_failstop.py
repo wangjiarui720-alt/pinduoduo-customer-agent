@@ -1,0 +1,225 @@
+"""Synthetic-only tests for the process-local Douyin receive uncertainty guard.
+
+No platform, user profile, customer data or production database is accessed.
+These tests do not claim to recover a poll batch already removed in the page.
+"""
+import unittest
+from unittest.mock import patch
+
+from tests import test_reception_store_source as source_fixtures
+from tests import test_reception_store_runtime as runtime_fixtures
+from tests import test_pilot_qt_cdp_integration as ui_fixtures
+from ui import reception_status_reporter as reporter
+from ui import reception_store_source as source_module
+
+
+class PollFailStopSourceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source_fixtures.OwnedNativeStoreSourceTests.setUpClass()
+
+    def setUp(self):
+        # Isolate process-global warnings from unrelated synthetic fixtures.
+        for name in ('_PROCESS_RECEIVE_UNVERIFIED_SESSIONS', '_PROCESS_RECEIVE_UNVERIFIED_SHOPS'):
+            patcher = patch.object(source_module, name, set())
+            patcher.start(); self.addCleanup(patcher.stop)
+
+    def create_fixture(self, pdd=False):
+        cls = (source_fixtures.OwnedNativeStorePinduoduoSourceTests if pdd else
+               source_fixtures.OwnedNativeStoreSourceTests)
+        if pdd:
+            cls.setUpClass()
+        f = cls('test_pdd_release_requires_stop_ack_and_never_restarts' if pdd else
+                'test_default_off_preflight_is_readonly_and_cannot_arm_or_subscribe')
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        self.addCleanup(f.tearDown)
+        if pdd:
+            f.source.start_preflight(); f.source.tick(); f.respond('preflight')
+            f.controller._epochs[f.sid] = 1
+            self.assertTrue(f.source.start(f.sid, f.token)); f.respond('start')
+        else:
+            f.start()
+        return f
+
+    def test_late_douyin_poll_pauses_and_cleanup_does_not_clear_uncertainty(self):
+        f = self.create_fixture()
+        f.source.tick(); call = f.page.calls[-1]
+        self.assertEqual(call[0], 'poll')
+        raw = f.result(call, last_sequence=11, events=[f.event_row()])
+        f.now += f.source.timeout + 1; call[2](raw)
+        self.assertEqual(f.events, [])
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        self.assertEqual(f.statuses[-1][2], 'STOPPED')
+        f.respond('stop')
+        self.assertTrue(f.source.metadata(f.sid)['cleanup_confirmed'])
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        self.assertEqual(f.source.metadata(f.sid)['reason'], 'RECEIVE_RESULT_UNVERIFIED')
+        self.assertFalse(f.source.start(f.sid, object()))
+        call[2](raw)  # A late callback cannot revive this run.
+        self.assertEqual(f.events, [])
+
+    def test_another_session_for_same_store_cannot_bypass_the_flag(self):
+        f = self.create_fixture()
+        # Pass the request budget, not a fixed number: it was widened from 8s to
+        # 20s because a loaded host stalls the page for 14s, so this advance has
+        # to follow the source instead of an old constant.
+        f.source.tick(); f.now += f.source.timeout + 1; f.source.tick()
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        second = f.registry.create('douyin', 'synthetic duplicate binding')
+        second_id = second['session_id']
+        f.registry.bind_verified_identity(second_id, {'success': True, 'platform': 'douyin',
+            'shop_id': f.record['shop_id'], 'user_id': 'other-synthetic-operator'})
+        self.assertTrue(f.source.metadata(second_id)['receive_result_unverified'])
+        self.assertFalse(f.source.start(second_id, object()))
+
+    def test_unreadable_binding_cannot_bypass_existing_receive_warning(self):
+        f = self.create_fixture()
+        # Pass the request budget, not a fixed number: it was widened from 8s to
+        # 20s because a loaded host stalls the page for 14s, so this advance has
+        # to follow the source instead of an old constant.
+        f.source.tick(); f.now += f.source.timeout + 1; f.source.tick()
+        with patch.object(f.registry, 'get', return_value=None):
+            self.assertTrue(f.source.metadata('unreadable-synthetic-session')['receive_result_unverified'])
+            self.assertFalse(f.source.start('unreadable-synthetic-session', object()))
+
+    def test_unaffected_store_and_pdd_binding_are_not_marked_uncertain(self):
+        f = self.create_fixture()
+        # Pass the request budget, not a fixed number: it was widened from 8s to
+        # 20s because a loaded host stalls the page for 14s, so this advance has
+        # to follow the source instead of an old constant.
+        f.source.tick(); f.now += f.source.timeout + 1; f.source.tick()
+        other = f.registry.create('douyin', 'another-synthetic-store')
+        f.registry.bind_verified_identity(other['session_id'], {'success': True, 'platform': 'douyin',
+            'shop_id': 'another-synthetic-shop', 'user_id': 'another-synthetic-operator'})
+        pdd = f.registry.create('pinduoduo', 'synthetic-pdd-store')
+        f.registry.bind_verified_identity(pdd['session_id'], {'success': True, 'platform': 'pinduoduo',
+            'shop_id': f.record['shop_id'], 'user_id': 'synthetic-pdd-operator'})
+        self.assertFalse(f.source.metadata(other['session_id']).get('receive_result_unverified', False))
+        self.assertFalse(f.source.metadata(pdd['session_id']).get('receive_result_unverified', False))
+
+    def test_invalid_poll_response_does_not_claim_the_batch_was_received(self):
+        f = self.create_fixture()
+        f.source.tick()
+        f.respond('poll', last_sequence=11, events=[{'synthetic': 'invalid'}])
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        self.assertEqual(f.statuses[-1][2], 'STOPPED')
+        self.assertEqual(f.events, [])
+
+    def test_stopping_while_poll_is_pending_marks_receive_uncertain(self):
+        f = self.create_fixture()
+        f.source.tick(); call = f.page.calls[-1]
+        self.assertEqual(call[0], 'poll')
+        self.assertTrue(f.source.stop(f.sid, f.token))
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        f.respond('stop')
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        self.assertFalse(f.source.start(f.sid, object()))
+
+    def test_reentrant_stop_mid_batch_marks_remaining_results_uncertain(self):
+        f = self.create_fixture()
+        f.source.event.connect(lambda sid, token, event: f.source.stop(sid, token))
+        f.source.tick()
+        f.respond('poll', last_sequence=12, events=[f.event_row('a', 11), f.event_row('b', 12)])
+        self.assertEqual(len(f.events), 1)
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+
+    def test_preflight_ready_cannot_override_the_warning(self):
+        f = self.create_fixture()
+        # Pass the request budget, not a fixed number: it was widened from 8s to
+        # 20s because a loaded host stalls the page for 14s, so this advance has
+        # to follow the source instead of an old constant.
+        f.source.tick(); f.now += f.source.timeout + 1; f.source.tick(); f.respond('stop')
+        ctx = f.source._contexts[f.sid]
+        ctx.ready = True
+        f.source._publish(f.sid, ctx, 'READY', 'PREFLIGHT_READY')
+        state = f.source.metadata(f.sid)
+        self.assertFalse(state['ready'])
+        self.assertEqual(state['phase'], 'BLOCKED')
+        self.assertEqual(state['reason'], 'RECEIVE_RESULT_UNVERIFIED')
+        self.assertIsNone(f.source.capability(f.sid))
+
+    def test_new_source_same_process_keeps_same_store_warning(self):
+        f = self.create_fixture()
+        # Pass the request budget, not a fixed number: it was widened from 8s to
+        # 20s because a loaded host stalls the page for 14s, so this advance has
+        # to follow the source instead of an old constant.
+        f.source.tick(); f.now += f.source.timeout + 1; f.source.tick(); f.respond('stop')
+        fresh = type(f.source)(f.host, clock=lambda: f.now,
+            reader_source='function(action,cfg,readAccount){return null;}', account_script='({})')
+        self.addCleanup(fresh.dispose)
+        self.assertTrue(fresh.metadata(f.sid)['receive_result_unverified'])
+        self.assertFalse(fresh.start(f.sid, object()))
+
+    def test_pdd_lost_poll_is_not_retried_as_normal(self):
+        f = self.create_fixture(pdd=True)
+        f.source.tick(); self.assertEqual(f.page.calls[-1][0], 'poll')
+        f.now += f.source.timeout + 1; f.source.tick()
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        self.assertEqual(f.source.metadata(f.sid)['phase'], 'BLOCKED')
+        self.assertEqual(f.page.calls[-1][0], 'stop')
+        self.assertFalse(f.source.start(f.sid, object()))
+
+    def test_unexpired_douyin_poll_still_delivers(self):
+        f = self.create_fixture()
+        f.source.tick(); f.respond('poll', last_sequence=11, events=[f.event_row()])
+        self.assertEqual(len(f.events), 1)
+        self.assertFalse(f.source.metadata(f.sid).get('receive_result_unverified', False))
+
+
+class PollFailStopRuntimeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        runtime_fixtures.ReceptionStoreRuntimeTests.setUpClass()
+
+    def test_runtime_reports_receive_unknown_not_a_send_unknown(self):
+        case = runtime_fixtures.ReceptionStoreRuntimeTests('test_recheck_records_fixed_failure_without_exception_payload')
+        case.setUp(); self.addCleanup(case.doCleanups)
+        self.assertTrue(case.runtime.enable(case.sid, True)['ready'])
+        case.source.metadata = lambda sid: {'receive_result_unverified': True}
+        run = case.runtime._runs[case.sid]
+        case.source.status.emit(case.sid, run.token, 'STOPPED')
+        self.assertFalse(case.runtime.metadata(case.sid)['enabled'])
+        self.assertEqual(case.runtime.metadata(case.sid)['reason'], 'RECEIVE_RESULT_UNVERIFIED')
+        self.assertFalse(case.controller.has_unverified_dispatch(case.sid))
+
+    def test_reporter_preserves_fixed_flag_and_code_without_customer_content(self):
+        projection = reporter._fixed_state({'phase': 'PAUSED', 'reason': 'RECEIVE_RESULT_UNVERIFIED',
+            'receive_result_unverified': True, 'private_content': 'SYNTHETIC_PRIVATE_VALUE'})
+        self.assertTrue(projection['receive_result_unverified'])
+        self.assertEqual(projection['reason'], 'RECEIVE_RESULT_UNVERIFIED')
+        self.assertNotIn('SYNTHETIC_PRIVATE_VALUE', str(projection))
+
+
+class PollFailStopUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        ui_fixtures.PilotQtCdpIntegrationTests.setUpClass()
+
+    def test_unverified_receive_disables_pilot_and_explains_restart_boundary(self):
+        case = ui_fixtures.PilotQtCdpIntegrationTests('test_pilot_card_reports_real_running_and_stopped_state_without_writing_preference')
+        case.setUp(); self.addCleanup(case.doCleanups)
+        case.ui.store_source.metadata = lambda sid: {'receive_result_unverified': True}
+        case.ui._refresh_pilot_controls()
+        self.assertFalse(case.ui.pilot_button.isEnabled())
+        self.assertIn('接收结果待核验', case.ui.pilot_notice.text())
+        self.assertIn('重启', case.ui.pilot_notice.text())
+        self.assertFalse(case.fixture.registry.get(case.sid)['auto_reply_enabled'])
+        self.assertEqual(case.fixture.transport.sends, [])
+
+    def test_receive_and_send_uncertainties_remain_visible_and_guarded(self):
+        case = ui_fixtures.PilotQtCdpIntegrationTests('test_pilot_card_reports_real_running_and_stopped_state_without_writing_preference')
+        case.setUp(); self.addCleanup(case.doCleanups)
+        case.start_pilot()
+        case.controller._unverified_dispatches.setdefault(case.sid, set()).add('synthetic-unknown-send')
+        case.ui._stop_douyin_pilot(case.sid)
+        case.ui.store_source.metadata = lambda sid: {'receive_result_unverified': True}
+        case.ui._refresh_pilot_controls()
+        self.assertIn('接收结果待核验', case.ui.pilot_notice.text())
+        self.assertIn('发送结果待核验', case.ui.pilot_notice.text())
+        self.assertIsNotNone(case.ui._pilot_guard_token)
+        self.assertEqual(case.fixture.transport.sends, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

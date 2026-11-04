@@ -1,0 +1,33 @@
+{
+  "time": "2026-10-26T21:14:25.447214+08:00",
+  "modules": [
+    "test_reception_receipts",
+    "test_reception_pdd_receipt_reconcile",
+    "test_reception_receipt_recovery",
+    "test_reception_receipt_fleet_restore",
+    "test_reception_receipt_native_integration",
+    "test_reception_store_production",
+    "test_reception_auto_reply",
+    "test_reception_production",
+    "test_reception_fleet_delivery_pending",
+    "test_reception_fleet_reconnect",
+    "test_reception_fleet_startup_retry",
+    "test_native_auto_reply",
+    "test_reception_pinduoduo_confirmation",
+    "test_reception_pdd_confirmation",
+    "test_reception_fleet",
+    "test_reception_fleet_ui",
+    "test_reception_store_dual_factory",
+    "test_reception_pinduoduo_send_closure",
+    "test_reception_pinduoduo_send_attempt",
+    "test_reception_pending_production",
+    "test_integrated_reception_entry",
+    "test_integrated_entrypoint"
+  ],
+  "tests_run": 369,
+  "failures": [],
+  "errors": [],
+  "skipped": [],
+  "platform_sends": 0,
+  "evidence_layer": "isolated unit/module integration plus real Qt bridge; no platform send"
+}

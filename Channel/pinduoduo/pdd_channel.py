@@ -24,6 +24,7 @@ import json
 from websockets import exceptions as ws_exceptions
 import asyncio
 import time
+import os
 from typing import Optional, Dict, List, Set, Any
 from dataclasses import dataclass
 from config import config
@@ -59,6 +60,9 @@ class PDDChannel(ConnectionMixin, MessageHandlerMixin, LifecycleMixin, StatusMix
 
     # API 版本号
     API_VERSION = "202506091557"
+    # Confirmed by the user's browser Network capture for titan-ws.  Keep an
+    # environment override because the platform may rotate this client build.
+    TITAN_WS_VERSION_DEFAULT = "202609211105"
 
     def __init__(self, max_concurrent_messages: int = 50, status_manager: ConnectionStatusManager = None):
         super().__init__()
@@ -74,6 +78,14 @@ class PDDChannel(ConnectionMixin, MessageHandlerMixin, LifecycleMixin, StatusMix
         self._stop_event: Optional[asyncio.Event] = None
         self.base_url = "wss://m-ws.pinduoduo.com/"
         self.ws: Optional[websockets.WebSocketClientProtocol] = None
+        # The browser uses a second, notification-only Titan socket for
+        # business message pushes.  Keep it separate from the authenticated
+        # m-ws control socket so a Titan outage cannot take an account offline.
+        self.titan_base_url = "wss://titan-ws.pinduoduo.com/"
+        self.titan_ws: Optional[websockets.WebSocketClientProtocol] = None
+        self.titan_ws_version = os.getenv(
+            "PDD_TITAN_WS_VERSION", self.TITAN_WS_VERSION_DEFAULT
+        )
         self.businessHours = config.get("businessHours")
 
         # WebSocket优化功能
@@ -81,6 +93,7 @@ class PDDChannel(ConnectionMixin, MessageHandlerMixin, LifecycleMixin, StatusMix
         self.heartbeat_config = HeartbeatConfig()
         self._reconnect_tasks: Dict[str, asyncio.Task] = {}
         self._heartbeat_tasks: Dict[str, asyncio.Task] = {}
+        self._titan_tasks: Dict[str, asyncio.Task] = {}
 
         # 性能优化：并发控制和任务管理
         self.max_concurrent_messages = max_concurrent_messages

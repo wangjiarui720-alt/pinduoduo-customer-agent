@@ -1,7 +1,9 @@
 @echo off
 setlocal
 set "ROOT=%~dp0"
-set "PYTHON=%ROOT%.venv\Scripts\python.exe"
+set "PYTHONUTF8=1"
+set "PDD_TITAN_REGISTER_SHOPS=*"
+set "PYTHON=%ROOT%.venv\Scripts\pythonw.exe"
 
 if not exist "%PYTHON%" (
   echo Virtual environment not found: "%PYTHON%"
@@ -9,4 +11,4 @@ if not exist "%PYTHON%" (
 )
 
 cd /d "%ROOT%"
-"%PYTHON%" app.py
+start "" /D "%ROOT%" "%PYTHON%" scripts\run_integrated_reception.py

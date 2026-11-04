@@ -1,0 +1,35 @@
+{
+  "at": 1793021290.8032124,
+  "key_prefix": "6bfd53be9f07",
+  "source_text": "你好，现在方便咨询吗",
+  "scope_unchanged": true,
+  "fresh_history_state": "READY",
+  "proof_status": "REJECTED",
+  "proof_reason": "RECEIPT_OUTBOUND_MISSING_OR_AMBIGUOUS",
+  "outgoing_id_present": false,
+  "inspection": {
+    "attempt_found": true,
+    "cached_snapshot": false,
+    "composer_empty": true,
+    "composer_equals_candidate": false,
+    "composer_present": true,
+    "history_states": [
+      {
+        "rows": 11,
+        "status": "READY"
+      },
+      {
+        "rows": 11,
+        "status": "READY"
+      },
+      {
+        "rows": 11,
+        "status": "READY"
+      }
+    ],
+    "input_method": "owned_qt_enter_v1",
+    "status": "blocked"
+  },
+  "send_actions": 0,
+  "ledger_writes": 0
+}

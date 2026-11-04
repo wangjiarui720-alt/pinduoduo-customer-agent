@@ -1,0 +1,4009 @@
+"""Multi-shop shell around actual platform reception pages."""
+import time
+import os
+from PyQt6.QtCore import (QEvent, Qt, QTimer, QLockFile, QSize, QSettings,
+    QSignalBlocker, pyqtSignal)
+from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont
+from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget,
+    QSplitter, QStackedWidget, QListWidget, QListWidgetItem, QLineEdit, QPushButton,
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QPlainTextEdit, QInputDialog, QTabBar, QSizePolicy,
+    QMenu, QStyle, QWidgetAction, QScrollArea, QCheckBox, QGridLayout, QToolButton)
+from core.embedded_sessions import EmbeddedSessionRegistry, DEFAULT_PATH as EMBEDDED_SESSION_PATH
+from core.platform_catalog import PlatformCatalog
+from ui.reception_workers import CancellableReceptionThread
+from ui.reception_page_stack import ReceptionPageStack
+
+
+class ReceptionDraftWorker(CancellableReceptionThread):
+    ready = pyqtSignal(str, int, object)
+    failed = pyqtSignal(str, int, str)
+
+    def __init__(self, session, revision, source, parent=None):
+        super().__init__(parent)
+        self.session, self.revision, self.source = session, revision, source
+
+    def run(self):
+        try:
+            from core.reception_drafts import generate_reception_draft
+            result = self.run_async(lambda: generate_reception_draft(self.source, self.session["platform_name"], self.session["display_name"]))
+            if result is not None and not self.stop_requested:
+                self.ready.emit(self.session["session_id"], self.revision, result)
+        except Exception:
+            if not self.stop_requested:
+                self.failed.emit(self.session["session_id"], self.revision, "草稿生成失败，请检查 AI 配置后重试")
+
+
+class _ReceptionStatusLabel(QLabel):
+    """Keep the full changing status accessible when the sidebar wraps it."""
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text)
+
+
+class NativeReceptionUI(QFrame):
+    tool_requested = pyqtSignal(str)
+    avatar_loaded = pyqtSignal(str)
+    def __init__(self, parent=None, *, registry=None, browser_factory=None, import_legacy=False,
+                 enable_auto_reply=True, auto_controller_factory=None, enable_identity_probe=True,
+                 enable_cache_observer=False, store_runtime_factory=None):
+        super().__init__(parent)
+        self._disposed = False
+        self._resources_disposed = False
+        self._fleet_start_timer = QTimer(self)
+        self._fleet_start_timer.setSingleShot(True)
+        self._fleet_start_timer.setInterval(10000)
+        self._host_lock = None
+        self._host_lock_failed = False
+        if registry is None:
+            try:
+                EMBEDDED_SESSION_PATH.parent.mkdir(parents=True, exist_ok=True)
+                self._host_lock = QLockFile(str(EMBEDDED_SESSION_PATH.parent / "native_reception_host.lock"))
+                self._host_lock.setStaleLockTime(0)
+                self._host_lock_failed = not self._host_lock.tryLock(0)
+            except OSError:
+                self._host_lock_failed = True
+        self.setObjectName("平台接待")
+        self.catalog = PlatformCatalog() if registry is None else None
+        self._catalog_error = False
+        try:
+            self.registry = registry or EmbeddedSessionRegistry(platforms=self.catalog.load())
+        except ValueError:
+            self._catalog_error = True
+            self.registry = EmbeddedSessionRegistry()
+        self.browser_factory = browser_factory
+        self.browsers = {}
+        self.current_session_id = ""
+        self.page_states = {}
+        self.draft_states = {}
+        self.workers = []
+        self.auto_controller = None
+        self.store_runtime = None
+        self.store_source = None
+        self.store_focus = None
+        self.fleet = None
+        self._fleet_factory = None
+        self.shop_login = None
+        self.shop_labels = None
+        self._label_authorizations = {}
+        self._deleting_sessions = set()
+        self._shop_actions = None
+        self.status_reporter = None
+        self._store_factory_requested = store_runtime_factory is not None
+        self.cache_observer = None
+        self.auto_states = {}
+        self.auto_outcomes = {}
+        self.auto_candidates = {}
+        self.account_states = {}
+        self._pilot_once = None
+        self._pilot_once_timer = None
+        self._pilot_guard_token = None
+        self._pilot_guard_sid = ""
+        self._pilot_running_sid = ""
+        self._identity_pending = {}
+        self._identity_epochs = {}
+        self._identity_probe_enabled = enable_identity_probe
+        self._restored = False
+        # 平台分组折叠状态（内存内保持；刷新列表不清空）
+        self._collapsed_platforms = set()
+        # 首次拿到真实状态后自动落到「值班中」，只做一次，之后尊重用户手动选择
+        self._auto_filter_done = False
+        # 店铺头像：URL -> QPixmap 内存缓存 / 失败集合 / 拉取中的 URL
+        self._avatar_pixmaps = {}
+        self._avatar_failed = set()
+        self._avatar_fetching = set()
+        self._avatar_store = None
+        self._shop_logos = {}
+        self._shop_logos_loaded = False
+        self.avatar_loaded.connect(self._on_avatar_loaded)
+        self.setStyleSheet("""
+            QFrame#平台接待 { background:#F5F6FA; }
+            QFrame#reception-shops { background:#FFFFFF; border:0; border-right:1px solid #E7EAF1; border-radius:0; }
+            QFrame#reception-shop-tools { background:#FFFFFF; }
+            QFrame#reception-shop-restore { background:#F5F7FD; border-right:1px solid #E7EAF1; }
+            QFrame#reception-ai { background:#FFFFFF; border:1px solid #E7EAF1; border-radius:4px; }
+            QLabel#reception-title { color:#152645; font-size:16px; font-weight:600; }
+            QLabel#reception-note { color:#4A6078; }
+            QLabel#reception-reply-flow { color:#175BB2; background:#EDF4FE; border-radius:6px; padding:6px 10px; }
+            QListWidget { background:transparent; border:0; color:#20374F; outline:none; }
+            QListWidget::item { padding:0; border-bottom:1px solid #EEF0F3; border-radius:0; }
+            QWidget#receptionPlatformGroup { background:#F5F7FA; border-radius:9px; }
+            QLabel#receptionGroupChevron { color:#9AA0A6; font-size:13px; background:transparent; }
+            QLabel#receptionGroupName { color:#1F2329; font-size:14px; font-weight:600; background:transparent; }
+            QLabel#receptionGroupCount { background:#EEF2FF; color:#4F5BF7; border-radius:12px; font-size:12px; font-weight:600; }
+            QListWidget::item:selected { background:#EDF3FF; color:#175BB2; }
+            QListWidget::item:hover { background:#F4F7FD; }
+            QTabBar::tab { color:#7A8393; background:transparent; padding:8px 4px; border-bottom:2px solid transparent; font-size:11px; }
+            QTabBar::tab:selected { color:#4265F5; border-bottom:2px solid #4265F5; }
+            QPushButton { min-height:30px; padding:0 9px; border:1px solid #CBD8E7; border-radius:6px; background:#FFFFFF; color:#244C78; }
+            QPushButton:hover { background:#EDF4FE; }
+            QPushButton:checked { background:#EDF3FF; border-color:#4E6EFF; color:#3159F5; }
+            QPushButton:focus { border-color:#4265F5; }
+            QPushButton:disabled { color:#8494A5; background:#F5F7FA; }
+            QPushButton#receptionAddShop { background:#4D6AFF; border-color:#4D6AFF; }
+            QPushButton#receptionAddShop:hover { background:#3B59ED; }
+            QPushButton#receptionShopTools { padding:0; border-color:#D9E2EE; background:#FFFFFF; color:#5A6B80; font-size:17px; }
+            QPushButton#receptionShopTools::menu-indicator { image:none; width:0px; height:0px; }
+            QPushButton#receptionShopToggle, QPushButton#receptionShopToggle:checked { padding:0; border:1px solid #D9E2EE; border-radius:5px; background:#FFFFFF; }
+            QPushButton#receptionShopToggle:hover, QPushButton#receptionShopToggle:checked:hover { background:#F4F7FD; }
+            QPushButton#receptionShopToggle:focus { border-color:#4265F5; }
+            QPushButton#receptionShopRestore { padding:0; border-color:transparent; background:transparent; }
+            QLineEdit, QPlainTextEdit, QComboBox { background:#FFFFFF; color:#213B58; border:1px solid #CAD8E8; border-radius:6px; padding:6px; }
+        """)
+        root = QHBoxLayout(self)
+        from ui.reception_visual import PALETTE, apply_reception_palette
+        apply_reception_palette(self)
+        self.setStyleSheet(self.styleSheet() + f"""
+            QListWidget {{ border:0; background:{PALETTE['BgSidebar']}; }}
+            QListWidget::item:selected {{ background:{PALETTE['BgSelected']}; }}
+            QListWidget::item:hover {{ background:{PALETTE['BgHover']}; }}
+            QTabBar::tab {{ color:{PALETTE['TextSecondary']}; font-size:12px; }}
+            QTabBar::tab:selected {{ color:{PALETTE['BrandColor']}; border-bottom:2px solid {PALETTE['BrandColor']}; }}
+            QPushButton#receptionAddShop {{ background:{PALETTE['BrandColor']}; border-color:{PALETTE['BrandColor']}; color:white; font-size:22px; }}
+        """)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self.shops_button = QPushButton()
+        self.shops_button.setObjectName("receptionShopToggle")
+        self.shops_button.setAccessibleName("收起店铺")
+        from pathlib import Path as _P2
+        _icon_dir2 = _P2(__file__).resolve().parents[1] / "icon" / "onedesk_icons"
+        self.shops_button.setIcon(QIcon(str(_icon_dir2 / "back.png")))
+        self.shops_button.setFixedSize(34, 34)
+        self.shops_button.setCheckable(True)
+        self.shops_button.setChecked(True)
+        self.shops_button.setToolTip("收起店铺列表，为客服聊天和订单栏腾出空间")
+        self.shops_button.toggled.connect(self._toggle_shops)
+        self.status = QLabel("选择店铺，或添加店铺后在页面内扫码登录")
+        self.status.setObjectName("reception-note")
+        self.status.setMinimumWidth(0)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.status.setWordWrap(True)
+        self.page_zoom = QComboBox()
+        self.page_zoom.setObjectName("receptionPageZoom")
+        self.page_zoom.setAccessibleName("客服页面缩放")
+        self.page_zoom.setToolTip("适应宽度会缩放原平台页面，完整显示右侧订单；也可选择固定比例")
+        self.page_zoom.addItem("适应宽度", None)
+        for percent in (75, 80, 90, 100, 110, 125):
+            self.page_zoom.addItem(f"{percent}%", percent / 100)
+        self.page_zoom.setMinimumContentsLength(10)
+        self.page_zoom.setEnabled(False)
+        self.page_zoom.currentIndexChanged.connect(self._page_zoom_selected)
+        self.login_button = QPushButton("重新扫码登录")
+        self.login_button.setEnabled(False)
+        self.login_button.clicked.connect(lambda: self._navigate_platform("login"))
+        self.logout_button = QPushButton("退出登录")
+        self.logout_button.setEnabled(False)
+        self.logout_button.setToolTip("清除本店平台登录状态并回到扫码页；店铺、资料和话术都不会删除")
+        self.logout_button.clicked.connect(self._logout_current)
+        self.workbench_button = QPushButton("进入客服聊天")
+        self.workbench_button.setEnabled(False)
+        self.workbench_button.clicked.connect(lambda: self._navigate_platform("open_workbench"))
+        self.refresh_button = QPushButton("刷新页面")
+        self.refresh_button.clicked.connect(self.reload_page)
+        self.refresh_button.setEnabled(False)
+        self.ai_button = QPushButton("JVE 辅助")
+        self.ai_button.setCheckable(True)
+        self.ai_button.toggled.connect(self._toggle_ai)
+        self.auto_reply_button = QPushButton("本店自动回复")
+        self.auto_reply_button.setCheckable(True)
+        self.auto_reply_button.setEnabled(False)
+        self.auto_reply_button.toggled.connect(self._auto_reply_toggled)
+        self.ai_generation_button = QPushButton("AI 生成")
+        self.ai_generation_button.setCheckable(True)
+        self.ai_generation_button.setEnabled(False)
+        self.ai_generation_button.toggled.connect(self._ai_generation_toggled)
+        self.auto_status_label = _ReceptionStatusLabel("选择店铺后查看接待能力；自动发送按平台分别核验")
+        self.auto_status_label.setObjectName("receptionAutoStatus")
+        self.auto_status_label.setWordWrap(True)
+        self.auto_status_label.setMinimumWidth(0)
+        self.auto_status_label.setMaximumHeight(self.auto_status_label.fontMetrics().lineSpacing() * 3 + 4)
+        self.auto_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.auto_status_label.setToolTip(self.auto_status_label.text())
+        self.auto_review_button = QPushButton("查看自动回复草稿")
+        self.auto_review_button.setEnabled(False)
+        self.auto_review_button.clicked.connect(self._show_auto_candidate)
+        self.risk_review_button = QPushButton("风险复核")
+        self.risk_review_button.setToolTip(
+            "命中投诉/差评/维权等风险词的会话：回复已先发出，人工有空时在此复核，"
+            "确认无误或把修正话术沉淀为回复规则")
+        self.risk_review_button.clicked.connect(self._show_risk_reviews)
+        self.reply_flow_label = QLabel(
+            "1 买家消息  →  2 DeepSeek 思考生成（商品知识作参考）  →  "
+            "3 JVE 辅助建议（不拦截发送）"
+        )
+        self.reply_flow_label.setObjectName("reception-reply-flow")
+        self.reply_flow_label.setWordWrap(True)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(1)
+        shops = QFrame()
+        self.shops_panel = shops
+        shops.setObjectName("reception-shops")
+        # MainWindow.baml: SessionPaneHost.Width = 280 logical pixels.
+        shops.setFixedWidth(280)
+        shop_layout = QVBoxLayout(shops)
+        shop_layout.setContentsMargins(8, 10, 8, 10)
+        shop_layout.setSpacing(6)
+        search_row = QHBoxLayout()
+        search_row.setSpacing(6)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索店铺名称")
+        self.search.setAccessibleName("搜索店铺")
+        self.search.setMinimumWidth(0)
+        self.search.setFixedHeight(34)
+        self.search.textChanged.connect(self.refresh_sessions)
+        search_row.addWidget(self.search, 1)
+        add = QPushButton()
+        self.add_shop_button = add
+        add.setObjectName("receptionAddShop")
+        add.setAccessibleName("添加店铺 / 扫码登录")
+        add.setToolTip("添加店铺 / 扫码登录")
+        from pathlib import Path as _P
+        _icon_dir = _P(__file__).resolve().parents[1] / "icon" / "onedesk_icons"
+        add.setText("+")
+        add.setAccessibleName("添加店铺 / 扫码登录")
+        add.setToolTip("添加店铺 / 扫码登录")
+        add.setFixedSize(35, 34)
+        add.clicked.connect(self.open_add_shop)
+        self.add_shop_button = add
+        # 「⋯」和右侧工具条重复，从搜索行去掉；店铺工具改为「+」的右键菜单。
+        add.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        add.customContextMenuRequested.connect(self._show_shop_tools_menu)
+        add.setToolTip("添加店铺 / 扫码登录（右键打开店铺工具）")
+        search_row.addWidget(add)
+        self.shop_tools_button = QPushButton("⋯", self)
+        self.shop_tools_button.setObjectName("receptionShopTools")
+        self.shop_tools_button.setAccessibleName("店铺工具")
+        self.shop_tools_button.setToolTip("店铺工具：登录、自动回复、检查店铺等")
+        self.shop_tools_button.setFixedSize(35, 34)
+        self.shop_tools_button.hide()
+        search_row.addWidget(self.shops_button)
+        shop_layout.addLayout(search_row)
+        other = QPushButton("接入其他平台")
+        self.other_platform_button = other
+        other.clicked.connect(self.add_platform)
+        other.setEnabled(self.catalog is not None and not self._catalog_error)
+        self.platform_filter = QComboBox(shops)
+        self.platform_filter.addItem("全部平台", "")
+        for key, spec in self.registry.platforms().items():
+            self.platform_filter.addItem(spec["name"], key)
+        self.platform_filter.currentIndexChanged.connect(self.refresh_sessions)
+        self.platform_filter.setFixedHeight(26)
+        self.platform_filter.setToolTip("按平台筛选店铺；平台多时用来快速定位")
+        self.platform_filter.setStyleSheet(
+            "QComboBox{background:#F5F7FA;border:1px solid #E6EAF2;border-radius:6px;"
+            "padding:0 8px;font-size:12px;color:#42536C;}"
+            "QComboBox::drop-down{border:0;width:16px;}")
+        # 平台少的时候这行是纯噪声，多于两个平台才出现。
+        self.platform_filter.setVisible(len(self.registry.platforms()) > 2)
+        shop_layout.addWidget(self.platform_filter)
+        self.session_filter = QTabBar()
+        self.session_filter.setExpanding(True)
+        self.session_filter.setDrawBase(False)
+        self._session_filters = (("duty", "值班中"),
+                                 ("verified", "已登录"), ("pending", "未登录"))
+        for key, label in self._session_filters:
+            index = self.session_filter.addTab(label + " 0")
+            self.session_filter.setTabData(index, key)
+        self.session_filter.setTabToolTip(0, "本软件已核验账号且正在运行的自动接待；不代表平台客服在线状态")
+        self.session_filter.setTabToolTip(1, "当前已打开接待页，并通过独立账号核验")
+        self.session_filter.setTabToolTip(2, "尚未打开、需要扫码或当前账号待核验的店铺")
+        self.session_filter.setCurrentIndex(2)
+        self.session_filter.currentChanged.connect(self.refresh_sessions)
+        shop_layout.addWidget(self.session_filter)
+        automation = QHBoxLayout()
+        automation.setSpacing(6)
+        automation.addWidget(self.auto_reply_button, 3)
+        automation.addWidget(self.ai_generation_button, 2)
+        automation.addWidget(self.ai_button, 2)
+        self.shop_list = QListWidget()
+        self.shop_list.setIconSize(QSize(20, 20))
+        self.shop_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.shop_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self._platform_icons = {}
+        self._avatar_cache = {}
+        self.shop_list.currentItemChanged.connect(self._selection_changed)
+        self.shop_list.itemClicked.connect(self._request_reception_item)
+        self.shop_list.itemActivated.connect(self._request_reception_item)
+        shop_layout.addWidget(self.shop_list, 1)
+        rename = QPushButton("修改店铺备注")
+        rename.clicked.connect(self.rename_shop)
+        self.delete_shop_button = QPushButton("删除店铺")
+        self.delete_shop_button.setEnabled(False)
+        self.delete_shop_button.clicked.connect(self.delete_shop)
+        management = QHBoxLayout()
+        management.setSpacing(6)
+        management.addWidget(rename, 1)
+        management.addWidget(self.delete_shop_button, 1)
+        note = QLabel("每店独立保存登录状态。\n商品、订单、历史消息和工单均由平台页面提供。")
+        note.setWordWrap(True)
+        note.setObjectName("reception-note")
+        self.cache_scope_label = QLabel("会话缓存：选择店铺后查看", shops)
+        self.cache_scope_label.setObjectName("reception-note")
+        self.cache_scope_label.setWordWrap(True)
+        self.cache_scope_label.setToolTip("仅观察当前账号已加载的会话缓存，不代表全店实时接待；不会据此生成或发送回复。")
+        self.cache_scope_label.setVisible(enable_cache_observer)
+        self.shop_tools_menu = QMenu(self.shop_tools_button)
+        tools = QFrame()
+        tools.setObjectName("reception-shop-tools")
+        tools.setMinimumWidth(320)
+        tools.setMaximumWidth(360)
+        tools_layout = QVBoxLayout(tools)
+        tools_layout.setContentsMargins(12, 12, 12, 12)
+        tools_layout.setSpacing(8)
+        title = QLabel("店铺工具")
+        title.setObjectName("reception-title")
+        tools_layout.addWidget(title)
+        tools_layout.addLayout(automation)
+        tools_layout.addWidget(self.auto_status_label)
+        tools_layout.addWidget(self.auto_review_button)
+        tools_layout.addWidget(self.risk_review_button)
+        tools_layout.addLayout(management)
+        navigation = QHBoxLayout()
+        for button in (self.login_button, self.logout_button, self.workbench_button,
+                       self.refresh_button):
+            navigation.addWidget(button)
+        tools_layout.addLayout(navigation)
+        zoom_row = QHBoxLayout()
+        zoom_row.addWidget(QLabel("客服页面缩放"))
+        zoom_row.addWidget(self.page_zoom, 1)
+        tools_layout.addLayout(zoom_row)
+        tools_layout.addWidget(other)
+        tools_layout.addWidget(self.status)
+        tools_layout.addWidget(self.reply_flow_label)
+        tools_layout.addWidget(note)
+        tools_layout.addWidget(self.cache_scope_label)
+        self.page_probe_button = QPushButton("检测页面结构", tools)
+        self.page_probe_button.setToolTip(
+            "只读检测当前店铺页面：消息容器/输入框/发送按钮能否唯一识别，"
+            "决定这个平台能否接入自动回复")
+        self.page_probe_button.clicked.connect(self.probe_page_structure)
+        tools_layout.addWidget(self.page_probe_button)
+        self.remember_page_button = QPushButton("记住此页", tools)
+        self.remember_page_button.setToolTip(
+            "把当前页面记为这个店铺的接待页：千牛/视频号这类后台把客服面板藏在页面里，"
+            "走到客服对话后再点这里，下次打开直接进这一页")
+        self.remember_page_button.clicked.connect(self.remember_reception_page)
+        tools_layout.addWidget(self.remember_page_button)
+        self.fleet_check_button = QPushButton("检查店铺", tools)
+        self.fleet_start_button = QPushButton("全部接待", tools)
+        self.fleet_pause_button = QPushButton("全部暂停", tools)
+        self.fleet_summary = _ReceptionStatusLabel("店铺消息源待检查")
+        self.fleet_summary.setWordWrap(True)
+        self.fleet_summary.setObjectName("receptionFleetSummary")
+        self.fleet_check_button.setToolTip("检查所有已添加店铺的登录及消息源，检查本身不启用自动回复")
+        self.fleet_check_button.clicked.connect(lambda: self.fleet.preflight() if self.fleet else None)
+        self.fleet_start_button.setToolTip("分别核对各店登录与消息源，就绪后逐店启用 DeepSeek 与 JVE；同店其他客服作为备用")
+        self.fleet_start_button.clicked.connect(self.start_native_auto)
+        self.fleet_pause_button.clicked.connect(self.pause_native_auto)
+        fleet_row = QHBoxLayout()
+        fleet_row.setSpacing(4)
+        fleet_row.addWidget(self.fleet_check_button)
+        fleet_row.addWidget(self.fleet_start_button)
+        fleet_row.addWidget(self.fleet_pause_button)
+        # Fleet initialization shows these controls. Mount their layout before
+        # that happens so they stay inside the menu, never three desktop windows.
+        tools_layout.addLayout(fleet_row)
+        tools_layout.addWidget(self.fleet_summary)
+        for widget in (self.fleet_check_button, self.fleet_start_button, self.fleet_pause_button, self.fleet_summary):
+            widget.hide()
+        self._shop_tools_action = QWidgetAction(self.shop_tools_menu)
+        tools_scroll = QScrollArea(self.shop_tools_menu)
+        tools_scroll.setWidgetResizable(True)
+        tools_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        tools_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        tools_scroll.setWidget(tools)
+        screen = QApplication.primaryScreen()
+        tools_scroll.setFixedSize(374, min(560, max(320, screen.availableGeometry().height() - 100)) if screen else 560)
+        self._shop_tools_action.setDefaultWidget(tools_scroll)
+        self.shop_tools_menu.addAction(self._shop_tools_action)
+        self.shop_tools_button.setMenu(self.shop_tools_menu)
+        self.all_shops_start_button = QPushButton("全部店铺接待", shops)
+        self.all_shops_start_button.setObjectName("receptionAllShopsStart")
+        self.all_shops_start_button.setToolTip("开启所有可接待店铺；逐店核验，发送结果待核验的店铺保持暂停。当前店铺开关只控制本店。")
+        self.all_shops_start_button.clicked.connect(self.start_native_auto)
+        self.all_shops_start_button.hide()
+        self.pilot_button = QPushButton("抖音实时试运行", shops)
+        self.pilot_button.setObjectName("receptionDouyinPilot")
+        self.pilot_button.setToolTip("仅本店抖音实时入站；平台可能重投旧消息，同一客户不同消息可能重复回复。历史待回复和拼多多不开放。")
+        self.pilot_button.setEnabled(False)
+        self.pilot_button.clicked.connect(self._toggle_douyin_pilot)
+        self.pilot_notice = QLabel("抖音试运行：可能重投旧消息或重复回复；历史待回复和拼多多未开放。", shops)
+        self.pilot_notice.setObjectName("receptionPilotNotice")
+        self.pilot_notice.setWordWrap(True)
+        self.pilot_notice.setStyleSheet("color:#A34809;background:#FFF2E4;border-radius:4px;padding:5px;")
+        self.pilot_notice.hide()
+        # 试运行开关与提示并入店铺工具菜单，侧栏底部保持留白。
+        tools_layout.addWidget(self.pilot_button)
+        tools_layout.addWidget(self.pilot_notice)
+        splitter.addWidget(shops)
+        self.pages = ReceptionPageStack()
+        # Background stores need real viewport layout and Chromium frames for
+        # virtualized conversations. Keep their widgets shown below the current
+        # page; this changes neither the selected shop nor any conversation.
+        self.pages.setMinimumWidth(0)
+        self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        empty_page = QWidget()
+        empty_page.setAutoFillBackground(True)
+        empty_layout = QVBoxLayout(empty_page)
+        empty_layout.addStretch()
+        empty_title = QLabel("添加店铺，开始接待")
+        empty_title.setObjectName("reception-title")
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_layout.addWidget(empty_title)
+        empty_note = QLabel("选择抖音或拼多多，扫码后直接进入平台客服聊天。\n每个店铺独立保存登录状态，下次打开可继续使用。")
+        empty_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_note.setWordWrap(True)
+        empty_layout.addWidget(empty_note)
+        empty_add = QPushButton("添加店铺 / 扫码登录")
+        empty_add.setObjectName("receptionEmptyAddShop")
+        empty_add.setMaximumWidth(240)
+        empty_add.clicked.connect(self.open_add_shop)
+        empty_layout.addWidget(empty_add, alignment=Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addStretch()
+        self.empty = empty_page
+        self.pages.addWidget(self.empty)
+        splitter.addWidget(self.pages)
+        self.ai_panel = self._build_ai_panel()
+        self.ai_panel.hide()
+        splitter.addWidget(self.ai_panel)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([280, 1000, 285])
+        self.shops_restore_panel = QFrame()
+        self.shops_restore_panel.setObjectName("reception-shop-restore")
+        self.shops_restore_panel.setFixedWidth(32)
+        restore_layout = QVBoxLayout(self.shops_restore_panel)
+        restore_layout.setContentsMargins(0, 8, 0, 0)
+        self.shops_restore_button = QPushButton()
+        self.shops_restore_button.setObjectName("receptionShopRestore")
+        self.shops_restore_button.setFixedSize(32, 34)
+        self.shops_restore_button.setAccessibleName("展开店铺")
+        self.shops_restore_button.setToolTip("展开店铺")
+        self.shops_restore_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowRight))
+        self.shops_restore_button.clicked.connect(lambda: self.shops_button.setChecked(True))
+        restore_layout.addWidget(self.shops_restore_button)
+        restore_layout.addStretch()
+        self.shops_restore_panel.hide()
+        root.addWidget(self.shops_restore_panel)
+        root.addWidget(splitter, 1)
+        self._splitter = splitter
+        self._shop_sidebar_width = 280
+        self._ai_sidebar_width = 285
+        self._registry_error = False
+        if import_legacy and not self._host_lock_failed:
+            try:
+                self._import_legacy_accounts()
+            except Exception:
+                self.status.setText("原店铺账号暂不可用，仍可添加平台接待店铺")
+        try:
+            self.refresh_sessions()
+        except Exception:
+            self._registry_error = True
+            self.status.setText("店铺列表读取失败，请检查登录资料目录后重试")
+        app = QApplication.instance()
+        if app:
+            app.aboutToQuit.connect(self.dispose)
+        if self._host_lock_failed:
+            self.status.setText("平台接待已在另一个窗口运行，请先关闭该窗口")
+            self.setEnabled(False)
+        elif enable_auto_reply:
+            try:
+                if store_runtime_factory is not None:
+                    if auto_controller_factory is not None:
+                        raise ValueError("single_reception_factory_required")
+                    bundle = store_runtime_factory(self)
+                    self.auto_controller = bundle.controller
+                    self.store_runtime = bundle.runtime
+                    self.store_source = bundle.source
+                    self.store_focus = bundle.focus
+                    self._fleet_factory = getattr(bundle, "fleet_factory", None)
+                    self.store_runtime.status_changed.connect(self._store_status_changed)
+                    self.store_source.capability_changed.connect(self._store_source_changed)
+                else:
+                    if auto_controller_factory is None:
+                        from ui.reception_production import ProductionNativeAutoReplyController
+                        auto_controller_factory = ProductionNativeAutoReplyController
+                    self.auto_controller = auto_controller_factory(self)
+                self.auto_controller.status_changed.connect(self._auto_status_changed)
+                self.auto_controller.draft_ready.connect(self._auto_draft_ready)
+                if self.store_source is not None:
+                    self.store_source.start_preflight()
+            except Exception as _bundle_exc:
+                try:
+                    from pathlib import Path as _P
+                    import time as _t
+                    _p = _P(__file__).resolve().parents[1] / "temp" / "_bundle_trace.log"
+                    with _p.open("a", encoding="utf-8") as _fh:
+                        _fh.write("%s bundle EXCEPTION: %r\n" % (_t.strftime("%H:%M:%S"), _bundle_exc))
+                except Exception:
+                    pass
+                if self._store_factory_requested:
+                    for component in (self.store_runtime, self.store_focus, self.store_source, self.auto_controller):
+                        if component is not None:
+                            try:
+                                component.dispose()
+                            except Exception:
+                                pass
+                    self.store_runtime = self.store_focus = self.store_source = self.auto_controller = None
+                self.auto_status_label.setText("自动回复组件暂不可用，仍可使用平台接待和 JVE 草稿")
+        self.identity_timer = QTimer(self)
+        self.identity_timer.setInterval(15000)
+        self.identity_timer.timeout.connect(self._probe_open_accounts)
+        # Coalesce high-frequency backend status/source/fleet signals into one
+        # shop-list rebuild. Each inbound CDP frame publishes status; rebuilding
+        # the whole list (and re-reading the registry/DB per shop) on every
+        # frame starved the Qt main thread and froze live message dispatch.
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(300)
+        self._refresh_timer.timeout.connect(self._flush_scheduled_refresh)
+        self._refresh_pending = False
+        if enable_identity_probe and not self._host_lock_failed:
+            self.identity_timer.start()
+            from ui.reception_shop_login import PddNativeLoginController
+            self.shop_login = PddNativeLoginController(self)
+            self.shop_login.completed.connect(self._shop_login_completed)
+            self.shop_login.failed.connect(self._shop_login_failed)
+            from ui.reception_douyin_login import DouyinShopLabelController
+            self.shop_labels = DouyinShopLabelController(self)
+            self.shop_labels.completed.connect(self._shop_label_completed)
+        try:
+            from pathlib import Path as _P
+            import time as _t
+            _p = _P(__file__).resolve().parents[1] / "temp" / "_autostart_trace.log"
+            with _p.open("a", encoding="utf-8") as _fh:
+                _fh.write("%s fleet_branch: factory=%s lock_failed=%s disposed=%s\n" % (
+                    _t.strftime("%H:%M:%S"),
+                    callable(self._fleet_factory), self._host_lock_failed, self._disposed))
+        except Exception:
+            pass
+        if callable(self._fleet_factory) and not self._host_lock_failed:
+            try:
+                self.fleet = self._fleet_factory(self)
+                self.fleet.changed.connect(self._fleet_changed)
+                # 全部接待入口只在店铺工具菜单中提供，侧栏不再显示底部按钮。
+                for widget in (self.fleet_check_button, self.fleet_start_button, self.fleet_pause_button, self.fleet_summary):
+                    widget.show()
+                # AUTOSTART: 就绪后自动开启所有已核验店铺的接待（未就绪店自动跳过）
+                def _autostart_fleet():
+                    try:
+                        if (self.fleet is not None and not self._disposed
+                                and os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") != "1"):
+                            # Delayed startup must not revoke a per-store pause
+                            # made while the platform pages were loading.
+                            self.fleet.start_on_launch()
+                            try:
+                                from pathlib import Path as _P
+                                import time as _t
+                                _p = _P(__file__).resolve().parents[1] / "temp" / "_autostart_trace.log"
+                                with _p.open("a", encoding="utf-8") as _fh:
+                                    _fh.write("%s autostart start_on_launch() called\n" % _t.strftime("%H:%M:%S"))
+                            except Exception:
+                                pass
+                    except Exception as _exc:
+                        try:
+                            from pathlib import Path as _P
+                            import time as _t
+                            _p = _P(__file__).resolve().parents[1] / "temp" / "_autostart_trace.log"
+                            with _p.open("a", encoding="utf-8") as _fh:
+                                _fh.write("%s autostart EXCEPTION: %r\n" % (_t.strftime("%H:%M:%S"), _exc))
+                        except Exception:
+                            pass
+                self._fleet_start_timer.timeout.connect(_autostart_fleet)
+                if os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") != "1":
+                    self._fleet_start_timer.start()
+            except Exception as _fleet_exc:
+                try:
+                    import traceback as _tb
+                    from pathlib import Path as _P
+                    import time as _t
+                    _p = _P(__file__).resolve().parents[1] / "temp" / "_autostart_trace.log"
+                    with _p.open("a", encoding="utf-8") as _fh:
+                        _fh.write("%s fleet_init EXCEPTION: %r\n  %s\n" % (
+                            _t.strftime("%H:%M:%S"), _fleet_exc,
+                            _tb.format_exc()[-600:]))
+                except Exception:
+                    pass
+                self.fleet_summary.setText("多店协调器未能初始化；当前平台接待仍可使用")
+                self.fleet_summary.show()
+        if enable_cache_observer and not self._host_lock_failed:
+            try:
+                from ui.reception_cache_observer import ReadonlyCacheObserver
+                self.cache_observer = ReadonlyCacheObserver(self, autostart=True)
+                self.cache_observer.status_changed.connect(self._cache_status_changed)
+            except Exception:
+                self.cache_scope_label.setText("会话缓存：观察暂不可用")
+        if registry is None and not self._host_lock_failed:
+            from ui.reception_status_reporter import ReceptionStatusReporter
+            self.status_reporter = ReceptionStatusReporter(self)
+
+    def _cache_status_changed(self, session_id, metadata):
+        if not self._disposed and session_id == self.current_session_id:
+            self._restore_cache_status()
+
+    def _restore_cache_status(self):
+        if self.cache_observer is None:
+            return
+        try:
+            session = self.registry.get(self.current_session_id)
+        except Exception:
+            session = None
+        if not isinstance(session, dict):
+            self.cache_scope_label.setText("会话缓存：选择店铺后查看")
+            return
+        if session.get("platform") != "douyin":
+            self.cache_scope_label.setText("会话缓存：此平台待接入")
+            return
+        state = self.cache_observer.states.get(self.current_session_id, {})
+        scan = state.get("cache_scan")
+        if (state.get("status") in {"CACHE_READ", "CACHE_PARTIAL"} and state.get("can_schedule") is False
+                and type(scan) is dict and scan.get("persistent") is True):
+            target, finished = scan.get("groups_target"), scan.get("groups_finished")
+            if (type(target) is int and type(finished) is int and 0 <= finished <= target <= 1000000
+                    and type(scan.get("finished")) is bool):
+                suffix = " · 本轮结束" if scan["finished"] else " · 续读中"
+                if scan["finished"] and state.get("truncated") is True:
+                    suffix += "（部分读取）"
+                self.cache_scope_label.setText(f"会话缓存：已扫描 {finished}/{target} 个 · 只读{suffix}")
+                return
+        total, sampled = state.get("total_groups"), state.get("sampled_groups")
+        messages = state.get("sampled_messages")
+        if (state.get("status") in {"CACHE_READ", "CACHE_PARTIAL"}
+                and type(total) is int and type(sampled) is int and type(messages) is int
+                and total >= sampled > 0 and messages > 0 and state.get("can_schedule") is False):
+            suffix = " · 部分读取" if state.get("truncated") is True else ""
+            self.cache_scope_label.setText(f"会话缓存：已读取 {sampled}/{total} 个会话 · 只读{suffix}")
+        else:
+            self.cache_scope_label.setText("会话缓存：等待页面核验")
+
+    def _probe_open_accounts(self):
+        if self._disposed or not self._identity_probe_enabled:
+            return
+        try:
+            from pathlib import Path as _P
+            import time as _t
+            _lp = _P(__file__).resolve().parents[1] / "temp" / "_identity_trace.log"
+            _parts = [_t.strftime("%H:%M:%S"), "probe_open"]
+            for _sid, _br in list(self.browsers.items()):
+                _ps = self.page_states.get(_sid, ("", ""))[0]
+                _rt = getattr(_br, "current_route_kind", "")
+                _parts.append(str(_sid)[:8] + ":" + _ps + "/" + str(_rt))
+            with open(_lp, "a", encoding="utf-8") as _f:
+                _f.write(" ".join(_parts) + "\n")
+        except Exception:
+            pass
+        for sid, browser in list(self.browsers.items()):
+            self._probe_account_identity(sid, browser)
+
+    def _probe_account_identity(self, sid, browser):
+        """Account-only reads never arm AI or inspect customer message bodies."""
+        if (self._disposed or sid in self._deleting_sessions or self._host_lock_failed or not self._identity_probe_enabled
+                or getattr(browser, "_disposed", False) or sid in self._identity_pending
+                or self.browsers.get(sid) is not browser
+                or self.page_states.get(sid, ("", ""))[0] not in {"ready", "loading"}
+                or getattr(browser, "current_route_kind", "") != "chat_url"):
+            return
+        try:
+            from core.reception_dom import build_account_identity_script, normalize_account_identity
+            from core.reception_routes import reception_page_kind
+            session = self.registry.get(sid)
+            if type(session) is not dict:
+                return
+            # The embedded merchant page is now itself the identity source:
+            # build_account_identity_script("pinduoduo") reads the live window
+            # globals, so DOM identity probing must run for pinduoduo too. This
+            # is what flips account_states[sid] to "verified" and lets the
+            # owned store source/runtime admit the embedded-page delivery.
+            requested_loading = self.page_states[sid][0] == "loading"
+            binding = tuple(session.get(key) for key in ("platform", "identity_verified", "shop_id", "user_id"))
+            if requested_loading and (session.get("identity_verified") is not True
+                    or any(type(session.get(key)) is not str or not session[key].strip() for key in ("shop_id", "user_id"))):
+                return
+            page = browser.view.page()
+            profile = getattr(browser, "profile", None)
+            if (requested_loading or profile is not None) and (profile is None or page.profile() is not profile):
+                return
+            # Production pages expose their actual URL/profile. Older injected
+            # ready-only test browsers can omit them; loading recovery cannot.
+            url = page.url().toString() if callable(getattr(page, "url", None)) else None
+            if (requested_loading or url is not None) and reception_page_kind(session, url) != "chat_url":
+                return
+            epoch = self._identity_epochs.get(sid, 0)
+            requested_at = time.monotonic()
+            token = object()
+            self._identity_pending[sid] = token
+
+            def current():
+                return (not self._disposed and not self._host_lock_failed and self._identity_probe_enabled
+                    and not getattr(browser, "_disposed", False) and self.browsers.get(sid) is browser
+                    and browser.view.page() is page and self._identity_epochs.get(sid, 0) == epoch
+                    and self.page_states.get(sid, ("", ""))[0] in {"ready", "loading"}
+                    and (profile is None or (getattr(browser, "profile", None) is profile and page.profile() is profile))
+                    and (url is None or (page.url().toString() == url and reception_page_kind(session, url) == "chat_url"))
+                    and getattr(browser, "current_route_kind", "") == "chat_url")
+
+            def received(raw):
+                if self._identity_pending.get(sid) is not token:
+                    return
+                self._identity_pending.pop(sid, None)
+                try:
+                    if not current():
+                        return
+                    if time.monotonic() - requested_at >= 8.0:
+                        if self.fleet is not None:
+                            self.fleet.capture_page_resume(sid, identity_timeout=True)
+                        self._probe_identity_unverified(sid)
+                        if self.cache_observer:
+                            self.cache_observer.invalidate(sid)
+                        self.refresh_sessions()
+                        return
+                    stored = self.registry.get(sid)
+                    if (type(stored) is not dict or stored.get("identity_verified") is not session.get("identity_verified")
+                            or tuple(stored.get(key) for key in
+                            ("platform", "identity_verified", "shop_id", "user_id")) != binding):
+                        self._probe_identity_unverified(sid)
+                        if self.cache_observer:
+                            self.cache_observer.invalidate(sid)
+                        self.refresh_sessions()
+                        return
+                    identity = normalize_account_identity(raw, session["platform"])
+                    try:
+                        from pathlib import Path as _P
+                        import time as _t
+                        _lp = _P(__file__).resolve().parents[1] / "temp" / "_identity_trace.log"
+                        _st = (raw or {})
+                        _as = _st.get("account_state", {}) if isinstance(_st, dict) else {}
+                        _line = (_t.strftime("%H:%M:%S") + " identity_probe sid=" + str(sid)[:8]
+                                 + " verified=" + str(identity.get("verified"))
+                                 + " shop=" + str(identity.get("shop_id"))
+                                 + " op=" + str(identity.get("user_id"))
+                                 + " login_expired=" + repr(_as.get("login_expired"))
+                                 + " net_error=" + repr(_as.get("network_error"))
+                                 + " diag=" + ",".join(str(d) for d in identity.get("diagnostics", [])) + "\n")
+                        with open(_lp, "a", encoding="utf-8") as _f:
+                            _f.write(_line)
+                    except Exception:
+                        pass
+                    if identity.get("verified") is not True:
+                        self._probe_identity_unverified(sid)
+                    else:
+                        mismatch = ((stored.get("shop_id") and stored["shop_id"] != identity["shop_id"])
+                                    or (stored.get("user_id") and stored["user_id"] != identity["user_id"]))
+                        if mismatch:
+                            self.account_states[sid] = "mismatch"
+                            if self.fleet is not None:
+                                self.fleet.pause([sid])
+                            if self.auto_controller:
+                                self._set_auto_enabled(sid, False)
+                            self.registry.set_reply_policy(sid, auto_reply_enabled=False)
+                        elif self.page_states.get(sid, ("", ""))[0] == "loading":
+                            if (stored.get("identity_verified") is True
+                                    and (stored.get("shop_id"), stored.get("user_id")) == (identity["shop_id"], identity["user_id"])
+                                    and type(raw) is dict and raw.get("document_ready") is True):
+                                self.page_states[sid] = ("ready", "平台页面与当前账号已独立核验")
+                                self.account_states[sid] = "verified"
+                            else:
+                                self._probe_identity_unverified(sid)
+                        else:
+                            if not stored.get("identity_verified"):
+                                self.registry.bind_verified_identity(sid, {"success": True,
+                                    "platform": session["platform"], "shop_id": identity["shop_id"],
+                                    "user_id": identity["user_id"]})
+                            self.account_states[sid] = "verified"
+                    if self.account_states.get(sid) == "verified" and self.fleet is not None:
+                        self.fleet.identity_probe_verified(sid)
+                    if self.account_states.get(sid) == "verified" and self.shop_labels is not None:
+                        label_key = (epoch, identity.get("shop_id"), identity.get("user_id"))
+                        if self._label_authorizations.get(sid) != label_key:
+                            self._label_authorizations[sid] = label_key
+                            self.shop_labels.authorize(sid)
+                        self.shop_labels.probe(sid, browser)
+                    if self.cache_observer and self.account_states[sid] != "verified":
+                        self.cache_observer.invalidate(sid)
+                    if sid == self.current_session_id:
+                        if self.account_states[sid] == "verified":
+                            self.status.setText("平台店铺与当前客服身份已核验")
+                        elif self.account_states[sid] == "mismatch":
+                            self.status.setText("当前账号与本店绑定不一致，自动回复已暂停；请为新账号添加独立店铺")
+                            self._restore_auto_controls()
+                        else:
+                            self.status.setText("当前平台账号状态待核验，请以原生接待页为准")
+                    self.refresh_sessions()
+                except Exception:
+                    self._probe_identity_unverified(sid)
+                    if self.cache_observer:
+                        self.cache_observer.invalidate(sid)
+                    self.refresh_sessions()
+
+            def expired():
+                if self._identity_pending.get(sid) is token:
+                    self._identity_pending.pop(sid, None)
+                    if not current():
+                        return
+                    if self.fleet is not None:
+                        self.fleet.capture_page_resume(sid, identity_timeout=True)
+                    self._probe_identity_unverified(sid)
+                    if self.cache_observer:
+                        self.cache_observer.invalidate(sid)
+                    if not self._disposed:
+                        self.refresh_sessions()
+
+            source = build_account_identity_script(session["platform"])
+            script = "(()=>{try{const r=" + source + ";if(!r||typeof r!=='object')return null;" \
+                "const out={};for(const k of ['schema_version','platform','account_identity_verified','identity'," \
+                "'identity_sources','account_state','account_diagnostics']){const d=Object.getOwnPropertyDescriptor(r,k);" \
+                "if(d&&'value'in d)out[k]=d.value;}out.document_ready=document.readyState==='interactive'||" \
+                "document.readyState==='complete';return out;}catch(_){return null;}})()"
+            from ui.reception_native_input import run_owned_page_script
+            run_owned_page_script(page, script, received, timeout_ms=8000)
+            QTimer.singleShot(8000, expired)
+        except Exception:
+            self._identity_pending.pop(sid, None)
+            self._probe_identity_unverified(sid)
+            if self.cache_observer:
+                self.cache_observer.invalidate(sid)
+
+    def _probe_identity_unverified(self, sid):
+        """A transient identity failure must not revive an old pilot permit."""
+        once = getattr(self, "_pilot_once", None)
+        if once is not None and sid == once.sid and self.account_states.get(sid) == "verified":
+            once.cancel()
+        # Deny the current account first, before any synchronous shutdown
+        # callback can re-enter an authorization check.
+        self.account_states[sid] = "unverified"
+        core = self._pilot_core()
+        guarded = (getattr(self, "_pilot_guard_sid", "") == sid
+                   and getattr(self, "_pilot_guard_token", None) is not None)
+        try:
+            active = getattr(core, "pilot_active", None)
+            pilot = callable(active) and active(sid) is True
+        except Exception:
+            pilot = guarded
+        if not (pilot or guarded):
+            return
+        # The epoch is monotonic even if a later probe becomes verified again.
+        self._identity_epochs[sid] = self._identity_epochs.get(sid, 0) + 1
+        self._identity_pending.pop(sid, None)
+        try:
+            self._set_auto_enabled(sid, False)
+        except Exception:
+            pass
+        finally:
+            revoke = getattr(core, "disable_douyin_pilot", None)
+            if callable(revoke):
+                try:
+                    revoke(sid)
+                except Exception:
+                    pass
+        # Reuse the existing stopped/unknown status logic and guard ownership.
+        self._refresh_pilot_controls()
+
+    def _auto_capability(self):
+        unavailable = {"mode": "unavailable", "can_observe": False, "can_send": False}
+        if not self.auto_controller or not self.current_session_id or self._disposed:
+            return unavailable
+        query = getattr(self.auto_controller, "capability", None)
+        if not callable(query):
+            return unavailable  # Older injected controllers cannot attest capability.
+        try:
+            capability = query(self.current_session_id)
+            if (not isinstance(capability, dict)
+                    or capability.get("mode") not in {"read_only", "send"}
+                    or capability.get("can_observe") is not True
+                    or capability.get("can_send") is not (capability["mode"] == "send")):
+                return unavailable
+            if self._store_factory_requested:
+                if self.store_runtime is None or self.store_runtime._capable(self.current_session_id) is not True:
+                    return unavailable
+            return capability
+        except Exception:
+            return unavailable
+
+    def _pilot_core(self):
+        return getattr(getattr(self, "auto_controller", None), "core", None)
+
+    def _pilot_receive_unverified(self, sid):
+        source = getattr(self, "store_source", None)
+        metadata = getattr(source, "metadata", None)
+        if not sid or not callable(metadata):
+            return False
+        try:
+            state = metadata(sid)
+            if type(state) is not dict:
+                return True
+            flag = state.get("receive_result_unverified", False)
+            return type(flag) is not bool or flag
+        except Exception:
+            return True
+
+    def _release_pilot_guard_if_idle(self):
+        token, sid = getattr(self, "_pilot_guard_token", None), getattr(self, "_pilot_guard_sid", "")
+        if token is None or not sid:
+            return True
+        try:
+            core = self._pilot_core()
+            active = getattr(core, "pilot_active", None)
+            if not callable(active) or active(sid) is not False:
+                return False
+            shutdown = getattr(self.auto_controller, "shutdown_state", None)
+            state = shutdown(sid) if callable(shutdown) else None
+            stopped = type(state) is dict and all(state.get(key) is False for key in
+                ("enabled", "pending", "in_flight", "unverified_dispatch"))
+            interrupted = (getattr(self, "_pilot_running_sid", "") == sid
+                           and not getattr(self, "_disposed", False))
+            uncertain = "抖音试运行停止状态或发送结果待核验；确认后再重新开启。 旧消息可能重投或重复回复。"
+            if interrupted and (not getattr(self, "_pilot_failure", "") or self._pilot_failure == uncertain):
+                self._pilot_failure = ("抖音试运行当前未运行；请检查页面和账号，需接待时重新开启。 旧消息可能重投或重复回复。"
+                                       if stopped else uncertain)
+                if sid == getattr(self, "current_session_id", ""):
+                    self.status.setText(self._pilot_failure)
+            if not stopped:
+                return False
+            from ui.auto_reply.manager import auto_reply_manager
+            if auto_reply_manager.release_reception_pilot_guard(token) is not True:
+                return False
+            self._pilot_guard_token, self._pilot_guard_sid = None, ""
+            self._pilot_running_sid = ""
+            return True
+        except Exception:
+            # Failure to read shutdown state is not proof of a completed stop.
+            if (getattr(self, "_pilot_running_sid", "") == sid
+                    and not getattr(self, "_disposed", False)
+                    and not getattr(self, "_pilot_failure", "")):
+                self._pilot_failure = "抖音试运行停止状态或发送结果待核验；确认后再重新开启。 旧消息可能重投或重复回复。"
+                if sid == getattr(self, "current_session_id", ""):
+                    self.status.setText(self._pilot_failure)
+            return False
+
+    def _refresh_pilot_controls(self):
+        button, notice = getattr(self, "pilot_button", None), getattr(self, "pilot_notice", None)
+        if button is None or notice is None:
+            return
+        self._release_pilot_guard_if_idle()
+        try:
+            sid = self.current_session_id
+            core = self._pilot_core()
+            active = getattr(core, "pilot_active", None)
+            running = callable(active) and bool(sid) and active(sid) is True
+            held = getattr(self, "_pilot_guard_token", None) is not None
+            failure = getattr(self, "_pilot_failure", "")
+            receive_unverified = self._pilot_receive_unverified(sid)
+            receive_notice = ("实时消息接收结果待核验，接待正在停止或已暂停；请检查平台待回复。"
+                              "本次运行不能重新开启，重启后此提示不会保留。")
+            if receive_unverified:
+                try:
+                    query = getattr(self.auto_controller, "has_unverified_dispatch", None)
+                    send_unverified = held or (callable(query) and query(sid) is True)
+                except Exception:
+                    send_unverified = True
+                if send_unverified:
+                    receive_notice += " 停止或发送结果待核验；已提交的发送可能完成，不要重复发送。"
+            if receive_unverified and failure:
+                receive_notice += " " + failure
+            notice.setText(receive_notice if receive_unverified else
+                           failure or "抖音试运行：可能重投旧消息或重复回复；历史待回复和拼多多未开放。")
+            pilot_only = os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1"
+            notice.setVisible(receive_unverified or held or running or bool(failure) or pilot_only)
+            if receive_unverified:
+                self.status.setText(receive_notice)
+            for control in (getattr(self, "all_shops_start_button", None), getattr(self, "fleet_start_button", None)):
+                if control is not None and pilot_only:
+                    control.setEnabled(False)
+            button.setText("停止本店实时试运行" if running else "抖音实时试运行")
+            record = self.registry.get(sid) if sid else None
+            browser = self.browsers.get(sid) if sid else None
+            available = (not self._disposed and self.fleet is not None and self.store_runtime is not None
+                and self.auto_controller is not None and type(record) is dict and record.get("session_id") == sid
+                and record.get("platform") == "douyin" and record.get("identity_verified") is True
+                and record.get("ai_enabled") is True and self.account_states.get(sid) == "verified"
+                and self.page_states.get(sid, (None,))[0] == "ready" and browser is not None
+                and getattr(browser, "current_route_kind", None) == "chat_url"
+                and sid not in self._deleting_sessions and callable(active)
+                and callable(getattr(core, "enable_douyin_pilot", None))
+                and callable(getattr(core, "disable_douyin_pilot", None))
+                and callable(getattr(self.auto_controller, "prepare_douyin_pilot_authority", None)))
+            button.setEnabled(bool(running or available and not held and not receive_unverified))
+        except Exception:
+            button.setEnabled(False)
+            notice.setVisible(getattr(self, "_pilot_guard_token", None) is not None)
+
+    def _stop_douyin_pilot(self, sid):
+        self._cancel_pilot_once()
+        # An explicit stop must not be reported as an unexpected interruption.
+        if getattr(self, "_pilot_running_sid", "") == sid:
+            self._pilot_running_sid = ""
+        try:
+            if self.fleet is not None:
+                self.fleet.pause([sid])
+        finally:
+            core = self._pilot_core()
+            revoke = getattr(core, "disable_douyin_pilot", None)
+            if callable(revoke):
+                revoke(sid)
+            self._release_pilot_guard_if_idle()
+
+    def _toggle_douyin_pilot(self):
+        once = getattr(self, "_pilot_once", None)
+        controlled = once is not None and once._toggling and not once._toggle_entered
+        if controlled:
+            once._toggle_entered = True
+        else:
+            self._cancel_pilot_once()
+        sid, core = self.current_session_id, self._pilot_core()
+        try:
+            if not sid or self._disposed or self.fleet is None or self.store_runtime is None:
+                return
+            active = getattr(core, "pilot_active", None)
+            if not callable(active):
+                return
+            if active(sid) is True:
+                self._stop_douyin_pilot(sid)
+                if getattr(self, "_pilot_guard_token", None) is not None:
+                    self.status.setText("停止请求已提交；已提交的操作仍待核验，可能继续完成")
+                else:
+                    self.status.setText("本店抖音实时试运行已停止")
+                self._refresh_pilot_controls()
+                return
+            if not controlled:
+                # A button click cannot establish the previously approved
+                # orphan set or its approved store binding.
+                self.status.setText("试运行授权范围未核验，请使用已授权的单店启动流程")
+                self._refresh_pilot_controls()
+                return
+            if self._pilot_receive_unverified(sid):
+                self._refresh_pilot_controls()
+                return
+            record = self.registry.get(sid)
+            browser = self.browsers.get(sid)
+            if (type(record) is not dict or record.get("session_id") != sid or record.get("platform") != "douyin"
+                    or record.get("identity_verified") is not True or record.get("ai_enabled") is not True
+                    or self.account_states.get(sid) != "verified" or self.page_states.get(sid, (None,))[0] != "ready"
+                    or browser is None or getattr(browser, "current_route_kind", None) != "chat_url"
+                    or sid in self._deleting_sessions or self._pilot_guard_token is not None):
+                self.status.setText("请先核验抖音店铺、打开聊天页并启用本店 AI")
+                return
+            matches = [item for item in self.registry.list_sessions() if type(item) is dict
+                and item.get("identity_verified") is True
+                and (item.get("platform"), item.get("shop_id"), item.get("user_id"))
+                    == ("douyin", record.get("shop_id"), record.get("user_id"))]
+            if len(matches) != 1 or matches[0].get("session_id") != sid:
+                self.status.setText("店铺账号绑定不唯一，试运行未启动")
+                return
+            from ui.auto_reply.manager import auto_reply_manager
+            self._pilot_failure = ""
+            token = object()
+            if auto_reply_manager.acquire_reception_pilot_guard(token) is not True:
+                self.status.setText("旧版客服仍在运行，试运行未启动")
+                return
+            self._pilot_guard_token, self._pilot_guard_sid = token, sid
+            authority = self.auto_controller.prepare_douyin_pilot_authority(sid)
+            if authority is None:
+                raise ValueError("pilot_authority_unavailable")
+            if controlled:
+                if not once.permits_enable(sid):
+                    raise ValueError("pilot_intent_invalid")
+                core.enable_bounded_douyin_pilot(sid, record.get("shop_id"), record.get("user_id"),
+                                                  authority, once.intent.approved_legacy_keys)
+                if not once.permits_enable(sid):
+                    raise ValueError("pilot_intent_cancelled")
+            else:
+                core.enable_douyin_pilot(sid, record.get("shop_id"), record.get("user_id"), authority)
+            if active(sid) is not True:
+                raise ValueError("pilot_not_active")
+            if controlled and not once.permits_enable(sid):
+                raise ValueError("pilot_intent_cancelled")
+            self._pilot_running_sid = sid
+            self.fleet.start([sid])
+            state = self.fleet.store_metadata(sid)
+            if (type(state) is not dict or state.get("phase") in {"BLOCKED", "STOP_UNVERIFIED"}
+                    and state.get("requested") is not True):
+                self._stop_douyin_pilot(sid)
+                self.status.setText("本店试运行未启动，请核对账号与发送保护")
+                return
+            self.status.setText("正在核验本店抖音实时试运行；可能重投旧消息或重复回复")
+        except Exception:
+            try:
+                revoke = getattr(core, "disable_douyin_pilot", None)
+                if callable(revoke):
+                    revoke(sid)
+                self._release_pilot_guard_if_idle()
+            except Exception:
+                pass
+            self.status.setText("抖音实时试运行未启动，请核对店铺连接和保护状态")
+        finally:
+            self._refresh_pilot_controls()
+
+    def _restore_auto_controls(self):
+        self._refresh_pilot_controls()
+        if self.fleet is not None:
+            session = self.registry.get(self.current_session_id) if self.current_session_id else None
+            # Embedded PDD uses the same owned-store runtime as Douyin. Only
+            # older hosts without that runtime read the legacy backend state.
+            if (isinstance(session, dict) and session.get("platform") == "pinduoduo"
+                    and self.store_runtime is None):
+                return self._restore_pdd_fleet_controls(session)
+        available = bool(self.auto_controller and self.current_session_id and not self._disposed)
+        try:
+            session = self.registry.get(self.current_session_id) if self.current_session_id else {}
+            capability = self._auto_capability()
+            mode = capability["mode"]
+            platform_name = (session or {}).get("platform_name", "本平台")
+            store = self.store_runtime.metadata(self.current_session_id) if self.store_runtime else None
+            active_pilot = getattr(self._pilot_core(), "pilot_active", None)
+            pilot = callable(active_pilot) and bool(self.current_session_id) and active_pilot(self.current_session_id) is True
+            armed = bool(store.get("enabled")) if store is not None else (
+                available and self.auto_controller.is_enabled(self.current_session_id))
+            fleet_state = self.fleet.store_metadata(self.current_session_id) if self.fleet is not None else None
+            desired = self._fleet_desired(self.current_session_id, fleet_state, fallback=armed)
+            self.auto_reply_button.blockSignals(True)
+            self.auto_reply_button.setChecked(bool(desired))
+            self.auto_reply_button.blockSignals(False)
+            self.auto_reply_button.setText("本店自动接待" if self._store_factory_requested else (
+                "观察当前会话" if mode == "read_only" else "本店自动回复"))
+            # Readiness is the result of a start/preflight, not a prerequisite
+            # for requesting it. An authenticated stopped shop must retain its
+            # retry entry; the fleet still owns cleanup and send admission.
+            retryable_source = bool(self._store_factory_requested and self.fleet is not None
+                and (session or {}).get("identity_verified") is True
+                and self.account_states.get(self.current_session_id) == "verified"
+                and type(fleet_state) is dict and not self._fleet_terminal_unknown(fleet_state)
+                and self.current_session_id not in self._deleting_sessions)
+            self.auto_reply_button.setEnabled(available and (capability["can_observe"] or desired or retryable_source))
+            self.auto_reply_button.setToolTip(
+                "仅本店抖音实时入站；可能重投旧消息或在同一会话重复回复，不处理历史待回复。"
+                if pilot else
+                ("接收新咨询并核对当前待回复会话；逐客检查最新消息、人工输入和重复发送，JVE 仅提供建议。"
+                 if store is not None and type(store.get("pending_replies")) is dict else
+                 "接待启用后接收新投递的买家消息；可能包含断线补投，逐条复核最新未回复，JVE 仅提供建议。")
+                if self._store_factory_requested else ("仅观察本店当前打开的会话，不自动发送"
+                if mode == "read_only" else "按当前平台能力核验；仅处理本店已打开会话的新消息"))
+            if retryable_source and not desired and not capability["can_observe"]:
+                self.auto_reply_button.setText("重试本店接待")
+                self.auto_reply_button.setToolTip("重新核对本店登录、旧连接清理和消息源；核验通过后才开始接待。不会重发结果待核验的消息。")
+            self.ai_generation_button.blockSignals(True)
+            self.ai_generation_button.setChecked(bool((session or {}).get("ai_enabled", False)))
+            self.ai_generation_button.blockSignals(False)
+            self.ai_generation_button.setEnabled(available and capability["can_send"])
+            self.ai_generation_button.setToolTip("JVE 手动草稿仍可使用；当前自动接待能力按平台核验")
+            runtime = self.auto_states.get(self.current_session_id, "")
+            if not self.current_session_id:
+                text = "选择店铺后查看接待能力；自动发送按平台分别核验"
+            elif mode == "unavailable":
+                if self._store_factory_requested and (session or {}).get("platform") in {"douyin", "pinduoduo"}:
+                    text = "全店接待待核验 · 正在核对店铺登录和消息源；可继续平台人工接待"
+                else:
+                    text = f"{platform_name}原生自动回复尚未接入；可在平台页面人工接待或使用 JVE 辅助"
+                uncertain = getattr(self.auto_controller, "has_unverified_dispatch", None)
+                if callable(uncertain) and uncertain(self.current_session_id) is True:
+                    text += "；先前已提交操作的结果仍待核验，不重发"
+            elif mode == "read_only":
+                text = f"{platform_name}只读观察，不自动发送；仅查看本店已打开的当前会话"
+                if runtime:
+                    text += " · " + runtime
+            else:
+                if store is not None:
+                    pending_replies = store.get("pending_replies")
+                    pending_supported = type(pending_replies) is dict and not pilot
+                    text = (("全店接待运行中 · 新咨询与已加载会话待回复逐条核验，JVE 仅提供建议" if pending_supported and (session or {}).get("platform") == "douyin" else
+                             "全店接待运行中 · 新咨询和待回复自动处理，JVE 仅提供建议" if pending_supported else
+                             "全店接待运行中 · 新投递消息自动处理，JVE 仅提供建议")
+                            if store.get("enabled") is True and store.get("ready") is True else "全店接待启动中 · 正在建立消息监听"
+                            if store.get("enabled") is True else
+                            ("全店自动接待未开启 · 开启后接收新咨询并核验待回复" if pending_supported else
+                             "全店自动接待未开启 · 开启后接收新投递，已加载消息不回补"))
+                    if store.get("phase") == "PAUSED":
+                        text = "全店自动接待已暂停 · 请核对登录、人工输入或发送状态后再开启"
+                    elif store.get("enabled") is True and store.get("ready") is True:
+                        kind, detail = self.auto_outcomes.get(self.current_session_id, ("", ""))
+                        if store.get("focus_pending") is True:
+                            text = "全店接待运行中 · 正在核对客户会话"
+                        elif store.get("in_flight") is True or kind == "GENERATING":
+                            text = "全店接待运行中 · DeepSeek 生成回复，JVE 提供建议"
+                        elif kind == "SENT":
+                            text = "全店接待运行中 · 最近一次回复已获平台确认"
+                        elif kind in {"DRAFT_REVIEW", "NOT_SENT", "CANCELLED", "ERROR", "SKIPPED"}:
+                            # The shared legacy controller also formats a
+                            # current-chat idle message. In an owned-store run
+                            # that wording does not describe the source scope.
+                            detail = ("没有可处理的新消息" if detail == "仅观察本店页面当前打开的会话；没有可处理的新消息"
+                                      else detail)
+                            text = "全店接待运行中 · 最近一轮：" + detail
+                        if pending_supported:
+                            count, queued = pending_replies.get("candidate_count"), store.get("queued")
+                            if pending_replies.get("phase") == "SOURCE_MANAGED":
+                                text += " · 平台页面待回复由消息源逐条核验"
+                            elif pending_replies.get("phase") in {"UNVERIFIED", "READ_TIMEOUT"}:
+                                text += " · 待回复状态暂未核实"
+                            elif pending_replies.get("phase") == "PARTIAL":
+                                text += " · 已加载会话部分待回复状态未核实"
+                            elif (type(count) is int and count >= 0
+                                    and type(queued) is int and queued >= 0):
+                                prefix = "已加载会话待回复候选" if (session or {}).get("platform") == "douyin" else "待回复候选"
+                                text += f" · {prefix} {count}，排队 {queued}"
+                            blocked = pending_replies.get("last_blocked_count")
+                            if (type(pending_replies.get("phase")) is str
+                                    and pending_replies.get("phase") in {"READY", "PARTIAL"}
+                                    and type(blocked) is int and 0 < blocked <= 32):
+                                text += f" · 上次扫描 {blocked} 条候选未进入处理队列，状态可能已变化，请核对"
+                else:
+                    text = runtime or "自动回复未开启 · 仅处理本店已打开会话的新消息，发送前仍需核验"
+            if store is not None and store.get("phase") == "PAUSED":
+                reason = store.get("reason", "")
+                if reason in {"FOCUS_RECHECK_REJECTED", "FOCUS_START_REJECTED", "FOCUS_START_FAILED"}:
+                    text = self._focus_pause_text()
+            if type(fleet_state) is dict and (fleet_state.get("reconnecting") is True
+                    or fleet_state.get("phase") == "RECONNECTING"
+                    or fleet_state.get("dispatch_pending") is True
+                    or fleet_state.get("enabled") is not True
+                    or fleet_state.get("ready") is not True
+                    or fleet_state.get("recovery_phase") == "BLOCKED"):
+                text = self._fleet_store_text(fleet_state)
+            if self.store_runtime is not None:
+                uncertain = getattr(self.auto_controller, "has_unverified_dispatch", lambda _sid: False)
+                pending = (type(fleet_state) is dict and fleet_state.get("dispatch_pending") is True
+                           and not self._fleet_terminal_unknown(fleet_state))
+                if uncertain(self.current_session_id) is True and not pending:
+                    text = "已提交的操作结果待核验，可能仍会完成，无法保证撤回；不重发。后续接待等待核验。"
+                    # Keep pause available while armed; an unresolved stopped
+                    # run cannot be presented as an ordinary restart action.
+                    self.auto_reply_button.setEnabled(bool(desired))
+                    if not desired:
+                        self.auto_reply_button.setText("本店待核验")
+                        self.auto_reply_button.setToolTip("本店上一条发送结果尚未确认，暂不能重新开启；其他店铺可通过“全部店铺接待”正常启动。不会重发这条消息。")
+            if pilot:
+                text = "抖音实时试运行（可能重投旧消息或重复回复；不处理历史待回复） · " + text
+            if os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
+                self.auto_reply_button.setEnabled(False)
+            preserve = (type(fleet_state) is dict and self._preserve_delivery_status(fleet_state))
+            if self.store_runtime is not None:
+                preserve = preserve or uncertain(self.current_session_id) is True
+            text = self._receive_display_text(self.current_session_id, text, preserve=preserve)
+            self.auto_status_label.setText(text)
+            self.auto_review_button.setEnabled(self.current_session_id in self.auto_candidates)
+            self._refresh_risk_review_badge()
+        except Exception:
+            self.auto_reply_button.setEnabled(False)
+            self.ai_generation_button.setEnabled(False)
+            self.auto_status_label.setText("本店自动回复设置暂不可用，平台页面保持打开")
+
+    def _auto_reply_toggled(self, enabled):
+        self._cancel_pilot_once()
+        if enabled and os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
+            self.status.setText("当前仅允许所选抖音店实时试运行；历史待回复和拼多多未开放")
+            self._restore_auto_controls()
+            return
+        if self.current_session_id in self._deleting_sessions:
+            self.status.setText("本店正在删除，自动接待保持暂停")
+            self._restore_auto_controls()
+            return
+        if self.fleet is not None:
+            if self.current_session_id and not self._disposed:
+                setter = getattr(self.fleet, "set_enabled", None)
+                if callable(setter):
+                    setter(self.current_session_id, bool(enabled))
+                elif enabled:
+                    self.fleet.start([self.current_session_id])  # Older injected fleet only.
+                else:
+                    self.fleet.pause([self.current_session_id])
+                self._restore_auto_controls()
+            return
+        if self._disposed or not self.current_session_id or self.auto_controller is None:
+            return
+        sid = self.current_session_id
+        if enabled and self._auto_capability()["can_observe"] is not True:
+            self._restore_auto_controls()
+            return
+        try:
+            self.registry.set_reply_policy(sid, auto_reply_enabled=bool(enabled))
+            self._set_auto_enabled(sid, bool(enabled))
+        except Exception:
+            self._set_auto_enabled(sid, False)
+            self.auto_states[sid] = "本店自动回复未启动，请检查配置后重试"
+        self._restore_auto_controls()
+        self.refresh_sessions()
+
+    def _ai_generation_toggled(self, enabled):
+        self._cancel_pilot_once()
+        if self.current_session_id in self._deleting_sessions:
+            self.status.setText("本店正在删除，请等待清理完成")
+            self._restore_auto_controls()
+            return
+        if self.fleet is not None:
+            if self.current_session_id and not self._disposed:
+                if not enabled:
+                    self.fleet.pause([self.current_session_id])
+                self.fleet.set_ai_enabled(self.current_session_id, bool(enabled))
+                self._restore_auto_controls()
+            return
+        if self._disposed or not self.current_session_id or self.auto_controller is None:
+            return
+        sid = self.current_session_id
+        if enabled and self._auto_capability()["can_send"] is not True:
+            self._restore_auto_controls()
+            return
+        try:
+            if self.store_runtime is not None:
+                self._set_auto_enabled(sid, False)
+            self.registry.set_reply_policy(sid, ai_enabled=bool(enabled))
+            self.auto_controller.set_ai_enabled(sid, bool(enabled))
+        except Exception:
+            self._set_auto_enabled(sid, False)
+            self.auto_states[sid] = "AI 设置未保存，本店自动回复已暂停"
+        self._restore_auto_controls()
+        self.refresh_sessions()
+
+    def _auto_status_changed(self, session_id, kind, text):
+        if self._disposed:
+            return
+        self.auto_states[session_id] = str(text)[:500]
+        if kind in {"ARMED", "BASELINE", "PAUSED", "GENERATING", "SENT", "SENT_UNVERIFIED",
+                    "DRAFT_REVIEW", "NOT_SENT", "CANCELLED", "ERROR", "UNAVAILABLE", "SKIPPED"}:
+            self.auto_outcomes[session_id] = (kind, str(text)[:500])
+        if session_id == self.current_session_id:
+            self._restore_auto_controls()
+        self._schedule_refresh()
+
+    def _focus_pause_text(self):
+        reason = ""
+        data = {}
+        try:
+            query = getattr(getattr(self, "store_focus", None), "metadata", None)
+            data = query(self.current_session_id) if callable(query) else {}
+            failure = data.get("last_failure") if isinstance(data, dict) else None
+            value = failure.get("reason", "") if isinstance(failure, dict) else ""
+            reason = value if type(value) is str else ""
+        except Exception:
+            pass
+        if reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED"}:
+            return "会话复核超时，接待已暂停 · 本轮未生成或发送回复"
+        if reason in {"LOCAL_REVOKED", "STAMP_CHANGED"}:
+            return "店铺或接待页面已变化，接待已暂停 · 请核对当前接待页"
+        if reason == "CAPTURE_FAILED":
+            return "接待页面状态核验未通过，接待已暂停 · 请核对当前接待页"
+        # Preserve an explicit focus failure, even when its private or newer
+        # code has no public wording. Runtime rejection is a fallback only.
+        if not reason:
+            try:
+                query = getattr(getattr(self, "store_runtime", None), "metadata", None)
+                runtime = query(self.current_session_id) if callable(query) else None
+                checks = data.get("last_read_checks") if type(data) is dict else None
+                if (type(runtime) is dict and runtime.get("last_focus_rejection") == "FOCUS_CHANGED"
+                        and type(checks) is dict):
+                    if checks.get("customer_matches") is False:
+                        return "当前客户与待回复客户不一致，接待已暂停 · 本轮未发送"
+                    if checks.get("conversation_matches") is False:
+                        return "当前会话与待回复会话不一致，接待已暂停 · 本轮未发送"
+                    if checks.get("at_latest") is False:
+                        return "聊天位置待核验，接待已暂停 · 本轮未发送"
+                    if checks.get("is_unreplied") is False:
+                        return "当前会话不满足待回复条件，接待已暂停 · 本轮未发送"
+            except Exception:
+                pass
+        return "会话复核未通过，接待已暂停 · 本轮未生成或发送回复"
+
+    def _set_auto_enabled(self, sid, enabled):
+        # Backend entry used by DouyinFleetAdapter as well as legacy fakes.
+        # UI intent must call fleet.set_enabled, never recurse through here.
+        if self.store_runtime is not None:
+            return self.store_runtime.enable(sid, bool(enabled))
+        if self.auto_controller is not None:
+            return self.auto_controller.set_enabled(sid, bool(enabled))
+
+    def _fleet_desired(self, sid, state=None, *, fallback=False):
+        query = getattr(self.fleet, "desired", None)
+        if callable(query):
+            return query(sid) is True
+        if type(state) is dict and type(state.get("desired")) is bool:
+            return state["desired"]
+        return fallback is True  # Older injected fleet/controller only.
+
+    def _restore_pdd_fleet_controls(self, session):
+        sid = session["session_id"]
+        state = self.fleet.store_metadata(sid)
+        reply_state = {}
+        try:
+            query = getattr(getattr(self.fleet, "pdd", None), "metadata", None)
+            raw = query(sid) if callable(query) else None
+            if type(raw) is dict:
+                reply_state = {key: raw[key] for key in
+                    ("last_reply_phase", "last_reply_reason", "draft_available", "in_flight", "pending_replies") if key in raw}
+        except Exception:
+            pass
+        active = self._fleet_desired(sid, state, fallback=state.get("requested") is True)
+        for button, checked in ((self.auto_reply_button, active),
+                                (self.ai_generation_button, session.get("ai_enabled") is True)):
+            button.blockSignals(True)
+            button.setChecked(checked)
+            button.blockSignals(False)
+        bound = isinstance(session.get("legacy_account"), dict)
+        self.auto_reply_button.setText("拼多多全店接待")
+        self.auto_reply_button.setEnabled(not self._disposed and (bound or active))
+        self.ai_generation_button.setEnabled(not self._disposed and bound)
+        text = self._fleet_store_text(state, reply_state)
+        pending_replies = reply_state.get("pending_replies")
+        if type(pending_replies) is dict:
+            self.auto_reply_button.setToolTip("接收本店新咨询并扫描官方待回复；DeepSeek 生成回复，JVE 仅提供建议，不拦截发送")
+            if state.get("enabled") is True and state.get("ready") is True:
+                phase, count = pending_replies.get("phase"), pending_replies.get("candidate_count")
+                if type(phase) is str and phase in {"UNVERIFIED", "READ_TIMEOUT"}:
+                    if "待回复状态暂未核实" not in text:
+                        text += " · 待回复状态暂未核实"
+                elif type(phase) is str and phase in {"READING", "VERIFYING", "ADMITTING", "WAIT_IO"}:
+                    text += " · 正在核对待回复"
+                elif type(count) is int and 0 <= count <= 100:
+                    reason = pending_replies.get("reason")
+                    if (count > 0 and type(reason) is str and reason in {
+                            "PDD_PENDING_RUNTIME_NO_ELIGIBLE", "PDD_PENDING_RUNTIME_ELIGIBILITY_REJECTED"}):
+                        text += f" · {count} 条候选未入队"
+                    else:
+                        text += f" · 待回复候选 {count}"
+        self.auto_status_label.setText(text)
+        self.auto_review_button.setEnabled(sid in self.auto_candidates)
+        self._refresh_risk_review_badge()
+
+    def _receive_display_warning(self, sid):
+        # Display only: never changes admission or resumes the source.
+        if self.store_runtime is None:
+            return ""
+        try:
+            metadata = self.store_source.metadata(sid)
+            if type(metadata) is not dict:
+                raise ValueError("receive_metadata_invalid")
+            value = metadata.get("receive_result_unverified", False)
+            if type(value) is not bool:
+                raise ValueError("receive_metadata_invalid")
+            if value:
+                return "实时消息接收结果待核验，请检查平台待回复；该提示仅保留至本次软件关闭"
+            runtime = self.store_runtime.metadata(sid)
+            if (type(runtime) is dict and runtime.get("enabled") is False
+                    and runtime.get("phase") == "PAUSED"
+                    and runtime.get("reason") == "SOURCE_STATUS_UNVERIFIED"):
+                return "接收状态读取失败，自动接待已暂停，请检查平台待回复"
+            return ""
+        except Exception:
+            return "消息接收状态暂不可读取，请检查平台待回复"
+
+    def _receive_display_text(self, sid, base, *, preserve=False):
+        warning = self._receive_display_warning(sid)
+        return (warning + ("；" + base if preserve else "")) if warning else base
+
+    @staticmethod
+    def _preserve_delivery_status(state):
+        return (NativeReceptionUI._fleet_terminal_unknown(state)
+                or state.get("dispatch_pending") is True
+                or state.get("reason") in {"STORE_DELIVERY_UNVERIFIED", "STORE_GUARD_UNAVAILABLE", "RECORD_LIMIT"})
+
+    @staticmethod
+    def _fleet_terminal_unknown(state):
+        # A committed send can be pending normal confirmation. Only the fixed
+        # pending contract distinguishes it from the unresolved terminal state.
+        return (state.get("stop_unverified") is True
+                or state.get("phase") in {"STOP_UNVERIFIED", "SEND_UNVERIFIED"}
+                or state.get("last_reply_phase") in {"SENT_UNVERIFIED", "SEND_UNVERIFIED"}
+                or state.get("reason") in {"STOP_UNVERIFIED", "DELIVERY_UNVERIFIED"}
+                or state.get("preflight_reason") == "STOP_UNVERIFIED"
+                or state.get("unverified_dispatch") is True and state.get("dispatch_pending") is not True)
+
+    @staticmethod
+    def _fleet_store_text(state, reply_state=None):
+        state = dict(state)
+        if type(reply_state) is dict:
+            for key in ("last_reply_phase", "last_reply_reason"):
+                if type(reply_state.get(key)) is str:
+                    state[key] = reply_state[key]
+            for key in ("draft_available", "in_flight"):
+                if type(reply_state.get(key)) is bool:
+                    state[key] = reply_state[key]
+        phase, reason = state.get("phase"), state.get("reason")
+        reply_phase, reply_reason = state.get("last_reply_phase"), state.get("last_reply_reason")
+        if NativeReceptionUI._fleet_terminal_unknown(state):
+            return "已提交结果或停止状态待核验；暂停后续接待，不重复发送"
+        if reason == "STORE_DELIVERY_UNVERIFIED":
+            return "存在发送结果待核验，自动接待暂不启动"
+        if reason == "STORE_GUARD_UNAVAILABLE":
+            return "发送保护状态暂不可读取，自动接待未启动"
+        if reason == "PILOT_OTHER_STORE_DISABLED":
+            return "单店试运行期间，其他店铺自动接待暂停"
+        if state.get("dispatch_pending") is True:
+            return "本轮回复等待平台回执 · 尚未确认送达，不重复发送"
+        if state.get("in_flight") is True:
+            return ("本轮正在发送并核对平台回执 · 未确认前不重复发送"
+                    if state.get("enabled") is True else
+                    "本轮发送结果仍在核对 · 后续接待已暂停，不重复发送")
+        if state.get("reconnecting") is True or phase == "RECONNECTING":
+            detail = {"WAIT_CLEANUP": "等待原连接退出",
+                      "WAIT_PROOF": "正在重新核对店铺登录与消息源",
+                      "RETRY_WAIT": "等待稍后重连",
+                      "PREPARING": "正在重新建立消息连接",
+                      "BLOCKED": "恢复条件未通过，请核对店铺状态"}.get(
+                          state.get("recovery_phase"), "正在核对连接状态")
+            return "本店正在重连 · " + detail + "；可关闭本店接待停止重连"
+        # A stored preflight belongs to an earlier check and must not mask a
+        # newer fleet blocker. An explicitly paused store may be checked again.
+        use_preflight = ((phase == "OFF" and reason == "NOT_ENABLED")
+                         or (phase == "PAUSED" and reason == "EXPLICIT_PAUSE"))
+        if use_preflight and state.get("preflight_phase") == "CHECKING":
+            return "正在检查本店账号及消息源 · 尚未启用自动回复"
+        capacity_reason = (state.get("preflight_reason") if use_preflight
+                           and state.get("preflight_phase") == "FAILED" else reason)
+        if (state.get("enabled") is not True and type(capacity_reason) is str
+                and capacity_reason in {"SESSION_LIMIT", "SHOP_LIMIT", "RECORD_LIMIT"}):
+            return ("本店自动接待已暂停 · 当前接待调度器的消息记录容量不足，请核对未回复会话"
+                    if capacity_reason == "RECORD_LIMIT" else
+                    "本店自动接待未启动 · 当前进程接待容量已满，请核对待确认状态")
+        if use_preflight and state.get("preflight_ready") is True and state.get("enabled") is not True:
+            return "账号与消息源已就绪 · 可开启本店自动回复"
+        if use_preflight and state.get("preflight_phase") == "FAILED" and state.get("enabled") is not True:
+            phase, reason = "BLOCKED", state.get("preflight_reason")
+        if phase == "RUNNING" and state.get("enabled") is True and state.get("ready") is True:
+            if reply_phase == "HELD":
+                if reply_reason == "jev_rejected":
+                    return "消息监听运行 · 上条为旧版 JVE 留审记录；当前 JVE 仅提供建议"
+                detail = {"jev_unavailable": "上条为旧版 JVE 不可用记录；当前 JVE 仅提供建议",
+                          "jev_error": "上条为旧版 JVE 异常记录；当前 JVE 仅提供建议",
+                          "unverified_action_claim": "候选声称已执行尚未核实的平台操作，未自动发送",
+                          "knowledge_unavailable": "上一条候选的商品知识待核对，未自动发送",
+                          "policy_rejected": "上一条候选未通过自动回复范围检查，未自动发送",
+                          "identity_unverified": "上一条候选的身份待核验，未自动发送",
+                          "PENDING_FRESH_PROOF_UNVERIFIED": "待回复状态暂未核实，本轮未自动发送",
+                          "SELLER_OUTBOUND_NEWER": "会话已有较新的客服消息，本轮未发送",
+                          "NEWER_INBOUND_RECEIVED": "旧候选已因新消息作废，等待最新消息核验",
+                          "SCOPE_CHANGED": "上一条候选已因会话状态变化取消，未自动发送",
+                          "SCOPE_CHANGED_WHILE_QUEUED": "上一条候选已因接待状态变化取消，未自动发送",
+                          "TEXT_REPLY_ONLY": "上一条消息需人工处理，本轮未自动发送"}.get(
+                              reply_reason, "上一条处理需人工核对，本轮未自动发送")
+                return "消息监听运行 · " + detail
+            if reply_phase == "CONFIRMED" and reply_reason == "SERVER_HISTORY_CONFIRMED":
+                return "消息监听运行 · 上一条回复已获平台历史确认"
+            return "全店接待运行中 · DeepSeek 生成回复，JVE 仅提供建议"
+        if phase in {"PREPARING", "STARTING"}:
+            return "正在核对账号、建立本店消息监听；尚未开始自动发送"
+        if reason in {"DUPLICATE_ACCOUNT", "SHOP_ALREADY_ACTIVE"}:
+            return "同店已有 AI 接待账号，本账号作为备用"
+        if phase in {"BLOCKED", "PAUSED"}:
+            if state.get("recovery_phase") == "BLOCKED":
+                reason = state.get("recovery_reason") or reason
+            detail = {"PILOT_OTHER_STORE_DISABLED": "单店试运行期间，其他店铺自动接待暂停",
+                      "STORE_DELIVERY_UNVERIFIED": "存在发送结果待核验，自动接待暂不启动",
+                      "STORE_GUARD_UNAVAILABLE": "发送保护状态暂不可读取，自动接待未启动",
+                      "STORE_GUARD_IDENTITY_UNVERIFIED": "店铺身份尚未核验，自动接待未启动",
+                      "PDD_LEGACY_BINDING_REQUIRED": "请在本页面完成店铺扫码登录",
+                      "PDD_AUTH_EXPIRED": "拼多多登录已过期，请点重新扫码登录",
+                      "PDD_AUTH_FAILED": "拼多多认证未通过，请重新扫码登录",
+                      "PDD_ACCOUNT_ENGINE_CONFLICT": "原接待引擎仍在运行，请先暂停该账号",
+                      "LOGIN_OR_SOURCE_NOT_READY": "账号或消息来源未就绪，请核对登录",
+                      "PDD_ACCOUNT_MISSING_OR_AMBIGUOUS": "登录账号不存在或绑定不唯一，请重新扫码",
+                      "SOURCE_OR_PAGE_NOT_READY": "接待页面或消息来源未就绪",
+                      "IDENTITY_UNVERIFIED": "账号尚未核验",
+                      "PREFLIGHT_FAILED": "接待预检失败，请检查账号配置",
+                      "RECOVERY_BINDING_CHANGED": "店铺绑定已变化，请重新核对账号",
+                      "RECOVERY_IDENTITY_REJECTED": "当前登录身份未通过核验",
+                      "RECOVERY_STOP_UNVERIFIED": "原接待停止状态待核验，不自动重连",
+                      "RECOVERY_CLEANUP_UNCONFIRMED": "原连接退出未确认，不自动重连",
+                      "RECOVERY_CAUSE_REJECTED": "本轮暂停需要人工核对，不自动重连"}.get(reason, "需要核对账号和消息源")
+            return "本店未运行 · " + detail
+        return "本店自动接待未开启 · 扫码核验后可开启接待"
+
+    def _fleet_changed(self, metadata):
+        if self._disposed:
+            return
+        self._stop_failed_pilot(metadata)
+        self._render_fleet_summary(metadata)
+        if self.current_session_id:
+            self._restore_auto_controls()
+        self._schedule_refresh()
+
+    def _stop_failed_pilot(self, metadata):
+        """Retire a definitively failed preflight; never interrupt a live send."""
+        sid = getattr(self, "_pilot_guard_sid", "")
+        core = self._pilot_core()
+        try:
+            state = metadata.get("stores", {}).get(sid, {})
+            active = getattr(core, "pilot_active", None)
+            if (not sid or self._pilot_guard_token is None or not callable(active) or active(sid) is not True
+                    or state.get("phase") not in {"BLOCKED", "FAILED"}
+                    or state.get("requested") is not False or state.get("enabled") is not False
+                    or state.get("ready") is not False or state.get("desired") is not False):
+                return
+            shutdown = self.auto_controller.shutdown_state(sid)
+            if type(shutdown) is not dict or any(shutdown.get(key) is not False for key in
+                    ("enabled", "pending", "in_flight", "unverified_dispatch")):
+                return
+            self._pilot_failure = "本店试运行未启动：接待预检失败，请检查账号和连接。"
+            # Revoke first: pause can synchronously emit changed again.
+            core.disable_douyin_pilot(sid)
+            self.fleet.pause([sid])
+            self._release_pilot_guard_if_idle()
+            self.status.setText(self._pilot_failure)
+        except Exception:
+            # Preserve the guard if either stop or state cannot be proved.
+            return
+
+    def _render_fleet_summary(self, metadata):
+        self.fleet_summary.setText(
+            f"接待中 {metadata['ready']} / {metadata['total']} 店 · 消息源就绪 {metadata.get('source_ready', metadata.get('checked', 0))} 店"
+            + (f" · 重连中 {metadata['reconnecting']} 店" if metadata.get("reconnecting", 0) else "")
+            + (f" · 检查中 {metadata.get('checking', 0) + metadata['preparing']} 店"
+               if metadata.get('checking', 0) + metadata['preparing'] else ""))
+
+    def _store_status_changed(self, session_id, _metadata):
+        if not self._disposed:
+            if session_id == self.current_session_id:
+                self._restore_auto_controls()
+            self._schedule_refresh()
+
+    def _store_source_changed(self, session_id):
+        if not self._disposed:
+            if session_id == self.current_session_id:
+                self._restore_auto_controls()
+            self._schedule_refresh()
+
+    def _auto_draft_ready(self, session_id, source, candidate, summary):
+        if self._disposed:
+            return
+        self.auto_candidates[session_id] = (str(source)[:12000], str(candidate)[:2000], str(summary)[:1000])
+        if session_id == self.current_session_id:
+            self.auto_review_button.setEnabled(True)
+
+    def _show_auto_candidate(self):
+        candidate = self.auto_candidates.get(self.current_session_id)
+        if not candidate:
+            return
+        self._build_auto_candidate_dialog(*candidate).exec()
+
+    def _build_auto_candidate_dialog(self, source, reply, summary):
+        """Build the copy-only review surface without opening a modal loop."""
+        from ui.theme import TOKENS
+
+        dialog = QDialog(self)
+        dialog.setObjectName("autoCandidateDialog")
+        dialog.setWindowTitle("本店自动回复草稿 / JVE 建议")
+        dialog.resize(640, 520)
+        dialog.setMinimumSize(400, 440)
+        dialog.setAutoFillBackground(True)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        # The application theme makes dialogs transparent; this review surface
+        # needs its own opaque background and explicit text contrast.
+        dialog.setStyleSheet(f"""
+            QDialog#autoCandidateDialog {{ background: {TOKENS.panel}; color: {TOKENS.text}; }}
+            QDialog#autoCandidateDialog QLabel {{
+                background: transparent; color: {TOKENS.deep_sea_2};
+                font-size: 13px; font-weight: 600;
+            }}
+            QDialog#autoCandidateDialog QPlainTextEdit {{
+                background: {TOKENS.mist}; color: {TOKENS.text};
+                border: 1px solid {TOKENS.border}; border-radius: 8px;
+                padding: 9px; font-size: 14px;
+                selection-background-color: {TOKENS.mist_blue};
+            }}
+            QDialog#autoCandidateDialog QPlainTextEdit#autoCandidateSummary {{
+                background: {TOKENS.mist_blue};
+            }}
+            QDialog#autoCandidateDialog QPushButton {{
+                background: {TOKENS.mist_blue}; color: {TOKENS.deep_sea_2};
+                border: 1px solid {TOKENS.border}; border-radius: 8px;
+                padding: 8px 12px; font-size: 13px;
+            }}
+            QDialog#autoCandidateDialog QPushButton#autoCandidateCopyReply {{
+                background: {TOKENS.blue}; color: {TOKENS.panel}; border-color: {TOKENS.blue};
+            }}
+            QDialog#autoCandidateDialog QPushButton:focus {{ border-color: {TOKENS.cyan}; }}
+        """)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel("客户问题"))
+        source_view = QPlainTextEdit(source)
+        source_view.setObjectName("autoCandidateSource")
+        source_view.setAccessibleName("客户问题")
+        source_view.setReadOnly(True)
+        source_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        source_view.setMinimumHeight(64)
+        layout.addWidget(source_view, 2)
+        layout.addWidget(QLabel("回复草稿"))
+        reply_view = QPlainTextEdit(reply)
+        reply_view.setObjectName("autoCandidateReply")
+        reply_view.setAccessibleName("回复草稿")
+        reply_view.setReadOnly(True)
+        reply_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        reply_view.setMinimumHeight(84)
+        layout.addWidget(reply_view, 2)
+        layout.addWidget(QLabel("JVE 建议（不拦截发送）"))
+        verdict = QPlainTextEdit(summary or "请结合当前平台会话核对草稿")
+        verdict.setObjectName("autoCandidateSummary")
+        verdict.setAccessibleName("JVE 建议（不拦截发送）")
+        verdict.setReadOnly(True)
+        verdict.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        verdict.setMinimumHeight(96)
+        layout.addWidget(verdict, 3)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        copy_reply = QPushButton("复制草稿，由我核对发送")
+        copy_reply.setObjectName("autoCandidateCopyReply")
+        copy_reply.clicked.connect(lambda: QApplication.clipboard().setText(reply))
+        actions.addWidget(copy_reply, 1)
+        copy_summary = QPushButton("复制 JVE 建议")
+        copy_summary.setObjectName("autoCandidateCopySummary")
+        copy_summary.setEnabled(bool(summary))
+        copy_summary.clicked.connect(lambda: QApplication.clipboard().setText(summary))
+        actions.addWidget(copy_summary)
+        layout.addLayout(actions)
+        return dialog
+
+    def _show_risk_reviews(self):
+        dialog = self._build_risk_review_dialog()
+        if dialog is not None:
+            dialog.exec()
+
+    def _refresh_risk_review_badge(self):
+        try:
+            from core.reception_risk_review import RiskReviewStore
+            count = RiskReviewStore().pending_count()
+            self.risk_review_button.setText("风险复核" if not count else f"风险复核 {count}")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _suggest_review_keywords(text):
+        """Prefill editable keywords from the buyer's own words."""
+        import re as _re
+        segments = [s for s in _re.split(r"[\s，。！？,.!?；;：:、]+", str(text or "")) if 2 <= len(s) <= 8]
+        return segments[:5] or [str(text)[:8]]
+
+    def _build_risk_review_dialog(self):
+        """Sent-first review inbox for high-risk replies; rules close the loop."""
+        import time as _time
+        from ui.theme import TOKENS
+        from core.reception_risk_review import RiskReviewStore
+
+        store = RiskReviewStore()
+        dialog = QDialog(self)
+        dialog.setObjectName("riskReviewDialog")
+        dialog.setWindowTitle("风险复核（已发出的高风险回复）")
+        dialog.resize(780, 560)
+        dialog.setMinimumSize(520, 420)
+        dialog.setStyleSheet(f"""
+            QDialog#riskReviewDialog {{ background: {TOKENS.panel}; color: {TOKENS.text}; }}
+            QDialog#riskReviewDialog QLabel {{ background: transparent; color: {TOKENS.deep_sea_2};
+                font-size: 13px; font-weight: 600; }}
+            QDialog#riskReviewDialog QListWidget {{ background: {TOKENS.mist}; color: {TOKENS.text};
+                border: 1px solid {TOKENS.border}; border-radius: 8px; padding: 4px; font-size: 13px; }}
+            QDialog#riskReviewDialog QListWidget::item {{ padding: 8px; border-radius: 6px; }}
+            QDialog#riskReviewDialog QListWidget::item:selected {{ background: {TOKENS.mist_blue}; }}
+            QDialog#riskReviewDialog QPlainTextEdit {{ background: {TOKENS.mist}; color: {TOKENS.text};
+                border: 1px solid {TOKENS.border}; border-radius: 8px; padding: 9px; font-size: 14px; }}
+            QDialog#riskReviewDialog QPushButton {{ background: {TOKENS.mist_blue}; color: {TOKENS.deep_sea_2};
+                border: 1px solid {TOKENS.border}; border-radius: 8px; padding: 8px 12px; font-size: 13px; }}
+            QDialog#riskReviewDialog QPushButton#riskReviewDone,
+            QDialog#riskReviewDialog QPushButton#riskReviewPayout {{ background: {TOKENS.blue};
+                color: {TOKENS.panel}; border-color: {TOKENS.blue}; }}
+            QDialog#riskReviewDialog QPushButton:focus {{ border-color: {TOKENS.cyan}; }}
+        """)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel("待复核消息（发出时间倒序）"))
+        listing = QListWidget()
+        listing.setAccessibleName("待复核消息")
+        layout.addWidget(listing, 3)
+        layout.addWidget(QLabel("客户消息"))
+        source_view = QPlainTextEdit()
+        source_view.setReadOnly(True)
+        source_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        layout.addWidget(source_view, 2)
+        layout.addWidget(QLabel("已自动发出的回复"))
+        reply_view = QPlainTextEdit()
+        reply_view.setReadOnly(True)
+        reply_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        layout.addWidget(reply_view, 2)
+        note_label = QLabel("")
+        note_label.setStyleSheet(f"background: {TOKENS.mist_blue}; color: {TOKENS.deep_sea_2}; "
+                                 "border-radius: 6px; padding: 8px; font-weight: 700;")
+        note_label.setWordWrap(True)
+        note_label.setVisible(False)
+        layout.addWidget(note_label)
+        stats_label = QLabel("")
+        layout.addWidget(stats_label)
+        status_label = QLabel("")
+        layout.addWidget(status_label)
+
+        def reload_stats():
+            try:
+                from core.reception_compensation import ReceptionCompensationEngine
+                stats = ReceptionCompensationEngine().daily_stats()
+                stats_label.setText(
+                    f"今日赔付承诺：{stats['count']} 笔 / {stats['total_cents'] / 100:g} 元 · "
+                    f"日限额剩余 {stats['remaining_cents'] / 100:g} 元 · "
+                    f"近7天 {stats['week_total_cents'] / 100:g} 元 · 待打款 {stats['pending_execute']} 笔")
+            except Exception:
+                stats_label.setText("")
+
+        def reload():
+            items = sorted(store.list_items("pending"),
+                           key=lambda item: item.get("sent_at") or 0, reverse=True)
+            listing.clear()
+            for item in items:
+                when = _time.strftime("%m-%d %H:%M", _time.localtime(item.get("sent_at") or 0))
+                preview = (item.get("source_text") or "")[:24]
+                listing.addItem(QListWidgetItem(f"[{item.get('platform') or '?'}] {when}  {preview}"))
+            listing.setEnabled(bool(items))
+            if not items:
+                source_view.setPlainText("")
+                reply_view.setPlainText("")
+                status_label.setText("暂无待复核消息。命中投诉/差评/维权等风险词的回复发出后会出现在这里。")
+            else:
+                listing.setCurrentRow(0)
+            self._refresh_risk_review_badge()
+            reload_stats()
+            return items
+
+        pending = {"items": reload()}
+
+        def show_selection():
+            row = listing.currentRow()
+            items = pending["items"]
+            if 0 <= row < len(items):
+                source_view.setPlainText(items[row].get("source_text") or "")
+                reply_view.setPlainText(items[row].get("reply_text") or "")
+                note = str(items[row].get("note") or "")
+                note_label.setText(note)
+                note_label.setVisible(bool(note))
+                payout_button.setEnabled("赔付" in note)
+
+        listing.currentRowChanged.connect(show_selection)
+
+        def current_item():
+            row = listing.currentRow()
+            items = pending["items"]
+            return items[row] if 0 <= row < len(items) else None
+
+        def mark_done():
+            item = current_item()
+            if item is None:
+                return
+            store.mark_done(item.get("key"))
+            pending["items"] = reload()
+            status_label.setText("已标记处理。")
+
+        def save_rule():
+            item = current_item()
+            if item is None:
+                return
+            if self._open_review_rule_form(item, store):
+                store.mark_done(item.get("key"))
+                pending["items"] = reload()
+                status_label.setText("已存为回复规则，同类问题之后由规则直接命中。")
+
+        def mark_payout_done():
+            item = current_item()
+            if item is None or "赔付" not in str(item.get("note") or ""):
+                return
+            try:
+                from core.reception_compensation import ReceptionCompensationEngine
+                ReceptionCompensationEngine().mark_executed(item.get("key"))
+            except Exception:
+                pass
+            store.mark_done(item.get("key"))
+            pending["items"] = reload()
+            status_label.setText("已记为打款完成，可在飞鸽小额打款记录里核对到账。")
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        payout_button = QPushButton("已打款")
+        payout_button.setObjectName("riskReviewPayout")
+        payout_button.setToolTip("在飞鸽会话/抖店后台完成小额打款后点这里销账")
+        payout_button.setEnabled(False)
+        payout_button.clicked.connect(mark_payout_done)
+        actions.addWidget(payout_button, 1)
+        done_button = QPushButton("标记已处理")
+        done_button.setObjectName("riskReviewDone")
+        done_button.clicked.connect(mark_done)
+        actions.addWidget(done_button, 1)
+        rule_button = QPushButton("存为回复规则（学习）")
+        rule_button.clicked.connect(save_rule)
+        actions.addWidget(rule_button, 1)
+        refresh_button = QPushButton("刷新")
+        refresh_button.clicked.connect(lambda: (pending.__setitem__("items", reload()),))
+        actions.addWidget(refresh_button)
+        layout.addLayout(actions)
+        show_selection()
+        return dialog
+
+    def _open_review_rule_form(self, item, review_store):
+        """Prefill a strategy rule from a reviewed reply; returns True on save."""
+        import re as _re
+        import time as _time
+        import uuid as _uuid
+        from ui.theme import TOKENS
+        from core.reception_reply_strategies import (ReceptionReplyStrategyStore,
+                                                     ReceptionReplyStrategyError)
+
+        form = QDialog(self)
+        form.setObjectName("riskReviewRuleForm")
+        form.setWindowTitle("存为回复规则")
+        form.resize(560, 420)
+        form.setStyleSheet(f"""
+            QDialog#riskReviewRuleForm {{ background: {TOKENS.panel}; color: {TOKENS.text}; }}
+            QDialog#riskReviewRuleForm QLabel {{ background: transparent; color: {TOKENS.deep_sea_2};
+                font-size: 13px; font-weight: 600; }}
+            QDialog#riskReviewRuleForm QLineEdit, QDialog#riskReviewRuleForm QPlainTextEdit {{
+                background: {TOKENS.mist}; color: {TOKENS.text}; border: 1px solid {TOKENS.border};
+                border-radius: 8px; padding: 8px; font-size: 14px; }}
+            QDialog#riskReviewRuleForm QPushButton {{ background: {TOKENS.mist_blue};
+                color: {TOKENS.deep_sea_2}; border: 1px solid {TOKENS.border}; border-radius: 8px;
+                padding: 8px 12px; font-size: 13px; }}
+            QDialog#riskReviewRuleForm QPushButton#riskReviewRuleSave {{ background: {TOKENS.blue};
+                color: {TOKENS.panel}; border-color: {TOKENS.blue}; }}
+        """)
+        layout = QVBoxLayout(form)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel("触发关键词（逗号分隔，可改）"))
+        keywords_edit = QLineEdit("，".join(self._suggest_review_keywords(item.get("source_text"))))
+        layout.addWidget(keywords_edit)
+        layout.addWidget(QLabel("命中后回复的内容"))
+        reply_edit = QPlainTextEdit(item.get("reply_text") or "")
+        layout.addWidget(reply_edit, 2)
+        # 人工确认过的答案默认直接发出：规则只作参考时每轮仍要调一次模型，
+        # 措辞还会漂，确定性的问题没必要再走生成。
+        direct = QCheckBox("命中后直接发送（不再交给 AI 改写）")
+        direct.setChecked(True)
+        layout.addWidget(direct)
+        status_label = QLabel("规则对本平台所有店铺生效；勾选直接发送后，命中即原样发出。")
+        layout.addWidget(status_label)
+        result = {"saved": False}
+
+        def save():
+            keywords = [word for word in _re.split(r"[,，\s]+", keywords_edit.text()) if word]
+            reply = reply_edit.toPlainText().strip()
+            if not keywords or not reply:
+                status_label.setText("至少一个关键词，且回复内容不能为空。")
+                return
+            platform = item.get("platform") if item.get("platform") in {"pinduoduo", "douyin"} else "all"
+            rule = {"id": _uuid.uuid4().hex,
+                    "name": f"复核沉淀 {_time.strftime('%m%d')}",
+                    "enabled": True, "platform": platform, "shop_id": "",
+                    "keywords": keywords, "excluded_keywords": [], "priority": 0,
+                    "reply": reply, "direct_reply": direct.isChecked(), "goods_ids": [],
+                    "match_mode": "contains", "turn_scope": "any", "handoff": False}
+            try:
+                ReceptionReplyStrategyStore().save_rule(rule)
+            except ReceptionReplyStrategyError as exc:
+                status_label.setText(f"保存失败：{exc}")
+                return
+            result["saved"] = True
+            form.accept()
+
+        buttons = QHBoxLayout()
+        save_button = QPushButton("保存规则")
+        save_button.setObjectName("riskReviewRuleSave")
+        save_button.clicked.connect(save)
+        buttons.addWidget(save_button, 1)
+        cancel_button = QPushButton("取消")
+        cancel_button.clicked.connect(form.reject)
+        buttons.addWidget(cancel_button)
+        layout.addLayout(buttons)
+        form.exec()
+        return result["saved"]
+
+    def _pause_for_manual_edit(self):
+        sid = self.current_session_id
+        if not sid or self._disposed:
+            return
+        active = bool(self.auto_controller and self.auto_controller.is_enabled(sid))
+        if not active and not self._fleet_desired(sid):
+            return
+        if self.fleet is not None:
+            self.fleet.pause([sid])
+        if self.store_runtime is not None:
+            self._set_auto_enabled(sid, False)
+        if self.auto_controller:
+            self.auto_controller.manual_intervention(sid)
+        try:
+            self.registry.set_reply_policy(sid, auto_reply_enabled=False)
+        except Exception:
+            pass
+        uncertain = getattr(self.auto_controller, "has_unverified_dispatch", lambda _sid: False)(sid)
+        self.auto_states[sid] = ("正在手动编辑 JVE 草稿，本店后续自动回复已暂停；先前已提交的操作仍可能完成，结果待核验，不重发"
+                                if uncertain else "正在手动编辑 JVE 草稿，本店自动回复已暂停")
+        self._restore_auto_controls()
+
+    def start_native_auto(self):
+        # An explicit click supersedes the pending startup action.
+        self._fleet_start_timer.stop()
+        if os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
+            self.status.setText("当前仅允许所选抖音店实时试运行；历史待回复和拼多多未开放")
+            return
+        if self.fleet is not None and not self._disposed:
+            self.fleet.start()
+
+    def pause_native_auto(self):
+        self._cancel_pilot_once()
+        self._fleet_start_timer.stop()
+        if self.fleet is not None:
+            self.fleet.pause()
+        if self.auto_controller:
+            for sid in list(self.browsers):
+                self._set_auto_enabled(sid, False)
+        sid = getattr(self, "_pilot_guard_sid", "")
+        if sid:
+            revoke = getattr(self._pilot_core(), "disable_douyin_pilot", None)
+            if callable(revoke):
+                revoke(sid)
+            self._release_pilot_guard_if_idle()
+
+    def pause_native_scope(self, platform, shop_id):
+        """A saved AI preference cancels only tasks using that official shop."""
+        self._cancel_pilot_once()
+        if (not self.auto_controller and self.fleet is None) or self._disposed:
+            return
+        try:
+            sessions = self.registry.list_sessions()
+        except Exception:
+            self.pause_native_auto()
+            return
+        targets = [session["session_id"] for session in sessions
+            if session.get("identity_verified") is True and session.get("platform") == platform
+                and session.get("shop_id") == shop_id]
+        if self.fleet is not None:
+            self.fleet.pause(targets)
+        for sid in targets:
+            self._set_auto_enabled(sid, False)
+        self._restore_auto_controls()
+        self.refresh_sessions()
+
+    def add_platform(self):
+        if self.catalog is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("接入其他平台")
+        layout = QFormLayout(dialog)
+        name = QLineEdit(dialog)
+        name.setMaxLength(80)
+        address = QLineEdit(dialog)
+        address.setPlaceholderText("https://平台官方客服网页地址")
+        layout.addRow("平台名称", name)
+        layout.addRow("官方接待网页", address)
+        tip = QLabel("填写平台提供的客服网页地址。登录与接待功能由该平台提供。")
+        tip.setWordWrap(True)
+        layout.addRow(tip)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            key, definitions = self.catalog.add(name.text().strip(), address.text().strip())
+            self.registry = EmbeddedSessionRegistry(path=self.registry.path,
+                profile_root=self.registry.profile_root, platforms=definitions)
+            self.platform_filter.blockSignals(True)
+            self.platform_filter.clear()
+            self.platform_filter.addItem("全部平台", "")
+            for platform, spec in self.registry.platforms().items():
+                self.platform_filter.addItem(spec["name"], platform)
+            self.platform_filter.setCurrentIndex(self.platform_filter.findData(key))
+            self.platform_filter.blockSignals(False)
+            self.platform_filter.setVisible(len(definitions) > 2)
+            session = self.registry.create(key, name.text().strip())
+            self.refresh_sessions()
+            self.open_session(session["session_id"])
+        except Exception:
+            self.status.setText("平台地址未保存或店铺未能创建，请填写有效的 HTTPS 官方接待网址后重试")
+
+    def _import_legacy_accounts(self):
+        # References are display-only; Chrome cookies are never copied into Qt.
+        from database.db_manager import db_manager
+        existing = {self._legacy_key(s.get("legacy_account")) for s in self.registry.list_sessions()}
+        for account in db_manager.get_all_accounts_with_details():
+            if account.get("channel_name") != "pinduoduo":
+                continue
+            reference = {k: str(account.get(k) or "") for k in ("channel_name", "shop_id", "user_id", "username")}
+            if self._legacy_key(reference) not in existing:
+                self.registry.create("pinduoduo", account.get("shop_name") or "拼多多店铺", legacy_account=reference)
+                existing.add(self._legacy_key(reference))
+
+    @staticmethod
+    def _legacy_key(reference):
+        if not isinstance(reference, dict):
+            return None
+        return tuple(reference.get(k) for k in ("channel_name", "shop_id", "user_id"))
+
+    def _session_flags(self, session):
+        """Use current page evidence; saved profiles alone never count as online."""
+        sid = session["session_id"]
+        # 优先用 registry 里的 identity_verified 状态
+        if session.get("identity_verified") is True:
+            verified = True
+        else:
+            verified = False
+        if self.fleet is not None and session.get("platform") == "pinduoduo":
+            state = self.fleet.store_metadata(sid)
+            proof = self.fleet.pdd.backend_session_binding(sid)
+            backend_verified = isinstance(proof, dict) and proof.get("identity_verified") is True
+            browser_verified = (session.get("identity_verified") is True
+                and self.account_states.get(sid) == "verified"
+                and self.page_states.get(sid, ("", ""))[0] == "ready")
+            verified = backend_verified or browser_verified or verified
+            return {"all": True, "verified": verified, "pending": not verified,
+                    "duty": state.get("enabled") is True and state.get("ready") is True,
+                    "observing": False, "login_required": False}
+        state = self.page_states.get(sid, ("", ""))[0]
+        route = getattr(self.browsers.get(sid), "current_route_kind", "other")
+        verified = verified or (state == "ready" and route == "chat_url"
+                    and self.account_states.get(sid) == "verified")
+        duty = observing = False
+        if verified and self.auto_controller:
+            try:
+                capability = self.auto_controller.capability(sid)
+                active = self.auto_controller.is_enabled(sid) is True
+                if self.store_runtime is not None:
+                    state = self.store_runtime.metadata(sid)
+                    active = state.get("enabled") is True and state.get("ready") is True
+                duty = capability.get("can_send") is True and active
+                observing = capability.get("mode") == "read_only" and active
+            except Exception:
+                duty = observing = False
+        return {"all": True, "verified": verified, "pending": not verified,
+                "duty": duty, "observing": observing,
+                # The page itself is sitting on a login screen: this is not
+                # "still loading", so the card must say the shop needs a login.
+                "login_required": route == "login"}
+
+    def _shop_icon(self, platform):
+        if platform not in self._platform_icons:
+            name = (self.registry.platforms().get(platform) or {}).get("name", "")
+            self._platform_icons[platform] = platform_icon(platform, name)
+        return self._platform_icons[platform]
+
+    def _load_shop_logos(self):
+        """拼多多店铺 logo（本地数据库里的原账号头像），只读一次。"""
+        if self._shop_logos_loaded:
+            return self._shop_logos
+        self._shop_logos_loaded = True
+        try:
+            from database.db_manager import db_manager
+            for account in db_manager.get_all_accounts_with_details():
+                if account.get("channel_name") != "pinduoduo":
+                    continue
+                logo = str(account.get("shop_logo") or "").strip()
+                shop_id = str(account.get("shop_id") or "").strip()
+                if logo.startswith("http") and shop_id:
+                    self._shop_logos[shop_id] = logo
+        except Exception:
+            pass
+        return self._shop_logos
+
+    def _avatar_url_for(self, session):
+        """头像取原账号：内存提取 → 本地记住的 URL → 店铺后台 logo。"""
+        sid = session.get("session_id") or ""
+        url = str(self._avatar_cache.get(sid) or session.get("_avatar_url")
+                  or self._load_avatar_store().get(sid) or "").strip()
+        if not url and session.get("platform") == "pinduoduo":
+            url = self._load_shop_logos().get(str(session.get("shop_id") or ""), "")
+        return url if url.startswith(("http://", "https://")) else ""
+
+    def _avatar_store_path(self):
+        from pathlib import Path as _Path
+        return _Path(__file__).resolve().parents[1] / "runtime" / "shop_avatars.json"
+
+    def _load_avatar_store(self):
+        if self._avatar_store is None:
+            store = {}
+            try:
+                import json
+                path = self._avatar_store_path()
+                if path.exists():
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        store = {str(k): str(v) for k, v in data.items()
+                                 if str(v).startswith(("http://", "https://"))}
+            except Exception:
+                store = {}
+            self._avatar_store = store
+        return self._avatar_store
+
+    def _remember_avatar(self, session_id, url):
+        """记住每家店的真实头像 URL，重启后不必等页面重新渲染。"""
+        store = self._load_avatar_store()
+        if not session_id or store.get(session_id) == url:
+            return
+        store[session_id] = url
+        try:
+            import json
+            path = self._avatar_store_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(store, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _avatar_disk_path(url):
+        import hashlib
+        from pathlib import Path as _Path
+        digest = hashlib.sha1(str(url).encode("utf-8", "ignore")).hexdigest()
+        return _Path(__file__).resolve().parents[1] / "runtime" / "avatars" / (digest + ".img")
+
+    def _avatar_pixmap_for(self, url):
+        """头像由磁盘/内存缓存提供；缺失时后台拉取一次，不阻塞界面。"""
+        if not url:
+            return None
+        cached = self._avatar_pixmaps.get(url)
+        if cached is not None and not cached.isNull():
+            return cached
+        if url in self._avatar_failed:
+            return None
+        try:
+            path = self._avatar_disk_path(url)
+            if path.exists():
+                pixmap = QPixmap(str(path))
+                if not pixmap.isNull():
+                    self._avatar_pixmaps[url] = pixmap
+                    return pixmap
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if url not in self._avatar_fetching:
+            self._avatar_fetching.add(url)
+            import threading
+            threading.Thread(target=self._fetch_avatar, args=(url,), daemon=True).start()
+        return None
+
+    def _fetch_avatar(self, url):
+        data = b""
+        try:
+            import urllib.request
+            request = urllib.request.Request(str(url), headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(request, timeout=6) as response:
+                data = response.read(400_000)
+        except Exception:
+            data = b""
+        if data:
+            try:
+                path = self._avatar_disk_path(url)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            except OSError:
+                pass
+        try:
+            self.avatar_loaded.emit(str(url))
+        except RuntimeError:
+            pass
+
+    def _on_avatar_loaded(self, url):
+        if self._disposed:
+            return
+        self._avatar_fetching.discard(url)
+        loaded = False
+        try:
+            path = self._avatar_disk_path(url)
+            if path.exists():
+                pixmap = QPixmap(str(path))
+                if not pixmap.isNull():
+                    self._avatar_pixmaps[url] = pixmap
+                    loaded = True
+        except Exception:
+            loaded = False
+        if not loaded:
+            self._avatar_failed.add(url)
+        self._schedule_refresh()
+
+    def _platform_group_card(self, platform, name, count, collapsed):
+        """平台分组头：圆角浅灰卡片 + 灰箭头 + 平台图标 + 名称 + 右侧数量胶囊。"""
+        wrap = QWidget()
+        wrap.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        outer = QHBoxLayout(wrap)
+        outer.setContentsMargins(8, 5, 8, 5)
+        outer.setSpacing(0)
+        card = QWidget(wrap)
+        card.setObjectName("receptionPlatformGroup")
+        row = QHBoxLayout(card)
+        row.setContentsMargins(12, 0, 12, 0)
+        row.setSpacing(8)
+        chevron = QLabel("›" if collapsed else "⌄")
+        chevron.setObjectName("receptionGroupChevron")
+        chevron.setFixedWidth(10)
+        icon = QLabel()
+        icon.setFixedSize(28, 28)
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon.setPixmap(_rounded_pixmap(self._shop_icon(platform).pixmap(28, 28), 28, radius=8)
+                       or self._shop_icon(platform).pixmap(28, 28))
+        title = QLabel(name)
+        title.setObjectName("receptionGroupName")
+        badge = QLabel(str(count))
+        badge.setObjectName("receptionGroupCount")
+        badge.setFixedSize(24, 24)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(chevron)
+        row.addWidget(icon)
+        row.addWidget(title, 1)
+        row.addWidget(badge)
+        outer.addWidget(card)
+        return wrap
+
+    def _schedule_refresh(self):
+        """Request a coalesced shop-list rebuild from a high-frequency signal."""
+        if self._disposed:
+            return
+        self._refresh_pending = True
+        # Bound the wait from the FIRST signal: continuous message-source
+        # events must not postpone the visible shop status indefinitely.
+        if not self._refresh_timer.isActive():
+            self._refresh_timer.start()
+
+    def _flush_scheduled_refresh(self):
+        if self._refresh_pending:
+            self._refresh_pending = False
+            self.refresh_sessions()
+            if self.current_session_id:
+                self._restore_auto_controls()
+            query = getattr(self.fleet, "metadata", None)
+            if callable(query):
+                self._render_fleet_summary(query())
+
+    def refresh_sessions(self, *_):
+        # Background page events must not move the operator's shop list.
+        scroll = self.shop_list.verticalScrollBar().value()
+        try:
+            sessions = self.registry.list_sessions(platform=self.platform_filter.currentData() or None, query=self.search.text())
+            flags = {session["session_id"]: self._session_flags(session) for session in sessions}
+            for index, (key, label) in enumerate(self._session_filters):
+                self.session_filter.setTabText(index, f"{label} {sum(row[key] for row in flags.values())}")
+            # 重启后默认停在「未登录 0」会让列表整块空白，看着像店铺没同步。
+            # 首次拿到真实状态时，没有待登录店但有值班店就自动落到「值班中」。
+            if not self._auto_filter_done:
+                counts = {key: sum(row[key] for row in flags.values())
+                          for key, _ in self._session_filters}
+                if counts.get("pending", 0) == 0 and counts.get("duty", 0) > 0:
+                    duty_index = next(i for i, (key, _) in enumerate(self._session_filters)
+                                      if key == "duty")
+                    with QSignalBlocker(self.session_filter):
+                        self.session_filter.setCurrentIndex(duty_index)
+                    self._auto_filter_done = True
+            active_filter = self.session_filter.tabData(self.session_filter.currentIndex()) or "all"
+            self.shop_list.blockSignals(True)
+            self.shop_list.clear()
+            # 按平台分组，参照 OneDesk：抖音飞鸽 / 拼多多
+            by_platform = {}
+            for session in sessions:
+                if not flags[session["session_id"]].get(active_filter, False):
+                    continue
+                by_platform.setdefault(session["platform"], []).append(session)
+            # 分组顺序与名称跟随平台定义：抖音飞鸽/拼多多在前，其余按接入顺序
+            definitions = self.registry.platforms()
+            platform_names = {key: spec["name"] for key, spec in definitions.items()}
+            platform_names["douyin"] = "抖音飞鸽"
+            platform_order = [p for p in ("douyin", "pinduoduo") if p in definitions]
+            platform_order += [p for p in definitions if p not in platform_order]
+            # 会话里出现的其他平台（自定义平台）也要显示，不能被丢掉
+            ordered = [p for p in platform_order if p in by_platform]
+            ordered += [p for p in by_platform if p not in ordered]
+            for plat in ordered:
+                group = by_platform.get(plat, [])
+                if not group:
+                    continue
+                # 分组标题：1:1 对齐 OneDesk 的圆角卡片 + 右侧数量胶囊
+                collapsed = plat in self._collapsed_platforms
+                gitem = QListWidgetItem()
+                gitem.setData(Qt.ItemDataRole.UserRole, f"group:{plat}")
+                gitem.setSizeHint(QSize(0, 52))
+                gitem.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                gitem.setToolTip("点击折叠或展开该平台店铺")
+                self.shop_list.addItem(gitem)
+                self.shop_list.setItemWidget(
+                    gitem, self._platform_group_card(
+                        plat, platform_names.get(plat, plat), len(group), collapsed))
+                if collapsed:
+                    continue
+                for session in group:
+                    state = self.page_states.get(session["session_id"], ("", ""))[0]
+                    route = getattr(self.browsers.get(session["session_id"]), "current_route_kind", "other")
+                    if state == "error":
+                        status_text = "页面异常 · 可刷新重试"
+                    elif state == "loading":
+                        status_text = "加载中"
+                    elif state == "ready":
+                        if route == "login":
+                            status_text = "待扫码登录"
+                        elif route == "chat_url" and self.account_states.get(session["session_id"]) == "verified":
+                            status_text = "接待页面 · 账号已核验"
+                        elif route == "chat_url":
+                            status_text = "聊天页面 · 待核验"
+                        else:
+                            status_text = "接待页面"
+                    else:
+                        status_text = ""
+                    is_verified = flags[session["session_id"]]["verified"]
+                    is_duty = flags[session["session_id"]]["duty"]
+                    observing = flags[session["session_id"]]["observing"]
+                    reception_state = "值班中" if is_duty else ("只读观察中" if observing else "自动回复未开")
+                    if self.fleet is not None:
+                        fleet_state = self.fleet.store_metadata(session["session_id"])
+                        # Pilot state is process-local, not the saved preference.
+                        try:
+                            active = getattr(self._pilot_core(), "pilot_active", None)
+                            pilot = (session.get("platform") == "douyin"
+                                and getattr(self, "_pilot_guard_sid", "") == session["session_id"]
+                                and callable(active) and active(session["session_id"]) is True)
+                        except Exception:
+                            pilot = False
+                        if self._fleet_terminal_unknown(fleet_state):
+                            reception_state = "结果待核验"
+                            status_text = self._fleet_store_text(fleet_state)
+                        elif fleet_state.get("dispatch_pending") is True:
+                            reception_state = "等待平台回执"
+                            status_text = self._fleet_store_text(fleet_state)
+                        elif fleet_state.get("reconnecting") is True:
+                            reception_state = "重连中"
+                            status_text = self._fleet_store_text(fleet_state)
+                        else:
+                            if fleet_state.get("phase") == "PAUSED":
+                                reception_state = "接待已暂停"
+                            elif pilot and fleet_state.get("phase") in {"BLOCKED", "FAILED"}:
+                                reception_state = "试运行未启动"
+                            elif pilot:
+                                ready = (fleet_state.get("enabled") is True
+                                         and fleet_state.get("ready") is True)
+                                reception_state = "实时试运行" if ready else "试运行准备中"
+                    warning = self._receive_display_warning(session["session_id"])
+                    if warning:
+                        if self.fleet is not None and self._preserve_delivery_status(fleet_state):
+                            status_text = warning + "；" + self._fleet_store_text(fleet_state)
+                        else:
+                            reception_state = "接收待核验" if "待核验" in warning else "接收状态未知"
+                            status_text = warning
+                    item = QListWidgetItem()
+                    item.setSizeHint(QSize(0, 80))
+                    item.setData(Qt.ItemDataRole.UserRole, session["session_id"])
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, " · ".join(
+                        part for part in (session["display_name"], status_text, reception_state) if part))
+                    auto_supported = session["platform"] in auto_reply_platforms()
+                    if not auto_supported:
+                        # 未接入自动回复的平台：如实标注能力，别显示"自动回复未开"误导
+                        reception_state = "仅人工接待"
+                    card = _ShopCard(
+                        self._shop_icon(session["platform"]),
+                        session["display_name"],
+                        is_verified,
+                        status_text,
+                        is_duty,
+                        observing=observing,
+                        ai_enabled=bool(session.get("ai_enabled")),
+                        reception_state=reception_state,
+                        auto_supported=auto_supported,
+                        avatar_pixmap=self._avatar_pixmap_for(
+                            self._avatar_url_for(session)),
+                        login_required=bool(
+                            flags[session["session_id"]].get("login_required")),
+                    )
+                    card.manage_requested.connect(
+                        lambda sid=session["session_id"]: self._open_shop_management(sid))
+                    card.clicked.connect(
+                        lambda sid=session["session_id"], it=item: self._activate_shop_item(it, sid))
+                    self.shop_list.addItem(item)
+                    self.shop_list.setItemWidget(item, card)
+                    if session["session_id"] == self.current_session_id:
+                        self.shop_list.setCurrentItem(item)
+            self.shop_list.blockSignals(False)
+            self.shop_list.doItemsLayout()
+            self.shop_list.verticalScrollBar().setValue(scroll)
+        except Exception:
+            self.shop_list.blockSignals(False)
+            self.status.setText("店铺列表暂不可用，当前平台页面保持打开")
+
+    def _cancel_pilot_once(self):
+        once = getattr(self, "_pilot_once", None)
+        if once is not None:
+            once.cancel()
+
+    def _step_pilot_once(self):
+        once = getattr(self, "_pilot_once", None)
+        if once is None:
+            return
+        state = once.step()
+        if state not in {"NEW", "WAIT_READY"}:
+            if self._pilot_once_timer is not None:
+                self._pilot_once_timer.stop()
+            reasons = {
+                "CANCELLED": "操作或页面已变化",
+                "TIMEOUT": "页面核验超时",
+                "MODE_OR_HOST_INVALID": "受控模式或窗口状态不可用",
+                "BINDING_INVALID": "目标店铺身份或绑定未通过核验",
+                "FLEET_UNVERIFIED": "其他店铺状态或发送清理待核验",
+                "SELECTION_FAILED": "目标店铺页面未能打开",
+                "SELECTION_CHANGED": "目标店铺已切换",
+                "NAVIGATION_CHANGED": "聊天页面已变化",
+                "NAVIGATION_UNVERIFIED": "聊天页面地址待核验",
+                "UI_NOT_READY": "试运行控件尚未就绪",
+                "BINDING_CHANGED": "店铺身份或接待状态已变化",
+                "NOT_STARTED": "试运行许可未建立",
+                "ERROR": "启动核验出错",
+            }
+            if state != "REQUESTED":
+                reason = reasons.get(state, "启动状态未知")
+                self.status.setText("本次指定店试运行未启动：" + reason)
+            # Fixed state only: no account, message or ledger identifiers.
+            print("pilot_once_state=" + (state if state in reasons or state == "REQUESTED" else "UNKNOWN"), flush=True)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._restored:
+            self._restored = True
+            sessions = self.registry.list_sessions() if not self._registry_error else []
+            if self._pilot_once is not None:
+                # This explicit launch is target-only; background-opening other
+                # stores can create lifecycle signals during the attempt.
+                self._pilot_once_timer = QTimer(self)
+                self._pilot_once_timer.setInterval(500)
+                self._pilot_once_timer.timeout.connect(self._step_pilot_once)
+                self._step_pilot_once()
+                if self._pilot_once.state in {"NEW", "WAIT_READY"}:
+                    self._pilot_once_timer.start()
+                return
+            if sessions:
+                selected = max(sessions, key=lambda s: float(s.get("last_opened_at") or 0))
+                self.open_session(selected["session_id"])
+                # Background-open every other shop on restart. Previously only the
+                # single MRU page was opened, so douyin shops had no browser in
+                # self.browsers and the 15s identity timer never probed them --
+                # live identity stayed "unverified" even though login was valid.
+                # open() is a no-op when the page already has a URL, so this is
+                # safe to call alongside the foreground open_session above.
+                for s in sessions:
+                    if s["session_id"] == selected["session_id"]:
+                        continue
+                    try:
+                        self.ensure_session_browser(s["session_id"])
+                        br = self.browsers.get(s["session_id"])
+                        if br is not None:
+                            br.open()
+                    except Exception:
+                        pass
+
+    def _toggle_platform_group(self, platform):
+        if platform in self._collapsed_platforms:
+            self._collapsed_platforms.discard(platform)
+        else:
+            self._collapsed_platforms.add(platform)
+        self.refresh_sessions()
+
+    def _selection_changed(self, current, previous):
+        sid = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
+        if isinstance(sid, str) and sid.startswith("group:"):
+            return
+        if sid:
+            self.delete_shop_button.setEnabled(True)
+            self.open_session(sid)
+
+    def _request_reception_item(self, item):
+        sid = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if isinstance(sid, str) and sid.startswith("group:"):
+            self._toggle_platform_group(sid.split(":", 1)[1])
+            return
+        if not self._disposed and sid and sid == self.current_session_id and sid in self.browsers:
+            self.tool_requested.emit("reception")
+
+    def _show_shop_tools_menu(self, pos):
+        """「+」右键弹出店铺工具菜单：登录、自动回复、检查店铺、检测页面结构。"""
+        if self._disposed:
+            return
+        menu = getattr(self, "shop_tools_menu", None)
+        if menu is None or not menu.actions():
+            return
+        menu.popup(self.add_shop_button.mapToGlobal(pos))
+
+    def _activate_shop_item(self, item, sid):
+        """点店铺卡片 = 选中该店铺并打开它的接待页。"""
+        if self._disposed or not sid:
+            return
+        if self.shop_list.currentItem() is not item:
+            self.shop_list.setCurrentItem(item)
+        self.open_session(sid)
+
+    def _open_shop_management(self, sid):
+        if self._disposed or not self.registry.get(sid):
+            return
+        self.management_session_id = sid
+        self.tool_requested.emit("shop_manager")
+
+    def open_session(self, session_id):
+        once = getattr(self, "_pilot_once", None)
+        if once is not None and not (once._selecting and session_id == once.sid):
+            once.cancel()
+        if self._disposed or (session_id in self._deleting_sessions and session_id not in self.browsers):
+            return
+        if self._host_lock_failed:
+            self.status.setText("平台接待已在另一个窗口运行，请先关闭该窗口")
+            return
+        if session_id == self.current_session_id and session_id in self.browsers:
+            return
+        old = self.current_session_id
+        if old and old != session_id and old == getattr(self, "_pilot_guard_sid", ""):
+            try:
+                self._stop_douyin_pilot(old)
+            except Exception:
+                self.status.setText("试运行停止状态待核验，请先核对")
+                return
+        self._save_ai_state()
+        try:
+            session = self.registry.get(session_id)
+            if not session:
+                raise ValueError("session_missing")
+            self.ensure_session_browser(session_id)
+            self.current_session_id = session_id
+            self._restore_ai_state()
+            self._restore_auto_controls()
+            self._restore_cache_status()
+            self.pages.setCurrentWidget(self.browsers[session_id])
+            self._restore_page_zoom()
+            try:
+                self.registry.touch(session_id)
+            except Exception:
+                # MRU bookkeeping must never prevent the new shop's draft
+                # from replacing the old shop's editor contents.
+                pass
+            self.refresh_button.setEnabled(True)
+            self.login_button.setEnabled(True)
+            self.logout_button.setEnabled(True)
+            self.workbench_button.setEnabled(True)
+            self.delete_shop_button.setEnabled(True)
+            self.status.setText(session["platform_name"] + " · " + session["display_name"] + " · 登录状态以平台页面为准")
+            self.browsers[session_id].open()
+            self.refresh_sessions()
+        except ImportError:
+            self.status.setText("平台接待内核不可用，请联系维护人员安装接待内核")
+        except Exception:
+            self.status.setText("店铺页面暂无法打开，请重试；原登录资料已保留")
+
+    def ensure_session_browser(self, session_id):
+        """Create an owned background page without moving selection or drafts."""
+        if self._disposed or self._host_lock_failed:
+            raise RuntimeError("reception_host_unavailable")
+        if session_id in self._deleting_sessions:
+            if session_id in self.browsers:
+                return self.browsers[session_id]
+            raise RuntimeError("reception_shop_removal_pending")
+        session = self.registry.get(session_id)
+        if not session:
+            raise ValueError("session_missing")
+        if session_id not in self.browsers:
+            factory = self.browser_factory
+            if factory is None:
+                from ui.platform_browser import PlatformBrowser
+                factory = PlatformBrowser
+            browser = factory(session, self.pages)
+            self.browsers[session_id] = browser
+            self.pages.addWidget(browser)
+            # Newly added background widgets must never cover the selection.
+            self.pages.currentWidget().raise_()
+            if self.shop_login:
+                self.shop_login.bind_browser(session_id, browser)
+                if session.get("platform") == "pinduoduo" and session.get("identity_verified") is True:
+                    self.shop_login.authorize(session_id)
+            if self.auto_controller:
+                self.auto_controller.bind_browser(session_id, browser)
+            location_signal = getattr(browser, "location_observed", None)
+            if callable(getattr(location_signal, "connect", None)):
+                location_signal.connect(lambda url, sid=session_id, owned_browser=browser:
+                                        self._pilot_location_observed(sid, owned_browser, url))
+            browser.page_state.connect(lambda kind, text, sid=session_id, owned_browser=browser:
+                                       self._owned_page_state_changed(sid, owned_browser, kind, text))
+            browser.avatar_ready.connect(lambda sid, url: self._on_avatar_ready(sid, url))
+            browser.page_title.connect(lambda title, sid=session_id: self._title_changed(sid, title))
+            zoom_signal = getattr(browser, "page_zoom_changed", None)
+            if callable(getattr(zoom_signal, "connect", None)):
+                zoom_signal.connect(lambda _factor, sid=session_id: self._page_zoom_changed(sid))
+        return self.browsers[session_id]
+
+    def _on_avatar_ready(self, session_id, url):
+        if self._disposed or not url:
+            return
+        # 缓存头像 URL，并落盘，重启后直接复用
+        self._avatar_cache[session_id] = url
+        self._remember_avatar(session_id, url)
+        # 刷新店铺列表
+        self.refresh_sessions()
+
+    def _invalidate_pilot_navigation(self, session_id, observed_url=None):
+        """Revoke only this store when its bound page URL is no longer proven.
+
+        ``observed_url`` is the actual location event, which may differ from a
+        later view.url(); neither URL is persisted or reported by this method.
+        """
+        core = self._pilot_core()
+        guarded = (getattr(self, "_pilot_guard_sid", "") == session_id
+                   and getattr(self, "_pilot_guard_token", None) is not None)
+        try:
+            active = getattr(core, "pilot_active", None)
+            pilot = callable(active) and active(session_id) is True
+            if not (pilot or guarded):
+                return False
+            browser = self.browsers.get(session_id)
+            authorities = getattr(self.auto_controller, "_pilot_authorities", {})
+            authority = authorities.get(session_id) if type(authorities) is dict else None
+            expected = getattr(authority, "page_url", None)
+            try:
+                current = browser.view.url().toString() if browser is not None else None
+            except Exception:
+                current = None
+            changed = (browser is None or getattr(browser, "_disposed", True)
+                or getattr(browser, "current_route_kind", None) != "chat_url"
+                or type(expected) is not str or not expected
+                or type(current) is not str or current != expected
+                or (observed_url is not None and
+                    (type(observed_url) is not str or observed_url != expected)))
+        except Exception:
+            changed = guarded
+        if not changed:
+            return False
+        # Advance the epoch first so old async candidates cannot re-enter with
+        # a valid page identity during the following cleanup callbacks.
+        self._identity_epochs[session_id] = self._identity_epochs.get(session_id, 0) + 1
+        self._identity_pending.pop(session_id, None)
+        self.account_states.pop(session_id, None)
+        try:
+            self._set_auto_enabled(session_id, False)
+        except Exception:
+            pass
+        finally:
+            revoke = getattr(core, "disable_douyin_pilot", None)
+            if callable(revoke):
+                try:
+                    revoke(session_id)
+                except Exception:
+                    pass
+        return True
+
+    def _pilot_location_observed(self, session_id, browser, observed_url):
+        # A replaced browser can emit a queued late navigation signal. It may
+        # not revoke the authority of the newer page for the same session.
+        if (self._disposed or session_id in self._deleting_sessions
+                or self.browsers.get(session_id) is not browser
+                or getattr(browser, "_disposed", True)):
+            return
+        once = getattr(self, "_pilot_once", None)
+        if once is not None:
+            once.observed_location(session_id, browser, observed_url)
+        if self._invalidate_pilot_navigation(session_id, observed_url):
+            self._show_pilot_page_interruption(session_id)
+
+    def _show_pilot_page_interruption(self, session_id):
+        try:
+            state = self.auto_controller.shutdown_state(session_id)
+            active = getattr(self._pilot_core(), "pilot_active", None)
+            stopped = (callable(active) and active(session_id) is False and type(state) is dict
+                and all(state.get(key) is False for key in
+                        ("enabled", "pending", "in_flight", "unverified_dispatch")))
+        except Exception:
+            stopped = False
+        self._pilot_failure = (
+            "页面已变化，抖音试运行当前未运行；页面及账号核验后请重新开启。"
+            if stopped else
+            "页面已变化，试运行停止状态或发送结果待核验；确认后再重新开启。")
+        self._pilot_failure += " 旧消息可能重投或重复回复。"
+        self._refresh_pilot_controls()
+        if session_id == self.current_session_id:
+            self.status.setText(self._pilot_failure)
+
+    def _owned_page_state_changed(self, session_id, browser, kind, text):
+        # Ignore queued lifecycle events from a replaced/destroyed browser.
+        if (self._disposed or session_id in self._deleting_sessions
+                or self.browsers.get(session_id) is not browser
+                or getattr(browser, "_disposed", False)):
+            return
+        self._page_state_changed(session_id, kind, text)
+
+    def _page_state_changed(self, session_id, kind, text):
+        if self._disposed or session_id in self._deleting_sessions:
+            return
+        once = getattr(self, "_pilot_once", None)
+        if once is not None and session_id == once.sid and kind != "ready" and self.account_states.get(session_id) == "verified":
+            once.cancel()
+        core = self._pilot_core()
+        interrupted_pilot = (kind == "ready" and self._invalidate_pilot_navigation(session_id))
+        # A pilot is bound to the old page/identity epoch. Record its presence
+        # before the normal invalidation revokes it, so a reload cannot look
+        # like routine page loading while realtime reception has stopped.
+        if kind != "ready" and session_id == getattr(self, "_pilot_guard_sid", ""):
+            try:
+                active = getattr(core, "pilot_active", None)
+                interrupted_pilot = callable(active) and active(session_id) is True
+            except Exception:
+                interrupted_pilot = False
+        if kind == "loading":
+            capture = getattr(getattr(self, "fleet", None), "capture_page_resume", None)
+            if callable(capture):
+                capture(session_id)
+        if kind != "ready":
+            # Diagnostic only; no cookies/tokens/message bodies are written.
+            try:
+                import time as _time
+                from pathlib import Path
+                path = Path(__file__).resolve().parents[1] / "temp" / "_page_state_trace.log"
+                with path.open("a", encoding="utf-8", errors="replace") as fh:
+                    fh.write("%s sid=%s kind=%s text=%s auto_enabled=%s\n"
+                             % (_time.strftime("%H:%M:%S"), session_id, kind, text,
+                                 self.registry.get(session_id, {}).get("auto_reply_enabled")))
+            except Exception:
+                pass
+        self.page_states[session_id] = (kind, text)
+        if self.shop_login:
+            self.shop_login.page_state_changed(session_id, kind)
+        if kind != "ready":
+            if self.shop_labels is not None:
+                self.shop_labels.cancel(session_id)
+            self._label_authorizations.pop(session_id, None)
+            if self.store_runtime is not None:
+                self._set_auto_enabled(session_id, False)
+            if self.cache_observer:
+                self.cache_observer.invalidate(session_id)
+            self._identity_epochs[session_id] = self._identity_epochs.get(session_id, 0) + 1
+            # Diagnosis trace for the recurring pinduoduo SCOPE_CHANGED epoch
+            # bump. Deliberately minimal (locals only, no registry access) and
+            # failure-silent: any exception here must never escape a Qt slot.
+            try:
+                import time as _time
+                from pathlib import Path
+                path = Path(__file__).resolve().parents[1] / "temp" / "_page_state_trace.log"
+                with path.open("a", encoding="utf-8", errors="replace") as fh:
+                    fh.write("%s sid=%s kind=%s text=%s\n"
+                             % (_time.strftime("%H:%M:%S"), session_id, kind, text))
+            except Exception:
+                pass
+            self._identity_pending.pop(session_id, None)
+            self.account_states.pop(session_id, None)
+        if session_id == self.current_session_id:
+            self.status.setText(text)
+        if interrupted_pilot:
+            self._show_pilot_page_interruption(session_id)
+        self.refresh_sessions()
+        if kind == "ready" and self._identity_probe_enabled:
+            browser = self.browsers.get(session_id)
+            if browser is not None:
+                QTimer.singleShot(700, lambda: self._probe_account_identity(session_id, browser))
+
+    def _title_changed(self, session_id, title):
+        if session_id == self.current_session_id:
+            self.status.setToolTip(title)
+
+    def reload_page(self):
+        browser = self.browsers.get(self.current_session_id)
+        if browser:
+            browser.reload()
+
+    def _logout_current(self):
+        """Drop only this shop's platform login and send it back to the scan page.
+
+        Reuses the explicit relogin path, which pauses reception and clears the
+        stored cookies (see ReceptionShopLogin.authorize). The shop, its
+        knowledge and its drafts are deliberately kept -- "退出登录" must never
+        destroy anything the operator still needs.
+        """
+        if not self.current_session_id:
+            self.status.setText("请先选择要退出登录的店铺")
+            return
+        if self.current_session_id in self._deleting_sessions:
+            self.status.setText("本店正在删除，暂不能退出登录")
+            return
+        self._navigate_platform("login")
+        self.status.setText("已清除本店登录状态，请在页面内重新扫码登录")
+
+    def _navigate_platform(self, action):
+        if self.current_session_id in self._deleting_sessions:
+            self.status.setText("本店正在删除，暂不能重新登录或导航")
+            return
+        browser = self.browsers.get(self.current_session_id)
+        if browser:
+            if action == "login":
+                sid = self.current_session_id
+                if self.fleet is not None:
+                    self.fleet.pause([sid])
+                self._set_auto_enabled(sid, False)
+                self.registry.set_reply_policy(sid, auto_reply_enabled=False)
+                self.account_states.pop(sid, None)
+                if self.shop_login:
+                    self.shop_login.authorize(sid)
+            getattr(browser, action)()
+
+    def remember_reception_page(self):
+        """把当前页记为该店铺的接待页，解决"打开就落在商家后台"的问题。"""
+        sid = self.current_session_id
+        session = self.registry.get(sid) if sid else None
+        browser = self.browsers.get(sid) if sid else None
+        if session is None or browser is None:
+            self.status.setText("请先打开一个店铺，再记住接待页")
+            return
+        try:
+            url = browser.view.url().toString()
+        except RuntimeError:
+            url = ""
+        if not url.startswith("https://"):
+            self.status.setText("当前页面还不是平台页面，无法记住")
+            return
+        remembered = session.get("custom_chat_url") or ""
+        forget = remembered == url
+        try:
+            self.registry.set_custom_chat_url(sid, "" if forget else url)
+        except Exception:
+            self.status.setText("记住接待页失败：地址无效或店铺记录已变化")
+            return
+        if forget:
+            browser.adopt_chat_url("")
+            self.status.setText("已恢复默认入口 · 下次打开走平台默认页")
+        else:
+            browser.adopt_chat_url(url)
+            self.status.setText("已记住当前页 · 下次打开这个店铺会直接进这一页（再点一次可撤销）")
+        self.refresh_sessions()
+
+    def probe_page_structure(self):
+        """只读探测当前店铺页面结构，判断这个平台能否接入自动回复。"""
+        sid = self.current_session_id
+        session = self.registry.get(sid) if sid else None
+        browser = self.browsers.get(sid) if sid else None
+        if session is None or browser is None:
+            self.status.setText("请先打开一个店铺，再检测页面结构")
+            return
+        from core.reception_page_adapters import build_probe_script
+        from core.reception_qianniu import build_qn_probe_script, supports as qn_supported
+        platform = session["platform"]
+        verified = self.account_states.get(sid) == "verified"
+        try:
+            script = build_probe_script(platform, session_verified=verified)
+            if qn_supported(platform):
+                # 淘宝/天猫页面没有稳定 CSS 结构，额外探测千牛宿主接口
+                script = ("(()=>{const general=(" + script + ");const qianniu=("
+                          + build_qn_probe_script(platform, session_verified=verified)
+                          + ");return {general:general,qianniu:qianniu};})()")
+        except ValueError:
+            self.status.setText("该平台暂不支持页面结构检测")
+            return
+        route_kind = getattr(browser, "current_route_kind", "") or "other"
+        if not browser.run_page_script(
+                script, lambda raw, p=platform, k=route_kind: self._page_probe_done(p, raw, k)):
+            self.status.setText("页面还没就绪，等店铺页面加载完成后再检测")
+            return
+        self.status.setText("正在检测页面结构…")
+
+    def _page_probe_done(self, platform, raw, route_kind="chat_url"):
+        from pathlib import Path as _Path
+        from core.reception_page_adapters import (diagnose, parse_probe, save_probe,
+                                                  suggest_profile)
+        from core.reception_qianniu import diagnose_qn, next_step_text, parse_qn_probe
+        qn_raw = None
+        if isinstance(raw, dict) and "general" in raw:
+            qn_raw, raw = raw.get("qianniu"), raw.get("general")
+        probe = parse_probe(raw, platform)
+        if probe is None:
+            self.status.setText("页面结构检测失败：回包无效（页面可能未加载完或已跳转）")
+            return
+        result = diagnose(probe)
+        profile = suggest_profile(probe)
+        lines = list(result["lines"])
+        blockers = list(result["blockers"])
+        if route_kind != "chat_url":
+            # 停在商家后台/工作台首页时结构必然对不上，先说清怎么走到客服页
+            if platform in ("taobao", "tmall"):
+                blockers.insert(0, "当前停在千牛工作台/商家后台：左侧「客户服务」→「在线客服」"
+                                   "打开聊天窗口，再点「记住此页」，然后重新检测")
+            else:
+                blockers.insert(0, "当前不在客服聊天页：先在页面里打开客服对话，"
+                                   "再点「记住此页」，然后重新检测")
+        qn_ok = True
+        if qn_raw is not None:
+            qn_data = parse_qn_probe(qn_raw, platform)
+            if qn_data is None:
+                qn_ok = False
+                blockers.append("千牛接口探测回包无效（页面可能已跳转）")
+            else:
+                qn_result = diagnose_qn(qn_data)
+                qn_ok = qn_result["ok"]
+                lines.append("千牛接口：" + ("已找到入口" if qn_ok else "未找到入口"))
+                lines.extend(qn_result["lines"])
+                blockers.extend(qn_result["blockers"])
+                # 落盘时带上接口探测结果，便于后续按真实入口写 reader
+                probe["qianniu"] = qn_data
+                profile["notes"].append("千牛下一步：" + next_step_text(qn_data))
+        name = (self.registry.platforms().get(platform) or {}).get("name", platform)
+        ready = result["ok"] and qn_ok and route_kind == "chat_url"
+        head = f"{name}：" + ("页面结构可适配自动回复" if ready else (
+            "当前不在客服聊天页" if route_kind != "chat_url" else "页面暂不能自动读取"))
+        try:
+            target = save_probe(_Path(__file__).resolve().parents[1], platform, probe)
+            saved = f"诊断已保存 {target.name}"
+        except Exception:
+            saved = "诊断未能保存"
+        detail = "\n".join(lines + ["· " + item for item in blockers])
+        self.status.setText(f"{head} · {saved}")
+        self.page_probe_button.setToolTip(detail)
+        from PyQt6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setWindowTitle("页面结构检测")
+        box.setText(head)
+        box.setInformativeText(detail + "\n\n" + "\n".join(profile["notes"]))
+        box.setDetailedText(json.dumps({"probe": probe, "profile": profile},
+                                       ensure_ascii=False, indent=2))
+        box.exec()
+
+    def create_shop(self, platform, display_name=""):
+        """One new isolated profile, followed only by the platform's own login."""
+        session = self.registry.create(platform, display_name)
+        sid = session["session_id"]
+        if self.shop_login and platform == "pinduoduo":
+            self.shop_login.authorize(sid)
+        # A user-created shop must not disappear behind an old query or duty
+        # filter. This is only the explicit add flow, never a background refresh.
+        with QSignalBlocker(self.search), QSignalBlocker(self.platform_filter), QSignalBlocker(self.session_filter):
+            self.search.clear()
+            self.platform_filter.setCurrentIndex(max(0, self.platform_filter.findData(platform)))
+            index = next(i for i, (key, _) in enumerate(self._session_filters) if key == "pending")
+            self.session_filter.setCurrentIndex(index)
+        self.refresh_sessions()
+        self.open_session(sid)
+        return session
+
+    @staticmethod
+    def _add_shop_settings():
+        return QSettings("Vutide", "ReceptionAddShop")
+
+    def _last_added_platform(self):
+        """上次添加的平台；有的话下次打开弹窗直接选中。"""
+        try:
+            value = self._add_shop_settings().value("last_platform", "")
+        except Exception:
+            return None
+        return value if isinstance(value, str) and value in self.registry.platforms() else None
+
+    def _remember_added_platform(self, platform):
+        try:
+            self._add_shop_settings().setValue("last_platform", platform)
+        except Exception:
+            pass
+
+    def open_add_shop(self, checked=False, platform=None):
+        """添加店铺：平台图片卡片选择 + 备注，随后打开平台真实接待页。"""
+        if platform is None:
+            platform = self._last_added_platform()
+        dialog, picker, name = self._build_add_shop_dialog(platform)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            selected = picker.platform() if hasattr(picker, "platform") else ""
+            note = name.text().strip()
+        finally:
+            dialog.deleteLater()
+        if not selected:
+            self.status.setText("请先选择平台后再添加店铺")
+            return
+        self._remember_added_platform(selected)
+        try:
+            session = self.create_shop(selected, note)
+        except Exception:
+            self.status.setText("店铺创建失败，请检查登录资料目录后重试")
+            return
+        self.tool_requested.emit("reception")
+        label = session.get("platform_name") if isinstance(session, dict) else ""
+        if selected in auto_reply_platforms():
+            self.status.setText(f"已打开{label or ''}官方接待页，扫码登录后即可开启自动回复")
+        else:
+            self.status.setText(f"已打开{label or ''}官方接待页，请先扫码登录（该平台暂只支持人工接待）")
+
+    def _add_shop_from_platform(self, dialog, platform):
+        """兼容旧调用：直接按平台创建店铺。"""
+        dialog.accept()
+        try:
+            self.create_shop(platform, "")
+            self.tool_requested.emit("reception")
+        except Exception:
+            self.status.setText("店铺创建失败，请检查登录资料目录后重试")
+
+    def _build_add_shop_dialog(self, platform=None):
+        """添加店铺弹窗：平台图片卡片 + 备注。构建无副作用，便于预览与测试。"""
+        definitions = self.registry.platforms()
+        dialog = QDialog(self)
+        dialog.setObjectName("receptionAddShopDialog")
+        dialog.setWindowTitle("添加店铺")
+        dialog.setFixedWidth(420)
+        dialog.setStyleSheet("""
+            QDialog#receptionAddShopDialog { background:#FFFFFF; color:#1F2329; }
+            QDialog#receptionAddShopDialog QLabel { font-size:13px; color:#42536C; }
+            QDialog#receptionAddShopDialog QLabel#addShopTitle {
+                font-size:15px; font-weight:600; color:#1F2329;
+            }
+            QDialog#receptionAddShopDialog QLineEdit {
+                min-height:34px; border:1px solid #E2E7EF; border-radius:8px;
+                padding:0 10px; background:#FFFFFF; color:#1F2329; font-size:13px;
+            }
+            QDialog#receptionAddShopDialog QLineEdit:focus { border:1px solid #3B6CFF; }
+            QDialog#receptionAddShopDialog QFrame#platformPickCard {
+                border:1px solid #E6EAF2; border-radius:10px; background:#FFFFFF;
+            }
+            QDialog#receptionAddShopDialog QFrame#platformPickCard:hover {
+                border:1px solid #9EB4FF; background:#F7F9FF;
+            }
+            QDialog#receptionAddShopDialog QFrame#platformPickCard[selected="true"] {
+                border:1px solid #3B6CFF; background:#F0F4FF;
+            }
+            QDialog#receptionAddShopDialog QLabel#platformPickName {
+                font-size:12px; color:#42536C;
+            }
+            QDialog#receptionAddShopDialog QFrame#platformPickCard[selected="true"] QLabel#platformPickName {
+                font-size:12px; font-weight:600; color:#2B4FD8;
+            }
+            QDialog#receptionAddShopDialog QLabel#platformPickBadge {
+                font-size:11px; min-height:16px; max-height:16px; border-radius:8px;
+                color:#17A34A; background:#E8F8EE; padding:0 2px;
+            }
+            QDialog#receptionAddShopDialog QLabel#platformPickBadgeMuted {
+                font-size:11px; min-height:16px; max-height:16px; border-radius:8px;
+                color:#8A9099; background:#F2F4F7; padding:0 2px;
+            }
+            QDialog#receptionAddShopDialog QLabel#addShopAddress {
+                font-size:12px; color:#6B7280;
+            }
+            QDialog#receptionAddShopDialog QPushButton {
+                min-width:84px; min-height:34px; border:1px solid #E2E7EF;
+                border-radius:8px; background:#FFFFFF; color:#42536C; font-size:13px;
+            }
+            QDialog#receptionAddShopDialog QPushButton#addShopProceed {
+                background:#3B6CFF; color:#FFFFFF; border:1px solid #3B6CFF;
+            }
+            QScrollArea { border:none; background:transparent; }
+        """)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(10)
+        title = QLabel("选择平台")
+        title.setObjectName("addShopTitle")
+        layout.addWidget(title)
+        picker = _PlatformPicker(definitions, platform, dialog)
+        picker.setStyleSheet("background:transparent;")
+        scroll = QScrollArea(dialog)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea{border:none;background:transparent;}"
+                             "QScrollArea > QWidget > QWidget{background:transparent;}")
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setWidget(picker)
+        rows = max(1, (len(definitions) + 2) // 3)
+        scroll.setFixedHeight(min(4, rows) * 100 + 4)
+        layout.addWidget(scroll)
+        address = QLabel(dialog)
+        address.setObjectName("addShopAddress")
+        address.setWordWrap(True)
+        address.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(address)
+
+        def _show_address(key):
+            entry = (definitions.get(key) or {}).get("entry_url", "")
+            address.setText(f"将打开官方接待页：{entry}" if entry else "")
+
+        picker.valueChanged.connect(_show_address)
+        picker.accepted.connect(dialog.accept)
+        _show_address(picker.platform())
+        hint = QLabel("没有你要的平台？可在 ⋯「接入其他平台」填写官方接待地址。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#8A9099;font-size:12px;")
+        layout.addWidget(hint)
+        name = QLineEdit(dialog)
+        name.setMaxLength(80)
+        name.setPlaceholderText("店铺备注（可留空，扫码后自动识别店铺名）")
+        layout.addWidget(name)
+        tip = QLabel("登录由平台页面完成，软件不保存账号密码。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#8A9099;font-size:12px;")
+        layout.addWidget(tip)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("添加并去扫码")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setObjectName("addShopProceed")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        return dialog, picker, name
+
+    def _shop_login_completed(self, sid, result):
+        if self._disposed or sid in self._deleting_sessions:
+            return
+        browser = self.browsers.get(sid)
+        session = self.registry.get(sid)
+        if browser is not None and session is not None:
+            browser.session.update({key: session[key] for key in
+                ("display_name", "shop_id", "user_id", "identity_verified", "legacy_account")})
+        if sid == self.current_session_id:
+            self.status.setText("拼多多账号已核验，登录已保存；可开启本店自动回复")
+        self.refresh_sessions()
+        self._restore_auto_controls()
+
+    def _shop_login_failed(self, sid, reason):
+        if self._disposed or sid in self._deleting_sessions:
+            return
+        if reason in {"PDD_EXISTING_BINDING_MISMATCH", "PDD_OFFICIAL_SHOP_MISMATCH"}:
+            if self.fleet is not None:
+                self.fleet.pause([sid])
+            self._set_auto_enabled(sid, False)
+            self.registry.set_reply_policy(sid, auto_reply_enabled=False)
+        if sid == self.current_session_id:
+            text = {"PDD_AUTH_COOKIE_MISSING": "请先在平台页面完成扫码登录",
+                    "PDD_EXISTING_BINDING_MISMATCH": "登录的店铺或客服与原绑定不同，请添加新店铺",
+                    "PDD_OFFICIAL_SHOP_MISMATCH": "平台账号核验不一致，请重新扫码登录"}.get(
+                        reason, "扫码后账号暂未核验，请点重新扫码登录再试")
+            self.status.setText(text)
+        self.refresh_sessions()
+
+    def _shop_label_completed(self, sid, name):
+        if self._disposed or sid in self._deleting_sessions:
+            return
+        self.refresh_sessions()
+
+    def delete_shop(self, checked=False):
+        selected = self.shop_list.currentItem()
+        sid = selected.data(Qt.ItemDataRole.UserRole) if selected is not None else self.current_session_id
+        return self.delete_session(sid)
+
+    def delete_session(self, sid):
+        """Delete the exact managed profile without changing the active chat."""
+        if self._disposed or not sid or not self.registry.get(sid):
+            return
+        actions = self._shop_actions
+        in_progress = getattr(actions, "deletion_in_progress", None)
+        if callable(in_progress) and in_progress(sid) is True:
+            return actions.delete(sid)
+        if self.fleet is not None:
+            self.fleet.pause([sid])
+        if self._shop_actions is None:
+            from ui.reception_shop_actions import NativeShopActions
+            self._shop_actions = NativeShopActions(self)
+        return self._shop_actions.delete(sid)
+
+    def rename_shop(self):
+        if not self.current_session_id:
+            return
+        try:
+            session = self.registry.get(self.current_session_id)
+            name, ok = QInputDialog.getText(self, "修改店铺备注", "店铺备注（最多80字）", text=session["display_name"])
+            if ok and name.strip():
+                updated = self.registry.rename(self.current_session_id, name.strip())
+                browser = self.browsers.get(self.current_session_id)
+                if browser:
+                    browser.session["display_name"] = updated["display_name"]
+                self.refresh_sessions()
+        except Exception:
+            self.status.setText("备注未保存，请使用80字以内的名称后重试；店铺页面保持打开")
+
+    def _build_ai_panel(self):
+        panel = QFrame()
+        panel.setObjectName("reception-ai")
+        panel.setMinimumWidth(255)
+        panel.setMaximumWidth(390)
+        layout = QVBoxLayout(panel)
+        layout.addWidget(QLabel("JVE 辅助回复"))
+        configure = QPushButton("本店 AI 配置")
+        configure.clicked.connect(lambda: self.tool_requested.emit("ai_settings"))
+        layout.addWidget(configure)
+        resources = QHBoxLayout()
+        for title, route in (("商品知识", "knowledge"), ("聊天学习", "learning")):
+            button = QPushButton(title)
+            button.clicked.connect(lambda checked=False, key=route: self.tool_requested.emit(key))
+            resources.addWidget(button)
+        layout.addLayout(resources)
+        note = QLabel("选中平台消息后读取，或补充上下文。草稿核对后复制回平台发送。")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        read = QPushButton("读取页面选中文字")
+        read.clicked.connect(self.read_selected_text)
+        layout.addWidget(read)
+        self.source_text = QPlainTextEdit()
+        self.source_text.setPlaceholderText("客户问题、订单或商品的已确认信息")
+        self.source_text.textChanged.connect(self._source_changed)
+        layout.addWidget(self.source_text, 1)
+        self.generate_button = QPushButton("生成回复草稿")
+        self.generate_button.clicked.connect(self.generate_draft)
+        self.generate_button.setEnabled(False)
+        layout.addWidget(self.generate_button)
+        self.draft_text = QPlainTextEdit()
+        self.draft_text.setPlaceholderText("JVE / AI 回复草稿")
+        self.draft_text.textChanged.connect(self._draft_edited)
+        layout.addWidget(self.draft_text, 1)
+        self.copy_button = QPushButton("复制草稿")
+        self.copy_button.setEnabled(False)
+        self.copy_button.clicked.connect(self.copy_draft)
+        layout.addWidget(self.copy_button)
+        self.draft_status = QLabel("仅辅助，不自动操作平台")
+        self.draft_status.setWordWrap(True)
+        layout.addWidget(self.draft_status)
+        tools = QHBoxLayout()
+        for title, route in (("自动回复策略", "strategy"), ("人工审核", "review")):
+            button = QPushButton(title)
+            button.clicked.connect(lambda checked=False, key=route: self.tool_requested.emit(key))
+            tools.addWidget(button)
+        layout.addLayout(tools)
+        return panel
+
+    def mount_shared_shop_sidebar(self, parent):
+        """Keep the one existing store list available beside configuration pages."""
+        current = getattr(self, "_shared_shop_sidebar", None)
+        if current is not None:
+            return current
+        sidebar = QFrame(parent)
+        sidebar.setObjectName("shared-shop-sidebar")
+        sidebar.setStyleSheet(self.styleSheet())
+        layout = QHBoxLayout(sidebar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.shops_panel)
+        layout.addWidget(self.shops_restore_panel)
+        self._shared_shop_sidebar = sidebar
+        self.shops_panel.setVisible(self.shops_button.isChecked())
+        self.shops_restore_panel.setVisible(not self.shops_button.isChecked())
+        self._splitter.setStretchFactor(self._splitter.indexOf(self.pages), 1)
+        self._splitter.setStretchFactor(self._splitter.indexOf(self.ai_panel), 0)
+        self._resize_side_panels()
+        return sidebar
+
+    def _resize_side_panels(self, *, shops_visible=None, ai_visible=None):
+        """Only change pane geometry; keep the existing browsers and drafts."""
+        if self._disposed:
+            return
+        sizes = self._splitter.sizes()
+        shop_index = self._splitter.indexOf(self.shops_panel)
+        ai_index = self._splitter.indexOf(self.ai_panel)
+        if shop_index >= 0 and not self.shops_panel.isHidden() and sizes[shop_index] > 0:
+            self._shop_sidebar_width = sizes[shop_index]
+        if ai_index >= 0 and not self.ai_panel.isHidden() and sizes[ai_index] > 0:
+            self._ai_sidebar_width = sizes[ai_index]
+        if shops_visible is not None:
+            self.shops_panel.setVisible(shops_visible)
+        if ai_visible is not None:
+            self.ai_panel.setVisible(ai_visible)
+        shared = getattr(self, "_shared_shop_sidebar", None)
+        if shared is not None:
+            shared.setFixedWidth(self.shops_restore_panel.width() if self.shops_panel.isHidden()
+                                 else self.shops_panel.width())
+            if shared.parentWidget() is not None and shared.parentWidget().layout() is not None:
+                shared.parentWidget().layout().activate()
+        shop_width = 0 if shop_index < 0 or self.shops_panel.isHidden() else self._shop_sidebar_width
+        ai_width = 0 if self.ai_panel.isHidden() else self._ai_sidebar_width
+        visible = sum(not self._splitter.widget(i).isHidden() for i in range(self._splitter.count()))
+        available = self._splitter.width() - max(0, visible - 1) * self._splitter.handleWidth()
+        widths = []
+        for index in range(self._splitter.count()):
+            child = self._splitter.widget(index)
+            widths.append(shop_width if child is self.shops_panel else ai_width if child is self.ai_panel
+                          else max(1, available - shop_width - ai_width))
+        self._splitter.setSizes(widths)
+
+    def _toggle_shops(self, visible):
+        self._resize_side_panels(shops_visible=visible)
+        self.shops_button.setAccessibleName("收起店铺" if visible else "展开店铺")
+        self.shops_restore_panel.setVisible(not visible)
+        self.layout().activate()
+        # The recovery rail takes width only while collapsed. Reapply the
+        # remembered pane widths after its parent layout has changed size.
+        self._resize_side_panels()
+
+    def _toggle_ai(self, visible):
+        self._resize_side_panels(ai_visible=visible)
+
+    def _restore_page_zoom(self):
+        browser = self.browsers.get(self.current_session_id)
+        supported = all(callable(getattr(browser, name, None)) for name in
+                        ("set_page_zoom", "page_zoom_mode", "page_zoom_factor"))
+        self.page_zoom.setEnabled(supported and not self._disposed)
+        with QSignalBlocker(self.page_zoom):
+            mode = browser.page_zoom_mode() if supported else None
+            factor = browser.page_zoom_factor() if supported else 1.0
+            self.page_zoom.setItemText(0, f"适应宽度 ({factor:.0%})" if supported and mode is None else "适应宽度")
+            index = self.page_zoom.findData(mode)
+            self.page_zoom.setCurrentIndex(max(0, index))
+
+    def _page_zoom_changed(self, session_id):
+        if not self._disposed and session_id == self.current_session_id:
+            self._restore_page_zoom()
+
+    def _page_zoom_selected(self, index):
+        if self._disposed:
+            return
+        browser = self.browsers.get(self.current_session_id)
+        setter = getattr(browser, "set_page_zoom", None)
+        if callable(setter):
+            setter(self.page_zoom.itemData(index))
+            self._restore_page_zoom()
+
+    def _save_ai_state(self):
+        if self.current_session_id:
+            state = self.draft_states.setdefault(self.current_session_id, {"revision": 0})
+            state.update(source=self.source_text.toPlainText(), draft=self.draft_text.toPlainText(), status=self.draft_status.text())
+
+    def _restore_ai_state(self):
+        state = self.draft_states.setdefault(self.current_session_id, {"revision": 0})
+        self.source_text.blockSignals(True)
+        self.source_text.setPlainText(state.get("source", ""))
+        self.source_text.blockSignals(False)
+        self.draft_text.blockSignals(True)
+        self.draft_text.setPlainText(state.get("draft", ""))
+        self.draft_text.blockSignals(False)
+        self.draft_status.setText(state.get("status", "仅辅助，不自动操作平台"))
+        self.generate_button.setEnabled(bool(self.current_session_id and self.source_text.toPlainText().strip()))
+        self.copy_button.setEnabled(bool(state.get("draft", "").strip() and not state.get("draft_stale", False)))
+
+    def _source_changed(self):
+        self._pause_for_manual_edit()
+        if self.current_session_id:
+            state = self.draft_states.setdefault(self.current_session_id, {"revision": 0})
+            state["revision"] += 1
+            state["source"] = self.source_text.toPlainText()
+            state["draft_stale"] = True
+            state["status"] = "问题已更新，原草稿保留供参考；请重新生成或手动核对修改"
+            self.draft_status.setText(state["status"])
+        self.copy_button.setEnabled(False)
+        self.generate_button.setEnabled(bool(self.current_session_id and self.source_text.toPlainText().strip()))
+
+    def read_selected_text(self):
+        browser = self.browsers.get(self.current_session_id)
+        text = browser.selected_text() if browser else ""
+        if text.strip():
+            self.source_text.setPlainText(text[:12000])
+        else:
+            self.draft_status.setText("请先在平台页面中选中需要回复的消息，或手工粘贴上下文")
+
+    def _draft_edited(self):
+        self._pause_for_manual_edit()
+        if self.current_session_id:
+            state = self.draft_states.setdefault(self.current_session_id, {"revision": 0})
+            state["revision"] += 1
+            state["draft"] = self.draft_text.toPlainText()
+            state["draft_stale"] = False
+            state["status"] = "草稿已手动修改，请核对后复制"
+            self.draft_status.setText(state["status"])
+            self.copy_button.setEnabled(bool(state["draft"].strip()))
+
+    def copy_draft(self):
+        state = self.draft_states.get(self.current_session_id, {})
+        if not self._disposed and not state.get("draft_stale", False):
+            QApplication.clipboard().setText(self.draft_text.toPlainText())
+
+    def generate_draft(self):
+        if self.current_session_id in self._deleting_sessions:
+            self.status.setText("本店正在删除，暂不能启动新的草稿任务")
+            return
+        if not self.current_session_id or not self.source_text.toPlainText().strip():
+            return
+        if len(self.source_text.toPlainText().strip()) > 12000:
+            self.draft_status.setText("上下文超过 12000 字，请只保留本轮客户问题和必要信息")
+            return
+        self._save_ai_state()
+        state = self.draft_states[self.current_session_id]
+        state["revision"] += 1
+        session = self.registry.get(self.current_session_id)
+        worker = ReceptionDraftWorker(session, state["revision"], state["source"], self)
+        self.workers.append(worker)
+        self.generate_button.setEnabled(False)
+        self.draft_status.setText("正在生成草稿…")
+        worker.ready.connect(self._draft_ready)
+        worker.failed.connect(self._draft_failed)
+        worker.finished.connect(lambda w=worker: self._draft_finished(w))
+        worker.start()
+
+    def _draft_ready(self, session_id, revision, result):
+        state = self.draft_states.get(session_id, {})
+        if state.get("revision") != revision:
+            return
+        state.update(draft=result["text"], status=result.get("jev_summary") or "草稿已生成，请核对后复制", draft_stale=False)
+        if session_id == self.current_session_id:
+            self.draft_text.blockSignals(True)
+            self.draft_text.setPlainText(state["draft"])
+            self.draft_text.blockSignals(False)
+            self.draft_status.setText(state["status"])
+            self.copy_button.setEnabled(bool(state["draft"].strip()))
+
+    def _draft_failed(self, session_id, revision, reason):
+        state = self.draft_states.get(session_id, {})
+        if state.get("revision") == revision:
+            state["status"] = reason
+            if session_id == self.current_session_id:
+                self.draft_status.setText(reason)
+
+    def _draft_finished(self, worker):
+        if worker in self.workers:
+            self.workers.remove(worker)
+        self.generate_button.setEnabled(bool(self.current_session_id and self.source_text.toPlainText().strip()))
+        worker.deleteLater()
+
+    def dispose(self):
+        self._cancel_pilot_once()
+        self._fleet_start_timer.stop()
+        self._refresh_timer.stop()
+        self._refresh_pending = False
+        self.shop_tools_menu.hide()
+        if self._resources_disposed:
+            return True
+        if self.fleet is not None:
+            self.fleet.pause()
+        self._disposed = True
+        if self.status_reporter is not None:
+            self.status_reporter.poll("closing")
+        self.identity_timer.stop()
+        self._identity_pending.clear()
+        if self.shop_labels is not None:
+            self.shop_labels.dispose()
+        if self.shop_login is not None and self.shop_login.dispose() is not True:
+            self.status.setText("扫码核验正在退出，保留页面等待完成")
+            return False
+        if self.fleet is not None and self.fleet.dispose() is not True:
+            self.status.setText("多店接待仍在退出，保留账号与页面等待清理")
+            return False
+        if self.cache_observer:
+            self.cache_observer.dispose()
+        if self.store_runtime is not None:
+            self.store_runtime.dispose()
+        if self.store_focus is not None:
+            self.store_focus.dispose()
+        if self.store_source is not None and self.store_source.dispose() is not True:
+            self.status.setText("正在退出全店消息监听，页面和登录资料保持占用")
+            return False
+        if self.auto_controller:
+            self.auto_controller.dispose()
+        for worker in list(self.workers):
+            request_stop = getattr(worker, "request_stop", None)
+            if callable(request_stop):
+                request_stop()
+        deadline = time.monotonic() + 2.0
+        for worker in list(self.workers):
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            if worker.isRunning() and (not remaining_ms or not worker.wait(remaining_ms)):
+                self.status.setText("后台请求仍在退出，页面和登录资料保持占用，请稍候关闭")
+                return False
+        for browser in self.browsers.values():
+            browser.dispose()
+        self.browsers.clear()
+        self._resources_disposed = True
+        if self.status_reporter is not None:
+            self.status_reporter.stop()
+        if self._host_lock is not None:
+            self._host_lock.unlock()
+            self._host_lock = None
+        return True
+
+    def closeEvent(self, event):
+        self.pause_native_auto()
+        if any(worker.isRunning() for worker in self.workers):
+            event.ignore()
+            return
+        if not self.dispose():
+            event.ignore()
+
+
+class _ShopElidedLabel(QLabel):
+    """Single-line card text with full accessible and hover content."""
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self.full_text = str(text)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setToolTip(self.full_text)
+        self.setAccessibleName(self.full_text)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setText(self.full_text)
+
+    def _refresh_elided_text(self):
+        self.setText(self.fontMetrics().elidedText(
+            self.full_text, Qt.TextElideMode.ElideRight, max(0, self.contentsRect().width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refresh_elided_text()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange) and hasattr(self, "full_text"):
+            self._refresh_elided_text()
+
+
+class ToggleSwitch(QPushButton):
+    """标准开关：绿色/灰色背景 + 白色圆形滑块。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(38, 20)
+        self.setStyleSheet("QPushButton { min-width:38px; max-width:38px; min-height:20px; max-height:20px; padding:0; border:0; }")
+        self.setText("")
+
+    def paintEvent(self, event):
+        from PyQt6.QtGui import QPainter, QColor, QBrush, QPen
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # 背景
+        bg_color = QColor("#22c55e") if self.isChecked() else QColor("#c8d2e0")
+        painter.setBrush(QBrush(bg_color))
+        painter.setPen(QPen(Qt.PenStyle.NoPen))
+        painter.drawRoundedRect(0, 0, 38, 20, 10, 10)
+        # 白色滑块
+        slider_x = 20 if self.isChecked() else 1
+        painter.setBrush(QBrush(QColor("white")))
+        painter.drawEllipse(slider_x, 1, 18, 18)
+        painter.end()
+
+
+def _rounded_pixmap(source, size, radius=10):
+    """1:1 with OneDesk: 店铺头像是圆角方形（44×44，圆角约 10）。"""
+    if source is None or source.isNull():
+        return None
+    try:
+        from PyQt6.QtGui import QPainterPath
+        from PyQt6.QtCore import QRectF
+        scaled = source.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                               Qt.TransformationMode.SmoothTransformation)
+        target = QPixmap(size, size)
+        target.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(target)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0, 0, size, size), radius, radius)
+        painter.setClipPath(path)
+        painter.drawPixmap(0, 0, scaled)
+        painter.end()
+        return target
+    except Exception:
+        return None
+
+
+# 平台图标：优先用真实的平台图片，缺失时按品牌色画圆角块
+_PLATFORM_ICON_FILES = {
+    "pinduoduo": "platform_pinduoduo.png",
+    "douyin": "platform_douyin.png",
+    "taobao": "platform_taobao.png",
+    "tmall": "platform_tmall.png",
+    "jd": "platform_jd.png",
+    "xiaohongshu": "platform_xhs.png",
+    "weidian": "platform_weidian.png",
+    "kuaishou": "platform_kuaishou.png",
+    "weixin_store": "platform_weixin_store.png",
+    "youzan": "platform_youzan.png",
+}
+_PLATFORM_COLORS = {
+    "pinduoduo": "#E84C55",
+    "douyin": "#26304B",
+    "taobao": "#FF5000",
+    "tmall": "#FF0036",
+    "jd": "#E1251B",
+    "xiaohongshu": "#FF2442",
+    "weidian": "#12B7A6",
+    "kuaishou": "#FF4A26",
+    "weixin_store": "#07C160",
+    "youzan": "#FF9F00",
+}
+_PLATFORM_ICON_CACHE = {}
+
+
+def platform_icon(platform, name=""):
+    """平台图片图标（带缓存）；没有图片时退回品牌色圆角块 + 首字。"""
+    if platform in _PLATFORM_ICON_CACHE:
+        return _PLATFORM_ICON_CACHE[platform]
+    from pathlib import Path
+    icon_file = _PLATFORM_ICON_FILES.get(platform)
+    if icon_file:
+        path = Path(__file__).resolve().parents[1] / "icon" / icon_file
+        if path.exists():
+            icon = QIcon(str(path))
+            _PLATFORM_ICON_CACHE[platform] = icon
+            return icon
+    pixmap = QPixmap(96, 96)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(_PLATFORM_COLORS.get(platform, "#4E6EFF")))
+    painter.drawRoundedRect(0, 0, 96, 96, 22, 22)
+    label = (name or platform or "?")[:1]
+    font = QFont(painter.font())
+    font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "SimHei"])
+    font.setPixelSize(44)
+    font.setBold(True)
+    painter.setFont(font)
+    painter.setPen(QColor("#FFFFFF"))
+    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, label)
+    painter.end()
+    icon = QIcon(pixmap)
+    _PLATFORM_ICON_CACHE[platform] = icon
+    return icon
+
+
+_AUTO_REPLY_PLATFORMS = None
+
+
+def auto_reply_platforms():
+    """真正接了自动接待的平台；其余只提供页面接入 + 人工接待。
+
+    以接收端 reader 为准，避免这张表与真实能力漂移。
+    """
+    global _AUTO_REPLY_PLATFORMS
+    if _AUTO_REPLY_PLATFORMS is None:
+        try:
+            from ui.reception_store_source import _READER_FILES
+            _AUTO_REPLY_PLATFORMS = set(_READER_FILES)
+        except Exception:
+            _AUTO_REPLY_PLATFORMS = {"pinduoduo", "douyin"}
+    return _AUTO_REPLY_PLATFORMS
+
+
+class _PlatformCard(QFrame):
+    """平台卡片：平台图片 + 名称 + 能力角标（可自动接待 / 仅页面接入）。"""
+
+    clicked = pyqtSignal(str)
+    double_clicked = pyqtSignal(str)
+
+    def __init__(self, key, spec):
+        super().__init__()
+        self.key = key
+        self.setObjectName("platformPickCard")
+        self.setProperty("selected", "false")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setMinimumSize(92, 88)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setToolTip(f"{spec.get('name', key)}\n{spec.get('entry_url', '')}")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 8, 4, 6)
+        layout.setSpacing(3)
+        icon = QLabel(self)
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon.setPixmap(platform_icon(key, spec.get("name", "")).pixmap(QSize(36, 36)))
+        layout.addWidget(icon)
+        name = QLabel(spec.get("name", key), self)
+        name.setObjectName("platformPickName")
+        name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(name)
+        supported = key in auto_reply_platforms()
+        badge = QLabel("可自动接待" if supported else "仅页面接入", self)
+        badge.setObjectName("platformPickBadge" if supported else "platformPickBadgeMuted")
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(badge)
+
+    def set_selected(self, selected):
+        if (self.property("selected") == "true") == bool(selected):
+            return
+        self.setProperty("selected", "true" if selected else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.key)
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        self.double_clicked.emit(self.key)
+        super().mouseDoubleClickEvent(event)
+
+
+class _PlatformPicker(QWidget):
+    """添加店铺用的平台选择：平台图标卡片网格，单选中。"""
+
+    valueChanged = pyqtSignal(str)
+    accepted = pyqtSignal(str)
+
+    def __init__(self, definitions, current=None, parent=None, columns=3):
+        super().__init__(parent)
+        self._current = ""
+        self._cards = {}
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        for index, (key, spec) in enumerate(definitions.items()):
+            card = _PlatformCard(key, spec)
+            card.clicked.connect(self.select)
+            card.double_clicked.connect(self._finish)
+            grid.addWidget(card, index // columns, index % columns)
+            self._cards[key] = card
+        for column in range(columns):
+            grid.setColumnStretch(column, 1)
+        fallback = next(iter(definitions), "")
+        self.select(current if current in self._cards else fallback)
+
+    def _finish(self, key):
+        self.select(key)
+        self.accepted.emit(key)
+
+    def select(self, key):
+        if not key or key not in self._cards:
+            return
+        self._current = key
+        for candidate, card in self._cards.items():
+            card.set_selected(candidate == key)
+        self.valueChanged.emit(key)
+
+    def platform(self):
+        return self._current
+
+
+def _text_avatar_pixmap(text, size=44, radius=10, bg="#EAF0FF", fg="#3B6CFF"):
+    """店铺没上传 logo 时按平台自己的做法生成文字头像（取前两个字）。"""
+    label = "".join(ch for ch in str(text).strip() if not ch.isspace())[:2]
+    if not label:
+        return None
+    try:
+        target = QPixmap(size, size)
+        target.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(target)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(bg))
+        painter.drawRoundedRect(0, 0, size, size, radius, radius)
+        font = QFont(painter.font())
+        # 显式给出中文字体族，避免在某些环境退化成方块
+        font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "SimHei",
+                          "PingFang SC", "Noto Sans CJK SC", font.family()])
+        font.setPixelSize(max(12, int(size * 0.34)))
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(fg))
+        painter.drawText(target.rect(), Qt.AlignmentFlag.AlignCenter, label)
+        painter.end()
+        return target
+    except Exception:
+        return None
+
+
+class _ShopCard(QWidget):
+    """OneDesk 风格店铺卡片：原账号头像 + 店铺名 + AI toggle + 状态 + 标签。"""
+    manage_requested = pyqtSignal()
+    # 卡片是用 setItemWidget 铺满列表项的，鼠标事件落在卡片上，
+    # QListWidget.itemClicked 收不到；这里自己把点击转发出去。
+    clicked = pyqtSignal()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True):
+        super().__init__(parent)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(12, 8, 8, 8)
+        root.setSpacing(10)
+        # 左图标：原账号头像优先，缺失时回退平台图标（均为 44×44 圆角方形）
+        icon_lbl = QLabel()
+        icon_lbl.setFixedSize(44, 44)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar = _rounded_pixmap(avatar_pixmap, 44)
+        if avatar is None:
+            # 店铺没上传 logo（拼多多常见）：按平台自己的做法用店名前两字生成头像
+            avatar = _text_avatar_pixmap(name, 44)
+        if avatar is None:
+            avatar = _rounded_pixmap(icon.pixmap(44, 44), 44)
+        if avatar is not None:
+            icon_lbl.setPixmap(avatar)
+        else:
+            icon_lbl.setPixmap(icon.pixmap(32, 32))
+        root.addWidget(icon_lbl, 0)
+        # 中列
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        # 第一行：店铺名 + AI 文字 + toggle
+        row1 = QHBoxLayout()
+        row1.setSpacing(6)
+        name_lbl = _ShopElidedLabel(name)
+        name_lbl.setToolTip(name)
+        name_lbl.setMinimumWidth(0)
+        f = name_lbl.font(); f.setBold(True); f.setPixelSize(14); name_lbl.setFont(f)
+        name_lbl.setStyleSheet("color:#1F2329;font-size:14px;font-weight:600;padding:0;")
+        name_lbl.setFixedHeight(22)
+        row1.addWidget(name_lbl, 1)
+        # AI 文字标签
+        ai_lbl = QLabel("AI")
+        ai_lbl.setFixedHeight(16)
+        ai_lbl.setStyleSheet(f"font-size:11px;color:{'#52C41A' if ai_enabled else '#718096'};font-weight:600;")
+        row1.addWidget(ai_lbl, 0)
+        # AI toggle（标准开关样式：绿色/灰色背景 + 白色圆形滑块）
+        self.toggle = ToggleSwitch()
+        self.toggle.setChecked(bool(ai_enabled))
+        # This card has no enable/disable action: do not offer an inert switch.
+        # Reception is controlled in store management or by the pilot button.
+        self.toggle.setEnabled(False)
+        self.toggle.setAccessibleName("AI 生成偏好已开启" if ai_enabled else "AI 生成偏好已关闭")
+        self.toggle.setToolTip("显示 AI 生成偏好，并不代表自动接待正在运行；请在店铺管理中修改")
+        row1.addWidget(self.toggle, 0)
+        col.addLayout(row1)
+        # 第二行：状态
+        dot_color = "#22c55e" if verified else "#ef4444"
+        # 1:1 with OneDesk (sessionlistcontrol.baml): the shop state is exactly
+        # "已登录" or "未登录" and nothing else. The stronger "you must log in
+        # again" hint is carried by the tooltip and colour below, not by
+        # inventing a third wording that drifts from the reference product.
+        state_text = "已登录" if verified else "未登录"
+        state_row = QHBoxLayout()
+        state_row.setSpacing(4)
+        dot = QLabel("●")
+        dot.setFixedWidth(8)
+        dot.setStyleSheet(f"color:{dot_color};font-size:10px;")
+        state_row.addWidget(dot)
+        state_lbl = _ShopElidedLabel(state_text + (" · " + status_text if status_text else ""))
+        state_lbl.setStyleSheet("font-size:12px;color:#5a6b80;padding:0;")
+        state_lbl.setFixedHeight(18)
+        if login_required:
+            # The page is on the platform login screen; waiting will never fix
+            # it, so point the operator at the place that can. Colour matches
+            # the AUTH_EXPIRED colour already used by the main shop card.
+            state_lbl.setToolTip("该店铺页面已跳到平台登录页，请在店铺工具中重新扫码登录")
+            state_lbl.setStyleSheet("font-size:12px;color:#D58A27;padding:0;")
+        state_row.addWidget(state_lbl, 1)
+        col.addLayout(state_row)
+        # 第三行：标签（接待方式 + 运行状态）
+        row3 = QHBoxLayout()
+        row3.setSpacing(4)
+        if auto_supported:
+            tag_global = QLabel("全局兜底")
+            tag_global.setToolTip("未开启自动接待的店铺沿用全局兜底策略")
+            tag_global.setStyleSheet(
+                "background:#EEF3FF;color:#3B6CFF;border-radius:5px;padding:0 6px;font-size:12px;")
+        else:
+            # 该平台还没接入自动回复：如实说明，别让「全局兜底」暗示能自动接管
+            tag_global = QLabel("人工接待")
+            tag_global.setToolTip("该平台暂未接入自动回复，消息需在平台页面人工回复")
+            tag_global.setStyleSheet(
+                "background:#F2F4F7;color:#5A6B80;border-radius:5px;padding:0 6px;font-size:12px;")
+        tag_global.setFixedHeight(22)
+        row3.addWidget(tag_global)
+        # 运行状态标签
+        if auto_supported:
+            tag2_text = reception_state or ("值班中" if duty else ("只读观察中" if observing else "自动回复未开"))
+            tag2_tip = "前往店铺管理；不会直接启停接待"
+        else:
+            tag2_text = "仅人工接待"
+            tag2_tip = "该平台暂不支持自动回复；点击前往店铺管理"
+        tag2_color = "#17A34A" if tag2_text in {"值班中", "实时试运行"} else "#E08A00"
+        tag2_bg = "#E8F8EE" if tag2_text in {"值班中", "实时试运行"} else "#FFF4E5"
+        tag2 = QPushButton(tag2_text)
+        tag2.setObjectName("receptionCardState")
+        tag2.setFixedHeight(22)
+        tag2.setCursor(Qt.CursorShape.PointingHandCursor)
+        tag2.setToolTip(tag2_tip)
+        tag2.clicked.connect(lambda: self.manage_requested.emit())
+        tag2.setStyleSheet(f"background:{tag2_bg};color:{tag2_color};border:0;border-radius:5px;min-height:0;min-width:0;padding:0 6px;font-size:12px;")
+        row3.addWidget(tag2)
+        row3.addStretch(1)
+        col.addLayout(row3)
+        root.addLayout(col, 1)
+        self.setStyleSheet("background:transparent;")
+
+    def _style_toggle(self):
+        on = self.toggle.isChecked()
+        bg = "#22c55e" if on else "#c8d2e0"
+        # 标准开关：背景 + 白色圆形滑块
+        # 用 padding 模拟滑块位置
+        self.toggle.setText("")
+        if on:
+            # 开启：滑块在右边
+            self.toggle.setStyleSheet(
+                f"QPushButton{{background:{bg};border-radius:10px;border:none;min-height:20px;min-width:38px;padding:0 0 0 20px;}}"
+                f"QPushButton::before{{content:'';background:white;border-radius:9px;width:18px;height:18px;position:absolute;right:1px;}}")
+        else:
+            # 关闭：滑块在左边
+            self.toggle.setStyleSheet(
+                f"QPushButton{{background:{bg};border-radius:10px;border:none;min-height:20px;min-width:38px;padding:0 20px 0 0;}}"
+                f"QPushButton::before{{content:'';background:white;border-radius:9px;width:18px;height:18px;position:absolute;left:1px;}}")

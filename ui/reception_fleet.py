@@ -1,0 +1,1517 @@
+"""Explicit multi-shop preparation and admission over the original backends."""
+from __future__ import annotations
+
+import time
+import json
+import re
+import math
+import os
+from pathlib import Path
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from core.embedded_sessions import EmbeddedSessionRegistry
+from core.reception_fleet import FLEET_REASONS, ReceptionFleet
+from ui.reception_auto_reply import store_enable_guard_reason
+
+
+def _pilot_active(host, sid):
+    core = getattr(getattr(host, "auto_controller", None), "core", None)
+    active = getattr(core, "pilot_active", None)
+    result = False if not callable(active) else active(sid)
+    if type(result) is not bool:
+        raise ValueError("pilot_state_unverified")
+    # Keep suppressing persistent preference writes while the pilot's guard
+    # is held, even if its permission was just revoked during shutdown.
+    return result or (getattr(host, "_pilot_guard_token", None) is not None
+                      and getattr(host, "_pilot_guard_sid", "") == sid)
+
+
+def _explicit_pause_path(registry=None):
+    """Keep the pause beside the session registry; None means "do not persist".
+
+    There is deliberately no fallback to the shipped runtime directory: a fake
+    registry in a test would then write into it and leak a pause (or a stale
+    session id) into the real application. Persistence is best effort anyway,
+    so a registry without its own path simply keeps the pause in memory.
+    """
+    path = getattr(registry, "path", None)
+    if path is None:
+        return None
+    try:
+        return Path(path).expanduser().resolve().parent / "reception_explicit_pause.json"
+    except Exception:
+        return None
+
+
+def _read_explicit_pause(registry=None):
+    """Operator pauses that must survive a restart.
+
+    start_on_launch() re-admits every store and _explicit_pause only lives in
+    this process, so without this file a shop the operator stopped by hand
+    would silently start receiving again on the next launch.
+    """
+    target = _explicit_pause_path(registry)
+    if target is None:
+        return set()
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    if type(raw) is not list:
+        return set()
+    return {str(item) for item in raw if isinstance(item, str)}
+
+
+def _write_explicit_pause(sids, registry=None):
+    target = _explicit_pause_path(registry)
+    if target is None:
+        return
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(target.name + ".tmp")
+        temp.write_text(json.dumps(sorted(sids), ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, target)
+    except Exception:
+        # Best effort only; the in-process pause still holds until shutdown.
+        pass
+
+
+_PREFLIGHT_CODES = FLEET_REASONS | frozenset({"PDD_ADAPTER_DISPOSED", "PDD_LEGACY_BINDING_REQUIRED",
+    "PDD_ACCOUNT_MISSING_OR_AMBIGUOUS", "PDD_ACCOUNT_ENGINE_CONFLICT", "PDD_ACCOUNT_SESSION_CONFLICT",
+    "PDD_WORKER_START_REJECTED", "PDD_PREPARE_FAILED", "PDD_AUTH_EXPIRED", "PDD_CONNECTION_FAILED",
+    "PDD_SOURCE_AUTH_FAILED", "PDD_SOURCE_AUTH_TIMEOUT", "PDD_CONNECTION_STOPPED",
+    "PREFLIGHT_REJECTED", "PREFLIGHT_FAILED", "AUTH_OR_SOURCE_FAILED"})
+
+
+TRANSIENT_RETIRE_REASONS = frozenset({"ACCOUNT_CHECK_TIMEOUT", "SOCKET_DISCONNECTED",
+    "SOCKET_ERROR", "SOCKET_TIMEOUT", "COMMAND_TIMEOUT"})
+RECOVERY_PHASES = frozenset({"OFF", "ACTIVE", "WAIT_CLEANUP", "WAIT_PROOF",
+    "RETRY_WAIT", "PREPARING", "BLOCKED"})
+RECOVERY_REASONS = TRANSIENT_RETIRE_REASONS | frozenset({"OFF", "EXPLICIT_START", "BACKEND_READY",
+    "WAIT_CLEANUP", "WAIT_PROOF", "RETRY_WAIT", "RECONNECT_PREPARING",
+    "RECOVERY_BINDING_CHANGED", "RECOVERY_IDENTITY_REJECTED", "RECOVERY_STOP_UNVERIFIED",
+    "RECOVERY_CLEANUP_UNCONFIRMED", "RECOVERY_CAUSE_REJECTED", "RECOVERY_BACKEND_STOPPED",
+    "RECOVERY_RETRY_FAILED", "SHOP_ALREADY_ACTIVE", "DUPLICATE_ACCOUNT", "SHOP_REMOVAL_PENDING",
+    "PDD_TITAN_STREAM_ENDED", "PDD_TITAN_CONNECTION_CLOSED", "START_CACHE_NOT_READY"})
+PDD_TRANSIENT_RETIRE_REASONS = frozenset({"PDD_TITAN_STREAM_ENDED", "PDD_TITAN_CONNECTION_CLOSED"})
+
+
+class DouyinFleetAdapter:
+    platform = "douyin"
+
+    def __init__(self, host):
+        self.host = host
+
+    def prepare(self, sid):
+        browser = self.host.ensure_session_browser(sid)
+        browser.open()
+        return True
+
+    def inspect(self, sid):
+        host, record = self.host, self.host.registry.get(sid) or {}
+        result = {key: record.get(key) for key in
+                  ("session_id", "platform", "shop_id", "user_id", "identity_verified")}
+        result.update(ready=False, can_send=False)
+        browser = host.browsers.get(sid)
+        if (host._disposed or record.get("platform") != self.platform or browser is None
+                or getattr(browser, "_disposed", True) or host.account_states.get(sid) != "verified"
+                or host.page_states.get(sid, (None,))[0] != "ready"
+                or browser.current_route_kind != "chat_url" or host.store_runtime is None):
+            return result
+        capability = host.auto_controller.capability(sid)
+        result["ready"] = (record.get("identity_verified") is True
+            and capability.get("can_observe") is True and host.store_runtime._capable(sid) is True)
+        result["can_send"] = result["ready"] and capability.get("can_send") is True
+        return result
+
+    def set_enabled(self, sid, enabled):
+        pilot = _pilot_active(self.host, sid)
+        if enabled:
+            core = getattr(getattr(self.host, "auto_controller", None), "core", None)
+            if pilot:
+                active = getattr(core, "pilot_active", None)
+                if not callable(active) or active(sid) is not True:
+                    raise RuntimeError("pilot_permission_revoked")
+            if store_enable_guard_reason(self.host, core, sid):
+                raise RuntimeError("store_guard_not_clear")
+        if not pilot:
+            try:
+                self.host.registry.set_reply_policy(sid, auto_reply_enabled=enabled)
+            except Exception:
+                # The built-in registry writes synchronously on the owner
+                # thread. If an explicit pause cannot be saved, still attempt
+                # to revoke its runtime. The original error must propagate so
+                # callers retain STOP_UNVERIFIED. A failed enable never starts.
+                if enabled is False and type(self.host.registry) is EmbeddedSessionRegistry:
+                    try:
+                        self.host._set_auto_enabled(sid, False)
+                    except Exception:
+                        pass  # The propagated error leaves the stop unverified.
+                raise
+        return self.host._set_auto_enabled(sid, enabled)
+
+    def stop_runtime(self, sid):
+        """Revoke reception after an automatic fault without changing preference."""
+        return self.host._set_auto_enabled(sid, False)
+
+    def metadata(self, sid):
+        result = dict(self.host.store_runtime.metadata(sid))
+        result["unverified_dispatch"] = self.host.auto_controller.has_unverified_dispatch(sid) is True
+        pending = getattr(self.host.auto_controller, "dispatch_pending", None)
+        result["dispatch_pending"] = callable(pending) and pending(sid) is True
+        return result
+
+
+class PinduoduoFleetAdapter(DouyinFleetAdapter):
+    """Embedded-page Pinduoduo delivery reuses the same owned-store runtime path."""
+    platform = "pinduoduo"
+
+
+class FleetRegistryView:
+    """Backend account proof never changes the embedded browser login binding."""
+    def __init__(self, registry, pdd):
+        self.registry, self.pdd = registry, pdd
+
+    def get(self, sid):
+        record = self.registry.get(sid)
+        if not isinstance(record, dict) or record.get("platform") != "pinduoduo":
+            return record
+        # An embedded session that already carries identity_verified is itself
+        # the identity binding. It no longer needs the legacy Titan backend to
+        # re-bind shop_id/user_id, so it passes through untouched.
+        if record.get("identity_verified") is True:
+            return record
+        binding = self.pdd.backend_session_binding(sid)
+        reference = record.get("legacy_account")
+        if (not isinstance(binding, dict) or not isinstance(reference, dict)
+                or binding.get("identity_verified") is not True
+                or binding.get("session_id") != sid or binding.get("platform") != "pinduoduo"
+                or reference.get("channel_name") != "pinduoduo"
+                or (str(reference.get("shop_id", "")), str(reference.get("user_id", "")))
+                != (binding.get("shop_id"), binding.get("user_id"))):
+            return {**record, "identity_verified": False, "shop_id": "", "user_id": ""}
+        return {**record, **{key: binding[key] for key in
+                ("session_id", "platform", "shop_id", "user_id", "identity_verified")}}
+
+
+class ReceptionFleetCoordinator(QObject):
+    changed = pyqtSignal(object)
+
+    def __init__(self, host, *, pdd_adapter=None, clock=time.monotonic,
+                 timeout=300.0, autostart=True):
+        super().__init__(host)
+        if pdd_adapter is None:
+            from core.reception_pdd_legacy import PddLegacyReceptionAdapter
+            pdd_adapter = PddLegacyReceptionAdapter(host.registry)
+        self.host, self.pdd, self.clock, self.timeout = host, pdd_adapter, clock, timeout
+        # pinduoduo now rides the embedded-page owned-store adapter. self.pdd is
+        # retained for FleetRegistryView fallback, the status backend block and
+        # dispose; it is no longer the pinduoduo fleet adapter, and because the
+        # new adapter has no recovery_snapshot/set_enable_guard the legacy
+        # Titan pdd_intents path no longer starts.
+        self.adapters = {"douyin": DouyinFleetAdapter(host),
+                         "pinduoduo": PinduoduoFleetAdapter(host)}
+        self.fleet = ReceptionFleet(FleetRegistryView(host.registry, self.pdd), self.adapters)
+        self._pending, self._targets, self._blocked = {}, set(), {}
+        self._restore_at = {}
+        self._explicit_pause = _read_explicit_pause(getattr(host, "registry", None))
+        self._receipt_resume_permits = {}
+        self._pending_receipt_resumes = {}
+        self._page_resumes = {}
+        self._ever_enabled = set()
+        self._intents, self._pending_tokens, self._intent_generation = {}, {}, 0
+        self._pdd_intents = {}
+        bind_guard = getattr(self.pdd, "set_enable_guard", None)
+        if callable(bind_guard):
+            bind_guard(self._pdd_enable_guard)
+        self._preflights, self._preflight_states, self._preflight_prepared = {}, {}, set()
+        self._disposed, self._last = False, None
+        receipt_signal = getattr(getattr(host, "auto_controller", None), "receipt_confirmed", None)
+        if callable(getattr(receipt_signal, "connect", None)):
+            receipt_signal.connect(self._receipt_confirmed)
+        self.timer = QTimer(self)
+        self.timer.setInterval(500)
+        self.timer.timeout.connect(self.tick)
+        if autostart:
+            self.timer.start()
+
+    def preflight(self, session_ids=None):
+        """Queue source/account checks only; the existing timer performs them.
+
+        Preflight cannot authorize replies, restore a saved switch, select a
+        customer or replace a running lifecycle. Explicit start() is separate.
+        """
+        if self._disposed or self.host._disposed:
+            return self.metadata()
+        ids = ReceptionFleet._ids(tuple(s["session_id"] for s in self.host.registry.list_sessions())
+                                  if session_ids is None else session_ids)
+        for sid in ids:
+            self._targets.add(sid)
+            active = self.fleet.metadata([sid])["stores"][sid]
+            if active.get("requested") is True or active.get("enabled") is True or sid in self._pending or self.desired(sid):
+                continue
+            if sid in self._preflights:
+                continue
+            reason = ""
+            record = self.host.registry.get(sid) or {}
+            guard = self._store_guard(sid) if record.get("identity_verified") is True else ""
+            if active.get("stop_unverified") is True or self._blocked.get(sid) == "STOP_UNVERIFIED":
+                reason = "STOP_UNVERIFIED"
+            elif sid in getattr(self.host, "_deleting_sessions", ()):
+                reason = "SHOP_REMOVAL_PENDING"
+            elif record.get("session_id") != sid:
+                reason = "SESSION_UNVERIFIED"
+            elif record.get("platform") not in self.adapters:
+                reason = "PLATFORM_UNSUPPORTED"
+            elif guard:
+                reason = guard
+            elif sid not in self._occupied_sessions() and len(self._occupied_sessions()) >= 16:
+                reason = "SESSION_LIMIT"
+            self._preflight_states[sid] = {"phase": "FAILED" if reason else "CHECKING",
+                "reason": reason or "SOURCE_PREFLIGHT_QUEUED", "ready": False}
+            if not reason:
+                self._preflights[sid] = {"started": self.clock(), "prepared": False}
+        return self._publish()
+
+    def start(self, session_ids=None):
+        if self._disposed or self.host._disposed:
+            return self.metadata()
+        ids = ReceptionFleet._ids(tuple(s["session_id"] for s in self.host.registry.list_sessions())
+                                  if session_ids is None else session_ids)
+        if os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
+            core = getattr(getattr(self.host, "auto_controller", None), "core", None)
+            active = getattr(core, "pilot_active", None)
+            try:
+                permitted = (session_ids is not None and len(ids) == 1
+                    and getattr(self.host, "_pilot_guard_token", None) is not None
+                    and getattr(self.host, "_pilot_guard_sid", "") == ids[0]
+                    and callable(active) and active(ids[0]) is True)
+            except Exception:
+                permitted = False
+            if not permitted:
+                return self.metadata()
+        for sid in ids:
+            self._receipt_resume_permits.pop(sid, None)
+            self._pending_receipt_resumes.pop(sid, None)
+            self._targets.add(sid)
+            self._explicit_pause.discard(sid)
+            state = self.store_metadata(sid)
+            if state.get("phase") == "STOP_UNVERIFIED" or state.get("stop_unverified") is True:
+                continue
+            if sid in self._pending or state.get("requested") is True or self.desired(sid):
+                continue
+            record = self.host.registry.get(sid) or {}
+            if record.get("identity_verified") is True:
+                reason = self._store_guard(sid)
+                if reason:
+                    self._blocked[sid] = reason
+                    self._cancel_intent(sid, reason)
+                    continue
+            preflight = self._preflights.pop(sid, None)
+            prepared_by_preflight = (self._preflight_states.get(sid, {}).get("phase") in {"CHECKING", "CHECKED"}
+                and (sid in self._preflight_prepared or bool(preflight and preflight["prepared"])))
+            self._preflight_prepared.discard(sid)
+            self._preflight_states.pop(sid, None)
+            self._blocked.pop(sid, None)
+            intent, token = None, None
+            try:
+                record = self.host.registry.get(sid) or {}
+                if sid in getattr(self.host, "_deleting_sessions", ()):
+                    self._blocked[sid] = "SHOP_REMOVAL_PENDING"
+                    continue
+                adapter = self.adapters.get(record.get("platform"))
+                if adapter is None:
+                    self._blocked[sid] = "PLATFORM_UNSUPPORTED"
+                    continue
+                occupied = len(self._occupied_sessions())
+                if sid not in self._occupied_sessions() and occupied >= 16:
+                    self._blocked[sid] = "SESSION_LIMIT"
+                    continue
+                binding = self._binding(sid)
+                conflict = self._desired_conflict(sid, binding)
+                if conflict:
+                    self._blocked[sid] = conflict
+                    continue
+                intent = self._new_intent(sid, binding) if record.get("platform") == "douyin" else None
+                if (record.get("platform") == "pinduoduo"
+                        and callable(getattr(adapter, "recovery_snapshot", None))
+                        and callable(getattr(adapter, "set_enable_guard", None))):
+                    self._pdd_intents[sid] = {"desired": True, "admitted": False,
+                        "binding": self._pdd_binding(sid), "owner": None, "recovering": False,
+                        "phase": "ACTIVE", "reason": "EXPLICIT_START", "attempts": 0,
+                        "next_retry": 0.0, "started": self.clock()}
+                token = object()
+                self._pending_tokens[sid] = token
+                prepared = True if prepared_by_preflight else adapter.prepare(sid)
+                if not self._pending_current(sid, token, intent):
+                    continue
+                if not (prepared is True or isinstance(prepared, dict) and prepared.get("started") is True):
+                    reason = prepared.get("reason") if isinstance(prepared, dict) else None
+                    self._blocked[sid] = (reason if isinstance(reason, str)
+                        and re.fullmatch(r"[A-Z][A-Z0-9_]{0,95}", reason) else "PREFLIGHT_REJECTED")
+                    self._cancel_intent(sid, "RECOVERY_RETRY_FAILED")
+                    self._pending_tokens.pop(sid, None)
+                    continue
+                self._pending[sid] = self.clock()
+            except Exception:
+                if token is None or self._pending_current(sid, token, intent):
+                    self._cancel_intent(sid, "RECOVERY_RETRY_FAILED")
+                    self._pending_tokens.pop(sid, None)
+                    self._blocked[sid] = "PREFLIGHT_FAILED"
+        return self.tick()
+
+    def pause(self, session_ids=None):
+        cancel = getattr(self.host, "_cancel_pilot_once", None)
+        if callable(cancel):
+            cancel()
+        ids = tuple(self._targets) if session_ids is None else ReceptionFleet._ids(session_ids)
+        for sid in ids:
+            self._page_resumes.pop(sid, None)
+            self._receipt_resume_permits.pop(sid, None)
+            self._pending_receipt_resumes.pop(sid, None)
+            self._cancel_intent(sid, "OFF", phase="OFF")
+            self._pending_tokens.pop(sid, None)
+            was_pending = sid in self._pending
+            was_preflight = sid in self._preflights or sid in self._preflight_prepared
+            self._preflights.pop(sid, None)
+            self._preflight_prepared.discard(sid)
+            self._preflight_states.pop(sid, None)
+            pending_stop_unknown = self._blocked.get(sid) == "STOP_UNVERIFIED"
+            self._pending.pop(sid, None)
+            self._blocked.pop(sid, None)
+            self._restore_at.pop(sid, None)
+            # Explicit user pause marks the store so the self-heal scan never
+            # re-admits it (metadata() may re-add it to _targets on query).
+            self._explicit_pause.add(sid)
+            self._ever_enabled.discard(sid)
+            if was_pending or was_preflight or pending_stop_unknown:
+                self._stop_pending(sid)
+        self.fleet.disable(ids)
+        # A fault-paused entry is already stopped, so fleet.disable() does not
+        # revisit it. Persist a subsequent user pause without overriding a
+        # newer, synchronously re-entered explicit start. During disposal keep
+        # the existing shutdown behavior; pilot state retains its own policy.
+        if not self._disposed:
+            for sid in ids:
+                if sid not in self._explicit_pause:
+                    continue
+                try:
+                    record = self.host.registry.get(sid)
+                    if (type(record) is dict and record.get("auto_reply_enabled") is True
+                            and not _pilot_active(self.host, sid)):
+                        self.host.registry.set_reply_policy(sid, auto_reply_enabled=False)
+                except Exception:
+                    # Preference persistence is unverified. This does not by
+                    # itself mean the backend stop failed.
+                    self._blocked[sid] = "STOP_UNVERIFIED"
+        return self._publish()
+
+    def _persist_explicit_pause(self):
+        """Remember the operator's own pauses so a relaunch keeps them.
+
+        Only set_enabled() calls this: internal pauses (logout, shop removal,
+        disposal) must not stop a shop again after the next launch.
+        """
+        sids = set(self._explicit_pause)
+        try:
+            known = {record["session_id"] for record in self.host.registry.list_sessions()}
+            if known:
+                sids = {sid for sid in sids if sid in known}
+        except Exception:
+            pass
+        _write_explicit_pause(sids, getattr(self.host, "registry", None))
+
+    def _stop_pending(self, sid):
+        try:
+            record = self.host.registry.get(sid) or {}
+            adapter = self.adapters.get(record.get("platform"))
+            if adapter is None:
+                return
+            adapter.set_enabled(sid, False)
+            state = adapter.metadata(sid)
+            if (state.get("enabled") is not False or state.get("unverified_dispatch") is True
+                    or state.get("stop_unverified") is True
+                    or ("cleanup_ok" in state and state["cleanup_ok"] is not True)):
+                raise RuntimeError("stop_unverified")
+            self._blocked.pop(sid, None)
+        except Exception:
+            self._blocked[sid] = "STOP_UNVERIFIED"
+
+    def _settle_pending_stop(self, sid):
+        """Clear a STOP_UNVERIFIED block once the backend confirms a clean stop.
+
+        _stop_pending() re-issues the stop, which also rewrites the operator's
+        saved preference, so the self-heal scan cannot simply call it again.
+        This applies the same acceptance test to a fresh read instead: a stop
+        whose confirmation only arrived a moment later no longer blocks the shop
+        for the rest of the process, which is what made a restart the only cure.
+        """
+        try:
+            record = self.host.registry.get(sid) or {}
+            adapter = self.adapters.get(record.get("platform"))
+            if adapter is None:
+                return False
+            state = adapter.metadata(sid)
+            if (state.get("enabled") is not False or state.get("unverified_dispatch") is True
+                    or state.get("stop_unverified") is True
+                    or ("cleanup_ok" in state and state["cleanup_ok"] is not True)):
+                return False
+            self._blocked.pop(sid, None)
+            return True
+        except Exception:
+            return False
+
+    def start_on_launch(self):
+        """Admit untouched stores without overriding an earlier operator pause.
+
+        The shell schedules this after pages have loaded. A per-store switch,
+        AI settings edit or login change can pause a store during that delay;
+        only a subsequent explicit start may revoke that choice.
+        """
+        if self._disposed or self.host._disposed or os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
+            return self.metadata()
+        ids = tuple(record["session_id"] for record in self.host.registry.list_sessions()
+                    if record["session_id"] not in self._explicit_pause)
+        if not ids:
+            return self.metadata()
+        self._restore_launch_policy(ids)
+        self._admit_sequentially(ids)
+        return self.metadata()
+
+    def _restore_launch_policy(self, ids):
+        """Clear a safety pause that outlived the condition that caused it.
+
+        pause() records auto_reply_enabled=False in the registry and the store
+        runtime honours that policy, so re-admitting alone would leave the shop
+        silently off until someone clicks it -- which is what made a restart
+        look like the only fix. A restart is the remedy, so restore the policy
+        here. Stores the operator actually stopped never reach this point: they
+        are filtered out above by the pause that survives a restart.
+        """
+        for sid in ids:
+            try:
+                if (self.host.registry.get(sid) or {}).get("auto_reply_enabled") is True:
+                    continue
+                self.host.registry.set_reply_policy(sid, auto_reply_enabled=True)
+            except Exception:
+                # Admission must still proceed; the store guard and the probe
+                # path remain the authority on whether the shop really starts.
+                pass
+
+    # A single page probe measures 5-7s (see pending_scan_probe timeout and
+    # late_callback in logs/app.log). Admitting stores closer together than
+    # that lets a later request pre-empt an earlier one that already injected
+    # its script; the pre-empted store is then marked receive-unverified, a
+    # process-level mark with no clearing path. Keep the interval well clear
+    # of the measured probe duration.
+    _ADMIT_INTERVAL_MS = 25000
+
+    def _admit_sequentially(self, ids):
+        """Admit one store per interval instead of every store at once."""
+        remaining = list(ids)
+        timer = QTimer(self)
+        timer.setInterval(self._ADMIT_INTERVAL_MS)
+
+        def step():
+            if self._disposed or self.host._disposed or not remaining:
+                timer.stop()
+                timer.deleteLater()
+                return
+            self.start((remaining.pop(0),))
+
+        timer.timeout.connect(step)
+        timer.start()
+        step()  # First store now; the timer spaces out the rest.
+
+    def capture_receipt_resume_permit(self, sid):
+        """Retain this run's explicit reception intent, never a saved switch."""
+        if self._disposed or self.host._disposed or sid in self._explicit_pause:
+            return None
+        record = self.host.registry.get(sid) or {}
+        if (record.get("platform") != "pinduoduo" or record.get("identity_verified") is not True
+                or sid not in self._targets or sid not in self._ever_enabled
+                or record.get("auto_reply_enabled") is not True or record.get("ai_enabled") is not True):
+            return None
+        state = self.fleet.metadata([sid])["stores"][sid]
+        binding, owner = self._binding(sid), self._owner_signature(sid)
+        if state.get("requested") is not True or binding is None or owner is None:
+            return None
+        permit = {"binding": binding, "owner": owner}
+        self._receipt_resume_permits[sid] = permit
+        return permit
+
+    def _receipt_confirmed(self, sid, payload):
+        """Only a correlated late receipt may release a delivery-only stop."""
+        if self._disposed or self.host._disposed or type(payload) is not dict:
+            return False
+        waiting = self._pending_receipt_resumes.pop(sid, None)
+        deadline = waiting[1] if waiting is not None and waiting[0] is payload else self.clock() + self.timeout
+        if self.clock() >= deadline:
+            return False
+        permit = self._receipt_resume_permits.get(sid)
+        def unchanged():
+            if (permit is None or self._receipt_resume_permits.get(sid) is not permit
+                    or payload.get("resume_permit") is not permit or payload.get("status") != "CONFIRMED"
+                    or sid in self._explicit_pause or sid not in self._targets or sid not in self._ever_enabled
+                    or sid in getattr(self.host, "_deleting_sessions", ())):
+                return False
+            record = self.host.registry.get(sid) or {}
+            owner = self._owner_signature(sid)
+            return (record.get("platform") == "pinduoduo" and record.get("identity_verified") is True
+                and record.get("ai_enabled") is True and record.get("shop_id") == payload.get("shop_id")
+                and record.get("user_id") == payload.get("operator_id")
+                and self._binding(sid) == permit["binding"] and owner is not None
+                and all(owner[i] is permit["owner"][i] for i in range(3))
+                and owner[3:] == permit["owner"][3:])
+        if not unchanged():
+            return False
+        state = self.fleet.metadata([sid])["stores"][sid]
+        if state.get("phase") != "STOP_UNVERIFIED" or state.get("reason") != "DELIVERY_UNVERIFIED":
+            return False
+        try:
+            stopped = self.host.auto_controller.shutdown_state(sid)
+            source = self._source_metadata(sid)
+            backend = self.adapters["pinduoduo"].metadata(sid)
+            if (self.host.auto_controller.has_unverified_dispatch(sid) is True
+                    or any(stopped.get(k) is not False for k in ("enabled", "pending", "in_flight", "unverified_dispatch"))
+                    or backend.get("enabled") is not False or backend.get("unverified_dispatch") is True
+                    or backend.get("stop_unverified") is True or backend.get("in_flight") not in (False, 0)
+                    or source.get("cleanup_done") is not True or source.get("cleanup_confirmed") is not True):
+                # The receipt is emitted once. Cleanup may complete on a later
+                # timer turn, so retain only this run's proof, never a new send.
+                # Every retry repeats ownership/manual-pause checks above.
+                if unchanged() and self.clock() < deadline:
+                    self._pending_receipt_resumes[sid] = (payload, deadline)
+                return False
+            # Metadata callbacks may synchronously re-enter an explicit start
+            # or pause. An old receipt must not stop that newer lifecycle.
+            current = self.fleet.metadata([sid])["stores"][sid]
+            if (not unchanged() or current.get("phase") != "STOP_UNVERIFIED"
+                    or current.get("reason") != "DELIVERY_UNVERIFIED"):
+                return False
+            self.fleet.disable([sid])
+            cleaned = self.fleet.metadata([sid])["stores"][sid]
+            if not unchanged() or cleaned.get("cleanup_ok") is not True or cleaned.get("stop_unverified") is True:
+                return False
+            if self._blocked.get(sid) == "STOP_UNVERIFIED":
+                self._blocked.pop(sid, None)
+            self.start([sid])
+            return True
+        except Exception:
+            return False
+
+    def set_enabled(self, sid, enabled):
+        """One explicit UI switch; backend adapter callbacks stay lower-level."""
+        if type(enabled) is not bool:
+            raise ValueError("fleet_boolean_required")
+        ReceptionFleet._ids([sid])
+        if enabled and os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
+            return self.store_metadata(sid)
+        (self.start if enabled else self.pause)([sid])
+        # Only this switch is an operator choice, so only it may record a pause
+        # that outlives the process -- and only it may revoke one.
+        self._persist_explicit_pause()
+        return self.store_metadata(sid)
+
+    def desired(self, sid):
+        if sid in self._page_resumes:
+            return True
+        pdd = self._pdd_intents.get(sid)
+        if pdd is not None:
+            return pdd["desired"] is True
+        intent = self._intents.get(sid)
+        if intent is not None:
+            return intent["desired"] is True
+        state = self.fleet.metadata([sid])["stores"][sid]
+        return sid in self._pending or state.get("requested") is True
+
+    def capture_page_resume(self, sid, *, identity_timeout=False):
+        """Remember an idle live Douyin run before the host invalidates its page.
+
+        This grants no send permission. A new native document and the normal
+        fleet admission must independently verify the same account again.
+        """
+        if sid in self._page_resumes:
+            return False  # Redirects must not extend the original deadline.
+        try:
+            record = self.host.registry.get(sid) or {}
+            state = self.fleet.metadata([sid])["stores"][sid]
+            shutdown = self.host.auto_controller.shutdown_state(sid)
+            if (self._disposed or self.host._disposed or sid in self._explicit_pause
+                    or sid in getattr(self.host, "_deleting_sessions", ())
+                    or record.get("platform") != "douyin" or record.get("ai_enabled") is not True
+                    or record.get("auto_reply_enabled") is not True
+                    or state.get("requested") is not True or state.get("ready") is not True
+                    or state.get("stop_unverified") is True or state.get("dispatch_pending") is True
+                    or self.host.account_states.get(sid) != "verified"
+                    or any(shutdown.get(k) is not False for k in ("pending", "in_flight", "unverified_dispatch"))):
+                return False
+            scope, _ = self.host.store_source.current_scope(sid)
+            document = scope.document_epoch.partition(":")[2]
+            binding, owner = self._binding(sid), self._owner_signature(sid)
+            if scope.platform != "douyin" or not document or binding is None or owner is None:
+                return False
+            self._page_resumes[sid] = dict(binding=binding, owner=owner, document=document,
+                                          deadline=self.clock() + 120.0, identity_timeout=identity_timeout is True,
+                                          identity_refreshed=False)
+            self._cancel_intent(sid, "PAGE_RELOADING", phase="PREPARING")
+            self.fleet.pause_runtime([sid])
+            return sid in self._page_resumes
+        except Exception:
+            return False
+
+    def identity_probe_verified(self, sid):
+        """A fresh successful probe, never the saved identity, releases waiting."""
+        permit = self._page_resumes.get(sid)
+        if permit is not None and permit.get('identity_timeout') is True:
+            permit['identity_refreshed'] = True
+
+    def _tick_page_resumes(self):
+        for sid, permit in tuple(self._page_resumes.items()):
+            def current():
+                return (self._page_resumes.get(sid) is permit and not self._disposed
+                    and not self.host._disposed and sid not in self._explicit_pause
+                    and sid not in getattr(self.host, "_deleting_sessions", ()))
+            try:
+                record = self.host.registry.get(sid) or {}
+                owner = self._owner_signature(sid)
+                account = self.host.account_states.get(sid)
+                if (not current() or self.clock() >= permit["deadline"]
+                        or self._binding(sid) != permit["binding"] or record.get("ai_enabled") is not True
+                        or owner is None or any(owner[i] is not permit["owner"][i] for i in range(3))
+                        or account in {"mismatch", "expired", "auth_failed", "login_expired", "failed"}):
+                    self._page_resumes.pop(sid, None)
+                    continue
+                shutdown = self.host.auto_controller.shutdown_state(sid)
+                backend = self.adapters["douyin"].metadata(sid)
+                identity_timeout = permit.get('identity_timeout') is True
+                if identity_timeout and owner[3:] != permit['owner'][3:]:
+                    self._page_resumes.pop(sid, None)
+                    continue
+                if (shutdown.get("unverified_dispatch") is not False
+                        or backend.get("unverified_dispatch") is not False
+                        or backend.get("stop_unverified") is True):
+                    self._page_resumes.pop(sid, None)
+                    continue
+                if (account != "verified" or self.host.page_states.get(sid, (None,))[0] != "ready"
+                        or (not permit.get('identity_refreshed') if identity_timeout else
+                            any(owner[i] <= permit["owner"][i] for i in (3, 4)))
+                        or any(shutdown.get(k) is not False for k in ("enabled", "pending", "in_flight"))
+                        or backend.get("enabled") is not False or backend.get("in_flight") not in (False, 0)
+                        or self._source_metadata(sid).get("ready") is not True):
+                    continue
+                scope, _ = self.host.store_source.current_scope(sid)
+                document = scope.document_epoch.partition(":")[2]
+                if (not document or (document != permit['document'] if identity_timeout else document == permit['document'])
+                        or scope.platform != "douyin"
+                        or (scope.shop_id, scope.operator_id) != permit["binding"][2:4]):
+                    continue
+                # Source probes may synchronously invoke pause/delete callbacks.
+                if (not current() or self._binding(sid) != permit["binding"]
+                        or self._owner_signature(sid) != owner):
+                    continue
+                self._page_resumes.pop(sid, None)
+                self.start([sid])
+            except Exception:
+                # A still-loading page has no current_scope. Keep the bounded
+                # intent; never turn a failed read into permission to start.
+                continue
+
+    def _binding(self, sid):
+        record = self.host.registry.get(sid) or {}
+        try:
+            identity = ReceptionFleet._identity(record)
+        except (KeyError, ValueError):
+            return None
+        profile = record.get("profile_dir")
+        if (record.get("session_id") != sid or identity[0] not in {"douyin", "pinduoduo"}
+                or type(profile) is not str or not profile or profile.strip() != profile
+                or any(ord(char) < 32 for char in profile)):
+            return None
+        return (sid, *identity, profile)
+
+    def _owner_signature(self, sid):
+        # These are local objects/epochs, not a new browser or platform probe.
+        try:
+            browser = self.host.browsers[sid]
+            page, profile = browser.view.page(), browser.profile
+            identity_epoch = self.host._identity_epochs[sid]
+            controller_epoch = self.host.auto_controller._epochs[sid]
+            if type(identity_epoch) is not int or type(controller_epoch) is not int:
+                return None
+            return (browser, page, profile, identity_epoch, controller_epoch)
+        except (AttributeError, KeyError, RuntimeError):
+            return None
+
+    def _source_metadata(self, sid):
+        try:
+            value = self.host.store_source.metadata(sid)
+            return value if type(value) is dict else {}
+        except Exception:
+            return {}
+
+    def _retirement(self, sid):
+        source = self._source_metadata(sid)
+        try:
+            row = source["ownership_diagnostics"]["last_active_retire"]
+            cause = row["observer_context_retire"]
+            sequence = cause["retire_sequence"]
+            if type(sequence) is not int or not 0 < sequence <= 1000000000:
+                return None
+            return row, cause, sequence
+        except (KeyError, TypeError):
+            return None
+
+    def _startup_retry(self, sid):
+        proof = self._source_metadata(sid).get("startup_retry")
+        if (type(proof) is not dict or type(proof.get("schema_version")) is not int
+                or proof["schema_version"] != 1 or type(proof.get("generation")) is not int
+                or not 0 < proof["generation"] <= 1000000000
+                or type(proof.get("run_key")) is not str
+                or re.fullmatch(r"[a-f0-9]{32}", proof["run_key"]) is None):
+            return None, False
+        return ((proof["generation"], proof["run_key"]),
+                proof.get("cache_rejected_before_baseline") is True)
+
+    def _new_intent(self, sid, binding):
+        self._intent_generation += 1
+        retirement = self._retirement(sid)
+        intent = {"desired": True, "generation": self._intent_generation, "binding": binding,
+            "admitted": False, "owner": None, "recovering": False, "phase": "ACTIVE", "reason": "EXPLICIT_START",
+            "retire_sequence": retirement[2] if retirement else 0, "attempts": 0, "next_retry": 0.0,
+            "startup_run": None, "startup_cache_recovery": False}
+        self._intents[sid] = intent
+        return intent
+
+    def _cancel_intent(self, sid, reason, *, phase="BLOCKED"):
+        pdd = self._pdd_intents.get(sid)
+        if pdd is not None:
+            pdd.update(desired=False, recovering=False, phase=phase, reason=reason)
+        intent = self._intents.get(sid)
+        if intent is not None:
+            self._intent_generation += 1
+            intent.update(desired=False, generation=self._intent_generation, recovering=False,
+                          phase=phase, reason=reason, next_retry=0.0)
+        self._pending_tokens.pop(sid, None)
+
+    def _pdd_binding(self, sid):
+        record = self.host.registry.get(sid) or {}
+        ref = record.get("legacy_account")
+        if (record.get("session_id") != sid or record.get("platform") != "pinduoduo"
+                or type(ref) is not dict or ref.get("channel_name") != "pinduoduo"
+                or any(type(ref.get(k)) is not str or not ref[k] or ref[k].strip() != ref[k]
+                       for k in ("shop_id", "user_id"))):
+            return None
+        return ("pinduoduo", ref["shop_id"], ref["user_id"])
+
+    def _pdd_current(self, sid, intent):
+        record = self.host.registry.get(sid) or {}
+        valid = (not self._disposed and not self.host._disposed
+            and self._pdd_intents.get(sid) is intent and intent["desired"] is True
+            and sid not in getattr(self.host, "_deleting_sessions", ())
+            and intent["binding"] is not None and self._pdd_binding(sid) == intent["binding"]
+            and (not intent["admitted"] or record.get("ai_enabled") is True
+                 and record.get("auto_reply_enabled") is True))
+        return (valid and not self._disposed and not self.host._disposed
+                and self._pdd_intents.get(sid) is intent and intent["desired"] is True
+                and sid not in getattr(self.host, "_deleting_sessions", ()))
+
+    @staticmethod
+    def _pdd_same_owner(before, after):
+        return (type(before) is tuple and type(after) is tuple and len(before) == len(after) == 6
+                and all(a is b for a, b in zip(before, after)))
+
+    def _pdd_enable_guard(self, sid, snapshot):
+        intent = self._pdd_intents.get(sid)
+        if intent is None or not self._pdd_current(sid, intent) or type(snapshot) is not dict:
+            return False
+        record = self.host.registry.get(sid) or {}
+        if (snapshot.get("canonical") != intent["binding"] or snapshot.get("mws_continuous") is not True
+                or snapshot.get("ready") is not True or snapshot.get("idle") is not True
+                or snapshot.get("terminal") is True or snapshot.get("in_flight") is True
+                or snapshot.get("unverified_dispatch") is True
+                or record.get("auto_reply_enabled") is not True or record.get("ai_enabled") is not True):
+            return False
+        if intent["admitted"]:
+            if (not self._pdd_same_owner(intent["owner"], snapshot.get("owner"))
+                    or snapshot.get("mws_socket") is not intent["mws_socket"]
+                    or snapshot.get("mws_epoch") != intent["mws_epoch"]):
+                return False
+            if intent["recovering"]:
+                if (snapshot.get("loss_reason") not in PDD_TRANSIENT_RETIRE_REASONS
+                        or snapshot.get("titan_epoch", 0) <= intent["titan_epoch"]
+                        or snapshot.get("loss_sequence", 0) <= intent["loss_sequence"]
+                        or snapshot.get("retired_closed") is not True):
+                    return False
+            elif (snapshot.get("titan_epoch") != intent["titan_epoch"]
+                  or snapshot.get("loss_sequence") != intent["loss_sequence"]):
+                return False
+        return self._pdd_current(sid, intent)
+
+    def _pdd_admitted(self, sid):
+        intent = self._pdd_intents.get(sid)
+        if intent is None or not self._pdd_current(sid, intent):
+            return
+        snapshot = self.pdd.recovery_snapshot(sid)
+        if not self._pdd_current(sid, intent) or type(snapshot) is not dict:
+            return
+        if snapshot.get("enabled") is not True or snapshot.get("ready") is not True:
+            return
+        intent.update(admitted=True, owner=snapshot["owner"], mws_socket=snapshot["mws_socket"],
+            mws_epoch=snapshot["mws_epoch"], titan_epoch=snapshot["titan_epoch"],
+            loss_sequence=snapshot["loss_sequence"], recovering=False, phase="ACTIVE", reason="BACKEND_READY")
+
+    def _reject_pdd(self, sid, reason, expected=None):
+        intent = self._pdd_intents.get(sid)
+        if (intent is None or intent["desired"] is not True
+                or expected is not None and intent is not expected):
+            return
+        self._cancel_intent(sid, reason)
+        self._pending.pop(sid, None)
+        self.fleet.disable([sid])
+
+    def _tick_pdd_recovery(self):
+        for sid, intent in tuple(self._pdd_intents.items()):
+            try:
+                self._tick_pdd_one(sid, intent)
+            except Exception:
+                self._reject_pdd(sid, "RECOVERY_BACKEND_STOPPED", intent)
+
+    def _tick_pdd_one(self, sid, intent):
+            if intent["desired"] is not True or not intent["admitted"]:
+                return
+            if not self._pdd_current(sid, intent):
+                self._reject_pdd(sid, "RECOVERY_BINDING_CHANGED", intent)
+                return
+            snapshot = self.pdd.recovery_snapshot(sid)
+            if not self._pdd_current(sid, intent):
+                self._reject_pdd(sid, "RECOVERY_BINDING_CHANGED", intent)
+                return
+            state = self.fleet.metadata([sid])["stores"][sid]
+            if (type(snapshot) is not dict or not self._pdd_same_owner(intent["owner"], snapshot.get("owner"))
+                    or snapshot.get("canonical") != intent["binding"]
+                    or snapshot.get("mws_socket") is not intent["mws_socket"]
+                    or snapshot.get("mws_epoch") != intent["mws_epoch"]):
+                self._reject_pdd(sid, "RECOVERY_BINDING_CHANGED", intent)
+            elif (state.get("stop_unverified") is True or snapshot.get("unverified_dispatch") is True):
+                self._reject_pdd(sid, "RECOVERY_STOP_UNVERIFIED", intent)
+            elif snapshot.get("mws_continuous") is not True or snapshot.get("terminal") is True:
+                self._reject_pdd(sid, "RECOVERY_IDENTITY_REJECTED", intent)
+            elif state.get("requested") is True and snapshot.get("enabled") is True:
+                intent.update(phase="ACTIVE", reason="BACKEND_READY")
+            elif snapshot.get("in_flight") is True:
+                self._reject_pdd(sid, "RECOVERY_STOP_UNVERIFIED", intent)
+            elif snapshot.get("loss_sequence", 0) <= intent["loss_sequence"]:
+                if snapshot.get("ready") is False and state.get("reason") == "SOURCE_OR_PAGE_NOT_READY":
+                    if not intent["recovering"]:
+                        intent.update(recovering=True, started=self.clock())
+                    intent.update(phase="WAIT_PROOF", reason="WAIT_PROOF")
+                    if self.clock() - intent["started"] >= self.timeout:
+                        self._reject_pdd(sid, "RECOVERY_CAUSE_REJECTED", intent)
+                else:
+                    self._reject_pdd(sid, "RECOVERY_CAUSE_REJECTED", intent)
+            elif snapshot.get("loss_reason") not in PDD_TRANSIENT_RETIRE_REASONS:
+                self._reject_pdd(sid, "RECOVERY_CAUSE_REJECTED", intent)
+            else:
+                if not intent["recovering"]:
+                    intent.update(recovering=True, started=self.clock())
+                intent.update(phase="WAIT_PROOF", reason=snapshot["loss_reason"])
+                if self.clock() - intent["started"] >= self.timeout:
+                    self._reject_pdd(sid, "RECOVERY_CLEANUP_UNCONFIRMED", intent)
+                elif self._pdd_enable_guard(sid, snapshot):
+                    if self._store_guard(sid):
+                        self._reject_pdd(sid, "RECOVERY_STOP_UNVERIFIED", intent)
+                        return
+                    intent["attempts"] = min(1000000, intent["attempts"] + 1)
+                    admitted = self.fleet.enable([sid])["stores"][sid]
+                    if self._pdd_current(sid, intent):
+                        if admitted.get("requested") is True:
+                            self._pdd_admitted(sid)
+                        else:
+                            self._reject_pdd(sid, "RECOVERY_RETRY_FAILED", intent)
+
+    def _pending_current(self, sid, token, intent):
+        return (not self._disposed and not self.host._disposed
+            and token is not None and self._pending_tokens.get(sid) is token
+            and (sid not in self._pdd_intents or self._pdd_current(sid, self._pdd_intents[sid]))
+            and (intent is None or self._intents.get(sid) is intent and intent["desired"] is True))
+
+    def _recheck_intent(self, sid, intent):
+        """A synchronous proof/backend callback may revoke this generation."""
+        def current():
+            return (not self._disposed and not self.host._disposed
+                and self._intents.get(sid) is intent and intent["desired"] is True)
+        if not current():
+            return False
+        invalid = self._intent_valid(sid, intent)
+        if not current():
+            return False
+        if invalid:
+            self._reject_intent(sid, invalid)
+            return False
+        return True
+
+    def _desired_conflict(self, sid, binding):
+        if binding is None:
+            return ""
+        for other_sid, other in self._intents.items():
+            held = other["binding"]
+            if other_sid != sid and other["desired"] is True and held and held[1:3] == binding[1:3]:
+                return "DUPLICATE_ACCOUNT" if held[1:4] == binding[1:4] else "SHOP_ALREADY_ACTIVE"
+        return ""
+
+    def _intent_valid(self, sid, intent):
+        record = self.host.registry.get(sid) or {}
+        if sid in getattr(self.host, "_deleting_sessions", ()):
+            return "SHOP_REMOVAL_PENDING"
+        if intent["binding"] is not None and self._binding(sid) != intent["binding"]:
+            return "RECOVERY_BINDING_CHANGED"
+        if intent["admitted"] and record.get("ai_enabled") is not True:
+            return "RECOVERY_BACKEND_STOPPED"
+        if intent["admitted"] and intent["owner"] is not None:
+            owner, current = intent["owner"], self._owner_signature(sid)
+            if (current is None or any(current[index] is not owner[index] for index in range(3))
+                    or current[3:] != owner[3:]):
+                return "RECOVERY_BINDING_CHANGED"
+        account = getattr(self.host, "account_states", {}).get(sid)
+        if account in {"mismatch", "expired", "auth_failed", "login_expired", "failed"}:
+            return "RECOVERY_IDENTITY_REJECTED"
+        return ""
+
+    def _recovery_proof(self, sid):
+        """Stopping a sender is insufficient: both old actors must be disposed."""
+        source = self._source_metadata(sid)
+        try:
+            state = self.host.auto_controller.shutdown_state(sid)
+            runtime = self.adapters["douyin"].metadata(sid)
+        except Exception:
+            return "WAIT_PROOF"
+        if (type(state) is not dict or runtime.get("unverified_dispatch") is True
+                or runtime.get("stop_unverified") is True
+                or state.get("unverified_dispatch") is not False):
+            return "RECOVERY_STOP_UNVERIFIED"
+        if any(source.get(done) is True and source.get(confirmed) is not True for done, confirmed in
+               (("cleanup_done", "cleanup_confirmed"), ("binary_cleanup_done", "binary_cleanup_confirmed"))):
+            return "RECOVERY_CLEANUP_UNCONFIRMED"
+        if (any(state.get(key) is not False for key in ("enabled", "pending", "in_flight"))
+                or runtime.get("enabled") is not False
+                or not (runtime.get("in_flight") is False or type(runtime.get("in_flight")) is int
+                        and runtime["in_flight"] == 0)):
+            return "WAIT_CLEANUP"
+        if not all(source.get(key) is True for key in ("cleanup_done", "cleanup_confirmed",
+                "binary_cleanup_done", "binary_cleanup_confirmed")):
+            return "WAIT_CLEANUP"
+        return ""
+
+    def _retry_later(self, sid, intent):
+        self._pending.pop(sid, None)
+        self._pending_tokens.pop(sid, None)
+        intent.update(recovering=True, phase="RETRY_WAIT", reason="RECOVERY_RETRY_FAILED",
+            next_retry=self.clock() + min(30, 2 ** min(5, intent["attempts"] + 1)))
+
+    def _reject_intent(self, sid, reason):
+        self._cancel_intent(sid, reason)
+        if sid in self._pending:
+            self._pending.pop(sid, None)
+            self._stop_pending(sid)
+        self.fleet.disable([sid])
+
+    def _tick_recovery(self):
+        for sid, intent in tuple(self._intents.items()):
+            if not self._recheck_intent(sid, intent):
+                continue
+            if not intent["admitted"] or sid in self._pending:
+                continue
+            try:
+                backend = self.adapters["douyin"].metadata(sid)
+            except Exception:
+                if self._recheck_intent(sid, intent):
+                    self._reject_intent(sid, "RECOVERY_BACKEND_STOPPED")
+                continue
+            if not self._recheck_intent(sid, intent):
+                continue
+            state = self.fleet.metadata([sid])["stores"][sid]
+            confirmation_pending = (state.get("requested") is True and backend.get("enabled") is True
+                and backend.get("dispatch_pending") is True)
+            if (state.get("stop_unverified") is True or self._blocked.get(sid) == "STOP_UNVERIFIED"
+                    or backend.get("unverified_dispatch") is True and not confirmation_pending
+                    or backend.get("stop_unverified") is True):
+                self._reject_intent(sid, "RECOVERY_STOP_UNVERIFIED")
+                continue
+            if state.get("requested") is True and backend.get("enabled") is True:
+                if backend.get("ready") is True:
+                    intent.update(recovering=False, phase="ACTIVE", reason="BACKEND_READY",
+                                  startup_cache_recovery=False)
+                else:
+                    # Admission reserves a run; only its fresh baseline makes
+                    # recovery complete. A reconnect can fail during STARTING.
+                    intent.update(phase="PREPARING", reason="BACKEND_BASELINE_PENDING")
+                continue
+            startup_run, startup_rejected = self._startup_retry(sid)
+            if not self._recheck_intent(sid, intent):
+                continue
+            startup_allowed = bool(intent["binding"] and intent["owner"] is not None
+                and startup_run is not None and startup_run == intent.get("startup_run") and startup_rejected)
+            if (intent.get("startup_cache_recovery") and (not startup_allowed
+                    or backend.get("phase") != "PAUSED" or backend.get("reason") != "SOURCE_NOT_READY")):
+                self._reject_intent(sid, "RECOVERY_CAUSE_REJECTED")
+                continue
+            if not intent["recovering"]:
+                retirement = self._retirement(sid)
+                if not self._recheck_intent(sid, intent):
+                    continue
+                valid_cause = bool(intent["binding"] and intent["owner"] is not None
+                    and retirement and retirement[2] > intent["retire_sequence"])
+                if valid_cause:
+                    row, cause, sequence = retirement
+                    valid_cause = (row.get("run_active") is True and row.get("run_acknowledged") is True
+                        and row.get("proof_failure") == "CONTEXT_MISSING"
+                        and cause.get("schema_version") == 1 and cause.get("reason") in TRANSIENT_RETIRE_REASONS
+                        and all(cause.get(key) is True for key in ("lease_present", "core_lease_same",
+                            "owner_epoch_same", "document_epoch_same", "core_owner_epoch_same", "core_document_epoch_same")))
+                if (backend.get("phase") != "PAUSED" or backend.get("reason") != "SOURCE_NOT_READY"
+                        or not (valid_cause or startup_allowed)):
+                    self._reject_intent(sid, "RECOVERY_CAUSE_REJECTED" if backend.get("reason") == "SOURCE_NOT_READY"
+                                        else "RECOVERY_BACKEND_STOPPED")
+                    continue
+                intent.update(recovering=True, phase="WAIT_CLEANUP",
+                    reason=cause["reason"] if valid_cause else "START_CACHE_NOT_READY",
+                    startup_cache_recovery=not valid_cause,
+                    retire_sequence=sequence if valid_cause else intent["retire_sequence"],
+                    next_retry=self.clock() + 2.0)
+            proof = self._recovery_proof(sid)
+            if not self._recheck_intent(sid, intent):
+                continue
+            if proof.startswith("RECOVERY_"):
+                self._reject_intent(sid, proof)
+                continue
+            if proof:
+                intent.update(phase=proof, reason=proof)
+                continue
+            if self.clock() < intent["next_retry"]:
+                intent.update(phase="RETRY_WAIT", reason="RETRY_WAIT")
+                continue
+            intent.update(phase="PREPARING", reason="RECONNECT_PREPARING", attempts=min(1000000, intent["attempts"] + 1))
+            token = object()
+            self._pending_tokens[sid] = token
+            try:
+                prepared = self.adapters["douyin"].prepare(sid)
+                if not self._pending_current(sid, token, intent) or not self._recheck_intent(sid, intent):
+                    continue
+                if not (prepared is True or type(prepared) is dict and prepared.get("started") is True):
+                    self._retry_later(sid, intent)
+                    continue
+                self._pending[sid] = self.clock()
+            except Exception:
+                if self._pending_current(sid, token, intent):
+                    self._retry_later(sid, intent)
+
+    def tick(self):
+        if self._disposed or self.host._disposed:
+            return self.metadata()
+        for sid, (payload, _deadline) in tuple(self._pending_receipt_resumes.items()):
+            self._receipt_confirmed(sid, payload)
+        self._tick_page_resumes()
+        self._tick_restore()
+        for sid, started in tuple(self._pending.items()):
+            token = self._pending_tokens.get(sid)
+            intent = self._intents.get(sid)
+            try:
+                if intent is not None:
+                    invalid = self._intent_valid(sid, intent)
+                    if invalid:
+                        self._reject_intent(sid, invalid)
+                        continue
+                record = self.host.registry.get(sid) or {}
+                adapter = self.adapters[record["platform"]]
+                probe = adapter.inspect(sid)
+                if not self._pending_current(sid, token, intent):
+                    continue
+                if intent is not None:
+                    invalid = self._intent_valid(sid, intent)
+                    if invalid:
+                        self._reject_intent(sid, invalid)
+                        continue
+                _probe_ok = (probe.get("ready") is True and probe.get("identity_verified") is True
+                        and probe.get("can_send") is True)
+                if _probe_ok:
+                    reason = self._store_guard(sid)
+                    if reason:
+                        self._pending.pop(sid, None)
+                        self._pending_tokens.pop(sid, None)
+                        self._blocked[sid] = reason
+                        self._cancel_intent(sid, reason)
+                        continue
+                    if intent is not None:
+                        binding = self._binding(sid)
+                        if binding is None or intent["binding"] is not None and binding != intent["binding"]:
+                            # Legacy injected backends without a profile may
+                            # still start; they never gain automatic recovery.
+                            if intent["binding"] is not None:
+                                self._reject_intent(sid, "RECOVERY_BINDING_CHANGED")
+                                continue
+                        if intent["recovering"]:
+                            proof = self._recovery_proof(sid)
+                            if not self._pending_current(sid, token, intent) or not self._recheck_intent(sid, intent):
+                                continue
+                            if proof.startswith("RECOVERY_"):
+                                self._reject_intent(sid, proof)
+                                continue
+                            if proof:
+                                intent.update(phase=proof, reason=proof)
+                                continue
+                    previous = record.get("auto_reply_enabled") is True
+                    pilot = _pilot_active(self.host, sid)
+                    if pilot and (record.get("platform") != "douyin" or record.get("ai_enabled") is not True):
+                        self._blocked[sid] = "PILOT_AI_NOT_ENABLED"
+                        self._cancel_intent(sid, "PILOT_AI_NOT_ENABLED")
+                        self._pending.pop(sid, None)
+                        self._pending_tokens.pop(sid, None)
+                        continue
+                    if not pilot:
+                        self.host.registry.set_reply_policy(sid, auto_reply_enabled=True, ai_enabled=True)
+                    if (not self._pending_current(sid, token, intent)
+                            or intent is not None and not self._recheck_intent(sid, intent)):
+                        continue
+                    try:
+                        admitted = self.fleet.enable([sid])["stores"][sid]
+                        if (not self._pending_current(sid, token, intent)
+                                or intent is not None and not self._recheck_intent(sid, intent)):
+                            continue
+                        if admitted.get("requested") is not True:
+                            if not pilot:
+                                self.host.registry.set_reply_policy(sid, auto_reply_enabled=previous)
+                            self._pending.pop(sid, None)
+                            if (intent is not None and intent["recovering"]
+                                    and admitted.get("reason") == "BACKEND_ENABLE_FAILED"
+                                    and admitted.get("phase") == "PAUSED"
+                                    and admitted.get("stop_unverified") is not True
+                                    and self._recheck_intent(sid, intent)):
+                                # The original fleet has stopped this failed
+                                # enable. Keep explicit intent through backoff;
+                                # the next attempt still requires cleanup,
+                                # unchanged ownership and a fresh preflight.
+                                self._retry_later(sid, intent)
+                            else:
+                                self._cancel_intent(sid, "RECOVERY_RETRY_FAILED")
+                        else:
+                            # Admitted at least once: the self-heal scan may
+                            # restore this store after a transient source fault.
+                            self._ever_enabled.add(sid)
+                        if intent is not None:
+                            retirement = self._retirement(sid)
+                            if not self._recheck_intent(sid, intent):
+                                continue
+                            ready = admitted.get("ready") is True
+                            intent.update(admitted=True, recovering=intent["recovering"] and not ready,
+                                phase="ACTIVE" if ready else "PREPARING",
+                                reason="BACKEND_READY" if ready else "BACKEND_BASELINE_PENDING",
+                                binding=self._binding(sid), owner=self._owner_signature(sid),
+                                retire_sequence=retirement[2] if retirement else 0,
+                                startup_run=self._startup_retry(sid)[0])
+                        elif record.get("platform") == "pinduoduo":
+                            if sid in self._pdd_intents:
+                                # Legacy Titan admission remains intent-driven:
+                                # only the explicit pdd recovery intent may
+                                # complete admission here.
+                                self._pdd_admitted(sid)
+                            # Embedded-page mode has no pdd intent: the pending
+                            # entry stays and re-probes adapter.inspect(sid) on
+                            # every tick (identical to douyin) until the native
+                            # source reports ready/can_send, then enables above.
+                    except Exception:
+                        self.fleet.disable([sid])
+                        if not pilot:
+                            self.host.registry.set_reply_policy(sid, auto_reply_enabled=previous)
+                        raise
+                    finally:
+                        if self._pending_tokens.get(sid) is token:
+                            self._pending.pop(sid, None)
+                            self._pending_tokens.pop(sid, None)
+                elif adapter.metadata(sid).get("phase") in {"AUTH_EXPIRED", "AUTH_FAILED", "ERROR", "FAILED"}:
+                    self._pending.pop(sid, None)
+                    reason = adapter.metadata(sid).get("reason", "AUTH_OR_SOURCE_FAILED")
+                    self._cancel_intent(sid, "RECOVERY_IDENTITY_REJECTED")
+                    self._stop_pending(sid)
+                    self._blocked.setdefault(sid, reason if isinstance(reason, str)
+                        and re.fullmatch(r"[A-Z][A-Z0-9_]{0,95}", reason) else "AUTH_OR_SOURCE_FAILED")
+                elif self.clock() - started >= self.timeout:
+                    self._pending.pop(sid, None)
+                    self._stop_pending(sid)
+                    if intent is not None and intent["recovering"] and intent["desired"]:
+                        self._retry_later(sid, intent)
+                    else:
+                        # Initial startup timeout (e.g. douyin source still at
+                        # FRAME_BEFORE_CUT waiting for the first post-cut frame):
+                        # do NOT permanently block. Keep the sid in _targets and
+                        # add to _ever_enabled so _tick_restore retries every 30s
+                        # once the source/page becomes ready. A permanent block
+                        # here leaves the shop OFF until manual restart even
+                        # though the page is fully ready.
+                        self._ever_enabled.add(sid)
+                        self._restore_at[sid] = self.clock() + 30.0
+                        self._cancel_intent(sid, "STARTUP_WAIT_RETRY")
+            except Exception:
+                if not self._pending_current(sid, token, intent):
+                    continue
+                self._pending.pop(sid, None)
+                self._stop_pending(sid)
+                if intent is not None and intent["recovering"] and intent["desired"]:
+                    self._retry_later(sid, intent)
+                else:
+                    # Same reasoning as the startup timeout above: a raised
+                    # admission must not leave the store OFF with no way back.
+                    # A permanent block also skipped the self-heal scan, which
+                    # requires _ever_enabled, so only a restart could cure it.
+                    self._cancel_intent(sid, "RECOVERY_RETRY_FAILED")
+                    self._ever_enabled.add(sid)
+                    self._restore_at[sid] = self.clock() + 30.0
+        self._tick_preflights()
+        self.fleet.reconcile()
+        self._tick_pdd_recovery()
+        self._tick_recovery()
+        return self._publish()
+
+    def _tick_restore(self):
+        # Self-heal transient page/source faults that paused a still-wanted
+        # store. pause() discards _targets, so a store that the user explicitly
+        # stopped stays out; a transient source fault leaves it admitted. Once
+        # the native source is ready again (inspect passes) while the fleet no
+        # longer requests it, re-enter the normal pending admission exactly
+        # like start(): the probe-driven enable path re-arms the runtime and
+        # restores the saved reply policy. A cooldown prevents thrash loops.
+        for sid in tuple(self._targets):
+            if self._blocked.get(sid) == "STOP_UNVERIFIED":
+                # A blocked store is skipped below, so an unconfirmed stop kept
+                # the shop off until someone restarted the application. Give it a
+                # chance to settle first; it stays blocked while the backend still
+                # reports an unsettled stop or an unsettled dispatch.
+                self._settle_pending_stop(sid)
+            if (sid in self._page_resumes or sid in self._pending or sid in self._blocked or sid in self._preflights
+                    or sid in self._intents or sid in self._pdd_intents
+                    or sid in self._explicit_pause or sid not in self._ever_enabled):
+                continue
+            if self.clock() < self._restore_at.get(sid, 0.0):
+                continue
+            # A safety pause rewrote the saved switch to False; the restore that
+            # runs at launch can lose that race when admission raises right
+            # after it. Restore again before re-admitting, or the retry below
+            # would keep hitting a store the user never turned off.
+            self._restore_launch_policy((sid,))
+            try:
+                state = self.fleet.metadata([sid])["stores"][sid]
+                if state.get("requested") is True or state.get("enabled") is True:
+                    continue
+                record = self.host.registry.get(sid) or {}
+                adapter = self.adapters.get(record.get("platform"))
+                if adapter is None:
+                    continue
+                _adapter, _identity, reason = self.fleet._inspect(sid)
+                if reason:
+                    continue
+            except Exception:
+                continue
+            self._pending[sid] = self.clock()
+            self._pending_tokens[sid] = object()
+            self._restore_at[sid] = self.clock() + 30.0
+
+    def _tick_preflights(self):
+        # This path deliberately contains no preference write, enable or sender
+        # call. A failed/expired monitor stays read-only until pause/dispose.
+        for sid, task in tuple(self._preflights.items()):
+            if self._preflights.get(sid) is not task:
+                continue
+            try:
+                if self.clock() - task["started"] >= 300.0:
+                    previous = self._preflight_states.get(sid, {}).get("phase")
+                    self._finish_preflight(sid, "FAILED", "PREFLIGHT_EXPIRED" if previous == "CHECKED"
+                                           else "LOGIN_OR_SOURCE_NOT_READY")
+                    continue
+                record = self.host.registry.get(sid) or {}
+                if sid in getattr(self.host, "_deleting_sessions", ()):
+                    self._finish_preflight(sid, "FAILED", "SHOP_REMOVAL_PENDING")
+                    continue
+                adapter = self.adapters.get(record.get("platform"))
+                if adapter is None:
+                    self._finish_preflight(sid, "FAILED", "PLATFORM_UNSUPPORTED")
+                    continue
+                if not task["prepared"]:
+                    prepared = adapter.prepare(sid)
+                    try:
+                        from core.reception_pdd_legacy import _trace as _pt
+                        _pt("preflight_prepare", sid=sid, platform=record.get("platform"),
+                            prepared=prepared if not isinstance(prepared, dict) else prepared.get("reason"))
+                    except Exception:
+                        pass
+                    if self._preflights.get(sid) is not task:
+                        continue
+                    if not (prepared is True or isinstance(prepared, dict) and prepared.get("started") is True):
+                        self._finish_preflight(sid, "FAILED", self._preflight_reason(prepared, "PREFLIGHT_REJECTED"))
+                        continue
+                    task["prepared"] = True
+                    self._preflight_prepared.add(sid)
+                _adapter, _identity, reason = self.fleet._inspect(sid)
+                try:
+                    from core.reception_pdd_legacy import _trace as _pt
+                    _pt("preflight_inspect", sid=sid, platform=record.get("platform"), reason=reason)
+                except Exception:
+                    pass
+                if self._preflights.get(sid) is not task:
+                    continue
+                state = adapter.metadata(sid)
+                if self._preflights.get(sid) is not task:
+                    continue
+                if state.get("unverified_dispatch") is True or state.get("stop_unverified") is True:
+                    self._finish_preflight(sid, "FAILED", "STOP_UNVERIFIED")
+                elif state.get("phase") in {"AUTH_EXPIRED", "AUTH_FAILED", "ERROR", "FAILED", "DISPOSED"}:
+                    self._finish_preflight(sid, "FAILED", self._preflight_reason(state, "AUTH_OR_SOURCE_FAILED"))
+                elif not reason:
+                    guard = self._store_guard(sid)
+                    self._finish_preflight(sid, "FAILED" if guard else "CHECKED",
+                                           guard or "ACCOUNT_AND_SOURCE_READY")
+                elif reason in {"PLATFORM_UNSUPPORTED", "SESSION_UNVERIFIED", "AUTOMATIC_SEND_UNSUPPORTED"}:
+                    self._finish_preflight(sid, "FAILED", reason)
+                else:
+                    self._preflight_states[sid] = {"phase": "CHECKING", "reason": "LOGIN_AND_SOURCE_CHECK", "ready": False}
+            except Exception:
+                if self._preflights.get(sid) is task:
+                    self._finish_preflight(sid, "FAILED", "PREFLIGHT_FAILED")
+
+    @staticmethod
+    def _preflight_reason(value, fallback):
+        reason = value.get("reason") if isinstance(value, dict) else None
+        return reason if type(reason) is str and reason in _PREFLIGHT_CODES else fallback
+
+    def _finish_preflight(self, sid, phase, reason):
+        if phase != "CHECKED":
+            self._preflights.pop(sid, None)
+        self._preflight_states[sid] = {"phase": phase, "reason": reason, "ready": phase == "CHECKED"}
+
+    def _occupied_sessions(self):
+        active = {sid for sid, state in self.fleet.metadata()["stores"].items()
+                  if state.get("requested") is True or state.get("stop_unverified") is True}
+        return active | set(self._pending) | set(self._preflights) | self._preflight_prepared | {
+            sid for sid, intent in self._intents.items() if intent["desired"] is True}
+
+    def store_metadata(self, sid):
+        state = dict(self.fleet.metadata([sid])["stores"][sid])
+        if sid in self._pending:
+            state.update(requested=True, enabled=False, ready=False, phase="PREPARING", reason="LOGIN_AND_SOURCE_CHECK")
+        elif sid in self._blocked:
+            uncertain = self._blocked[sid] == "STOP_UNVERIFIED"
+            state.update(requested=False, enabled=False, ready=False,
+                         phase="STOP_UNVERIFIED" if uncertain else "BLOCKED",
+                         reason=self._blocked[sid], stop_unverified=uncertain)
+        record = self.host.registry.get(sid) or {}
+        state["platform"] = record.get("platform", "")
+        if state.get("requested") is not True and state.get("enabled") is not True:
+            preflight = self._preflight_states.get(sid)
+            if preflight is not None:
+                state.update(preflight_phase=preflight["phase"], preflight_reason=preflight["reason"],
+                             preflight_ready=preflight["ready"])
+        intent = self._pdd_intents.get(sid) or self._intents.get(sid)
+        recovering = bool(intent and intent["desired"] and intent["recovering"])
+        state.update(desired=self.desired(sid), reconnecting=recovering,
+            recovery_phase=intent["phase"] if intent else "OFF",
+            recovery_reason=intent["reason"] if intent else "OFF",
+            retry_count=intent["attempts"] if intent else 0,
+            retry_in_seconds=min(30, max(0, math.ceil(intent["next_retry"] - self.clock()))) if recovering else 0)
+        if recovering and state.get("stop_unverified") is not True:
+            state.update(enabled=False, ready=False, phase="RECONNECTING", reason=intent["reason"])
+        if sid in self._page_resumes and state.get("stop_unverified") is not True:
+            state.update(enabled=False, ready=False, desired=True, reconnecting=True,
+                         phase="RECONNECTING", reason="LOGIN_AND_SOURCE_CHECK",
+                         recovery_phase="PREPARING", recovery_reason="LOGIN_AND_SOURCE_CHECK")
+        return state
+
+    def _store_guard(self, sid):
+        core = getattr(getattr(self.host, "auto_controller", None), "core", None)
+        return store_enable_guard_reason(self.host, core, sid)
+
+    def metadata(self):
+        stores = {sid: self.store_metadata(sid) for sid in sorted(self._targets)}
+        ready = sum(s.get("enabled") is True and s.get("ready") is True for s in stores.values())
+        total = len(stores)
+        checking = sum(s.get("preflight_phase") == "CHECKING" for s in stores.values())
+        checked = sum(s.get("preflight_phase") == "CHECKED" for s in stores.values())
+        preflight_count = sum("preflight_phase" in s for s in stores.values())
+        reconnecting = sum(s.get("reconnecting") is True for s in stores.values())
+        # "消息源就绪" counts stores whose embedded source is attached and
+        # active (ready + ACTIVE), independent of the preflight-check counters
+        # that only move for stores entering through the preflight path.
+        source_ready = 0
+        source = getattr(self.host, "store_source", None)
+        query = getattr(source, "metadata", None)
+        source_states = getattr(source, "states", None)
+        for sid in stores:
+            try:
+                row = query(sid) if callable(query) else source_states.get(sid, {}) if type(source_states) is dict else {}
+                source_ready += int(type(row) is dict and row.get("ready") is True
+                                    and row.get("phase") in {"ACTIVE", "READY"})
+            except Exception:
+                pass  # An unavailable source is not counted as ready.
+        phase = ("DISPOSED" if self._disposed else "RUNNING" if total and ready == total else
+                 "PARTIAL" if ready else "RECONNECTING" if reconnecting else "PREPARING" if self._pending else
+                 "CHECKING" if checking else "CHECKED" if preflight_count and checked == preflight_count else
+                 "BLOCKED" if any(s["phase"] in {"BLOCKED", "STOP_UNVERIFIED"} or s.get("preflight_phase") == "FAILED"
+                                  for s in stores.values()) else "OFF")
+        return {"phase": phase, "total": total, "ready": ready,
+                "preparing": len(self._pending), "all_ready": bool(total and ready == total), "stores": stores,
+                "checking": checking, "checked": checked, "preflight_count": preflight_count,
+                "reconnecting": reconnecting, "source_ready": source_ready}
+
+    def _publish(self):
+        state = self.metadata()
+        if state != self._last:
+            self._last = state
+            self.changed.emit(state)
+        return state
+
+    def set_ai_enabled(self, sid, enabled):
+        cancel = getattr(self.host, "_cancel_pilot_once", None)
+        if callable(cancel):
+            cancel()
+        self.pause([sid])
+        self.host.registry.set_reply_policy(sid, ai_enabled=bool(enabled))
+
+    def forget_session(self, sid):
+        """Forget only a removed, fully paused shop's presentation state."""
+        if self.host.registry.get(sid) is not None:
+            return False
+        state = self.store_metadata(sid)
+        if (state.get("requested") is True or state.get("enabled") is True
+                or state.get("stop_unverified") is True or state.get("phase") == "STOP_UNVERIFIED"):
+            return False
+        self._cancel_intent(sid, "OFF", phase="OFF")
+        self._intents.pop(sid, None)
+        self._pdd_intents.pop(sid, None)
+        self._pending.pop(sid, None)
+        self._preflights.pop(sid, None)
+        self._preflight_states.pop(sid, None)
+        self._preflight_prepared.discard(sid)
+        self._targets.discard(sid)
+        self._blocked.pop(sid, None)
+        self._explicit_pause.discard(sid)
+        self._ever_enabled.discard(sid)
+        self._receipt_resume_permits.pop(sid, None)
+        self._pending_receipt_resumes.pop(sid, None)
+        self._restore_at.pop(sid, None)
+        self._page_resumes.pop(sid, None)
+        self._publish()
+        return True
+
+    def dispose(self):
+        self.timer.stop()
+        self._disposed = True
+        self.pause()
+        self._restore_at.clear()
+        self._receipt_resume_permits.clear()
+        self._pending_receipt_resumes.clear()
+        self._page_resumes.clear()
+        self._explicit_pause.clear()
+        self._ever_enabled.clear()
+        self.fleet.dispose()
+        return self.pdd.dispose() is True
+
+
+def create_reception_fleet(host):
+    return ReceptionFleetCoordinator(host)

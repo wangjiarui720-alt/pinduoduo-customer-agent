@@ -1,0 +1,716 @@
+{
+  "schema_version": 1,
+  "host_state": "running",
+  "pid": 50952,
+  "shop_count": 3,
+  "open_pages": 3,
+  "selected_shop": "shop-3",
+  "read_only_reporter": true,
+  "stores": [
+    {
+      "alias": "shop-1",
+      "platform": "douyin",
+      "page_open": true,
+      "page_state": "ready",
+      "route": "chat_url",
+      "saved_identity_verified": true,
+      "live_browser_identity": "verified",
+      "auto_preference": true,
+      "ai_preference": true,
+      "deleting": false,
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 4,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "ACTIVE",
+        "recovery_reason": "BACKEND_READY",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "FOCUS_SUPERSEDED_OR_REJECTED",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_cdp_dual_delivery_v6",
+        "delivery_origin": "owned_cdp_websocket_text_or_binary",
+        "pending_replies": {
+          "phase": "READY",
+          "can_send": false,
+          "candidate_count": 0,
+          "queued_total": 0,
+          "read_count": 288,
+          "blocked_count": 0
+        },
+        "dispatch_diagnostics": {
+          "transitions": [
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "CANCELLED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "SUPERSEDED",
+              "previous": "FOCUS"
+            }
+          ]
+        }
+      },
+      "source": {
+        "ready": true,
+        "transport_present": true,
+        "transport_started": true,
+        "network_enabled": true,
+        "account_bound": true,
+        "cleanup_done": false,
+        "cleanup_confirmed": false,
+        "decoder_failed": false,
+        "binary_cleanup_done": false,
+        "binary_cleanup_confirmed": false,
+        "can_send": false,
+        "last_frame_sequence": 712,
+        "pending_count": 0,
+        "joined_events": 3,
+        "buffered_frames": 0,
+        "buffered_bytes": 0,
+        "phase": "ACTIVE",
+        "reason": "CDP_DUAL_DELIVERY_READY",
+        "contract": "owned_store_cdp_dual_delivery_v6",
+        "binary_diagnostics": {
+          "scope": "source_instance",
+          "counts": {
+            "deadline_failed": 0,
+            "receipt": 2125,
+            "busy": 0,
+            "first_failures_dropped": 0,
+            "joined": 5,
+            "decode_callbacks": 1862,
+            "excluded": 0,
+            "join_submitted": 7,
+            "decode_unknown": 1857,
+            "precut": 5,
+            "receipt_verified": 2123,
+            "deadline_checks": 6097,
+            "pending": 2,
+            "decode_candidates": 5,
+            "pending_failed": 0,
+            "decode_submitted": 1862,
+            "buffered": 1862,
+            "expired": 0,
+            "pending_checks": 4223,
+            "join_callbacks": 7
+          }
+        },
+        "binary_decoder": {
+          "scope": "source_instance",
+          "worker_ready": true,
+          "closed": false,
+          "pending": 0,
+          "capacity": 4,
+          "counts": {
+            "rejected": 0,
+            "decoded": 1862,
+            "accepted": 1862,
+            "unknown": 1857,
+            "candidates": 5,
+            "failures": 0,
+            "stale": 0
+          },
+          "diagnostics": {
+            "candidate_diagnostics": {
+              "TYPE_UNVERIFIED": 0,
+              "COMPRESSION_UNVERIFIED": 0,
+              "DECOMPRESSION_UNVERIFIED": 0,
+              "MULTIPLE_PATHS_UNVERIFIED": 0,
+              "ROLE_UNVERIFIED": 0,
+              "OTHER": 0,
+              "REQUIRED_METADATA_MISSING": 218,
+              "IDENTITY_UNVERIFIED": 0,
+              "PROTOBUF_INVALID": 0,
+              "DUPLICATE_CONTENT": 0,
+              "PROTOBUF_WIRE_UNVERIFIED": 0,
+              "READ_FAILED": 0,
+              "CONTENT_UNVERIFIED": 156,
+              "OPERATION_LIMIT": 0,
+              "DECOMPRESSED_LIMIT": 0,
+              "FIELD_LIMIT": 0,
+              "METADATA_VALUE_UNVERIFIED": 0,
+              "METADATA_UNVERIFIED": 1483,
+              "METADATA_LIMIT": 0,
+              "DUPLICATE_PATH_FIELD": 0,
+              "METADATA_ENTRY_UNVERIFIED": 0,
+              "CONVERSATION_CONFLICT": 0,
+              "DUPLICATE_METADATA_KEY": 0
+            },
+            "layout_diagnostics": {
+              "FRAME_LIMIT": 0,
+              "OPERATION_LIMIT": 0,
+              "DECOMPRESSED_LIMIT": 0,
+              "FIELD_LIMIT": 0,
+              "INPUT_INVALID": 0,
+              "METADATA_LIMIT": 0,
+              "FRAME_TOO_SHORT": 0,
+              "PROTOBUF_INVALID": 0,
+              "DECOMPRESSION_UNVERIFIED": 0,
+              "OTHER": 0,
+              "SCHEMA_PATH_NOT_FOUND": 1448,
+              "PROTOBUF_WIRE_UNVERIFIED": 35,
+              "READ_FAILED": 0
+            }
+          }
+        },
+        "source_run_retirement": {
+          "schema_version": 1,
+          "scope": "source_run",
+          "diagnostic_only": true,
+          "values_redacted": true,
+          "run_sequence": 9,
+          "retire_count": 0,
+          "current_run": true,
+          "first_retire": null,
+          "first_failure": null
+        }
+      },
+      "focus": {
+        "enabled": true,
+        "pending": false,
+        "can_send": false,
+        "idle_local_checks": 8,
+        "fresh_capture_checks": 13,
+        "phase": "IDLE",
+        "last_read_result": "NORMALIZED",
+        "last_failure": null,
+        "last_action_result": {
+          "invoked": false,
+          "status": "UNREPORTED"
+        },
+        "last_read_checks": {
+          "platform_matches": true,
+          "observation_complete": true,
+          "is_unreplied": false,
+          "composer_empty": true,
+          "page_ready": true,
+          "baseline_complete": true,
+          "account_verified": true,
+          "at_latest": false,
+          "conversation_matches": true,
+          "document_matches": true,
+          "shop_matches": true,
+          "session_matches": true,
+          "manual_absent": true,
+          "trigger_message_matches": true,
+          "attachments_absent": true,
+          "operator_matches": true,
+          "customer_matches": true,
+          "identity_verified": true
+        }
+      },
+      "last_outcome": "SENT",
+      "decision": {
+        "can_send": false,
+        "last_status": "SENT",
+        "last_reason": "platform_confirmed",
+        "jve_mode": "advisory",
+        "jve_blocks_send": false,
+        "last_candidate_verdict": {
+          "available": true,
+          "intent": "aftersale",
+          "intent_conf": 0.84,
+          "auto": 0.84,
+          "anger": 0.16,
+          "refund_risk": 0.37
+        }
+      }
+    },
+    {
+      "alias": "shop-2",
+      "platform": "douyin",
+      "page_open": true,
+      "page_state": "ready",
+      "route": "chat_url",
+      "saved_identity_verified": true,
+      "live_browser_identity": "verified",
+      "auto_preference": true,
+      "ai_preference": true,
+      "deleting": false,
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 3,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "ACTIVE",
+        "recovery_reason": "BACKEND_READY",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "EXISTING_CONTROLLER_OWNS_REPLY",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_cdp_dual_delivery_v6",
+        "delivery_origin": "owned_cdp_websocket_text_or_binary",
+        "pending_replies": {
+          "phase": "READY",
+          "can_send": false,
+          "candidate_count": 0,
+          "queued_total": 17,
+          "read_count": 286,
+          "blocked_count": 0
+        },
+        "dispatch_diagnostics": {
+          "transitions": [
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "SUPERSEDED",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            }
+          ]
+        }
+      },
+      "source": {
+        "ready": true,
+        "transport_present": true,
+        "transport_started": true,
+        "network_enabled": true,
+        "account_bound": true,
+        "cleanup_done": false,
+        "cleanup_confirmed": false,
+        "decoder_failed": false,
+        "binary_cleanup_done": false,
+        "binary_cleanup_confirmed": false,
+        "can_send": false,
+        "last_frame_sequence": 1047,
+        "pending_count": 0,
+        "joined_events": 2,
+        "buffered_frames": 0,
+        "buffered_bytes": 0,
+        "phase": "ACTIVE",
+        "reason": "CDP_DUAL_DELIVERY_READY",
+        "contract": "owned_store_cdp_dual_delivery_v6",
+        "binary_diagnostics": {
+          "scope": "source_instance",
+          "counts": {
+            "deadline_failed": 0,
+            "receipt": 2125,
+            "busy": 0,
+            "first_failures_dropped": 0,
+            "joined": 5,
+            "decode_callbacks": 1862,
+            "excluded": 0,
+            "join_submitted": 7,
+            "decode_unknown": 1857,
+            "precut": 5,
+            "receipt_verified": 2123,
+            "deadline_checks": 6097,
+            "pending": 2,
+            "decode_candidates": 5,
+            "pending_failed": 0,
+            "decode_submitted": 1862,
+            "buffered": 1862,
+            "expired": 0,
+            "pending_checks": 4223,
+            "join_callbacks": 7
+          }
+        },
+        "binary_decoder": {
+          "scope": "source_instance",
+          "worker_ready": true,
+          "closed": false,
+          "pending": 0,
+          "capacity": 4,
+          "counts": {
+            "rejected": 0,
+            "decoded": 1862,
+            "accepted": 1862,
+            "unknown": 1857,
+            "candidates": 5,
+            "failures": 0,
+            "stale": 0
+          },
+          "diagnostics": {
+            "candidate_diagnostics": {
+              "TYPE_UNVERIFIED": 0,
+              "COMPRESSION_UNVERIFIED": 0,
+              "DECOMPRESSION_UNVERIFIED": 0,
+              "MULTIPLE_PATHS_UNVERIFIED": 0,
+              "ROLE_UNVERIFIED": 0,
+              "OTHER": 0,
+              "REQUIRED_METADATA_MISSING": 218,
+              "IDENTITY_UNVERIFIED": 0,
+              "PROTOBUF_INVALID": 0,
+              "DUPLICATE_CONTENT": 0,
+              "PROTOBUF_WIRE_UNVERIFIED": 0,
+              "READ_FAILED": 0,
+              "CONTENT_UNVERIFIED": 156,
+              "OPERATION_LIMIT": 0,
+              "DECOMPRESSED_LIMIT": 0,
+              "FIELD_LIMIT": 0,
+              "METADATA_VALUE_UNVERIFIED": 0,
+              "METADATA_UNVERIFIED": 1483,
+              "METADATA_LIMIT": 0,
+              "DUPLICATE_PATH_FIELD": 0,
+              "METADATA_ENTRY_UNVERIFIED": 0,
+              "CONVERSATION_CONFLICT": 0,
+              "DUPLICATE_METADATA_KEY": 0
+            },
+            "layout_diagnostics": {
+              "FRAME_LIMIT": 0,
+              "OPERATION_LIMIT": 0,
+              "DECOMPRESSED_LIMIT": 0,
+              "FIELD_LIMIT": 0,
+              "INPUT_INVALID": 0,
+              "METADATA_LIMIT": 0,
+              "FRAME_TOO_SHORT": 0,
+              "PROTOBUF_INVALID": 0,
+              "DECOMPRESSION_UNVERIFIED": 0,
+              "OTHER": 0,
+              "SCHEMA_PATH_NOT_FOUND": 1448,
+              "PROTOBUF_WIRE_UNVERIFIED": 35,
+              "READ_FAILED": 0
+            }
+          }
+        },
+        "source_run_retirement": {
+          "schema_version": 1,
+          "scope": "source_run",
+          "diagnostic_only": true,
+          "values_redacted": true,
+          "run_sequence": 8,
+          "retire_count": 0,
+          "current_run": true,
+          "first_retire": null,
+          "first_failure": null
+        }
+      },
+      "focus": {
+        "enabled": true,
+        "pending": false,
+        "can_send": false,
+        "idle_local_checks": 17,
+        "fresh_capture_checks": 41,
+        "phase": "IDLE",
+        "last_read_result": "NORMALIZED",
+        "last_failure": null,
+        "last_action_result": {
+          "invoked": false,
+          "status": "UNREPORTED"
+        },
+        "last_read_checks": {
+          "platform_matches": true,
+          "observation_complete": true,
+          "is_unreplied": true,
+          "composer_empty": true,
+          "page_ready": true,
+          "baseline_complete": true,
+          "account_verified": true,
+          "at_latest": true,
+          "conversation_matches": true,
+          "document_matches": true,
+          "shop_matches": true,
+          "session_matches": true,
+          "manual_absent": true,
+          "trigger_message_matches": true,
+          "attachments_absent": true,
+          "operator_matches": true,
+          "customer_matches": true,
+          "identity_verified": true
+        }
+      },
+      "last_outcome": "SENT",
+      "decision": {
+        "can_send": false,
+        "last_status": "SENT",
+        "last_reason": "platform_confirmed",
+        "jve_mode": "advisory",
+        "jve_blocks_send": false,
+        "last_candidate_verdict": {
+          "available": true,
+          "intent": "shipping",
+          "intent_conf": 1.0,
+          "auto": 0.9,
+          "anger": 0.09,
+          "refund_risk": 0.02
+        }
+      }
+    },
+    {
+      "alias": "shop-3",
+      "platform": "pinduoduo",
+      "page_open": true,
+      "page_state": "ready",
+      "route": "chat_url",
+      "saved_identity_verified": true,
+      "live_browser_identity": "verified",
+      "auto_preference": false,
+      "ai_preference": true,
+      "deleting": false,
+      "fleet": {
+        "enabled": false,
+        "requested": false,
+        "ready": false,
+        "desired": false,
+        "reconnecting": false,
+        "stop_unverified": true,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "STOP_UNVERIFIED",
+        "reason": "DELIVERY_UNVERIFIED",
+        "recovery_phase": "OFF",
+        "recovery_reason": "OFF",
+        "retry_in_seconds": 0
+      },
+      "backend": {
+        "enabled": false,
+        "ready": false,
+        "phase": "STOPPED",
+        "reason": "PDD_OBSERVER_NOT_PREPARED"
+      },
+      "runtime": {
+        "enabled": false,
+        "ready": false,
+        "in_flight": true,
+        "source_started": false,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "PAUSED",
+        "reason": "EXPLICIT_PAUSE",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_pdd_native_delivery_v1",
+        "delivery_origin": "pdd_native_delivery",
+        "pending_replies": {
+          "phase": "OFF",
+          "can_send": false
+        },
+        "dispatch_diagnostics": {
+          "transitions": [
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "HANDOFF_UNVERIFIED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "HANDOFF_UNVERIFIED",
+              "previous": "HANDOFF_UNVERIFIED"
+            },
+            {
+              "status": "HANDOFF_UNVERIFIED",
+              "previous": "HANDOFF_UNVERIFIED"
+            },
+            {
+              "status": "HANDOFF_UNVERIFIED",
+              "previous": "HANDOFF_UNVERIFIED"
+            },
+            {
+              "status": "HANDOFF_UNVERIFIED",
+              "previous": "HANDOFF_UNVERIFIED"
+            },
+            {
+              "status": "HANDOFF_UNVERIFIED",
+              "previous": "HANDOFF_UNVERIFIED"
+            },
+            {
+              "status": "HANDOFF_UNVERIFIED",
+              "previous": "HANDOFF_UNVERIFIED"
+            }
+          ]
+        }
+      },
+      "source": {
+        "ready": true,
+        "cleanup_done": true,
+        "cleanup_confirmed": true,
+        "can_send": false,
+        "phase": "READY",
+        "reason": "PREFLIGHT_READY"
+      },
+      "focus": {
+        "enabled": false,
+        "pending": false,
+        "can_send": false,
+        "idle_local_checks": 6,
+        "fresh_capture_checks": 26,
+        "phase": "IDLE",
+        "last_read_result": "NORMALIZED",
+        "last_failure": null,
+        "last_action_result": {
+          "invoked": true,
+          "reason": "FOCUS_SNAPSHOT_REQUIRED",
+          "status": "FOCUS_INVOKED"
+        },
+        "last_read_checks": {
+          "platform_matches": true,
+          "observation_complete": true,
+          "is_unreplied": true,
+          "composer_empty": true,
+          "page_ready": true,
+          "baseline_complete": true,
+          "account_verified": true,
+          "at_latest": true,
+          "conversation_matches": true,
+          "document_matches": true,
+          "shop_matches": true,
+          "session_matches": true,
+          "manual_absent": true,
+          "trigger_message_matches": true,
+          "attachments_absent": true,
+          "operator_matches": true,
+          "customer_matches": true,
+          "identity_verified": true
+        }
+      },
+      "last_outcome": "PAUSED",
+      "decision": {
+        "can_send": false,
+        "last_status": "SENT_UNVERIFIED",
+        "last_reason": "delivery_unverified_no_retry",
+        "jve_mode": "advisory",
+        "jve_blocks_send": false,
+        "last_candidate_verdict": {
+          "available": true,
+          "intent": "other",
+          "intent_conf": 0.89,
+          "auto": 0.93,
+          "anger": 0.3,
+          "refund_risk": 0.02
+        }
+      }
+    }
+  ],
+  "fleet": {
+    "total": 3,
+    "ready": 2,
+    "preparing": 0,
+    "checking": 0,
+    "checked": 0,
+    "preflight_count": 0,
+    "reconnecting": 0,
+    "phase": "PARTIAL"
+  },
+  "owned_debugging_port": 54713,
+  "updated_at_utc": "2026-10-26T11:46:25.855063+00:00"
+}

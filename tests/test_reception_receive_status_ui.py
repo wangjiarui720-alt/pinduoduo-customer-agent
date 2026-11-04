@@ -1,0 +1,227 @@
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+from ui import native_reception as native
+from ui import reception_shop_manager as manager
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QWidget, QPushButton
+from core.embedded_sessions import EmbeddedSessionRegistry
+
+class Browser(QWidget):
+    page_state = pyqtSignal(str, str)
+    page_title = pyqtSignal(str)
+    avatar_ready = pyqtSignal(str, str)
+    def __init__(self, session, parent=None):
+        super().__init__(parent)
+        self.session = session
+        self.current_route_kind = 'chat_url'
+        self._disposed = False
+    def open(self):
+        self.page_state.emit('ready', 'ready')
+    def dispose(self):
+        self._disposed = True
+
+class Source(QObject):
+    capability_changed = pyqtSignal(str)
+    def __init__(self):
+        super().__init__()
+        self.rows = {}
+        self.fails = set()
+    def metadata(self, sid):
+        if sid in self.fails:
+            raise RuntimeError('synthetic')
+        return {'receive_result_unverified': self.rows.get(sid, False)}
+
+class Integration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.reg = EmbeddedSessionRegistry(Path(self.temp.name) / 'sessions.json')
+        self.a = self.reg.create('pinduoduo', 'PDD synthetic A')
+        self.b = self.reg.create('pinduoduo', 'PDD synthetic B')
+        self.sid = self.a['session_id']
+        self.other = self.b['session_id']
+        self.ui = native.NativeReceptionUI(registry=self.reg, browser_factory=Browser,
+            enable_auto_reply=False, enable_identity_probe=False)
+        self.ui.open_session(self.sid)
+        self.assertEqual(self.ui.current_session_id, self.sid, self.ui.status.text())
+        self.ui.source_text.setPlainText('source draft')
+        self.ui.draft_text.setPlainText('reply draft')
+        self.source = Source()
+        self.ui.store_source = self.source
+        self.source.capability_changed.connect(self.ui._store_source_changed)
+        self.ui.store_runtime = SimpleNamespace(metadata=lambda sid: {
+            'enabled': False, 'ready': False, 'phase': 'PAUSED', 'reason': 'SOURCE_OR_PAGE_NOT_READY'})
+        self.rows = {sid: {'enabled': False, 'ready': False, 'requested': False,
+            'desired': False, 'phase': 'PAUSED', 'reason': 'SOURCE_OR_PAGE_NOT_READY',
+            'preflight_ready': True} for sid in (self.sid, self.other)}
+        self.enable = Mock()
+        self.pause = Mock()
+        self.ui.fleet = SimpleNamespace(store_metadata=lambda sid: dict(self.rows[sid]),
+            desired=lambda sid: False, set_enabled=self.enable, pause=self.pause,
+            pdd=SimpleNamespace(backend_session_binding=lambda sid: None, metadata=lambda sid: {}),
+            metadata=lambda: {'ready': 0, 'preparing': 0, 'checking': 0, 'total': 2,
+                              'reconnecting': 0, 'stores': dict(self.rows)})
+        self.ui.auto_controller = SimpleNamespace(is_enabled=lambda sid: False,
+            has_unverified_dispatch=lambda sid: False,
+            capability=lambda sid: {'mode': 'unavailable', 'can_observe': False, 'can_send': False})
+        self.ui._store_factory_requested = True
+        self.ui.refresh_sessions()
+        self.table = manager.ReceptionShopManagerUI(self.ui)
+        self.table.refresh_timer.stop()
+        self.ui._restore_auto_controls()
+
+    def tearDown(self):
+        self.table.close()
+        self.ui.store_source = self.ui.store_runtime = self.ui.fleet = self.ui.auto_controller = None
+        self.ui.close()
+        self.ui.deleteLater()
+        self.table.deleteLater()
+        self.app.processEvents()
+        self.temp.cleanup()
+
+    def card_text(self, sid):
+        for i in range(self.ui.shop_list.count()):
+            item = self.ui.shop_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == sid:
+                card = self.ui.shop_list.itemWidget(item)
+                return card.findChild(QPushButton, 'receptionCardState').text()
+        self.fail('store card missing')
+
+    def row_text(self, sid):
+        for i in range(self.table.table.rowCount()):
+            if self.table.table.item(i, 0).data(Qt.ItemDataRole.UserRole) == sid:
+                return self.table.table.item(i, 3).text()
+        self.fail('store row missing')
+
+    def emit_and_wait(self, sid):
+        self.source.capability_changed.emit(sid)
+        # A prior Qt exit event can end one qWait early when suites are
+        # combined. Wait for both actual coalesced refresh timers, bounded.
+        deadline = time.monotonic() + 2.0
+        while (self.ui._refresh_timer.isActive() or self.table.source_refresh_timer.isActive()) and time.monotonic() < deadline:
+            QTest.qWait(20)
+        self.assertFalse(self.ui._refresh_timer.isActive(), 'shop refresh did not complete')
+        self.assertFalse(self.table.source_refresh_timer.isActive(), 'table refresh did not complete')
+
+    def assert_preserved(self):
+        self.assertEqual(self.ui.current_session_id, self.sid)
+        self.assertEqual(self.ui.source_text.toPlainText(), 'source draft')
+        self.assertEqual(self.ui.draft_text.toPlainText(), 'reply draft')
+        self.enable.assert_not_called()
+        self.pause.assert_not_called()
+
+    def test_signal_refreshes_current_card_and_real_table_with_other_shop_unchanged(self):
+        self.source.rows[self.sid] = True
+        self.emit_and_wait(self.sid)
+        self.assertIn('接收结果待核验', self.ui.auto_status_label.text())
+        self.assertEqual(self.card_text(self.sid), '接收待核验')
+        self.assertIn('接收结果待核验', self.row_text(self.sid))
+        self.assertNotIn('接收结果待核验', self.row_text(self.other))
+        self.assertNotEqual(self.card_text(self.other), '接收待核验')
+        self.assert_preserved()
+
+    def test_read_failure_and_send_unknown_remain_separate(self):
+        self.source.fails.add(self.sid)
+        self.rows[self.sid].update(phase='STOP_UNVERIFIED', stop_unverified=True, reason='DELIVERY_UNVERIFIED')
+        self.emit_and_wait(self.sid)
+        self.assertIn('接收状态暂不可读取', self.ui.auto_status_label.text())
+        self.assertIn('已提交结果或停止状态待核验', self.ui.auto_status_label.text())
+        self.assertIn('接收状态暂不可读取', self.row_text(self.sid))
+        self.assertIn('已提交结果或停止状态待核验', self.row_text(self.sid))
+        self.assert_preserved()
+
+    def test_no_runtime_no_invented_warning(self):
+        self.source.rows[self.sid] = True
+        self.ui.store_runtime = None
+        self.emit_and_wait(self.sid)
+        self.assertNotIn('接收结果待核验', self.row_text(self.sid))
+        self.assertNotEqual(self.card_text(self.sid), '接收待核验')
+        self.assert_preserved()
+
+    def test_invalid_receive_flag_is_not_treated_as_ready(self):
+        self.source.rows[self.sid] = 'invalid'
+        self.emit_and_wait(self.sid)
+        self.assertIn('接收状态暂不可读取', self.ui.auto_status_label.text())
+        self.assertIn('接收状态暂不可读取', self.row_text(self.sid))
+        self.assertEqual(self.card_text(self.sid), '接收状态未知')
+        self.assert_preserved()
+
+    def test_previous_unreadable_receive_status_remains_visible_after_source_recovers(self):
+        self.ui.store_runtime.metadata = lambda sid: {
+            'enabled': False, 'ready': False, 'phase': 'PAUSED',
+            'reason': 'SOURCE_STATUS_UNVERIFIED' if sid == self.sid else 'NOT_ENABLED'}
+        self.emit_and_wait(self.sid)
+        for value in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
+            self.assertIn('接收状态读取失败', value)
+            self.assertIn('已暂停', value)
+        self.assertNotIn('接收状态读取失败', self.row_text(self.other))
+        self.assert_preserved()
+
+    def test_previous_unreadable_status_preserves_send_unknown(self):
+        self.ui.store_runtime.metadata = lambda sid: {
+            'enabled': False, 'ready': False, 'phase': 'PAUSED', 'reason': 'SOURCE_STATUS_UNVERIFIED'}
+        self.rows[self.sid].update(phase='STOP_UNVERIFIED', stop_unverified=True, reason='DELIVERY_UNVERIFIED')
+        self.emit_and_wait(self.sid)
+        for value in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
+            self.assertIn('接收状态读取失败', value)
+            self.assertIn('已提交结果或停止状态待核验', value)
+        self.assert_preserved()
+
+    def test_old_reason_is_not_shown_as_paused_when_run_is_enabled(self):
+        self.ui.store_runtime.metadata = lambda sid: {
+            'enabled': True, 'ready': True, 'phase': 'RUNNING', 'reason': 'SOURCE_STATUS_UNVERIFIED'}
+        self.assertNotIn('接收状态读取失败', self.ui._receive_display_warning(self.sid))
+        self.assert_preserved()
+
+    def test_receive_unknown_and_send_unknown_are_both_visible(self):
+        self.source.rows[self.sid] = True
+        self.rows[self.sid].update(phase='STOP_UNVERIFIED', stop_unverified=True, reason='DELIVERY_UNVERIFIED')
+        self.emit_and_wait(self.sid)
+        for value in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
+            self.assertIn('接收结果待核验', value)
+            self.assertIn('已提交结果或停止状态待核验', value)
+        self.assertEqual(self.card_text(self.sid), '结果待核验')
+        self.assert_preserved()
+
+    def test_receive_unknown_does_not_hide_pending_receipt(self):
+        self.source.rows[self.sid] = True
+        self.rows[self.sid].update(dispatch_pending=True)
+        self.emit_and_wait(self.sid)
+        for value in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
+            self.assertIn('接收结果待核验', value)
+            self.assertIn('等待平台回执', value)
+        self.assertEqual(self.card_text(self.sid), '等待平台回执')
+        self.assert_preserved()
+
+    def test_receive_unknown_does_not_hide_store_delivery_guard(self):
+        self.source.rows[self.sid] = True
+        self.rows[self.sid].update(phase='BLOCKED', reason='STORE_DELIVERY_UNVERIFIED')
+        self.emit_and_wait(self.sid)
+        for value in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
+            self.assertIn('接收结果待核验', value)
+            self.assertIn('发送结果待核验', value)
+        for i in range(self.ui.shop_list.count()):
+            item = self.ui.shop_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == self.sid:
+                self.assertIn('接收结果待核验', item.data(Qt.ItemDataRole.AccessibleTextRole))
+                self.assertIn('发送结果待核验', item.data(Qt.ItemDataRole.AccessibleTextRole))
+                break
+        else:
+            self.fail('store card missing')
+        self.assert_preserved()
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

@@ -9,6 +9,9 @@ __pycache__
 *.spec
 !scripts/*.spec
 browser_data/*
+.browsers/
+runtime/
+runtime/reception_fleet_status.json
 *.log
 examples/
 logs/
@@ -16,6 +19,17 @@ dist
 build
 .venv
 user_data/
+runtime/embedded_sessions.json
+runtime/shop_sessions.json
+runtime/browser_profiles/
+runtime/qt_webengine/
+runtime/embedded_profiles/
+runtime/reception_platforms.json
+runtime/native_reception_host.lock
+runtime/native_reception_status.json
+runtime/reception_auto_reply.sqlite3*
+runtime/reception_reply_strategies.json
+runtime/reception_shop_settings.json
 *.db
 *.db
 config.json

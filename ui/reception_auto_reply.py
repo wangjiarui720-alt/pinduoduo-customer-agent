@@ -1,0 +1,1384 @@
+"""Qt orchestration for explicitly armed, already-owned reception pages.
+
+Only an injected transport touches a page. AI workers receive immutable core
+jobs; every browser call and send reservation/completion stays on the UI thread.
+The default transport has no production selector guesses and therefore reports
+an unverified adapter until the host supplies an evidence-backed profile.
+"""
+from __future__ import annotations
+
+import json
+import time
+import uuid
+import math
+from dataclasses import replace
+
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+
+from core.reception_auto_reply import (PreparedReply, ReplyOutcome, ReceptionAutoReply, ReceptionSnapshot,
+                                       SendAdapterResult, SendReservation)
+from core import reception_dom
+from core.reception_dom import (build_send_script, build_snapshot_script, confirm_outbound,
+                                normalize_send_result, normalize_snapshot)
+from ui.reception_workers import CancellableReceptionThread
+
+
+_SDK_TRANSPORT_CODES = frozenset('''EXPECTED_SNAPSHOT_OR_TEXT_INVALID SDK_MODE_UNSUPPORTED SDK_SEND_NONCE_ALREADY_CONSUMED
+SDK_OFFICIAL_WORKSPACE_REQUIRED SDK_PROFILE_UNVERIFIED SDK_SEND_NOT_APPROVED
+SDK_SEND_LEASE_EXPIRED SDK_SEND_TEXT_INVALID SDK_SEND_CONTEXT_CHANGED
+SDK_DISCOVERY_BUDGET_EXHAUSTED SDK_DISCOVERY_UNVERIFIED SDK_MULTIPLE_SERVICE_OWNERS
+SDK_MODERN_SERVICE_NOT_FOUND SDK_SERVICE_CHANGED SDK_NONCE_STATE_UNAVAILABLE
+SDK_NONCE_BUDGET_EXHAUSTED SDK_CONVERSATION_NOT_SENDABLE SDK_CHECK_UNVERIFIED
+SDK_CHECK_UNCERTAIN SDK_CONTEXT_CHANGED_AFTER_CHECK SDK_SERVICE_CHANGED_AFTER_CHECK
+SDK_SEND_DISPATCHED SDK_SEND_UNCERTAIN SDK_NATIVE_CONTEXT_PATH_UNVERIFIED
+SDK_NATIVE_CONTEXT_INSTANCE_REQUIRED SDK_NATIVE_CONTEXT_SHAPE_CHANGED
+SDK_NATIVE_CONTEXT_REQUIRED'''.split())
+
+
+def effective_session(host, core, sid):
+    """Overlay only the current verified pilot's run switch; never persist it."""
+    record = host.registry.get(sid)
+    if type(record) is not dict:
+        return record
+    active = getattr(core, "pilot_active", None)
+    binding = getattr(core, "pilot_binding_valid", None)
+    if callable(active):
+        try:
+            is_active = active(sid)
+            if type(is_active) is not bool:
+                raise ValueError("pilot_state_unverified")
+            if is_active is True:
+                result = dict(record)
+                result["auto_reply_enabled"] = (record.get("platform") == "douyin" and callable(binding)
+                    and binding(sid, record.get("platform"), record.get("shop_id"), record.get("user_id")) is True)
+                return result
+        except Exception:
+            result = dict(record)
+            result["auto_reply_enabled"] = False
+            return result
+    return record
+
+
+def store_enable_guard_reason(host, core, sid):
+    """Guard new admissions using a stable verified store binding.
+
+    This deliberately does not inspect or stop an already active send. The
+    existing receipt path may need to finish while its durable guard is held.
+    A missing capability, malformed identity, DB error or non-boolean answer
+    cannot be interpreted as an unguarded store.
+    """
+    try:
+        record = host.registry.get(sid)
+        # A selected single-shop pilot keeps every other store disabled in
+        # this host, even if an ordinary bulk-start or direct enable occurs.
+        if (getattr(host, "_pilot_guard_token", None) is not None
+                and getattr(host, "_pilot_guard_sid", "") != sid):
+            return "PILOT_OTHER_STORE_DISABLED"
+        if (type(sid) is not str or not sid or type(record) is not dict
+                or record.get("session_id") != sid or record.get("identity_verified") is not True
+                or record.get("platform") not in {"douyin", "pinduoduo"}
+                or type(record.get("shop_id")) is not str or not record["shop_id"].strip()):
+            return "STORE_GUARD_IDENTITY_UNVERIFIED"
+        active = getattr(core, "pilot_active", None)
+        is_pilot = False
+        if callable(active):
+            is_pilot = active(sid)
+            if type(is_pilot) is not bool:
+                return "STORE_GUARD_UNAVAILABLE"
+        if is_pilot:
+            query = getattr(core, "pilot_guarded", None)
+            if not callable(query) or record["platform"] != "douyin" or type(record.get("user_id")) is not str:
+                return "STORE_GUARD_UNAVAILABLE"
+            result = query(sid, record["platform"], record["shop_id"], record["user_id"])
+        else:
+            query = getattr(core, "store_guarded", None)
+            if not callable(query):
+                return "STORE_GUARD_UNAVAILABLE"
+            result = query(record["platform"], record["shop_id"])
+        if result is True:
+            return "STORE_DELIVERY_UNVERIFIED"
+        return "" if result is False else "STORE_GUARD_UNAVAILABLE"
+    except Exception:
+        return "STORE_GUARD_UNAVAILABLE"
+
+def _safe_send_diagnostic(raw):
+    """Fixed vocabulary only: never log customer text, IDs or platform errors."""
+    if type(raw) is not dict:
+        return 'INVALID_RESULT', 'OTHER'
+    status = raw.get('status')
+    if type(status) is not str or status not in ('BLOCKED', 'CANCELLED', 'SENT_UNVERIFIED'):
+        status = 'OTHER'
+    diagnostics = raw.get('diagnostics')
+    if type(diagnostics) is not list or len(diagnostics) != 1:
+        return status, 'OTHER'
+    code = diagnostics[0]
+    return status, code if type(code) is str and code in _SDK_TRANSPORT_CODES else 'OTHER'
+
+
+def _sdk_local_rejection(script):
+    """Recognize only the builder's fixed JSON rejection, before JS is queued."""
+    if type(script) is not str or not 2 <= len(script) <= 1024:
+        return None
+    expression = script.strip()
+    if not expression.startswith('(') or not expression.endswith(')'):
+        return None
+    try:
+        result = json.loads(expression[1:-1])
+    except (ValueError, TypeError):
+        return None
+    if (type(result) is not dict or set(result) != {'status', 'submitted', 'confirmed', 'diagnostics'}
+            or result['status'] != 'BLOCKED' or result['submitted'] is not False or result['confirmed'] is not False
+            or type(result['diagnostics']) is not list or len(result['diagnostics']) != 1
+            or type(result['diagnostics'][0]) is not str
+            or result['diagnostics'][0] not in {'EXPECTED_SNAPSHOT_OR_TEXT_INVALID',
+                                                'SDK_PROFILE_UNVERIFIED', 'SDK_SEND_NOT_APPROVED'}):
+        return None
+    return {**result, 'side_effect_started': False, 'verified_not_sent': True}
+
+
+class OwnedPageTransport:
+    """Callback transport; it never discovers another browser or platform page."""
+
+    def __init__(self, *, authorized=None, react_poll_ms=25, react_timeout=1.0,
+                 operation_timeout=5.0, clock=time.monotonic):
+        self.authorized = authorized
+        self.react_poll_ms = max(20, min(50, int(react_poll_ms)))
+        self.react_timeout = max(0.01, min(1.0, float(react_timeout)))
+        self.operation_timeout = max(0.01, min(5.0, float(operation_timeout)))
+        self.clock = clock
+
+    def snapshot(self, page, session, profile, callback):
+        script = build_snapshot_script(session["platform"], profile)
+        if session["platform"] == "pinduoduo":
+            self._pdd_read(page, script, callback)
+        else:
+            page.runJavaScript(script, callback)
+
+    def _pdd_read(self, page, script, callback):
+        from ui.reception_native_input import hold_owned_page_active
+        release = hold_owned_page_active(page)
+        QTimer.singleShot(max(1, int(self.operation_timeout * 1000)), release)
+        def received(raw):
+            release()
+            callback(raw)
+        try:
+            page.runJavaScript(script, received)
+        except Exception:
+            release()
+            raise
+
+    def confirm(self, page, session, profile, expected, text, callback):
+        if session["platform"] == "pinduoduo":
+            self._pdd_read(page, reception_dom.build_pdd_confirmation_script(expected, text, profile), callback)
+        else:
+            self.snapshot(page, session, profile, callback)
+
+    def send(self, page, session, profile, expected, text, callback, *, authorized=None):
+        protocol = reception_dom.send_protocol(session["platform"], profile)
+        if protocol == "native_sdk_v1":
+            try:
+                permitted = ((authorized is not None or self.authorized is not None)
+                    and (authorized is None or authorized() is True)
+                    and (self.authorized is None or self.authorized(session["session_id"], page) is True))
+            except Exception:
+                permitted = False
+            if not permitted:
+                callback({"status": "BLOCKED", "submitted": False, "confirmed": False,
+                          "side_effect_started": False, "verified_not_sent": True,
+                          "diagnostics": ["authorization_revoked"]})
+                return
+            # The SDK adapter consumes its renderer lease before calling the
+            # page-owned service. A result/exception here never authorizes DOM
+            # fallback or a second invocation.
+            nonce = uuid.uuid4().hex
+            finished = False
+            def received(raw):
+                nonlocal finished
+                if finished:
+                    return
+                finished = True
+                if type(raw) is not dict:
+                    callback(raw)
+                    return
+                receipt = dict(raw)
+                # A renderer rejection need not have consumed its nonce, and
+                # the original script may still run later. No renderer-supplied
+                # rejection can prove that the attempt had no side effect.
+                receipt.pop("verified_not_sent", None)
+                callback(receipt)
+            script = build_send_script(session["platform"], expected, text, profile, dispatch_nonce=nonce)
+            local_rejection = _sdk_local_rejection(script)
+            if local_rejection is not None:
+                # No renderer command was queued: this local builder result
+                # cannot be a late callback from an earlier nonce.
+                callback(local_rejection)
+                return
+            page.runJavaScript(script, received)
+            return
+        if protocol == "single":
+            if session["platform"] == "pinduoduo":
+                self._send_pdd_native(page, session, profile, expected, text, callback, authorized)
+                return
+            page.runJavaScript(build_send_script(session["platform"], expected, text, profile), callback)
+            return
+        if protocol != "two_phase_react":
+            callback({"status": "BLOCKED", "submitted": False, "confirmed": False,
+                      "diagnostics": ["unsupported_send_protocol"]})
+            return
+        self._send_two_phase(page, session, profile, expected, text, callback, authorized)
+
+    def _send_pdd_native(self, page, session, profile, expected, text, callback, authorized):
+        from ui.reception_native_input import owned_input_target, send_owned_enter, hold_owned_page_active
+
+        nonce = uuid.uuid4().hex
+        state = {"done": False, "key_started": False, "started": self.clock()}
+        release_activity = lambda: None
+        known_rejections = {
+            "SEND_PREFLIGHT_CHANGED", "SEND_DISPATCH_LEASE_EXPIRED", "SEND_PROFILE_OR_TEXT_INVALID",
+            "SEND_CONTEXT_CHANGED_AFTER_INPUT", "COMPOSER_UNAVAILABLE", "SEND_CONTROL_UNVERIFIED",
+            "SEND_ATTEMPT_LIMIT", "SEND_NATIVE_CONTEXT_CHANGED", "SEND_NATIVE_FOCUS_UNAVAILABLE",
+            "SEND_NATIVE_CANCELLED",
+        }
+
+        def permitted():
+            try:
+                return ((authorized is not None or self.authorized is not None)
+                        and (authorized is None or authorized() is True)
+                        and (self.authorized is None or self.authorized(session["session_id"], page) is True))
+            except Exception:
+                return False
+
+        def abort():
+            try:
+                page.runJavaScript(reception_dom.build_pdd_native_input_result_script(nonce, abort=True), lambda _: None)
+            except Exception:
+                pass
+
+        def finish(raw):
+            if state["done"]:
+                return
+            state["done"] = True
+            release_activity()
+            receipt = dict(raw) if type(raw) is dict else {}
+            receipt.pop("verified_not_sent", None)
+            diagnostics = receipt.get("diagnostics")
+            if (receipt.get("status") == "BLOCKED" and receipt.get("submitted") is False
+                    and receipt.get("side_effect_started") is False and receipt.get("dispatch_nonce") == nonce
+                    and isinstance(diagnostics, list) and len(diagnostics) == 1
+                    and diagnostics[0] in known_rejections):
+                receipt["verified_not_sent"] = True
+            callback(receipt)
+
+        def stop(reason):
+            if not state["key_started"]:
+                abort()
+                # Python never invoked native input. A late prepare can only
+                # fill a draft, and is cancelled again by prepared().
+                finish({"status":"BLOCKED", "submitted":False, "confirmed":False,
+                        "side_effect_started":False, "dispatch_nonce":nonce,
+                        "diagnostics":["SEND_NATIVE_CANCELLED"], "reason":reason})
+            else:
+                finish({"status":"SENT_UNVERIFIED", "submitted":True, "confirmed":False,
+                        "diagnostics":[reason]})
+
+        def received(raw):
+            if state["done"]:
+                return
+            if (type(raw) is dict and raw.get("dispatch_nonce") == nonce
+                    and raw.get("status") in {"BLOCKED", "SENT_UNVERIFIED"}):
+                finish(raw)
+            elif self.clock() - state["started"] >= self.operation_timeout:
+                stop("SEND_NATIVE_RECEIPT_UNAVAILABLE")
+            else:
+                QTimer.singleShot(25, read_result)
+
+        def read_result():
+            if state["done"]:
+                return
+            try:
+                page.runJavaScript(reception_dom.build_pdd_native_input_result_script(nonce), received)
+            except Exception:
+                stop("SEND_NATIVE_RECEIPT_UNAVAILABLE")
+
+        def commit():
+            if state["done"] or state["key_started"]:
+                return
+            if not permitted():
+                stop("authorization_revoked")
+                return
+            try:
+                if owned_input_target(page) != target:
+                    stop("owned_browser_input_changed")
+                    return
+                state["key_started"] = True
+                send_owned_enter(page, target)
+                QTimer.singleShot(25, read_result)
+            except Exception:
+                stop("SEND_NATIVE_INPUT_UNCERTAIN")
+
+        def prepared(raw):
+            if state["done"]:
+                abort()
+                return
+            if (type(raw) is dict and raw.get("status") == "PREPARED_NATIVE_INPUT"
+                    and raw.get("dispatch_nonce") == nonce and raw.get("submitted") is False
+                    and raw.get("side_effect_started") is False and raw.get("diagnostics") == []):
+                QTimer.singleShot(0, commit)
+            else:
+                abort()
+                finish(raw)
+
+        if not permitted():
+            stop("authorization_revoked")
+            return
+        # The builder can reject an unverified snapshot entirely in Python.
+        # Recognize only its fixed rejection before acquiring a page activity
+        # hold or queueing any renderer script; only then is NOT_SENT proven.
+        try:
+            script = build_send_script("pinduoduo", expected, text, profile, dispatch_nonce=nonce)
+        except Exception:
+            stop("SEND_NATIVE_PREPARE_UNAVAILABLE")
+            return
+        local_rejection = _sdk_local_rejection(script)
+        if local_rejection is not None:
+            state["done"] = True
+            callback(local_rejection)
+            return
+        try:
+            target = owned_input_target(page)
+            release_activity = hold_owned_page_active(page)
+            QTimer.singleShot(max(1, int(self.operation_timeout * 1000)),
+                              lambda: None if state["done"] else stop("SEND_NATIVE_TIMEOUT"))
+            page.runJavaScript(script, prepared)
+        except Exception:
+            stop("SEND_NATIVE_PREPARE_UNAVAILABLE")
+
+    def _send_two_phase(self, page, session, profile, expected, text, callback, authorized):
+        """Yield between React input and click; each delayed step is revocable.
+
+        Once runJavaScript is queued, Python cannot physically recall that IPC.
+        DOM guards/lease validate the final transaction; callback results are not
+        platform delivery confirmation.
+        """
+        state = {"operation_id": "", "done": False, "started": self.clock(), "prepared_at": None,
+                 "commit_inflight": False}
+
+        def permitted():
+            try:
+                return ((authorized is not None or self.authorized is not None)
+                        and (authorized is None or authorized() is True)
+                        and (self.authorized is None or self.authorized(session["session_id"], page) is True))
+            except Exception:
+                return False
+
+        def abort():
+            if state["operation_id"]:
+                try:
+                    page.runJavaScript(reception_dom.build_send_abort_script(
+                        session["platform"], state["operation_id"], profile), lambda _: None)
+                except Exception:
+                    pass  # Best effort; never claim that queued work was recalled.
+
+        def finish(raw, *, cleanup=False):
+            if state["done"]:
+                return
+            state["done"] = True
+            if cleanup:
+                abort()
+            callback(raw)
+
+        def blocked(reason):
+            unknown = state["commit_inflight"]
+            finish({"status": "SENT_UNVERIFIED" if unknown else "BLOCKED", "submitted": unknown,
+                    "confirmed": False, "diagnostics": [reason]}, cleanup=not unknown)
+
+        def expired():
+            now = self.clock()
+            return (now - state["started"] >= self.operation_timeout
+                    or (state["prepared_at"] is not None
+                        and now - state["prepared_at"] >= self.react_timeout))
+
+        def commit_result(raw):
+            if state["done"]:
+                return
+            if isinstance(raw, dict) and raw.get("submitted") is True:
+                # The renderer result wins over a later authorization change.
+                # Pausing cannot turn an already queued click into NOT_SENT.
+                state["commit_inflight"] = False
+                finish(normalize_send_result(raw))
+                return
+            waiting = (isinstance(raw, dict) and raw.get("status") == "WAITING_FOR_REACT"
+                       and raw.get("operation_id") == state["operation_id"]
+                       and raw.get("submitted") is False)
+            explicitly_blocked = (isinstance(raw, dict) and raw.get("status") in {"BLOCKED", "CANCELLED"}
+                                  and raw.get("submitted") is False)
+            if waiting or explicitly_blocked:
+                state["commit_inflight"] = False
+            else:
+                blocked("commit_result_unknown")
+                return
+            if not permitted():
+                blocked("authorization_revoked")
+                return
+            if waiting:
+                if expired():
+                    blocked("react_state_timeout")
+                else:
+                    QTimer.singleShot(self.react_poll_ms, commit)
+                return
+            result = normalize_send_result(raw)
+            finish(raw, cleanup=not result["submitted"])
+
+        def commit():
+            if state["done"]:
+                return
+            if not permitted():
+                blocked("authorization_revoked")
+                return
+            if expired():
+                blocked("react_state_timeout")
+                return
+            try:
+                script = reception_dom.build_send_commit_script(session["platform"], state["operation_id"], profile)
+                state["commit_inflight"] = True
+                page.runJavaScript(script, commit_result)
+            except Exception:
+                # The renderer may have accepted a click before the transport
+                # failed; do not represent an exception as proof of NOT_SENT.
+                finish({"status": "SENT_UNVERIFIED", "submitted": True, "confirmed": False,
+                        "diagnostics": ["commit_result_unknown"]})
+
+        def prepared(raw):
+            if isinstance(raw, dict) and raw.get("status") == "PREPARED":
+                operation_id = raw.get("operation_id")
+                if isinstance(operation_id, str) and operation_id.strip() and len(operation_id) <= 256:
+                    state["operation_id"] = operation_id
+            if state["done"]:
+                abort()  # A late prepare may have left only this operation's draft.
+                return
+            if not permitted():
+                blocked("authorization_revoked")
+                return
+            if (not state["operation_id"] or not isinstance(raw, dict)
+                    or raw.get("submitted") is not False or raw.get("confirmed") is not False
+                    or raw.get("diagnostics") != []):
+                finish(raw, cleanup=True)
+                return
+            if expired():
+                blocked("operation_timeout")
+                return
+            state["prepared_at"] = self.clock()
+            QTimer.singleShot(max(1, int(self.react_timeout * 1000)), react_timeout)
+            QTimer.singleShot(self.react_poll_ms, commit)
+
+        def react_timeout():
+            if not state["done"]:
+                blocked("react_state_timeout")
+
+        def operation_timeout():
+            if not state["done"]:
+                blocked("operation_timeout")
+
+        if not permitted():
+            blocked("authorization_revoked")
+            return
+        QTimer.singleShot(max(1, int(self.operation_timeout * 1000)), operation_timeout)
+        script = reception_dom.build_send_prepare_script(session["platform"], expected, text, profile)
+        page.runJavaScript(script, prepared)
+
+
+class _PrepareWorker(CancellableReceptionThread):
+    ready = pyqtSignal(object)
+
+    def __init__(self, core, job, parent=None):
+        super().__init__(parent)
+        self.core, self.job = core, job
+
+    def run(self):
+        try:
+            prepared = self.run_async(lambda: self.core.prepare(self.job))
+        except Exception:
+            prepared = PreparedReply(self.job, "", "ERROR", reason="core_prepare_unavailable")
+        if prepared is not None and not self.stop_requested:
+            self.ready.emit(prepared)
+
+
+class NativeAutoReplyController(QObject):
+    status_changed = pyqtSignal(str, str, str)
+    draft_ready = pyqtSignal(str, str, str, str)
+    receipt_confirmed = pyqtSignal(str, object)
+    _transport_result = pyqtSignal(str, str, object)
+
+    def __init__(self, host, *, profiles=None, profile_provider=None, transport=None, core=None,
+                 engine=None, poll_ms=1000, clock=time.monotonic, js_timeout=8.0,
+                 confirmation_timeout=5.0, pdd_confirmation_timeout=None, autostart=True, receipt_store=None,
+                 douyin_attempt_store=None):
+        super().__init__(host)
+        self.host, self.clock = host, clock
+        self.profiles, self.profile_provider = profiles if profiles is not None else {}, profile_provider
+        self.transport = transport or OwnedPageTransport()
+        if core is None:
+            if engine is None:
+                from core.reception_reply_engine import ReceptionReplyEngine
+                engine = ReceptionReplyEngine()
+            core = ReceptionAutoReply(ledger_path=host.registry.path.parent / "reception_auto_reply.sqlite3",
+                                      reply_engine=engine, clock=clock)
+        self.core = core
+        self.js_timeout, self.confirmation_timeout = js_timeout, confirmation_timeout
+        self.pdd_confirmation_timeout = (confirmation_timeout if pdd_confirmation_timeout is None
+                                         else pdd_confirmation_timeout)
+        self._disposed = False
+        self._armed = set()  # Never restored from a persisted UI preference.
+        self._bindings = {}
+        self._epochs = {}
+        self._pending = {}
+        self._prepared = {}
+        self._sends = {}
+        self._unverified_dispatches = {}
+        self._workers = {}
+        self._cursor = 0
+        self._receipt_recovery = None
+        # Explicit injection only: production stays on its existing path until
+        # a live sendable snapshot and recovery contract have been verified.
+        self._douyin_attempt_store = douyin_attempt_store
+        self._receipt_recovery_required = isinstance(self.transport, OwnedPageTransport) or receipt_store is not None
+        self._receipt_recovery_init = "NOT_REQUIRED"
+        if self._receipt_recovery_required:
+            self._receipt_recovery_init = "INITIALIZING"
+            try:
+                from ui.reception_receipt_recovery import PddReceiptRecovery
+                self._receipt_recovery = PddReceiptRecovery(self, store=receipt_store, autostart=autostart)
+                self._receipt_recovery.receipt_confirmed.connect(self._receipt_recovered)
+                self._receipt_recovery_init = "CREATED"
+            except Exception:
+                self._receipt_recovery_init = "INIT_FAILED"
+                pass  # A PDD send is blocked below if durable context is unavailable.
+        self._transport_result.connect(self._receive)
+        self.timer = QTimer(self)
+        self.timer.setInterval(poll_ms)
+        self.timer.timeout.connect(self.tick)
+        if not hasattr(host, "workers"):
+            host.workers = []
+        if autostart:
+            self.timer.start()
+
+    def _assert_ui(self):
+        if QThread.currentThread() != self.thread():
+            raise RuntimeError("native_auto_reply_ui_thread_required")
+
+    def _confirmation_limit(self, state):
+        return (self.pdd_confirmation_timeout
+                if state["reservation"].job.snapshot.platform == "pinduoduo"
+                else self.confirmation_timeout)
+
+    def _status(self, sid, kind, text):
+        if not self._disposed:
+            self.status_changed.emit(sid, kind, text)
+
+    def _receipt_recovered(self, sid, receipt):
+        self._assert_ui()
+        if self._disposed or type(receipt) is not dict or receipt.get("status") != "CONFIRMED":
+            return
+        reservation_id = receipt.get("reservation_id")
+        if reservation_id:
+            self._unverified_dispatches.get(sid, set()).discard(reservation_id)
+        state = self._sends.get(sid)
+        reservation = state.get("reservation") if type(state) is dict else None
+        if isinstance(reservation, SendReservation) and reservation_id == reservation.reservation_id:
+            snapshot = reservation.job.snapshot
+            if ((receipt.get("platform"), receipt.get("shop_id"), receipt.get("operator_id"),
+                 receipt.get("customer_id"), receipt.get("conversation_id"), receipt.get("source_message_id"))
+                    == (snapshot.platform, snapshot.shop_id, snapshot.operator_id, snapshot.customer_uid,
+                        snapshot.conversation_id, snapshot.message_id)):
+                # A history receipt can arrive while the original send callback
+                # is still outstanding. Revoke only that callback, then settle
+                # the same reservation against the durable receipt. This does
+                # not assert that this software sent the observed answer.
+                pending = self._pending.get(sid)
+                if type(pending) is dict and pending.get("kind") in {"send", "confirm"} and pending.get("payload") is state:
+                    self._pending.pop(sid, None)
+                self._finish_send(sid, "SENT_UNVERIFIED")
+        # Ordinary SENT would complete the production controller's current
+        # ticket, which may belong to a different, newer buyer message.
+        self._status(sid, "RECEIPT_CONFIRMED", "官方历史已确认存在相同答复；未重新发送")
+        self.receipt_confirmed.emit(sid, receipt)
+
+    @staticmethod
+    def _trace(event, **fields):
+        # Failure-silent branch probe: never touches the registry, never writes
+        # stderr (pythonw runs with stderr=None and would crash), and every
+        # error path swallows. It only appends one line to temp for diagnosis.
+        try:
+            from pathlib import Path
+            import time as _time
+            path = Path(__file__).resolve().parents[1] / "temp" / "_reception_trace.log"
+            parts = [_time.strftime("%H:%M:%S"), event]
+            parts.extend("%s=%s" % (key, value) for key, value in fields.items())
+            with path.open("a", encoding="utf-8", errors="replace") as handle:
+                handle.write(" ".join(parts) + "\n")
+        except Exception:
+            pass
+
+    def is_enabled(self, sid):
+        return not self._disposed and sid in self._armed
+
+    def has_unverified_dispatch(self, sid):
+        return bool(self._unverified_dispatches.get(sid) or self._sends.get(sid, {}).get("committed"))
+
+    def dispatch_pending(self, sid):
+        """An owned, live send/confirmation is pending, never delivery proof.
+
+        The fleet must let this existing transaction finish. Explicit stop and
+        shutdown still use has_unverified_dispatch, including committed IPC.
+        Terminal uncertainty, stale callbacks and expired waits never qualify.
+        """
+        self._assert_ui()
+        if self._disposed or sid not in self._armed or self._unverified_dispatches.get(sid):
+            return False
+        state = self._sends.get(sid)
+        if type(state) is not dict or state.get("committed") is not True:
+            return False
+        reservation = state.get("reservation")
+        if type(reservation) is not SendReservation or reservation.job.snapshot.session_id != sid:
+            return False
+        now = self.clock()
+        if type(now) not in (int, float) or not math.isfinite(now):
+            return False
+        if state.get("submitted") is True:
+            confirmation_started = state.get("confirmation_started")
+            if (type(confirmation_started) not in (int, float) or not math.isfinite(confirmation_started)
+                    or not 0 <= now - confirmation_started < self._confirmation_limit(state)):
+                return False
+        pending = self._pending.get(sid)
+        if pending is not None:
+            if (type(pending) is not dict or pending.get("kind") not in {"send", "confirm"}
+                    or pending.get("payload") is not state or not self._context_valid(sid, pending)):
+                return False
+            started, limit = pending.get("started"), self.js_timeout
+            if pending["kind"] == "confirm" and state.get("submitted") is not True:
+                return False
+        else:
+            if (state.get("submitted") is not True or self._bindings.get(sid) is not self.host.browsers.get(sid)
+                    or self._bindings.get(sid) is None):
+                return False
+            started, limit = state.get("confirmation_started"), self._confirmation_limit(state)
+        if type(started) not in (int, float) or not math.isfinite(started):
+            return False
+        elapsed = now - started
+        return math.isfinite(elapsed) and 0 <= elapsed < limit
+
+    def shutdown_state(self, sid):
+        """Exact per-shop business proof; transport ownership is separate."""
+        self._assert_ui()
+        worker = self._workers.get(sid)
+        return {"enabled": self.is_enabled(sid),
+                "pending": sid in self._pending or sid in self._prepared,
+                "in_flight": sid in self._sends or bool(worker and worker.isRunning()),
+                "unverified_dispatch": self.has_unverified_dispatch(sid)}
+
+    def release_session(self, sid):
+        """Revoke one page binding, retaining any uncertain delivery evidence."""
+        self._assert_ui()
+        self.set_enabled(sid, False)
+        worker = self._workers.get(sid)
+        if worker is not None:
+            worker.request_stop()
+        if any(self.shutdown_state(sid).values()):
+            return False
+        self._bindings.pop(sid, None)
+        self._epochs[sid] = self._epochs.get(sid, 0) + 1
+        self.core.invalidate_page(sid)
+        return True
+
+    @staticmethod
+    def _committed_warning():
+        return "先前已提交的操作仍可能完成，结果待核验，不重发"
+
+    def set_enabled(self, sid, enabled):
+        """Arm only this run; the host owns persisting its independent switches."""
+        self._assert_ui()
+        if self._disposed:
+            return
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled_must_be_boolean")
+        if enabled:
+            if sid not in self._armed:
+                reason = store_enable_guard_reason(self.host, self.core, sid)
+                if reason:
+                    # The production read-only observer freezes its profile and
+                    # identity on arm, rejects sending, and pauses on any scope
+                    # change. Preserve that isolated observer for an unbound
+                    # login; the store runtime and all send-capable arms still
+                    # require an exact identity and clear durable guard.
+                    read_only = False
+                    if reason == "STORE_GUARD_IDENTITY_UNVERIFIED":
+                        try:
+                            from ui.reception_production import ProductionNativeAutoReplyController
+                            frozen = self._armed_profiles.get(sid) if type(self) is ProductionNativeAutoReplyController else None
+                            verified, _ = reception_dom.validate_profile(frozen)
+                            read_only = (type(verified) is dict and verified.get("read_only") is True)
+                        except Exception:
+                            pass
+                    if read_only:
+                        reason = ""
+                if reason:
+                    # Do not retire an existing committed ticket merely to
+                    # display the denial: its receipt may still be arriving.
+                    if not self.has_unverified_dispatch(sid):
+                        self._status(sid, "UNAVAILABLE", "本店存在待核验发送或店铺保护无法读取，自动接待未启动")
+                    return
+            self.core.set_manual(sid, False)
+            self.core.set_enabled(sid, True)
+            self._armed.add(sid)
+            browser = self.host.browsers.get(sid)
+            if browser is not None:
+                self.bind_browser(sid, browser)
+            self._status(sid, "ARMED", "本次已启用：仅观察本店页面当前打开的会话，先建立基线")
+        else:
+            self._armed.discard(sid)
+            self.core.pause(sid)
+            self._cancel_pending(sid)
+            self._discard_prepared(sid)
+            self._status(sid, "PAUSED", "本店原生自动回复已暂停；" + self._committed_warning()
+                         if self.has_unverified_dispatch(sid) else "本店原生自动回复已暂停")
+
+    def set_ai_enabled(self, sid, enabled):
+        """Call after the host saved its AI preference; reread it on every frame."""
+        self._assert_ui()
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled_must_be_boolean")
+        self.core.invalidate_page(sid)
+        self._cancel_pending(sid)
+        self._discard_prepared(sid)
+
+    def manual_intervention(self, sid):
+        self._assert_ui()
+        if self._disposed:
+            return
+        self.core.set_manual(sid, True)
+        self.set_enabled(sid, False)
+        self._status(sid, "PAUSED", "人工介入，已暂停后续自动回复；" + self._committed_warning()
+                     if self.has_unverified_dispatch(sid) else "人工介入，本店后续自动回复已暂停；需要时重新启用")
+
+    @staticmethod
+    def _page(browser):
+        try:
+            return browser.view.page()
+        except (AttributeError, RuntimeError):
+            return None
+
+    def bind_browser(self, sid, browser):
+        self._assert_ui()
+        if self._disposed or self._bindings.get(sid) is browser:
+            return
+        self._bindings[sid] = browser
+        self._epochs[sid] = self._epochs.get(sid, 0) + 1
+        self.core.invalidate_page(sid)
+        page = self._page(browser)
+        if page is None:
+            self._status(sid, "UNAVAILABLE", "当前店铺没有可用的原生接待页面")
+            return
+        try:
+            browser.view.loadStarted.connect(lambda sid=sid, browser=browser: self._page_changed(sid, browser))
+        except (AttributeError, RuntimeError):
+            self._status(sid, "UNAVAILABLE", "接待页面生命周期不可核验，自动发送保持关闭")
+            self.set_enabled(sid, False)
+
+    def _page_changed(self, sid, browser):
+        if self._disposed or self._bindings.get(sid) is not browser:
+            return
+        self._epochs[sid] = self._epochs.get(sid, 0) + 1
+        self.core.invalidate_page(sid)
+        self._cancel_pending(sid)
+        self._discard_prepared(sid)
+        self._status(sid, "SENT_UNVERIFIED" if self.has_unverified_dispatch(sid) else "BASELINE",
+                     "页面已变化；" + self._committed_warning() if self.has_unverified_dispatch(sid)
+                     else "页面已变化，撤销旧候选并重新建立基线")
+
+    def _session(self, sid):
+        session = effective_session(self.host, self.core, sid)
+        if not session:
+            raise ValueError("session_missing")
+        return session
+
+    def _profile(self, session):
+        if self.profile_provider is not None:
+            return self.profile_provider(session)
+        return self.profiles.get(session["session_id"], self.profiles.get(session["platform"]))
+
+    def capability(self, sid):
+        """Describe the effective profile without arming or touching a page.
+
+        This is profile capability, never proof that the current page's
+        identity, conversation, JEV decision, or platform delivery is ready.
+        """
+        unavailable = {"mode": "unavailable", "can_observe": False, "can_send": False}
+        if self._disposed:
+            return unavailable
+        try:
+            session = self._session(sid)
+            platform = session["platform"]
+            if platform not in reception_dom.PLATFORM_ROUTES:
+                return unavailable
+            profile = self._profile(session)
+            if profile is None:
+                profile = reception_dom.DEFAULT_PROFILES.get(platform)
+            verified, _ = reception_dom.validate_profile(profile)
+            if verified is None:
+                return unavailable
+            readonly = verified.get("read_only") is True
+            return {"mode": "read_only" if readonly else "send", "can_observe": True,
+                    "can_send": not readonly}
+        except Exception:
+            return unavailable
+
+    def _context_valid(self, sid, pending):
+        browser = self.host.browsers.get(sid)
+        return (not self._disposed and sid in self._armed and browser is pending["browser"]
+                and self._page(browser) is pending["page"] and self._epochs.get(sid) == pending["epoch"])
+
+    def _send_authorized(self, sid, pending, initial_session, token):
+        """Authorization for one queued operation, never for its successor."""
+        if (self._pending.get(sid) is not pending or pending.get("token") != token
+                or pending["kind"] != "send" or not self._context_valid(sid, pending)):
+            return False
+        try:
+            current = self._session(sid)
+        except (ValueError, OSError):
+            return False
+        reservation = pending.get("payload", {}).get("reservation")
+        if not (self._scope_permits(reservation)
+                and current.get("auto_reply_enabled") is True
+                and current.get("ai_enabled") is initial_session.get("ai_enabled")
+                and all(current.get(key) == initial_session.get(key)
+                        for key in ("session_id", "platform", "shop_id", "user_id"))):
+            return False
+        if isinstance(self.core, ReceptionAutoReply):
+            try:
+                return self.core.bounded_pilot_reservation_guard(reservation) is True
+            except Exception:
+                return False
+        return True  # Legacy injected controllers have no bounded pilot mode.
+
+    @staticmethod
+    def _scope_permits(reservation):
+        try:
+            from core.auto_reply_policy import check_configured_reply_scope
+            return check_configured_reply_scope(reservation.job.snapshot.source_text).allowed is True
+        except Exception:
+            return False
+
+    def _request(self, sid, kind, payload=None):
+        if self._disposed or sid not in self._armed or sid in self._pending:
+            return False
+        browser = self.host.browsers.get(sid)
+        if browser is None:
+            return False
+        self.bind_browser(sid, browser)
+        if sid not in self._armed:
+            return False
+        page = self._page(browser)
+        if page is None:
+            self._status(sid, "UNAVAILABLE", "当前店铺没有可用的原生接待页面")
+            return False
+        try:
+            session = self._session(sid)
+            profile = self._profile(session)
+            if kind == "send" and not self._scope_permits(payload.get("reservation")):
+                self._trace("send_scope_rejected", sid=sid)
+                self._status(sid, "DRAFT_REVIEW", "自动回复范围已变化，候选保留供人工核对")
+                return False
+            if kind == "send" and session.get("platform") == "pinduoduo" and self._receipt_recovery_required:
+                try:
+                    if self._receipt_recovery is None:
+                        raise RuntimeError("receipt_store_unavailable")
+                    if not payload.get("receipt_id"):
+                        self._receipt_recovery.capture_before_send(sid, payload)
+                except Exception:
+                    self._status(sid, "ERROR", "发送核验上下文未能保存，本轮未提交回复")
+                    return False
+            if kind == "send" and session.get("platform") == "douyin" and self._douyin_attempt_store is not None:
+                try:
+                    self._douyin_attempt_store.capture(payload["reservation"], payload["expected"])
+                    payload["douyin_attempt_captured"] = True
+                except Exception:
+                    self._status(sid, "ERROR", "发送核验上下文未能保存，本轮未提交回复")
+                    return False
+            # Freeze the account contract used for this read. Generic selector
+            # profiles do not emit native account metadata; sdk_target does
+            # use the native target reader even when the profile is generic.
+            native_account_required = False
+            if kind in {"observe", "before_send"}:
+                selected = reception_dom.DEFAULT_PROFILES.get(session.get("platform")) if profile is None else profile
+                checked, _ = reception_dom.validate_profile(selected)
+                native_account_required = (checked is None or checked.get("reader") in {
+                    "douyin_mobx_backing_schema_v1", "douyin_native_mst_v1", "pdd_native_delivery"
+                } or (session.get("platform") == "douyin" and "sdk_target" in checked))
+            token = uuid.uuid4().hex
+            pending = {"token": token, "kind": kind, "browser": browser, "page": page,
+                       "epoch": self._epochs.get(sid), "started": self.clock(), "payload": payload,
+                       "native_account_required": native_account_required}
+            self._pending[sid] = pending
+            def callback(raw):
+                if kind == 'send':
+                    status, code = _safe_send_diagnostic(raw)
+                    self._trace('send_transport_result', sid=sid[:8], status=status, code=code)
+                if not self._disposed:
+                    try:
+                        self._transport_result.emit(sid, token, raw)
+                    except RuntimeError:
+                        pass  # Qt may have destroyed the host after shutdown.
+            if kind == "send":
+                # Crossing this boundary may queue renderer-side effects. A
+                # later pause cannot physically recall that IPC transaction,
+                # including a transport that queues it and then raises.
+                payload["committed"] = True
+                if isinstance(self.transport, OwnedPageTransport):
+                    self.transport.send(page, session, profile, payload["expected"], payload["reservation"].candidate_text,
+                                        callback, authorized=lambda: self._send_authorized(sid, pending, session, token))
+                else:
+                    self.transport.send(page, session, profile, payload["expected"], payload["reservation"].candidate_text, callback)
+            elif kind == "confirm" and isinstance(self.transport, OwnedPageTransport):
+                self.transport.confirm(page, session, profile, payload["expected"], payload["reservation"].candidate_text, callback)
+            else:
+                self.transport.snapshot(page, session, profile, callback)
+            return True
+        except Exception:
+            self._pending.pop(sid, None)
+            if sid in self._sends:
+                self._finish_send(sid, "SENT_UNVERIFIED")
+            self._status(sid, "SENT_UNVERIFIED" if self.has_unverified_dispatch(sid) else "ERROR",
+                         self._committed_warning() if self.has_unverified_dispatch(sid)
+                         else "原生接待观测或发送结果不可核验，未尝试重发")
+            return False
+
+    def tick(self):
+        self._assert_ui()
+        if self._disposed:
+            return
+        for sid, pending in tuple(self._pending.items()):
+            if self.clock() - pending["started"] >= self.js_timeout:
+                self._pending.pop(sid, None)
+                if sid in self._sends:
+                    self._finish_send(sid, "SENT_UNVERIFIED")
+                self._status(sid, "ERROR", "页面响应超时；不明发送保持未核验，不重发")
+        for sid, state in tuple(self._sends.items()):
+            if state.get("submitted") and self.clock() - state["confirmation_started"] >= self._confirmation_limit(state):
+                self._pending.pop(sid, None)
+                self._trace("send_confirm_timeout", sid=sid[:8], limit=self._confirmation_limit(state))
+                self._finish_send(sid, "SENT_UNVERIFIED")
+        candidates = sorted(sid for sid in self._armed if sid in self.host.browsers)
+        if not candidates:
+            return
+        for offset in range(len(candidates)):
+            sid = candidates[(self._cursor + offset) % len(candidates)]
+            if sid in self._pending:
+                continue
+            self._cursor = (self._cursor + offset + 1) % len(candidates)
+            self._pump(sid)
+            break
+
+    def _pump(self, sid):
+        if sid in self._pending or sid not in self._armed or self._disposed:
+            return
+        if sid in self._sends:
+            if self._sends[sid].get("submitted"):
+                self._request(sid, "confirm", self._sends[sid])
+        elif sid in self._prepared:
+            if self._pacing_pending(sid, self._prepared[sid]):
+                # Keep observing while waiting: a human answer, a new buyer
+                # message or any page change during the wait must still be able
+                # to cancel the queued candidate through the normal freshness
+                # checks instead of it going out unattended.
+                self._request(sid, "observe")
+                return
+            self._request(sid, "before_send", self._prepared[sid])
+        else:
+            self._request(sid, "observe")
+
+    def _pacing_pending(self, sid, prepared):
+        """True while a shop-configured wait/delay window is still open.
+
+        Fails open: any error or unknown shop keeps the previous immediate
+        behaviour rather than stalling reception.
+        """
+        try:
+            from core.reception_reply_strategies import buyer_turn_count
+            from core.reception_reply_timing import cached_timing, earliest_send_at
+            snapshot = prepared.job.snapshot
+            if snapshot.platform not in {"pinduoduo", "douyin"} or not snapshot.shop_id:
+                return False
+            timing = cached_timing(snapshot.platform, snapshot.shop_id)
+            if timing.get("enabled") is not True:
+                return False
+            earliest = earliest_send_at(timing, snapshot.observed_at,
+                                        is_first=buyer_turn_count(snapshot) == 0)
+            return self.clock() < earliest
+        except Exception:
+            return False
+
+    def _snapshot(self, sid, raw):
+        session = self._session(sid)
+        data = normalize_snapshot(raw, session["platform"])
+        incoming, latest = data.get("latest_inbound") or {}, data.get("latest_message") or {}
+        identity = data.get("identity", {})
+        verified = data.get("adapter_verified") is True and not data["diagnostics"]
+        for field, value in (("shop_id", session.get("shop_id")), ("operator_id", session.get("user_id"))):
+            if value and value != identity.get(field):
+                verified = False
+        history = ()
+        if verified:
+            # The page reader supplies a dedicated short history. Falling back
+            # to "messages" keeps the previous behaviour on readers that do not.
+            rows = data.get("history")
+            if isinstance(rows, list) and rows:
+                prior_text = [message for message in rows
+                    if isinstance(message, dict) and message.get("kind") == "text"
+                    and message.get("direction") in {"inbound", "outbound"}
+                    and message.get("message_id") != incoming.get("message_id")
+                    and isinstance(message.get("text"), str) and message["text"].strip()]
+            else:
+                prior_text = [message for message in data["messages"]
+                    if message.get("conversation_id") == identity.get("conversation_id")
+                    and message.get("message_id") != incoming.get("message_id")
+                    and message.get("kind") == "text" and message.get("direction") in {"inbound", "outbound"}
+                    and isinstance(message.get("text"), str) and message["text"].strip()]
+            history = tuple({"role": "user" if message["direction"] == "inbound" else "assistant",
+                             "content": message["text"].strip()[:2000]} for message in prior_text[-12:])
+        at_latest = data.get("at_latest") is True and incoming == latest and bool(incoming)
+        snapshot = ReceptionSnapshot(platform=session["platform"], session_id=sid,
+            shop_id=identity.get("shop_id", ""), operator_id=identity.get("operator_id", ""),
+            customer_uid=identity.get("customer_id", ""), conversation_id=identity.get("conversation_id", ""),
+            message_id=incoming.get("message_id", ""), source_text=incoming.get("text", ""),
+            page_epoch=f"{self._epochs.get(sid, 0)}:{data.get('baseline', {}).get('document_epoch', '')}",
+            observed_at=self.clock(), identity_verified=verified,
+            direction="incoming" if incoming.get("direction") == "inbound" else "",
+            is_latest=at_latest, is_unreplied=at_latest and data.get("replyable") is True and incoming.get("kind") in {"text", "image"},
+            page_ready=self.host.page_states.get(sid, ("", ""))[0] == "ready",
+            observation_complete=not data["diagnostics"],
+            baseline_complete=data.get("render_pending", False) is False,
+            draft_text="" if data.get("composer_empty") is True else "<manual-input-or-attachment>",
+            platform_label=session.get("platform_name", ""), shop_name=session.get("display_name", ""),
+            goods_id=str(data.get("goods_id") or ""),
+            history=history,
+            ai_enabled=session.get("ai_enabled") is True, auto_reply_enabled=session.get("auto_reply_enabled") is True,
+            sender_is_automated=incoming.get("is_automated_sender") is True,
+            suppress_auto_reply=incoming.get("suppress_auto_reply") is True,
+            source_kind=incoming.get("kind", "text"), image_url=incoming.get("image_url", "") if incoming.get("kind") == "image" else "")
+        return data, snapshot
+
+    def _receive(self, sid, token, raw):
+        self._assert_ui()
+        pending = self._pending.get(sid)
+        if not pending or pending["token"] != token:
+            return
+        self._pending.pop(sid, None)
+        if not self._context_valid(sid, pending):
+            self.core.invalidate_page(sid)
+            self._cancel_pending(sid, pending)
+            self._discard_prepared(sid)
+            return
+        if pending["kind"] in {"send", "confirm"}:
+            # Callback delivery and timer ticks can be reordered by Qt. A late
+            # callback must not restart the original bounded confirmation wait.
+            now, started = self.clock(), pending.get("started")
+            expired = (type(now) not in (int, float) or not math.isfinite(now)
+                or type(started) not in (int, float) or not math.isfinite(started)
+                or not 0 <= now - started < self.js_timeout)
+            state = self._sends.get(sid)
+            if state is not None and state.get("submitted") is True:
+                confirmation_started = state.get("confirmation_started")
+                expired = expired or (type(confirmation_started) not in (int, float)
+                    or not math.isfinite(confirmation_started)
+                    or not 0 <= now - confirmation_started < self._confirmation_limit(state))
+            if expired:
+                if sid in self._sends:
+                    self._finish_send(sid, "SENT_UNVERIFIED")
+                self._status(sid, "ERROR", "发送或回执等待已超时，结果保持待核验，不重发")
+                return
+        try:
+            if pending["kind"] == "send":
+                result = normalize_send_result(raw)
+                if result["submitted"]:
+                    state = self._sends[sid]
+                    state.update(submitted=True, confirmation_started=self.clock())
+                    if self._receipt_recovery is not None:
+                        try:
+                            self._receipt_recovery.mark_submitted(state)
+                        except Exception:
+                            pass  # The pre-send context remains recoverable as uncertain.
+                    self._status(sid, "SENT_UNVERIFIED", "已提交平台操作，等待新增平台消息 ID 核验；不会重发")
+                    # Begin the read-only receipt immediately; waiting for a
+                    # fleet round-robin can consume most of the receipt window.
+                    platform = state["reservation"].job.snapshot.platform
+                    if (isinstance(self.transport, OwnedPageTransport) and type(raw) is dict
+                            and ((platform == "pinduoduo" and raw.get("input_method") == "owned_qt_enter_v1")
+                                 or (platform == "douyin" and raw.get("diagnostics") == ["SDK_SEND_DISPATCHED"]))):
+                        self._pump(sid)
+                elif isinstance(raw, dict) and raw.get("submitted") is False and raw.get("status") in {"BLOCKED", "CANCELLED"}:
+                    self._trace("send_receipt_not_sent", sid=sid, status=raw.get("status"),
+                                diagnostics=raw.get("diagnostics"),
+                                confirmed=raw.get("confirmed"))
+                    self._finish_send(sid, "NOT_SENT", verified_not_sent=(
+                        isinstance(self.transport, OwnedPageTransport) and raw.get("verified_not_sent") is True))
+                else:
+                    self._finish_send(sid, "SENT_UNVERIFIED")
+                return
+            if pending["kind"] == "confirm":
+                state = self._sends.get(sid)
+                if state:
+                    result = confirm_outbound(raw, state["expected"], state["reservation"].candidate_text)
+                    confirmed = result.get("confirmed") is True
+                    # A missing confirmation is otherwise silent: the send just
+                    # ages out into SENT_UNVERIFIED. Record whether the page
+                    # produced a new platform message id.
+                    self._trace("send_confirm_result", sid=sid[:8], confirmed=confirmed,
+                                has_id=bool(result.get("platform_message_id")))
+                    if confirmed:
+                        self._finish_send(sid, "SENT", result["platform_message_id"])
+                return
+            data, snapshot = self._snapshot(sid, raw)
+            if pending.get("native_account_required") is True and data.get("account_identity_verified") is not True:
+                snapshot = replace(snapshot, identity_verified=False)
+            if pending["kind"] == "before_send":
+                prepared = self._prepared.pop(sid, pending["payload"])
+                self.core.observe(snapshot)
+                # JVE advice never changes engine eligibility. A refusal here
+                # represents an independent policy/context/content condition.
+                refused = prepared.may_auto_send is not True
+                if prepared.status == "DRAFT_REVIEW" or refused:
+                    self._trace("draft_review_hold", sid=sid,
+                                reason=getattr(prepared, "reason", "?"))
+                    # Transition the in-flight PREPARED ledger row to
+                    # DRAFT_REVIEW (not leave it half-way at PREPARED, which is
+                    # never re-claimed and would pin the buyer forever).
+                    worker_tickets = getattr(self, "_store_worker_tickets", None)
+                    owner = worker_tickets.get(sid) if worker_tickets is not None else None
+                    tickets = getattr(self, "_store_tickets", None)
+                    ticket = tickets.get(sid) if tickets is not None else None
+                    try:
+                        held = self.core.hold_prepared(prepared, reason=getattr(prepared, "reason", "draft_review"))
+                    except Exception:
+                        held = None
+                    failed_hold = (not isinstance(held, ReplyOutcome) or held.status != "DRAFT_REVIEW"
+                                   or held.job_id != prepared.job.job_id)
+                    cleanup_verified = False
+                    if failed_hold:
+                        try:
+                            cleanup_verified = self.core.cancel_old_prepared_only(prepared) is True
+                        except Exception:
+                            pass  # Preserve unknown ownership; surface ERROR below.
+                    # A synchronous callback may already have changed ownership.
+                    # Never apply an old completion to its successor.
+                    if (not self._context_valid(sid, pending)
+                            or sid in self._pending or sid in self._prepared
+                            or (worker_tickets is not None and worker_tickets.get(sid) is not owner)
+                            or (tickets is not None and tickets.get(sid) is not ticket)):
+                        return
+                    if failed_hold:
+                        message = ("候选处理异常，旧任务已停止，请核对该会话；本轮未自动发送"
+                                   if cleanup_verified else
+                                   "候选处理及旧任务清理状态未核验，请核对店铺及会话；本轮未自动发送")
+                        self._status(sid, "ERROR", message)
+                        # Store controller handles ERROR by pausing; the base
+                        # controller needs an explicit pause. Guard re-entry.
+                        if (self._context_valid(sid, pending)
+                                and sid not in self._pending
+                                and sid not in self._prepared
+                                and (worker_tickets is None or worker_tickets.get(sid) is owner)
+                                and (tickets is None or tickets.get(sid) is ticket)):
+                            self.set_enabled(sid, False)
+                        return
+                    self._status(sid, "DRAFT_REVIEW", "AI 候选未获发送放行，需人工核对；本轮未自动发送")
+                    return
+                reserved = self.core.reserve_send(prepared, snapshot)
+                if not isinstance(reserved, SendReservation):
+                    self._trace("reserve_rejected", sid=sid,
+                                status=getattr(reserved, "status", "?"),
+                                reason=getattr(reserved, "reason", "?"))
+                    self._status(sid, reserved.status, "候选保留待核对，当前条件未允许自动发送")
+                    return
+                valid, _ = self.core.validate_reservation(reserved, snapshot)
+                if not valid or not self._scope_permits(reserved):
+                    self._trace("pre_send_cancel", sid=sid, valid=valid,
+                                scope=self._scope_permits(reserved))
+                    outcome = self.core.complete_send(reserved, SendAdapterResult(status="NOT_SENT",
+                        reservation_id=reserved.reservation_id, side_effect_started=False))
+                    if outcome.status == "CANCELLED":
+                        self._status(sid, "CANCELLED", "发送前条件已变化，自动发送已撤销")
+                    else:
+                        # Nothing was dispatched by this branch, but a failed
+                        # durable settlement can leave the reservation unknown.
+                        # Keep its exact guard and prevent later sends until it
+                        # can be reconciled, instead of claiming cancellation.
+                        self._unverified_dispatches.setdefault(sid, set()).add(reserved.reservation_id)
+                        self._status(sid, "SENT_UNVERIFIED", "发送保护状态待核验，自动接待已暂停")
+                    return
+                state = {"reservation": reserved, "expected": data, "submitted": False, "committed": False}
+                self._sends[sid] = state
+                if not self._request(sid, "send", state):
+                    self._trace("send_request_rejected", sid=sid)
+                    self._finish_send(sid, "NOT_SENT")
+                return
+            job = self.core.observe(snapshot, allow_new_job=sid not in self._workers)
+            if data["diagnostics"]:
+                text = ("只读观察：仅查看本店当前打开的会话，不生成自动回复或发送"
+                        if self.capability(sid)["mode"] == "read_only" else
+                        "平台身份、消息或页面适配尚未核验：只显示诊断，不生成或发送")
+                self._status(sid, "DIAGNOSTIC", text)
+            elif job is not None:
+                self._start_worker(sid, job)
+            else:
+                outcome = self.core.last_outcomes.get(sid)
+                if outcome:
+                    latest = data.get("latest_message") or {}
+                    followup_outbound = (snapshot.identity_verified is True
+                        and snapshot.observation_complete is True and snapshot.baseline_complete is True
+                        and data.get("account_identity_verified") is True and data.get("at_latest") is True
+                        and snapshot.direction == "incoming" and bool(snapshot.message_id)
+                        and bool(snapshot.conversation_id) and latest.get("direction") == "outbound"
+                        and latest.get("id_kind") == "platform" and bool(latest.get("message_id"))
+                        and latest.get("conversation_id") == snapshot.conversation_id)
+                    text = ("本店自动回复已关闭，本轮未生成或发送回复" if outcome.reason == "auto_reply_disabled"
+                            else "等待当前会话的完整消息帧，当前未生成或发送回复" if outcome.reason == "baseline_incomplete"
+                            else "已建立当前页面基线，不处理历史消息" if outcome.status == "BASELINE"
+                            else "已检测到店铺侧后续回复，本轮跳过以免重复；继续等待新消息"
+                                if outcome.reason == "message_not_eligible" and followup_outbound
+                            else "此消息已有处理记录，本轮未重复发送；请核对会话回复状态"
+                                if outcome.reason == "duplicate_message"
+                            else "仅观察本店页面当前打开的会话；没有可处理的新消息")
+                    self._status(sid, outcome.status, text)
+        except Exception:
+            self.core.invalidate_page(sid)
+            self._discard_prepared(sid)
+            if sid in self._sends:
+                self._finish_send(sid, "SENT_UNVERIFIED")
+            self._status(sid, "SENT_UNVERIFIED" if self.has_unverified_dispatch(sid) else "ERROR",
+                         "观测或发送核验失败；" + self._committed_warning() if self.has_unverified_dispatch(sid)
+                         else "观测或发送核验失败，未提交的候选已撤销")
+
+    def _start_worker(self, sid, job):
+        if sid in self._workers:
+            return
+        worker = _PrepareWorker(self.core, job, self)
+        self._workers[sid] = worker
+        self.host.workers.append(worker)
+        worker.ready.connect(self._worker_ready)
+        worker.finished.connect(lambda sid=sid, worker=worker: self._worker_finished(sid, worker))
+        self._status(sid, "GENERATING", "DeepSeek 正在生成回复，JVE 提供辅助建议")
+        worker.start()
+
+    def _worker_ready(self, prepared):
+        sid = prepared.job.snapshot.session_id
+        if self._disposed or sid not in self._armed:
+            if prepared.status in {"PREPARED", "DRAFT_REVIEW"}:
+                self.core.reserve_send(prepared, prepared.job.snapshot)
+            return
+        if prepared.status not in {"PREPARED", "DRAFT_REVIEW"}:
+            blocked = {
+                "ai_disabled": "AI 生成未开启，且没有命中的固定回复规则；本轮未生成回复",
+                "auto_reply_disabled": "本店自动回复已关闭，本轮未生成或发送回复",
+                "strategy_unavailable": "没有可用的固定回复规则，本轮未生成或发送回复",
+                "empty_source": "当前没有可核验的客户消息，本轮跳过",
+                "invalid_context": "当前接待上下文未通过核验，本轮跳过",
+                "identity_unverified": "平台身份尚未核验，暂不生成或发送回复",
+                "llm_unavailable": "AI 配置或模型服务暂不可用，本轮未生成回复",
+                "empty_candidate": "本轮没有生成可用候选，未发送",
+                "knowledge_unavailable": "本店知识资料未能核验，暂不自动回复",
+                "jev_unavailable": "该条记录使用旧版 JVE 状态；当前 JVE 仅提供建议",
+                "jev_error": "该条记录使用旧版 JVE 状态；当前 JVE 仅提供建议",
+                "jev_rejected": "该条记录使用旧版 JVE 状态；当前 JVE 仅提供建议",
+                "unverified_action_claim": "回复声称已执行尚未核实的平台操作，保留供人工核对",
+                "policy_rejected": "当前回复范围禁止自动发送，候选保留供人工核对",
+                "shop_settings_unavailable": "店铺 AI 配置读取失败，本轮未生成或发送回复",
+                "image_reference_unverified": "买家图片来源未通过核验，本轮未生成或发送回复",
+                "image_download_failed": "买家图片下载失败，本轮未生成或发送回复",
+                "image_recognition_unavailable": "买家图片识别暂不可用，本轮未生成或发送回复",
+            }
+            self._status(sid, prepared.status, blocked.get(prepared.reason, "候选已失效或生成失败，未发送"))
+            return
+        if not isinstance(prepared.candidate_text, str) or not prepared.candidate_text.strip():
+            self._status(sid, "SKIPPED", "本轮没有可核对的候选，未生成或发送回复")
+            return
+        self.draft_ready.emit(sid, prepared.job.snapshot.source_text, prepared.candidate_text,
+                              prepared.verdict_summary or "请核对候选内容；JVE 建议不影响发送许可")
+        self._prepared[sid] = prepared
+        self._pump(sid)
+
+    def _worker_finished(self, sid, worker):
+        if self._workers.get(sid) is worker:
+            self._workers.pop(sid, None)
+        if worker in self.host.workers:
+            self.host.workers.remove(worker)
+        worker.deleteLater()
+
+    def _discard_prepared(self, sid):
+        prepared = self._prepared.pop(sid, None)
+        if prepared is not None:
+            self.core.reserve_send(prepared, prepared.job.snapshot)
+
+    def _cancel_pending(self, sid, previous=None):
+        pending = self._pending.pop(sid, None) or previous
+        if sid in self._sends:
+            state = self._sends[sid]
+            unknown = state.get("committed") or state.get("submitted") or (pending and pending["kind"] == "send")
+            self._finish_send(sid, "SENT_UNVERIFIED" if unknown else "NOT_SENT")
+
+    def _finish_send(self, sid, status, outgoing_id="", *, verified_not_sent=False):
+        state = self._sends.pop(sid, None)
+        if not state:
+            return
+        reservation = state["reservation"]
+        if state.get("committed") and status == "NOT_SENT" and not verified_not_sent:
+            status = "SENT_UNVERIFIED"
+        result = SendAdapterResult(status=status, reservation_id=reservation.reservation_id,
+            platform_confirmed=status == "SENT", outgoing_message_id=outgoing_id,
+            side_effect_started=False if status == "NOT_SENT" else True if status == "SENT" else None)
+        outcome = self.core.complete_send(reservation, result)
+        if (outcome.status == "CANCELLED" and state.get("douyin_attempt_captured") is True
+                and self._douyin_attempt_store is not None):
+            try:
+                self._douyin_attempt_store.mark_not_sent(reservation)
+            except Exception:
+                pass  # Retain RESERVED; an uncertain or failed write cannot permit a retry.
+        if self._receipt_recovery is not None:
+            try:
+                self._receipt_recovery.finish_attempt(state)
+            except Exception:
+                pass  # Never downgrade a platform-confirmed ledger result.
+        if state.get("committed") and outcome.status == "SENT_UNVERIFIED":
+            self._unverified_dispatches.setdefault(sid, set()).add(reservation.reservation_id)
+        elif outcome.status in {"SENT", "ANSWER_PRESENT"}:
+            self._unverified_dispatches.get(sid, set()).discard(reservation.reservation_id)
+        text = ("平台新增消息 ID 已确认" if outcome.status == "SENT" else
+                "平台历史已确认存在回复，发送方未核实" if outcome.status == "ANSWER_PRESENT" else
+                "发送状态未核验，不自动重试" if outcome.status == "SENT_UNVERIFIED" else
+                "发送前条件未通过，候选保留待核对")
+        self._status(sid, outcome.status, text)
+
+    def dispose(self):
+        self._assert_ui()
+        if self._disposed:
+            return
+        self.timer.stop()
+        for sid in tuple(self._armed):
+            self.core.pause(sid)
+            self._cancel_pending(sid)
+            self._discard_prepared(sid)
+        self._armed.clear()
+        self._disposed = True
+        if self._receipt_recovery is not None:
+            self._receipt_recovery.dispose()
+        for worker in tuple(self._workers.values()):
+            worker.request_stop()
+
+    def wait_for_workers(self, timeout_ms=2000):
+        """Bounded shutdown wait; False means the host must retain live workers."""
+        self._assert_ui()
+        deadline = time.monotonic() + max(0, timeout_ms) / 1000
+        for worker in tuple(self._workers.values()):
+            if worker.isRunning():
+                remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                if not worker.wait(remaining_ms):
+                    return False
+        return True

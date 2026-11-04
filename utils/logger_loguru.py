@@ -6,6 +6,7 @@
 """
 
 import os
+import tempfile
 import sys
 import json
 import uuid
@@ -37,7 +38,9 @@ except ImportError:
 
 # 默认配置
 DEFAULT_LOG_LEVEL = "info"
-DEFAULT_LOG_FILE = "logs/app.log"
+# 单元测试自动写入独立文件，避免故障注入污染生产运行日志；生产默认仍为 app.log。
+_test_mode = os.environ.get("VUTIDE_TEST_MODE") == "1" or "unittest" in sys.modules
+DEFAULT_LOG_FILE = os.environ.get("VUTIDE_LOG_FILE") or ("logs/test.log" if _test_mode else "logs/app.log")
 MAX_LOG_SIZE = "10 MB"
 BACKUP_COUNT = 5
 
@@ -55,7 +58,7 @@ import sys
 is_frozen = getattr(sys, 'frozen', False)
 
 # 添加控制台处理器（仅在开发环境）
-if not is_frozen:
+if not is_frozen and sys.stdout is not None:
     logger.add(
         sys.stdout,
         format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
@@ -66,17 +69,17 @@ if not is_frozen:
     )
 
 # 添加文件处理器（自动轮转和压缩）
-logger.add(
-    DEFAULT_LOG_FILE,
+_file_log_kwargs = dict(
     format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} - {message}",
-    level=log_level.upper(),
-    rotation=MAX_LOG_SIZE,
-    retention=BACKUP_COUNT,
-    compression="zip",
-    encoding="utf-8",
-    backtrace=True,
-    diagnose=not is_frozen
+    level=log_level.upper(), rotation=MAX_LOG_SIZE, retention=BACKUP_COUNT,
+    compression="zip", encoding="utf-8", backtrace=True, diagnose=not is_frozen
 )
+try:
+    logger.add(DEFAULT_LOG_FILE, **_file_log_kwargs)
+except (OSError, PermissionError):
+    # Tests and read-only environments must still be able to import the logger.
+    fallback_log = Path(tempfile.gettempdir()) / "vutide_customer_agent.log"
+    logger.add(str(fallback_log), **_file_log_kwargs)
 
 # 全局logger对象（保持向后兼容）
 app_logger = logger

@@ -58,6 +58,8 @@ class LLMClient:
         fallback_timeout_seconds: float = 20.0,
         fallback_enabled: bool = False,
         tools: Optional[List[Dict[str, Any]]] = None,
+        thinking_mode: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
     ):
         """
         初始化 LLM 客户端
@@ -83,6 +85,12 @@ class LLMClient:
         self.fallback_timeout_seconds = max(1.0, float(fallback_timeout_seconds or self.request_timeout_seconds))
         self.fallback_enabled = bool(fallback_enabled and fallback_api_key and fallback_model_name)
         self.tools = tools or []
+        if thinking_mode not in (None, "enabled", "disabled"):
+            raise ValueError("invalid_thinking_mode")
+        if reasoning_effort not in (None, "low", "high", "max"):
+            raise ValueError("invalid_reasoning_effort")
+        self.thinking_mode = thinking_mode
+        self.reasoning_effort = reasoning_effort
 
         self._client: Optional[AsyncOpenAI] = None
         self._fallback_client: Optional[AsyncOpenAI] = None
@@ -160,8 +168,40 @@ class LLMClient:
             or model_name.startswith("glm-")
         )
 
+    @staticmethod
+    def _thinking_disabled_extra_body_for(api_base: str, model_name: str) -> Optional[Dict[str, Any]]:
+        """Return a provider-specific request extension that disables CoT.
+
+        DeepSeek's OpenAI-compatible API enables thinking by default for the
+        newer model aliases.  When the completion budget is small, the model
+        can spend all tokens on ``reasoning_content`` and return no customer
+        facing ``content``.  That is not a valid reply for this agent, and
+        reasoning must never be sent to a buyer.  The provider documents the
+        ``thinking.type=disabled`` switch as an ``extra_body`` field.
+
+        Keep the existing local-template switch unchanged and return ``None``
+        for unknown providers so we do not send unsupported vendor-specific
+        parameters to them.
+        """
+        base = str(api_base or "").lower()
+        model = str(model_name or "").lower()
+        if "deepseek" in base or model.startswith("deepseek-"):
+            return {"thinking": {"type": "disabled"}}
+        if LLMClient._should_disable_chat_template_thinking_for(api_base, model_name):
+            return {"chat_template_kwargs": {"enable_thinking": False}}
+        return None
+
     def _should_disable_chat_template_thinking(self) -> bool:
         return self._should_disable_chat_template_thinking_for(self.api_base, self.model_name)
+
+    def _thinking_request_options_for(self, api_base: str, model_name: str) -> Dict[str, Any]:
+        """Explicit native thinking; existing callers keep their previous policy."""
+        is_deepseek = "deepseek" in str(api_base or "").lower() or str(model_name or "").lower().startswith("deepseek-")
+        if self.thinking_mode == "enabled" and is_deepseek:
+            return {"extra_body": {"thinking": {"type": "enabled"}},
+                    "reasoning_effort": self.reasoning_effort or "low"}
+        extra = self._thinking_disabled_extra_body_for(api_base, model_name)
+        return {"extra_body": extra} if extra else {}
 
     async def initialize(self) -> None:
         """初始化 OpenAI 客户端"""
@@ -267,13 +307,7 @@ class LLMClient:
             payload.pop("logprobs", None)
             payload.pop("top_logprobs", None)
 
-        # 禁用 thinking 模式，避免 reasoning 吃光 tokens
-        if self._should_disable_chat_template_thinking():
-            payload["extra_body"] = {
-                "chat_template_kwargs": {
-                    "enable_thinking": False,
-                }
-            }
+        payload.update(self._thinking_request_options_for(self.api_base, self.model_name))
 
         semaphore = await self._get_global_semaphore(self.max_concurrent_requests)
         async with semaphore:
@@ -289,7 +323,7 @@ class LLMClient:
                 # 提取 reasoning_content（思考模型会返回）
                 reasoning_content = getattr(message, 'reasoning_content', None)
                 if reasoning_content:
-                    logger.debug(f"LLM reasoning ({used_model}): {str(reasoning_content)[:300]}...")
+                    logger.debug("LLM reasoning metadata: model={}, chars={}", used_model, len(str(reasoning_content)))
                 # 用 content 作为实际回复
                 actual_content = message.content
                 if not message.tool_calls and not str(actual_content or "").strip():
@@ -331,16 +365,13 @@ class LLMClient:
                     f"fallback={self.fallback_model_name}, error={primary_error}"
                 )
                 fallback_payload = dict(payload)
-                # 兜底模型也禁用 thinking
-                if self._should_disable_chat_template_thinking_for(
-                    self.fallback_api_base,
-                    self.fallback_model_name,
-                ):
-                    fallback_payload["extra_body"] = {
-                        "chat_template_kwargs": {
-                            "enable_thinking": False,
-                        }
-                    }
+                # ``extra_body`` may contain a primary-provider-only switch
+                # (for example DeepSeek's thinking toggle).  Never leak that
+                # extension to a different fallback provider.
+                fallback_payload.pop("extra_body", None)
+                fallback_payload.pop("reasoning_effort", None)
+                fallback_payload.update(self._thinking_request_options_for(
+                    self.fallback_api_base, self.fallback_model_name))
                 response = await self._create_completion(
                     self._fallback_client,
                     fallback_payload,
@@ -352,7 +383,7 @@ class LLMClient:
                 # 提取 reasoning_content
                 reasoning_content = getattr(message, 'reasoning_content', None)
                 if reasoning_content:
-                    logger.debug(f"LLM reasoning ({used_model}): {str(reasoning_content)[:300]}...")
+                    logger.debug("LLM reasoning metadata: model={}, chars={}", used_model, len(str(reasoning_content)))
                 actual_content = message.content
 
         # 空内容检查

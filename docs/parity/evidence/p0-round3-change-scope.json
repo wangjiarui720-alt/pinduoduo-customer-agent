@@ -1,0 +1,30 @@
+{
+  "time": "2026-10-26T21:18:14.039472+08:00",
+  "changed_baseline_files": [
+    "tests/test_native_auto_reply.py",
+    "tests/test_reception_fleet_ui.py",
+    "tests/test_reception_pdd_receipt_reconcile.py",
+    "tests/test_reception_receipt_fleet_restore.py",
+    "tests/test_reception_receipt_recovery.py",
+    "ui/reception_fleet.py",
+    "ui/reception_receipt_recovery.py"
+  ],
+  "new_files": [
+    "tests/test_reception_receipt_native_integration.py",
+    "tests/fixtures/pdd_receipt_browser.py"
+  ],
+  "business_code_changes": [
+    "ui/reception_fleet.py",
+    "ui/reception_receipt_recovery.py"
+  ],
+  "jev_mode": "unchanged shadow/advisory",
+  "hashes": {
+    "tests/test_native_auto_reply.py": "436c64b0d7a45fff904e2720ce972d19ffc627257803ebfb1daa57eeeab5e29a",
+    "tests/test_reception_fleet_ui.py": "29f2de28d6f5107df0db277f6b5285e99d051748e55e4a34e07f559ab925e9db",
+    "tests/test_reception_pdd_receipt_reconcile.py": "e8b8e0658f24c178a7bfe2e48270373a521173c88b69a9763442b3baa971dd06",
+    "tests/test_reception_receipt_fleet_restore.py": "10c3450c856c27d16796f69ffbb0a7d002710f66169f28513fd14ddc098b83ef",
+    "tests/test_reception_receipt_recovery.py": "cb5165a7cef66c1414b72d7aef2316b42ad44dc149cda56869d03a972a398da6",
+    "ui/reception_fleet.py": "0f375dd5366894aa240f096db2b9f7a7255b311a5de50343055f882f50930a2e",
+    "ui/reception_receipt_recovery.py": "c30caef3b7c99b69f3b46087bac718f848193ad94a83957e4ba9807a9f10d077"
+  }
+}

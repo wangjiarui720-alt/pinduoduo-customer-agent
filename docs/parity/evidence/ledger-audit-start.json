@@ -1,0 +1,21 @@
+{
+  "captured_at": "2026-10-26T19:46:25.889887+08:00",
+  "read_only": true,
+  "status_counts": {
+    "BASELINE": 369,
+    "CANCELLED": 5,
+    "DRAFT_REVIEW": 17,
+    "SENT": 71,
+    "SENT_UNVERIFIED": 10,
+    "SKIPPED": 6
+  },
+  "tables": [
+    "reception_messages"
+  ],
+  "recent_status_counts_since_1823": {
+    "BASELINE": 47,
+    "CANCELLED": 3,
+    "SENT": 17,
+    "SENT_UNVERIFIED": 1
+  }
+}

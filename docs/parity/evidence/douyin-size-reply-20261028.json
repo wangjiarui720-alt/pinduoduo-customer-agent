@@ -1,0 +1,209 @@
+{
+  "browser": {
+    "captured_at": "2026-10-28T12:35:04.665Z",
+    "listener": {
+      "active": true,
+      "diagnostics": [],
+      "sequence": 12
+    },
+    "platform": "douyin",
+    "rows": [
+      {
+        "buyer_namespace_matches": true,
+        "outbound": [
+          {
+            "conversation_matches": true,
+            "id": "1880296796881939",
+            "official": true,
+            "text": "哪款？身高体重多少，我帮您看尺码。"
+          }
+        ],
+        "reply_count": 1,
+        "trigger_id": "1880295834549274",
+        "trigger_text": "￼你好，我想咨询一件这件衣服的尺码"
+      }
+    ],
+    "shop_matches": true
+  },
+  "runtime_updated": "2026-10-28T20:35:00.477233+08:00",
+  "stores": [
+    {
+      "alias": "shop-1",
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "EXISTING_CONTROLLER_OWNS_REPLY",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_sdk_delivery_v3",
+        "delivery_origin": "sdk_message_receive",
+        "pending_replies": {
+          "phase": "READY",
+          "can_send": false,
+          "candidate_count": 0,
+          "queued_total": 5,
+          "read_count": 165,
+          "blocked_count": 0,
+          "scanned_count": 22,
+          "total_count": 22,
+          "skipped": {
+            "message_ambiguous": 0,
+            "history_limit": 0,
+            "not_buyer": 4,
+            "message_unverified": 0,
+            "system_tail_unverified": 0,
+            "inactive": 18,
+            "latest_unverified": 0,
+            "history_unverified": 0,
+            "conversation_unverified": 0,
+            "unsupported_type": 0
+          },
+          "diagnostics": []
+        },
+        "dispatch_diagnostics": {
+          "transitions": [
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "CANCELLED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "SUPERSEDED",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "CANCELLED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            }
+          ]
+        }
+      },
+      "decision": {
+        "can_send": false,
+        "last_status": "SENT",
+        "last_reason": "platform_confirmed",
+        "jve_mode": "advisory",
+        "jve_blocks_send": false,
+        "last_candidate_verdict": {
+          "available": false
+        }
+      }
+    },
+    {
+      "alias": "shop-3",
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "EXISTING_CONTROLLER_OWNS_REPLY",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_sdk_delivery_v3",
+        "delivery_origin": "sdk_message_receive",
+        "pending_replies": {
+          "phase": "READY",
+          "can_send": false,
+          "candidate_count": 0,
+          "queued_total": 2,
+          "read_count": 167,
+          "blocked_count": 0,
+          "scanned_count": 21,
+          "total_count": 21,
+          "skipped": {
+            "message_ambiguous": 0,
+            "history_limit": 0,
+            "not_buyer": 1,
+            "message_unverified": 0,
+            "system_tail_unverified": 0,
+            "inactive": 20,
+            "latest_unverified": 0,
+            "history_unverified": 0,
+            "conversation_unverified": 0,
+            "unsupported_type": 0
+          },
+          "diagnostics": []
+        },
+        "dispatch_diagnostics": {
+          "transitions": [
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            }
+          ]
+        }
+      },
+      "decision": {
+        "can_send": false,
+        "last_status": "SENT",
+        "last_reason": "platform_confirmed",
+        "jve_mode": "advisory",
+        "jve_blocks_send": false,
+        "last_candidate_verdict": {
+          "available": false
+        }
+      }
+    }
+  ],
+  "trigger_ledger": {
+    "message_key": "089f8687ae486b534bfc946c0ba7fc3a31f5b1d7c08edeeb0972057bfab8f618",
+    "status": "SENT",
+    "updated_utc": "2026-10-28T12:32:56.745360+00:00"
+  },
+  "verification_limit": "Platform official outbound and local correlated SENT confirmed; buyer device receipt not separately queried. JVE verdict unavailable, advisory remains enabled."
+}

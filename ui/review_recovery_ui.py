@@ -1,0 +1,166 @@
+# -*- coding: utf-8 -*-
+from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QSplitter, QTextEdit, QVBoxLayout, QInputDialog
+from qfluentwidgets import BodyLabel, CaptionLabel, ComboBox, LineEdit, PrimaryPushButton, PushButton, SubtitleLabel, SpinBox
+from core.review_recovery import list_review_tasks, update_review_task, create_review_task
+
+
+class _OrderStatusWorker(QThread):
+    completed = pyqtSignal(str, object, str)
+
+    def __init__(self, task_id, shop_id, customer_uid, order_id, parent=None):
+        super().__init__(parent)
+        self.task_id, self.shop_id = task_id, shop_id
+        self.customer_uid, self.order_id = customer_uid, order_id
+
+    def run(self):
+        try:
+            from database.db_manager import db_manager
+            from core.order_status_sync import fetch_order_status, resolve_unique_account
+            accounts = db_manager.get_accounts_by_shop("pinduoduo", self.shop_id)
+            user_id = resolve_unique_account(accounts)
+            snapshot = fetch_order_status(
+                shop_id=self.shop_id, account_user_id=user_id,
+                customer_uid=self.customer_uid, order_id=self.order_id,
+            )
+            self.completed.emit(self.task_id, snapshot, "")
+        except Exception as exc:
+            self.completed.emit(self.task_id, None, str(exc))
+
+
+class ReviewRecoveryUI(QFrame):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("评价恢复任务")
+        self.setStyleSheet("""
+        QFrame#评价恢复任务 { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #EFF7FF,stop:0.55 #F7FAFF,stop:1 #EEF2FF); }
+        QFrame#task-panel { background:rgba(255,255,255,0.92); border:1px solid #D7E3F0; border-radius:15px; }
+        QListWidget { border:0; background:transparent; }
+        QListWidget::item { padding:10px; border-radius:8px; }
+        QListWidget::item:selected { background:#E5F1FF; color:#174D91; border-left:3px solid #3F78E8; }
+        QTextEdit,QLineEdit { border:1px solid #D7E3F0; border-radius:9px; padding:8px; background:rgba(255,255,255,0.94); }
+        """)
+        root = QVBoxLayout(self); root.setContentsMargins(24,20,24,20); root.setSpacing(14)
+        root.addWidget(SubtitleLabel("评价恢复任务")); root.addWidget(CaptionLabel("识别风险 · 人工审核 · 记录结果，不自动联系客户"))
+        toolbar = QHBoxLayout(); self.filter = ComboBox(); self.filter.addItems(["全部", "待人工审核", "处理中", "已完成", "失败"]); self.filter.currentTextChanged.connect(self.reload)
+        toolbar.addWidget(self.filter); toolbar.addStretch(1); create=PrimaryPushButton("人工创建任务"); create.clicked.connect(self.create_manual); toolbar.addWidget(create); refresh=PushButton("刷新任务"); refresh.clicked.connect(self.reload); toolbar.addWidget(refresh); root.addLayout(toolbar)
+        split = QSplitter(Qt.Orientation.Horizontal); left=QFrame(); left.setObjectName("task-panel"); ll=QVBoxLayout(left); ll.addWidget(BodyLabel("任务列表")); self.list=QListWidget(); self.list.currentRowChanged.connect(self.show_detail); ll.addWidget(self.list,1)
+        right=QFrame(); right.setObjectName("task-panel"); rl=QVBoxLayout(right); rl.addWidget(BodyLabel("任务详情"))
+        controls=QHBoxLayout(); controls.addWidget(CaptionLabel("状态")); self.status_edit=ComboBox(); self.status_edit.addItems(["待人工审核", "处理中", "已完成", "失败"]); controls.addWidget(self.status_edit)
+        controls.addWidget(CaptionLabel("客户价值")); self.value_edit=ComboBox(); self.value_edit.addItems(["unknown", "低", "中", "高"]); controls.addWidget(self.value_edit); controls.addStretch(1); rl.addLayout(controls)
+        order_row=QHBoxLayout(); order_row.addWidget(CaptionLabel("订单号")); self.order_edit=LineEdit(); self.order_edit.setPlaceholderText("核对后填写，可留空"); order_row.addWidget(self.order_edit,1); rl.addLayout(order_row)
+        amount_row=QHBoxLayout(); amount_row.addWidget(CaptionLabel("订单金额")); self.amount_edit=SpinBox(); self.amount_edit.setRange(0,100000000); self.amount_edit.setSuffix(" 分"); amount_row.addWidget(self.amount_edit); self.calc_compensation=PushButton("计算补偿建议"); self.calc_compensation.clicked.connect(self.calculate_compensation); amount_row.addWidget(self.calc_compensation); rl.addLayout(amount_row)
+        self.compensation_status=CaptionLabel("补偿建议：未计算"); rl.addWidget(self.compensation_status)
+        self.order_status=CaptionLabel("订单状态：未同步"); rl.addWidget(self.order_status)
+        self.sync_order=PushButton("同步订单状态"); self.sync_order.clicked.connect(self.sync_order_status); self.sync_order.setEnabled(False); rl.addWidget(self.sync_order)
+        self.detail=QTextEdit(); self.detail.setReadOnly(False); rl.addWidget(self.detail,1); self.save=PrimaryPushButton("保存审核结果"); self.save.clicked.connect(self.save_detail); rl.addWidget(self.save)
+        split.addWidget(left); split.addWidget(right); split.setSizes([360,640]); root.addWidget(split,1); self.tasks=[]; self._order_worker=None; self._order_snapshots={}; self.reload()
+        self._task_timer = QTimer(self); self._task_timer.setInterval(10000); self._task_timer.timeout.connect(self._reload_if_idle); self._task_timer.start()
+
+    def _reload_if_idle(self):
+        if not self.detail.hasFocus() and not (self._order_worker and self._order_worker.isRunning()):
+            self.reload()
+
+    def reload(self):
+        status_map={"全部":"all","待人工审核":"pending_review","处理中":"in_progress","已完成":"completed","失败":"failed"}
+        selected=self.tasks[self.list.currentRow()].task_id if hasattr(self,"tasks") and 0<=self.list.currentRow()<len(self.tasks) else None
+        self.tasks=list_review_tasks(status_map.get(self.filter.currentText(),"all")); self.list.clear()
+        for task in self.tasks:
+            order_label = getattr(task, "order_id", "") or "未关联订单"
+            self.list.addItem(QListWidgetItem(f"{task.shop_id} · 客户 {task.customer_uid}\n{task.problem_type} / {task.risk_level} / {task.status}\n订单：{order_label}"))
+        if self.tasks: self.list.setCurrentRow(next((i for i, task in enumerate(self.tasks) if task.task_id==selected),0))
+        else:
+            self.list.addItem(QListWidgetItem("暂无评价恢复任务\n可点击右上角“人工创建任务”开始记录"))
+            self.detail.setPlainText("当前没有评价恢复任务。\n\n你可以：\n1. 点击“人工创建任务”\n2. 从聊天风险中自动生成任务\n3. 再进行人工审核和结果记录")
+            self.order_status.setText("订单状态：未同步")
+            self.sync_order.setEnabled(False)
+
+    def create_manual(self):
+        shop, ok = QInputDialog.getText(self, "创建评价恢复任务", "店铺 ID：")
+        if not ok or not shop.strip(): return
+        customer, ok = QInputDialog.getText(self, "创建评价恢复任务", "客户 ID：")
+        if not ok or not customer.strip(): return
+        text, ok = QInputDialog.getMultiLineText(self, "创建评价恢复任务", "客户问题：")
+        if not ok or not text.strip(): return
+        order, ok = QInputDialog.getText(self, "创建评价恢复任务", "订单号（可留空，未确认不要填写）：")
+        if not ok: return
+        task = create_review_task(shop_id=shop.strip(), customer_uid=customer.strip(), source="manual", text=text.strip(), order_id=order.strip())
+        if task:
+            self.reload()
+
+    def show_detail(self,row):
+        if row<0 or row>=len(self.tasks): return
+        task=self.tasks[row]
+        self.amount_edit.setValue(0)
+        self.compensation_status.setText("补偿建议：未计算")
+        self.order_edit.setText(str(getattr(task, "order_id", "") or ""))
+        snapshot=self._order_snapshots.get(task.task_id)
+        self.order_status.setText(
+            f"订单状态：{snapshot.business_status}；售后：{snapshot.aftersale_status or '未提供'}；物流：{snapshot.latest_trace or snapshot.shipping_status or '未提供'}"
+            if snapshot else (f"订单状态：{getattr(task, 'order_business_status', '')}；售后：{getattr(task, 'order_aftersale_status', '') or '未提供'}；物流：{getattr(task, 'order_latest_trace', '') or getattr(task, 'order_shipping_status', '') or '未提供'}" if getattr(task, 'order_business_status', '') else "订单状态：未同步（只读查询）")
+        )
+        self.sync_order.setEnabled(bool(getattr(task,"order_id",None)) and not (self._order_worker and self._order_worker.isRunning()))
+        status_map={"pending_review":"待人工审核", "in_progress":"处理中", "completed":"已完成", "failed":"失败"}
+        self.status_edit.setCurrentText(status_map.get(task.status, "待人工审核"))
+        self.value_edit.setCurrentText(task.customer_value if task.customer_value in {"unknown", "低", "中", "高"} else "unknown")
+        self.detail.setPlainText(f"任务ID：{task.task_id}\n店铺：{task.shop_id}\n客户：{task.customer_uid}\n订单号：{getattr(task, 'order_id', '') or '未关联'}\n问题类型：{task.problem_type}\n风险等级：{task.risk_level}\n客户价值：{task.customer_value}\n状态：{task.status}\n\n原始内容：\n{task.source_text}\n\n建议话术：\n{task.suggested_reply}\n\n处理结果备注：\n{task.result_note or ''}")
+
+    def calculate_compensation(self):
+        row=self.list.currentRow()
+        if row<0 or row>=len(self.tasks): return
+        task=self.tasks[row]
+        from core.compensation_policy import calculate_compensation
+        from core.merchant_policy import load_compensation_policy
+        result=calculate_compensation(order_amount_cents=self.amount_edit.value(), customer_value=task.customer_value, risk_level=task.risk_level, policy=load_compensation_policy(task.shop_id))
+        from core.compensation_policy import record_compensation_audit
+        record_compensation_audit(shop_id=task.shop_id, order_id=getattr(task, "order_id", ""), customer_value=task.customer_value, risk_level=task.risk_level, order_amount_cents=self.amount_edit.value(), recommendation=result)
+        if result.allowed:
+            self.compensation_status.setText(f"补偿建议：{result.amount_cents} 分；{('需要人工审批' if result.requires_approval else '无需审批')}。{result.reason}")
+        else:
+            self.compensation_status.setText(f"补偿建议：禁止；{result.reason}")
+
+    def sync_order_status(self):
+        row=self.list.currentRow()
+        if row<0 or row>=len(self.tasks) or (self._order_worker and self._order_worker.isRunning()): return
+        task=self.tasks[row]
+        order_id=str(getattr(task,"order_id","") or "").strip()
+        if not order_id:
+            self.order_status.setText("订单状态：请先确认并关联订单号")
+            return
+        self.sync_order.setEnabled(False)
+        self.order_status.setText("订单状态：正在只读查询…")
+        self._order_worker=_OrderStatusWorker(task.task_id,task.shop_id,task.customer_uid,order_id,self)
+        self._order_worker.completed.connect(self._on_order_status)
+        self._order_worker.finished.connect(self._order_worker.deleteLater)
+        self._order_worker.finished.connect(self._clear_order_worker)
+        self._order_worker.start()
+
+    def _clear_order_worker(self):
+        self._order_worker=None
+        row=self.list.currentRow()
+        self.sync_order.setEnabled(0<=row<len(self.tasks) and bool(getattr(self.tasks[row],"order_id",None)))
+
+    def _on_order_status(self,task_id,snapshot,error):
+        if snapshot:
+            self._order_snapshots[task_id]=snapshot
+            from core.review_recovery import update_review_task
+            update_review_task(task_id, order_business_status=snapshot.business_status,
+                               order_shipping_status=snapshot.shipping_status,
+                               order_aftersale_status=snapshot.aftersale_status,
+                               order_latest_trace=snapshot.latest_trace)
+        row=self.list.currentRow()
+        if row<0 or row>=len(self.tasks) or self.tasks[row].task_id!=task_id: return
+        if error: self.order_status.setText(f"订单状态：查询失败；{error}")
+        elif not snapshot: self.order_status.setText("订单状态：未找到匹配订单，请核对订单号与客户")
+        else: self.show_detail(row)
+        self.sync_order.setEnabled(False)
+
+    def save_detail(self):
+        row=self.list.currentRow()
+        if row<0 or row>=len(self.tasks): return
+        task=self.tasks[row]
+        text=self.detail.toPlainText(); marker="处理结果备注："
+        note=text.split(marker,1)[1].strip() if marker in text else ""
+        status_map={"待人工审核":"pending_review", "处理中":"in_progress", "已完成":"completed", "失败":"failed"}
+        update_review_task(task.task_id, status=status_map.get(self.status_edit.currentText(), "in_progress"), customer_value=self.value_edit.currentText(), order_id=self.order_edit.text(), suggested_reply=task.suggested_reply, result_note=note)
+        self.reload()

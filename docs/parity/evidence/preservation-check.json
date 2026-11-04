@@ -1,0 +1,11 @@
+{
+  "captured_at": "2026-10-26T20:16:31.985301+08:00",
+  "source_files_checked": 568,
+  "changed_source_files": [],
+  "missing_source_files": [],
+  "git_status_new_non_document_entries": [],
+  "git_status_new_document_entry_count": 19,
+  "status_note": "Initial capture stripped leading whitespace of first porcelain row; normalized only that row for comparison. Fresh git diff --cached is empty; 41 tracked files are unstaged.",
+  "code_archive_testzip": null,
+  "business_code_unchanged_since_baseline": true
+}

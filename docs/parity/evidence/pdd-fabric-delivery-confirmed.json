@@ -1,0 +1,43 @@
+{
+  "at": 1793029500.0957103,
+  "checks": [
+    {
+      "key_prefix": "aca27ecedd32",
+      "source_summary": "这件衣服是什么面料的？",
+      "candidate_text": "您看的是哪款衬衫或T恤？发我商品名，我帮您查面料。",
+      "ledger_state": "SENT",
+      "receipt_state": "SETTLED_SENT",
+      "created_at": 1793029197.4516835,
+      "submitted_at": 1793029197.774996,
+      "ledger_confirmed_at": 1793029201.7220135,
+      "submission_to_confirmation_seconds": 3.947,
+      "scope_verified": true,
+      "proof_status": "CONFIRMED",
+      "proof_reason": "RECEIPT_OFFICIAL_ANSWER_PRESENT",
+      "outgoing_id_present": true,
+      "outgoing_id_hash": "8ce79478be4a8812",
+      "original_attempt": {
+        "cached_snapshot": true,
+        "history_reads": 2,
+        "input_method": "owned_qt_enter_v1",
+        "matches": 1,
+        "observation_source": "official_pdd_history",
+        "outgoing_matches_fresh": true,
+        "status": "submitted",
+        "submitted_at": 1793029197705
+      }
+    }
+  ],
+  "send_actions": 0,
+  "ledger_writes": 0,
+  "platform_ui": {
+    "read_at": 1793029783.387696,
+    "last_role": "mall_cs",
+    "latest_reply_matches_candidate": true,
+    "unread": 0,
+    "pending_since": "",
+    "local_message_id_matches_official": false,
+    "note": "Local Vuex outbound ID differs from official history ID; delivery proof uses the fresh official history, not the local ID."
+  },
+  "receipts_for_source": 1
+}

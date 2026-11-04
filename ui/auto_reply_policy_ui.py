@@ -1,0 +1,53 @@
+from PyQt6.QtWidgets import QFrame, QVBoxLayout, QFormLayout
+from qfluentwidgets import SubtitleLabel, CaptionLabel, CheckBox, PrimaryPushButton, InfoBar, InfoBarPosition
+from core.auto_reply_policy import AutoReplyPolicyError, load_auto_reply_policy, save_auto_reply_policy
+
+
+class AutoReplyPolicyUI(QFrame):
+    def __init__(self, parent=None, *, config_store=None):
+        super().__init__(parent)
+        self.config_store = config_store
+        self.setObjectName("自动回复策略")
+        root=QVBoxLayout(self); root.setContentsMargins(32,26,32,26); root.setSpacing(14)
+        root.addWidget(SubtitleLabel("自动回复策略"))
+        root.addWidget(CaptionLabel("全局自动回复范围；仅限制自动发送，不会自动启用任何店铺。高风险售后始终转人工。"))
+        form=QFormLayout()
+        self.logistics=CheckBox("普通物流咨询"); self.logistics.setChecked(True); form.addRow("低风险白名单", self.logistics)
+        self.presale=CheckBox("普通售前咨询"); self.presale.setChecked(True); form.addRow("低风险白名单", self.presale)
+        self.goods=CheckBox("颜色、尺码、库存、材质"); self.goods.setChecked(True); form.addRow("低风险白名单", self.goods)
+        self.high=CheckBox("退款、投诉、差评、赔付"); self.high.setChecked(True); self.high.setEnabled(False); form.addRow("高风险人工", self.high)
+        root.addLayout(form)
+        self.status = CaptionLabel("")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+        self.save_button=PrimaryPushButton("保存策略"); self.save_button.clicked.connect(self.save)
+        root.addWidget(self.save_button); root.addStretch(1)
+        self.load_policy()
+
+    def load_policy(self):
+        try:
+            policy = load_auto_reply_policy(config_store=self.config_store)
+        except AutoReplyPolicyError:
+            for checkbox in (self.logistics, self.presale, self.goods):
+                checkbox.setChecked(False)
+            self.save_button.setEnabled(False)
+            self.status.setText("自动回复范围配置读取失败，自动发送已阻断；请修复配置后重新打开此页。")
+            return False
+        for key in ("logistics", "presale", "goods"):
+            getattr(self, key).setChecked(policy[key])
+        self.save_button.setEnabled(True)
+        self.status.setText("已读取全局范围；JVE 仅提供建议，关闭的分类不会自动发送。" if policy["configured"]
+                            else "尚未保存全局范围；JVE 仅提供建议，保存后关闭的分类将禁止自动发送。")
+        return True
+
+    def save(self):
+        try:
+            save_auto_reply_policy(logistics=self.logistics.isChecked(), presale=self.presale.isChecked(),
+                                   goods=self.goods.isChecked(), config_store=self.config_store)
+        except AutoReplyPolicyError:
+            self.status.setText("保存失败，未确认全局自动回复范围已更新；请检查配置后重试。")
+            InfoBar.error("保存失败", "自动回复范围未确认写入配置，请检查后重试。", position=InfoBarPosition.TOP, parent=self)
+            return False
+        self.status.setText("全局范围已保存；不会自动启用任何店铺，高风险仍转人工，其他发送条件仍须通过。")
+        InfoBar.success("已保存", "全局自动回复范围已写入配置，店铺启用状态保持不变。", position=InfoBarPosition.TOP, parent=self)
+        return True

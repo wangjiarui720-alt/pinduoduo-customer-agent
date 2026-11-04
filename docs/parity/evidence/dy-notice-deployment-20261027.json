@@ -1,0 +1,12 @@
+{
+  "at": 1793032131.1925998,
+  "pid": 50220,
+  "changed": [
+    "core/reception_douyin_target.js",
+    "core/reception_douyin_pending.js"
+  ],
+  "direct_sends": 0,
+  "ledger_resets": 0,
+  "reference_behavior": "UNKNOWN",
+  "regression_note": "143 tests: 5 assertion failures in 2 unchanged baseline modules; baseline-only 23 tests reproduce exactly these 5 failures. 35 focused candidate tests pass."
+}

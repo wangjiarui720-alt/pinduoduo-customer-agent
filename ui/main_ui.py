@@ -1,12 +1,14 @@
 import sys
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel
-from PyQt6.QtGui import QFont, QIcon, QPixmap
-from qfluentwidgets import FluentWindow,qrouter, NavigationItemPosition
+from pathlib import Path
+from PyQt6.QtCore import Qt, QTimer, QEvent, QRectF
+from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget, QAbstractScrollArea, QPushButton
+from PyQt6.QtGui import QFont, QIcon, QPixmap, QPainter, QLinearGradient, QColor
+from qfluentwidgets import FluentWindow, FluentTitleBar, qrouter, NavigationItemPosition, NavigationWidget, NavigationTreeWidget, Theme
 from qfluentwidgets import FluentIcon as FIF
-from qfluentwidgets import SubtitleLabel, TeachingTip, TeachingTipTailPosition
-from qfluentwidgets import Action
+from qfluentwidgets import SubtitleLabel, TeachingTip, TeachingTipTailPosition, LineEdit, PushButton, CaptionLabel
+from qfluentwidgets import Action, DropDownPushButton, RoundMenu
 from utils.logger_loguru import get_logger
+from ui.theme import apply_theme, get_ui_asset, preferred_font
 import time
 
 class Widget(QFrame):
@@ -24,33 +26,317 @@ class Widget(QFrame):
         # 必须给子界面设置全局唯一的对象名
         self.setObjectName(text.replace(' ', '-'))
 
+
+class SidebarBackground(QWidget):
+    """等比覆盖侧栏，仅显示原图的中央裁切区域。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._image = QPixmap(str(get_ui_asset("vutide_sidebar_background.png")))
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        parent.installEventFilter(self)
+        self.setGeometry(parent.rect())
+        self.lower()
+
+    def eventFilter(self, watched, event):
+        if watched is self.parentWidget() and event.type() == QEvent.Type.Resize:
+            self.setGeometry(watched.rect())
+            self.update()
+        return super().eventFilter(watched, event)
+
+    def paintEvent(self, event):
+        if self._image.isNull() or self.width() <= 0 or self.height() <= 0:
+            return
+        scale = max(self.width() / self._image.width(), self.height() / self._image.height())
+        source_width, source_height = self.width() / scale, self.height() / scale
+        source = QRectF(
+            (self._image.width() - source_width) / 2,
+            (self._image.height() - source_height) / 2,
+            source_width, source_height,
+        )
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(QRectF(self.rect()), self._image, source)
+
+
+class BrandNavigationWidget(NavigationWidget):
+    """导航顶部的观潮品牌锚点，不参与路由选择。"""
+
+    def __init__(self, parent=None):
+        super().__init__(isSelectable=False, parent=parent)
+        self.setObjectName("brand-navigation")
+        self.setCompacted(False)
+
+    def setCompacted(self, isCompacted: bool):
+        self.isCompacted = isCompacted
+        self.setFixedSize(40 if isCompacted else 240, 104)
+        self.update()
+
+    def paintEvent(self, event):  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = self.rect().adjusted(12, 12, -12, -8)
+        if not self.isCompacted:
+            brand = QPixmap(str(get_ui_asset("vutide_logo_white_transparent.png")))
+            if not brand.isNull():
+                scaled = brand.scaled(
+                    rect.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                painter.drawPixmap(
+                    rect.left() + (rect.width() - scaled.width()) // 2,
+                    rect.top() + (rect.height() - scaled.height()) // 2,
+                    scaled,
+                )
+                return
+        gradient = QLinearGradient(0.0, 0.0, float(rect.width()), float(rect.height()))
+        gradient.setColorAt(0, QColor(57, 129, 219, 115))
+        gradient.setColorAt(1, QColor(41, 70, 127, 45))
+        painter.setBrush(gradient)
+        painter.setPen(QColor(126, 214, 239, 85))
+        painter.drawRoundedRect(rect, 11, 11)
+        icon = QPixmap(str(Path(__file__).resolve().parents[1] / "icon" / "vutide_customer_service.png"))
+        if not icon.isNull():
+            painter.drawPixmap(12, 15, icon.scaled(35, 35, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        if not self.isCompacted:
+            painter.setPen(QColor("#FFFFFF"))
+            painter.setFont(preferred_font(13, QFont.Weight.DemiBold))
+            painter.drawText(55, 30, "Vutide 观潮")
+            painter.setPen(QColor("#B7D8F1"))
+            painter.setFont(preferred_font(9))
+            painter.drawText(55, 49, "OneDesk AI")
+
+
+class NavigationGroupLabel(NavigationWidget):
+    """导航分组标题，保持参考图中的信息层级但不新增路由。"""
+
+    def __init__(self, text, parent=None):
+        super().__init__(isSelectable=False, parent=parent)
+        self.group_text = text
+        self.setCompacted(False)
+
+    def setCompacted(self, isCompacted: bool):
+        self.isCompacted = isCompacted
+        self.setFixedSize(40 if isCompacted else 240, 42)
+        self.update()
+
+    def paintEvent(self, event):  # noqa: N802 - Qt API
+        if self.isCompacted:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        painter.setPen(QColor("#94B6DA"))
+        painter.setFont(preferred_font(10, QFont.Weight.Normal))
+        # 与参考图保持一致：分组标题与子项左边缘留出更宽的呼吸空间。
+        painter.drawText(30, 26, self.group_text)
+
+
+class VutideTitleBar(FluentTitleBar):
+    """保留 Fluent 窗口控制的接待工作台顶栏。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("main-shell-titlebar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFixedHeight(75)
+        for widget in (self.iconLabel, self.titleLabel):
+            self.hBoxLayout.removeWidget(widget)
+            widget.hide()
+
+        self.hBoxLayout.setContentsMargins(20, 0, 0, 0)
+        self.hBoxLayout.setSpacing(20)
+        brand = QWidget(self)
+        brand.setObjectName("main-shell-brand")
+        brand_layout = QHBoxLayout(brand)
+        brand_layout.setContentsMargins(0, 0, 0, 0)
+        brand_layout.setSpacing(8)
+        logo = QLabel(brand)
+        logo.setFixedHeight(36)
+        pm = QPixmap(str(Path(__file__).resolve().parents[1] / "icon" / "onedesk_logo.png"))
+        logo.setPixmap(pm.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation))
+        brand_layout.addWidget(logo)
+        self.hBoxLayout.insertWidget(0, brand, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        shortcuts = QWidget(self)
+        shortcut_layout = QHBoxLayout(shortcuts)
+        shortcut_layout.setContentsMargins(0, 0, 0, 0)
+        shortcut_layout.setSpacing(24)
+        self.shortcut_buttons = {}
+        button_style = """
+            QPushButton {
+                background-color: transparent;
+                color: #42536C;
+                border: none;
+                border-radius: 4px;
+                padding: 6px 16px;
+                outline: none;
+            }
+            QPushButton:hover {
+                background-color: #EFF4FF;
+                color: #2864E8;
+            }
+            QPushButton:pressed {
+                background-color: #E0EBFF;
+                color: #245ACE;
+            }
+            QPushButton:disabled {
+                color: #98A2B3;
+                background-color: transparent;
+            }
+        """
+        for key, text in (("settings", "通用设置"), ("ai_management", "AI配置"), ("help", "使用说明书"), ("contact", "联系客服")):
+            button = PushButton(text, shortcuts)
+            button.setObjectName("shell-shortcut-" + key)
+            button.setFont(preferred_font(10))
+            button.setFixedHeight(38)
+            button.setMinimumWidth(96)
+            button.setFlat(True)
+            button.setEnabled(False)
+            button.clicked.connect(lambda checked=False, route=key: parent.open_tool(route))
+            shortcut_layout.addWidget(button)
+            self.shortcut_buttons[key] = button
+        self.more_button = DropDownPushButton("更多功能", shortcuts)
+        self.more_button.setObjectName("shell-more-tools")
+        self.more_button.setAccessibleName("更多功能")
+        self.more_button.show()  # Retain access to the integrated product modules.
+        self.more_button.setFixedHeight(38)
+        self.more_button.setMinimumWidth(104)
+        self.more_button.setFlat(True)
+        self.more_button.setEnabled(False)
+        self.more_menu = RoundMenu(parent=self.more_button)
+        self.more_button.setMenu(self.more_menu)
+        self.more_actions = {}
+        shortcut_layout.addWidget(self.more_button)
+        self.hBoxLayout.insertWidget(1, shortcuts, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.setStyleSheet("""
+            VutideTitleBar#main-shell-titlebar { background: #FFFFFF; border-bottom: 1px solid #E2E7EF; }
+            QWidget#main-shell-brand { background: transparent; }
+            QWidget#main-shell-brand QLabel { color: #173353; background: transparent; }
+        """)
+
+    def set_menu_entries(self, entries):
+        self.more_menu.clear()
+        self.more_actions = {}
+        for key, label, callback in entries:
+            action = Action(label, self.more_menu)
+            action.triggered.connect(lambda checked=False, callback=callback: callback())
+            self.more_menu.addAction(action)
+            self.more_actions[key] = action
+
+    def set_tools_ready(self):
+        for button in self.shortcut_buttons.values():
+            button.setEnabled(True)
+        self.more_button.setEnabled(bool(self.more_actions))
+
+
 class MainWindow(FluentWindow):
-    def __init__(self):
+    def __init__(self, *, store_runtime_factory=None):
+        if store_runtime_factory is not None and not callable(store_runtime_factory):
+            raise ValueError("store_runtime_factory_must_be_callable")
         super().__init__()
+        self._store_runtime_factory = store_runtime_factory
+        self.setTitleBar(VutideTitleBar(self))
+        # Both the navigation and the existing stacked pages start below the
+        # same header; FluentWindow still owns their layout and page routing.
+        self.hBoxLayout.setContentsMargins(0, 75, 0, 0)
+        self.widgetLayout.setContentsMargins(0, 0, 0, 0)
         t = time.perf_counter()
-        self.setWindowTitle('拼多多AI客服助手')
-        self.setWindowIcon(QIcon("icon/icon.ico"))
+        self.setWindowTitle('Vutide Agent')
+        self.setWindowIcon(QIcon("icon/onedesk_icons/app_logo.png"))
+        # 定期给 Chromium 后台小窗口加 Tool 样式（暂时关闭，导致启动崩溃）
+        # self._fix_tool_timer = QTimer(self)
+        # self._fix_tool_timer.timeout.connect(self._hide_aux_windows)
+        # self._fix_tool_timer.start(2000)
+        apply_theme(self)
+        self.setMicaEffectEnabled(False)
+        self.setCustomBackgroundColor("#F5F7FA", "#F5F7FA")
+        # QMessageBox 弹窗白底黑字，避免深色主题下文字看不见
+        self.setStyleSheet(self.styleSheet() + """
+            QMessageBox { background-color: #FFFFFF; color: #1B2938; }
+            QMessageBox QLabel { color: #1B2938; background: transparent; }
+            QMessageBox QPushButton { background: #2C87F2; color: white; border: none; padding: 6px 16px; border-radius: 4px; min-width: 60px; }
+            QMessageBox QPushButton:hover { background: #1A75E0; }
+        """)
         self.logger = get_logger("MainWindow")
         self.logger.info(f"  基础属性初始化: {time.perf_counter()-t:.2f}s")
 
-        # 延迟加载的视图
-        self.knowledge_view = None
-        self.monitor_view = None
-        self.keyword_manager_view = None
-        self.user_manager_view = None
-        self.log_view = None
-        self.settingInterface = None
-
-        t = time.perf_counter()
-        # 立即初始化导航和窗口
+        # Startup belongs to the constructor, never to the disabled auxiliary
+        # Chromium-window helper below. Otherwise Qt opens an empty default box.
+        for name in ("knowledge_view", "chat_learning_view", "monitor_view", "keyword_manager_view",
+                     "user_manager_view", "log_view", "settingInterface", "customer_workspace_view",
+                     "native_reception_view", "reception_shop_manager_view", "reception_help_view",
+                     "reception_strategy_editor_view", "reception_shop_settings_view", "review_recovery_view",
+                     "compensation_policy_view", "auto_reply_policy_view", "reception_pacing_view"):
+            setattr(self, name, None)
+        self._views_loaded = False
+        self._views_loading = False
+        self._views_failed = False
+        self._closing = False
+        self.stackedWidget.currentChanged.connect(self._sync_shell_navigation)
+        self._startup_page = QFrame(self)
+        self._startup_page.setObjectName("startup-status")
+        startup_layout = QVBoxLayout(self._startup_page)
+        self._startup_status = QLabel("正在加载店铺接待与配置…")
+        self._startup_status.setWordWrap(True)
+        self._startup_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        startup_layout.addWidget(self._startup_status)
+        self.stackedWidget.addWidget(self._startup_page)
+        self.stackedWidget.setCurrentWidget(self._startup_page)
         self.initWindow()
-        self.logger.info(f"  initWindow: {time.perf_counter()-t:.2f}s")
+        self._startup_timer = QTimer(self)
+        self._startup_timer.setSingleShot(True)
+        self._startup_timer.timeout.connect(self.lazy_load_views)
+        self._startup_timer.start(200)
 
-        # 延迟加载各个视图，让窗口先显示
-        QTimer.singleShot(200, self.lazy_load_views)
+    def _hide_aux_windows(self):
+        """给 Chromium 后台小窗口加 Tool 样式，不让它们出现在任务栏。"""
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            import ctypes.wintypes as w
+            GWL_EXSTYLE = -20
+            WS_EX_TOOLWINDOW = 0x00000080
+            WS_EX_APPWINDOW = 0x00040000
+            WENUM = ctypes.WINFUNCTYPE(ctypes.c_bool, w.HWND, w.LPARAM)
+            my_pid = kernel32.GetCurrentProcessId()
+            def cb(h, l):
+                if user32.IsWindowVisible(h):
+                    p = w.DWORD(); user32.GetWindowThreadProcessId(h, ctypes.byref(p))
+                    if p.value == my_pid:
+                        r = w.RECT(); user32.GetWindowRect(h, ctypes.byref(r))
+                        size = (r.right-r.left, r.bottom-r.top)
+                        # 只改小窗口（<200x100），不动主窗口
+                        if 0 < size[0] < 200 and 0 < size[1] < 100:
+                            ex = user32.GetWindowLongPtrW(h, GWL_EXSTYLE)
+                            ex = ex & ~WS_EX_APPWINDOW
+                            ex = ex | WS_EX_TOOLWINDOW
+                            user32.SetWindowLongPtrW(h, GWL_EXSTYLE, ex)
+                return True
+            user32.EnumWindows(WENUM(cb), 0)
+        except Exception:
+            pass
 
     def lazy_load_views(self):
         """延迟加载各个视图，提高启动速度"""
+        if self._views_loaded or self._views_loading or self._views_failed or self._closing:
+            return
+        self._startup_timer.stop()
+        self._views_loading = True
+        try:
+            self._load_views()
+            self._views_loaded = True
+            self.stackedWidget.removeWidget(self._startup_page)
+            self._startup_page.deleteLater()
+        except Exception:
+            self._views_failed = True
+            self.logger.exception("主窗口页面加载失败")
+            self._startup_status.setText("页面加载未完成，请关闭后重新打开客户端。\n详细错误已写入应用日志，现有店铺登录资料未清除。")
+            self.stackedWidget.setCurrentWidget(self._startup_page)
+        finally:
+            self._views_loading = False
+
+    def _load_views(self):
         t0 = time.perf_counter()
         # 局部按需导入，减少启动时的重依赖加载
         t = time.perf_counter()
@@ -60,9 +346,6 @@ class MainWindow(FluentWindow):
         from ui.keyword_ui import KeywordManagerWidget
         self.logger.info(f"  import KeywordManagerWidget: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
-        from ui.user_ui import UserManagerWidget
-        self.logger.info(f"  import UserManagerWidget: {time.perf_counter()-t:.2f}s")
-        t = time.perf_counter()
         from ui.log_ui import LogUI
         self.logger.info(f"  import LogUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
@@ -70,21 +353,53 @@ class MainWindow(FluentWindow):
         self.logger.info(f"  import SettingUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
         from ui.Knowledge_ui import KnowledgeUI
+        from ui.chat_learning_ui import ChatLearningUI
+        from ui.customer_workspace import CustomerWorkspaceUI
+        from ui.native_reception import NativeReceptionUI
+        from ui.reception_strategy_editor import ReceptionStrategyEditorUI
+        from ui.reception_shop_settings import ReceptionShopSettingsUI
+        from ui.review_recovery_ui import ReviewRecoveryUI
+        from ui.compensation_policy_ui import CompensationPolicyUI
+        from ui.auto_reply_policy_ui import AutoReplyPolicyUI
         self.logger.info(f"  import KnowledgeUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
-        self.monitor_view = AutoReplyUI(self)
+        self.monitor_view = AutoReplyUI(self, automatic_restore=False)
+        # Retain only the existing manual-review dialog service. Store login
+        # and reception now have one entry in the native workbench.
+        self.monitor_view.hide()
         self.logger.info(f"  AutoReplyUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
         self.keyword_manager_view = KeywordManagerWidget(self)
         self.logger.info(f"  KeywordManagerWidget: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
-        self.user_manager_view = UserManagerWidget(self)
-        self.logger.info(f"  UserManagerWidget: {time.perf_counter()-t:.2f}s")
-        t = time.perf_counter()
         self.log_view = LogUI(self)
+        self.monitor_view.set_log_panel(self.log_view)
         self.logger.info(f"  LogUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
         self.knowledge_view = KnowledgeUI(self)
+        self.chat_learning_view = ChatLearningUI(self)
+        self.customer_workspace_view = CustomerWorkspaceUI(self)
+        self.customer_workspace_view.setObjectName("AI辅助记录")
+        from ui.reception_store_factory import create_store_reception_bundle
+        self.native_reception_view = NativeReceptionUI(self, enable_cache_observer=True,
+            import_legacy=False,
+            store_runtime_factory=(self._store_runtime_factory if self._store_runtime_factory is not None
+                                   else create_store_reception_bundle))
+        from ui.reception_shop_manager import ReceptionShopManagerUI
+        self.reception_shop_manager_view = ReceptionShopManagerUI(self.native_reception_view, self)
+        self.reception_shop_manager_view.activate_reception.connect(lambda: self.switchTo(self.native_reception_view))
+        from ui.reception_help import ReceptionHelpUI
+        self.reception_help_view = ReceptionHelpUI(self)
+        self.reception_help_view.return_requested.connect(lambda: self.switchTo(self.native_reception_view))
+        self.reception_strategy_editor_view = ReceptionStrategyEditorUI(self.native_reception_view, self)
+        self.reception_strategy_editor_view.rules_changed.connect(self.native_reception_view.pause_native_auto)
+        self.reception_shop_settings_view = ReceptionShopSettingsUI(self.native_reception_view, self)
+        self.reception_shop_settings_view.changed.connect(self.native_reception_view.pause_native_scope)
+        self.review_recovery_view = ReviewRecoveryUI(self)
+        self.compensation_policy_view = CompensationPolicyUI(self)
+        self.auto_reply_policy_view = AutoReplyPolicyUI(self)
+        from ui.reception_pacing_ui import ReceptionPacingUI
+        self.reception_pacing_view = ReceptionPacingUI(self)
         self.logger.info(f"  KnowledgeUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
         self.settingInterface = SettingUI(self)
@@ -92,54 +407,238 @@ class MainWindow(FluentWindow):
 
         # 初始化导航
         self.initNavigation()
+        self.native_reception_view.tool_requested.connect(self.open_tool)
+        self.titleBar.set_tools_ready()
+        # 延迟切换到接待页面，确保所有布局完成后显示接待界面
+        QTimer.singleShot(500, lambda: self.switchTo(self.native_reception_view))
+        # All store creation, login and deletion lives in native reception.
         self.logger.info(f"延迟视图初始化耗时: {time.perf_counter() - t0:.2f}s")
 
     # 初始化导航栏
     def initNavigation(self):
-        self.navigationInterface.setExpandWidth(200)
-        self.navigationInterface.setMinimumWidth(200)
-        self.addSubInterface(self.monitor_view, FIF.CHAT, '自动回复')
-        self.addSubInterface(self.keyword_manager_view, FIF.EDIT, '关键词管理')
-        self.addSubInterface(self.user_manager_view, FIF.PEOPLE, '账号管理')
-        self.addSubInterface(self.knowledge_view, FIF.DOCUMENT, '知识库')
-        # 添加二维码按钮
-        self.navigationInterface.addItem(
-            routeKey='contact_us',
-            icon=FIF.QRCODE,
-            text='联系我们',
-            onClick=self.showQRCode,
-            selectable=False,
-            position=NavigationItemPosition.BOTTOM
+        # Business settings remain available; obsolete login/store pages do
+        # not appear in either navigation surface.
+        navigation = self.navigationInterface
+        navigation.setReturnButtonVisible(False)
+        navigation.setMenuButtonVisible(False)
+        # REA ManageControl: configuration menu ColumnDefinition.Width = 200.
+        navigation.setExpandWidth(200)
+        navigation.setMinimumWidth(200)
+        policy = navigation.sizePolicy()
+        policy.setRetainSizeWhenHidden(False)
+        navigation.setSizePolicy(policy)
+        navigation.setCollapsible(False)
+        navigation.expand(False)
+        panel = navigation.panel
+        panel.topLayout.setSpacing(4)
+        panel.scrollLayout.setSpacing(4)
+        panel.bottomLayout.setSpacing(4)
+        self.configuration_heading = QLabel("AI配置", panel)
+        self.configuration_heading.setObjectName("configuration-heading")
+        self.configuration_heading.setStyleSheet("font-size:18px;font-weight:600;color:#2C3E50;padding:24px 0 20px 20px;")
+        panel.topLayout.insertWidget(0, self.configuration_heading)
+        self.return_to_chat_button = PushButton("返回聊天", panel)
+        self.return_to_chat_button.setObjectName("return-to-chat")
+        self.return_to_chat_button.setIcon(QIcon(str(Path(__file__).resolve().parents[1] / "icon/onedesk_icons/back.png")))
+        self.return_to_chat_button.setFixedHeight(36)
+        self.return_to_chat_button.setStyleSheet("font-size:14px;background:transparent;border:0;color:#2C3E50;")
+        self.return_to_chat_button.clicked.connect(lambda: self.switchTo(self.native_reception_view))
+        panel.bottomLayout.addWidget(self.return_to_chat_button)
+
+        def solid_nav_icon(name: str):
+            # The old asset set contains white-only paths for the dark rail.
+            # Reuse Fluent's existing icon library with an explicit light-rail
+            # color rather than changing those shared assets for other pages.
+            resource = {"shop": "shop", "sliders": "strategy", "learn": "learn",
+                        "gear": "settings", "contact": "contact", "chat": "ai"}.get(name)
+            if resource:
+                return QIcon(str(Path(__file__).resolve().parents[1] / "icon/onedesk_icons" / (resource + ".png")))
+            icons = {
+                "dashboard": FIF.CHAT, "chat": FIF.ROBOT, "record": FIF.DOCUMENT,
+                "sliders": FIF.FILTER, "star": FIF.HEART, "gift": FIF.MARKET,
+                "tag": FIF.TAG, "shop": FIF.SHOPPING_CART, "book": FIF.LIBRARY,
+                "learn": FIF.EDUCATION, "gear": FIF.SETTING, "contact": FIF.PEOPLE,
+            }
+            return icons[name].icon(color=QColor("#60779D"))
+
+        reception = getattr(self, "native_reception_view", None)
+        routes = [
+            (reception, "dashboard", "客户接待", "客户接待"),
+            (self.reception_shop_manager_view, "shop", "店铺管理", "统一管理当前接待店铺"),
+            (self.customer_workspace_view, "record", "AI记录", "AI辅助记录"),
+            (self.reception_strategy_editor_view, "sliders", "回复策略", "按店铺与关键词匹配的回复规则"),
+            (self.reception_shop_settings_view, "chat", "AI配置", "按已核验店铺配置 AI 回复要求与事实"),
+            (self.auto_reply_policy_view, "sliders", "回复范围", "全局自动回复范围"),
+            (self.reception_pacing_view, "sliders", "回复节奏", "高风险转人工、等待延时与未答超时兜底"),
+            (self.review_recovery_view, "star", "评价恢复", "评价恢复"),
+            (self.compensation_policy_view, "gift", "补偿策略", "补偿策略"),
+            (self.keyword_manager_view, "tag", "关键词", "关键词管理"),
+            (self.knowledge_view, "book", "知识库", "知识库"),
+            (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
+            (self.reception_help_view, "book", "使用说明", "使用说明书：店铺接入与日常接待"),
+        ]
+        menu_entries = []
+        for view, icon, label, tooltip in routes:
+            if view is not None:
+                item = self.addSubInterface(view, solid_nav_icon(icon), label, NavigationItemPosition.SCROLL)
+                item.setToolTip(tooltip)
+                menu_entries.append((view.objectName(), label, lambda page=view: self.switchTo(page)))
+        self.addSubInterface(self.settingInterface, solid_nav_icon("gear"), "设置", NavigationItemPosition.BOTTOM)
+        navigation.addItem(
+            routeKey="contact_us", icon=solid_nav_icon("contact"), text="联系我们",
+            onClick=self.showQRCode, selectable=False, position=NavigationItemPosition.BOTTOM,
         )
-        self.addSubInterface(self.log_view, FIF.HISTORY, '日志管理', NavigationItemPosition.BOTTOM)
-        self.addSubInterface(self.settingInterface, FIF.SETTING, '设置', NavigationItemPosition.BOTTOM)
 
+        menu_entries.extend([
+            (self.settingInterface.objectName(), "设置", lambda: self.open_tool("settings")),
+            ("contact_us", "联系我们", lambda: self.showQRCode()),
+        ])
+        self.titleBar.set_menu_entries(menu_entries)
+        mount_sidebar = getattr(reception, "mount_shared_shop_sidebar", None)
+        if callable(mount_sidebar):
+            self._shared_shop_sidebar = mount_sidebar(self)
+            self.hBoxLayout.insertWidget(0, self._shared_shop_sidebar)
+            self._shared_shop_sidebar.show()
+        self._sync_shell_navigation()
 
-    # 初始化窗口
+        # Local overrides remove the old dark artwork without changing the
+        # shared theme or the native platform page rendered inside reception.
+        navigation.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        navigation.setStyleSheet("""
+            NavigationInterface { background: #FFFFFF; border: none; }
+            NavigationInterface NavigationPanel { background: #FFFFFF; border: none; border-right: 1px solid #F0F0F0; }
+        """)
+        panel.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        panel.setStyleSheet("""
+            NavigationPanel { background: #FFFFFF; border: none; border-right: 1px solid #F0F0F0; }
+            QScrollArea, QScrollArea QWidget { background: transparent; border: none; }
+        """)
+        self.stackedWidget.setObjectName("main-shell-pages")
+        self.stackedWidget.view.setObjectName("main-shell-page-view")
+        self.stackedWidget.setStyleSheet("QFrame#main-shell-pages { background: #F5F7FA; border: none; border-radius: 0; }")
+        self.stackedWidget.view.setStyleSheet("QStackedWidget#main-shell-page-view { background: #F5F7FA; border: none; }")
+        self._tune_navigation_colors()
+
+    def _sync_shell_navigation(self, _index=None):
+        """始终隐藏左侧导航栏，配置入口通过顶部按钮访问。"""
+        reception = getattr(self, "native_reception_view", None)
+        reception_selected = reception is not None and self.stackedWidget.currentWidget() is reception
+        # 始终隐藏左侧AI配置侧边栏
+        self.navigationInterface.setVisible(False)
+        heading = getattr(self, "configuration_heading", None)
+        if heading is not None:
+            current = self.stackedWidget.currentWidget()
+            heading.setText("AI配置" if current in (
+                self.reception_shop_manager_view, self.reception_strategy_editor_view,
+                self.reception_shop_settings_view, self.auto_reply_policy_view,
+                self.reception_pacing_view)
+                else "通用设置" if current is self.settingInterface else "更多功能")
+        self.hBoxLayout.invalidate()
+        self.hBoxLayout.activate()
+
+    def _tune_navigation_colors(self):
+        """Use Fluent's existing selection and hover handling in the light rail."""
+        for item in self.navigationInterface.panel.findChildren(NavigationTreeWidget):
+            menu_font = preferred_font(10)
+            menu_font.setPixelSize(14)
+            item.setFont(menu_font)
+            item.itemWidget.setFont(menu_font)
+            item.itemWidget.setIndicatorColor(QColor("#4E6EF2"), QColor("#4E6EF2"))
+            item.setTextColor(QColor("#2C3E50"), QColor("#2C3E50"))
+            item.selectedChanged.connect(
+                lambda selected, target=item: target.setTextColor(
+                    QColor("#4E6EF2" if selected else "#2C3E50"),
+                    QColor("#4E6EF2" if selected else "#2C3E50"),
+                )
+            )
+            if item.isSelected:
+                item.setTextColor(QColor("#4E6EF2"), QColor("#4E6EF2"))
+
+    def open_tool(self, tool: str):
+        """Shared entry for header shortcuts and the native JVE tool panel."""
+        if tool == "contact":
+            self.showQRCode()
+            return True
+        if tool == "review":
+            # Manual response review is the real dialog on AutoReplyUI.
+            # ReviewRecoveryUI is a separate post-sale evaluation workflow.
+            opener = getattr(self.monitor_view, "_open_manual_review_dialog", None)
+            if callable(opener):
+                opener()
+                return True
+            return False
+        view = {
+            "reception": self.native_reception_view,
+            "settings": self.settingInterface,
+            "ai_settings": self.reception_shop_settings_view,
+            "shop_settings": self.reception_shop_settings_view,
+            "model_settings": self.settingInterface,
+            "knowledge": self.knowledge_view,
+            "learning": self.chat_learning_view,
+            "strategy": self.reception_strategy_editor_view,
+            "shop_strategy": self.reception_strategy_editor_view,
+            "shop_manager": self.reception_shop_manager_view,
+            "help": self.reception_help_view,
+            "ai_management": self.reception_shop_manager_view,
+            "scope": self.auto_reply_policy_view,
+        }.get(tool)
+        if view is None:
+            return False
+        self.switchTo(view)
+        if tool == "ai_settings":
+            view.select_current_shop()
+        if tool == "shop_settings":
+            view.select_current_shop(getattr(self.native_reception_view, "settings_session_id", ""))
+        if tool == "shop_strategy":
+            view.show_shop_rules(getattr(self.native_reception_view, "strategy_session_id", ""))
+        if tool in {"shop_manager", "ai_management"}:
+            view.select_current_shop()
+        if tool == "model_settings":
+            # AI configuration already lives in SettingUI. Reveal its actual
+            # model card instead of introducing a second configuration page.
+            card = getattr(view, "llm_config_card", None)
+            if card is not None:
+                for scroll in view.findChildren(QAbstractScrollArea):
+                    if hasattr(scroll, "ensureWidgetVisible") and scroll.isAncestorOf(card):
+                        scroll.ensureWidgetVisible(card, 0, 20)
+                        break
+        return True
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # FluentWindow normally reserves 46 px for a compact menu button.
+        # This fixed rail has no menu button and uses a full-width header.
+        self.titleBar.setGeometry(0, 0, self.width(), self.titleBar.height())
+        self.titleBar.raise_()
+
     def initWindow(self):
-        # 先设置最小尺寸
-        self.setMinimumWidth(1280)
-        self.setMinimumHeight(720)
-        
-        # 设置默认尺寸（避免几何冲突）
-        self.resize(1400, 800)
-        
-        # 最后最大化显示
-        self.showMaximized()
+        self.setWindowState(Qt.WindowState.WindowNoState)
+        screen = self.screen() or QApplication.primaryScreen()
+        available = screen.availableGeometry() if screen is not None else None
+        width = min(1480, available.width()) if available is not None else 1480
+        height = min(768, available.height()) if available is not None else 768
+        self.setMinimumSize(min(960, width), min(600, height))
+        self.resize(width, height)
+        if available is not None:
+            self.move(available.x() + (available.width() - width) // 2,
+                      available.y() + (available.height() - height) // 2)
+        self.showNormal()
 
 
     def showQRCode(self):
         """显示二维码TeachingTip"""
         try:
             tip = TeachingTip.create(
-                target=self.navigationInterface,
+                target=(self.titleBar.more_button if self.navigationInterface.isHidden()
+                        else self.navigationInterface),
                 image="icon/Customer-Agent-qr.png",
                 icon=FIF.PEOPLE,
                 title="联系我们",
                 content="扫码关注获取更多信息和支持",
                 isClosable=True,
                 duration=-1,
-                tailPosition=TeachingTipTailPosition.LEFT,
+                tailPosition=(TeachingTipTailPosition.TOP if self.navigationInterface.isHidden()
+                              else TeachingTipTailPosition.LEFT),
                 parent=self
             )
             
@@ -150,13 +649,27 @@ class MainWindow(FluentWindow):
             self.logger.error(f"显示二维码失败: {e}")
 
     def closeEvent(self, a0):
-        """ 重写窗口关闭事件，确保后台线程安全退出 """
-
-        # 停止所有自动回复线程
+        """停止后台回复线程后再关闭主窗口，避免 QThread 残留导致闪退。"""
+        self._closing = True
+        self._startup_timer.stop()
+        reception = getattr(self, "native_reception_view", None)
+        if reception is not None:
+            reception.pause_native_auto()
+        if reception is not None and any(worker.isRunning() for worker in reception.workers):
+            reception.status.setText("正在完成当前草稿请求，请稍后关闭")
+            a0.ignore()
+            return
+        if reception is not None:
+            if not reception.dispose():
+                a0.ignore()
+                QTimer.singleShot(150, self.close)
+                return
+        shop_manager = getattr(self, "reception_shop_manager_view", None)
+        if shop_manager is not None:
+            shop_manager.dispose()
         try:
-            from ui.auto_reply_ui import auto_reply_manager
+            from ui.auto_reply.manager import auto_reply_manager
             auto_reply_manager.stop_all()
-        except Exception:
-            pass
-
-        super().closeEvent(a0) 
+        except Exception as exc:
+            self.logger.warning(f"关闭窗口时停止自动回复失败：{exc}")
+        a0.accept()

@@ -1,0 +1,295 @@
+# -*- coding: utf-8 -*-
+"""聊天记录自动收集与学习页面。"""
+import json
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtWidgets import QFrame, QVBoxLayout, QHBoxLayout, QWidget, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QMessageBox, QLabel
+from PyQt6.QtGui import QFont
+from qfluentwidgets import SubtitleLabel, CaptionLabel, PrimaryPushButton, PushButton, ComboBox, InfoBar, InfoBarPosition, SwitchButton
+from utils.logger_loguru import get_logger
+from database.chat_record_service import ChatRecordService
+from database.knowledge_service import KnowledgeService
+from database.db_manager import db_manager
+from database.models import Shop
+from sqlalchemy import select
+
+# 自动学习开关的持久化偏好（缺失时默认开启：学习闭环无需用户手动启动）。
+_AUTO_PREF_PATH = Path(__file__).resolve().parents[1] / "runtime" / "chat_learning_prefs.json"
+
+
+class ChatLearningUI(QFrame):
+    """聊天学习页面。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent=parent)
+        self.setObjectName("聊天学习")
+        self.logger = get_logger("ChatLearningUI")
+        self.service = ChatRecordService()
+        self.knowledge_service = KnowledgeService()
+        self.current_shop_key = None
+        # 默认开启：只有用户显式关闭过（偏好文件 auto_enabled=false）才保持关闭。
+        self._auto_learn_enabled = self._load_auto_pref()
+        self.setup_ui()
+        self.load_shops()
+
+        # 自动学习定时器（每 5 分钟自动学习所有店铺）
+        self.auto_learn_timer = QTimer(self)
+        self.auto_learn_timer.setInterval(5 * 60 * 1000)  # 5 分钟
+        self.auto_learn_timer.timeout.connect(self.auto_learn_all_shops)
+        self.auto_learn_switch.setChecked(self._auto_learn_enabled)
+        if self._auto_learn_enabled:
+            self.auto_learn_timer.start()
+            # 首轮延迟 20s 触发（等数据库与界面就绪），之后按 5 分钟周期。
+            QTimer.singleShot(20 * 1000, self._first_auto_learn)
+            self.logger.info("自动学习默认开启（每 5 分钟执行一次）")
+
+    def _load_auto_pref(self) -> bool:
+        try:
+            data = json.loads(_AUTO_PREF_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("auto_enabled"), bool):
+                return data["auto_enabled"]
+        except (OSError, ValueError):
+            pass
+        return True
+
+    def _save_auto_pref(self, enabled: bool) -> None:
+        try:
+            _AUTO_PREF_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _AUTO_PREF_PATH.write_text(
+                json.dumps({"auto_enabled": bool(enabled)}, ensure_ascii=False),
+                encoding="utf-8")
+        except OSError as exc:
+            self.logger.warning(f"保存自动学习偏好失败: {exc}")
+
+    def setup_ui(self):
+        main = QVBoxLayout(self)
+        main.setContentsMargins(24, 20, 24, 20)
+        main.setSpacing(14)
+
+        title = SubtitleLabel("聊天学习")
+        title.setFont(QFont("Microsoft YaHei", 18, QFont.Weight.Bold))
+        main.addWidget(title)
+
+        desc = CaptionLabel("自动收集买家与AI回复，并可将连续问答一键学习到知识库。")
+        main.addWidget(desc)
+
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(QLabel("店铺:"))
+        self.shop_combo = ComboBox()
+        self.shop_combo.setMinimumWidth(220)
+        self.shop_combo.currentIndexChanged.connect(self.on_shop_changed)
+        toolbar.addWidget(self.shop_combo)
+
+        self.refresh_btn = PushButton("刷新")
+        self.learn_btn = PrimaryPushButton("从记录学习")
+        self.clear_btn = PushButton("清空当前店铺记录")
+        toolbar.addWidget(self.refresh_btn)
+        toolbar.addWidget(self.learn_btn)
+        toolbar.addStretch()
+
+        # 自动学习开关
+        toolbar.addWidget(QLabel("自动学习:"))
+        self.auto_learn_switch = SwitchButton()
+        self.auto_learn_switch.setChecked(False)
+        self.auto_learn_switch.checkedChanged.connect(self.on_auto_learn_toggled)
+        toolbar.addWidget(self.auto_learn_switch)
+
+        toolbar.addWidget(self.clear_btn)
+        main.addLayout(toolbar)
+
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["时间", "店铺", "买家ID", "角色", "内容", "已学习"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        main.addWidget(self.table, 1)
+
+        self.refresh_btn.clicked.connect(self.load_records)
+        self.learn_btn.clicked.connect(self.learn_from_records)
+        self.clear_btn.clicked.connect(self.clear_records)
+
+    def on_auto_learn_toggled(self, checked):
+        """自动学习开关切换。"""
+        self._auto_learn_enabled = checked is True
+        self._save_auto_pref(self._auto_learn_enabled)
+        if self._auto_learn_enabled:
+            self.auto_learn_timer.start()
+            self.logger.info("自动学习已开启（每 5 分钟执行一次）")
+        else:
+            self.auto_learn_timer.stop()
+            self.logger.info("自动学习已关闭")
+
+    def _first_auto_learn(self):
+        """启动后的首轮学习：仅在开关仍开启时执行，避免定时器空转。"""
+        if self._auto_learn_enabled:
+            self.auto_learn_all_shops()
+
+    def auto_learn_all_shops(self):
+        """自动学习所有店铺的问答对（后台静默执行）。"""
+        if not self._auto_learn_enabled:
+            return
+        try:
+            shops = self.service.get_shop_keys()
+            if not shops:
+                return
+
+            total_learned = 0
+            for shop_key, shop_name in shops:
+                if shop_key == "shop":
+                    continue
+                pairs, processed = self.service.consume_learnable_pairs(shop_key, limit=200)
+                if not pairs and not processed:
+                    continue
+
+                shop = self._find_shop_by_platform_id(shop_key)
+                if not shop:
+                    continue
+
+                rows = []
+                for pair in pairs:
+                    rows.append({
+                        "title": pair["question"][:120],
+                        "content": pair["answer"],
+                        "tags": "自动学习",
+                    })
+                    if len(rows) >= 50:
+                        break
+
+                success, skipped = self.knowledge_service.batch_import_customer_service(shop.id, rows)
+                self._mark_fully_imported_pairs(pairs, len(rows), success, skipped)
+                # 已确认不成对的记录（回执/卡片/表情等）必须标记，否则扫描
+                # 窗口永远停在最老的坏记录上，后面的问答永远学不到。
+                if processed:
+                    self.service.mark_learned(processed)
+                total_learned += success
+
+            if total_learned > 0:
+                self.logger.info(f"自动学习完成，共学习 {total_learned} 条")
+                self.load_records()
+        except Exception as e:
+            self.logger.error(f"自动学习失败: {e}")
+
+    def load_shops(self):
+        try:
+            self.shop_combo.blockSignals(True)
+            self.shop_combo.clear()
+            shops = self.service.get_shop_keys()
+            self.shop_combo.addItem("全部店铺", None)
+            for key, name in shops:
+                label = name or key
+                self.shop_combo.addItem(label, key)
+            self.shop_combo.blockSignals(False)
+            if shops:
+                self.shop_combo.setCurrentIndex(1)
+                self.current_shop_key = self.shop_combo.currentData()
+            else:
+                self.current_shop_key = None
+            self.load_records()
+        except Exception as e:
+            self.logger.error(f"加载店铺失败: {e}")
+
+    def on_shop_changed(self):
+        self.current_shop_key = self.shop_combo.currentData()
+        self.load_records()
+
+    def load_records(self):
+        try:
+            records = self.service.list_records(limit=1000, shop_key=self.current_shop_key)
+            self.table.setRowCount(0)
+            for record in records:
+                row = self.table.rowCount()
+                self.table.insertRow(row)
+                self.table.setItem(row, 0, QTableWidgetItem(record.created_at.strftime("%Y-%m-%d %H:%M:%S")))
+                self.table.setItem(row, 1, QTableWidgetItem(record.shop_name or record.shop_key))
+                self.table.setItem(row, 2, QTableWidgetItem(record.customer_uid or ""))
+                role_text = "买家" if record.role == "customer" else ("AI客服" if record.role == "assistant" else "人工")
+                self.table.setItem(row, 3, QTableWidgetItem(role_text))
+                self.table.setItem(row, 4, QTableWidgetItem(record.content))
+                self.table.setItem(row, 5, QTableWidgetItem("是" if record.is_learned else "否"))
+        except Exception as e:
+            self.logger.error(f"加载聊天记录失败: {e}")
+
+    def learn_from_records(self):
+        if not self.current_shop_key:
+            InfoBar.warning(title="提示", content="请先选择店铺", orient=Qt.Orientation.Horizontal, isClosable=True, position=InfoBarPosition.TOP, parent=self)
+            return
+        try:
+            pairs, processed = self.service.consume_learnable_pairs(self.current_shop_key)
+            if not pairs:
+                if processed:
+                    # 先把确认不成对的记录清出窗口，避免下次再扫到它们
+                    self.service.mark_learned(processed)
+                InfoBar.info(title="提示", content="当前没有可学习的连续问答", orient=Qt.Orientation.Horizontal, isClosable=True, position=InfoBarPosition.TOP, parent=self)
+                return
+            shop = self._find_shop_by_platform_id(self.current_shop_key)
+            if not shop:
+                QMessageBox.warning(self, "提示", "未找到唯一对应的店铺，请先核对账号管理中的店铺关联。")
+                return
+            rows = []
+            for pair in pairs:
+                question = pair["question"]
+                if len(question) > 120:
+                    question = question[:120]
+                rows.append({
+                    "title": question,
+                    "content": pair["answer"],
+                    "tags": "聊天学习",
+                })
+                if len(rows) >= 50:
+                    break
+            success, skipped = self.knowledge_service.batch_import_customer_service(shop.id, rows)
+            marked = self._mark_fully_imported_pairs(pairs, len(rows), success, skipped)
+            if processed:
+                self.service.mark_learned(processed)
+            message = f"已写入 {success} 条，跳过 {skipped} 条。"
+            if not marked:
+                message += "本批导入未全部成功，原聊天记录保留为未学习，请核对后处理。"
+            QMessageBox.information(self, "完成", message)
+            self.load_records()
+        except Exception as e:
+            self.logger.error(f"聊天学习失败: {e}")
+            QMessageBox.critical(self, "错误", f"聊天学习失败：{e}")
+
+    def _find_shop_by_platform_id(self, platform_shop_id):
+        key = str(platform_shop_id or "").strip()
+        if not key or key == "shop":
+            return None
+        try:
+            with self.knowledge_service.get_session() as session:
+                matches = list(session.scalars(select(Shop).where(Shop.shop_id == key)))
+            # ChatRecord has no platform dimension. Equal IDs in two channels
+            # cannot safely choose either shop, even if their local IDs differ.
+            return matches[0] if len(matches) == 1 else None
+        except Exception as e:
+            self.logger.error(f"查找店铺失败: {e}")
+            return None
+
+    def _mark_fully_imported_pairs(self, pairs, row_count, success, skipped):
+        """标记已进入案例库（新写入或已存在）的问答对记录。
+
+        batch_import 的 skipped 只有一种含义：同店铺下标题+内容完全相同、
+        案例已经存在——该问答对已经学到，不需要再次导入，记录同样应该
+        标记。此前要求 success==row_count 才标记，导致批内只要有一行重复，
+        整批记录永远不标记，下一轮重复扫同一批、重复行永远跳过，窗口永不
+        前进（真实事故：两个店铺 2400 条记录原地打转一小时、零新增）。
+        只有当行数与结果对不上（计数异常/未确认落库）时才保留未学习。
+        """
+        if (row_count <= 0 or type(success) is not int or type(skipped) is not int
+                or success < 0 or skipped < 0 or success + skipped != row_count):
+            return False
+        record_ids = [record_id for pair in pairs[:row_count] for record_id in pair["record_ids"]]
+        self.service.mark_learned(record_ids)
+        return True
+
+    def clear_records(self):
+        if not self.current_shop_key:
+            return
+        reply = QMessageBox.question(self, "确认清空", "确定清空当前店铺的聊天记录吗？", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        count = self.service.clear_records(self.current_shop_key)
+        QMessageBox.information(self, "完成", f"已清空 {count} 条聊天记录。")
+        self.load_records()

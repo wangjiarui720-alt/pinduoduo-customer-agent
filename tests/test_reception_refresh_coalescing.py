@@ -1,0 +1,35 @@
+"""Continuous receive signals cannot starve the visible reception status."""
+import os
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from ui.native_reception import NativeReceptionUI
+
+
+class RefreshCoalescingTests(unittest.TestCase):
+    def test_busy_source_keeps_original_refresh_deadline(self):
+        timer=Mock()
+        timer.isActive.side_effect=[False,True,True]
+        ui=SimpleNamespace(_disposed=False,_refresh_timer=timer,_refresh_pending=False)
+        for _ in range(3):
+            NativeReceptionUI._schedule_refresh(ui)
+        timer.start.assert_called_once_with()
+        self.assertTrue(ui._refresh_pending)
+
+    def test_flush_uses_current_backend_state_without_rescheduling(self):
+        metadata={"ready":3,"total":3,"preparing":0}
+        ui=SimpleNamespace(_refresh_pending=True,current_session_id="selected",
+            refresh_sessions=Mock(),_restore_auto_controls=Mock(),
+            _render_fleet_summary=Mock(),fleet=SimpleNamespace(metadata=Mock(return_value=metadata)))
+        NativeReceptionUI._flush_scheduled_refresh(ui)
+        self.assertFalse(ui._refresh_pending)
+        ui.refresh_sessions.assert_called_once_with()
+        ui._restore_auto_controls.assert_called_once_with()
+        ui._render_fleet_summary.assert_called_once_with(metadata)
+        self.assertEqual(ui.current_session_id,"selected")
+
+
+if __name__=="__main__":
+    unittest.main()

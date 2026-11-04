@@ -1,0 +1,940 @@
+"""Bounded, default-off store routing before the existing reply controller.
+
+This module has no database, Qt, generator or sender. It does not derive new
+messages from cache first-seen, local arrival time or a completed cache sweep.
+All proof fields below are assertions of an independently verified adapter;
+current cache/CDP observations cannot manufacture the required facts.
+
+An explicit arm needs either a complete store cohort or an independently
+verified nonreplaying subscription registration cut before qualified realtime
+buyer events can queue. A registration cut never claims historical completeness.
+V3 separately admits SDK MessageReceive deliveries after that registration.
+They can include offline/reconnect deliveries: callback-after-registration is
+not creation-after-enable. Excluding merchant echoes/system protocol messages
+does not certify that a buyer is human or is not using automation. V3 never
+fills the older realtime/history/nonbot proof fields with invented booleans.
+V4 independently admits owned-page CDP text frames after their registration
+cut and exact current-model association. It is not an SDK callback contract:
+loaded IDs are excluded, while other history and automation remain unknown.
+V5 separately admits CDP binary frames with independently proven official
+current-model association. It is binary-only, never a V4 text/SDK fallback.
+V6 separately admits text or binary deliveries from one owned stream/cut. Each
+event retains its exact format proof; both formats share official-ID dedupe.
+Explicit official pending snapshots have a separate admission method/contract;
+their read time is never relabelled as a wire receipt or creation timestamp.
+They share these same queues/focus leases and the durable production ledger.
+A focus lease authorizes only a fresh target recheck. Its
+ticket is handed to an adapter of ProductionNativeAutoReplyController, which
+continues to own target baselines, generation/JEV, durable dedupe and delivery.
+The adapter must never call a separate sender. An accepted handoff is not a
+send receipt. Ambiguous handoffs are retained and never automatically retried.
+
+All calls belong to the construction thread (normally the UI thread). Async
+focus/controller callbacks must return to that thread. IDs remain only in
+private in-memory objects; repr/metadata contain fixed codes and counts.
+"""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import math
+import threading
+import time
+import uuid
+
+from core.reception_ingress import OwnedIngressScope, _identifier, _scope_reason
+
+
+_PAUSE_REASONS = frozenset({"EXPLICIT_PAUSE", "MANUAL_INTERVENTION", "ACCOUNT_UNVERIFIED",
+    "POLICY_DISABLED", "SCOPE_CHANGED", "GENERATION_CHANGED", "EXPIRED", "QUEUE_OVERFLOW",
+    "RECORD_LIMIT", "MESSAGE_ID_CONFLICT", "FOCUS_UNVERIFIED", "FOCUS_CHANGED", "ADAPTER_FAILED",
+    "DELIVERY_UNVERIFIED"})
+_COMPLETIONS = frozenset({"COMPLETED", "SKIPPED", "CANCELLED", "NOT_SENT", "UNVERIFIED"})
+SDK_DELIVERY_CONTRACT = "owned_store_sdk_delivery_v3"
+CDP_DELIVERY_CONTRACT = "owned_store_cdp_text_delivery_v4"
+CDP_BINARY_DELIVERY_CONTRACT = "owned_store_cdp_binary_delivery_v5"
+CDP_DUAL_DELIVERY_CONTRACT = "owned_store_cdp_dual_delivery_v6"
+PENDING_REPLY_CONTRACT = "official_pending_reply_v1"
+PENDING_REPLY_BASELINE_KIND = "verified_pending_reply_snapshot"
+# Embedded-page Pinduoduo reader delivery: same nonreplaying registration-cut
+# semantics as the SDK contract, but the proof is the owned merchant page's
+# DOM stream, not an SDK callback. source is "verified_pdd_native_delivery".
+PDD_NATIVE_DELIVERY_CONTRACT = "owned_store_pdd_native_delivery_v1"
+PDD_NATIVE_EVENT_SOURCE = "verified_pdd_native_delivery"
+
+
+class _Private:
+    def __repr__(self):
+        return type(self).__name__ + "(private=True, can_send=False)"
+
+
+@dataclass(frozen=True, repr=False)
+class StoreMessageRef(_Private):
+    buyer_id: str = ""
+    conversation_id: str = ""
+    message_id: str = ""
+
+
+@dataclass(frozen=True, repr=False)
+class StoreInboundEvent(_Private):
+    scope: OwnedIngressScope
+    generation: int
+    message: StoreMessageRef
+    observed_at: float
+    source: str = "unknown"
+    realtime_verified: bool = False
+    message_identity_verified: bool = False
+    association_verified: bool = False
+    direction_verified: bool = False
+    generation_verified: bool = False
+    direction: str = "unknown"
+    history: bool | None = None
+    automated_source: bool | None = None
+    suppressed: bool | None = None
+    registration_sequence: int | None = None
+    delivery_contract: str = ""
+    sdk_delivery_verified: bool = False
+    protocol_buyer_verified: bool = False
+    loaded_id_exclusion_verified: bool = False
+    cdp_delivery_verified: bool = False
+    cdp_binary_delivery_verified: bool = False
+    pending_reply_verified: bool = False
+    can_send: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True, repr=False)
+class StorePendingCandidate(_Private):
+    """Current official pending state, never a wire/new-message assertion.
+
+    observed_at is a conservative lower bound on when the pending proof was
+    read, normally the read request's start. It says nothing about when the
+    buyer message was created or delivered.
+    """
+    scope: OwnedIngressScope
+    generation: int
+    message: StoreMessageRef
+    observed_at: float
+    source: str = "verified_official_pending_snapshot"
+    account_verified: bool = False
+    message_identity_verified: bool = False
+    association_verified: bool = False
+    direction_verified: bool = False
+    generation_verified: bool = False
+    latest_incoming_verified: bool = False
+    pending_reply_verified: bool = False
+    observation_complete: bool = False
+    can_send: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True, repr=False)
+class StoreCohort(_Private):
+    """Complete historical cohort OR an explicitly nonhistorical stream cut.
+
+    A registration cut has no message/association cohort and cannot claim
+    complete=True. Its sequence is local to the held subscription generation,
+    not a server timestamp, cache watermark or business-history boundary.
+    """
+    scope: OwnedIngressScope
+    generation: int
+    observed_at: float
+    messages: tuple[StoreMessageRef, ...] = ()
+    source: str = "unknown"
+    complete: bool = False
+    message_identity_verified: bool = False
+    association_verified: bool = False
+    generation_verified: bool = False
+    baseline_kind: str = "complete_store_cohort"
+    registration_sequence: int | None = None
+    delivery_contract: str = ""
+
+
+@dataclass(frozen=True, repr=False)
+class StoreFocusProof(_Private):
+    scope: OwnedIngressScope
+    generation: int
+    message: StoreMessageRef
+    observed_at: float
+    account_verified: bool = False
+    association_verified: bool = False
+    page_ready: bool = False
+    observation_complete: bool = False
+    composer_empty: bool | None = None
+    attachments_present: bool | None = None
+    at_latest: bool | None = None
+    is_unreplied: bool | None = None
+    manual: bool | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class StoreFocusRequest(_Private):
+    event: StoreInboundEvent
+    token: str
+    scheduler_epoch: int
+    expires_at: float
+
+
+@dataclass(frozen=True, repr=False)
+class StoreFocusFailure(_Private):
+    """A retired selection lease, never an account proof or send ticket."""
+    request: StoreFocusRequest
+    reason: str
+    can_send: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True, repr=False)
+class StoreDispatchTicket(_Private):
+    request: StoreFocusRequest
+    proof: StoreFocusProof
+    baseline_message_ids: tuple[str, ...]
+    baseline_kind: str = "complete_store_cohort"
+    can_send: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True)
+class StoreDispatchOutcome:
+    status: str
+    reason: str
+    queued: int = 0
+    in_flight: bool = False
+    can_send: bool = field(default=False, init=False)
+
+    def metadata(self):
+        return {"status": self.status, "reason": self.reason, "queued": self.queued,
+                "in_flight": self.in_flight, "can_send": False}
+
+
+@dataclass
+class _Shop:
+    scope: OwnedIngressScope
+    generation: int
+    epoch: int
+    armed_at: float
+    status: str = "BASELINE_PENDING"
+    reason: str = "COMPLETE_COHORT_REQUIRED"
+    queues: dict = field(default_factory=dict)
+    turns: deque = field(default_factory=deque)
+    baseline: dict = field(default_factory=dict)
+    active: StoreFocusRequest | StoreDispatchTicket | None = None
+    phase: str = ""
+    adapter: object = None
+    baseline_kind: str = "complete_store_cohort"
+    registration_sequence: int | None = None
+    target_sequences: dict = field(default_factory=dict)
+    delivery_contract: str = ""
+
+
+def _generation(value):
+    return type(value) is int and 1 <= value <= 2147483647
+
+
+def _ref(value):
+    if type(value) is not StoreMessageRef:
+        return False
+    for item in (value.buyer_id, value.conversation_id, value.message_id):
+        if not _identifier(item):
+            return False
+        try:
+            item.encode("utf-8", errors="strict")
+        except UnicodeError:
+            return False
+    return True
+
+
+def event_delivery_contract(event):
+    """Classify exact, independently asserted proofs; never create proof.
+
+    Empty string is the unchanged v1/v2 realtime contract. V3 is an SDK
+    delivery, V4 an owned CDP text frame and V5 an owned CDP binary frame. V6
+    retains mutually exclusive text/binary proofs under one stream contract.
+    None is a human-buyer, message-age or business-history claim. Their proofs
+    cannot be mixed, and a client ID never becomes an official message ID here.
+    None rejects unknown, mixed or truthy-only proof shapes. Scope/freshness
+    and the owning shop's installed contract are checked by their caller.
+    """
+    if (type(event) is not StoreInboundEvent or not _ref(event.message)
+            or any(getattr(event, key) is not True for key in
+                ("message_identity_verified", "association_verified", "direction_verified", "generation_verified"))
+            or type(event.direction) is not str or event.direction != "buyer"
+            or type(event.source) is not str or type(event.delivery_contract) is not str):
+        return None
+    if event.delivery_contract == PENDING_REPLY_CONTRACT:
+        if (event.source == "verified_official_pending_reply" and event.pending_reply_verified is True
+                and event.realtime_verified is False and event.history is None
+                and event.automated_source is None and event.suppressed is None
+                and event.registration_sequence is None and event.sdk_delivery_verified is False
+                and event.protocol_buyer_verified is False and event.loaded_id_exclusion_verified is False
+                and event.cdp_delivery_verified is False and event.cdp_binary_delivery_verified is False):
+            return PENDING_REPLY_CONTRACT
+        return None
+    if event.pending_reply_verified is not False:
+        return None
+    if event.delivery_contract == SDK_DELIVERY_CONTRACT:
+        if (event.source == "verified_sdk_new_delivery" and event.realtime_verified is False
+                and event.history is None and event.automated_source is None and event.suppressed is None
+                and event.sdk_delivery_verified is True and event.protocol_buyer_verified is True
+                and event.loaded_id_exclusion_verified is True and event.cdp_delivery_verified is False
+                and event.cdp_binary_delivery_verified is False
+                and type(event.registration_sequence) is int and 1 <= event.registration_sequence <= 2147483647):
+            return SDK_DELIVERY_CONTRACT
+        return None
+    if event.delivery_contract == PDD_NATIVE_DELIVERY_CONTRACT:
+        # Embedded-page Pinduoduo delivery mirrors the SDK admission: a
+        # protocol buyer delivery after the registration cut with loaded IDs
+        # excluded. It is neither an SDK callback nor a CDP frame, so the SDK
+        # and CDP proof booleans must all be False.
+        if (event.source == PDD_NATIVE_EVENT_SOURCE and event.realtime_verified is False
+                and event.history is None and event.automated_source is None and event.suppressed is None
+                and event.sdk_delivery_verified is False and event.protocol_buyer_verified is True
+                and event.loaded_id_exclusion_verified is True and event.cdp_delivery_verified is False
+                and event.cdp_binary_delivery_verified is False
+                and type(event.registration_sequence) is int and 1 <= event.registration_sequence <= 2147483647):
+            return PDD_NATIVE_DELIVERY_CONTRACT
+        return None
+    if event.delivery_contract == CDP_DELIVERY_CONTRACT:
+        if (event.source == "verified_cdp_text_delivery" and event.realtime_verified is False
+                and event.history is None and event.automated_source is None and event.suppressed is None
+                and event.cdp_delivery_verified is True and event.sdk_delivery_verified is False
+                and event.cdp_binary_delivery_verified is False
+                and event.protocol_buyer_verified is True and event.loaded_id_exclusion_verified is True
+                and type(event.registration_sequence) is int and 1 <= event.registration_sequence <= 2147483647):
+            return CDP_DELIVERY_CONTRACT
+        return None
+    if event.delivery_contract == CDP_BINARY_DELIVERY_CONTRACT:
+        if (event.source == "verified_cdp_binary_delivery" and event.realtime_verified is False
+                and event.history is None and event.automated_source is None and event.suppressed is None
+                and event.cdp_binary_delivery_verified is True and event.cdp_delivery_verified is False
+                and event.sdk_delivery_verified is False and event.protocol_buyer_verified is True
+                and event.loaded_id_exclusion_verified is True
+                and type(event.registration_sequence) is int and 1 <= event.registration_sequence <= 2147483647):
+            return CDP_BINARY_DELIVERY_CONTRACT
+        return None
+    if event.delivery_contract == CDP_DUAL_DELIVERY_CONTRACT:
+        text = (event.source == "verified_cdp_dual_text_delivery"
+                and event.cdp_delivery_verified is True and event.cdp_binary_delivery_verified is False)
+        binary = (event.source == "verified_cdp_dual_binary_delivery"
+                  and event.cdp_binary_delivery_verified is True and event.cdp_delivery_verified is False)
+        if ((text or binary) and event.realtime_verified is False
+                and event.history is None and event.automated_source is None and event.suppressed is None
+                and event.sdk_delivery_verified is False and event.protocol_buyer_verified is True
+                and event.loaded_id_exclusion_verified is True
+                and type(event.registration_sequence) is int and 1 <= event.registration_sequence <= 2147483647):
+            return CDP_DUAL_DELIVERY_CONTRACT
+        return None
+    if (event.delivery_contract == "" and event.source == "verified_realtime_event"
+            and event.realtime_verified is True and event.history is False
+            and event.automated_source is False and event.suppressed is False
+            and event.sdk_delivery_verified is False and event.protocol_buyer_verified is False
+            and event.loaded_id_exclusion_verified is False and event.cdp_delivery_verified is False
+            and event.cdp_binary_delivery_verified is False):
+        return ""
+    return None
+
+
+def _shop_key(scope):
+    if (type(scope) is OwnedIngressScope and type(scope.platform) is str
+            and _identifier(scope.shop_id)):
+        return scope.platform, scope.shop_id
+    return None
+
+
+def _target(message):
+    return message.buyer_id, message.conversation_id
+
+
+class StoreDispatchScheduler:
+    """RAM routing only; a caller must explicitly arm every store this run.
+
+    ``adapter.submit_target(ticket) -> bool`` delegates to the existing
+    ProductionNativeAutoReplyController/ReceptionAutoReply pipeline. True
+    means accepted, never SENT. False must mean no work was started. Once any
+    work starts, adapter cancellation must pause that existing controller via
+    ``adapter.cancel_scope(scope)``; it cannot claim a queued send was recalled.
+    Every accepted/ambiguous handoff requires ``complete(ticket, outcome)``.
+    An unresolved handoff blocks re-arm of that shop, including after pause.
+    Queue/event TTL defaults to a finite 15 seconds and is configurable (for
+    example 120 seconds for model latency). This never lengthens the separate
+    five-second focus-proof freshness check or existing final sender guards.
+    """
+
+    def __init__(self, *, clock=time.monotonic, max_queue=128, max_records=4096,
+                 max_shops=16, max_event_age=15.0, focus_timeout=8.0, max_focus_age=5.0):
+        for value, upper in ((max_queue, 4096), (max_records, 65536), (max_shops, 256)):
+            if type(value) is not int or not 1 <= value <= upper:
+                raise ValueError("invalid_dispatch_limit")
+        for value in (max_event_age, focus_timeout, max_focus_age):
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError("invalid_dispatch_expiry")
+        self.clock, self.max_queue, self.max_records, self.max_shops = clock, max_queue, max_records, max_shops
+        self.max_event_age, self.focus_timeout, self.max_focus_age = max_event_age, focus_timeout, max_focus_age
+        self._owner = threading.get_ident()
+        self._shops, self._records = {}, {}
+        self._transitions = deque(maxlen=64)
+        self._pending_retry_after = {}
+        self._pending_focus_failures = {}
+        self._epoch = 0
+
+    def _assert_owner(self):
+        if threading.get_ident() != self._owner:
+            raise RuntimeError("store_dispatch_owner_thread_required")
+
+    def _fresh(self, observed_at, limit):
+        now = self.clock()
+        return (type(observed_at) in (int, float) and math.isfinite(observed_at)
+                and 0 <= now - observed_at <= limit)
+
+    @staticmethod
+    def _count(state):
+        return sum(len(values) for values in state.queues.values())
+
+    def _out(self, state, status=None, reason=None):
+        return StoreDispatchOutcome(status or state.status, reason or state.reason,
+                                    self._count(state), state.active is not None)
+
+    @staticmethod
+    def _key(scope, message):
+        return scope.platform, scope.shop_id, message.message_id
+
+    def _record(self, event_or_scope, message=None, status="QUEUED"):
+        scope = event_or_scope.scope if message is None else event_or_scope
+        message = event_or_scope.message if message is None else message
+        key = self._key(scope, message)
+        previous = self._records.get(key)
+        self._transitions.append((_shop_key(scope), {"status": status,
+            "previous": previous[1] if previous else None,
+            "observed_at": self.clock()}))
+        self._records[key] = (_target(message), status, scope)
+        if status != "PENDING_PROOF_EXPIRED":
+            self._pending_retry_after.pop(key, None)
+
+    def _record_unhanded_expiry(self, event, now):
+        """Require a new read after expiry, without changing PDD replay."""
+        self._record(event, status="PENDING_PROOF_EXPIRED" if event.pending_reply_verified is True else "CANCELLED")
+        if event.scope.platform == "douyin":
+            self._pending_retry_after[self._key(event.scope, event.message)] = now
+
+    def _pause(self, state, reason):
+        state.status, state.reason = "PAUSED", reason
+        self._epoch += 1
+        state.epoch = self._epoch
+        for values in state.queues.values():
+            for event in values:
+                self._record(event, status="CANCELLED")
+        state.queues.clear()
+        state.turns.clear()
+        if state.active is not None:
+            if state.phase in {"HANDOFF", "HANDOFF_UNVERIFIED"}:
+                state.phase = "HANDOFF_UNVERIFIED"
+                ticket, adapter = state.active, state.adapter
+                # Cancellation can emit a synchronous PAUSED signal back into
+                # this scheduler. Clear the callback target before invoking it.
+                state.adapter = None
+                self._record(ticket.request.event, status="HANDOFF_UNVERIFIED")
+                if adapter is not None:
+                    try:
+                        adapter.cancel_scope(state.scope)
+                    except Exception:
+                        pass
+            else:
+                event = state.active.request.event if type(state.active) is StoreDispatchTicket else state.active.event
+                self._record(event, status="CANCELLED")
+                state.active, state.phase, state.adapter = None, "", None
+        return self._out(state)
+
+    def _context(self, scope, generation, *, stale_is_noop=False):
+        key = _shop_key(scope)
+        state = self._shops.get(key)
+        if state is None:
+            return None, StoreDispatchOutcome("OFF", "NOT_ARMED")
+        if _scope_reason(scope):
+            return state, self._pause(state, "ACCOUNT_UNVERIFIED")
+        if not _generation(generation):
+            return state, self._pause(state, "GENERATION_CHANGED")
+        if stale_is_noop and generation < state.generation:
+            return state, self._out(state, "REJECTED", "STALE_GENERATION")
+        if generation != state.generation:
+            return state, self._pause(state, "GENERATION_CHANGED")
+        if scope != state.scope:
+            return state, self._pause(state, "SCOPE_CHANGED")
+        if state.status not in {"READY", "BASELINE_PENDING"}:
+            return state, self._out(state)
+        return state, None
+
+    def arm(self, scope, generation):
+        self._assert_owner()
+        if _scope_reason(scope) or not _generation(generation):
+            return StoreDispatchOutcome("REJECTED", "SCOPE_UNVERIFIED")
+        key = _shop_key(scope)
+        previous = self._shops.get(key)
+        if previous is not None:
+            if previous.active is not None and previous.phase in {"HANDOFF", "HANDOFF_UNVERIFIED"}:
+                return self._out(previous, "PAUSED", "HANDOFF_PENDING")
+            if generation < previous.generation:
+                return self._out(previous, "REJECTED", "STALE_GENERATION")
+            if previous.status in {"READY", "BASELINE_PENDING"}:
+                if previous.scope == scope and previous.generation == generation:
+                    return self._out(previous, reason="ALREADY_ARMED")
+                # The same shop's current assembly carries a different scope
+                # (a pinduoduo page reload / new owned browser yields a new
+                # session_id and connection_epoch; the old sid is retiring).
+                # Retire the prior armed slot -- cancelling its queue/handoff
+                # and marking it PAUSED -- and fall through to arm under the new
+                # scope. Returning PAUSED here left the new runtime with no
+                # BASELINE_PENDING state of its own, so its nonreplaying cut
+                # cohort could never install and every buyer event was stuck
+                # EVENT_NOT_ADMITTED.
+                self._pause(previous, "SCOPE_CHANGED")
+        elif len(self._shops) >= self.max_shops:
+            return StoreDispatchOutcome("REJECTED", "SHOP_LIMIT")
+        self._epoch += 1
+        state = _Shop(scope, generation, self._epoch, self.clock())
+        self._shops[key] = state
+        return self._out(state)
+
+    def install_baseline(self, cohort):
+        self._assert_owner()
+        if type(cohort) is not StoreCohort:
+            return StoreDispatchOutcome("REJECTED", "COHORT_UNVERIFIED")
+        state, failure = self._context(cohort.scope, cohort.generation, stale_is_noop=True)
+        if failure:
+            return failure
+        if state.status != "BASELINE_PENDING":
+            return self._out(state, "REJECTED", "BASELINE_ALREADY_INSTALLED")
+        if type(cohort.baseline_kind) is not str:
+            return self._out(state, reason="COHORT_UNVERIFIED")
+        if cohort.baseline_kind == "nonreplaying_registration_cut":
+            if (type(cohort.source) is not str or cohort.source != "verified_nonreplaying_registration_cut"
+                    or cohort.complete is not False or type(cohort.messages) is not tuple or cohort.messages != ()
+                    or cohort.message_identity_verified is not False or cohort.association_verified is not False
+                    or cohort.generation_verified is not True
+                    or type(cohort.delivery_contract) is not str
+                    or cohort.delivery_contract not in {"", SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT,
+                                                        CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT,
+                                                        PDD_NATIVE_DELIVERY_CONTRACT}
+                    or type(cohort.registration_sequence) is not int
+                    or not 0 <= cohort.registration_sequence <= 2147483647):
+                return self._out(state, reason="REGISTRATION_CUT_UNVERIFIED")
+            if not self._fresh(cohort.observed_at, self.max_event_age) or cohort.observed_at < state.armed_at:
+                return self._pause(state, "EXPIRED")
+            state.baseline, state.baseline_kind = {}, cohort.baseline_kind
+            state.registration_sequence = cohort.registration_sequence
+            state.delivery_contract = cohort.delivery_contract
+            state.status, state.reason = "READY", "REGISTRATION_CUT_INSTALLED"
+            return self._out(state)
+        if (cohort.baseline_kind != "complete_store_cohort" or cohort.registration_sequence is not None
+                or type(cohort.delivery_contract) is not str or cohort.delivery_contract != ""
+                or type(cohort.source) is not str or cohort.source != "verified_store_cohort" or cohort.complete is not True
+                or cohort.message_identity_verified is not True or cohort.association_verified is not True
+                or cohort.generation_verified is not True or type(cohort.messages) is not tuple
+                or len(cohort.messages) > self.max_records):
+            return self._out(state, reason="COMPLETE_COHORT_REQUIRED")
+        if not self._fresh(cohort.observed_at, self.max_event_age) or cohort.observed_at < state.armed_at:
+            return self._pause(state, "EXPIRED")
+        pending, baseline = {}, {}
+        for message in cohort.messages:
+            if not _ref(message):
+                return self._out(state, reason="COHORT_UNVERIFIED")
+            key, target = self._key(cohort.scope, message), _target(message)
+            if ((key in pending and pending[key] != target)
+                    or (key in self._records and self._records[key][0] != target)):
+                return self._pause(state, "MESSAGE_ID_CONFLICT")
+            pending[key] = target
+            baseline.setdefault(target, set()).add(message.message_id)
+        if len(self._records) + sum(key not in self._records for key in pending) > self.max_records:
+            return self._pause(state, "RECORD_LIMIT")
+        # All-or-nothing cohort validation: no partial baseline is committed.
+        for key, target in pending.items():
+            self._records.setdefault(key, (target, "BASELINE"))
+        state.baseline = {target: tuple(sorted(ids)) for target, ids in baseline.items()}
+        state.baseline_kind, state.registration_sequence = "complete_store_cohort", None
+        state.delivery_contract = ""
+        state.status, state.reason = "READY", "BASELINE_INSTALLED"
+        return self._out(state)
+
+    def observe_pending(self, candidate):
+        """Admit an explicitly authorized current pending proof, not history."""
+        self._assert_owner()
+        if (type(candidate) is not StorePendingCandidate or _scope_reason(candidate.scope)
+                or candidate.scope.platform != "douyin" or not _generation(candidate.generation)
+                or not _ref(candidate.message) or type(candidate.source) is not str
+                or candidate.source != "verified_official_pending_snapshot"
+                or any(getattr(candidate, key) is not True for key in ("account_verified",
+                    "message_identity_verified", "association_verified", "direction_verified", "generation_verified",
+                    "latest_incoming_verified", "pending_reply_verified", "observation_complete"))):
+            return StoreDispatchOutcome("REJECTED", "PENDING_REPLY_UNVERIFIED")
+        event = StoreInboundEvent(candidate.scope, candidate.generation, candidate.message,
+            candidate.observed_at, source="verified_official_pending_reply", message_identity_verified=True,
+            association_verified=True, direction_verified=True, generation_verified=True, direction="buyer",
+            delivery_contract=PENDING_REPLY_CONTRACT, pending_reply_verified=True)
+        return self._observe(event, pending=True)
+
+    def observe(self, event):
+        self._assert_owner()
+        if type(event) is StoreInboundEvent and event.pending_reply_verified is not False:
+            return StoreDispatchOutcome("REJECTED", "PENDING_REPLY_SEPARATE_ADMISSION_REQUIRED")
+        return self._observe(event)
+
+    def _observe(self, event, *, pending=False):
+        if type(event) is not StoreInboundEvent:
+            return StoreDispatchOutcome("REJECTED", "EVENT_UNVERIFIED")
+        # An unknown/cache observation must not mutate an armed baseline.
+        contract = event_delivery_contract(event)
+        if contract is None:
+            reason = "REALTIME_INBOUND_UNVERIFIED"
+            if type(event.source) is str:
+                reason = {"verified_sdk_new_delivery": "SDK_DELIVERY_UNVERIFIED",
+                          PDD_NATIVE_EVENT_SOURCE: "PDD_NATIVE_DELIVERY_UNVERIFIED",
+                          "verified_cdp_text_delivery": "CDP_DELIVERY_UNVERIFIED",
+                          "verified_cdp_binary_delivery": "CDP_BINARY_DELIVERY_UNVERIFIED",
+                          "verified_cdp_dual_text_delivery": "CDP_DUAL_DELIVERY_UNVERIFIED",
+                          "verified_cdp_dual_binary_delivery": "CDP_DUAL_DELIVERY_UNVERIFIED"}.get(event.source, reason)
+            return StoreDispatchOutcome("REJECTED", reason)
+        state, failure = self._context(event.scope, event.generation, stale_is_noop=True)
+        if failure:
+            return failure
+        if state.status != "READY":
+            return self._out(state)
+        if contract != state.delivery_contract and not pending:
+            return self._out(state, "REJECTED", "DELIVERY_CONTRACT_MISMATCH")
+        if not pending and state.baseline_kind == "nonreplaying_registration_cut" and (
+                type(event.registration_sequence) is not int
+                or not state.registration_sequence < event.registration_sequence <= 2147483647):
+            return self._out(state, "REJECTED", "REGISTRATION_SEQUENCE_UNVERIFIED")
+        key, target = self._key(event.scope, event.message), _target(event.message)
+        if not pending and state.baseline_kind == "nonreplaying_registration_cut":
+            watermark = state.target_sequences.get(target)
+            if watermark is not None:
+                sequence, message_id = watermark
+                if event.registration_sequence <= sequence:
+                    if event.registration_sequence == sequence and event.message.message_id != message_id:
+                        return self._out(state, "REJECTED", "REGISTRATION_SEQUENCE_CONFLICT")
+                    if key in self._records:
+                        if self._records[key][0] != target:
+                            return self._pause(state, "MESSAGE_ID_CONFLICT")
+                        return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
+                    # Cache joins may finish out of callback order, including
+                    # after the old event expires. Retain its ID when bounded
+                    # space permits; otherwise the watermark itself continues
+                    # to suppress every repeat without retiring newer work.
+                    if len(self._records) < self.max_records:
+                        self._record(event, status="SUPERSEDED")
+                    return self._out(state, "SUPERSEDED", "OLDER_TARGET_REGISTRATION_SEQUENCE")
+        if not self._fresh(event.observed_at, self.max_event_age) or event.observed_at < state.armed_at:
+            return (self._out(state, "REJECTED", "PENDING_PROOF_EXPIRED") if pending
+                    else self._pause(state, "EXPIRED"))
+        if key in self._records:
+            if self._records[key][0] != target:
+                return self._pause(state, "MESSAGE_ID_CONFLICT")
+            if pending and self._records[key][1] == "PENDING_FOCUS_RETRY_EXHAUSTED":
+                return self._out(state, "SKIPPED", "PENDING_FOCUS_RETRY_EXHAUSTED")
+            # A CANCELLED record means the message was queued but its slot was
+            # retired (scope change / re-arm / focus timeout) before a send ever
+            # ran -- it is genuinely unanswered. The pinduoduo reader re-emits
+            # the same message when its lastMessage is still the buyer's, so a
+            # rebuilt assembly (new session/epochs) AND a same-assembly loading
+            # jitter (gen bump without page reload) must both be re-admissible
+            # instead of being a permanent duplicate. Once re-admitted the record
+            # becomes QUEUED again, so a same-tick second replay still dedupes.
+            if self._records[key][1] == "CANCELLED":
+                # A pending read launched before a realtime Douyin focus
+                # timeout is not proof that the buyer still needs a reply
+                # after the attempt ended. Require a strictly later read;
+                # PDD cancellation behavior is unchanged. A stale realtime
+                # replay can also be rejected by the cutoff check below.
+                if (pending and event.scope.platform == "douyin" and key in self._pending_retry_after
+                        and event.observed_at <= self._pending_retry_after[key]):
+                    return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
+            elif not pending or self._records[key][1] not in {"BASELINE", "PENDING_PROOF_EXPIRED"}:
+                return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
+            if pending and key in self._pending_retry_after and event.observed_at <= self._pending_retry_after[key]:
+                return self._out(state, "REJECTED", "PENDING_PROOF_EXPIRED")
+            if event.observed_at < self._pending_retry_after.get(key, float("-inf")):
+                return self._out(state, "REJECTED", "PENDING_PROOF_EXPIRED")
+        if pending and (target in state.queues or state.active is not None
+                and _target((state.active.request.event if type(state.active) is StoreDispatchTicket
+                             else state.active.event).message) == target):
+            return self._out(state, "SKIPPED", "PENDING_TARGET_BUSY")
+        if key not in self._records and len(self._records) >= self.max_records:
+            return self._pause(state, "RECORD_LIMIT")
+        # Buyer bursts coalesce before admission, not by pretending A1 is
+        # still latest after A2 arrives. Already handed-off work is cancelled
+        # by the existing controller's fresh-source guard, never recalled here.
+        active_event = None
+        if state.active is not None:
+            active_event = (state.active.request.event if type(state.active) is StoreDispatchTicket
+                            else state.active.event)
+        if (active_event is not None and _target(active_event.message) == target
+                and state.phase in {"FOCUS", "FOCUSED"}):
+            self._record(active_event, status="SUPERSEDED")
+            state.active, state.phase, state.adapter = None, "", None
+        replacing = target in state.queues
+        if not replacing and self._count(state) + int(state.active is not None) >= self.max_queue:
+            return self._pause(state, "QUEUE_OVERFLOW")
+        if target not in state.queues:
+            state.queues[target] = deque()
+            state.turns.append(target)
+        else:
+            for prior in state.queues[target]:
+                self._record(prior, status="SUPERSEDED")
+            state.queues[target].clear()
+        state.queues[target].append(event)
+        self._record(event)
+        if not pending and state.baseline_kind == "nonreplaying_registration_cut":
+            state.target_sequences[target] = (event.registration_sequence, event.message.message_id)
+        if pending:
+            return self._out(state, "QUEUED", "VERIFIED_PENDING_REPLY")
+        if contract == CDP_DUAL_DELIVERY_CONTRACT:
+            reason = ("VERIFIED_CDP_DUAL_TEXT_DELIVERY" if event.source == "verified_cdp_dual_text_delivery"
+                      else "VERIFIED_CDP_DUAL_BINARY_DELIVERY")
+            return self._out(state, "QUEUED", reason)
+        return self._out(state, "QUEUED", "VERIFIED_CDP_BINARY_DELIVERY" if contract == CDP_BINARY_DELIVERY_CONTRACT
+                         else "VERIFIED_CDP_TEXT_DELIVERY" if contract == CDP_DELIVERY_CONTRACT
+                         else "VERIFIED_REALTIME_INBOUND")
+
+    def validate_context(self, scope, generation, *, account_verified=False,
+                         composer_empty=None, manual=None, policy_enabled=False):
+        self._assert_owner()
+        state, failure = self._context(scope, generation)
+        if failure:
+            return failure
+        if account_verified is not True:
+            return self._pause(state, "ACCOUNT_UNVERIFIED")
+        if manual is not False or composer_empty is not True:
+            return self._pause(state, "MANUAL_INTERVENTION")
+        if policy_enabled is not True:
+            return self._pause(state, "POLICY_DISABLED")
+        return self._out(state)
+
+    def pause(self, scope, reason="EXPLICIT_PAUSE"):
+        self._assert_owner()
+        state = self._shops.get(_shop_key(scope))
+        if state is None:
+            return StoreDispatchOutcome("OFF", "NOT_ARMED")
+        if scope != state.scope:
+            return self._out(state, "REJECTED", "STALE_SCOPE")
+        return self._pause(state, reason if type(reason) is str and reason in _PAUSE_REASONS else "EXPLICIT_PAUSE")
+
+    def next_target(self, scope, generation):
+        self._assert_owner()
+        state, failure = self._context(scope, generation)
+        if failure or state.status != "READY" or state.active is not None or not state.turns:
+            return None
+        while state.turns:
+            target = state.turns.popleft()
+            event = state.queues[target].popleft()
+            if state.queues[target]:
+                state.turns.append(target)
+            else:
+                del state.queues[target]
+            if not self._fresh(event.observed_at, self.max_event_age):
+                self._record_unhanded_expiry(event, self.clock())
+                if event.pending_reply_verified is True:
+                    state.reason = "PENDING_PROOF_EXPIRED"
+                else:
+                    state.reason = "QUEUED_CANDIDATE_EXPIRED"
+                continue  # Expired evidence never becomes a new wire event.
+            request = StoreFocusRequest(event, uuid.uuid4().hex, state.epoch,
+                min(self.clock() + self.focus_timeout, event.observed_at + self.max_event_age))
+            state.active, state.phase = request, "FOCUS"
+            self._record(event, status="FOCUS")
+            return request
+        return None
+
+    def _focus_valid(self, state, request, proof):
+        if (state.status != "READY" or request.scheduler_epoch != state.epoch
+                or self.clock() >= request.expires_at
+                or not self._fresh(request.event.observed_at, self.max_event_age)):
+            return "EXPIRED"
+        if type(proof) is not StoreFocusProof or not _ref(proof.message):
+            return "FOCUS_UNVERIFIED"
+        if (_scope_reason(proof.scope) or proof.account_verified is not True):
+            return "ACCOUNT_UNVERIFIED"
+        if proof.scope != state.scope or proof.generation != state.generation or not _generation(proof.generation):
+            return "SCOPE_CHANGED"
+        if proof.manual is not False or proof.composer_empty is not True or proof.attachments_present is not False:
+            return "MANUAL_INTERVENTION"
+        if (proof.association_verified is True
+                and proof.page_ready is True and proof.observation_complete is True
+                and _target(proof.message) == _target(request.event.message)
+                and self._fresh(proof.observed_at, self.max_focus_age)
+                and proof.observed_at >= request.event.observed_at
+                and (proof.message != request.event.message or proof.is_unreplied is False
+                     or request.event.pending_reply_verified is True and proof.at_latest is False)):
+            return "PENDING_CANDIDATE_CHANGED" if request.event.pending_reply_verified is True else "FOCUS_SUPERSEDED"
+        if (proof.association_verified is not True
+                or proof.page_ready is not True or proof.observation_complete is not True
+                or proof.at_latest is not True or proof.is_unreplied is not True):
+            return "FOCUS_CHANGED"
+        if (not self._fresh(proof.observed_at, self.max_focus_age)
+                or proof.observed_at < request.event.observed_at):
+            return "EXPIRED"
+        if proof.message != request.event.message:
+            if _target(proof.message) == _target(request.event.message):
+                return "FOCUS_SUPERSEDED"
+            return "FOCUS_CHANGED"
+        return None
+
+    def focus_complete(self, request, proof):
+        self._assert_owner()
+        if type(request) is not StoreFocusRequest:
+            return None
+        state = self._shops.get(_shop_key(request.event.scope))
+        if state is None or state.active is not request or state.phase != "FOCUS":
+            return None
+        if type(proof) is StoreFocusFailure:
+            now = self.clock()
+            if (proof.request is request and type(proof.reason) is str
+                    and proof.reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED"}
+                    and state.status == "READY" and request.scheduler_epoch == state.epoch
+                    and request.event.scope == state.scope and request.event.generation == state.generation
+                    and type(now) in (int, float) and math.isfinite(now)
+                    and now >= request.expires_at):
+                # No controller handoff or send has happened. A new official
+                # pending read may retry selection; the expired observation
+                # and late callback must never revive this request.
+                if request.event.pending_reply_verified is True:
+                    key = self._key(request.event.scope, request.event.message)
+                    failures = self._pending_focus_failures.get(key, 0) + 1
+                    self._pending_focus_failures[key] = failures
+                    # Bound repeated reads of an unsupported/hidden tail. A
+                    # different incoming message has its own identity/budget.
+                    if failures >= 3:
+                        self._record(request.event, status="PENDING_FOCUS_RETRY_EXHAUSTED")
+                    else:
+                        self._record(request.event, status="PENDING_PROOF_EXPIRED")
+                        self._pending_retry_after[key] = now
+                else:
+                    self._record(request.event, status="CANCELLED")
+                    if request.event.scope.platform == "douyin":
+                        key = self._key(request.event.scope, request.event.message)
+                        self._pending_retry_after[key] = now
+                state.active, state.phase, state.adapter = None, "", None
+                state.reason = "FOCUS_CANDIDATE_EXPIRED"
+                return None
+            self._pause(state, "FOCUS_UNVERIFIED")
+            return None
+        reason = self._focus_valid(state, request, proof)
+        if reason in {"FOCUS_SUPERSEDED", "PENDING_CANDIDATE_CHANGED"}:
+            # A2 may become visible before its independently verified event
+            # reaches us. Retire A1 locally, without claiming/enqueueing A2 or
+            # cancelling another buyer's queue.
+            self._record(request.event, status="SUPERSEDED")
+            state.active, state.phase, state.adapter = None, "", None
+            state.reason = reason
+            return None
+        if reason:
+            self._pause(state, reason)
+            return None
+        ticket = StoreDispatchTicket(request, proof, state.baseline.get(_target(request.event.message), ()),
+                                     baseline_kind=PENDING_REPLY_BASELINE_KIND if request.event.pending_reply_verified is True
+                                     else state.baseline_kind)
+        state.active, state.phase = ticket, "FOCUSED"
+        return ticket
+
+    def owns_focus_request(self, request):
+        self._assert_owner()
+        if type(request) is not StoreFocusRequest:
+            return False
+        state = self._shops.get(_shop_key(request.event.scope))
+        return (state is not None and state.status == "READY" and state.active is request
+                and state.phase == "FOCUS" and state.epoch == request.scheduler_epoch
+                and state.scope == request.event.scope and state.generation == request.event.generation)
+
+    def handoff(self, ticket, adapter):
+        self._assert_owner()
+        if type(ticket) is not StoreDispatchTicket:
+            return StoreDispatchOutcome("REJECTED", "STALE_TICKET")
+        state = self._shops.get(_shop_key(ticket.request.event.scope))
+        if state is None or state.active is not ticket or state.phase != "FOCUSED":
+            return StoreDispatchOutcome("REJECTED", "STALE_TICKET")
+        reason = self._focus_valid(state, ticket.request, ticket.proof)
+        if reason:
+            return self._pause(state, reason)
+        if not callable(getattr(adapter, "submit_target", None)) or not callable(getattr(adapter, "cancel_scope", None)):
+            return self._pause(state, "ADAPTER_FAILED")
+        # Commit before calling external code: it can synchronously re-enter,
+        # complete, pause, queue a generation task, or raise after accepting.
+        state.phase, state.adapter = "HANDOFF", adapter
+        self._record(ticket.request.event, status="HANDOFF")
+        try:
+            accepted = adapter.submit_target(ticket)
+        except Exception:
+            return self._pause(state, "ADAPTER_FAILED")
+        if state.active is not ticket:
+            return self._out(state, "DELEGATED", "CONTROLLER_COMPLETED_SYNCHRONOUSLY")
+        if state.status != "READY" or state.phase != "HANDOFF":
+            return self._out(state)
+        if accepted is not True:
+            if accepted is False:
+                self._record(ticket.request.event, status="CANCELLED")
+                state.active, state.phase, state.adapter = None, "", None
+                return self._out(state, "SKIPPED", "CONTROLLER_REJECTED")
+            return self._pause(state, "ADAPTER_FAILED")
+        return self._out(state, "DELEGATED", "EXISTING_CONTROLLER_OWNS_REPLY")
+
+    def owns_ticket(self, ticket):
+        """Identity lease for the existing controller adapter, never send permission."""
+        self._assert_owner()
+        if type(ticket) is not StoreDispatchTicket:
+            return False
+        state = self._shops.get(_shop_key(ticket.request.event.scope))
+        return (state is not None and state.status == "READY" and state.active is ticket
+                and state.phase == "HANDOFF" and state.epoch == ticket.request.scheduler_epoch
+                and state.scope == ticket.request.event.scope and state.generation == ticket.request.event.generation)
+
+    def complete(self, ticket, outcome):
+        self._assert_owner()
+        if type(ticket) is not StoreDispatchTicket or type(outcome) is not str or outcome not in _COMPLETIONS:
+            return StoreDispatchOutcome("REJECTED", "COMPLETION_UNVERIFIED")
+        state = self._shops.get(_shop_key(ticket.request.event.scope))
+        if state is None or state.active is not ticket or state.phase not in {"HANDOFF", "HANDOFF_UNVERIFIED"}:
+            return StoreDispatchOutcome("REJECTED", "STALE_TICKET")
+        if outcome == "UNVERIFIED":
+            return self._pause(state, "DELIVERY_UNVERIFIED")
+        if state.phase == "HANDOFF_UNVERIFIED" and outcome not in {"COMPLETED", "NOT_SENT"}:
+            return self._out(state, reason="HANDOFF_PENDING")
+        self._record(ticket.request.event, status=outcome)
+        state.active, state.phase, state.adapter = None, "", None
+        return self._out(state, reason="CONTROLLER_TERMINAL_OBSERVED")
+
+    def expire(self):
+        self._assert_owner()
+        for state in tuple(self._shops.values()):
+            if state.status != "READY":
+                continue
+            for target, values in tuple(state.queues.items()):
+                retained = deque()
+                for event in values:
+                    if not self._fresh(event.observed_at, self.max_event_age):
+                        self._record_unhanded_expiry(event, self.clock())
+                        state.reason = "PENDING_PROOF_EXPIRED" if event.pending_reply_verified is True else "QUEUED_CANDIDATE_EXPIRED"
+                    else:
+                        retained.append(event)
+                if retained:
+                    state.queues[target] = retained
+                else:
+                    del state.queues[target]
+            state.turns = deque(target for target in state.turns if target in state.queues)
+            request = state.active.request if type(state.active) is StoreDispatchTicket else state.active
+            if (type(state.active) is StoreFocusRequest and state.phase == "FOCUS"
+                    and self.clock() >= state.active.expires_at):
+                self.focus_complete(state.active, StoreFocusFailure(state.active, "REQUEST_EXPIRED"))
+                request = None
+            queued = (event for values in state.queues.values() for event in values)
+            if ((request is not None and (not self._fresh(request.event.observed_at, self.max_event_age)
+                    or (state.phase not in {"HANDOFF", "HANDOFF_UNVERIFIED"} and self.clock() >= request.expires_at)))
+                    or any(not self._fresh(event.observed_at, self.max_event_age) for event in queued)):
+                self._pause(state, "EXPIRED")
+
+    def metadata(self, scope):
+        self._assert_owner()
+        state = self._shops.get(_shop_key(scope))
+        return (self._out(state) if state else StoreDispatchOutcome("OFF", "NOT_ARMED")).metadata()
+
+    def diagnostics(self, scope):
+        """Bounded lifecycle evidence, without customer IDs or message text."""
+        self._assert_owner()
+        key = _shop_key(scope)
+        state = self._shops.get(key)
+        return {"phase": state.phase if state else "", "reason": state.reason if state else "NOT_ARMED",
+                "record_count": len(self._records), "record_capacity": self.max_records, "record_scope": "scheduler",
+                "transitions": [dict(item) for shop, item in self._transitions if shop == key][-12:]}

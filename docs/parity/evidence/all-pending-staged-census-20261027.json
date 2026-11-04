@@ -1,0 +1,104 @@
+[
+  {
+    "tab": 1,
+    "unverified": null,
+    "pages": [
+      {
+        "account_verified": true,
+        "can_send": false,
+        "diagnostics": [],
+        "document_matches": true,
+        "next_cursor": 0,
+        "platform": "douyin",
+        "readonly": true,
+        "scanned_count": 21,
+        "schema_version": 1,
+        "skipped": {
+          "conversation_unverified": 0,
+          "history_limit": 0,
+          "history_unverified": 0,
+          "inactive": 18,
+          "latest_unverified": 0,
+          "message_ambiguous": 0,
+          "message_unverified": 0,
+          "not_buyer": 0,
+          "system_tail_unverified": 0,
+          "unsupported_type": 0
+        },
+        "source": "official_pending_reply_snapshot",
+        "status": "READ",
+        "total_count": 21,
+        "candidates": [
+          {
+            "key": "3a0af05c647e",
+            "ledger": "ABSENT",
+            "fields": [
+              "buyer_id",
+              "conversation_id",
+              "message_id",
+              "shop_id"
+            ]
+          },
+          {
+            "key": "7c33246682d4",
+            "ledger": "ABSENT",
+            "fields": [
+              "buyer_id",
+              "conversation_id",
+              "message_id",
+              "shop_id"
+            ]
+          },
+          {
+            "key": "0c1c541a6b03",
+            "ledger": "ABSENT",
+            "fields": [
+              "buyer_id",
+              "conversation_id",
+              "message_id",
+              "shop_id"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "tab": 2,
+    "unverified": null,
+    "pages": [
+      {
+        "account_verified": true,
+        "can_send": false,
+        "diagnostics": [],
+        "document_matches": true,
+        "next_cursor": 0,
+        "platform": "douyin",
+        "readonly": true,
+        "scanned_count": 21,
+        "schema_version": 1,
+        "skipped": {
+          "conversation_unverified": 0,
+          "history_limit": 0,
+          "history_unverified": 0,
+          "inactive": 21,
+          "latest_unverified": 0,
+          "message_ambiguous": 0,
+          "message_unverified": 0,
+          "not_buyer": 0,
+          "system_tail_unverified": 0,
+          "unsupported_type": 0
+        },
+        "source": "official_pending_reply_snapshot",
+        "status": "READ",
+        "total_count": 21,
+        "candidates": []
+      }
+    ]
+  },
+  {
+    "tab": 3,
+    "total": 101,
+    "pending": []
+  }
+]

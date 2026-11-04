@@ -1,0 +1,609 @@
+"""Default-off target admission into the existing production reply pipeline.
+
+MainWindow installs this controller through the explicit store factory in
+ui.reception_store_factory; construction never restores or arms replies.
+StoreReceptionRuntime accepts separate V1 through V6 source contracts. The
+production V3 SDK-delivery source is ui.reception_store_source with
+core/reception_douyin_native_ingress.js; it may include offline deliveries and
+does not certify message creation time or a human buyer. A complete store
+cohort or explicit nonreplaying registration cut is required; cache first-seen
+cannot enable it. Cut targets baseline only the old official IDs in their
+original current reader frame, excluding the admitted event ID.
+V6 preserves each text/binary event's mutually exclusive source proof under a
+single owned stream registration cut. The scheduler's owned immutable ticket
+admits either format into this same reader/generation/JVE/send/receipt pipeline;
+it introduces no alternate sender or relaxed source/snapshot guard here.
+The injected scope_provider(sid) returns the current independently owned
+(OwnedIngressScope, observer_generation). This class never infers those proofs.
+Its document_epoch must equal the parent's complete snapshot.page_epoch
+(controller epoch prefix + renderer document epoch), not a URL or cache ID.
+All page reads, generation/JEV, reservations, SDK transport and confirmation
+remain in ProductionNativeAutoReplyController and ReceptionAutoReply.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+from core.reception_ingress import _identifier, _scope_reason
+from core.reception_dom import sdk_target_profile
+from core.reception_store_dispatch import (StoreDispatchTicket, PENDING_REPLY_CONTRACT,
+    PENDING_REPLY_BASELINE_KIND, event_delivery_contract, SDK_DELIVERY_CONTRACT,
+    CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT)
+from ui.reception_auto_reply import effective_session
+from ui.reception_production import ProductionNativeAutoReplyController
+
+
+_PILOT_DELIVERY_CONTRACTS = frozenset({SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT,
+                                      CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT})
+
+
+class _DouyinPilotAuthority:
+    """Ephemeral binding to one owned page, run and scheduler ticket.
+
+    A registered authority never proves a message by itself: capture and every
+    later validation recheck the actual scheduler-owned ticket and runtime.
+    """
+
+    def __init__(self, controller, sid, record):
+        self.controller, self.sid = controller, sid
+        self.shop_id, self.operator_id = record["shop_id"], record["user_id"]
+        self.stamp = controller._owned_stamp(sid)
+        self.page_url = self.stamp[0].view.url().toString()
+        self.revoked = False
+
+    def binding_valid(self, sid, shop_id, operator_id):
+        c = self.controller
+        try:
+            if (sid, shop_id, operator_id) != (self.sid, self.shop_id, self.operator_id):
+                return False
+            record = c.host.registry.get(sid)
+            browser = c.host.browsers.get(sid)
+            lock = getattr(c.host, "_host_lock", None)
+            return (not self.revoked and c._pilot_authorities.get(sid) is self
+                    and not c._disposed and not c.host._disposed and not c.host._host_lock_failed
+                    and lock is not None and lock.isLocked() is True
+                    and type(record) is dict and record.get("identity_verified") is True
+                    and (record.get("session_id"), record.get("platform"), record.get("shop_id"), record.get("user_id"))
+                        == (sid, "douyin", shop_id, operator_id)
+                    and record.get("ai_enabled") is True
+                    and c.host.account_states.get(sid) == "verified"
+                    and c.host.page_states.get(sid, (None,))[0] == "ready"
+                    and browser is self.stamp[0] and browser.current_route_kind == "chat_url"
+                    and browser.view.url().toString() == self.page_url
+                    and c._bindings.get(sid) is browser and c._owned_stamp(sid) == self.stamp)
+        except Exception:
+            return False
+
+    def capture(self, snapshot):
+        ticket = self.controller._store_tickets.get(self.sid)
+        return ticket if self.validate(snapshot, ticket) else None
+
+    def validate(self, snapshot, ticket):
+        c = self.controller
+        try:
+            if type(ticket) is not StoreDispatchTicket or c._store_tickets.get(self.sid) is not ticket:
+                return False
+            event, message = ticket.request.event, ticket.request.event.message
+            scope = event.scope
+            if (not self.binding_valid(self.sid, self.shop_id, self.operator_id)
+                    or scope.platform != "douyin" or scope.session_id != self.sid
+                    or ticket.baseline_kind != "nonreplaying_registration_cut"
+                    or event.pending_reply_verified is not False
+                    or event_delivery_contract(event) not in _PILOT_DELIVERY_CONTRACTS
+                    or c.scheduler.owns_ticket(ticket) is not True
+                    or not c._ticket_context(self.sid, ticket)):
+                return False
+            runtime = getattr(c.host, "store_runtime", None)
+            run = runtime._runs.get(self.sid) if runtime is not None else None
+            if (runtime is None or runtime.controller is not c or run is None
+                    or not runtime._current(run, run.token)
+                    or (run.scope, run.generation) != (scope, event.generation)
+                    or run.held[-2] != event_delivery_contract(event)
+                    or run.held[0] is not self.stamp[0] or run.held[1] is not self.stamp[1]):
+                return False
+            return ((snapshot.platform, snapshot.session_id, snapshot.shop_id, snapshot.operator_id,
+                     snapshot.customer_uid, snapshot.conversation_id, snapshot.message_id, snapshot.page_epoch)
+                    == ("douyin", self.sid, self.shop_id, self.operator_id, message.buyer_id,
+                        message.conversation_id, message.message_id, scope.document_epoch)
+                    and snapshot.route_mode == "target" and snapshot.target_proof is True
+                    and snapshot.pending_reply_authorized is False)
+        except Exception:
+            return False
+
+
+class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyController):
+    def __init__(self, host, *, scheduler, scope_provider, sdk_target_mode=True, **options):
+        if (not callable(getattr(scheduler, "owns_ticket", None))
+                or not callable(getattr(scheduler, "complete", None))
+                or not callable(getattr(scheduler, "pause", None)) or not callable(scope_provider)):
+            raise ValueError("owned_store_scheduler_and_scope_provider_required")
+        self.scheduler, self.scope_provider = scheduler, scope_provider
+        self._store_sdk_target_mode = sdk_target_mode is True
+        self._pilot_authorities = {}
+        self._store_tickets, self._store_owned, self._store_documents = {}, {}, {}
+        self._store_baselines, self._store_retiring, self._store_draining = set(), set(), set()
+        self._store_worker_tickets, self._store_followups = {}, {}
+        super().__init__(host, **options)
+        self.status_changed.connect(self._store_status)
+        # Connected during construction, before the host's fleet resume slot.
+        self.receipt_confirmed.connect(self._store_receipt_confirmed)
+
+    def prepare_douyin_pilot_authority(self, sid):
+        """Prepare an in-memory owned-page binding, without arming reception."""
+        self._assert_ui()
+        try:
+            record, browser = self.host.registry.get(sid), self.host.browsers.get(sid)
+            if (self._disposed or self.is_enabled(sid) or type(record) is not dict
+                    or record.get("platform") != "douyin" or browser is None):
+                return None
+            self.bind_browser(sid, browser)
+            authority = _DouyinPilotAuthority(self, sid, record)
+            self._pilot_authorities[sid] = authority
+            if not authority.binding_valid(sid, record.get("shop_id"), record.get("user_id")):
+                self._pilot_authorities.pop(sid, None)
+                authority.revoked = True
+                return None
+            return authority
+        except Exception:
+            return None
+
+    def _pilot_active(self, sid):
+        query = getattr(self.core, "pilot_active", None)
+        if not callable(query):
+            return False  # Legacy injected test cores have no pilot facility.
+        try:
+            return query(sid) is not False
+        except Exception:
+            return True  # An uncertain pilot status must not permit bypasses.
+
+    def _revoke_pilot(self, sid):
+        authority = self._pilot_authorities.pop(sid, None)
+        if authority is not None:
+            authority.revoked = True
+        revoke = getattr(self.core, "disable_douyin_pilot", None)
+        if callable(revoke):
+            try:
+                revoke(sid)
+            except Exception:
+                pass
+
+    def _profile(self, session):
+        profile = super()._profile(session)
+        if (not self._store_sdk_target_mode or session.get("platform") != "douyin" or not isinstance(profile, dict)
+                or profile.get("send_protocol") != "native_sdk_v1"):
+            return profile
+        profile = dict(profile, store_sdk_target_mode=True)
+        sid = session["session_id"]
+        ticket = self._store_tickets.get(sid)
+        if ticket is not None:
+            event = ticket.request.event
+            profile = sdk_target_profile(profile, event.scope, event.message, self._epochs.get(sid))
+        return profile
+
+    def _owned_stamp(self, sid):
+        browser = self.host.browsers.get(sid)
+        if browser is None or getattr(browser, "_disposed", False):
+            raise ValueError("store_page_unavailable")
+        page, profile = self._page(browser), getattr(browser, "profile", None)
+        if page is None or profile is None or page.profile() is not profile:
+            raise ValueError("store_page_unowned")
+        record = self.host.registry.get(sid)
+        if (type(record) is not dict or record.get("session_id") != sid
+                or type(getattr(browser, "session", None)) is not dict
+                or browser.session.get("session_id") != sid
+                or browser.session.get("platform") != record.get("platform")
+                or type(record.get("profile_dir")) is not str or not record["profile_dir"]
+                or type(profile.persistentStoragePath()) is not str or not profile.persistentStoragePath()
+                or Path(profile.persistentStoragePath()).resolve() != Path(record["profile_dir"]).resolve()):
+            raise ValueError("store_saved_profile_mismatch")
+        return (browser, page, profile, self._epochs.get(sid), self.host._identity_epochs.get(sid, 0))
+
+    def _ticket_context(self, sid, ticket):
+        try:
+            event = ticket.request.event
+            if (self._disposed or not self.is_enabled(sid) or event.scope.session_id != sid
+                    or self.scheduler.owns_ticket(ticket) is not True):
+                return False
+            current = self.scope_provider(sid)
+            if (type(current) is not tuple or len(current) != 2 or _scope_reason(current[0])
+                    or type(current[1]) is not int or current != (event.scope, event.generation)):
+                return False
+            session = effective_session(self.host, self.core, sid)
+            browser = self.host.browsers.get(sid)
+            if (type(session) is not dict or session.get("identity_verified") is not True
+                    or (session.get("session_id"), session.get("platform"), session.get("shop_id"), session.get("user_id"))
+                    != (sid, event.scope.platform, event.scope.shop_id, event.scope.operator_id)
+                    or session.get("auto_reply_enabled") is not True
+                    or self.host.account_states.get(sid) != "verified"
+                    or self.host.page_states.get(sid, (None,))[0] != "ready"
+                    or browser.current_route_kind != "chat_url"
+                    or browser.view.url().toString() != event.scope.page_url):
+                return False
+            held = self._store_owned.get(sid)
+            if held is not None and self._owned_stamp(sid) != held:
+                return False
+            return self._scope_valid(sid)
+        except Exception:
+            return False
+
+    def can_accept_target(self, sid):
+        """Backpressure query for the owner before obtaining a focus lease."""
+        return (not self._disposed and self.is_enabled(sid) and sid not in self._store_tickets
+                and sid not in self._pending and sid not in self._workers and sid not in self._prepared
+                and sid not in self._sends and not self.has_unverified_dispatch(sid))
+
+    def _clear_store_baselines(self, sid):
+        self._store_baselines = {key for key in self._store_baselines if key[1].session_id != sid}
+
+    def _pause_idle_scope(self, sid):
+        try:
+            scope, _ = self.scope_provider(sid)
+            self.scheduler.pause(scope, "EXPLICIT_PAUSE")
+        except Exception:
+            pass
+
+    def submit_target(self, ticket):
+        self._assert_ui()
+        if type(ticket) is not StoreDispatchTicket or self.scheduler.owns_ticket(ticket) is not True:
+            return False
+        sid = ticket.request.event.scope.session_id
+        if self._pilot_active(sid):
+            event = ticket.request.event
+            if (event.scope.platform != "douyin" or event.pending_reply_verified is not False
+                    or ticket.baseline_kind != "nonreplaying_registration_cut"
+                    or event_delivery_contract(event) not in _PILOT_DELIVERY_CONTRACTS
+                    or not callable(getattr(self.core, "pilot_binding_valid", None))
+                    or self.core.pilot_binding_valid(sid, event.scope.platform, event.scope.shop_id,
+                                                     event.scope.operator_id) is not True):
+                return False
+        if not self.can_accept_target(sid) or not self._ticket_context(sid, ticket):
+            # No page request/work has started: this rejection can explicitly
+            # settle NOT_SENT, while retaining the store's paused state.
+            self.scheduler.pause(ticket.request.event.scope, "ACCOUNT_UNVERIFIED")
+            self.scheduler.complete(ticket, "NOT_SENT")
+            return False
+        self._store_tickets[sid] = ticket
+        try:
+            self._store_owned[sid] = self._owned_stamp(sid)
+            self._store_documents.pop(sid, None)
+            return self._request(sid, "observe")
+        except Exception:
+            self._retire_store(sid, "CANCELLED", pause=True)
+            return False
+
+    def cancel_scope(self, scope):
+        self._assert_ui()
+        sid = scope.session_id
+        if sid in self._store_retiring:
+            return super().set_enabled(sid, False)
+        if sid in self._store_tickets:
+            self._retire_store(sid, "CANCELLED", pause=True)
+        elif self.is_enabled(sid):
+            super().set_enabled(sid, False)
+
+    def _target_snapshot(self, sid, raw):
+        data, snapshot = super()._snapshot(sid, raw)
+        ticket = self._store_tickets.get(sid)
+        if ticket is None or not self._ticket_context(sid, ticket):
+            raise ValueError("store_target_context_changed")
+        message, scope = ticket.request.event.message, ticket.request.event.scope
+        if ((snapshot.platform, snapshot.session_id, snapshot.shop_id, snapshot.operator_id,
+                snapshot.customer_uid, snapshot.conversation_id)
+                != (scope.platform, scope.session_id, scope.shop_id, scope.operator_id,
+                    message.buyer_id, message.conversation_id)
+                or snapshot.identity_verified is not True or snapshot.page_ready is not True
+                or snapshot.observation_complete is not True or snapshot.baseline_complete is not True
+                or snapshot.page_epoch != scope.document_epoch
+                or data.get("account_identity_verified") is not True
+                or data.get("composer_empty") is not True or data.get("attachments_present") is not False
+                or snapshot.manual is not False or snapshot.draft_text):
+            raise ValueError("store_target_snapshot_unverified")
+        previous = self._store_documents.get(sid)
+        if previous is not None and snapshot.page_epoch != previous:
+            raise ValueError("store_target_document_changed")
+        self._store_documents[sid] = snapshot.page_epoch
+        pending = ticket.baseline_kind == PENDING_REPLY_BASELINE_KIND
+        if pending != (event_delivery_contract(ticket.request.event) == PENDING_REPLY_CONTRACT):
+            raise ValueError("store_pending_ticket_unverified")
+        return data, replace(snapshot, route_mode="target", target_proof=True,
+                             baseline_message_ids=ticket.baseline_message_ids,
+                             pending_reply_authorized=pending)
+
+    def _snapshot(self, sid, raw):
+        data, snapshot = self._target_snapshot(sid, raw)
+        ticket = self._store_tickets[sid]
+        if (snapshot.message_id != ticket.request.event.message.message_id
+                or snapshot.direction != "incoming" or snapshot.is_latest is not True
+                or snapshot.is_unreplied is not True):
+            raise ValueError("store_target_source_changed")
+        if ticket.baseline_kind in {"nonreplaying_registration_cut", PENDING_REPLY_BASELINE_KIND}:
+            # The cut covers only callbacks after registration, not any history
+            # enumeration. Establish this target's old IDs from this original,
+            # complete current reader frame, excluding exactly the admitted ID.
+            ids = snapshot.baseline_message_ids or data.get("baseline", {}).get("model_message_ids")
+            if (type(ids) not in (tuple, list) or not 1 <= len(ids) <= 1000
+                    or not all(_identifier(value) for value in ids) or len(set(ids)) != len(ids)
+                    or snapshot.message_id not in ids
+                    or (data.get("latest_message") or {}).get("message_id") != snapshot.message_id
+                    or (data.get("latest_inbound") or {}).get("message_id") != snapshot.message_id):
+                raise ValueError("store_target_cut_baseline_unverified")
+            snapshot = replace(snapshot, baseline_message_ids=tuple(value for value in ids if value != snapshot.message_id))
+        elif ticket.baseline_kind != "complete_store_cohort":
+            raise ValueError("store_target_baseline_kind_unverified")
+        key = (ticket.request.scheduler_epoch, ticket.request.event.scope,
+               ticket.request.event.generation, snapshot.customer_uid, snapshot.conversation_id)
+        if key not in self._store_baselines:
+            if len(self._store_baselines) >= 256 or len(snapshot.baseline_message_ids) > 1000:
+                raise ValueError("store_target_baseline_limit")
+            self.core.observe(replace(snapshot, message_id="", source_text=""), allow_new_job=False)
+            outcome = self.core.last_outcomes.get(sid)
+            if outcome is None or outcome.status != "BASELINE":
+                raise ValueError("store_target_baseline_unverified")
+            self._store_baselines.add(key)
+        return data, snapshot
+
+    def _receive(self, sid, token, raw):
+        pending = self._pending.get(sid)
+        if not pending or pending.get("token") != token:
+            return
+        if pending["kind"] in {"observe", "before_send"} and sid not in self._store_tickets:
+            # This ticket is already unsent/settled. Do not let a late read
+            # enter the parent's dynamic target snapshot and become ERROR.
+            self._pending.pop(sid, None)
+            return
+        if (pending["kind"] in {"observe", "before_send"}
+                and sid in self._store_tickets and self._context_valid(sid, pending)):
+            try:
+                data, fresh = self._target_snapshot(sid, raw)
+                old = self._store_tickets[sid].request.event.message
+                # Same-customer follow-ups cancel the old core generation but
+                # never admit the replacement here. Its separately verified
+                # event must get its own scheduler ticket and real fresh read.
+                if fresh.message_id != old.message_id or not fresh.is_latest or not fresh.is_unreplied:
+                    self._pending.pop(sid, None)
+                    self.core.observe(fresh, allow_new_job=False)
+                    self._discard_prepared(sid)
+                    self._store_followups[sid] = (data.get("latest_message") or {}).get("direction") == "outbound"
+                    if sid in self._workers:
+                        self._store_draining.add(sid)
+                    else:
+                        self._complete_followup(sid)
+                    return
+            except Exception:
+                self._retire_store(sid, "CANCELLED", pause=True)
+                return
+        return super()._receive(sid, token, raw)
+
+    def _start_worker(self, sid, job):
+        ticket = self._store_tickets.get(sid)
+        if ticket is None or sid in self._workers:
+            return
+        self._store_worker_tickets[sid] = (ticket, job)
+        return super()._start_worker(sid, job)
+
+    def _worker_ready(self, prepared):
+        sid = prepared.job.snapshot.session_id
+        held = self._store_worker_tickets.get(sid)
+        if (held is None or held[0] is not self._store_tickets.get(sid)
+                or held[1] is not prepared.job):
+            self._cancel_unsent_prepared(prepared)
+            return  # A retired worker cannot install work for a newer ticket.
+        if sid in self._store_draining:
+            self._cancel_unsent_prepared(prepared)
+            self._complete_followup(sid)
+            return
+        return super()._worker_ready(prepared)
+
+    def _worker_finished(self, sid, worker):
+        # ready may already have been delivered when a follow-up arrives, but
+        # the queued finished signal can still be outstanding. In that order
+        # there will be no second ready signal to drain the original ticket.
+        held = self._store_worker_tickets.get(sid)
+        owns_draining_ticket = (self._workers.get(sid) is worker
+                                and sid in self._store_draining
+                                and held is not None
+                                and held[0] is self._store_tickets.get(sid))
+        super()._worker_finished(sid, worker)
+        if (owns_draining_ticket and not self._disposed
+                and self._store_worker_tickets.get(sid) is held
+                and self._store_tickets.get(sid) is held[0]
+                and sid in self._store_draining
+                and sid not in self._sends
+                and not self.has_unverified_dispatch(sid)):
+            self._complete_followup(sid)
+
+    def _pump(self, sid):
+        if sid in self._store_draining or sid in self._store_retiring:
+            return
+        ticket = self._store_tickets.get(sid)
+        if ticket is None:
+            return
+        if not self._ticket_context(sid, ticket):
+            self._retire_store(sid, "CANCELLED", pause=True)
+            return
+        return super()._pump(sid)
+
+    def tick(self):
+        self.scheduler.expire()
+        return super().tick()
+
+    def _request(self, sid, kind, payload=None):
+        ticket = self._store_tickets.get(sid)
+        if ticket is None or not self._ticket_context(sid, ticket):
+            if ticket is not None:
+                self._retire_store(sid, "CANCELLED", pause=True)
+            return False
+        return super()._request(sid, kind, payload)
+
+    def _send_authorized(self, sid, pending, initial_session, token):
+        ticket = self._store_tickets.get(sid)
+        if ticket is None or not self._ticket_context(sid, ticket):
+            if ticket is not None:
+                self._retire_store(sid, "CANCELLED", pause=True)
+            return False
+        return super()._send_authorized(sid, pending, initial_session, token)
+
+    def _complete_followup(self, sid):
+        outbound = self._store_followups.get(sid) is True
+        self._retire_store(sid, "CANCELLED", pause=False)
+        # Emit only after the old ticket/pending have been retired. The status
+        # slot must never settle a new ticket through synchronous reentry.
+        if sid not in self._store_tickets and self.is_enabled(sid) and not self.has_unverified_dispatch(sid):
+            self._status(sid, "CANCELLED", "已检测到店铺侧后续回复，本轮未发送；继续等待新消息"
+                         if outbound else "当前会话已有后续消息，本轮未发送；继续等待新消息")
+
+    def _cancel_unsent_prepared(self, prepared):
+        if prepared.status in {"PREPARED", "DRAFT_REVIEW"}:
+            # reserve_send first checks exact prepared/job ownership. An
+            # explicitly ineligible snapshot can only cancel that old job,
+            # never reserve a send or release a newer ticket's worker.
+            self.core.reserve_send(prepared, replace(prepared.job.snapshot,
+                is_latest=False, is_unreplied=False))
+
+    def _retire_store(self, sid, outcome, *, pause):
+        ticket = self._store_tickets.get(sid)
+        if ticket is None or sid in self._store_retiring:
+            return
+        self._store_retiring.add(sid)
+        try:
+            if pause:
+                self._revoke_pilot(sid)
+            pending = self._pending.get(sid)
+            if (not self.has_unverified_dispatch(sid) and pending is not None
+                    and pending["kind"] in {"observe", "before_send"}):
+                self._pending.pop(sid, None)  # Revoke before callbacks/signals.
+            if pause:
+                self.scheduler.pause(ticket.request.event.scope, "EXPLICIT_PAUSE")
+                super().set_enabled(sid, False)
+                worker = self._workers.get(sid)
+                if worker is not None:
+                    worker.request_stop()
+            if self.has_unverified_dispatch(sid):
+                outcome, pause = "UNVERIFIED", True
+                self._revoke_pilot(sid)
+                self.scheduler.pause(ticket.request.event.scope, "DELIVERY_UNVERIFIED")
+                super().set_enabled(sid, False)
+            elif pause and outcome in {"CANCELLED", "SKIPPED"}:
+                # The existing controller has just cancelled all uncommitted
+                # work. This is explicit NOT_SENT, not an unknown recall claim.
+                outcome = "NOT_SENT"
+            self.scheduler.complete(ticket, outcome)
+            if outcome != "UNVERIFIED":
+                prepared = self._prepared.pop(sid, None)
+                if prepared is not None:
+                    self._cancel_unsent_prepared(prepared)
+                self._store_tickets.pop(sid, None)
+                self._store_owned.pop(sid, None)
+                self._store_documents.pop(sid, None)
+                self._store_worker_tickets.pop(sid, None)
+                self._store_followups.pop(sid, None)
+            self._store_draining.discard(sid)
+        finally:
+            self._store_retiring.discard(sid)
+
+    def _store_receipt_confirmed(self, sid, receipt):
+        """Release only the original ticket proven by this late receipt."""
+        self._assert_ui()
+        ticket = self._store_tickets.get(sid)
+        if (self._disposed or ticket is None or type(receipt) is not dict
+                or receipt.get("status") != "CONFIRMED" or receipt.get("platform") != "pinduoduo"
+                or not receipt.get("receipt_id") or not receipt.get("outgoing_message_id")):
+            return
+        event = ticket.request.event
+        if ((event.scope.platform, event.scope.session_id, event.scope.shop_id, event.scope.operator_id,
+                event.message.buyer_id, event.message.conversation_id, event.message.message_id)
+                != (receipt["platform"], sid, receipt.get("shop_id"), receipt.get("operator_id"),
+                    receipt.get("customer_id"), receipt.get("conversation_id"), receipt.get("source_message_id"))):
+            return
+        # The recovery controller has already removed only this reservation's
+        # unknown marker. Other unknown/in-flight work must continue to block.
+        self._retire_store(sid, "COMPLETED", pause=False)
+
+    def _store_status(self, sid, kind, _text):
+        if sid not in self._store_tickets or sid in self._store_retiring:
+            return
+        if kind == "SENT_UNVERIFIED":
+            if sid not in self._sends:
+                self._retire_store(sid, "UNVERIFIED", pause=True)
+        elif kind == "SENT":
+            self._retire_store(sid, "COMPLETED", pause=False)
+        elif kind == "ANSWER_PRESENT":
+            # Only retire the ticket that owned this exact completed job. The
+            # durable receipt proves an answer exists, not who sent it.
+            ticket, held = self._store_tickets.get(sid), self._store_worker_tickets.get(sid)
+            outcome = self.core.last_outcomes.get(sid)
+            if held is None or held[0] is not ticket or outcome is None or outcome.job_id != held[1].job_id:
+                return
+            event, snapshot = ticket.request.event, held[1].snapshot
+            if ((event.scope.platform, event.scope.session_id, event.scope.shop_id, event.scope.operator_id,
+                 event.message.buyer_id, event.message.conversation_id, event.message.message_id)
+                    != (snapshot.platform, snapshot.session_id, snapshot.shop_id, snapshot.operator_id,
+                        snapshot.customer_uid, snapshot.conversation_id, snapshot.message_id)):
+                return
+            self._retire_store(sid, "COMPLETED", pause=False)
+        elif kind in {"DRAFT_REVIEW", "SKIPPED", "CANCELLED", "NOT_SENT"}:
+            outcome = self.core.last_outcomes.get(sid)
+            if kind == "SKIPPED" and outcome and outcome.reason == "shop_worker_busy":
+                return
+            self._retire_store(sid, "NOT_SENT" if kind == "NOT_SENT" else
+                               "CANCELLED" if kind == "CANCELLED" else "SKIPPED", pause=False)
+        elif kind in {"PAUSED", "ERROR", "UNAVAILABLE", "DIAGNOSTIC"}:
+            self._retire_store(sid, "CANCELLED", pause=True)
+
+    def set_enabled(self, sid, enabled):
+        if enabled is False:
+            self._revoke_pilot(sid)
+            self._clear_store_baselines(sid)
+            if sid not in self._store_tickets:
+                self._pause_idle_scope(sid)
+        elif enabled is True and not self.is_enabled(sid):
+            self._clear_store_baselines(sid)
+        if enabled is False and sid in self._store_tickets and sid not in self._store_retiring:
+            self._retire_store(sid, "CANCELLED", pause=True)
+            return
+        return super().set_enabled(sid, enabled)
+
+    def set_ai_enabled(self, sid, enabled):
+        self._revoke_pilot(sid)
+        self._clear_store_baselines(sid)
+        if sid in self._store_tickets:
+            self._retire_store(sid, "CANCELLED", pause=True)
+        else:
+            self._pause_idle_scope(sid)
+            super().set_enabled(sid, False)
+        return super().set_ai_enabled(sid, enabled)
+
+    def manual_intervention(self, sid):
+        self._revoke_pilot(sid)
+        self._clear_store_baselines(sid)
+        return super().manual_intervention(sid)
+
+    def bind_browser(self, sid, browser):
+        if self._bindings.get(sid) is not browser:
+            self._revoke_pilot(sid)
+            self._clear_store_baselines(sid)
+            if sid in self._store_tickets:
+                self._retire_store(sid, "CANCELLED", pause=True)
+            elif self.is_enabled(sid):
+                self._pause_idle_scope(sid)
+        return super().bind_browser(sid, browser)
+
+    def _page_changed(self, sid, browser):
+        if self._bindings.get(sid) is browser:
+            self._revoke_pilot(sid)
+            self._clear_store_baselines(sid)
+            if sid in self._store_tickets:
+                self._retire_store(sid, "CANCELLED", pause=True)
+            else:
+                self._pause_idle_scope(sid)
+                super().set_enabled(sid, False)
+        return super()._page_changed(sid, browser)
+
+    def dispose(self):
+        for sid in set(self._bindings) | set(self._pilot_authorities):
+            self._revoke_pilot(sid)
+        for sid in tuple(self._store_tickets):
+            self._retire_store(sid, "CANCELLED", pause=True)
+        self._store_baselines.clear()
+        return super().dispose()

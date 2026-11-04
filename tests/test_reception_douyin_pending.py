@@ -1,0 +1,289 @@
+"""Official pending candidate reads never execute getters or application actions."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+SOURCE = (Path(__file__).resolve().parents[1] / "core/reception_douyin_pending.js").read_text("utf-8")
+HARNESS = r"""
+const input=JSON.parse(require('fs').readFileSync(0,'utf8'));let getters=0,actions=0,accountCalls=0;
+const values=new WeakMap(),symbol=Symbol('mobx administration');
+function model(fields){const out={},entries=new Map();for(const [k,v] of Object.entries(fields)){
+ entries.set(k,{value_:{storedValue:v}});Object.defineProperty(out,k,{get(){getters++;throw Error('forbidden');}});}
+ Object.defineProperty(out,symbol,{value:{values_:entries}});values.set(out,entries);return out;}
+const store=(m,k,v)=>values.get(m).set(k,{value_:{storedValue:v}}),wrap=m=>({value_:{storedValue:m}});
+const message=model({id:'client-one',serverId:'message-one',conversationId:'conv-one',sender:'buyer-one',
+ content:'PRIVATE_TEXT',type:1000,isFakeMessage:false,ext:{sender_role:'1',shop_id:'shop-one',
+ security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'}});
+const messages=new Map([['cache-key',wrap(message)]]),group=model({map:messages});
+const conversation=model({id:'conv-one',buyerId:'buyer-one',closed:false,chattingWithOther:false,isPullingHistoryMessage:false});
+const computed={value_:message,dependenciesState_:0,isComputing_:false};values.get(conversation).set('lastMessage',computed);
+const conversations=new Map([['conv-one',wrap(conversation)]]),groups=new Map([['conv-one',wrap(group)]]);
+const info=model({conversationMap:conversations,messagesByConversationId:groups,isInitPulling:false,isPullingConversations:false});
+const root=model({conversationsInfo:info});
+global.window={__monaGlobalStore:{data:{initContextData:{Store:{instance:root}}}}};
+global.location={protocol:'https:',hostname:'im.jinritemai.com',port:'',pathname:'/pc_seller_v2/main/workspace'};
+global.performance={timeOrigin:1000};global.document={querySelectorAll(){actions++;throw Error('no DOM');}};
+const mode=input.mode;
+if(input.count===0){conversations.clear();groups.clear();}
+for(let i=1;i<(input.count||1);i++){
+ const conv='conv-'+i,buyer='buyer-'+i,msg=model({id:'client-'+i,serverId:'message-'+i,conversationId:conv,sender:buyer,
+ content:'SYNTHETIC',type:1000,isFakeMessage:false,ext:{sender_role:'1',shop_id:'shop-one',security_conversation_id:conv,security_biz_conversation_id:conv}}),
+ c=model({id:conv,buyerId:buyer,closed:false,chattingWithOther:false,isPullingHistoryMessage:false});
+ values.get(c).set('lastMessage',{value_:msg,dependenciesState_:0,isComputing_:false});
+ conversations.set(conv,wrap(c));groups.set(conv,wrap(model({map:new Map([['cache-'+i,wrap(msg)]])})));}
+if(input.blocked){let i=0;for(const entry of conversations.values()){
+ const c=entry.value_.storedValue;if(i++<input.blocked)store(c,'closed',true);}}
+if(mode==='dirty')computed.dependenciesState_=1;
+if(mode==='computing')computed.isComputing_=true;
+if(mode==='computedAccessor')Object.defineProperty(computed,'value_',{get(){getters++;throw Error('forbidden');}});
+if(mode==='buyer')store(message,'sender','other-buyer');
+if(mode.startsWith('secureSender')){
+ store(message,'sender',mode==='secureSenderConflict'?'different-buyer':'');
+ if(mode==='secureSenderNull')store(message,'sender',null);
+ if(mode==='secureSenderUndefined')store(message,'sender',undefined);
+ const ext=values.get(message).get('ext').value_.storedValue;
+ if(mode==='secureSenderAccessor')Object.defineProperty(ext,'security_sender_id',{get(){getters++;throw Error('forbidden');}});
+ else if(mode!=='secureSenderMissing')ext.security_sender_id=mode==='secureSenderWrong'?'other-buyer':'buyer-one';
+}
+if(mode==='outbound')store(message,'ext',{sender_role:'2',shop_id:'shop-one',security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'});
+if(mode==='closed')store(conversation,'closed',true);
+if(mode==='otherAgent')store(conversation,'chattingWithOther',true);
+if(mode==='pulling')store(info,'isPullingConversations',true);
+if(mode==='fake')store(message,'isFakeMessage',true);
+if(mode==='media')store(message,'type',2000);
+if(mode==='wrongShop')store(message,'ext',{sender_role:'1',shop_id:'other-shop',security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'});
+if(mode==='missingBiz')delete values.get(message).get('ext').value_.storedValue.security_biz_conversation_id;
+if(mode==='missingSecurity')delete values.get(message).get('ext').value_.storedValue.security_conversation_id;
+if(mode==='bothMissing'){delete values.get(message).get('ext').value_.storedValue.security_conversation_id;delete values.get(message).get('ext').value_.storedValue.security_biz_conversation_id;}
+if(mode==='bizAccessor')Object.defineProperty(values.get(message).get('ext').value_.storedValue,'security_biz_conversation_id',{get(){getters++;throw Error('forbidden');}});
+if(mode==='duplicateServer')messages.set('duplicate',wrap(model({id:'other-client',serverId:'message-one',conversationId:'conv-one'})));
+if(mode==='duplicateClient')messages.set('duplicate',wrap(model({id:'client-one',serverId:'message-two',conversationId:'conv-one'})));
+if(mode==='largeHistory')for(let i=0;i<4096;i++)messages.set('old-'+i,wrap(model({id:'old-client-'+i,serverId:'old-server-'+i,conversationId:'conv-one'})));
+if(['noticeTail','robotTail','dirtyNoticeTail','timeoutNotice','timeoutWithSystemCard','nearTimeoutNotice'].includes(mode)){
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:mode==='robotTail'?'机器人回复':mode==='nearTimeoutNotice'?'当前会话已长时间未回复，机器人已代答':
+   mode.startsWith('timeout')?'当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。':'[用户正在浏览订单卡片]',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ const rows=[message];
+ if(mode==='timeoutWithSystemCard'){const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:'platform',
+  content:'【卡片消息】',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});messages.set('card',wrap(card));rows.push(card);}
+ rows.push(notice);
+ values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:mode==='dirtyNoticeTail'?1:0,isComputing_:false});
+}
+let freightExt=null;
+if(mode.startsWith('freight')){
+ const header={cardSourceScene:'privilege_card_freight_guarantee_new',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'};
+ if(mode==='freightWrongScene')header.cardSourceScene='other';
+ if(mode==='freightWrongTemplate')header.templateType='other';
+ if(mode==='freightWrongEntity')header.cardEntityType='other';
+ freightExt={sender_role:'4',type:'template_card',im_sender_role:'4',systemHint:'1',houston_unread_type:'0',card_header:JSON.stringify(header)};
+ if(mode==='freightWrongExtType')freightExt.type='other';
+ if(mode==='freightWrongImRole')freightExt.im_sender_role='1';
+ if(mode==='freightWrongSystemHint')freightExt.systemHint='0';
+ if(mode==='freightWrongUnread')freightExt.houston_unread_type='1';
+ if(mode==='freightOversized')freightExt.card_header=' '.repeat(4097);
+ if(mode==='freightInvalidJson')freightExt.card_header='{';
+ if(mode==='freightHeaderObject')freightExt.card_header=header;
+ if(mode==='freightHeaderAccessor')Object.defineProperty(freightExt,'card_header',{get(){getters++;throw Error('forbidden');}});
+ if(mode==='freightRole1')Object.assign(freightExt,{sender_role:'1',shop_id:'shop-one',security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'});
+ const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:mode==='freightRole1'?'buyer-one':'platform',
+  content:'【卡片消息】',type:1000,isFakeMessage:false,ext:freightExt});
+ messages.set('card',wrap(card));const rows=[message,card];
+ if(mode==='freightWithTimeout'){const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+  messages.set('notice',wrap(notice));rows.push(notice);}
+ computed.value_=rows.at(-1);values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:0,isComputing_:false});
+}
+const account=()=>{accountCalls++;if(mode==='rootChange'&&accountCalls===2)window.__monaGlobalStore.data.initContextData.Store.instance=model({conversationsInfo:info});
+ if(mode==='bodyChange'&&accountCalls===2)store(message,'content','CHANGED_PRIVATE_TEXT');
+ if(mode==='freightMutatedHeader'&&accountCalls===2)freightExt.card_header=JSON.stringify({cardSourceScene:'other',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'});
+ return {schema_version:1,platform:'douyin',account_identity_verified:mode!=='account',account_diagnostics:[],identity:{shop_id:'shop-one',operator_id:'operator-one'}};};
+const run=eval(input.source),cfg={shopId:'shop-one',operatorId:'operator-one',documentEpoch:'1000',cursor:input.cursor??0};
+if(input.extended!==false)cfg.diagnosticsVersion=1;
+const result=run(cfg,account);
+process.stdout.write(JSON.stringify({result,getters,actions,accountCalls}));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required")
+class PendingReaderTests(unittest.TestCase):
+    def read(self, mode="valid", source=SOURCE, *, count=None, cursor=0, blocked=0, extended=True):
+        p = subprocess.run([shutil.which("node"), "-e", HARNESS],
+            input=json.dumps({"source": source, "mode": mode, "count": count, "cursor": cursor, "blocked": blocked,
+                "extended": extended}), capture_output=True, text=True, encoding="utf-8", timeout=15, check=True)
+        raw = json.loads(p.stdout)
+        self.assertEqual((raw["getters"], raw["actions"]), (0, 0))
+        self.assertNotIn("PRIVATE_TEXT", p.stdout)
+        self.assertFalse(raw["result"]["can_send"])
+        return raw["result"]
+
+    def test_clean_native_latest_is_only_a_candidate_reference(self):
+        raw = self.read()
+        self.assertEqual(raw["status"], "READ")
+        self.assertEqual(raw["candidates"], [{"shop_id": "shop-one", "buyer_id": "buyer-one",
+            "conversation_id": "conv-one", "message_id": "message-one"}])
+        self.assertNotIn("content", raw["candidates"][0])
+
+    def test_known_notification_tail_preserves_pending_buyer_but_robot_or_dirty_view_blocks(self):
+        self.assertEqual(self.read('noticeTail')['candidates'][0]['message_id'], 'message-one')
+        for mode in ('robotTail', 'dirtyNoticeTail'):
+            self.assertEqual(self.read(mode)['candidates'], [])
+
+    def test_observed_elapsed_notice_unmasks_buyer_but_never_skips_unknown_system_card(self):
+        self.assertEqual(self.read('timeoutNotice')['candidates'][0]['message_id'], 'message-one')
+        for mode in ('timeoutWithSystemCard', 'nearTimeoutNotice'):
+            raw = self.read(mode)
+            self.assertEqual(raw['candidates'], [])
+            self.assertEqual(raw['skipped']['system_tail_unverified'], 1)
+            self.assertIn('PENDING_SYSTEM_TAIL_UNVERIFIED', raw['diagnostics'])
+
+    def test_exact_freight_guarantee_card_and_elapsed_notice_unmask_only_buyer_tail(self):
+        for mode in ('freightTail', 'freightWithTimeout'):
+            raw = self.read(mode)
+            self.assertEqual([row['message_id'] for row in raw['candidates']], ['message-one'])
+            self.assertEqual(raw['diagnostics'], [])
+
+    def test_freight_notice_requires_every_observed_field_bounded_json_and_current_signature(self):
+        for mode in ('freightWrongScene','freightWrongTemplate','freightWrongEntity','freightWrongExtType',
+                     'freightWrongImRole','freightWrongSystemHint','freightWrongUnread','freightOversized',
+                     'freightInvalidJson','freightHeaderObject','freightHeaderAccessor','freightRole1','freightMutatedHeader'):
+            with self.subTest(mode=mode):
+                raw = self.read(mode)
+                self.assertEqual(raw['candidates'], [])
+                if mode == 'freightMutatedHeader':
+                    self.assertEqual(raw['status'], 'UNVERIFIED')
+
+    def test_dirty_computing_or_accessor_latest_never_evaluates(self):
+        for mode in ("dirty", "computing", "computedAccessor"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.read(mode)["candidates"], [])
+
+    def test_account_closed_other_agent_and_cache_pulling_block_candidates(self):
+        for mode in ("account", "closed", "otherAgent", "pulling"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.read(mode)["candidates"], [])
+
+    def test_direction_buyer_text_fake_and_shop_are_all_required(self):
+        for mode in ("buyer", "outbound", "fake", "media", "wrongShop", "bothMissing", "bizAccessor"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.read(mode)["candidates"], [])
+
+    def test_official_single_present_namespace_is_exact_and_missing_is_not_an_accessor(self):
+        for mode in ("missingBiz", "missingSecurity"):
+            with self.subTest(mode=mode):
+                self.assertEqual(len(self.read(mode)["candidates"]), 1)
+
+    def test_empty_sender_requires_exact_official_security_sender(self):
+        self.assertEqual(len(self.read('secureSenderValid')['candidates']), 1)
+        for mode in ('secureSenderMissing', 'secureSenderWrong', 'secureSenderAccessor', 'secureSenderConflict',
+                     'secureSenderNull', 'secureSenderUndefined'):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.read(mode)['candidates'], [])
+
+    def test_same_server_or_client_ambiguity_is_not_resolved_by_content(self):
+        for mode in ("duplicateServer", "duplicateClient"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.read(mode)["candidates"], [])
+
+    def test_account_callback_replacement_and_message_mutation_are_rechecked(self):
+        for mode in ("rootChange", "bodyChange"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.read(mode)["candidates"], [])
+
+    def test_operation_budget_returns_no_partial_candidates(self):
+        raw = self.read(source=SOURCE.replace("ops:300000", "ops:2"))
+        self.assertEqual(raw["candidates"], [])
+        self.assertIn("PENDING_BUDGET_EXCEEDED", raw["diagnostics"])
+
+    def test_zero_small_and_large_maps_report_bounded_group_pagination(self):
+        for count in (0, 1, 7, 32, 40):
+            with self.subTest(count=count):
+                raw = self.read(count=count)
+                self.assertEqual(raw["status"], "READ")
+                self.assertEqual(raw["scanned_count"], min(32, count))
+                self.assertEqual(len(raw["candidates"]), min(32, count))
+                self.assertEqual(raw["next_cursor"], 32 if count > 32 else 0)
+
+    def test_later_page_reaches_pending_after_first_32_persistent_blockers(self):
+        head = self.read(count=40, blocked=32)
+        self.assertEqual(head["scanned_count"], 32)
+        self.assertEqual(head["candidates"], [])
+        self.assertEqual(head["next_cursor"], 32)
+        tail = self.read(count=40, blocked=32, cursor=head["next_cursor"])
+        self.assertEqual(tail["scanned_count"], 8)
+        self.assertEqual(tail["next_cursor"], 0)
+        self.assertEqual([r["conversation_id"] for r in tail["candidates"]],
+                         ["conv-" + str(i) for i in range(32, 40)])
+
+    def test_size_change_normalizes_cursor_and_each_batch_rechecks_current_state(self):
+        raw = self.read(count=5, cursor=32)
+        self.assertEqual(raw["scanned_count"], 3)
+        self.assertEqual(raw["next_cursor"], 0)
+        self.assertEqual([r["conversation_id"] for r in raw["candidates"]], ["conv-2", "conv-3", "conv-4"])
+        closed = self.read(count=5, cursor=32, blocked=5)
+        self.assertEqual(closed["scanned_count"], 3)
+        self.assertEqual(closed["candidates"], [])
+
+    def test_cursor_is_non_business_integer_and_invalid_values_do_not_read(self):
+        for cursor in (-1, 1000000, True, "32", 1.5):
+            with self.subTest(cursor=cursor):
+                raw = self.read(count=40, cursor=cursor)
+                self.assertEqual(raw["status"], "UNVERIFIED")
+                self.assertEqual(raw["candidates"], [])
+                self.assertEqual(raw["scanned_count"], 0)
+
+    def test_later_batch_still_rejects_root_or_account_changes_without_partial_candidates(self):
+        for mode in ("rootChange", "account"):
+            with self.subTest(mode=mode):
+                raw = self.read(mode, count=40, cursor=32)
+                self.assertEqual(raw["status"], "UNVERIFIED")
+                self.assertEqual(raw["candidates"], [])
+                self.assertEqual(raw["next_cursor"], 0)
+
+    def test_more_than_256_cached_conversations_reach_last_unanswered_without_reset(self):
+        cursor, seen, scanned = 0, [], 0
+        for _ in range(10):
+            raw = self.read(count=300, blocked=299, cursor=cursor)
+            self.assertEqual(raw["status"], "READ")
+            self.assertEqual(raw["total_count"], 300)
+            self.assertLessEqual(raw["scanned_count"], 32)
+            scanned += raw["scanned_count"]
+            seen.extend(row["message_id"] for row in raw["candidates"])
+            cursor = raw["next_cursor"]
+        self.assertEqual((scanned, cursor, seen), (300, 0, ["message-299"]))
+
+    def test_large_native_seek_does_not_consume_the_current_page_proof_budget(self):
+        raw = self.read(count=10000, cursor=9984, blocked=9999)
+        self.assertEqual((raw["status"], raw["scanned_count"], raw["next_cursor"]), ("READ", 16, 0))
+        self.assertEqual([row["message_id"] for row in raw["candidates"]], ["message-9999"])
+
+    def test_dirty_latest_counts_partial_coverage_without_discarding_other_buyer(self):
+        raw = self.read("dirty", count=2)
+        self.assertEqual(raw["status"], "READ")
+        self.assertEqual(raw["skipped"]["latest_unverified"], 1)
+        self.assertEqual(raw["diagnostics"], ["PENDING_LATEST_UNVERIFIED"])
+        self.assertEqual([row["message_id"] for row in raw["candidates"]], ["message-1"])
+        self.assertEqual(sum(raw["skipped"].values()) + len(raw["candidates"]), raw["scanned_count"])
+
+    def test_one_oversized_history_does_not_block_other_verified_conversations(self):
+        raw = self.read("largeHistory", count=2)
+        self.assertEqual(raw["status"], "READ")
+        self.assertEqual(raw["skipped"]["history_limit"], 1)
+        self.assertEqual(raw["diagnostics"], ["PENDING_HISTORY_LIMIT"])
+        self.assertEqual([row["message_id"] for row in raw["candidates"]], ["message-1"])
+
+    def test_old_client_without_capability_keeps_exact_result_shape_and_codes(self):
+        fields = {"schema_version", "platform", "source", "readonly", "can_send", "status",
+            "account_verified", "document_matches", "candidates", "diagnostics", "next_cursor", "scanned_count"}
+        for mode in ("valid", "dirty", "media", "wrongShop", "account", "pulling"):
+            with self.subTest(mode=mode):
+                raw = self.read(mode, extended=False)
+                self.assertEqual(set(raw), fields)
+                self.assertLessEqual(set(raw["diagnostics"]), {"PENDING_ACCOUNT_UNVERIFIED", "PENDING_CACHE_NOT_READY",
+                    "PENDING_LATEST_UNVERIFIED", "PENDING_BATCH_LIMIT", "PENDING_BUDGET_EXCEEDED", "PENDING_STATE_CHANGED"})
+        self.assertEqual(self.read("valid", extended=False)["status"], "READ")
+        self.assertEqual(self.read("dirty", extended=False)["diagnostics"], ["PENDING_LATEST_UNVERIFIED"])
+        self.assertEqual(self.read(count=300, extended=False)["status"], "UNVERIFIED")
+        self.assertEqual(self.read(count=300)["status"], "READ")

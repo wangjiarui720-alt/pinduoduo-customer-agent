@@ -1,0 +1,82 @@
+{
+  "captured_at": "2026-10-26T21:21:19.350023+08:00",
+  "pid": 22612,
+  "stores": [
+    {
+      "alias": "shop-1",
+      "platform": "douyin",
+      "auto_preference": false,
+      "fleet": {
+        "enabled": false,
+        "requested": false,
+        "ready": false,
+        "desired": false,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "OFF",
+        "reason": "NOT_ENABLED",
+        "recovery_phase": "OFF",
+        "recovery_reason": "OFF",
+        "retry_in_seconds": 0
+      },
+      "last_outcome": "BASELINE"
+    },
+    {
+      "alias": "shop-2",
+      "platform": "douyin",
+      "auto_preference": false,
+      "fleet": {
+        "enabled": false,
+        "requested": false,
+        "ready": false,
+        "desired": false,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "OFF",
+        "reason": "NOT_ENABLED",
+        "recovery_phase": "OFF",
+        "recovery_reason": "OFF",
+        "retry_in_seconds": 0
+      },
+      "last_outcome": "BASELINE"
+    },
+    {
+      "alias": "shop-3",
+      "platform": "pinduoduo",
+      "auto_preference": true,
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "OFF",
+        "recovery_reason": "OFF",
+        "retry_in_seconds": 0
+      },
+      "last_outcome": "ARMED"
+    }
+  ],
+  "ledger": {
+    "ANSWER_PRESENT": 1,
+    "BASELINE": 380,
+    "CANCELLED": 5,
+    "DRAFT_REVIEW": 17,
+    "SENT": 73,
+    "SENT_UNVERIFIED": 9,
+    "SKIPPED": 6
+  },
+  "new_buyer_test_confirmation_received": false
+}

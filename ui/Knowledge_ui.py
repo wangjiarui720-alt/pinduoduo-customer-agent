@@ -9,16 +9,15 @@
 - 客服知识人工添加/编辑/删除
 """
 from __future__ import annotations
-import asyncio
 import os
-from typing import TYPE_CHECKING, Optional, List, Dict
+from typing import TYPE_CHECKING, Any, Optional, List, Dict
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QStackedWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QPushButton, QMessageBox, QDialog, QDialogButtonBox,
     QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer
 from qfluentwidgets import (
     PrimaryPushButton, PushButton,
     InfoBar, InfoBarPosition, TableWidget, SegmentedWidget,
@@ -35,6 +34,30 @@ if TYPE_CHECKING:
     from database.knowledge_service import KnowledgeService
 
 logger = get_logger("KnowledgeUI")
+
+# 单店案例可达 500+ 条，一次性铺满表格会明显卡顿；超出的靠搜索定位。
+CS_TABLE_ROW_LIMIT = 500
+
+
+def filter_cs_rows(rows: List[Any], keyword: str = "",
+                   limit: int = CS_TABLE_ROW_LIMIT) -> tuple[List[Any], int, bool]:
+    """按关键词过滤案例并按上限截断。
+
+    返回 (要显示的条目, 过滤后的总数, 是否被截断)。
+    关键词同时匹配标题和内容，忽略大小写；空关键词表示不过滤。
+    """
+    text = (keyword or "").strip().lower()
+    if text:
+        rows = [
+            row for row in rows
+            if text in str(getattr(row, "title", "") or "").lower()
+            or text in str(getattr(row, "content", "") or "").lower()
+        ]
+    total = len(rows)
+    truncated = limit is not None and limit > 0 and total > limit
+    if truncated:
+        rows = rows[:limit]
+    return rows, total, truncated
 
 
 SCENE_KNOWLEDGE_LIGHT_STYLE = """
@@ -101,10 +124,11 @@ class SyncWorker(QThread):
         self._cancelled = False
 
     def run(self):
-        """运行同步"""
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
+        """运行同步：走浏览器提取脚本（商家后台商品接口要求 anti-content）。
 
+        以子进程调用 scripts/extract_product_knowledge.py，本线程只做进度解析，
+        不在 Qt 线程内直接使用 Playwright，避免 sync/async 事件循环冲突。
+        """
         def progress_callback(progress: SyncProgress):
             self.progress_updated.emit(
                 progress.current,
@@ -114,18 +138,17 @@ class SyncWorker(QThread):
                 progress.phase,
             )
 
-        result = loop.run_until_complete(
-            self.product_sync.sync_shop(
-                shop_id=int(self.pdd_shop_id),
+        try:
+            progress = self.product_sync.sync_shop_via_browser(
                 shop_db_id=self.shop_db_id,
-                user_id=self.user_id,
-                is_full_sync=self.is_full_sync,
+                max_goods=500 if self.is_full_sync else 200,
+                include_existing=self.is_full_sync,
                 progress_callback=progress_callback,
             )
-        )
-
-        loop.close()
-        self.sync_finished.emit(result.success, result.failed, result.cancelled)
+            self.sync_finished.emit(progress.success, progress.failed, progress.cancelled)
+        except Exception as exc:  # 子进程/环境异常也要把 UI 状态收回
+            logger.error(f"商品知识同步失败: {type(exc).__name__}: {exc}")
+            self.sync_finished.emit(0, 1, False)
 
 
 class ProductDetailDialog(QDialog):
@@ -285,6 +308,55 @@ class CsAddEditDialog(QDialog):
             "content": content,
             "tags": tags_str,
             "enabled": enabled,
+        }
+
+
+class BaseRuleEditDialog(QDialog):
+    """通用基础规则编辑对话框（全平台共享，不分店铺）。"""
+
+    def __init__(self, rule: KnowledgeMetaEntry, parent=None):
+        super().__init__(parent)
+        self.rule = rule
+        self.setWindowTitle(f"编辑通用规则 - {rule.section_title or rule.scenario or ''}")
+        self.resize(620, 440)
+        self._init_ui()
+
+    def _init_ui(self):
+        layout = QVBoxLayout(self)
+
+        layout.addWidget(QLabel("场景（规则名）:"))
+        self.scenario_edit = QLineEdit(self.rule.scenario or "")
+        layout.addWidget(self.scenario_edit)
+
+        layout.addWidget(QLabel("买家问法（用 | 分隔，命中任意一个就会注入这条规则）:"))
+        self.aliases_edit = QTextEdit()
+        self.aliases_edit.setFixedHeight(90)
+        self.aliases_edit.setPlainText(self.rule.aliases or "")
+        self.aliases_edit.setPlaceholderText("例如：掉色|破损|破洞|脱线|起球|瑕疵")
+        layout.addWidget(self.aliases_edit)
+
+        layout.addWidget(QLabel("处理口径（直接写进提示词，模型照这个处理）:"))
+        self.answer_edit = QTextEdit()
+        self.answer_edit.setPlainText(self.rule.answer or "")
+        layout.addWidget(self.answer_edit)
+
+        self.enabled_cb = QCheckBox("启用（关闭后所有店都不再使用这条规则）")
+        self.enabled_cb.setChecked(bool(self.rule.enabled))
+        layout.addWidget(self.enabled_cb)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def get_data(self) -> Dict[str, object]:
+        return {
+            "scenario": self.scenario_edit.text().strip(),
+            "aliases": self.aliases_edit.toPlainText().strip(),
+            "answer": self.answer_edit.toPlainText().strip(),
+            "enabled": self.enabled_cb.isChecked(),
         }
 
 
@@ -497,8 +569,8 @@ class KnowledgeUI(QWidget):
         # 懒加载标志：只在首次切换到对应标签页时加载数据
         self._product_loaded = False
         self._cs_loaded = False
-        self._meta_loaded = False
         self._scene_loaded = False
+        self._base_rules_loaded = False
         self._scene_products: List[ProductKnowledge] = []
         # 标签缓存，避免重复重建下拉框
         self._last_cs_tags: tuple = ()
@@ -529,16 +601,20 @@ class KnowledgeUI(QWidget):
 
         # SegmentedWidget 标签切换
         self.pivot = SegmentedWidget(self)
-        self.pivot.setFixedWidth(300)
+        self.pivot.setFixedWidth(520)
         self.stacked_widget = QStackedWidget(self)
 
         # 初始化页面
         self._init_product_tab()
+        self._init_cs_tab()
         self._init_scene_tab()
+        self._init_base_rules_tab()
 
         # 添加页面到 stacked_widget
         self.stacked_widget.addWidget(self.product_tab)
+        self.stacked_widget.addWidget(self.cs_tab)
         self.stacked_widget.addWidget(self.scene_tab)
+        self.stacked_widget.addWidget(self.base_rules_tab)
 
         # 添加 SegmentedWidget 按钮（带懒加载）
         self.pivot.addItem(
@@ -547,9 +623,19 @@ class KnowledgeUI(QWidget):
             onClick=lambda: self._switch_to_product_tab()
         )
         self.pivot.addItem(
+            routeKey="cs_knowledge",
+            text="案例库",
+            onClick=lambda: self._switch_to_cs_tab()
+        )
+        self.pivot.addItem(
             routeKey="scene_knowledge",
             text="场景知识库",
             onClick=lambda: self._switch_to_scene_tab()
+        )
+        self.pivot.addItem(
+            routeKey="base_rules",
+            text="通用规则",
+            onClick=lambda: self._switch_to_base_rules_tab()
         )
         self.pivot.setCurrentItem("product")
 
@@ -584,11 +670,14 @@ class KnowledgeUI(QWidget):
         if len(shops) > 0:
             self.shop_combo.setCurrentIndex(0)
             self.current_shop_id = shops[0].id
-            # 懒加载：只刷新当前可见的标签页
+            # 懒加载：只刷新当前可见的标签页（通用规则与店铺无关，不刷新）
             if self.stacked_widget.currentWidget() == self.product_tab:
                 self._refresh_product_table()
                 self._product_loaded = True
-            else:
+            elif self.stacked_widget.currentWidget() == self.cs_tab:
+                self._refresh_cs_table()
+                self._cs_loaded = True
+            elif self.stacked_widget.currentWidget() == self.scene_tab:
                 self._refresh_scene_products()
                 self._scene_loaded = True
 
@@ -600,8 +689,11 @@ class KnowledgeUI(QWidget):
             self._product_loaded = True
 
     def _switch_to_cs_tab(self):
-        """旧客服知识页已下线，重定向到场景知识库。"""
-        self._switch_to_scene_tab()
+        """切换到案例库（本店已积累的问答案例，含禁用条目）。"""
+        self.stacked_widget.setCurrentWidget(self.cs_tab)
+        if self.current_shop_id is not None:
+            self._refresh_cs_table()
+            self._cs_loaded = True
 
     def _switch_to_scene_tab(self):
         """切换到场景知识库标签页。"""
@@ -610,9 +702,12 @@ class KnowledgeUI(QWidget):
             self._refresh_scene_products()
             self._scene_loaded = True
 
-    def _switch_to_meta_tab(self):
-        """旧结构化知识页已下线，重定向到场景知识库。"""
-        self._switch_to_scene_tab()
+    def _switch_to_base_rules_tab(self):
+        """切换到通用规则标签页（不分店铺，懒加载）。"""
+        self.stacked_widget.setCurrentWidget(self.base_rules_tab)
+        if not self._base_rules_loaded:
+            self._refresh_base_rules_table()
+            self._base_rules_loaded = True
 
     def _on_shop_changed(self, index: int):
         """店铺切换（懒加载，只刷新当前可见标签页）"""
@@ -621,14 +716,20 @@ class KnowledgeUI(QWidget):
             self.current_shop_id = shop_id
             self._product_loaded = False
             self._cs_loaded = False
-            self._meta_loaded = False
             self._scene_loaded = False
             self._last_cs_tags = ()
-            # 只刷新当前可见的标签页
+            # 换店后旧标签可能在本店不存在，重置到「全部」否则会显示 0 条
+            self.tag_combo.blockSignals(True)
+            self.tag_combo.setCurrentIndex(0)
+            self.tag_combo.blockSignals(False)
+            # 只刷新当前可见的标签页（通用规则与店铺无关，不刷新）
             if self.stacked_widget.currentWidget() == self.product_tab:
                 self._refresh_product_table()
                 self._product_loaded = True
-            else:
+            elif self.stacked_widget.currentWidget() == self.cs_tab:
+                self._refresh_cs_table()
+                self._cs_loaded = True
+            elif self.stacked_widget.currentWidget() == self.scene_tab:
                 self._refresh_scene_products()
                 self._scene_loaded = True
 
@@ -740,6 +841,23 @@ class KnowledgeUI(QWidget):
         toolbar.addWidget(self.tag_combo)
         layout.addLayout(toolbar)
 
+        # 搜索行：大店单店案例可达 500 条，不搜索无法定位
+        search_row = QHBoxLayout()
+        self.cs_search_edit = QLineEdit()
+        self.cs_search_edit.setPlaceholderText("搜索标题或内容")
+        self.cs_search_edit.setClearButtonEnabled(True)
+        # 防抖：每次全量刷新 500 行约 1.5s，逐键刷新会卡顿
+        self._cs_search_timer = QTimer(self)
+        self._cs_search_timer.setSingleShot(True)
+        self._cs_search_timer.setInterval(300)
+        self._cs_search_timer.timeout.connect(self._refresh_cs_table)
+        self.cs_search_edit.textChanged.connect(lambda _text: self._cs_search_timer.start())
+        self.cs_hint_label = QLabel("")
+        self.cs_hint_label.setStyleSheet("color: #888888;")
+        search_row.addWidget(self.cs_search_edit, 1)
+        search_row.addWidget(self.cs_hint_label)
+        layout.addLayout(search_row)
+
         # 客服知识表格
         self.cs_table = TableWidget()
         self.cs_table.setColumnCount(6)
@@ -754,38 +872,101 @@ class KnowledgeUI(QWidget):
         self.cs_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.cs_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.cs_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
-        self.cs_table.setColumnWidth(5, 180)  # 操作列固定宽度
+        self.cs_table.setColumnWidth(5, 240)  # 操作列：编辑 / 停用 / 删除
         self.cs_table.verticalHeader().setDefaultSectionSize(50)  # 设置默认行高
+        self.cs_table.cellDoubleClicked.connect(lambda row, _column: self._on_edit_cs(row))
         layout.addWidget(self.cs_table)
 
-    def _init_meta_tab(self):
-        """初始化结构化知识标签页"""
-        self.meta_tab = QWidget()
-        layout = QVBoxLayout(self.meta_tab)
+    def _init_base_rules_tab(self):
+        """初始化通用规则标签页：全平台共享，不随店铺切换。"""
+        self.base_rules_tab = QWidget()
+        layout = QVBoxLayout(self.base_rules_tab)
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(8)
 
         toolbar = QHBoxLayout()
-        hint = QLabel("展示底层结构化知识：场景 / 子意图 / 问法 / 标准答案")
-        toolbar.addWidget(hint)
-        toolbar.addStretch()
+        hint = QLabel("不分店铺，所有店铺生效：买家的问法命中「买家问法」里的任意一个，"
+                      "这条处理口径就会写进提示词。双击一行可编辑，改完下一条消息立即生效。")
+        hint.setWordWrap(True)
+        toolbar.addWidget(hint, 1)
+        self.base_rules_refresh_btn = PushButton("刷新")
+        self.base_rules_refresh_btn.clicked.connect(self._refresh_base_rules_table)
+        toolbar.addWidget(self.base_rules_refresh_btn)
         layout.addLayout(toolbar)
 
-        self.meta_table = TableWidget()
-        self.meta_table.setColumnCount(7)
-        self.meta_table.setHorizontalHeaderLabels(["来源", "商品ID", "商品族", "场景", "子意图", "问法", "标准答案"])
-        self.meta_table.setAlternatingRowColors(True)
-        self.meta_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.meta_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.meta_table.verticalHeader().setVisible(False)
-        self.meta_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.meta_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.meta_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.meta_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.meta_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        self.meta_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.meta_table.verticalHeader().setDefaultSectionSize(54)
-        layout.addWidget(self.meta_table)
+        self.base_rules_table = TableWidget()
+        self.base_rules_table.setColumnCount(4)
+        self.base_rules_table.setHorizontalHeaderLabels(["场景", "买家问法", "处理口径", "状态"])
+        self.base_rules_table.setAlternatingRowColors(True)
+        self.base_rules_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.base_rules_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.base_rules_table.verticalHeader().setVisible(False)
+        self.base_rules_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.base_rules_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.base_rules_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.base_rules_table.verticalHeader().setDefaultSectionSize(72)
+        self.base_rules_table.cellDoubleClicked.connect(
+            lambda row, _column: self._on_edit_base_rule(row))
+        layout.addWidget(self.base_rules_table)
+
+        self._base_rules: List[KnowledgeMetaEntry] = []
+
+    def _refresh_base_rules_table(self):
+        """重新读取通用规则。"""
+        if not hasattr(self, "base_rules_table"):
+            return
+        try:
+            rules = self.knowledge_service.list_base_rules()
+        except Exception as exc:
+            logger.warning(f"读取通用规则失败: {type(exc).__name__}: {exc}")
+            return
+        self._base_rules = rules
+        self.base_rules_table.setRowCount(len(rules))
+        for row, rule in enumerate(rules):
+            title_item = QTableWidgetItem(rule.section_title or rule.scenario or "未命名")
+            title_item.setData(Qt.ItemDataRole.UserRole, rule.id)
+            self.base_rules_table.setItem(row, 0, title_item)
+
+            aliases_item = QTableWidgetItem((rule.aliases or "").replace("|", " / "))
+            aliases_item.setToolTip(rule.aliases or "")
+            self.base_rules_table.setItem(row, 1, aliases_item)
+
+            answer_item = QTableWidgetItem(rule.answer or "")
+            answer_item.setToolTip(rule.answer or "")
+            self.base_rules_table.setItem(row, 2, answer_item)
+
+            status_item = QTableWidgetItem("启用" if rule.enabled else "已停用")
+            self.base_rules_table.setItem(row, 3, status_item)
+            if not rule.enabled:
+                for column in range(self.base_rules_table.columnCount()):
+                    item = self.base_rules_table.item(row, column)
+                    if item:
+                        item.setForeground(Qt.GlobalColor.gray)
+
+    def _on_edit_base_rule(self, row: int):
+        """双击编辑一条通用规则。"""
+        if not (0 <= row < len(self._base_rules)):
+            return
+        rule = self._base_rules[row]
+        dialog = BaseRuleEditDialog(rule, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        data = dialog.get_data()
+        try:
+            updated = self.knowledge_service.update_base_rule(rule.id, **data)
+        except ValueError as exc:
+            self._show_message("warning", str(exc))
+            return
+        except Exception as exc:
+            logger.warning(f"保存通用规则失败: {type(exc).__name__}: {exc}")
+            self._show_message("error", "保存失败，请查看日志")
+            return
+        if not updated:
+            self._show_message("warning", "这条规则已不存在，请刷新后重试")
+            self._refresh_base_rules_table()
+            return
+        self._refresh_base_rules_table()
+        self._show_message("success", "已保存，下一条消息立即生效")
 
     def _refresh_product_table(self):
         """刷新产品知识表格"""
@@ -917,11 +1098,23 @@ class KnowledgeUI(QWidget):
         else:
             cs_list = self.knowledge_service.filter_customer_service_by_tag(self.current_shop_id, current_selection)
 
+        keyword = (self.cs_search_edit.text() or "").strip()
+        cs_list, total, truncated = filter_cs_rows(cs_list, keyword)
+        if hasattr(self, "cs_hint_label"):
+            if truncated:
+                self.cs_hint_label.setText(
+                    f"共 {total} 条，仅显示前 {CS_TABLE_ROW_LIMIT} 条，用搜索缩小范围")
+            elif keyword:
+                self.cs_hint_label.setText(f"匹配 {total} 条")
+            else:
+                self.cs_hint_label.setText(f"共 {total} 条")
+
         self.cs_table.setRowCount(len(cs_list))
 
         for row, cs in enumerate(cs_list):
-            # 标题
+            # 标题（把 id 挂在单元格上，避免同标题多条目时改错行）
             item = QTableWidgetItem(cs.title)
+            item.setData(Qt.ItemDataRole.UserRole, cs.id)
             self.cs_table.setItem(row, 0, item)
 
             # 内容（截断避免过长）
@@ -957,10 +1150,13 @@ class KnowledgeUI(QWidget):
 
             edit_btn = PushButton("编辑")
             edit_btn.clicked.connect(lambda _, r=row: self._on_edit_cs(r))
+            toggle_btn = PushButton("停用" if cs.enabled else "启用")
+            toggle_btn.clicked.connect(lambda _, r=row: self._on_toggle_cs(r))
             delete_btn = PushButton("删除")
             delete_btn.clicked.connect(lambda _, r=row: self._on_delete_cs(r))
 
             btn_layout.addWidget(edit_btn)
+            btn_layout.addWidget(toggle_btn)
             btn_layout.addWidget(delete_btn)
             cell_widget.setLayout(btn_layout)
             self.cs_table.setCellWidget(row, 5, cell_widget)
@@ -970,43 +1166,6 @@ class KnowledgeUI(QWidget):
                 for col in range(self.cs_table.columnCount()):
                     if self.cs_table.item(row, col):
                         self.cs_table.item(row, col).setForeground(Qt.GlobalColor.gray)
-
-    def _refresh_meta_table(self):
-        """刷新结构化知识表格"""
-        if self.current_shop_id is None:
-            return
-
-        with self.knowledge_service.get_session() as session:
-            from sqlalchemy import select
-            stmt = select(KnowledgeMetaEntry).where(
-                KnowledgeMetaEntry.shop_id == self.current_shop_id
-            ).order_by(
-                KnowledgeMetaEntry.updated_at.desc(),
-                KnowledgeMetaEntry.id.desc(),
-            )
-            meta_list = list(session.scalars(stmt))
-
-        self.meta_table.setRowCount(len(meta_list))
-        for row, meta in enumerate(meta_list):
-            source_text = "商品" if meta.source_type == "product" else "客服"
-            values = [
-                source_text,
-                str(meta.goods_id or ""),
-                meta.product_family or "",
-                meta.scenario or "",
-                meta.sub_intent or "",
-                meta.aliases or "",
-                meta.answer or "",
-            ]
-            for col, value in enumerate(values):
-                preview = value
-                if col in (5, 6) and len(preview) > 80:
-                    preview = preview[:80] + "..."
-                item = QTableWidgetItem(preview)
-                item.setToolTip(value)
-                if col <= 4:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.meta_table.setItem(row, col, item)
 
     def _view_product(self, row: int):
         """查看/编辑产品详情"""
@@ -1290,6 +1449,21 @@ class KnowledgeUI(QWidget):
                 self._show_message("success", "更新成功")
                 self._refresh_cs_table()
 
+    def _on_toggle_cs(self, row: int):
+        """一键停用/启用一条案例（停用比删除安全，可随时恢复）。"""
+        cs_id = self._get_cs_id_from_row(row)
+        cs = self.knowledge_service.get_customer_service_by_id(cs_id)
+        if not cs:
+            self._show_message("error", "案例不存在，请刷新后重试")
+            return
+        target = not cs.enabled
+        updated = self.knowledge_service.update_customer_service(cs_id, enabled=target)
+        if updated:
+            self._show_message("success", "已启用" if target else "已停用")
+            self._refresh_cs_table()
+        else:
+            self._show_message("error", "操作失败")
+
     def _on_delete_cs(self, row: int):
         """删除客服知识"""
         cs_id = self._get_cs_id_from_row(row)
@@ -1312,10 +1486,19 @@ class KnowledgeUI(QWidget):
                 self._show_message("error", "删除失败")
 
     def _get_cs_id_from_row(self, row: int) -> int:
-        """从表格行获取客服知识ID，这里需要查询，因为表格没有保存id"""
-        # 标题在第0列
-        title = self.cs_table.item(row, 0).text()
-        # 直接查询当前店铺下的客服知识
+        """从表格行取案例 id。
+
+        优先用单元格上挂的 UserRole（同店同标题可能有多条，按标题查会改错行），
+        老数据没有挂 id 时才回退到按标题查询。
+        """
+        title_item = self.cs_table.item(row, 0)
+        if title_item is not None:
+            stored = title_item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(stored, int) and stored > 0:
+                return stored
+            title = title_item.text()
+        else:
+            return 0
         with self.knowledge_service.get_session() as session:
             from sqlalchemy import select
             stmt = select(CustomerServiceKnowledge).where(

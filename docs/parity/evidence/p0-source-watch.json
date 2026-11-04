@@ -1,0 +1,56 @@
+{
+  "samples": [
+    {
+      "at": 1793023591.0112083,
+      "pid": 23352,
+      "updated": "2026-10-26T14:06:25.171219+00:00",
+      "identity": "verified",
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "OFF",
+        "recovery_reason": "OFF",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "BASELINE_READY",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_pdd_native_delivery_v1",
+        "delivery_origin": "pdd_native_delivery",
+        "pending_replies": {
+          "phase": "SOURCE_MANAGED",
+          "can_send": false
+        },
+        "dispatch_diagnostics": {
+          "transitions": []
+        }
+      },
+      "source": {
+        "ready": true,
+        "cleanup_done": false,
+        "cleanup_confirmed": false,
+        "can_send": false,
+        "phase": "ACTIVE",
+        "reason": "SDK_NEW_DELIVERY_READY"
+      }
+    }
+  ],
+  "ended_at": 1793023621.0475771
+}

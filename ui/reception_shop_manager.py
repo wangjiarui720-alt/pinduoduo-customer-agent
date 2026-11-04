@@ -1,0 +1,696 @@
+"""Shop management for the one existing native reception host."""
+from __future__ import annotations
+
+from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import (
+    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLayout, QScrollArea,
+    QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QComboBox, QCheckBox, QWidget, QMessageBox, QApplication, QSizePolicy,
+)
+
+
+class _HorizontalToolBar(QScrollArea):
+    """Keep a complete action row reachable when the configuration pane is narrow."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setStyleSheet("QScrollArea {border:0; background:transparent;}")
+        content = QWidget()
+        self.row = QHBoxLayout(content)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(8)
+        self.row.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.setWidget(content)
+        # QScrollArea enables a system-colored fill on setWidget(). Keep the
+        # reference card/page background visible through each tool row.
+        content.setAutoFillBackground(False)
+        self.viewport().setAutoFillBackground(False)
+        content.setAutoFillBackground(False)
+        self.viewport().setAutoFillBackground(False)
+        content.installEventFilter(self)
+        self.horizontalScrollBar().rangeChanged.connect(self._fit_height)
+
+    def _fit_height(self, *_):
+        height = self.widget().sizeHint().height()
+        if self.horizontalScrollBar().maximum() > 0:
+            height += self.horizontalScrollBar().sizeHint().height()
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+    def eventFilter(self, watched, event):
+        if watched is self.widget() and event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.Show):
+            self._fit_height()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_height()
+
+
+class ReceptionShopManagerUI(QFrame):
+    activate_reception = pyqtSignal()
+
+    def __init__(self, native_reception, parent=None):
+        super().__init__(parent)
+        if native_reception is None:
+            raise ValueError("native_reception_required")
+        self.native_reception = native_reception
+        self._disposed = False
+        self._read_failed = False
+        self._selected_session_id = ""
+        self._row_snapshot = None
+        self._checked_sessions = set()
+        self._local_ids = {}
+        self._directory_error = False
+        self.setObjectName("原生店铺管理")
+        self.setStyleSheet("""
+            QFrame#原生店铺管理 { background:#F7F9FC; color:#263A57; }
+            QTableWidget { background:white; alternate-background-color:#F9FBFF; border:1px solid #E1E7EF; border-radius:8px; gridline-color:#EDF0F6; selection-background-color:#E8F0FF; selection-color:#275BDD; }
+            QHeaderView::section { background:#F1F5FC; color:#52647D; border:0; border-bottom:1px solid #E1E7EF; padding:10px 4px; font-size:12px; font-weight:500; }
+            QTableWidget::item { padding:0; border:0; }
+        """)
+        root = QVBoxLayout(self)
+        from ui.reception_visual import apply_reception_palette
+        apply_reception_palette(self)
+        # ShopManageControl BAML: filter margin 24,20,24,12; card padding 16,
+        # radius 8; controls 13 logical pixels and minimum height 32.
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(12)
+        self.filter_card = QFrame()
+        self.filter_card.setObjectName("shop-manager-filter-card")
+        self.filter_card.setStyleSheet("""
+            QFrame#shop-manager-filter-card {background:white; border-radius:8px;}
+            QLabel {font-size:13px; color:#2C3E50;}
+            QLineEdit, QComboBox {font-size:13px; padding:0 8px;}
+            QPushButton {font-size:13px; padding:0 12px;}
+        """)
+        filter_layout = QVBoxLayout(self.filter_card)
+        filter_layout.setContentsMargins(16, 16, 16, 16)
+        filter_layout.setSpacing(0)
+        self.filter_scroll = _HorizontalToolBar()
+        toolbar = self.filter_scroll.row
+        toolbar.addWidget(QLabel("平台"))
+        self.platform_filter = QComboBox()
+        self.platform_filter.setFixedWidth(120)
+        self.platform_filter.setMinimumHeight(32)
+        self.platform_filter.addItem("全部平台", "")
+        for key, spec in self.registry.platforms().items():
+            self.platform_filter.addItem(spec["name"], key)
+        toolbar.addWidget(self.platform_filter)
+        toolbar.addSpacing(8)
+        toolbar.addWidget(QLabel("店铺名称"))
+        self.search_edit = QLineEdit()
+        self.search_edit.setMinimumSize(120, 32)
+        self.search_edit.setPlaceholderText("搜索店铺名称、平台或本地 ID")
+        self.search_edit.setMaxLength(256)
+        self.search_edit.textChanged.connect(self.refresh_sessions)
+        toolbar.addWidget(self.search_edit, 1)
+        toolbar.addSpacing(8)
+        toolbar.addWidget(QLabel("状态"))
+        self.status_filter = QComboBox()
+        self.status_filter.setFixedWidth(110)
+        self.status_filter.setMinimumHeight(32)
+        for text, key in (("全部状态", ""), ("值班中", "duty"), ("已登录", "verified"), ("未登录", "pending")):
+            self.status_filter.addItem(text, key)
+        toolbar.addWidget(self.status_filter)
+        self.platform_filter.currentIndexChanged.connect(self.refresh_sessions)
+        self.status_filter.currentIndexChanged.connect(self.refresh_sessions)
+        self.refresh_button = QPushButton("搜索")
+        self.refresh_button.setMinimumHeight(32)
+        self.refresh_button.clicked.connect(self.refresh_sessions)
+        toolbar.addSpacing(8)
+        toolbar.addWidget(self.refresh_button)
+        self.reset_button = QPushButton("重置")
+        self.reset_button.setMinimumHeight(32)
+        self.reset_button.clicked.connect(self.reset_filters)
+        toolbar.addWidget(self.reset_button)
+        filter_layout.addWidget(self.filter_scroll)
+        root.addWidget(self.filter_card)
+        self.batch_scroll = _HorizontalToolBar()
+        batch = self.batch_scroll.row
+        self.select_all_check = QCheckBox("全选当前列表")
+        self.select_all_check.clicked.connect(self._check_visible)
+        batch.addWidget(self.select_all_check)
+        self.add_button = QPushButton("新增")
+        self.add_button.clicked.connect(self._add_shop)
+        batch.addWidget(self.add_button)
+        self.delete_button = QPushButton("删除")
+        self.delete_button.clicked.connect(self.delete_checked)
+        batch.addWidget(self.delete_button)
+        batch.addStretch(1)
+        self.start_all_button = QPushButton("全部接待")
+        self.start_all_button.clicked.connect(self._start_all)
+        batch.addWidget(self.start_all_button)
+        self.pause_all_button = QPushButton("全部暂停")
+        self.pause_all_button.clicked.connect(self._pause_all)
+        batch.addWidget(self.pause_all_button)
+        for button in (self.add_button, self.delete_button, self.start_all_button, self.pause_all_button):
+            button.setMinimumHeight(34)
+            button.setStyleSheet("font-size:13px; padding:0 12px;")
+        root.addWidget(self.batch_scroll)
+        self.table = QTableWidget(0, 8)
+        self.table.setHorizontalHeaderLabels(["平台", "店铺名称", "隶属客服", "自动回复", "自动回复策略", "AI自动回复", "在线状态", "操作"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(68)
+        self.table.setAlternatingRowColors(True)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        # Stretch can shrink the name/ID/copy cell to a few pixels on small
+        # windows. Preserve its usable width and let the existing table scroll.
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(1, 200)
+        # The selection checkbox remains combined with the 100px platform
+        # column for now. Other widths follow the original resource grid.
+        for column, width in ((0, 140), (2, 100), (3, 70), (4, 120), (5, 80), (6, 80), (7, 120)):
+            self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            self.table.setColumnWidth(column, width)
+        self.table.itemSelectionChanged.connect(self._selection_changed)
+        self.table.itemChanged.connect(self._check_changed)
+        self.table.cellDoubleClicked.connect(lambda *_: self.open_selected())
+        root.addWidget(self.table, 1)
+        self.table.viewport().installEventFilter(self)
+        self.table.horizontalHeader().sectionResized.connect(self._fit_name_column)
+        self.actions_scroll = _HorizontalToolBar()
+        actions = self.actions_scroll.row
+        self.open_button = QPushButton("进入接待")
+        self.open_button.clicked.connect(self.open_selected)
+        self.login_button = QPushButton("扫码登录")
+        self.login_button.clicked.connect(self.login_selected)
+        self.rename_button = QPushButton("修改备注")
+        self.rename_button.clicked.connect(self.rename_selected)
+        self.settings_button = QPushButton("设置")
+        self.settings_button.clicked.connect(self.settings_selected)
+        self.strategy_button = QPushButton("回复策略")
+        self.strategy_button.clicked.connect(self.strategy_selected)
+        for button in (self.open_button, self.login_button, self.rename_button, self.settings_button, self.strategy_button):
+            button.setMinimumHeight(32)
+            button.setStyleSheet("font-size:13px; padding:0 12px;")
+            actions.addWidget(button)
+        actions.addStretch(1)
+        root.addWidget(self.actions_scroll)
+        self.status_label = QLabel("AI 偏好仅为已保存设置，不代表自动回复已启用。")
+        self.status_label.setWordWrap(True)
+        root.addWidget(self.status_label)
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setInterval(5000)
+        self.refresh_timer.timeout.connect(self.refresh_sessions)
+        self.refresh_sessions()
+        self.refresh_timer.start()
+        self.source_refresh_timer = QTimer(self)
+        self.source_refresh_timer.setSingleShot(True)
+        self.source_refresh_timer.setInterval(100)
+        self.source_refresh_timer.timeout.connect(self.refresh_sessions)
+        source = getattr(self.native_reception, "store_source", None)
+        signal = getattr(source, "capability_changed", None)
+        if callable(getattr(signal, "connect", None)):
+            signal.connect(self._source_changed)
+
+    def _source_changed(self, _sid):
+        if not self._disposed and not self.source_refresh_timer.isActive():
+            self.source_refresh_timer.start()
+
+    def eventFilter(self, watched, event):
+        if watched is self.table.viewport() and event.type() == QEvent.Type.Resize:
+            self._fit_name_column()
+        return super().eventFilter(watched, event)
+
+    def _fit_name_column(self, column=-1, *_):
+        if column == 1 or self._disposed:
+            return
+        other_width = sum(self.table.columnWidth(index) for index in range(self.table.columnCount())
+                          if index != 1 and not self.table.isColumnHidden(index))
+        width = max(200, self.table.viewport().width() - other_width)
+        if self.table.columnWidth(1) != width:
+            self.table.setColumnWidth(1, width)
+
+    @property
+    def registry(self):
+        # Native add-platform can replace its registry; never retain a second
+        # stale registry or create another profile/lock owner here.
+        return self.native_reception.registry
+
+    def _available(self):
+        return (not self._disposed and not getattr(self.native_reception, "_disposed", False)
+                and not getattr(self.native_reception, "_host_lock_failed", False))
+
+    def _selected_sid(self):
+        item = self.table.item(self.table.currentRow(), 0)
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else ""
+
+    def reset_filters(self):
+        with QSignalBlocker(self.platform_filter), QSignalBlocker(self.status_filter), QSignalBlocker(self.search_edit):
+            self.platform_filter.setCurrentIndex(0)
+            self.status_filter.setCurrentIndex(0)
+            self.search_edit.clear()
+        self.refresh_sessions()
+
+    def select_current_shop(self):
+        self._selected_session_id = (getattr(self.native_reception, "management_session_id", "")
+                                     or getattr(self.native_reception, "current_session_id", ""))
+        self.reset_filters()
+        for row in range(self.table.rowCount()):
+            if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole) == self._selected_session_id:
+                self.table.selectRow(row)
+                self.table.scrollToItem(self.table.item(row, 0))
+                break
+
+    def _matches_status(self, session):
+        key = self.status_filter.currentData()
+        if not key:
+            return True
+        flags = getattr(self.native_reception, "_session_flags", None)
+        if callable(flags):
+            return flags(session).get(key) is True
+        # Without live account evidence a saved profile is never logged in.
+        return key == "pending"
+
+    def _selection_changed(self):
+        sid = self._selected_sid()
+        if sid:
+            self._selected_session_id = sid
+        self._update_controls()
+
+    def _update_controls(self):
+        available = self._available() and not self._read_failed
+        self.add_button.setEnabled(available)
+        coordinated = available and getattr(self.native_reception, "fleet", None) is not None
+        self.start_all_button.setEnabled(coordinated)
+        self.pause_all_button.setEnabled(coordinated)
+        visible = self._visible_sessions()
+        checked = visible & self._checked_sessions
+        with QSignalBlocker(self.select_all_check):
+            self.select_all_check.setCheckState(
+                Qt.CheckState.Checked if visible and checked == visible else
+                Qt.CheckState.PartiallyChecked if checked else Qt.CheckState.Unchecked)
+        self.select_all_check.setEnabled(available and bool(visible))
+        can_delete = callable(getattr(self.native_reception, "delete_session", None))
+        self.delete_button.setEnabled(available and can_delete and bool(checked))
+        self.delete_button.setText(f"删除（{len(checked)}）" if checked else "删除")
+        selected = bool(available and self._selected_sid())
+        for button in (self.open_button, self.login_button, self.rename_button, self.settings_button, self.strategy_button):
+            button.setEnabled(selected)
+
+    def _visible_sessions(self):
+        return {self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+                for row in range(self.table.rowCount()) if self.table.item(row, 0) is not None}
+
+    def _check_changed(self, item):
+        if item.column() != 0:
+            return
+        sid = item.data(Qt.ItemDataRole.UserRole)
+        if item.checkState() == Qt.CheckState.Checked:
+            self._checked_sessions.add(sid)
+        else:
+            self._checked_sessions.discard(sid)
+        self._update_controls()
+
+    def _check_visible(self, checked):
+        with QSignalBlocker(self.table):
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                sid = item.data(Qt.ItemDataRole.UserRole)
+                item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                if checked:
+                    self._checked_sessions.add(sid)
+                else:
+                    self._checked_sessions.discard(sid)
+        self._update_controls()
+
+    def delete_checked(self, *_):
+        # Hidden selections are never included in a destructive operation.
+        self._delete_sessions(self._visible_sessions() & self._checked_sessions)
+
+    def _delete_sessions(self, session_ids):
+        delete = getattr(self.native_reception, "delete_session", None)
+        if not self._available() or self._read_failed or not callable(delete):
+            return
+        try:
+            targets = [session for sid in sorted(set(session_ids))
+                       if (session := self.registry.get(sid)) is not None]
+        except Exception:
+            self.status_label.setText("无法核对待删除店铺，请刷新后重试。")
+            return
+        if not targets:
+            return
+        names = "\n".join(f"• {s.get('platform_name') or s['platform']} · {s['display_name']}\n  记录 {s['session_id']}" for s in targets)
+        answer = QMessageBox.question(self, "删除店铺", f"确定删除以下 {len(targets)} 个店铺？\n\n{names}\n\n将停止这些店铺的接待并清理本机登录绑定。知识库和 AI 配置保留。发送结果未确认时会等待处理完成。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+        if answer != QMessageBox.StandardButton.Yes or not self._available() or self._read_failed:
+            return
+        requested = 0
+        try:
+            for session in targets:
+                sid = session["session_id"]
+                # Do not redirect to a new selection if the list changes while
+                # the dialog is open. The host rechecks the lifecycle as well.
+                if self.registry.get(sid) is not None:
+                    delete(sid)
+                    requested += 1
+        except Exception:
+            self.status_label.setText("部分店铺未完成删除，请核对接待状态后重试。")
+            self._row_snapshot = None
+            return
+        self._checked_sessions.difference_update(s["session_id"] for s in targets)
+        self._row_snapshot = None
+        self.refresh_sessions()
+        self.status_label.setText(f"已提交 {requested} 个店铺的删除请求；仍在列表中的店铺尚未完成停止或发送结果核验。")
+
+    def _row(self, session):
+        sid = session["session_id"]
+        host = self.native_reception
+        state = getattr(host, "page_states", {}).get(sid, ("", ""))[0]
+        browser = getattr(host, "browsers", {}).get(sid)
+        route = getattr(browser, "current_route_kind", "")
+        page = {"loading": "加载中", "error": "页面异常", "ready": "页面已加载"}.get(state, "未打开")
+        if state == "ready":
+            page = {"login": "登录页面", "merchant": "店铺后台", "chat_url": "接待页面"}.get(route, page)
+        if sid == getattr(host, "current_session_id", "") and browser is not None:
+            page = "当前接待 · " + page
+        account = getattr(host, "account_states", {}).get(sid)
+        verification = {"verified": "当前账号已核验", "mismatch": "账号不匹配 · 已暂停",
+                        "unverified": "当前账号待核验"}.get(account)
+        if verification is None:
+            verification = "已有绑定 · 待页面核验" if session.get("identity_verified") is True else "尚未核验"
+        preference = "开启（偏好）" if session.get("ai_enabled") is True else "关闭（偏好）"
+        fleet = getattr(host, "fleet", None)
+        if fleet is not None:
+            status = fleet.store_metadata(sid)
+            preference = host._fleet_store_text(status)
+            display = getattr(host, "_receive_display_text", None)
+            if callable(display):
+                preserve = host._preserve_delivery_status(status)
+                preference = display(sid, preference, preserve=preserve)
+            if session.get("platform") == "pinduoduo":
+                proof = fleet.pdd.backend_session_binding(sid)
+                if isinstance(proof, dict) and proof.get("identity_verified") is True:
+                    verification = "原消息引擎账号已核验"
+        ai = "开启（偏好）" if session.get("ai_enabled") is True else "关闭（偏好）"
+        return (sid, str(session.get("platform_name") or session.get("platform") or ""),
+                str(session.get("display_name") or "") + (f"\n本地ID：{self._local_ids[sid]}" if sid in self._local_ids else ""), str(session.get("user_id") or "尚未核验"),
+                preference if fleet is not None else "未运行", "查看回复策略", ai,
+                page + " · " + verification, "双击进入接待")
+
+    def settings_selected(self):
+        session = self._target()
+        if session is None:
+            return
+        self.native_reception.settings_session_id = session["session_id"]
+        self.native_reception.tool_requested.emit("shop_settings")
+
+    def strategy_selected(self):
+        session = self._target()
+        if session is None:
+            return
+        self.native_reception.strategy_session_id = session["session_id"]
+        self.native_reception.tool_requested.emit("shop_strategy")
+
+    def _copy_local_id(self, sid, local_id):
+        if not self._available() or self._read_failed:
+            return
+        try:
+            from core.reception_shop_directory import ReceptionShopDirectory
+            session = ReceptionShopDirectory(self.registry).resolve(local_id)
+            if session["session_id"] != sid:
+                raise ValueError("店铺记录已变化")
+            QApplication.clipboard().setText(str(local_id))
+            self.status_label.setText(f"已复制本地店铺 ID：{local_id}。可在回复规则中定位该店铺；这不是平台店铺 ID。")
+        except Exception:
+            self.status_label.setText("本地 ID 未复制：店铺已移除或编号异常，请刷新后检查。")
+
+    def _change_policy(self, sid, policy, enabled):
+        if not self._available() or self._read_failed or not self.registry.get(sid):
+            return
+        host = self.native_reception
+        if sid in getattr(host, "_deleting_sessions", set()):
+            self.refresh_sessions()
+            return
+        fleet = getattr(host, "fleet", None)
+        setter = getattr(fleet, "set_ai_enabled" if policy == "ai" else "set_enabled", None)
+        if not callable(setter):
+            return
+        try:
+            if policy == "ai" and not enabled:
+                fleet.pause([sid])
+            setter(sid, bool(enabled))
+        except Exception:
+            self.status_label.setText("设置未完成，请检查该店接待状态后重试。")
+        finally:
+            self._row_snapshot = None
+            self.refresh_sessions()
+
+    def _select_and_act(self, sid, action):
+        for row in range(self.table.rowCount()):
+            if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole) == sid:
+                self.table.selectRow(row)
+                if action == "settings":
+                    self.settings_selected()
+                elif action == "delete":
+                    self._delete_sessions([sid])
+                elif action == "strategy":
+                    self.strategy_selected()
+                else:
+                    self.open_selected()
+                return
+
+    def _row_controls(self, row, sid):
+        session = self.registry.get(sid)
+        if session is None:
+            # A store may disappear between the list read and control binding.
+            # Keep the remaining snapshot readable; do not bind stale actions.
+            for column in (1, 3, 4, 5, 7):
+                self.table.removeCellWidget(row, column)
+            return
+        fleet = getattr(self.native_reception, "fleet", None)
+        state = fleet.store_metadata(sid) if fleet is not None else {}
+        # Preserve searchable/accessibility text without painting it underneath
+        # the embedded controls, whose backgrounds can be transparent.
+        for column in (1, 3, 4, 5, 7):
+            self.table.item(row, column).setForeground(QColor(Qt.GlobalColor.transparent))
+        name_box = QWidget()
+        name_layout = QVBoxLayout(name_box)
+        name_layout.setContentsMargins(10, 6, 10, 6)
+        name_layout.setSpacing(2)
+        name = QLabel(session["display_name"])
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        name.setToolTip(session["display_name"])
+        name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        name_layout.addWidget(name)
+        local_id = self._local_ids.get(sid)
+        if local_id is not None:
+            number_row = QHBoxLayout()
+            number_row.setSpacing(6)
+            number_label = QLabel(f"本地ID：{local_id}")
+            number_label.setStyleSheet("font-size:12px;color:#7F8C8D")
+            number_row.addWidget(number_label)
+            copy = QPushButton("复制")
+            copy.setAccessibleName("复制本地店铺ID")
+            copy.setToolTip("复制本机店铺编号，用于回复规则中的本地 ID 定位；不是平台店铺 ID，也不是 OneDesk 的原编号。")
+            copy.setStyleSheet("QPushButton {font-size:11px; min-height:18px; padding:0 4px; border:0; color:#4E6EF2; background:transparent;}")
+            copy.clicked.connect(lambda _=False, sid=sid, number=local_id: self._copy_local_id(sid, number))
+            number_row.addWidget(copy)
+            number_row.addStretch(1)
+            name_layout.addLayout(number_row)
+        self.table.setCellWidget(row, 1, name_box)
+        for col, policy, checked in ((3, "auto", state.get("desired", state.get("enabled")) is True),
+                                     (5, "ai", session.get("ai_enabled") is True)):
+            from ui.reception_visual import ReceptionSwitch
+            check = ReceptionSwitch("自动回复" if policy == "auto" else "AI自动回复",
+                                    size=(36, 20) if policy == "auto" else (40, 22))
+            check.setChecked(checked)
+            check.setToolTip(self.table.item(row, col).text())
+            check.setEnabled(callable(getattr(fleet, "set_ai_enabled" if policy == "ai" else "set_enabled", None)))
+            check.toggled.connect(lambda value, sid=sid, policy=policy: self._change_policy(sid, policy, value))
+            box = QWidget()
+            switch_layout = QHBoxLayout(box)
+            switch_layout.setContentsMargins(8, 0, 8, 0)
+            switch_layout.addWidget(check, 0, Qt.AlignmentFlag.AlignCenter)
+            self.table.setCellWidget(row, col, box)
+        strategy = QPushButton("查看策略")
+        strategy.setStyleSheet("font-size:12px; padding:0 8px;")
+        strategy.setMaximumWidth(110)
+        strategy.setMinimumHeight(28)
+        strategy.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        strategy.setToolTip("查看适用于该店铺的已保存规则；不会自动绑定或启用规则。")
+        strategy.clicked.connect(lambda _=False, sid=sid: self._select_and_act(sid, "strategy"))
+        strategy_box = QWidget()
+        strategy_layout = QHBoxLayout(strategy_box)
+        strategy_layout.setContentsMargins(0, 4, 0, 4)
+        strategy_layout.addWidget(strategy, 0, Qt.AlignmentFlag.AlignCenter)
+        self.table.setCellWidget(row, 4, strategy_box)
+        actions = QWidget()
+        layout = QHBoxLayout(actions)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        for title, key in (("设置", "settings"), ("删除", "delete")):
+            button = QPushButton(title)
+            button.setFixedSize(52, 28)
+            button.setStyleSheet("padding:0;")
+            if key == "delete":
+                button.setEnabled(callable(getattr(self.native_reception, "delete_session", None)))
+            button.clicked.connect(lambda _=False, sid=sid, key=key: self._select_and_act(sid, key))
+            layout.addWidget(button)
+        self.table.setCellWidget(row, 7, actions)
+
+    def _start_all(self):
+        fleet = getattr(self.native_reception, "fleet", None)
+        if self._available() and fleet is not None:
+            getattr(self.native_reception, "start_native_auto", fleet.start)()
+            self.refresh_sessions()
+
+    def _pause_all(self):
+        fleet = getattr(self.native_reception, "fleet", None)
+        if self._available() and fleet is not None:
+            getattr(self.native_reception, "pause_native_auto", fleet.pause)()
+            self.refresh_sessions()
+
+    def refresh_sessions(self, *_):
+        if self._disposed:
+            return
+        selected = self._selected_sid() or self._selected_session_id
+        vertical = self.table.verticalScrollBar().value()
+        horizontal = self.table.horizontalScrollBar().value()
+        try:
+            sessions = self.registry.list_sessions()
+            self._directory_error = False
+            try:
+                from core.reception_shop_directory import ReceptionShopDirectory
+                self._local_ids = ReceptionShopDirectory(self.registry).synchronize(sessions) if self._available() else {}
+            except Exception:
+                # An unavailable numbering sidecar must not disable reception
+                # or hide stores. Never substitute official IDs or rebuild it.
+                self._local_ids = {}
+                self._directory_error = True
+            self._checked_sessions.intersection_update(s["session_id"] for s in sessions)
+            query = self.search_edit.text().strip().casefold()
+            platform = self.platform_filter.currentData()
+            rows = [self._row(session) for session in sessions
+                    if (not platform or session.get("platform") == platform)
+                    and self._matches_status(session)
+                    and (not query or query in str(session.get("display_name", "")).casefold()
+                    or query in str(session.get("platform_name", session.get("platform", ""))).casefold()
+                    or query == str(self._local_ids.get(session["session_id"], "")))]
+            snapshot = tuple(rows)
+            if snapshot != self._row_snapshot:
+                self.table.blockSignals(True)
+                try:
+                    self.table.setRowCount(len(rows))
+                    self.table.clearSelection()
+                    self.table.setCurrentCell(-1, -1)
+                    for row_index, row in enumerate(rows):
+                        for column, value in enumerate(row[1:]):
+                            item = QTableWidgetItem(value)
+                            item.setToolTip(value)
+                            if column == 0:
+                                item.setData(Qt.ItemDataRole.UserRole, row[0])
+                                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                                item.setCheckState(Qt.CheckState.Checked if row[0] in self._checked_sessions else Qt.CheckState.Unchecked)
+                            self.table.setItem(row_index, column, item)
+                        self._row_controls(row_index, row[0])
+                        if row[0] == selected:
+                            self.table.selectRow(row_index)
+                    self._row_snapshot = snapshot
+                    self.table.doItemsLayout()
+                    self.table.verticalScrollBar().setValue(vertical)
+                    self.table.horizontalScrollBar().setValue(horizontal)
+                finally:
+                    self.table.blockSignals(False)
+            self._read_failed = False
+            self.status_label.setText(f"共 {len(sessions)} 个店铺，当前显示 {len(rows)} 个。AI 偏好不代表自动回复已启用。")
+            fleet = getattr(self.native_reception, "fleet", None)
+            if fleet is not None:
+                report = fleet.metadata()
+                self.status_label.setText(f"共 {len(sessions)} 个店铺 · 正在接待 {report['ready']} 店 · "
+                    f"核对中 {report['preparing']} 店。同店备用账号不会重复接待；各店状态见表格。")
+            if self._directory_error:
+                self.status_label.setText("店铺列表已保留。本地编号暂不可用，请保留编号文件并检查；现有接待和官方店铺关联不受影响。")
+        except Exception:
+            self._read_failed = True
+            self.status_label.setText("店铺列表读取失败，已保留当前列表，请刷新重试。")
+        self._update_controls()
+
+    def _target(self):
+        if not self._available() or self._read_failed:
+            return None
+        sid = self._selected_sid()
+        try:
+            session = self.registry.get(sid) if sid else None
+        except Exception:
+            session = None
+        if not session:
+            self.status_label.setText("请先选择一个仍存在的店铺。")
+        return session
+
+    def _add_shop(self, *_):
+        if not self._available() or self._read_failed:
+            return
+        previous = getattr(self.native_reception, "current_session_id", "")
+        try:
+            self.native_reception.open_add_shop()
+            self.refresh_sessions()
+            current = getattr(self.native_reception, "current_session_id", "")
+            if current and current != previous and current in self.native_reception.browsers:
+                self.activate_reception.emit()
+        except Exception:
+            self.status_label.setText("添加店铺暂不可用，请在平台接待页重试。")
+
+    def _open_target(self, login=False):
+        session = self._target()
+        if session is None:
+            return
+        sid = session["session_id"]
+        try:
+            self.native_reception.open_session(sid)
+            browser = self.native_reception.browsers.get(sid)
+            if self.native_reception.current_session_id != sid or browser is None:
+                raise RuntimeError("target_not_opened")
+            if login:
+                browser.login()
+            self.activate_reception.emit()
+            self.refresh_sessions()
+        except Exception:
+            self.status_label.setText("所选店铺页面未能打开，请在平台接待页核对后重试。")
+
+    def open_selected(self, *_):
+        self._open_target()
+
+    def login_selected(self, *_):
+        self._open_target(login=True)
+
+    def rename_selected(self, *_):
+        session = self._target()
+        if session is None:
+            return
+        name, accepted = QInputDialog.getText(self, "修改店铺备注", "店铺备注（最多80字）", text=session["display_name"])
+        if not accepted:
+            return
+        try:
+            saved = self.registry.rename(session["session_id"], name.strip())
+            browser = self.native_reception.browsers.get(session["session_id"])
+            if browser is not None and isinstance(getattr(browser, "session", None), dict):
+                browser.session["display_name"] = saved["display_name"]
+            self.native_reception.refresh_sessions()
+            self.refresh_sessions()
+        except Exception:
+            self.status_label.setText("备注未保存，请填写有效备注后重试。")
+
+    def dispose(self):
+        self._disposed = True
+        self.refresh_timer.stop()
+        self.source_refresh_timer.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_sessions()
+
+    def closeEvent(self, event):
+        self.dispose()
+        super().closeEvent(event)

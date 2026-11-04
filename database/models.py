@@ -52,6 +52,14 @@ class Account(Base):
     cookies = Column(Text, comment='存储登录cookies信息的JSON字符串')
     status = Column(Integer, default=None, comment='账号状态: None-未验证, 0-休息,1-在线, 3-离线')
 
+    # 账号身份：main-主账号 / sub-子账号 / unknown-未知
+    account_type = Column(String(20), default='unknown', comment='主账号/子账号')
+    # 每店独立开关
+    auto_reply_enabled = Column(Boolean, default=True, nullable=False, comment='该店是否启用自动回复')
+    ai_enabled = Column(Boolean, default=True, nullable=False, comment='该店是否启用AI接待')
+    # 最后活跃时间
+    last_active_at = Column(DateTime, comment='最后活跃时间')
+
     # 关联关系 - 多个账号属于一个店铺
     shop = relationship('Shop', back_populates='accounts')
 
@@ -235,3 +243,76 @@ class TransferTargetConfig(Base):
             f"<TransferTargetConfig(shop_id='{self.shop_id}', source_user_id='{self.source_user_id}', "
             f"target_user_id='{self.target_user_id}')>"
         )
+
+
+class ChatRecord(Base):
+    """聊天记录表，自动收集买家和客服回复，用于后续学习。"""
+    __tablename__ = 'chat_records'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    shop_key = Column(String(200), nullable=False, index=True, comment='店铺标识')
+    shop_name = Column(String(100), nullable=True, comment='店铺名称')
+    customer_uid = Column(String(100), nullable=True, comment='买家UID')
+    role = Column(String(20), nullable=False, comment='customer/assistant/human')
+    content = Column(Text, nullable=False, comment='消息内容')
+    is_learned = Column(Boolean, default=False, nullable=False, comment='是否已学习')
+    created_at = Column(DateTime, default=datetime.now, comment='记录时间')
+
+    def __repr__(self):
+        return f"<ChatRecord(role='{self.role}', content='{self.content[:20]}')>"
+
+
+class MessageInbox(Base):
+    """统一消息收件箱：实时消息和后续平台对账消息共用。"""
+    __tablename__ = 'message_inbox'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    channel = Column(String(50), nullable=False, default='pinduoduo', index=True)
+    shop_id = Column(String(100), nullable=False, index=True)
+    buyer_id = Column(String(100), nullable=True, index=True)
+    conversation_id = Column(String(200), nullable=True, index=True)
+    platform_message_id = Column(String(200), nullable=False)
+    message_timestamp = Column(DateTime, nullable=True)
+    message_content = Column(Text, nullable=False, default='')
+    source = Column(String(30), nullable=False, default='websocket')
+    status = Column(String(30), nullable=False, default='RECEIVED', index=True)
+    received_at = Column(DateTime, default=datetime.now, nullable=False)
+    processed_at = Column(DateTime, nullable=True)
+    reply_message_id = Column(String(200), nullable=True)
+    reply_status = Column(String(30), nullable=True)
+    retry_count = Column(Integer, nullable=False, default=0)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now, nullable=False)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint('channel', 'shop_id', 'platform_message_id', name='uix_message_inbox_platform_id'),
+        Index('ix_message_inbox_pending', 'shop_id', 'status', 'received_at'),
+    )
+
+
+class ManualReviewRecord(Base):
+    """人工复核队列：AI 回复含糊/无法直接回答时入队，人工处理后成为学习案例。"""
+    __tablename__ = 'manual_review_records'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    shop_key = Column(String(100), nullable=False, index=True, comment='店铺ID')
+    shop_name = Column(String(100), nullable=True, comment='店铺名称')
+    buyer_uid = Column(String(100), nullable=True, index=True, comment='买家UID')
+    question_key = Column(String(200), nullable=False, comment='问题去重键')
+    question = Column(Text, nullable=False, comment='买家问题')
+    ai_reply = Column(Text, nullable=True, comment='AI 当时的回复')
+    reason = Column(String(100), nullable=True, comment='触发原因（vague:模式 / ai_fallback）')
+    status = Column(String(20), nullable=False, default='pending', index=True, comment='pending/handled/ignored')
+    human_reply = Column(Text, nullable=True, comment='人工回复（学习样本）')
+    note = Column(Text, nullable=True, comment='备注')
+    created_at = Column(DateTime, default=datetime.now, nullable=False)
+    handled_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index('ix_manual_review_pending', 'status', 'created_at'),
+        Index('ix_manual_review_learned', 'shop_key', 'status'),
+    )
+
+    def __repr__(self):
+        return f"<ManualReviewRecord(id={self.id}, status='{self.status}', question='{(self.question or '')[:20]}')>"

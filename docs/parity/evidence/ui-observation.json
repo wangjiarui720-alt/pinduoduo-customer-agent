@@ -1,0 +1,55 @@
+{
+  "captured_at": "2026-10-26T11:54:08.297Z",
+  "read_only_business": true,
+  "reference": {
+    "title": "OneDesk AI",
+    "version": "V2.2.9.0",
+    "window_id": 133214,
+    "observed_page": "AI配置/店铺管理 + 添加店铺面板",
+    "platform_entries": [
+      "抖音",
+      "拼多多",
+      "快手",
+      "微信",
+      "淘宝",
+      "天猫",
+      "小红书",
+      "京东(disabled)"
+    ],
+    "configuration_entries": [
+      "数据概览",
+      "店铺管理",
+      "回复质检",
+      "回复策略",
+      "AI产品学习",
+      "算力消耗明细",
+      "邀请有奖",
+      "联系我们"
+    ],
+    "shop_rows": 3,
+    "online_rows": 2,
+    "logged_out_rows": 1,
+    "auto_reply_toggle_values": "UNKNOWN: accessibility did not expose values",
+    "business_actions_performed": 0
+  },
+  "project": {
+    "title": "Vutide Agent",
+    "window_id": 8394596,
+    "embedded_page": "拼多多客服聊天",
+    "observed_sections": [
+      "今日接待",
+      "全部会话",
+      "待回复",
+      "已被自动回复",
+      "已回复",
+      "加载未回复会话"
+    ],
+    "page_contains_waiting_customers": true,
+    "business_actions_performed": 0
+  },
+  "limits": [
+    "UI labels are not platform success proof",
+    "No pixel comparison captured in this round",
+    "No A/B simultaneous production tests"
+  ]
+}

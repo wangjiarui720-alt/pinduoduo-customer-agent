@@ -1,0 +1,108 @@
+"""Durable BASELINE-only pending promotion; temporary SQLite, no platform IO."""
+import asyncio
+from dataclasses import replace
+from pathlib import Path
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+import unittest
+from unittest.mock import AsyncMock
+from core.reception_auto_reply import ReceptionAutoReply, ReceptionSnapshot, _Ledger, _message_key
+
+
+class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.path = Path(self.folder.name) / "ledger.sqlite"
+        self.now = 1000.0
+        self.engine = AsyncMock(return_value={"text": "synthetic reply", "jev_available": True,
+            "may_auto_send": True, "reason": "ready"})
+        self.core = ReceptionAutoReply(ledger_path=self.path, reply_engine=self.engine, clock=lambda: self.now)
+        self.core.set_enabled("session-a", True)
+    def snapshot(self, **changes):
+        return replace(ReceptionSnapshot(platform="douyin", session_id="session-a", shop_id="shop-a",
+            operator_id="operator-a", customer_uid="buyer-a", conversation_id="conversation-a",
+            message_id="pending-a", source_text="synthetic buyer request", page_epoch="1:document",
+            observed_at=self.now, identity_verified=True, direction="incoming", is_latest=True,
+            is_unreplied=True, page_ready=True, observation_complete=True, route_mode="target",
+            target_proof=True, baseline_message_ids=("history-a", "pending-a")), **changes)
+    def establish(self, core=None, **changes):
+        core = core or self.core
+        self.assertIsNone(core.observe(self.snapshot(**changes)))
+        self.assertEqual(core.last_outcomes["session-a"].status, "BASELINE")
+
+    async def test_existing_baseline_promotes_once_then_uses_original_prepare_and_jve(self):
+        self.establish()
+        pending = self.snapshot(pending_reply_authorized=True)
+        job = self.core.observe(pending)
+        self.assertIsNotNone(job)
+        self.assertEqual(self.core.status_for(pending), "GENERATING")
+        prepared = await self.core.prepare(job)
+        self.assertEqual(prepared.status, "PREPARED")
+        self.engine.assert_awaited_once()
+        self.assertIsNone(self.core.observe(pending))
+        self.assertEqual(self.core.status_for(pending), "PREPARED")
+
+    def test_unseen_pending_id_may_be_claimed_without_inserting_it_as_history(self):
+        self.establish(message_id="", source_text="", baseline_message_ids=("history-a",))
+        pending = self.snapshot(pending_reply_authorized=True, baseline_message_ids=("history-a",))
+        self.assertIsNotNone(self.core.observe(pending))
+        self.assertEqual(self.core.status_for(pending), "GENERATING")
+
+    def test_every_previously_attempted_or_uncertain_state_remains_closed(self):
+        for status in ("SENT", "SENT_UNVERIFIED", "GENERATING", "PREPARED", "DRAFT_REVIEW",
+                       "CANCELLED", "ERROR", "SKIPPED", "NOT_SENT"):
+            with self.subTest(status=status):
+                folder = Path(self.folder.name) / (status + ".sqlite")
+                core = ReceptionAutoReply(ledger_path=folder, reply_engine=self.engine, clock=lambda: self.now)
+                core.set_enabled("session-a", True)
+                pending = self.snapshot(pending_reply_authorized=True)
+                core._ledger.claim(_message_key(pending), status)
+                self.establish(core)
+                self.assertIsNone(core.observe(pending))
+                self.assertEqual(core.status_for(pending), status)
+
+    def test_ordinary_live_route_cannot_promote_a_baseline(self):
+        self.establish()
+        self.assertIsNone(self.core.observe(self.snapshot()))
+        self.assertEqual(self.core.status_for(self.snapshot()), "BASELINE")
+
+    def test_selected_unproved_truthy_or_manual_pending_authorization_is_rejected(self):
+        for changes in ({"route_mode": "selected"}, {"target_proof": False}, {"manual": True},
+                        {"draft_text": "manual draft"}, {"is_latest": False}, {"is_unreplied": False},
+                        {"pending_reply_authorized": 1}, {"identity_verified": False}):
+            with self.subTest(changes=changes):
+                snapshot = self.snapshot(**{"pending_reply_authorized": True, **changes})
+                self.assertIsNone(self.core.observe(snapshot))
+        self.engine.assert_not_called()
+
+    def test_two_independent_ledger_instances_cannot_both_promote_same_baseline(self):
+        first, second = _Ledger(self.path), _Ledger(self.path)
+        key = _message_key(self.snapshot())
+        first.baseline([key])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda ledger: ledger.claim_pending(key), (first, second)))
+        self.assertEqual(sorted(results), [False, True])
+        self.assertEqual(first.status(key), "GENERATING")
+
+    def test_canonical_dedupe_survives_new_session_or_operator(self):
+        self.establish()
+        pending = self.snapshot(pending_reply_authorized=True)
+        self.assertIsNotNone(self.core.observe(pending))
+        changed = replace(pending, session_id="session-reopened", operator_id="other-operator")
+        self.assertEqual(_message_key(changed), _message_key(pending))
+        self.assertFalse(_Ledger(self.path).claim_pending(_message_key(changed)))
+
+    async def test_pending_proof_cannot_disappear_between_generation_and_final_reservation(self):
+        self.establish()
+        pending = self.snapshot(pending_reply_authorized=True)
+        job = self.core.observe(pending)
+        prepared = await self.core.prepare(job)
+        self.core.observe(replace(pending, pending_reply_authorized=False), allow_new_job=False)
+        result = self.core.reserve_send(prepared, replace(pending, pending_reply_authorized=False))
+        self.assertEqual(result.status, "CANCELLED")
+        self.assertEqual(self.core.status_for(pending), "CANCELLED")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,373 @@
+"""Bounded current unanswered scans feeding the original store scheduler.
+
+The read time is a proof timestamp, never the message creation time or a wire
+receipt. Construction/startup cannot enable a store or select any customer.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+from pathlib import Path
+import time
+
+from loguru import logger
+
+from core.reception_ingress import _identifier, _scope_reason
+from core.reception_store_dispatch import StorePendingCandidate, StoreMessageRef
+
+SOURCE = Path(__file__).resolve().parents[1] / "core/reception_douyin_pending.js"
+_RESULT = frozenset({"schema_version", "platform", "source", "readonly", "can_send", "status",
+                     "account_verified", "document_matches", "candidates", "diagnostics", "next_cursor", "scanned_count",
+                     "total_count", "skipped"})
+_REF = frozenset({"shop_id", "buyer_id", "conversation_id", "message_id"})
+_READ_DIAGNOSTICS = frozenset({"PENDING_LATEST_UNVERIFIED", "PENDING_CONVERSATION_UNVERIFIED",
+    "PENDING_UNSUPPORTED_TYPE", "PENDING_MESSAGE_UNVERIFIED", "PENDING_HISTORY_UNVERIFIED",
+    "PENDING_HISTORY_LIMIT", "PENDING_MESSAGE_AMBIGUOUS", "PENDING_SYSTEM_TAIL_UNVERIFIED"})
+PENDING_DIAGNOSTICS = _READ_DIAGNOSTICS | frozenset({"PENDING_ACCOUNT_UNVERIFIED", "PENDING_CACHE_NOT_READY",
+    "PENDING_BATCH_LIMIT", "PENDING_BUDGET_EXCEEDED", "PENDING_STATE_CHANGED", "PENDING_RESULT_UNVERIFIED"})
+PENDING_SKIP_COUNTS = frozenset({"inactive", "conversation_unverified", "latest_unverified", "not_buyer",
+    "unsupported_type", "message_unverified", "history_unverified", "history_limit", "message_ambiguous", "system_tail_unverified"})
+_MAX_CACHE_ENTRIES = 1000000
+
+
+def build_pending_script(scope, *, cursor=0, reader_source=None, account_script=None):
+    if type(cursor) is not int or not 0 <= cursor < _MAX_CACHE_ENTRIES:
+        raise ValueError("pending_cursor_unverified")
+    if _scope_reason(scope) or scope.platform != "douyin":
+        raise ValueError("pending_scope_unverified")
+    prefix, separator, document = scope.document_epoch.partition(":")
+    if not separator or not prefix.isdecimal() or not document or len(document) > 32:
+        raise ValueError("pending_document_unverified")
+    if account_script is None:
+        from core.reception_dom import build_account_identity_script
+        account_script = build_account_identity_script("douyin")
+    cfg = {"shopId": scope.shop_id, "operatorId": scope.operator_id, "documentEpoch": document,
+           "cursor": cursor, "diagnosticsVersion": 1}
+    source = SOURCE.read_text("utf-8") if reader_source is None else reader_source
+    return "/* current_official_pending_reply */(" + source + ")(" + json.dumps(cfg, ensure_ascii=True) + ",()=>" + account_script + ");"
+
+
+def _env_positive_float(name, default):
+    """Operator override for a cadence; an unusable value keeps the default."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) and value > 0 else default
+
+
+class PendingReplyScanner:
+    # Measured pending probes take 1.8-5.7s (see pending_scan_probe callback and
+    # timeout entries in logs/app.log). A 5s read budget expired ordinary reads
+    # and pushed the store into READ_TIMEOUT, which callers treat like
+    # UNVERIFIED and which marks the store receive-unverified -- a process-level
+    # mark with no clearing path. Keep the budget clear of the measured
+    # duration; the check below only requires a positive finite value.
+    def __init__(self, runtime, *, clock=time.monotonic, interval=None, read_timeout=20.0):
+        # 15s suits a normally loaded machine. On a host where page probes
+        # stretch out, the gap between scans can be widened without a code
+        # change; the shipped default must stay exactly the measured one.
+        interval = _env_positive_float("VUTIDE_PENDING_SCAN_INTERVAL",
+                                       15.0 if interval is None else interval)
+        for value in (interval, read_timeout):
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError("pending_scan_limit_invalid")
+        if not all(callable(getattr(runtime, name, None)) for name in ("pending_context", "submit_pending")):
+            raise ValueError("pending_runtime_contract_required")
+        self.runtime, self.clock, self.interval, self.read_timeout = runtime, clock, interval, read_timeout
+        self._pending, self._next, self._metadata = {}, {}, {}
+        self._cursors, self._cursor_contexts = {}, {}
+        self._read_versions = {}
+        self._disposed, self._next_tick = False, 0.0
+        # A sampled request gets an anonymous process-local serial, never a
+        # platform/session identifier. Logging is best effort and rate limited.
+        self._diag_serial = 0
+        self._diag_next_sample = 0.0
+        self._diag_next_timeout = 0.0
+        self._diag_window_started = None
+        self._diag_window_count = 0
+
+    @staticmethod
+    def _diag_ms(value):
+        return int(min(600000, max(0, value * 1000)))
+
+
+
+    def _diag_log(self, event, pending, now, tick_late=0.0):
+        try:
+            if self._diag_window_started is None or now - self._diag_window_started >= 60.0:
+                self._diag_window_started = now
+                self._diag_window_count = 0
+            if self._diag_window_count >= 5:
+                return
+            self._diag_window_count += 1
+            logger.info("pending_scan_probe event={} sample={} elapsed_ms={} tick_late_ms={}",
+                        event, pending["diag_serial"], self._diag_ms(now - pending["started"]),
+                        self._diag_ms(max(pending["diag_tick_late"], tick_late)))
+        except Exception:
+            pass  # Diagnostics never control the reception state machine.
+
+    def metadata(self, sid):
+        return copy.deepcopy(self._metadata.get(sid, {"phase": "OFF", "candidate_count": 0, "queued_total": 0,
+            "read_count": 0, "blocked_count": 0, "last_blocked_count": None, "scanned_count": 0, "can_send": False,
+            "diagnostics": [], "skipped": {}, "total_count": 0}))
+
+    def _state(self, sid, phase, **fields):
+        if self._disposed:
+            return
+        state = self.metadata(sid)
+        if phase not in {"READY", "PARTIAL"}:
+            state["last_blocked_count"] = None
+        state.update(phase=phase, **fields)
+        self._metadata[sid] = state
+
+    def tick(self):
+        if self._disposed:
+            return
+        now = self.clock()
+        if type(now) not in (float, int) or not math.isfinite(now) or now < self._next_tick:
+            return
+        tick_late = max(0.0, now - self._next_tick) if self._next_tick else 0.0
+        self._next_tick = now + 1.0
+        for sid, pending in tuple(self._pending.items()):
+            pending["diag_tick_late"] = max(pending["diag_tick_late"], tick_late)
+            if now - pending["started"] >= self.read_timeout:
+                if pending["diag_sampled"]:
+                    self._diag_log("timeout", pending, now, tick_late)
+                elif now >= self._diag_next_timeout:
+                    self._diag_next_timeout = now + 60.0
+                    self._diag_log("timeout_unsampled", pending, now, tick_late)
+                # A logging callback can re-enter the scanner. Expire only
+                # the request observed before logging, never its successor.
+                if self._pending.get(sid) is not pending:
+                    continue
+                self._pending.pop(sid, None)
+                self._state(sid, "READ_TIMEOUT", candidate_count=0)
+        for sid, run in tuple(self.runtime._runs.items()):
+            if not run.enabled:
+                self._read_versions[sid] = self._read_versions.get(sid, 0) + 1
+                self._pending.pop(sid, None)
+                self._cursors.pop(sid, None)
+                self._cursor_contexts.pop(sid, None)
+                self._next.pop(sid, None)
+                self._state(sid, "OFF", candidate_count=0, scanned_count=0)
+                continue
+            # One store's unavailable context must not starve later stores.
+            # Context lookup can also synchronously re-enter; on failure do
+            # not discard a newer read or a replacement run.
+            previous_pending = self._pending.get(sid)
+            previous_version = self._read_versions.get(sid, 0)
+            try:
+                context = self.runtime.pending_context(sid)
+            except Exception:
+                if (not self._disposed and self.runtime._runs.get(sid) is run
+                        and self._pending.get(sid) is previous_pending
+                        and self._read_versions.get(sid, 0) == previous_version):
+                    self._read_versions[sid] = previous_version + 1
+                    self._pending.pop(sid, None)
+                    self._cursors.pop(sid, None)
+                    self._cursor_contexts.pop(sid, None)
+                    self._next.pop(sid, None)
+                    self._state(sid, "UNVERIFIED", candidate_count=0, scanned_count=0,
+                                diagnostics=["PENDING_RESULT_UNVERIFIED"])
+                continue
+            if self._disposed:
+                return
+            if context is None:
+                self._read_versions[sid] = self._read_versions.get(sid, 0) + 1
+                self._pending.pop(sid, None)
+                self._cursors.pop(sid, None)
+                self._cursor_contexts.pop(sid, None)
+                self._next.pop(sid, None)
+                self._state(sid, "WAIT", candidate_count=0, scanned_count=0)
+                continue
+            if self._cursor_contexts.get(sid) != context:
+                self._read_versions[sid] = self._read_versions.get(sid, 0) + 1
+                self._pending.pop(sid, None)
+                self._cursors[sid] = 0
+                self._cursor_contexts[sid] = context
+                self._next.pop(sid, None)
+            if sid in self._pending or now < self._next.get(sid, 0.0):
+                continue
+            scope, generation, run_token, page = context
+            version_before_check = self._read_versions.get(sid, 0)
+            try:
+                state = self.runtime.scheduler.metadata(scope)
+                busy = (state.get("queued") or state.get("in_flight")
+                        or not self.runtime.controller.can_accept_target(sid))
+            except Exception:
+                if (not self._disposed and self.runtime._runs.get(sid) is run and run.enabled
+                        and sid not in self._pending
+                        and self._read_versions.get(sid, 0) == version_before_check):
+                    self._read_versions[sid] = version_before_check + 1
+                    self._cursors.pop(sid, None)
+                    self._cursor_contexts.pop(sid, None)
+                    self._next.pop(sid, None)
+                    self._state(sid, "UNVERIFIED", candidate_count=0, scanned_count=0,
+                                diagnostics=["PENDING_RESULT_UNVERIFIED"])
+                continue
+            # Both metadata and the controller can synchronously re-enter.
+            if (self._disposed or self.runtime._runs.get(sid) is not run or not run.enabled
+                    or sid in self._pending or self._read_versions.get(sid, 0) != version_before_check
+                    or self._cursor_contexts.get(sid) != context):
+                continue
+            if busy:
+                self._state(sid, "WAIT", candidate_count=0)
+                continue
+            self._next[sid] = now + self.interval
+            self._diag_serial += 1
+            sampled = now >= self._diag_next_sample
+            if sampled:
+                self._diag_next_sample = now + 60.0
+            pending = {"context": context, "started": self.clock(), "cursor": self._cursors.get(sid, 0),
+                       "diag_serial": self._diag_serial, "diag_sampled": sampled,
+                       "diag_tick_late": tick_late, "diag_callback_logged": False}
+            version = self._read_versions.get(sid, 0) + 1
+            self._read_versions[sid] = pending["version"] = version
+            self._pending[sid] = pending
+            self._state(sid, "READING", candidate_count=0)
+            try:
+                script = build_pending_script(scope, cursor=pending["cursor"])
+                if self.runtime.pending_context(sid) != context or self._disposed or self._pending.get(sid) is not pending:
+                    # Context checks may synchronously install a newer read.
+                    # Only the request created by this stack frame is ours to remove.
+                    if self._pending.get(sid) is pending:
+                        self._pending.pop(sid, None)
+                    continue
+                if sampled:
+                    self._diag_log("submit", pending, now)
+                # A diagnostic callback may synchronously invalidate this request.
+                if (self._disposed or self.runtime._runs.get(sid) is not run or not run.enabled
+                        or self._pending.get(sid) is not pending):
+                    if self._pending.get(sid) is pending:
+                        self._pending.pop(sid, None)
+                        current_run = self.runtime._runs.get(sid)
+                        phase = "OFF" if current_run is None or not current_run.enabled else "WAIT"
+                        self._state(sid, phase, candidate_count=0)
+                    continue
+                page.runJavaScript(script, lambda raw, sid=sid, pending=pending: self._received(sid, pending, raw))
+            except Exception:
+                if sampled:
+                    self._diag_log("submit_error", pending, now)
+                if self._pending.get(sid) is pending:
+                    self._pending.pop(sid, None)
+                    self._state(sid, "UNVERIFIED", candidate_count=0, diagnostics=["PENDING_RESULT_UNVERIFIED"])
+
+    def _received(self, sid, pending, raw):
+        try:
+            if pending["diag_sampled"] and not pending["diag_callback_logged"]:
+                pending["diag_callback_logged"] = True
+                diag_now = self.clock()
+                late = max(0.0, diag_now - self._next_tick) if self._next_tick else 0.0
+                self._diag_log("callback" if self._pending.get(sid) is pending else "late_callback", pending, diag_now, late)
+        except Exception:
+            pass
+        if self._disposed or self._pending.get(sid) is not pending:
+            return
+        self._pending.pop(sid, None)
+        context = pending["context"]
+        if not self._still_current(sid, pending):
+            if self._response_owns_cursor(sid, pending):
+                self._state(sid, "UNVERIFIED", candidate_count=0, diagnostics=["PENDING_RESULT_UNVERIFIED"])
+            return
+        scope, generation, run_token, page = context
+        if (type(raw) is not dict or set(raw) != _RESULT or type(raw["schema_version"]) is not int
+                or raw["schema_version"] != 1 or raw["platform"] != "douyin"
+                or raw["source"] != "official_pending_reply_snapshot" or raw["readonly"] is not True
+                or raw["can_send"] is not False or raw["status"] != "READ"
+                or raw["account_verified"] is not True or raw["document_matches"] is not True
+                or type(raw["next_cursor"]) is not int or not 0 <= raw["next_cursor"] < _MAX_CACHE_ENTRIES
+                or type(raw["scanned_count"]) is not int or not 0 <= raw["scanned_count"] <= 32
+                or type(raw["total_count"]) is not int or not raw["scanned_count"] <= raw["total_count"] <= _MAX_CACHE_ENTRIES
+                or raw["next_cursor"] != 0 and raw["next_cursor"] >= raw["total_count"]
+                or type(raw["candidates"]) is not list or len(raw["candidates"]) > raw["scanned_count"]
+                or raw["scanned_count"] == 0 and raw["next_cursor"] != 0
+                or type(raw["skipped"]) is not dict or set(raw["skipped"]) != PENDING_SKIP_COUNTS
+                or any(type(value) is not int or not 0 <= value <= 32 for value in raw["skipped"].values())
+                or sum(raw["skipped"].values()) + len(raw["candidates"]) > raw["scanned_count"]
+                or type(raw["diagnostics"]) is not list or len(raw["diagnostics"]) > len(_READ_DIAGNOSTICS)
+                or any(type(code) is not str or code not in _READ_DIAGNOSTICS for code in raw["diagnostics"])):
+            codes = raw.get("diagnostics") if type(raw) is dict else None
+            codes = ([code for code in codes[:len(PENDING_DIAGNOSTICS)]
+                      if type(code) is str and code in PENDING_DIAGNOSTICS] if type(codes) is list else [])
+            self._state(sid, "UNVERIFIED", candidate_count=0,
+                        diagnostics=codes or ["PENDING_RESULT_UNVERIFIED"])
+            return
+        refs, seen = [], set()
+        for row in raw["candidates"]:
+            if (type(row) is not dict or set(row) != _REF or row["shop_id"] != scope.shop_id
+                    or any(not _identifier(value) for value in row.values())
+                    or row["message_id"] in seen):
+                self._state(sid, "UNVERIFIED", candidate_count=0, diagnostics=["PENDING_RESULT_UNVERIFIED"])
+                return
+            seen.add(row["message_id"])
+            refs.append(StoreMessageRef(row["buyer_id"], row["conversation_id"], row["message_id"]))
+        state = self.metadata(sid)
+        queued, blocked = 0, 0
+        for ref in refs:
+            # An earlier admission can synchronously pause/change this run.
+            if not self._still_current(sid, pending):
+                if self._response_owns_cursor(sid, pending):
+                    self._state(sid, "OFF", candidate_count=0)
+                return
+            # The page may have captured the snapshot at any point after the
+            # read was requested.  Treat its oldest possible time as evidence;
+            # the callback timestamp cannot establish that a read happened
+            # after a concurrently expiring focus attempt.
+            candidate = StorePendingCandidate(scope, generation, ref, pending["started"],
+                account_verified=True, message_identity_verified=True, association_verified=True,
+                direction_verified=True, generation_verified=True, latest_incoming_verified=True,
+                pending_reply_verified=True, observation_complete=True)
+            outcome = self.runtime.submit_pending(sid, run_token, candidate)
+            queued += int(getattr(outcome, "status", None) == "QUEUED")
+            blocked += int(getattr(outcome, "status", None) not in {"QUEUED", "DUPLICATE"})
+            if not self._still_current(sid, pending):
+                if self._response_owns_cursor(sid, pending):
+                    self._state(sid, "OFF", candidate_count=0)
+                return
+        if not self._still_current(sid, pending):
+            if self._response_owns_cursor(sid, pending):
+                self._state(sid, "OFF", candidate_count=0)
+            return
+        self._cursors[sid] = raw["next_cursor"]
+        incomplete = bool(raw["diagnostics"] or any(value for key, value in raw["skipped"].items()
+            if key not in {"inactive", "not_buyer"}))
+        self._state(sid, "PARTIAL" if incomplete else "READY", candidate_count=len(refs), scanned_count=raw["scanned_count"],
+                    total_count=raw["total_count"], skipped=dict(raw["skipped"]), diagnostics=list(raw["diagnostics"]),
+                    queued_total=state["queued_total"] + queued,
+                    blocked_count=state["blocked_count"] + blocked, last_blocked_count=blocked, read_count=state["read_count"] + 1)
+
+    def _response_owns_cursor(self, sid, pending):
+        return (not self._disposed and self._pending.get(sid) is None
+                and self._read_versions.get(sid) == pending["version"])
+
+    def _still_current(self, sid, pending):
+        if self._disposed:
+            return False
+        # Read time before the current context: even an injected clock may
+        # re-enter the lifecycle and change the active session.
+        elapsed = self.clock() - pending["started"]
+        try:
+            current = self.runtime.pending_context(sid)
+        except Exception:
+            # A callback whose account/scope cannot be read is not evidence
+            # that its snapshot is current; let the caller mark it unknown.
+            return False
+        # A callback can start and even finish another read synchronously.
+        # In either case, this older snapshot no longer owns the cursor.
+        return (not self._disposed and current == pending["context"]
+                and self._cursor_contexts.get(sid) == pending["context"]
+                and self._response_owns_cursor(sid, pending)
+                and 0 <= elapsed < self.read_timeout)
+
+    def dispose(self):
+        self._disposed = True
+        self._pending.clear()
+        self._cursors.clear()
+        self._cursor_contexts.clear()
+        self._next.clear()

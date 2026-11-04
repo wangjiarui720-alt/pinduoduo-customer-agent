@@ -1,0 +1,289 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import MethodType, SimpleNamespace
+from unittest.mock import Mock, patch
+from PyQt6.QtCore import QUrl
+from core.embedded_sessions import PLATFORMS
+from core.reception_routes import (ReceptionHandoff, reception_page_kind,
+                                   reception_page_message, chat_handoff_url)
+
+
+class ReceptionRouteTests(unittest.TestCase):
+    def session(self, platform):
+        return {"platform": platform, **PLATFORMS[platform]}
+
+    def test_pdd_starts_chat_regardless_of_profile_directory_presence(self):
+        from ui.platform_browser import initial_reception_url
+        with TemporaryDirectory() as directory:
+            for profile in (Path(directory), Path(directory) / "not-created"):
+                session = {**self.session("pinduoduo"), "profile_dir": str(profile)}
+                self.assertEqual(initial_reception_url(session), session["entry_url"])
+
+    def test_douyin_starts_login_to_avoid_expired_chat_shell(self):
+        from ui.platform_browser import initial_reception_url
+        session = self.session("douyin")
+        self.assertEqual(initial_reception_url(session), session["login_url"])
+
+    def test_custom_platform_uses_configured_login_then_entry_fallback(self):
+        from ui.platform_browser import initial_reception_url
+        session = {"platform": "web_custom", "entry_url": "https://example.com/chat"}
+        self.assertEqual(initial_reception_url(session), session["entry_url"])
+        session["login_url"] = "https://example.com/login"
+        self.assertEqual(initial_reception_url(session), session["login_url"])
+
+    def test_merchant_dashboard_is_not_a_chat_page(self):
+        for platform, url in (("pinduoduo", "https://mms.pinduoduo.com/home/"),
+                              ("douyin", "https://fxg.jinritemai.com/ffa/mshop/homepage/index")):
+            session = self.session(platform)
+            self.assertEqual(reception_page_kind(session, url), "merchant")
+            self.assertEqual(chat_handoff_url(session, url), session["entry_url"])
+
+    def test_login_is_not_chat_or_success(self):
+        for platform in PLATFORMS:
+            session = self.session(platform)
+            self.assertEqual(reception_page_kind(session, session["login_url"]), "login")
+            self.assertFalse(chat_handoff_url(session, session["login_url"]))
+            self.assertIn("尚未进入", reception_page_message(session, session["login_url"]))
+
+    def test_chat_url_does_not_claim_authenticated_or_ready(self):
+        for platform in PLATFORMS:
+            if platform in ("taobao", "tmall"):
+                continue  # 千牛入口是工作台（管理页），见下方千牛用例
+            session = self.session(platform)
+            self.assertEqual(reception_page_kind(session, session["entry_url"]), "chat_url")
+            self.assertIn("待核验", reception_page_message(session, session["entry_url"]))
+
+    def test_qianniu_workbench_is_the_entry_and_chat_is_the_single_buyer_page(self):
+        """千牛：入口是能渲染的工作台，聊天页是内嵌 H5 单买家会话页。"""
+        for platform in ("taobao", "tmall"):
+            session = self.session(platform)
+            # 入口是工作台，属于管理后台，不能谎称已进入客服页
+            self.assertEqual(
+                reception_page_kind(session, session["entry_url"]), "other")
+            self.assertIn("尚未确认", reception_page_message(session, session["entry_url"]))
+            # 真正的聊天页是千牛内嵌的「智能客服」H5（每个买家一个会话页）
+            chat = ("https://market.m.taobao.com/app/crs-qn/"
+                    "Intelligent-customer-service/index.html")
+            self.assertEqual(reception_page_kind(session, chat), "chat_url")
+            self.assertIn("待核验", reception_page_message(session, chat))
+            self.assertEqual(reception_page_kind(session, session["login_url"]), "login")
+            # 用户记住的页面优先级最高，仍然生效
+            session["custom_chat_url"] = chat + "?chatNick=someone"
+            self.assertEqual(reception_page_kind(session, session["custom_chat_url"]), "chat_url")
+            self.assertIn("待核验", reception_page_message(session, session["custom_chat_url"]))
+
+    def test_forwarding_is_bounded_and_cannot_loop(self):
+        session = self.session("douyin")
+        self.assertFalse(chat_handoff_url(session, "https://fxg.jinritemai.com/ffa/mshop/homepage/index", True))
+        self.assertFalse(chat_handoff_url(session, session["entry_url"]))
+
+    def test_external_pages_other_admin_routes_and_http_are_not_forwarded(self):
+        session = self.session("pinduoduo")
+        for url in ("https://mms.pinduoduo.com.evil.example/home", "http://mms.pinduoduo.com/home",
+                    "https://mms.pinduoduo.com/goods/list", "https://other.example/home",
+                    "https://mms.pinduoduo.com:8443/home",
+                    "https://name:password@mms.pinduoduo.com/home"):
+            self.assertFalse(chat_handoff_url(session, url))
+
+    def test_unverified_custom_platform_is_not_claimed_to_be_chat(self):
+        session = {"platform": "web_custom", "entry_url": "https://example.com/admin"}
+        self.assertEqual(reception_page_kind(session, session["entry_url"]), "other")
+        self.assertFalse(chat_handoff_url(session, session["entry_url"]))
+
+    def test_delayed_navigation_does_not_override_a_new_page(self):
+        from ui.platform_browser import PlatformBrowser
+        view = Mock()
+        view.url.return_value = QUrl("https://mms.pinduoduo.com/goods/list")
+        target = self.browser_target(view)
+        operation = target._handoff.observe("https://mms.pinduoduo.com/home", target._page)
+        PlatformBrowser._finish_chat_handoff(target, operation)
+        view.load.assert_not_called()
+
+    def test_disposed_browser_does_not_navigate(self):
+        from ui.platform_browser import PlatformBrowser
+        target = SimpleNamespace(_disposed=True, view=Mock())
+        PlatformBrowser._finish_chat_handoff(target, None)
+        target.view.load.assert_not_called()
+
+    def test_repeated_merchant_load_only_schedules_one_attempt(self):
+        from ui.platform_browser import PlatformBrowser
+        view = Mock()
+        view.url.return_value = QUrl("https://mms.pinduoduo.com/home")
+        target = self.browser_target(view)
+        with patch("ui.platform_browser.QTimer.singleShot") as schedule:
+            PlatformBrowser._load_finished(target, True)
+            PlatformBrowser._load_finished(target, True)
+            # 头像提取另有一个 1500ms 定时器，这里只统计聊天跳转（1200ms）的排期次数。
+            handoff = [call for call in schedule.call_args_list if call.args[0] == 1200]
+            self.assertEqual(len(handoff), 1)
+
+    def browser_target(self, view=None):
+        from ui.platform_browser import PlatformBrowser
+        session = self.session("pinduoduo")
+        target = SimpleNamespace(_disposed=False, _page_loading=False, _page=object(),
+            view=view or Mock(), session=session, page_state=Mock(), _popup_pages={},
+            _popup_loading={}, _popup_login_pages=set(), _handoff=ReceptionHandoff(session),
+            _extract_shop_avatar=Mock(), _promote_popup_page=Mock())
+        for name in ("_observe_main_location", "_finish_chat_handoff"):
+            setattr(target, name, MethodType(getattr(PlatformBrowser, name), target))
+        return target
+
+    def test_spa_route_change_can_schedule_without_load_finished(self):
+        from ui.platform_browser import PlatformBrowser
+        target = self.browser_target()
+        target.view.url.return_value = QUrl("https://mms.pinduoduo.com/home")
+        with patch("ui.platform_browser.QTimer.singleShot") as schedule:
+            PlatformBrowser._url_changed(target, target.view.url())
+            schedule.assert_called_once()
+            schedule.call_args.args[1]()
+        self.assertEqual(target.view.load.call_args.args[0].toString(), target.session["entry_url"])
+
+    def test_route_kind_is_updated_before_status_signal_and_does_not_certify_login(self):
+        from ui.platform_browser import PlatformBrowser
+        target = self.browser_target()
+        observed = []
+        target.page_state.emit.side_effect = lambda kind, text: observed.append(
+            (target.current_route_kind, kind, text))
+        PlatformBrowser._url_changed(target, QUrl(target.session["login_url"]))
+        self.assertEqual(observed[-1][0], "login")
+        PlatformBrowser._url_changed(target, QUrl(target.session["entry_url"]))
+        self.assertEqual(observed[-1][0], "chat_url")
+        self.assertIn("待核验", observed[-1][2])
+
+    def test_open_chat_redirect_login_still_has_one_handoff(self):
+        from ui.platform_browser import PlatformBrowser
+        target = self.browser_target()
+        PlatformBrowser.open_workbench(target)
+        target.view.load.reset_mock()
+        PlatformBrowser._url_changed(target, QUrl(target.session["login_url"]))
+        target.view.url.return_value = QUrl("https://mms.pinduoduo.com/home")
+        with patch("ui.platform_browser.QTimer.singleShot") as schedule:
+            PlatformBrowser._url_changed(target, target.view.url())
+            schedule.call_args.args[1]()
+            PlatformBrowser._url_changed(target, QUrl(target.session["login_url"]))
+            PlatformBrowser._url_changed(target, target.view.url())
+            schedule.assert_called_once()
+        target.view.load.assert_called_once()
+
+    def test_main_page_load_failure_cancels_pending_handoff(self):
+        from ui.platform_browser import PlatformBrowser
+        target = self.browser_target()
+        operation = target._handoff.observe("https://mms.pinduoduo.com/home", target._page)
+        PlatformBrowser._load_finished(target, False)
+        target.view.url.return_value = QUrl(operation.source_url)
+        target._finish_chat_handoff(operation)
+        target.view.load.assert_not_called()
+
+    def test_order_popup_is_kept_but_chat_popup_is_promoted(self):
+        from ui.platform_browser import PlatformBrowser
+        target = self.browser_target()
+        popup, dialog, view = object(), Mock(), Mock()
+        target._popup_pages[popup] = (dialog, view)
+        with patch("ui.platform_browser.QTimer.singleShot") as schedule:
+            PlatformBrowser._popup_url_changed(target, popup, QUrl("https://mms.pinduoduo.com/orders/detail"))
+            schedule.assert_not_called()
+            PlatformBrowser._popup_url_changed(target, popup, QUrl(target.session["entry_url"]))
+            self.assertEqual(schedule.call_args.args[0], 0)
+            schedule.call_args.args[1]()
+        target._promote_popup_page.assert_called_once_with(popup)
+
+    def test_popup_login_can_handoff_spa_but_normal_popup_dashboard_cannot(self):
+        from ui.platform_browser import PlatformBrowser
+        target = self.browser_target()
+        popup, view = object(), Mock()
+        target._popup_pages[popup] = (Mock(), view)
+        merchant = QUrl("https://mms.pinduoduo.com/home")
+        with patch("ui.platform_browser.QTimer.singleShot") as schedule:
+            PlatformBrowser._popup_url_changed(target, popup, merchant)
+            schedule.assert_not_called()
+            PlatformBrowser._popup_url_changed(target, popup, QUrl(target.session["login_url"]))
+            PlatformBrowser._popup_url_changed(target, popup, merchant)
+            view.url.return_value = merchant
+            schedule.call_args.args[1]()
+        self.assertEqual(view.load.call_args.args[0].toString(), target.session["entry_url"])
+
+    def test_login_creator_popup_can_land_directly_on_merchant_then_handoff(self):
+        from ui.platform_browser import PlatformBrowser
+        target = self.browser_target()
+        target.session = self.session("douyin")
+        target._handoff = ReceptionHandoff(target.session)
+        creator, popup, view = Mock(), object(), Mock()
+        creator.url.return_value = QUrl(target.session["login_url"])
+        target._popup_pages[popup] = (Mock(), view)
+        PlatformBrowser._inherit_popup_login_intent(target, creator, popup)
+        self.assertIn(popup, target._popup_login_pages)
+        merchant = QUrl("https://fxg.jinritemai.com/ffa/mshop/homepage/index")
+        view.url.return_value = merchant
+        with patch("ui.platform_browser.QTimer.singleShot") as schedule:
+            # SSO has not navigated the popup through our known login URL.
+            PlatformBrowser._popup_url_changed(target, popup, merchant)
+            schedule.assert_called_once()
+            schedule.call_args.args[1]()
+        self.assertEqual(view.load.call_args.args[0].toString(), target.session["entry_url"])
+
+    def test_chat_order_and_lookalike_login_creators_do_not_transfer_login_intent(self):
+        from ui.platform_browser import PlatformBrowser
+        target = self.browser_target()
+        for url in (target.session["entry_url"], "https://mms.pinduoduo.com/orders/detail",
+                    "https://mms.pinduoduo.com.evil.example/login/",
+                    "https://mms.pinduoduo.com/home"):
+            with self.subTest(url=url):
+                creator, popup = Mock(), object()
+                creator.url.return_value = QUrl(url)
+                target._popup_pages[popup] = (Mock(), Mock())
+                PlatformBrowser._inherit_popup_login_intent(target, creator, popup)
+                self.assertNotIn(popup, target._popup_login_pages)
+                with patch("ui.platform_browser.QTimer.singleShot") as schedule:
+                    PlatformBrowser._popup_url_changed(target, popup, QUrl("https://mms.pinduoduo.com/home"))
+                    schedule.assert_not_called()
+
+
+class ReceptionHandoffTests(unittest.TestCase):
+    def setUp(self):
+        self.session = {"platform": "pinduoduo", **PLATFORMS["pinduoduo"]}
+        self.flow = ReceptionHandoff(self.session)
+        self.merchant = "https://mms.pinduoduo.com/home"
+
+    def test_login_chat_merchant_redirect_cycle_is_bounded(self):
+        self.assertIsNone(self.flow.observe(self.session["entry_url"]))
+        self.assertIsNone(self.flow.observe(self.session["login_url"]))
+        operation = self.flow.observe(self.merchant)
+        self.assertEqual(self.flow.claim(operation, self.merchant), self.session["entry_url"])
+        for _ in range(3):
+            self.assertIsNone(self.flow.observe(self.session["entry_url"]))
+            self.assertIsNone(self.flow.observe(self.session["login_url"]))
+            self.assertIsNone(self.flow.observe(self.merchant))
+
+    def test_only_explicit_new_cycle_rearms_and_invalidates_old_timer(self):
+        stale = self.flow.observe(self.merchant)
+        self.flow.reset()
+        current = self.flow.observe(self.merchant)
+        self.assertFalse(self.flow.claim(stale, self.merchant))
+        self.assertEqual(self.flow.claim(current, self.merchant), self.session["entry_url"])
+        self.flow.reset()
+        self.assertIsNotNone(self.flow.observe(self.merchant))
+
+    def test_navigating_away_and_back_does_not_reuse_stale_timer(self):
+        stale = self.flow.observe(self.merchant)
+        self.flow.observe("https://mms.pinduoduo.com/goods/list")
+        current = self.flow.observe(self.merchant)
+        self.assertFalse(self.flow.claim(stale, self.merchant))
+        self.assertTrue(self.flow.claim(current, self.merchant))
+
+    def test_main_and_popup_share_a_single_navigation_allowance(self):
+        main = self.flow.observe(self.merchant, "main")
+        popup = self.flow.observe(self.merchant, "popup")
+        self.assertTrue(self.flow.claim(popup, self.merchant))
+        self.assertFalse(self.flow.claim(main, self.merchant))
+
+    def test_loading_page_can_be_observed_without_consuming_attempt(self):
+        self.assertIsNone(self.flow.observe(self.merchant, allow_handoff=False))
+        operation = self.flow.observe(self.merchant)
+        self.flow.cancel("main")
+        self.assertFalse(self.flow.claim(operation, self.merchant))
+        self.assertIsNotNone(self.flow.observe(self.merchant))
+
+
+if __name__ == "__main__":
+    unittest.main()

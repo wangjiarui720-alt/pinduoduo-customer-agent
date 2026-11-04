@@ -1,0 +1,415 @@
+/* reception_pinduoduo_native_ingress.js
+ *
+ * Embedded-page message source for the Pinduoduo merchant chat page
+ * (mms.pinduoduo.com/chat-merchant/index.html), mirroring the contract of
+ * reception_douyin_native_ingress.js.
+ *
+ * Unlike the legacy Titan WS channel this reader never opens a second
+ * connection: it reuses the embedded browser session by observing the page's
+ * own conversation list (left-panel .chat-list / .chat-item-box). When a
+ * conversation's last message becomes a plain buyer text message it is
+ * checked against fresh same-origin official history before it is reported
+ * as one inbound event. Vuex lastMessage is a discovery hint, not tail proof. Sending
+ * stays page-internal (replyTextarea + send-btn) and never leaves this
+ * session.
+ *
+ * Entry: (action, cfg, readAccount) -> contract object, where cfg is
+ * {shopId, operatorId, ownerToken, documentEpoch, durationMs} and
+ * readAccount returns the account-identity object produced by
+ * build_account_identity_script("pinduoduo").
+ *
+ * Actions: preflight / start / poll / stop. State lives on
+ * window.__duoduo_pdd_native_ingress_v1__ between calls.
+ */
+(function (action, cfg, readAccount) {
+    "use strict";
+    const BRAND="__duoduo_pdd_native_ingress_v1__";
+    const PLATFORM="pinduoduo",SOURCE_ID="pdd_native_delivery",DELIVERY_CONTRACT="owned_store_pdd_native_delivery_v1";
+    const ROUTE_PROTOCOL="https:",ROUTE_HOST="mms.pinduoduo.com",ROUTE_PATH="/chat-merchant/index.html";
+    const LIST_SELECTOR=".chat-list",ITEM_SELECTOR=".chat-item-box",TEXT_SELECTOR=".chat-message-content",APP_SELECTOR="#app";
+    const TEXT_MESSAGE_TYPE=0; // 0 = plain text; 31/64 are system notices
+    const MAX_EVENTS_PER_POLL=16;
+    const HISTORY_LIMIT=11,HISTORY_TIMEOUT_MS=1500,HISTORY_FRESH_MS=3000,HISTORY_RETRY_MS=2000;
+    const MAX_HISTORY_READS=4,MAX_HISTORY_CACHE=256;
+    const w=window,d=w.document||{};
+    const own=(o,k)=>{if(!o||(typeof o!=="object"&&typeof o!=="function"))return undefined;
+        const desc=Object.getOwnPropertyDescriptor(o,k);return desc&&"value"in desc?desc.value:undefined;};
+    const has=(o,k)=>Boolean(o)&&Object.prototype.hasOwnProperty.call(o,k);
+    const str=v=>v===undefined||v===null?"":String(v);
+    const epoch=()=>{try{return str(w.performance&&w.performance.timeOrigin);}catch(_){return "";}};
+    const routeOk=()=>{try{return w.location&&w.location.protocol===ROUTE_PROTOCOL
+        &&w.location.hostname===ROUTE_HOST&&(!w.location.port||w.location.port==="443")
+        &&w.location.pathname===ROUTE_PATH;}catch(_){return false;}};
+    const cfgOk=()=>cfg&&typeof cfg==="object"&&typeof cfg.ownerToken==="string"&&cfg.ownerToken.length===32
+        &&typeof cfg.shopId==="string"&&cfg.shopId.length>0&&typeof cfg.operatorId==="string"&&cfg.operatorId.length>0;
+
+    const result=(status,extra)=>{const base={schema_version:1,platform:PLATFORM,source:SOURCE_ID,
+        delivery_contract:DELIVERY_CONTRACT,private_payload:true,readonly:true,text_exported:false,can_send:false,
+        action:action,status:status,owner_token:str(cfg&&cfg.ownerToken),document_epoch:str(cfg&&cfg.documentEpoch||epoch()),
+        account_verified:false,source_verified:false,document_matches:false,active:false,subscription_installed:false,
+        handle_verified:false,unsubscribe_called:false,cleanup_verified:false,start_acknowledged:false,
+        loaded_id_exclusion_verified:false,loaded_id_count:0,registration_cut:0,last_sequence:0,pending_count:0,
+        events:[],diagnostics:[],cleanup_reason:"none"};
+        if(extra)Object.assign(base,extra);return base;};
+
+    const state=()=>has(w,BRAND)?w[BRAND]:null;
+    const createState=()=>{const st={token:str(cfg&&cfg.ownerToken),epoch:str(cfg&&cfg.documentEpoch||epoch()),
+        seq:0,cut:0,loaded:0,observer:null,disconnected:false,pending:[],known:{},emitted:{},
+        histories:new Map(),historyReads:0,historyRequestId:0,historyControllers:new Set(),historyCursor:0,diag:[]};
+        try{w[BRAND]=st;}catch(_){/* readonly window in odd sandboxes */}return state()||st;};
+    const owned=st=>st&&st.token===str(cfg&&cfg.ownerToken)&&st.epoch===str(cfg&&cfg.documentEpoch||epoch());
+    const ensureHistoryState=st=>{
+        // A running page can retain the previous reader's owned slot while
+        // Python reloads this file. Old queued events still pass the new gate.
+        if(!(st.histories instanceof Map)){
+            st.histories=new Map();st.historyReads=0;st.historyRequestId=0;
+            st.historyControllers=new Set();st.historyCursor=0;
+        }
+    };
+
+    const account=()=>{try{const a=readAccount&&readAccount();
+        if(!a||typeof a!=="object")return{ok:false};
+        return{ok:Boolean(a.schema_version===1&&a.platform===PLATFORM&&a.account_identity_verified===true
+            &&Array.isArray(a.account_diagnostics)&&a.account_diagnostics.length===0
+            &&str(own(a,"identity")&&a.identity.shop_id)===str(cfg&&cfg.shopId)
+            &&str(own(a,"identity")&&a.identity.operator_id)===str(cfg&&cfg.operatorId))};}
+        catch(_){return{ok:false};}};
+
+    const storeState=()=>{try{const app=d.querySelector(APP_SELECTOR);
+        const vue=app&&app.__vue__;return(vue&&vue.$store&&vue.$store.state)||null;}catch(_){return null;}};
+    const storeConversation=conv=>{try{const st=storeState();
+        const list=st&&Array.isArray(st.chatList)?st.chatList:null;if(!list)return null;
+        for(let i=0;i<list.length;i++){const item=list[i];
+            if(item&&item.userInfo&&str(item.userInfo.uid)===conv)return item;}
+        return null;}catch(_){return null;}};
+
+    const itemInfo=node=>{try{const dr=node.getAttribute("data-random");if(!dr)return null;
+        const parts=dr.split("-");if(parts.length<3)return null;
+        const textNode=node.querySelector?node.querySelector(TEXT_SELECTOR):null;
+        return{conv:parts[0],seq:parts[1],kind:parts.slice(2).join("-"),
+            text:textNode?(textNode.textContent||"").trim():""};}catch(_){return null;}};
+
+    const buyerEvent=info=>{if(!info||!info.text)return null;
+        // NOTE: kind is NOT a reliable buyer/merchant marker. On this page the
+        // data-random third segment is "reply" for buyer messages (both new and
+        // historical) and "unRead"/"all" for robot/system rows, so excluding
+        // kind==="reply" would drop real buyer messages. New-vs-old is already
+        // decided by the monotonic per-conversation seq, and the checks below
+        // (lastMessage.type===0 && from.uid===conv) filter system notices.
+        const conv=storeConversation(info.conv);
+        if(!conv||!conv.lastMessage||typeof conv.lastMessage!=="object")return null;
+        const lm=businessTail(conv,info.conv);if(!lm)return null;
+        if(Number(lm.type)!==TEXT_MESSAGE_TYPE)return null;
+        if(!lm.from||str(lm.from.uid)!==info.conv)return null;
+        const messageId=str(lm.msg_id||"");if(!messageId)return null;
+        return{shop_id:str(cfg&&cfg.shopId),buyer_id:info.conv,conversation_id:info.conv,message_id:messageId};};
+
+    // PDD data-random seq (second segment) is a FIXED per-conversation value
+    // (0) — it is NOT a monotonic message counter, so a new buyer message keeps
+    // the same seq and the old seq<=prior check never fires. "New message" is
+    // instead decided by lastMessage.msg_id changing; known[conv] now stores
+    // the latest msg_id seen for that conversation.
+    const convMid=(st,conv)=>has(st.known,conv)?st.known[conv]:null;
+    const nodeMid=info=>{try{const c=storeConversation(info.conv);
+        if(!c||!c.lastMessage||typeof c.lastMessage!=="object")return null;
+        return str(businessTail(c,info.conv)?.msg_id||"");}catch(_){return null;}};
+
+    const decimalId=value=>{const id=typeof value==="number"&&Number.isSafeInteger(value)?String(value):value;
+        return typeof id==="string"&&/^[1-9][0-9]{0,255}$/.test(id)?id:null;};
+    const newerId=(a,b)=>a.length>b.length||a.length===b.length&&a>b;
+    const historyErrorFields=["error","error_msg","errorMsg","risk","risk_info","riskInfo",
+        "risk_control","riskControl","need_login","needLogin","auth_expired","authExpired"];
+    const historyHintFields=["is_system_hint","is_system_hint_mall","is_system_hint_user","system_hint",
+        "no_unreply_hint","no_reply_hint","is_system_message","is_system"];
+    const historyPayload=(raw,requestId)=>{
+        if(!raw||typeof raw!=="object"||raw.success!==true||!raw.result||typeof raw.result!=="object")return null;
+        const data=raw.result;
+        for(const node of [raw,data]){
+            if(has(node,"success")&&node.success!==true)return null;
+            for(const key of ["error_code","errorCode"])
+                if(has(node,key)&&(!Number.isInteger(node[key])||![0,1000000].includes(node[key])))return null;
+            if(historyErrorFields.some(key=>has(node,key)&&node[key]!==null&&node[key]!==false&&node[key]!==""))return null;
+        }
+        return data.response==="list"&&data.result==="ok"&&str(data.request_id)===String(requestId)?data:null;
+    };
+    const scopedHistoryRow=(row,buyer)=>{
+        const from=row&&row.from,to=row&&row.to,shop=str(cfg.shopId);
+        if(!from||!to)return false;
+        if(from.role==="user"&&to.role==="mall_cs")return str(from.uid)===buyer&&
+            (str(to.uid)===shop||str(to.mall_id)===shop)&&(!has(to,"mall_id")||str(to.mall_id)===shop)&&
+            (!has(to,"uid")||str(to.uid)===shop);
+        if(from.role==="mall_cs"&&to.role==="user")return str(to.uid)===buyer&&str(from.mall_id)===shop&&
+            (!has(from,"uid")||str(from.uid)===shop);
+        return false;
+    };
+    // is_aut may be 0 or absent on user_source cards; both identify a manual
+    // buyer entry from a goods page.
+    const sourceHint=row=>row&&row.type===41&&row.template_name==='user_source'&&
+        row.no_unreply_hint===1&&(row.is_aut===0||row.is_aut===undefined)&&
+        row.from?.role==='user'&&row.to?.role==='mall_cs';
+    // type=31 risk_control_hint is a system compliance notice injected into the
+    // merchant session (e.g. after a buyer asks about review rewards). It is not
+    // a merchant reply to the buyer and must not be treated as a newer actionable
+    // tail, otherwise the pending buyer message can never pass official-tail
+    // verification and is never auto-answered. It is informational, like the
+    // type=41 user_source card.
+    const riskHint=row=>row&&row.type===31&&row.template_name==='risk_control_hint'&&
+        row.no_unreply_hint===1&&(row.is_aut===0||row.is_aut===undefined)&&
+        row.from?.role==='mall_cs'&&row.to?.role==='user';
+    const hintRow=row=>sourceHint(row)||riskHint(row);
+    const businessTail=(record,buyer)=>{
+        const last=record&&record.lastMessage;
+        // A trailing informational card (type=41 user_source OR type=31
+        // risk_control_hint) is not the business tail; walk the loaded list to
+        // the newest real buyer/merchant message.
+        if(!hintRow(last))return last;
+        const rows=record.messageList,lastId=decimalId(last&&last.msg_id);
+        if(!lastId||!scopedHistoryRow(last,buyer)||!Array.isArray(rows)||!rows.length||rows.length>1000)return null;
+        const seen=new Set();let found=false,tail=null,tailId=null;
+        for(const row of rows){
+            const id=decimalId(row&&row.msg_id);
+            if(!id||seen.has(id)||newerId(id,lastId)||!scopedHistoryRow(row,buyer))return null;
+            seen.add(id);
+            if(id===lastId){if(!hintRow(row))return null;found=true;}
+            if(!hintRow(row)&&(!tailId||newerId(id,tailId))){tail=row;tailId=id;}
+        }
+        // The loaded list only discovers a candidate; officialTailReady still
+        // requires a fresh server tail before any event may enter the queue.
+        return found?tail:null;
+    };
+    const historyTailMatches=(raw,requestId,buyer,mid,content)=>{
+        const data=historyPayload(raw,requestId),rows=data&&data.messages;
+        if(!Array.isArray(rows)||rows.length<1||rows.length>HISTORY_LIMIT)return false;
+        // Observed official type-41 user_source cards describe where the
+        // buyer came from. They explicitly carry no_unreply_hint=1 and do
+        // answer or supersede the pending text. Type-31 risk_control_hint
+        // notices are also informational (see hintRow). Unknown cards still block.
+        const ids=new Set();let candidate=null,firstActionable=null;
+        for(const row of rows){
+            const id=decimalId(row&&row.msg_id);
+            // Validate scope/uniqueness even for a known informational card.
+            // A newer actual buyer or operator message always blocks.
+            if(!id||ids.has(id)||!scopedHistoryRow(row,buyer))return false;
+            if(!hintRow(row)){
+                if(firstActionable===null)firstActionable=id;
+                if(newerId(id,mid))return false;
+            }
+            ids.add(id);if(id===mid)candidate=row;
+        }
+        if(!candidate||firstActionable!==mid||candidate.type!==TEXT_MESSAGE_TYPE||
+            candidate.from.role!=="user"||typeof candidate.content!=="string"||candidate.content!==content||
+            has(candidate,"context")||has(candidate,"mall_context"))return false;
+        return !historyHintFields.some(key=>has(candidate,key)&&candidate[key]!==0);
+    };
+    const stopHistory=st=>{if(!st)return;
+        for(const controller of st.historyControllers||[]){try{controller.abort();}catch(_){}}
+        if(st.histories)st.histories.clear();};
+    const officialTailReady=(st,info,mid)=>{
+        const record=storeConversation(info.conv),message=businessTail(record,info.conv),nativeTail=record&&record.lastMessage;
+        const content=message&&(typeof message.content==="string"?message.content:typeof message.text==="string"?message.text:"");
+        const now=Date.now();
+        const dlog=m=>{try{if(st&&st.diag&&st.diag.length<80)st.diag.push({t:now,m:m});}catch(_){}};
+        if(!decimalId(mid)||!content||!Number.isSafeInteger(now)||now<=0){dlog('basefail mid='+mid+' content='+!!content);return false;}
+        const current=()=>state()===st&&owned(st)&&!st.disconnected&&routeOk()&&epoch()===st.epoch&&account().ok&&
+            storeConversation(info.conv)===record&&record.lastMessage===nativeTail&&businessTail(record,info.conv)===message&&str(message.msg_id)===mid&&
+            Number(message.type)===TEXT_MESSAGE_TYPE&&str(message.from&&message.from.uid)===info.conv&&
+            (typeof message.content==="string"?message.content:message.text)===content;
+        if(!current()){dlog('currentfail');return false;}
+        let held=st.histories.get(info.conv);
+        if(held&&held.message===message&&held.mid===mid&&held.content===content){
+            if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=HISTORY_FRESH_MS){dlog('verified-true');return true;}
+            if(held.busy||now<held.nextAt){dlog('held-wait busy='+held.busy+' verified='+held.verified);return false;}
+        }else if(held&&held.busy){dlog('held-mismatch-busy');return false;}
+        if(st.historyReads>=MAX_HISTORY_READS||typeof w.fetch!=="function"||typeof w.AbortController!=="function"){dlog('iolimit');return false;}
+        if(!held&&st.histories.size>=MAX_HISTORY_CACHE){
+            for(const [key,value] of st.histories){if(!value.busy){st.histories.delete(key);break;}}
+            if(st.histories.size>=MAX_HISTORY_CACHE){dlog('cachefull');return false;}
+        }
+        const controller=new w.AbortController(),requestId=Math.max(now,st.historyRequestId+1);
+        st.historyRequestId=requestId;
+        held={message,mid,content,busy:true,verified:false,checkedAt:0,nextAt:now+HISTORY_RETRY_MS};
+        st.histories.set(info.conv,held);st.historyReads+=1;st.historyControllers.add(controller);
+        dlog('fetch-start');
+        const timer=w.setTimeout(()=>controller.abort(),HISTORY_TIMEOUT_MS);
+        try{
+            // Same logged-in page/account, first server batch, no unread-time
+            // mutation, no credentials exported and no send endpoint involved.
+            w.fetch('/plateau/chat/list',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',signal:controller.signal,
+                headers:{'Content-Type':'application/json'},body:JSON.stringify({client:'WEB',data:{cmd:'list',request_id:requestId,
+                    list:{with:{role:'user',id:info.conv},start_msg_id:null,start_index:0,size:HISTORY_LIMIT},notUpdateUnreplyTs:true}})})
+            .then(async response=>{
+                if(response.status!==200||controller.signal.aborted||!current()){dlog('resp-currentfail status='+response.status);return;}
+                const raw=await response.json(),finished=Date.now();
+                if(controller.signal.aborted||!current()||st.histories.get(info.conv)!==held||
+                    !Number.isSafeInteger(finished)||finished<now||finished-now>HISTORY_TIMEOUT_MS){dlog('resp-currentfail2');return;}
+                held.verified=historyTailMatches(raw,requestId,info.conv,mid,content);
+                held.checkedAt=finished;held.nextAt=finished+(held.verified?HISTORY_FRESH_MS:HISTORY_RETRY_MS);
+                dlog('resp-verified='+held.verified);
+            }).catch(e=>{dlog('resp-catch '+String(e).slice(0,30));}).finally(()=>{
+                w.clearTimeout(timer);held.busy=false;st.historyReads=Math.max(0,st.historyReads-1);st.historyControllers.delete(controller);
+            });
+        }catch(_){w.clearTimeout(timer);held.busy=false;st.historyReads=Math.max(0,st.historyReads-1);st.historyControllers.delete(controller);}
+        return false;
+    };
+
+    const emit=(st,info,mid)=>{const event=buyerEvent(info);
+        if(!event||event.message_id!==mid||st.emitted[info.conv]===mid||st.pending.length>=256||
+            !officialTailReady(st,info,mid))return false;
+        st.pending.push({event:event,order:++st.seq});st.emitted[info.conv]=mid;return true;};
+
+    // Bounded safety net: re-read the visible conversation list and treat any
+    // conversation whose lastMessage.msg_id changed as a candidate, catching
+    // patches the observer missed. Baseline mode records only the non-pending
+    // conversations' latest msg_id; PENDING rows (kind unTimeout/timeout = the
+    // "待回复/超时" group) are deliberately NOT absorbed at baseline so that
+    // pre-existing unanswered buyer messages get auto-replied once at poll.
+    const scan=(st,baselineOnly)=>{try{
+        const lists=d.querySelectorAll(LIST_SELECTOR),infos=[];
+        for(let l=0;l<lists.length;l++){const nodes=lists[l].querySelectorAll?lists[l].querySelectorAll(ITEM_SELECTOR):[];
+            for(let i=0;i<nodes.length;i++){const info=itemInfo(nodes[i]);if(info)infos.push(info);}}
+        // Slow/failing history for the first few rows must not monopolize the
+        // bounded IO slots on every poll and starve later pending buyers.
+        const offset=baselineOnly||!infos.length?0:st.historyCursor%infos.length;
+        if(!baselineOnly&&infos.length)st.historyCursor=(offset+MAX_HISTORY_READS)%infos.length;
+        for(let i=0;i<infos.length;i++){const info=infos[(offset+i)%infos.length];
+                const pending=info.kind==="unTimeout"||info.kind==="timeout";
+                const mid=nodeMid(info);
+                if(baselineOnly){if(!pending&&mid)st.known[info.conv]=mid;continue;}
+                if(!mid)continue;
+                if(pending){
+                    // Pending (待回复/超时) rows are answered once regardless of
+                    // the all-list msg_id baseline (same conv appears as both a
+                    // pending and an all node; the all node would otherwise
+                    // swallow this via prior===mid).
+                    if(st.emitted[info.conv]===mid)continue;
+                    // Commit the seen ID only after admission. DOM text and
+                    // Vuex identity can arrive in separate renders; a full
+                    // queue must also leave the row retryable on the next poll.
+                    if(emit(st,info,mid))st.emitted[info.conv]=mid;
+                    continue;
+                }
+                const prior=convMid(st,info.conv);
+                if(prior===mid)continue;
+                if(emit(st,info,mid))st.known[info.conv]=mid;}
+        }catch(_){/* list may be mid-update; poll retries */}};
+
+    const installObserver=st=>{try{
+        const lists=d.querySelectorAll(LIST_SELECTOR);if(!lists.length)return null;
+        const observer=new w.MutationObserver(mutations=>{
+            for(let m=0;m<mutations.length;m++){const mutation=mutations[m];
+                if(mutation.type==="childList"){
+                    for(let a=0;a<mutation.addedNodes.length;a++){const node=mutation.addedNodes[a];
+                        if(!node||node.nodeType!==1)continue;
+                        const info=itemInfo(node);if(!info)continue;
+                        const pending=info.kind==="unTimeout"||info.kind==="timeout";
+                        const mid=nodeMid(info);if(!mid)continue;
+                        if(pending){
+                            if(st.emitted[info.conv]===mid)continue;
+                            if(emit(st,info,mid))st.emitted[info.conv]=mid;
+                            continue;
+                        }
+                        const prior=convMid(st,info.conv);
+                        if(prior===mid)continue;
+                        if(emit(st,info,mid))st.known[info.conv]=mid;}
+                }else if(mutation.type==="attributes"&&mutation.target){
+                    const info=itemInfo(mutation.target);if(!info)continue;
+                    const pending=info.kind==="unTimeout"||info.kind==="timeout";
+                    const mid=nodeMid(info);if(!mid)continue;
+                    if(pending){
+                        if(st.emitted[info.conv]===mid)continue;
+                        if(emit(st,info,mid))st.emitted[info.conv]=mid;
+                        continue;
+                    }
+                    const prior=convMid(st,info.conv);
+                    if(prior===mid)continue;
+                    if(emit(st,info,mid))st.known[info.conv]=mid;}}});
+        for(let l=0;l<lists.length;l++)observer.observe(lists[l],
+            {childList:true,subtree:true,attributes:true,attributeFilter:["data-random","class"]});
+        return observer;}catch(_){return null;}};
+
+    if(!cfgOk()||action!=="preflight"&&!str(cfg&&cfg.documentEpoch)){
+        return result("BLOCKED",{diagnostics:["INGRESS_CONFIG_INVALID"],cleanup_reason:"invalid_state"});}
+
+    if(action==="preflight"){
+        const diagnostics=[];
+        let sourceOk=false;try{sourceOk=Boolean(d.querySelectorAll&&d.querySelectorAll(LIST_SELECTOR).length);}catch(_){}
+        if(!routeOk())diagnostics.push("INGRESS_ROUTE_UNVERIFIED");
+        if(!(str(cfg.documentEpoch)===epoch()))diagnostics.push("INGRESS_DOCUMENT_UNVERIFIED");
+        const acc=account();if(!acc.ok)diagnostics.push("INGRESS_ACCOUNT_UNVERIFIED");
+        if(!sourceOk)diagnostics.push("INGRESS_SOURCE_UNVERIFIED");
+        return result(diagnostics.length?"BLOCKED":"READY",{account_verified:acc.ok,source_verified:sourceOk,
+            document_matches:str(cfg.documentEpoch)===epoch(),diagnostics:diagnostics,
+            registration_cut:null,cleanup_reason:diagnostics.length?"not_started":"none"});}
+
+    if(action==="start"){
+        let st=state();
+        if(st&&owned(st)&&st.observer&&!st.disconnected){
+            // Reuse the live subscription for a repeat start on the same token.
+        }else{
+            if(st&&st.observer){try{st.observer.disconnect();}catch(_){}stopHistory(st);
+                try{delete w[BRAND];}catch(_){}}
+            st=createState();
+        }
+        if(!routeOk())return result("BLOCKED",{diagnostics:["INGRESS_ROUTE_UNVERIFIED"],cleanup_reason:"not_started"});
+        if(str(cfg.documentEpoch)!==epoch())return result("BLOCKED",{diagnostics:["INGRESS_DOCUMENT_UNVERIFIED"],cleanup_reason:"not_started"});
+        if(!account().ok)return result("BLOCKED",{diagnostics:["INGRESS_ACCOUNT_UNVERIFIED"],cleanup_reason:"not_started"});
+        ensureHistoryState(st);
+        const observer=installObserver(st);
+        if(!observer)return result("BLOCKED",{diagnostics:["INGRESS_SUBSCRIBE_FAILED"],cleanup_reason:"install_failed"});
+        st.observer=observer;st.disconnected=false;st.pending=[];
+        scan(st,true); // baseline: record + number, never emit
+        st.loaded=st.seq;st.cut=st.seq;st.pending=[];
+        return result("STARTED",{account_verified:true,source_verified:true,document_matches:true,
+            active:true,subscription_installed:true,handle_verified:true,start_acknowledged:true,
+            loaded_id_exclusion_verified:true,loaded_id_count:st.loaded,registration_cut:st.cut,
+            last_sequence:st.seq,pending_count:0,cleanup_reason:"none"});}
+
+    if(action==="poll"){
+        const st=state();
+        if(!st||!owned(st))return result("BLOCKED",{diagnostics:["INGRESS_SLOT_NOT_OWNED"],cleanup_reason:"invalid_state"});
+        if(!routeOk())return result("BLOCKED",{active:false,diagnostics:["INGRESS_ROUTE_UNVERIFIED"],cleanup_reason:"document_changed"});
+        if(st.epoch!==epoch())return result("BLOCKED",{active:false,diagnostics:["INGRESS_DOCUMENT_UNVERIFIED"],cleanup_reason:"document_changed"});
+        if(!account().ok)return result("BLOCKED",{active:false,diagnostics:["INGRESS_ACCOUNT_UNVERIFIED"],cleanup_reason:"account_changed"});
+        ensureHistoryState(st);
+        scan(st,false);
+        const events=[];let dropped=0;
+        while(st.pending.length&&events.length<MAX_EVENTS_PER_POLL){const item=st.pending.shift();
+            if(item.order>st.cut){
+                const conv=item.event.conversation_id,mid=item.event.message_id;
+                // A mutation callback can queue before the next poll. Recheck
+                // its proof age and the same native record before handoff.
+                if(officialTailReady(st,{conv},mid))events.push(Object.assign({},item.event,{seq:item.order}));
+                else{
+                    if(st.emitted[conv]===mid)delete st.emitted[conv];
+                    if(st.known[conv]===mid)delete st.known[conv];
+                }
+            }else dropped+=1;}
+        if(dropped)st.seq-=dropped;
+        return result("ACTIVE",{account_verified:true,source_verified:true,document_matches:true,
+            active:true,subscription_installed:true,handle_verified:true,start_acknowledged:true,
+            loaded_id_exclusion_verified:true,loaded_id_count:st.loaded,registration_cut:st.cut,
+            last_sequence:st.seq,pending_count:st.pending.length,events:events,cleanup_reason:"none"});}
+
+    if(action==="stop"){
+        const st=state();
+        if(!st){
+            // Slot absent: the page was reset/navigated and no live subscription
+            // exists to remove. A confirmed stop (instead of BLOCKED) breaks the
+            // cleanup deadlock: a missing slot can never confirm a stop, and a
+            // context that cannot confirm can never rebuild and re-start.
+            return result("STOPPED",{active:false,subscription_installed:false,handle_verified:true,
+                unsubscribe_called:false,cleanup_verified:true,pending_count:0,cleanup_reason:"not_started"});
+        }
+        if(!owned(st))return result("BLOCKED",{diagnostics:["INGRESS_NOT_STARTED"],cleanup_reason:"not_started"});
+        let verified=false;
+        try{if(st.observer)st.observer.disconnect();verified=true;}catch(_){/* already disconnected */}
+        st.disconnected=true;
+        stopHistory(st);
+        try{delete w[BRAND];}catch(_){}
+        return result("STOPPED",{account_verified:true,source_verified:true,document_matches:true,
+            active:false,subscription_installed:true,handle_verified:true,unsubscribe_called:true,
+            cleanup_verified:verified,loaded_id_count:st.loaded,registration_cut:st.cut,
+            last_sequence:st.seq,pending_count:0,cleanup_reason:"explicit_stop"});}
+
+    return result("BLOCKED",{diagnostics:["INGRESS_ACTION_INVALID"],cleanup_reason:"invalid_state"});
+})

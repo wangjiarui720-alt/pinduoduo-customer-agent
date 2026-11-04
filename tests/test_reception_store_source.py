@@ -1,0 +1,781 @@
+"""Qt fake-page source lifecycle; no profile, model, permit or platform IO."""
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtWidgets import QApplication, QWidget
+
+from core.embedded_sessions import EmbeddedSessionRegistry
+from core.reception_store_dispatch import (StoreDispatchScheduler, event_delivery_contract,
+    PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE)
+from ui.reception_store_runtime import SOURCE_CAPABILITY_V3, SOURCE_CAPABILITY_PDD
+from ui.reception_store_source import OwnedNativeStoreSource, build_source_script
+
+
+class Page:
+    def __init__(self, profile):
+        self._profile, self.calls = profile, []
+
+    def profile(self):
+        return self._profile
+
+    def runJavaScript(self, script, callback):
+        action = re.search(r"owned_native_store_source:(\w+)", script).group(1)
+        cfg = json.loads(re.search(r"const cfg=(\{.*?\});", script).group(1))
+        self.calls.append((action, cfg, callback, script))
+
+
+class View(QObject):
+    loadStarted = pyqtSignal()
+
+    def __init__(self, page):
+        super().__init__()
+        self.held_page = page
+        self.current_url = "https://im.jinritemai.com/pc_seller_v2/main/workspace"
+
+    def page(self):
+        return self.held_page
+
+    def url(self):
+        return SimpleNamespace(toString=lambda: self.current_url)
+
+
+class OwnedNativeStoreSourceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["native-source-tests"])
+
+    def setUp(self):
+        # Each fixture emulates a fresh process; production keeps these flags
+        # for the full lifetime of a real process, even across source objects.
+        from ui import reception_store_source as source_module
+        for name in ("_PROCESS_RECEIVE_UNVERIFIED_SESSIONS", "_PROCESS_RECEIVE_UNVERIFIED_SHOPS"):
+            patcher = patch.object(source_module, name, set())
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.folder = tempfile.TemporaryDirectory()
+        self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
+        record = self.registry.create("douyin", "Synthetic store")
+        self.sid = record["session_id"]
+        self.registry.bind_verified_identity(self.sid, {"success": True, "platform": "douyin",
+            "shop_id": "official-shop", "user_id": "official-operator"})
+        self.record = self.registry.get(self.sid)
+        self.profile = SimpleNamespace(persistentStoragePath=lambda: self.record["profile_dir"])
+        self.page = Page(self.profile)
+        self.view = View(self.page)
+        self.browser = SimpleNamespace(profile=self.profile, view=self.view, session=self.record,
+            current_route_kind="chat_url", _disposed=False)
+        self.host = QWidget()
+        self.host._disposed = self.host._host_lock_failed = False
+        self.host._host_lock = SimpleNamespace(isLocked=lambda: True)
+        self.host.registry, self.host.browsers = self.registry, {self.sid: self.browser}
+        self.host.page_states = {self.sid: ("ready", "")}
+        self.host.account_states = {self.sid: "verified"}
+        self.host._identity_epochs = {self.sid: 1}
+        self.controller = SimpleNamespace(host=self.host, _epochs={self.sid: 0}, is_enabled=lambda sid: False,
+            set_enabled=Mock())
+        self.now = 1000.0
+        self.source = OwnedNativeStoreSource(self.host, clock=lambda: self.now,
+            reader_source="function(action,cfg,readAccount){return null;}", account_script="({})")
+        self.source.bind_controller(self.controller)
+        self.baselines, self.events, self.statuses = [], [], []
+        self.source.baseline.connect(lambda *args: self.baselines.append(args))
+        self.source.event.connect(lambda *args: self.events.append(args))
+        self.source.status.connect(lambda *args: self.statuses.append(args))
+        self.token = object()
+
+    def tearDown(self):
+        self.source.dispose()
+        pending = self.source._pending.get(self.sid)
+        if pending is not None and pending.action == "stop":
+            self.respond("stop")
+        self.host._disposed = True
+        self.host.close()
+        self.host.deleteLater()
+        self.app.processEvents()
+        self.folder.cleanup()
+
+    def result(self, call, **changes):
+        action, cfg = call[:2]
+        subscribed = action in {"start", "poll", "stop"}
+        raw = {"schema_version": 1, "platform": "douyin", "source": "native_sdk_new_delivery",
+            "delivery_contract": "owned_store_sdk_delivery_v3", "private_payload": True, "readonly": True,
+            "text_exported": False, "can_send": False, "action": action,
+            "status": {"preflight": "READY", "start": "STARTED", "poll": "ACTIVE", "stop": "STOPPED"}[action],
+            "owner_token": cfg["ownerToken"], "document_epoch": cfg["documentEpoch"] or "1234567.5",
+            "account_verified": True, "source_verified": True, "document_matches": True,
+            "subscription_installed": subscribed, "handle_verified": subscribed,
+            "unsubscribe_called": action == "stop", "cleanup_verified": action == "stop",
+            "start_acknowledged": subscribed, "loaded_id_exclusion_verified": subscribed,
+            "loaded_id_count": 3 if subscribed else 0,
+            "registration_cut": 10 if subscribed else None, "last_sequence": 10 if subscribed else 0,
+            "pending_count": 0, "events": [], "diagnostics": [],
+            "active": action in {"start", "poll"}, "cleanup_reason": "explicit_stop" if action == "stop" else
+                "none" if subscribed else "not_started"}
+        raw.update(changes)
+        if action == "start":
+            raw.setdefault("start_inspection", "owned-start-inspection-v2")
+        if action == "stop":
+            # Douyin's stop-only protocol proves that the owned renderer
+            # inspected its pending and queued events before clearing them.
+            raw.setdefault("stop_inspection", "owned-stop-inspection-v2")
+        return raw
+
+    def respond(self, action, **changes):
+        call = next(c for c in reversed(self.page.calls) if c[0] == action)
+        raw = self.result(call, **changes)
+        call[2](raw)
+        return raw
+
+    def preflight(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_V3)
+
+    def start(self):
+        self.preflight()
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.assertEqual(len(self.baselines), 1)
+
+    def event_row(self, message="new-a", sequence=11, buyer="A"):
+        return {"shop_id": self.record["shop_id"], "buyer_id": "buyer-" + buyer,
+            "conversation_id": "conversation-" + buyer, "message_id": message, "seq": sequence}
+
+    def test_default_off_preflight_is_readonly_and_cannot_arm_or_subscribe(self):
+        self.assertFalse(self.source.timer.isActive())
+        self.source.tick()
+        self.assertEqual(self.page.calls, [])
+        self.assertIsNone(self.source.capability(self.sid))
+        self.preflight()
+        self.assertEqual([c[0] for c in self.page.calls], ["preflight"])
+        self.assertEqual(self.baselines + self.events + self.statuses, [])
+        self.controller.set_enabled.assert_not_called()
+        self.assertFalse(self.registry.get(self.sid)["auto_reply_enabled"])
+        with self.assertRaises(ValueError):
+            self.source.bind_controller(self.controller)
+
+    def test_release_waits_for_unsubscribe_and_does_not_recreate_profile(self):
+        self.start()
+        self.assertFalse(self.source.release_session(self.sid))
+        self.assertIn(self.sid, self.source._contexts)
+        self.respond("stop")
+        self.assertTrue(self.source.release_session(self.sid))
+        self.assertTrue(self.source.release_session(self.sid))
+        count = len(self.page.calls)
+        self.now += 60
+        self.source.tick()
+        self.assertEqual(len(self.page.calls), count)
+        self.assertFalse(self.source.start(self.sid, object()))
+        self.assertIsNone(self.source.capability(self.sid))
+        self.assertFalse(self.browser._disposed)
+        self.assertTrue(self.source.timer.isActive())
+
+    def test_release_never_promotes_failed_unsubscribe_to_confirmed(self):
+        self.start()
+        self.assertFalse(self.source.release_session(self.sid))
+        self.respond("stop", cleanup_verified=False)
+        self.assertFalse(self.source.release_session(self.sid))
+        self.now += 60
+        self.source.tick()
+        self.assertFalse(self.source.release_session(self.sid))
+        self.assertFalse(self.source.metadata(self.sid)["cleanup_confirmed"])
+
+    def test_release_during_preflight_ignores_late_callback(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.assertTrue(self.source.release_session(self.sid))
+        self.respond("preflight")
+        self.assertIsNone(self.source.capability(self.sid))
+        self.assertNotIn(self.sid, self.source._contexts)
+
+    def test_scope_tracks_actual_first_bind_epoch_but_listener_generation_is_not_reconnection(self):
+        self.preflight()
+        scope0, generation = self.source.current_scope(self.sid)
+        self.assertEqual(scope0.document_epoch, "0:1234567.5")
+        self.controller._epochs[self.sid] = 1
+        scope1, same_generation = self.source.current_scope(self.sid)
+        self.assertEqual(scope1.document_epoch, "1:1234567.5")
+        self.assertEqual(generation, same_generation)
+        self.assertEqual(scope0.connection_epoch, scope1.connection_epoch)
+        result = self.source.capability(self.sid)
+        result["verified"] = False
+        self.assertTrue(self.source.capability(self.sid)["verified"])
+
+    def test_start_ack_baseline_precedes_original_v3_events_and_never_arms_controller(self):
+        self.preflight()
+        self.controller._epochs[self.sid] = 1
+        scope, generation = self.source.current_scope(self.sid)
+        scheduler = StoreDispatchScheduler(clock=lambda: self.now)
+        scheduler.arm(scope, generation)
+        order = []
+        self.source.baseline.connect(lambda sid, token, value:
+            (order.append("baseline"), scheduler.install_baseline(value)))
+        self.source.event.connect(lambda sid, token, value:
+            (order.append("event"), scheduler.observe(value)))
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.assertEqual(order, [])
+        self.respond("start")
+        self.assertEqual(order, ["baseline"])
+        self.source.tick()
+        self.respond("poll", last_sequence=12, events=[self.event_row("b2", 12, "B"), self.event_row("a1", 11)])
+        self.assertEqual(order, ["baseline", "event", "event"])
+        self.assertEqual(scheduler.metadata(scope)["queued"], 2)
+        for sid, token, event in self.events:
+            self.assertEqual((sid, token), (self.sid, self.token))
+            self.assertEqual(event_delivery_contract(event), "owned_store_sdk_delivery_v3")
+            self.assertEqual((event.history, event.automated_source, event.suppressed), (None, None, None))
+            self.assertFalse(event.realtime_verified)
+        self.controller.set_enabled.assert_not_called()
+
+    def test_invalid_batch_is_atomic_and_cannot_publish_partial_qualified_events(self):
+        self.start()
+        self.source.tick()
+        bad = self.event_row("foreign", 12)
+        bad["shop_id"] = "foreign-shop"
+        self.respond("poll", last_sequence=12, events=[self.event_row(), bad])
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.source.metadata(self.sid)["phase"], "BLOCKED")
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        self.assertFalse(self.source.metadata(self.sid)["cleanup_done"])
+        self.assertEqual(self.page.calls[-1][0], "stop")
+        self.assertIsNone(self.source.capability(self.sid))
+
+    def test_unverified_ack_cannot_baseline_or_recover_without_cleanup(self):
+        self.preflight()
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start", handle_verified=False)
+        self.assertEqual(self.baselines, [])
+        self.assertFalse(self.source.start(self.sid, object()))
+        self.assertFalse(self.source.dispose())
+        self.respond("stop")
+        self.assertTrue(self.source.dispose())
+        self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
+
+    def test_stop_drops_late_poll_and_reentrant_stop_does_not_erase_cleanup_request(self):
+        self.start()
+        self.source.tick()
+        late = self.page.calls[-1]
+        self.source.status.connect(lambda sid, token, kind: self.source.stop(sid, token) if kind == "STOPPED" else None)
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.assertEqual(sum(c[0] == "stop" for c in self.page.calls), 1)
+        late[2](self.result(late, last_sequence=11, events=[self.event_row()]))
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.source.metadata(self.sid)["cleanup_done"])
+        self.respond("stop", account_verified=False, source_verified=False)
+        self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
+
+    def test_timeout_then_late_ack_cannot_arm_or_override_terminal_cleanup(self):
+        self.preflight()
+        self.source.start(self.sid, self.token)
+        late = self.page.calls[-1]
+        # Expire by passing the request budget instead of a fixed number: the
+        # budget was widened from 8s to 20s because a loaded host stalls the
+        # page for 14s, and a hard-coded advance silently stopped expiring.
+        self.now += self.source.timeout + 1
+        late[2](self.result(late))
+        self.assertEqual(self.baselines, [])
+        self.assertEqual(self.page.calls[-1][0], "stop")
+        self.respond("stop")
+        late[2](self.result(late))
+        self.assertEqual(self.source.metadata(self.sid)["phase"], "BLOCKED")
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
+        self.assertEqual(self.baselines, [])
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.source.start(self.sid, object()))
+
+    def test_first_timeout_boundary_is_logged_before_cleanup_replaces_public_state(self):
+        self.start()
+        self.source._trace = Mock()
+        self.source.tick()
+        # Expire by passing the request budget instead of a fixed number: the
+        # budget was widened from 8s to 20s because a loaded host stalls the
+        # page for 14s, and a hard-coded advance silently stopped expiring.
+        self.now += self.source.timeout + 1
+        self.source.tick()
+        self.assertIn(unittest.mock.call(self.sid, 'REQUEST_FAILED', ' action=poll expired=True'),
+                      self.source._trace.call_args_list)
+        self.assertIn(unittest.mock.call(self.sid, 'RUN_RETIRED', ' cause=RECEIVE_RESULT_UNVERIFIED'),
+                      self.source._trace.call_args_list)
+
+    def test_scope_change_after_start_ack_marks_receive_uncertain(self):
+        # The guard above is narrow on purpose: once the subscription was
+        # acknowledged, the page may already have consumed a batch, so retiring
+        # it without a confirmed cleanup stays a receive ambiguity.
+        from ui import reception_store_source as source_module
+        for name in ("_PROCESS_RECEIVE_UNVERIFIED_SESSIONS", "_PROCESS_RECEIVE_UNVERIFIED_SHOPS"):
+            guard = patch.object(source_module, name, set())
+            guard.start(); self.addCleanup(guard.stop)
+        self.start()
+        ctx = self.source._contexts[self.sid]
+        self.assertTrue(ctx.run.acknowledged)
+        self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+
+    def test_rejected_response_trace_exports_only_known_validation_codes(self):
+        self.start()
+        self.source._trace = Mock()
+        self.source.tick()
+        self.respond('poll', diagnostics=['private customer text'])
+        detail = repr(self.source._trace.call_args_list)
+        self.assertIn('native_source_result_unverified', detail)
+        self.assertNotIn('private customer text', detail)
+
+    def test_registry_revocation_and_same_page_load_cannot_accept_old_private_frame(self):
+        self.start()
+        self.source.tick()
+        late = self.page.calls[-1]
+        with unittest.mock.patch.object(self.registry, "get", return_value={**self.record, "identity_verified": False}):
+            late[2](self.result(late, last_sequence=11, events=[self.event_row()]))
+        self.assertEqual(self.events, [])
+        self.respond("stop")
+        self.source.tick()
+        self.respond("preflight")
+        self.source.start(self.sid, object())
+        next_ack = self.page.calls[-1]
+        self.view.loadStarted.emit()
+        next_ack[2](self.result(next_ack))
+        self.assertEqual(len(self.baselines), 1)
+        self.assertEqual(self.events, [])
+
+    def test_epoch_or_profile_replacement_before_callback_retires_same_url_run(self):
+        self.start()
+        self.source.tick()
+        self.controller._epochs[self.sid] += 1
+        self.respond("poll", last_sequence=11, events=[self.event_row()])
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.page.calls[-1][0], "stop")
+        self.respond("stop")
+        self.source.tick()
+        self.respond("preflight")
+        self.source.start(self.sid, object())
+        self.browser.profile = SimpleNamespace(persistentStoragePath=lambda: self.record["profile_dir"])
+        self.respond("start")
+        self.assertEqual(len(self.baselines), 1)
+        self.assertEqual(self.events, [])
+
+    def test_cleanup_failure_is_terminal_unconfirmed_and_never_restarts(self):
+        self.start()
+        self.assertFalse(self.source.dispose())
+        self.respond("stop", status="ERROR", cleanup_verified=False)
+        self.assertTrue(self.source.dispose())
+        state = self.source.metadata(self.sid)
+        self.assertTrue(state["cleanup_done"])
+        self.assertFalse(state["cleanup_confirmed"])
+        self.assertTrue(state["receive_result_unverified"])
+        self.assertEqual(state["reason"], "RECEIVE_RESULT_UNVERIFIED")
+        self.assertFalse(self.source.start(self.sid, object()))
+
+    def test_confirmed_off_then_preflight_requires_explicit_new_on_and_ignores_old_tokens(self):
+        self.start()
+        old_start = next(c for c in self.page.calls if c[0] == "start")
+        old_scope, old_generation = self.source.current_scope(self.sid)
+        self.source.tick()
+        old_poll = self.page.calls[-1]
+        # A poll left in flight on stop is receive-unknown and cannot rearm.
+        # Finish a validated empty poll to test the clean-stop path instead.
+        self.respond("poll")
+        self.source.stop(self.sid, self.token)
+        self.respond("stop")
+        self.source.tick()
+        self.respond("preflight")
+        new_scope, new_generation = self.source.current_scope(self.sid)
+        self.assertGreater(new_generation, old_generation)
+        self.assertNotEqual(new_scope.connection_epoch, old_scope.connection_epoch)
+        self.assertEqual(sum(c[0] == "start" for c in self.page.calls), 1)
+        new_token = object()
+        self.assertTrue(self.source.start(self.sid, new_token))
+        self.respond("start")
+        self.assertEqual(sum(c[0] == "start" for c in self.page.calls), 2)
+        self.assertNotEqual(old_start[1]["ownerToken"], self.page.calls[-1][1]["ownerToken"])
+        old_start[2](self.result(old_start))
+        old_poll[2](self.result(old_poll, last_sequence=11, events=[self.event_row()]))
+        self.assertEqual([row[1] for row in self.baselines], [self.token, new_token])
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.source.stop(self.sid, self.token))
+        self.source.tick()
+        self.respond("poll", last_sequence=11, events=[self.event_row()])
+        self.assertEqual(len(self.events), 1)
+        self.assertIs(self.events[0][1], new_token)
+        self.assertEqual(sum(c[0] == "start" for c in self.page.calls), 2)
+
+    def test_stopping_with_inflight_poll_never_rearms_after_cleanup(self):
+        self.start()
+        self.source.tick()
+        old_poll = self.page.calls[-1]
+        self.assertEqual(old_poll[0], "poll")
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        self.assertEqual(sum(call[0] == "stop" for call in self.page.calls), 1)
+        self.respond("stop")
+        self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
+        old_poll[2](self.result(old_poll, last_sequence=11, events=[self.event_row()]))
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
+        self.assertEqual(sum(call[0] == "stop" for call in self.page.calls), 1)
+        self.assertFalse(self.source.start(self.sid, object()))
+        with self.assertRaises(ValueError):
+            self.source.current_scope(self.sid)
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+
+    def test_cleanup_timeout_does_not_claim_unsubscribe_and_allows_final_page_destruction(self):
+        self.start()
+        self.assertFalse(self.source.dispose())
+        # Expire by passing the request budget instead of a fixed number: the
+        # budget was widened from 8s to 20s because a loaded host stalls the
+        # page for 14s, and a hard-coded advance silently stopped expiring.
+        self.now += self.source.timeout + 1
+        self.source.tick()
+        self.assertTrue(self.source.dispose())
+        self.assertFalse(self.source.metadata(self.sid)["cleanup_confirmed"])
+        self.respond("stop")  # old callback cannot upgrade the timed-out result
+        self.assertFalse(self.source.metadata(self.sid)["cleanup_confirmed"])
+
+    def test_baseline_synchronous_pause_and_dispose_reentry_never_emit_ready_or_events(self):
+        self.preflight()
+        self.source.baseline.connect(lambda sid, token, value: self.source.dispose())
+        self.source.start(self.sid, self.token)
+        self.respond("start")
+        self.assertFalse(any(kind == "READY" for _, _, kind in self.statuses))
+        self.assertFalse(self.source.start(self.sid, object()))
+        self.respond("stop")
+        self.assertEqual(self.source.metadata(self.sid)["phase"], "STOPPED")
+
+    def test_normal_poll_reuses_same_handle_cut_and_lease_no_resubscription_or_raw_metadata(self):
+        self.start()
+        for _ in range(2):
+            self.source.tick()
+            self.respond("poll", pending_count=1, diagnostics=["INGRESS_JOIN_PENDING"])
+        self.assertEqual([c[0] for c in self.page.calls], ["preflight", "start", "poll", "poll"])
+        self.assertEqual({c[1]["ownerToken"] for c in self.page.calls}, {self.page.calls[0][1]["ownerToken"]})
+        self.assertTrue(all(c[1]["durationMs"] == 30000 for c in self.page.calls))
+        metadata = json.dumps(self.source.metadata(self.sid))
+        for private in (self.sid, "official-shop", "official-operator", "1234567.5", self.page.calls[0][1]["ownerToken"], "https://"):
+            self.assertNotIn(private, metadata)
+        self.assertEqual(len(self.baselines), 1)
+
+    def test_expired_or_unknown_sequence_conflict_never_restarts_or_emits_second_partial_batch(self):
+        self.start()
+        self.source.tick()
+        self.respond("poll", last_sequence=11, events=[self.event_row()])
+        self.assertEqual(len(self.events), 1)
+        self.source.tick()
+        self.respond("poll", last_sequence=11, events=[self.event_row("different-id")])
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.page.calls[-1][0], "stop")
+
+    def test_builder_projects_unknown_members_and_diagnostics_before_private_bridge(self):
+        script = build_source_script("preflight", "shop", "operator", "a" * 32,
+            reader_source="function(){return null;}", account_script="({})")
+        self.assertIn("cfg.documentEpoch=String(performance.timeOrigin)", script)
+        self.assertIn("getOwnPropertyDescriptor", script)
+        self.assertIn("'INGRESS_READ_FAILED'", script)
+        self.assertNotIn("JSON.stringify(r)", script)
+        with self.assertRaises(ValueError):
+            build_source_script("start", "shop", "operator", "a" * 32)
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for actual producer/bridge fixture")
+    def test_actual_js_producer_projection_and_qt_actor_deliver_only_v3_private_refs(self):
+        from tests.test_reception_douyin_native_ingress import HARNESS, SOURCE
+        self.source.start_preflight()
+        self.source.tick()
+        cfg = self.page.calls[-1][1]
+        # The producer receives an unknown private member; the real bridge
+        # must discard it before IPC, even though its own payload is private.
+        wrapped = "function(action,cfg,readAccount){const r=(" + SOURCE + ")(action,cfg,readAccount);" \
+            "r.unknown_private='PRIVATE_BRIDGE_FIELD';for(const e of r.events)e.unknown_private='PRIVATE_EVENT_FIELD';return r;}"
+        scripts = {action: build_source_script(action, self.record["shop_id"], self.record["user_id"],
+            cfg["ownerToken"], None if action == "preflight" else "1700000000000",
+            reader_source=wrapped, account_script="account()") for action in ("preflight", "start", "poll", "stop")}
+        harness = HARNESS.replace("const run=eval(p.source),results=[];",
+            "const run=(action,_cfg,_account)=>eval(p.scripts[action]),results=[];")
+        harness = harness.replace("const shop='OFFICIAL_SHOP',operator='OFFICIAL_OPERATOR'",
+            "const shop=" + json.dumps(self.record["shop_id"]) + ",operator=" + json.dumps(self.record["user_id"]))
+        result = subprocess.run([shutil.which("node"), "-e", harness], input=json.dumps({"scripts": scripts,
+            "steps": [{"action": "preflight"}, {"action": "start"}, {"kind": "callback"},
+                {"kind": "model"}, {"action": "poll"}, {"action": "stop"}]}),
+            capture_output=True, encoding="utf-8", timeout=15, check=True)
+        self.assertNotIn("PRIVATE_", result.stdout)
+        data = json.loads(result.stdout)
+        self.assertEqual((data["getters"], data["business"], data["subscribeCalls"], data["unsubscribeCalls"]), (0, 0, 1, 1))
+        self.page.calls[-1][2](data["results"][0])
+        self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_V3)
+        self.source.start(self.sid, self.token)
+        self.page.calls[-1][2](data["results"][1])
+        self.source.tick()
+        self.page.calls[-1][2](data["results"][2])
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0][2].message.message_id, "OFFICIAL_MESSAGE_NEW")
+        self.assertIsNone(self.events[0][2].history)
+        self.assertIsNone(self.events[0][2].automated_source)
+        self.source.stop(self.sid, self.token)
+        self.page.calls[-1][2](data["results"][3])
+        self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
+        self.controller.set_enabled.assert_not_called()
+
+    def test_expired_listener_and_malformed_strict_flags_cannot_silently_resubscribe(self):
+        self.start()
+        self.source.tick()
+        self.respond("poll", status="EXPIRED", active=False, cleanup_reason="expired", cleanup_verified=True)
+        self.assertEqual(len(self.baselines), 1)
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.page.calls[-1][0], "stop")
+        self.assertEqual(sum(c[0] == "start" for c in self.page.calls), 1)
+        self.respond("stop")
+        self.source.tick()
+        self.respond("preflight", account_verified=1)
+        self.assertIsNone(self.source.capability(self.sid))
+        self.assertEqual(sum(c[0] == "start" for c in self.page.calls), 1)
+
+
+class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
+    """Pinduoduo embedded-page delivery: same lifecycle, PDD contract/source."""
+
+    def test_pdd_release_requires_stop_ack_and_never_restarts(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.assertFalse(self.source.release_session(self.sid))
+        self.respond("stop")
+        self.assertTrue(self.source.release_session(self.sid))
+        self.now += 60
+        count = len(self.page.calls)
+        self.source.tick()
+        self.assertEqual(len(self.page.calls), count)
+        self.assertIsNone(self.source.capability(self.sid))
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["native-source-tests"])
+
+    def setUp(self):
+        from ui import reception_store_source as source_module
+        for name in ("_PROCESS_RECEIVE_UNVERIFIED_SESSIONS", "_PROCESS_RECEIVE_UNVERIFIED_SHOPS"):
+            patcher = patch.object(source_module, name, set())
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.folder = tempfile.TemporaryDirectory()
+        self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
+        record = self.registry.create("pinduoduo", "Synthetic pdd store")
+        self.sid = record["session_id"]
+        self.registry.bind_verified_identity(self.sid, {"success": True, "platform": "pinduoduo",
+            "shop_id": "348438542", "user_id": "185083077"})
+        self.record = self.registry.get(self.sid)
+        self.profile = SimpleNamespace(persistentStoragePath=lambda: self.record["profile_dir"])
+        self.page = Page(self.profile)
+        self.view = View(self.page)
+        self.view.current_url = "https://mms.pinduoduo.com/chat-merchant/index.html#/"
+        self.browser = SimpleNamespace(profile=self.profile, view=self.view, session=self.record,
+            current_route_kind="chat_url", _disposed=False)
+        self.host = QWidget()
+        self.host._disposed = self.host._host_lock_failed = False
+        self.host._host_lock = SimpleNamespace(isLocked=lambda: True)
+        self.host.registry, self.host.browsers = self.registry, {self.sid: self.browser}
+        self.host.page_states = {self.sid: ("ready", "")}
+        self.host.account_states = {self.sid: "verified"}
+        self.host._identity_epochs = {self.sid: 1}
+        self.controller = SimpleNamespace(host=self.host, _epochs={self.sid: 0}, is_enabled=lambda sid: False,
+            set_enabled=Mock())
+        self.now = 1000.0
+        # Injected reader/account override both platforms; the per-platform
+        # reader JS/account expression defaults are exercised by the node test.
+        self.source = OwnedNativeStoreSource(self.host, clock=lambda: self.now, platforms=("pinduoduo",),
+            reader_source="function(action,cfg,readAccount){return null;}", account_script="({})")
+        self.source.bind_controller(self.controller)
+        self.baselines, self.events, self.statuses = [], [], []
+        self.source.baseline.connect(lambda *args: self.baselines.append(args))
+        self.source.event.connect(lambda *args: self.events.append(args))
+        self.source.status.connect(lambda *args: self.statuses.append(args))
+        self.token = object()
+
+    def tearDown(self):
+        self.source.dispose()
+        pending = self.source._pending.get(self.sid)
+        if pending is not None and pending.action == "stop":
+            self.respond("stop")
+        self.host._disposed = True
+        self.host.close()
+        self.host.deleteLater()
+        self.app.processEvents()
+        self.folder.cleanup()
+
+    def result(self, call, **changes):
+        action, cfg = call[:2]
+        subscribed = action in {"start", "poll", "stop"}
+        raw = {"schema_version": 1, "platform": "pinduoduo", "source": "pdd_native_delivery",
+            "delivery_contract": PDD_NATIVE_DELIVERY_CONTRACT, "private_payload": True, "readonly": True,
+            "text_exported": False, "can_send": False, "action": action,
+            "status": {"preflight": "READY", "start": "STARTED", "poll": "ACTIVE", "stop": "STOPPED"}[action],
+            "owner_token": cfg["ownerToken"], "document_epoch": cfg["documentEpoch"] or "1234567.5",
+            "account_verified": True, "source_verified": True, "document_matches": True,
+            "subscription_installed": subscribed, "handle_verified": subscribed,
+            "unsubscribe_called": action == "stop", "cleanup_verified": action == "stop",
+            "start_acknowledged": subscribed, "loaded_id_exclusion_verified": subscribed,
+            "loaded_id_count": 3 if subscribed else 0,
+            "registration_cut": 10 if subscribed else None, "last_sequence": 10 if subscribed else 0,
+            "pending_count": 0, "events": [], "diagnostics": [],
+            "active": action in {"start", "poll"}, "cleanup_reason": "explicit_stop" if action == "stop" else
+                "none" if subscribed else "not_started"}
+        raw.update(changes)
+        return raw
+
+    def respond(self, action, **changes):
+        call = next(c for c in reversed(self.page.calls) if c[0] == action)
+        raw = self.result(call, **changes)
+        call[2](raw)
+        return raw
+
+    def event_row(self, message="new-a", sequence=11, buyer="A"):
+        return {"shop_id": self.record["shop_id"], "buyer_id": "buyer-" + buyer,
+            "conversation_id": "conversation-" + buyer, "message_id": message, "seq": sequence}
+
+    def test_activity_hold_released_once_on_result_and_timeout(self):
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                release = Mock()
+                with patch('ui.reception_native_input.hold_owned_page_active', return_value=release) as hold:
+                    self.source.start_preflight()
+                    self.source.tick()
+                    request = self.source._pending[self.sid]
+                    hold.assert_called_once_with(self.page)
+                    if expired:
+                        self.now = request.deadline + 1
+                        self.source._expire_request(self.sid, request)
+                    else:
+                        self.respond('preflight')
+                    self.source._drop_request(self.sid, request)
+                    release.assert_called_once_with()
+                # Retire the successful preflight so the next iteration owns
+                # a distinct request; no platform operation is performed.
+                ctx = self.source._contexts.get(self.sid)
+                if ctx is not None:
+                    self.source._retire(self.sid, ctx, 'STOP_REQUESTED')
+
+    def test_preflight_is_readonly_and_exposes_pdd_capability(self):
+        self.assertIsNone(self.source.capability(self.sid))
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_PDD)
+        self.assertEqual(self.baselines + self.events + self.statuses, [])
+
+    def test_scope_changed_unconfirmed_stop_stays_blocked_after_cooldown(self):
+        # A later preflight cannot prove that a failed stop retained every
+        # message; keep the receive warning even after the cooldown.
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.assertEqual(self.source.metadata(self.sid)["phase"], "ACTIVE")
+        # The page identity epoch advances 1 -> 2 (the SCOPE_CHANGED trace).
+        self.host._identity_epochs[self.sid] = 2
+        self.source.tick()
+        self.assertEqual(self.source.metadata(self.sid)["phase"], "BLOCKED")
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        self.respond("stop", status="ERROR", cleanup_verified=False)
+        state = self.source.metadata(self.sid)
+        self.assertEqual(state["reason"], "RECEIVE_RESULT_UNVERIFIED")
+        self.assertTrue(state["receive_result_unverified"])
+        self.assertTrue(self.source._contexts[self.sid].retire_reason, "SCOPE_CHANGED")
+        # Before the cooldown the blocked context is kept (no rebuild yet).
+        self.source.tick()
+        self.assertTrue(self.sid in self.source._contexts)
+        # Cooldown and a fresh tick must not silently clear the warning.
+        self.now += 6.0
+        self.source.tick()
+        self.source.tick()
+        self.assertIsNone(self.source.capability(self.sid))
+        self.assertEqual(self.source.metadata(self.sid)["phase"], "BLOCKED")
+        self.assertEqual(self.source.metadata(self.sid)["reason"], "RECEIVE_RESULT_UNVERIFIED")
+        self.assertFalse(self.source.start(self.sid, object()))
+
+    def test_start_baseline_and_poll_events_use_pdd_contract(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        scope, generation = self.source.current_scope(self.sid)
+        scheduler = StoreDispatchScheduler(clock=lambda: self.now)
+        scheduler.arm(scope, generation)
+        self.source.baseline.connect(lambda sid, token, value: scheduler.install_baseline(value))
+        self.source.event.connect(lambda sid, token, value: scheduler.observe(value))
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.assertEqual(len(self.baselines), 1)
+        self.assertEqual(self.baselines[0][2].delivery_contract, PDD_NATIVE_DELIVERY_CONTRACT)
+        self.source.tick()
+        self.respond("poll", last_sequence=12, events=[self.event_row("b2", 12, "B")])
+        self.assertEqual(len(self.events), 1)
+        sid, token, event = self.events[0]
+        self.assertEqual(event.source, PDD_NATIVE_EVENT_SOURCE)
+        self.assertEqual(event.delivery_contract, PDD_NATIVE_DELIVERY_CONTRACT)
+        self.assertFalse(event.sdk_delivery_verified)
+        self.assertTrue(event.protocol_buyer_verified)
+        self.assertTrue(event.loaded_id_exclusion_verified)
+        self.assertEqual(event_delivery_contract(event), PDD_NATIVE_DELIVERY_CONTRACT)
+        self.assertEqual(scheduler.metadata(scope)["queued"], 1)
+
+    def test_wrong_raw_source_is_rejected(self):
+        self.source.start_preflight()
+        self.source.tick()
+        # A reader that returns the douyin source on a pinduoduo session fails
+        # _parse internally and retires the context (no exception escapes).
+        self.respond("preflight", source="native_sdk_new_delivery")
+        self.assertIsNone(self.source.capability(self.sid))
+
+    def test_cleanup_can_recover_without_clearing_receive_unknown(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.assertEqual(len(self.baselines), 1)
+        # Transient page fault: the identity epoch advances -> owned mismatch
+        # -> retire; the page then does not answer the stop (cleanup unconfirmed).
+        self.host._identity_epochs[self.sid] = 2
+        self.source.tick()
+        self.respond("stop", cleanup_verified=False)
+        self.assertIn(self.sid, self.source._blocked)
+        self.assertEqual(self.source.states[self.sid]["phase"], "STOPPED")
+        self.assertEqual(self.source.states[self.sid]["reason"], "CLEANUP_UNCONFIRMED")
+        self.assertIsNone(self.source.capability(self.sid))
+        # A successful cleanup can unblock the page, but cannot prove that
+        # messages were not lost while the old page scope changed.
+        self.now += 10.0
+        self.source.tick()
+        self.respond("stop")
+        self.now += 10.0
+        self.source.tick()
+        self.assertNotIn(self.sid, self.source._blocked)
+        # A fresh context was rebuilt in the same tick (old run cleared);
+        # preflight re-arms it to READY and restores the capability.
+        ctx = self.source._contexts.get(self.sid)
+        self.assertIsNotNone(ctx)
+        self.assertIsNone(ctx.run)
+        self.respond("preflight")
+        self.assertIsNone(self.source.capability(self.sid))
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        self.assertEqual(self.source.metadata(self.sid)["reason"], "RECEIVE_RESULT_UNVERIFIED")
+        self.assertFalse(self.source.start(self.sid, object()))
+
+
+if __name__ == "__main__":
+    unittest.main()

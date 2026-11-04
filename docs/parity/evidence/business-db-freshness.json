@@ -1,0 +1,17 @@
+{
+  "message_inbox": {
+    "latest_created_at": "2026-10-25 14:15:13.866383",
+    "rows_created_on_20261026": 0
+  },
+  "chat_records": {
+    "latest_created_at": "2026-10-26 03:41:21.345138",
+    "rows_created_on_20261026": 128
+  },
+  "decision_events": {
+    "latest_created_at": "2026-10-21 15:54:47.205135",
+    "rows_created_on_20261026": 0
+  },
+  "customer_service_knowledge": {
+    "latest_created_at": "2026-10-21 15:57:10.854691"
+  }
+}

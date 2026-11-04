@@ -82,5 +82,5 @@ def search_knowledge(params: SearchKnowledgeParams) -> str:
         goods_id=params.goods_id,
         search_scope="product",
     )
-    formatted = knowledge_service.format_search_result(product_result)
+    formatted = knowledge_service.format_search_result(product_result, query=params.query)
     return sanitize_formatted_knowledge(formatted)

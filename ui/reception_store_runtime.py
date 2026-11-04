@@ -1,0 +1,710 @@
+"""Default-off owner-thread orchestration of proven store inputs.
+
+MainWindow explicitly installs this pipeline through
+ui.reception_store_factory.create_store_reception_bundle. Construction remains
+off: source preflight does not subscribe or arm replies. The production V3
+source is ui.reception_store_source with core/reception_douyin_native_ingress.js;
+owned focus is ui.reception_store_focus with core/reception_douyin_focus.js.
+The source must explicitly prove its entire capability contract; cached IDs or
+unverified prototype streams cannot enable it. This layer never manufactures
+or modifies message/cohort/focus proof fields.
+
+Injected source contract:
+  capability(sid) -> exact SOURCE_CAPABILITY, SOURCE_CAPABILITY_V2 or
+                     SOURCE_CAPABILITY_V3, SOURCE_CAPABILITY_CDP_V4 or
+                     SOURCE_CAPABILITY_CDP_BINARY_V5 or SOURCE_CAPABILITY_CDP_DUAL_V6 below
+  current_scope(sid) -> (OwnedIngressScope, positive observer generation)
+  start(sid, run_token) -> True; stop(sid, run_token) -> any
+  Qt signals baseline/event/status(sid, run_token, payload)
+The opaque run_token identifies a local lifecycle, never message freshness.
+Every emission must retain its originating token, including after stop.
+V2 names a verified nonreplaying registration cut; it explicitly does not claim
+a complete historical cohort. All message qualification remains mandatory.
+
+Injected focus contract:
+  focus(StoreFocusRequest, callback) -> None/True (False rejects)
+  cancel(StoreFocusRequest) -> any
+  optional set_enabled(sid, bool): enable must return exact True; disable is
+  revocation and its return value is ignored. Older injected fakes without this
+  method retain the existing contract. No source qualification is inferred.
+  callback(StoreFocusProof) runs on this object's owner/UI thread.
+The scope's document_epoch is the production controller's complete page_epoch
+(controller epoch prefix plus verified renderer epoch); connection proof is
+independently supplied by the source. No navigation/login/registry write lives
+in this module. Existing production controller/engine/transport own all sends.
+
+V3 explicitly means a newly observed SDK MessageReceive delivery after the
+listener registration cut, possibly an offline/reconnect redelivery. It is not
+a creation-after-enable timestamp or certification that the buyer is human.
+Its merchant-echo/system exclusion must not be renamed into the old nonbot or
+business-history proofs. All source qualification remains independently owned.
+V4 separately means an owned-page CDP text frame after its registration cut,
+with loaded IDs excluded and a verified current-model association. It does not
+claim an SDK callback, server creation time or classification of other history.
+V5 is a separate binary-only contract with those same bounded semantics. Its
+official message ID must be independently proven by the owned current model;
+no SDK/V4 marker or client ID substitutes for that proof.
+V6 explicitly accepts text or binary frames from one held transport and cut;
+the source independently proves each format, and shared official IDs dedupe.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import time
+
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+
+from core.reception_ingress import _scope_reason
+from core.reception_store_dispatch import (StoreCohort, StoreInboundEvent, StoreFocusFailure,
+    SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT,
+    CDP_DUAL_DELIVERY_CONTRACT, PDD_NATIVE_DELIVERY_CONTRACT, event_delivery_contract)
+from ui.reception_store_production import StoreProductionNativeAutoReplyController
+from ui.reception_auto_reply import store_enable_guard_reason, effective_session
+from ui.store_trace import store_trace
+
+
+SOURCE_CAPABILITY = {
+    "schema_version": 1, "contract": "owned_store_realtime_v1", "verified": True,
+    "realtime_inbound": True, "complete_cohort": True, "buyer_direction": True,
+    "buyer_association": True, "history_classified": True, "automation_classified": True,
+    "generation_bound": True, "stoppable": True,
+}
+SOURCE_CAPABILITY_V2 = {**SOURCE_CAPABILITY, "contract": "owned_store_realtime_v2",
+                        "complete_cohort": False, "nonreplaying_registration_cut": True}
+SOURCE_CAPABILITY_V3 = {
+    "schema_version": 1, "contract": SDK_DELIVERY_CONTRACT, "verified": True,
+    "delivery_origin": "sdk_message_receive", "history_semantics": "not_cache_pull_upsert",
+    "freshness_semantics": "callback_after_registration",
+    "automation_semantics": "exclude_merchant_echo_system", "complete_cohort": False,
+    "nonreplaying_registration_cut": True, "identity_verified": True, "buyer_association": True,
+    "generation_bound": True, "stoppable": True, "loaded_id_exclusion": True, "protocol_buyer": True,
+}
+SOURCE_CAPABILITY_CDP_V4 = {
+    "schema_version": 1, "contract": CDP_DELIVERY_CONTRACT, "verified": True,
+    "delivery_origin": "owned_cdp_websocket_text", "freshness_semantics": "frame_after_registration",
+    "history_semantics": "loaded_ids_excluded_other_history_unknown",
+    "automation_semantics": "protocol_buyer_excludes_merchant_echo_system",
+    "complete_cohort": False, "nonreplaying_registration_cut": True,
+    "identity_verified": True, "buyer_association": True, "generation_bound": True,
+    "stoppable": True, "loaded_id_exclusion": True, "protocol_buyer": True,
+}
+SOURCE_CAPABILITY_CDP_BINARY_V5 = {
+    **SOURCE_CAPABILITY_CDP_V4,
+    "contract": CDP_BINARY_DELIVERY_CONTRACT,
+    "delivery_origin": "owned_cdp_websocket_binary",
+}
+SOURCE_CAPABILITY_CDP_DUAL_V6 = {
+    **SOURCE_CAPABILITY_CDP_V4,
+    "contract": CDP_DUAL_DELIVERY_CONTRACT,
+    "delivery_origin": "owned_cdp_websocket_text_or_binary",
+}
+# Embedded-page Pinduoduo delivery: same registration-cut admission semantics as
+# the SDK contract, but the proof is the owned merchant page's DOM stream rather
+# than an SDK MessageReceive callback.
+SOURCE_CAPABILITY_PDD = {
+    "schema_version": 1, "contract": PDD_NATIVE_DELIVERY_CONTRACT, "verified": True,
+    "delivery_origin": "pdd_native_delivery", "history_semantics": "not_cache_pull_upsert",
+    "freshness_semantics": "callback_after_registration",
+    "automation_semantics": "exclude_merchant_echo_system", "complete_cohort": False,
+    "nonreplaying_registration_cut": True, "identity_verified": True, "buyer_association": True,
+    "generation_bound": True, "stoppable": True, "loaded_id_exclusion": True, "protocol_buyer": True,
+}
+_SOURCE_STATUSES = frozenset({"READY", "PAUSED", "STOPPED", "ERROR", "DISCONNECTED",
+                             "SCOPE_CHANGED", "UNVERIFIED"})
+FOCUS_REJECTION_REASONS = frozenset({"EXPIRED", "FOCUS_UNVERIFIED", "ACCOUNT_UNVERIFIED",
+    "SCOPE_CHANGED", "MANUAL_INTERVENTION", "FOCUS_CHANGED", "FOCUS_REJECTION_UNREPORTED"})
+
+
+@dataclass(repr=False)
+class _Run:
+    sid: str
+    scope: object
+    generation: int
+    token: object
+    held: tuple
+    enabled: bool = True
+    phase: str = "STARTING"
+    reason: str = "EXPLICIT_ENABLE"
+    source_started: bool = False
+    focus: object = None
+    expired_focus: object = None
+    cleanup_ok: bool = True
+    last_focus_rejection: str | None = None
+    last_recheck_failure: str | None = None
+
+
+class StoreReceptionRuntime(QObject):
+    status_changed = pyqtSignal(str, object)
+
+    def __init__(self, host, *, scheduler, controller, source, focus_adapter,
+                 clock=time.monotonic, autostart=True, max_sessions=16):
+        super().__init__(host)
+        if (type(controller) is not StoreProductionNativeAutoReplyController
+                or controller.host is not host or controller.scheduler is not scheduler):
+            raise ValueError("owned_store_production_controller_required")
+        if type(max_sessions) is not int or not 1 <= max_sessions <= 256:
+            raise ValueError("bounded_store_runtime_required")
+        for method in ("capability", "current_scope", "start", "stop"):
+            if not callable(getattr(source, method, None)):
+                raise ValueError("store_source_contract_required")
+        for signal in ("baseline", "event", "status"):
+            if not callable(getattr(getattr(source, signal, None), "connect", None)):
+                raise ValueError("store_source_signals_required")
+        if not all(callable(getattr(focus_adapter, method, None)) for method in ("focus", "cancel")):
+            raise ValueError("store_focus_adapter_required")
+        self.host, self.scheduler, self.controller = host, scheduler, controller
+        self.source, self.focus_adapter, self.clock = source, focus_adapter, clock
+        self.max_sessions, self._runs, self._disposed, self._cursor = max_sessions, {}, False, 0
+        self._starting, self._pausing = set(), set()
+        self.pending_scanner = None
+        source.baseline.connect(self._baseline)
+        source.event.connect(self._event)
+        source.status.connect(self._source_status)
+        controller.status_changed.connect(self._controller_status)
+        self.timer = QTimer(self)
+        self.timer.setInterval(250)
+        self.timer.timeout.connect(self.tick)
+        if autostart:
+            self.timer.start()
+
+    def _assert_ui(self):
+        if QThread.currentThread() != self.thread():
+            raise RuntimeError("store_runtime_owner_thread_required")
+
+    def _source_contract(self, sid):
+        value = self.source.capability(sid)
+        for expected, kind, delivery in ((SOURCE_CAPABILITY, "complete_store_cohort", ""),
+                               (SOURCE_CAPABILITY_V2, "nonreplaying_registration_cut", ""),
+                               (SOURCE_CAPABILITY_V3, "nonreplaying_registration_cut", SDK_DELIVERY_CONTRACT),
+                               (SOURCE_CAPABILITY_PDD, "nonreplaying_registration_cut", PDD_NATIVE_DELIVERY_CONTRACT),
+                               (SOURCE_CAPABILITY_CDP_V4, "nonreplaying_registration_cut", CDP_DELIVERY_CONTRACT),
+                               (SOURCE_CAPABILITY_CDP_BINARY_V5, "nonreplaying_registration_cut", CDP_BINARY_DELIVERY_CONTRACT),
+                               (SOURCE_CAPABILITY_CDP_DUAL_V6, "nonreplaying_registration_cut", CDP_DUAL_DELIVERY_CONTRACT)):
+            if (type(value) is dict and set(value) == set(expected)
+                    and all(type(value[key]) is type(item) and value[key] == item for key, item in expected.items())):
+                return expected["contract"], delivery, kind
+        return None
+
+    def _source_baseline_kind(self, sid):
+        contract = self._source_contract(sid)
+        return contract[-1] if contract is not None else None
+
+    def _capable(self, sid):
+        return self._source_baseline_kind(sid) is not None
+
+    def _focus_enabled(self, sid, enabled):
+        setter = getattr(self.focus_adapter, "set_enabled", None)
+        if setter is None:
+            return True  # Existing injected focus adapters have no arm hook.
+        if not callable(setter):
+            raise ValueError("store_focus_enable_contract_required")
+        return setter(sid, enabled)
+
+    def _capture(self, sid, *, require_epoch=True):
+        if (self._disposed or self.host._disposed or self.host._host_lock_failed
+                or getattr(self.host, "_host_lock", None) is None
+                or self.host._host_lock.isLocked() is not True):
+            raise ValueError("store_runtime_ownership_unverified")
+        source_contract = self._source_contract(sid)
+        if source_contract is None:
+            raise ValueError("store_runtime_source_unverified")
+        value = self.source.current_scope(sid)
+        if (type(value) is not tuple or len(value) != 2 or _scope_reason(value[0])
+                or type(value[1]) is not int or not 1 <= value[1] <= 2147483647):
+            raise ValueError("store_runtime_scope_unverified")
+        scope, generation = value
+        epoch = self.controller._epochs.get(sid)
+        if require_epoch and (type(epoch) is not int or not scope.document_epoch.startswith(str(epoch) + ":")):
+            raise ValueError("store_runtime_document_epoch_unverified")
+        record, browser = effective_session(self.host, self.controller.core, sid), self.host.browsers.get(sid)
+        if (scope.session_id != sid or type(record) is not dict or record.get("identity_verified") is not True
+                or (record.get("session_id"), record.get("platform"), record.get("shop_id"), record.get("user_id"))
+                != (sid, scope.platform, scope.shop_id, scope.operator_id)
+                or record.get("auto_reply_enabled") is not True or type(record.get("ai_enabled")) is not bool
+                or self.host.account_states.get(sid) != "verified"
+                or self.host.page_states.get(sid, (None,))[0] != "ready"
+                or browser is None or browser._disposed or browser.current_route_kind != "chat_url"
+                or type(browser.session) is not dict or browser.session.get("session_id") != sid
+                or browser.session.get("platform") != scope.platform):
+            raise ValueError("store_runtime_binding_unverified")
+        page, profile = browser.view.page(), browser.profile
+        if (page is None or profile is None or page.profile() is not profile
+                or browser.view.url().toString() != scope.page_url
+                or not profile.persistentStoragePath()
+                or Path(profile.persistentStoragePath()).resolve() != Path(record["profile_dir"]).resolve()
+                or self.controller.scope_provider(sid) != value):
+            raise ValueError("store_runtime_page_unverified")
+        held = (browser, page, profile, self.host._identity_epochs.get(sid, 0),
+                self.controller._epochs.get(sid), *source_contract)
+        return scope, generation, held
+
+    def _current(self, run, token=None):
+        return (not self._disposed and run.enabled and self._runs.get(run.sid) is run
+                and (token is None or token is run.token))
+
+    def _publish(self, run):
+        self.status_changed.emit(run.sid, self.metadata(run.sid))
+
+    def _recheck(self, run):
+        if not self._current(run):
+            return False
+        try:
+            current = self._capture(run.sid)
+            if current != (run.scope, run.generation, run.held):
+                raise ValueError("store_runtime_scope_changed")
+            if self.controller.is_enabled(run.sid) is not True:
+                raise ValueError("store_runtime_controller_paused")
+            return self._current(run)
+        except Exception as error:
+            known = {"store_runtime_ownership_unverified", "store_runtime_source_unverified",
+                "store_runtime_scope_unverified", "store_runtime_document_epoch_unverified",
+                "store_runtime_binding_unverified", "store_runtime_page_unverified",
+                "store_runtime_scope_changed", "store_runtime_controller_paused"}
+            code = str(error) if type(error) is ValueError else ""
+            run.last_recheck_failure = code.upper() if code in known else "STORE_RUNTIME_RECHECK_FAILED"
+            self._pause(run, "SCOPE_OR_CONTROLLER_CHANGED")
+            return False
+
+    def enable(self, sid, enabled):
+        self._assert_ui()
+        if type(enabled) is not bool:
+            raise ValueError("store_runtime_boolean_required")
+        if type(sid) is not str or not 0 < len(sid) <= 256:
+            return {"enabled": False, "phase": "OFF", "reason": "SESSION_UNVERIFIED", "ready": False, "can_send": False}
+        if self._disposed:
+            return {"enabled": False, "phase": "OFF", "reason": "DISPOSED", "ready": False, "can_send": False}
+        if not enabled:
+            self.controller._revoke_pilot(sid)
+            previous = self._runs.get(sid)
+            if previous is not None:
+                self._pause(previous, "EXPLICIT_PAUSE")
+            return self.metadata(sid)
+        if sid in self._starting or sid in self._pausing:
+            return self.metadata(sid)
+        self._starting.add(sid)
+        try:
+            return self._enable_once(sid)
+        finally:
+            self._starting.discard(sid)
+
+    def _enable_once(self, sid):
+        previous = self._runs.get(sid)
+        if previous is not None and previous.enabled:
+            return self.metadata(sid)
+        reason = store_enable_guard_reason(self.host, self.controller.core, sid)
+        if reason:
+            return {"enabled": False, "phase": "BLOCKED", "reason": reason,
+                    "ready": False, "can_send": False}
+        if previous is None and len(self._runs) >= self.max_sessions:
+            return {"enabled": False, "phase": "OFF", "reason": "SESSION_LIMIT", "ready": False, "can_send": False}
+        try:
+            # Capability/account/held-page checks precede even lifecycle bind.
+            # Binding creates no job/navigation and fixes the initial _epochs
+            # prefix before the source/controller full scope is captured.
+            self._capture(sid, require_epoch=False)
+            self.controller.bind_browser(sid, self.host.browsers[sid])
+            scope, generation, held = self._capture(sid)
+            if self.controller._pilot_active(sid):
+                allowed = {SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT,
+                           CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT}
+                if (scope.platform != "douyin" or held[-2] not in allowed
+                        or held[-1] != "nonreplaying_registration_cut"):
+                    return {"enabled": False, "phase": "BLOCKED", "reason": "PILOT_SOURCE_UNVERIFIED",
+                            "ready": False, "can_send": False}
+        except Exception:
+            return {"enabled": False, "phase": "OFF", "reason": "SOURCE_OR_SCOPE_UNVERIFIED", "ready": False, "can_send": False}
+        run = _Run(sid, scope, generation, object(), held)
+        self._runs[sid] = run
+        outcome = self.scheduler.arm(scope, generation)
+        if outcome.status != "BASELINE_PENDING":
+            reason = "SHOP_LIMIT" if outcome.status == "REJECTED" and outcome.reason == "SHOP_LIMIT" else "SCHEDULER_NOT_ARMABLE"
+            self._pause(run, reason)
+            return self.metadata(sid)
+        try:
+            self.controller.set_enabled(sid, True)
+            if not self._recheck(run):
+                return self.metadata(sid)
+            # A source may emit events or enter a nested Qt loop from start().
+            # Arm focus first, but tick must not dispatch until this exact
+            # source start has returned True and the run remains current.
+            try:
+                focus_ready = self._focus_enabled(sid, True)
+            except Exception:
+                self._pause(run, "FOCUS_ENABLE_FAILED")
+                return self.metadata(sid)
+            if not self._current(run):
+                return self.metadata(sid)
+            if focus_ready is not True:
+                self._pause(run, "FOCUS_ENABLE_REJECTED")
+                return self.metadata(sid)
+            if not self._recheck(run):
+                return self.metadata(sid)
+            # A synchronous PAUSED/ERROR/baseline/event callback must see this
+            # token, and must not be revived when start subsequently returns.
+            accepted = self.source.start(sid, run.token)
+            if not self._current(run):
+                return self.metadata(sid)
+            if accepted is not True or not self._recheck(run):
+                if self._current(run):
+                    self._pause(run, "SOURCE_START_REJECTED")
+                return self.metadata(sid)
+            state = self.scheduler.metadata(run.scope)
+            run.source_started, run.phase = True, "RUNNING"
+            run.reason = ("EVENT_QUEUED" if state["queued"] else "BASELINE_READY"
+                          if state["status"] == "READY" else "BASELINE_OR_EVENTS_PENDING")
+            self._publish(run)
+        except Exception:
+            self._pause(run, "SOURCE_START_FAILED")
+        return self.metadata(sid)
+
+    def _source_run(self, sid, token):
+        self._assert_ui()
+        if type(sid) is not str:
+            return None
+        run = self._runs.get(sid)
+        return run if run is not None and self._current(run, token) else None
+
+    def pending_context(self, sid):
+        """Current explicitly running scope for a separate unanswered read."""
+        self._assert_ui()
+        run = self._runs.get(sid)
+        if (self.controller._pilot_active(sid) or run is None or not self._current(run) or run.phase != "RUNNING" or run.source_started is not True
+                or run.scope.platform != "douyin"
+                or run.held[-2] not in {CDP_DUAL_DELIVERY_CONTRACT, SDK_DELIVERY_CONTRACT}
+                or not self._recheck(run)
+                or self.scheduler.metadata(run.scope)["status"] != "READY"):
+            return None
+        if not self._current(run):
+            return None
+        return run.scope, run.generation, run.token, run.held[1]
+
+    def submit_pending(self, sid, token, candidate):
+        """No wire proof is invented; focus and the sole controller still own send."""
+        from core.reception_store_dispatch import StorePendingCandidate, StoreDispatchOutcome
+        run = self._source_run(sid, token)
+        if run is None:
+            return StoreDispatchOutcome("REJECTED", "PENDING_CONTEXT_UNVERIFIED")
+        context = self.pending_context(sid)
+        if (not self._current(run, token) or context != (run.scope, run.generation, run.token, run.held[1])
+                or type(candidate) is not StorePendingCandidate
+                or candidate.scope != run.scope or candidate.generation != run.generation):
+            return StoreDispatchOutcome("REJECTED", "PENDING_CONTEXT_UNVERIFIED")
+        outcome = self.scheduler.observe_pending(candidate)
+        if outcome.status == "PAUSED":
+            self._pause(run, "RECORD_LIMIT" if outcome.reason == "RECORD_LIMIT" else "EVENT_OR_QUEUE_REJECTED")
+        elif self._current(run) and outcome.status == "QUEUED":
+            run.reason = "PENDING_REPLY_QUEUED"
+            self._publish(run)
+        return outcome
+
+    def _baseline(self, sid, token, cohort):
+        run = self._source_run(sid, token)
+        # Field diagnosis (failure-silent): record every baseline cohort that
+        # arrives and exactly which gate drops it (missing run, scope/generation
+        # mismatch, held mismatch), so the pinduoduo WAIT state can be pinned to
+        # "baseline never emitted" vs "emitted but dropped".
+        _scope = getattr(cohort, "scope", None)
+        store_trace("_baseline_trace.log", "BASELINE sid=%s shop=%s platform=%s run=%s reason=%s" % (
+            sid, getattr(_scope, "shop_id", "?"), getattr(_scope, "platform", "?"),
+            run is not None, run.reason if run is not None else "?"))
+        if run is None or not self._recheck(run):
+            return
+        if (type(cohort) is not StoreCohort or _scope_reason(cohort.scope)
+                or type(cohort.generation) is not int or cohort.scope != run.scope
+                or cohort.scope.session_id != sid or cohort.generation != run.generation):
+            store_trace("_baseline_trace.log",
+                        "DROP_SCOPE sid=%s shop=%s run_scope=%s cohort_gen=%s run_gen=%s" % (
+                            sid, getattr(getattr(cohort, "scope", None), "shop_id", "?"),
+                            getattr(run, "scope", None), getattr(cohort, "generation", "?"),
+                            getattr(run, "generation", "?")))
+            return
+        if cohort.baseline_kind != run.held[-1]:
+            self._pause(run, "BASELINE_CONTRACT_MISMATCH")
+            return
+        if type(cohort.delivery_contract) is not str or cohort.delivery_contract != run.held[-2]:
+            self._pause(run, "DELIVERY_CONTRACT_MISMATCH")
+            return
+        outcome = self.scheduler.install_baseline(cohort)
+        if outcome.status == "PAUSED":
+            self._pause(run, "RECORD_LIMIT" if outcome.reason == "RECORD_LIMIT" else "BASELINE_REJECTED")
+        elif self._current(run):
+            run.reason = "BASELINE_READY" if outcome.status == "READY" else "BASELINE_UNVERIFIED"
+            self._publish(run)
+
+    def _event(self, sid, token, event):
+        run = self._source_run(sid, token)
+        # Field diagnosis (failure-silent, locals only): record EVERY event
+        # arriving here with its readable shop id, whether a run matched and
+        # passed the scope gates, then (below) the scheduler outcome. The old
+        # probe only logged post-observe results, so a pinduoduo event dropped
+        # by the 402-405 scope gates or by a missing run left no trace.
+        _scope = getattr(event, "scope", None)
+        store_trace("_event_admission_trace.log",
+                    "EVENT sid=%s shop=%s platform=%s run=%s gen=%s reason=%s" % (
+                        sid, getattr(_scope, "shop_id", "?"), getattr(_scope, "platform", "?"),
+                        run is not None, run.generation if run is not None else "?",
+                        run.reason if run is not None else "?"))
+        if run is None or not self._recheck(run):
+            return
+        if (type(event) is not StoreInboundEvent or _scope_reason(event.scope)
+                or type(event.generation) is not int or event.scope != run.scope
+                or event.scope.session_id != sid or event.generation != run.generation):
+            return
+        if self.controller._pilot_active(sid):
+            allowed = {SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT,
+                       CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT}
+            if (run.scope.platform != "douyin" or event.pending_reply_verified is not False
+                    or event_delivery_contract(event) not in allowed
+                    or event_delivery_contract(event) != run.held[-2]):
+                return
+        outcome = self.scheduler.observe(event)
+        # Field diagnosis: runtime collapses every non-QUEUED outcome to
+        # EVENT_NOT_ADMITTED, hiding the scheduler's exact rejection reason.
+        # Failure-silent on purpose (locals only, no registry/stderr).
+        _scope = getattr(event, "scope", None)
+        store_trace("_event_admission_trace.log",
+                    "OBSERVE sid=%s shop=%s platform=%s status=%s reason=%s" % (
+                        sid, getattr(_scope, "shop_id", "?"), getattr(_scope, "platform", "?"),
+                        getattr(outcome, "status", "?"), getattr(outcome, "reason", "?")))
+        if outcome.status == "PAUSED":
+            self._pause(run, "RECORD_LIMIT" if outcome.reason == "RECORD_LIMIT" else "EVENT_OR_QUEUE_REJECTED")
+        elif self._current(run):
+            run.reason = "EVENT_QUEUED" if outcome.status == "QUEUED" else "EVENT_NOT_ADMITTED"
+            self._publish(run)
+
+    def _source_status(self, sid, token, kind):
+        run = self._source_run(sid, token)
+        if run is None:
+            return
+        if type(kind) is not str or kind not in _SOURCE_STATUSES:
+            self._pause(run, "SOURCE_STATUS_UNVERIFIED")
+        elif kind != "READY":
+            try:
+                metadata = self.source.metadata(sid)
+                if type(metadata) is not dict:
+                    raise ValueError("source_metadata_unverified")
+                # Native source omits the flag when there is no known receive
+                # warning. Other values cannot establish the receive state.
+                receive_unverified = metadata.get("receive_result_unverified", False)
+                if type(receive_unverified) is not bool:
+                    raise ValueError("source_metadata_unverified")
+                reason = "RECEIVE_RESULT_UNVERIFIED" if receive_unverified else "SOURCE_NOT_READY"
+            except Exception:
+                reason = "SOURCE_STATUS_UNVERIFIED"
+            self._pause(run, reason)
+        elif self._recheck(run):
+            self._publish(run)
+
+    def _controller_status(self, sid, kind, _text):
+        run = self._runs.get(sid)
+        if run is not None and self._current(run) and kind in {"PAUSED", "ERROR", "UNAVAILABLE"}:
+            self._pause(run, "CONTROLLER_PAUSED")
+
+    def _focused(self, run, request, proof):
+        self._assert_ui()
+        if not self._current(run) or run.focus is not request:
+            return
+        if not self._recheck(run):
+            return
+        if not self._current(run) or run.focus is not request:
+            return  # Ownership checks may synchronously retire/select another request.
+        if run.expired_focus is request:
+            return  # A late successful callback cannot revive a failed selection.
+        if (type(proof) is StoreFocusFailure and proof.request is request
+                and type(proof.reason) is str and proof.reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED"}
+                and self.clock() < request.expires_at):
+            # The adapter's shorter read budget cannot shorten the scheduler's
+            # registered lease. No further action/proof is accepted for this request.
+            run.expired_focus = request
+            run.reason = "FOCUS_SUPERSEDED_OR_REJECTED"
+            self._publish(run)
+            return
+        run.focus, run.expired_focus = None, None
+        ticket = self.scheduler.focus_complete(request, proof)
+        if ticket is None:
+            state = self.scheduler.metadata(run.scope)
+            if state["status"] == "PAUSED":
+                # Cleanup pauses the scheduler again with EXPLICIT_PAUSE. Keep
+                # the first actual rejection before those synchronous actions
+                # can overwrite its reason; this never changes admission.
+                if getattr(run, "last_focus_rejection", None) is None:
+                    reason = state.get("reason")
+                    run.last_focus_rejection = (reason if type(reason) is str
+                        and reason in FOCUS_REJECTION_REASONS else "FOCUS_REJECTION_UNREPORTED")
+                self._pause(run, "FOCUS_RECHECK_REJECTED")
+            elif self._current(run):
+                run.reason = "FOCUS_SUPERSEDED_OR_REJECTED"
+                self._publish(run)
+            return
+        outcome = self.scheduler.handoff(ticket, self.controller)
+        if not self._current(run):
+            return
+        if outcome.status == "PAUSED":
+            self._pause(run, "CONTROLLER_HANDOFF_REJECTED")
+        else:
+            run.reason = "EXISTING_CONTROLLER_OWNS_REPLY"
+            self._publish(run)
+
+    def tick(self):
+        self._assert_ui()
+        if self._disposed:
+            return
+        scanner = getattr(self, "pending_scanner", None)
+        if scanner is not None:
+            scanner.tick()
+            if self._disposed:
+                return
+        self.scheduler.expire()
+        candidates = sorted(sid for sid, run in self._runs.items() if run.enabled)
+        for sid in candidates:
+            run = self._runs[sid]
+            if not self._recheck(run):
+                continue
+            if (run.focus is not None and self.scheduler.metadata(run.scope)["status"] == "READY"
+                    and not self.scheduler.owns_focus_request(run.focus)):
+                # expire() retired this request before its renderer callback.
+                # Clear only that pending action; a late callback cannot claim
+                # the next buyer's focus lease.
+                retired, run.focus, run.expired_focus = run.focus, None, None
+                try:
+                    self.focus_adapter.cancel(retired)
+                except Exception:
+                    self._pause(run, "FOCUS_START_FAILED")
+                    continue
+                if not self._recheck(run):
+                    continue
+            if self.scheduler.metadata(run.scope)["status"] == "PAUSED":
+                self._pause(run, "SCHEDULER_PAUSED")
+        for offset in range(len(candidates)):
+            index = (self._cursor + offset) % len(candidates)
+            run = self._runs[candidates[index]]
+            if (not self._current(run) or run.phase != "RUNNING" or run.source_started is not True
+                    or run.focus is not None or not self.controller.can_accept_target(run.sid)):
+                continue
+            request = self.scheduler.next_target(run.scope, run.generation)
+            if request is None:
+                # Fault-safe diagnostic: if this shop has queued work but
+                # next_target returns None, log why (state.active stuck / turns
+                # empty / status not READY) so the silent QUEUED->DUPLICATE
+                # loss can be pinned without guessing.
+                try:
+                    st = self.scheduler.metadata(run.scope)
+                    if st.get("queued"):
+                        store_trace("_claim_trace.log",
+                                    "SKIP sid=%s status=%s queued=%s reason=%s" % (
+                                        run.sid, st.get("status"), st.get("queued"), st.get("reason")))
+                except Exception:
+                    pass
+                continue
+            self._cursor = (index + 1) % len(candidates)
+            run.focus, run.reason = request, "FOCUS_PENDING"
+            self._publish(run)
+            if not self._current(run) or run.focus is not request or not self._recheck(run):
+                break
+            try:
+                accepted = self.focus_adapter.focus(request, lambda proof, r=run, q=request: self._focused(r, q, proof))
+                if accepted is False and self._current(run) and run.focus is request:
+                    if self.clock() >= request.expires_at:
+                        self.focus_adapter.cancel(request)
+                        self._focused(run, request, StoreFocusFailure(request, "REQUEST_EXPIRED"))
+                    else:
+                        self._pause(run, "FOCUS_START_REJECTED")
+            except Exception:
+                if self._current(run):
+                    self._pause(run, "FOCUS_START_FAILED")
+            break
+
+    def _pause(self, run, reason):
+        # Revoke lifecycle permission first. stop/cancel/disable can emit
+        # synchronous callbacks or raise; every cleanup still runs afterwards.
+        if not run.enabled:
+            return
+        self.controller._revoke_pilot(run.sid)
+        run.enabled, run.phase, run.reason = False, "PAUSED", reason
+        store_trace("_pause_trace.log", "PAUSE sid=%s reason=%s recheck=%s" % (
+            run.sid[:8], reason, run.last_recheck_failure), stack=True)
+        self._pausing.add(run.sid)
+        pending, run.focus, run.expired_focus = run.focus, None, None
+        actions = [(self._focus_enabled, (run.sid, False)),
+                   (self.source.stop, (run.sid, run.token)),
+                   (self.scheduler.pause, (run.scope, "EXPLICIT_PAUSE")),
+                   (self.controller.set_enabled, (run.sid, False))]
+        if pending is not None:
+            actions.insert(1, (self.focus_adapter.cancel, (pending,)))
+        try:
+            for action, args in actions:
+                try:
+                    action(*args)
+                except Exception:
+                    run.cleanup_ok = False
+            run.source_started = False
+            self._publish(run)
+        finally:
+            self._pausing.discard(run.sid)
+
+    def metadata(self, sid):
+        run = self._runs.get(sid) if type(sid) is str else None
+        if run is None:
+            return {"enabled": False, "phase": "OFF", "reason": "NOT_ENABLED", "ready": False,
+                    "can_send": False, "last_focus_rejection": None}
+        state = self.scheduler.metadata(run.scope)
+        rejection = getattr(run, "last_focus_rejection", None)
+        if rejection is not None and (type(rejection) is not str or rejection not in FOCUS_REJECTION_REASONS):
+            rejection = "FOCUS_REJECTION_UNREPORTED"
+        result = {"enabled": run.enabled, "phase": run.phase, "reason": run.reason,
+                "ready": bool(run.enabled and run.source_started is True and run.phase == "RUNNING" and state["status"] == "READY"),
+                "source_started": run.source_started, "focus_pending": run.focus is not None,
+                "queued": state["queued"], "in_flight": state["in_flight"],
+                "cleanup_ok": run.cleanup_ok, "can_send": False, "last_focus_rejection": rejection,
+                "last_recheck_failure": run.last_recheck_failure}
+        if run.held[-2] == SDK_DELIVERY_CONTRACT:
+            result.update(delivery_contract=SDK_DELIVERY_CONTRACT, delivery_origin="sdk_message_receive",
+                history_semantics="not_cache_pull_upsert", freshness_semantics="callback_after_registration",
+                automation_semantics="exclude_merchant_echo_system", may_include_offline_delivery=True,
+                created_after_enable_verified=False, buyer_human_verified=False)
+        elif run.held[-2] == PDD_NATIVE_DELIVERY_CONTRACT:
+            result.update(delivery_contract=PDD_NATIVE_DELIVERY_CONTRACT, delivery_origin="pdd_native_delivery",
+                history_semantics="not_cache_pull_upsert", freshness_semantics="callback_after_registration",
+                automation_semantics="exclude_merchant_echo_system", may_include_offline_delivery=True,
+                created_after_enable_verified=False, buyer_human_verified=False)
+        elif run.held[-2] == CDP_DELIVERY_CONTRACT:
+            result.update(delivery_contract=CDP_DELIVERY_CONTRACT, delivery_origin="owned_cdp_websocket_text",
+                history_semantics="loaded_ids_excluded_other_history_unknown", freshness_semantics="frame_after_registration",
+                automation_semantics="protocol_buyer_excludes_merchant_echo_system", may_include_offline_delivery=True,
+                created_after_enable_verified=False, buyer_human_verified=False)
+        elif run.held[-2] == CDP_BINARY_DELIVERY_CONTRACT:
+            result.update(delivery_contract=CDP_BINARY_DELIVERY_CONTRACT, delivery_origin="owned_cdp_websocket_binary",
+                history_semantics="loaded_ids_excluded_other_history_unknown", freshness_semantics="frame_after_registration",
+                automation_semantics="protocol_buyer_excludes_merchant_echo_system", may_include_offline_delivery=True,
+                created_after_enable_verified=False, buyer_human_verified=False)
+        elif run.held[-2] == CDP_DUAL_DELIVERY_CONTRACT:
+            result.update(delivery_contract=CDP_DUAL_DELIVERY_CONTRACT, delivery_origin="owned_cdp_websocket_text_or_binary",
+                history_semantics="loaded_ids_excluded_other_history_unknown", freshness_semantics="frame_after_registration",
+                automation_semantics="protocol_buyer_excludes_merchant_echo_system", may_include_offline_delivery=True,
+                created_after_enable_verified=False, buyer_human_verified=False)
+        scanner = getattr(self, "pending_scanner", None)
+        if run.held[-2] == PDD_NATIVE_DELIVERY_CONTRACT:
+            # PDD's owned page source already discovers loaded pending rows.
+            # The separate scanner is Douyin-only; its WAIT/zero counters do
+            # not describe PDD and must not be presented as an empty backlog.
+            result["pending_replies"] = {
+                "phase": "SOURCE_MANAGED" if result["ready"] else "WAIT" if run.enabled else "OFF",
+                "can_send": False}
+        elif scanner is not None:
+            result["pending_replies"] = scanner.metadata(sid)
+        if callable(getattr(self.scheduler, "diagnostics", None)):
+            result["dispatch_diagnostics"] = self.scheduler.diagnostics(run.scope)
+        return result
+
+    def dispose(self):
+        self._assert_ui()
+        if self._disposed:
+            return
+        self.timer.stop()
+        self._disposed = True
+        scanner = getattr(self, "pending_scanner", None)
+        if scanner is not None:
+            scanner.dispose()
+        for run in tuple(self._runs.values()):
+            self._pause(run, "DISPOSED")

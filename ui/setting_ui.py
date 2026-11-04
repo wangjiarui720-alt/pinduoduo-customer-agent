@@ -396,6 +396,49 @@ class NightModeCard(CardWidget):
             self.end_time_picker.setTime(end_time)
 
 
+class ShippingPolicyCard(CardWidget):
+    """所有店铺共用的基础发货事实，保存后注入客服提示词。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
+        title = StrongBodyLabel("基础发货规则（所有店铺共用）")
+        title.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        layout.addWidget(title)
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.origin_edit = LineEdit(); form.addRow("默认发货地:", self.origin_edit)
+        self.dispatch_hours_edit = LineEdit(); form.addRow("现货发出时限（小时）:", self.dispatch_hours_edit)
+        self.presale_rule_edit = LineEdit(); form.addRow("预售发货规则:", self.presale_rule_edit)
+        self.carrier_edit = LineEdit(); form.addRow("默认快递:", self.carrier_edit)
+        layout.addLayout(form)
+        layout.addWidget(CaptionLabel("客户问发货地、发出时间或快递时，客服会直接使用这里的规则。"))
+
+    def getConfig(self) -> dict:
+        try:
+            hours = int(self.dispatch_hours_edit.text().strip())
+        except ValueError:
+            hours = 0
+        return {"shipping_policy": {
+            "origin": self.origin_edit.text().strip(),
+            "dispatch_hours": hours,
+            "presale_rule": self.presale_rule_edit.text().strip(),
+            "carrier": self.carrier_edit.text().strip(),
+        }}
+
+    def setConfig(self, data: dict):
+        policy = data.get("shipping_policy", {}) if isinstance(data, dict) else {}
+        self.origin_edit.setText(str(policy.get("origin", "广州")))
+        self.dispatch_hours_edit.setText(str(policy.get("dispatch_hours", 48)))
+        self.presale_rule_edit.setText(str(policy.get("presale_rule", "按商品页面标注的预售时间发货")))
+        self.carrier_edit.setText(str(policy.get("carrier", "申通快递")))
+
+    def isComplete(self) -> bool:
+        value = self.getConfig()["shipping_policy"]
+        return bool(value["origin"] and value["presale_rule"] and value["carrier"] and 1 <= value["dispatch_hours"] <= 720)
+
+
 class SettingUI(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent=parent)
@@ -482,6 +525,7 @@ class SettingUI(QFrame):
         self.scene_prompt_config_card = ScenePromptConfigCard()
         self.business_hours_card = BusinessHoursCard()
         self.night_mode_card = NightModeCard()
+        self.shipping_policy_card = ShippingPolicyCard()
 
         content_layout.addWidget(self.llm_config_card)
         content_layout.addWidget(self.llm_fallback_config_card)
@@ -489,6 +533,7 @@ class SettingUI(QFrame):
         content_layout.addWidget(self.scene_prompt_config_card)
         content_layout.addWidget(self.business_hours_card)
         content_layout.addWidget(self.night_mode_card)
+        content_layout.addWidget(self.shipping_policy_card)
         content_layout.addStretch()
 
         content_container.setStyleSheet("""
@@ -527,6 +572,10 @@ class SettingUI(QFrame):
                     "start": config.get("night_mode.start", "23:00"),
                     "end": config.get("night_mode.end", "08:00"),
                 },
+                "shipping_policy": config.get("shipping_policy", {
+                    "origin": "广州", "dispatch_hours": 48,
+                    "presale_rule": "按商品页面标注的预售时间发货", "carrier": "申通快递",
+                }),
             }
             self._validateAndSetConfig(loaded_config)
             self.logger.info("配置加载成功")
@@ -546,6 +595,10 @@ class SettingUI(QFrame):
             "prompt": config_data.get("prompt", {"instructions": []}),
             "business_hours": config_data.get("business_hours", {"start": "08:00", "end": "23:00"}),
             "night_mode": config_data.get("night_mode", {"start": "23:00", "end": "08:00"}),
+            "shipping_policy": config_data.get("shipping_policy", {
+                "origin": "广州", "dispatch_hours": 48,
+                "presale_rule": "按商品页面标注的预售时间发货", "carrier": "申通快递",
+            }),
         }
 
         business_hours = validated_config["business_hours"]
@@ -564,6 +617,7 @@ class SettingUI(QFrame):
         self.scene_prompt_config_card.loadPrompts()
         self.business_hours_card.setConfig({"business_hours": business_hours})
         self.night_mode_card.setConfig({"night_mode": night_mode})
+        self.shipping_policy_card.setConfig({"shipping_policy": validated_config["shipping_policy"]})
 
     def onSaveConfig(self):
         try:
@@ -572,12 +626,16 @@ class SettingUI(QFrame):
             prompt_config = self.prompt_config_card.getConfig()
             business_config = self.business_hours_card.getConfig()
             night_mode_config = self.night_mode_card.getConfig()
+            shipping_config = self.shipping_policy_card.getConfig()
 
             if not llm_config.get("api_key"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM API Key")
                 return
             if not llm_config.get("model_name"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM模型名称")
+                return
+            if not self.shipping_policy_card.isComplete():
+                QMessageBox.warning(self, "发货规则未完成", "请完整填写发货地、现货发出时限、预售规则和默认快递。")
                 return
 
             start_time = self.business_hours_card.start_time_picker.getTime()
@@ -597,6 +655,7 @@ class SettingUI(QFrame):
                 "prompt": prompt_config,
                 "business_hours": business_config.get("businessHours", {"start": "08:00", "end": "23:00"}),
                 "night_mode": night_mode_config.get("night_mode", {"start": "23:00", "end": "08:00"}),
+                "shipping_policy": shipping_config["shipping_policy"],
                 "db_path": config.get("db_path", ""),
             }
             config.update(new_config, save=True)

@@ -45,6 +45,7 @@ _SESSION_COOKIE_NAMES = frozenset({
     "PASS_ID", "JSESSIONID", "ru1k", "ru2k", "_a42", "_f77",
     "_nano_fp", "_bee", "rckk",
 })
+_AUTH_COOKIE_NAMES = frozenset({"PASS_ID", "JSESSIONID"})
 
 
 def _is_login_url(url: str) -> bool:
@@ -66,6 +67,24 @@ def _has_session_cookie(cookies_list) -> bool:
         name = str(cookie.get("name") or "")
         value = str(cookie.get("value") or "").strip()
         if name in _SESSION_COOKIE_NAMES and value:
+            return True
+    return False
+
+
+def _has_authenticated_cookie(cookies_list) -> bool:
+    """Require a cookie that can authenticate merchant HTTP/WS requests.
+
+    Fingerprint/visitor cookies (for example ``_nano_fp`` or ``_bee``) are
+    useful to the browser but are not proof that the merchant session is
+    still valid.  Refresh must not persist those weak cookies as a successful
+    login state.
+    """
+    for cookie in cookies_list or []:
+        if not isinstance(cookie, dict):
+            continue
+        name = str(cookie.get("name") or "")
+        value = str(cookie.get("value") or "").strip()
+        if name in _AUTH_COOKIE_NAMES and value:
             return True
     return False
 
@@ -230,9 +249,9 @@ class PDDLogin():
 
             # 获取最新的cookies
             cookies_list = await context.cookies()
-            if not _has_session_cookie(cookies_list):
+            if not _has_authenticated_cookie(cookies_list):
                 self.last_refresh_error = "AUTH_EXPIRED"
-                self.logger.warning("后台页面未发现有效会话cookie，需要重新扫码登录")
+                self.logger.warning("后台页面未发现强会话cookie，需要重新扫码登录")
                 return False
             cookies_dict = {cookie.get('name', ''): cookie.get('value', '') for cookie in cookies_list if cookie.get('name')}
             cookies_json = json.dumps(cookies_dict)
@@ -263,7 +282,7 @@ class PDDLogin():
                 except Exception:
                     pass
 
-    async def _validate_authenticated_page(self, page, timeout_ms: int = 10000) -> bool:
+    async def _validate_authenticated_page(self, page, timeout_ms: int = 20000) -> bool:
         """Wait for a stable non-login page before exporting cookies.
 
         A redirect to the login page may be delayed by the platform.  Poll for
@@ -309,7 +328,7 @@ class PDDLogin():
                 if current_url != stable_url:
                     stable_url = current_url
                     stable_since = loop.time()
-                elif stable_since is not None and loop.time() - stable_since >= 1.0:
+                elif stable_since is not None and loop.time() - stable_since >= 3.0:
                     return True
             else:
                 stable_url = None
@@ -434,6 +453,19 @@ async def refresh_pdd_cookies(name, password=None):
     :param password: 密码（可选，仅用于创建PDDLogin实例）
     :return: dict or bool
     """
+    # Browser-backed accounts must refresh from their bound profile, rather
+    # than launching the unrelated legacy user_data/<username> directory.
+    from core.shop_sessions import ShopSessionRegistry, read_browser_identity
+    try:
+        binding = ShopSessionRegistry().find_username(name)
+    except ValueError:
+        return {"status": "UNAVAILABLE", "reason": "AMBIGUOUS_ACCOUNT", "username": name}
+    if binding:
+        try:
+            return await asyncio.to_thread(read_browser_identity, binding["cdp_port"],
+                                           binding["shop_id"], binding["user_id"])
+        except Exception:
+            return {"status": "UNAVAILABLE", "reason": "BROWSER_SESSION_REQUIRES_LOGIN", "username": name}
     pdd_login = PDDLogin(name=name, password=password or "")
     # `to_thread` 避免在当前事件循环中阻塞等待全局信号量；每个账号的
     # Playwright 生命周期仍在各自事件循环中执行，但浏览器启动阶段串行。

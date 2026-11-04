@@ -1,0 +1,1204 @@
+"""Default-off, owned native SDK delivery source; no generator or sender.
+
+The SDK contract classifies its delivery channel, not server creation time or
+human authorship. A local listener generation is not a physical WS generation.
+Only four official association IDs and a callback sequence cross the private
+bridge. Public metadata never contains those IDs, page URLs, tokens or content.
+"""
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import time
+import uuid
+
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+
+from core.reception_ingress import OwnedIngressScope, _identifier, _scope_reason
+from core.reception_store_dispatch import (StoreCohort, StoreInboundEvent, StoreMessageRef,
+    PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE)
+from ui.reception_store_runtime import SOURCE_CAPABILITY_V3, SOURCE_CAPABILITY_PDD
+from ui.store_trace import store_trace
+
+
+_SOURCE = Path(__file__).resolve().parents[1] / "core/reception_douyin_native_ingress_v2.js"
+# Per-platform reader JS, account-identity expression contract and the exact
+# ``source`` string the embedded reader returns. Douyin keeps its v3 contract;
+# Pinduoduo uses the embedded-page delivery contract shared with the reader JS.
+_READER_FILES = {
+    "douyin": Path(__file__).resolve().parents[1] / "core/reception_douyin_native_ingress_v2.js",
+    "pinduoduo": Path(__file__).resolve().parents[1] / "core/reception_pinduoduo_native_ingress.js",
+}
+_PLATFORM_CONTRACTS = {"douyin": "owned_store_sdk_delivery_v3",
+                       "pinduoduo": PDD_NATIVE_DELIVERY_CONTRACT}
+_PLATFORM_RAW_SOURCES = {"douyin": "native_sdk_new_delivery",
+                         "pinduoduo": "pdd_native_delivery"}
+_PLATFORM_EVENT_SOURCES = {"douyin": "verified_sdk_new_delivery",
+                           "pinduoduo": PDD_NATIVE_EVENT_SOURCE}
+_BOOLS = ("private_payload", "readonly", "text_exported", "can_send", "account_verified",
+    "source_verified", "document_matches", "subscription_installed", "handle_verified",
+    "unsubscribe_called", "cleanup_verified", "start_acknowledged", "loaded_id_exclusion_verified", "active")
+_HEADER = {"schema_version", "platform", "source", "delivery_contract", "action", "status",
+    "owner_token", "document_epoch", "loaded_id_count", "registration_cut", "last_sequence",
+    "pending_count", "events", "diagnostics", "cleanup_reason", *_BOOLS}
+_STATUSES = {"READY", "STARTED", "ACTIVE", "STOPPED", "EXPIRED", "BLOCKED", "ERROR"}
+_CONTRACT = "owned_store_sdk_delivery_v3"
+# Receive ambiguity survives source/controller reconstruction in this Python
+# process. It is deliberately not presented as persisted across restart.
+_PROCESS_RECEIVE_UNVERIFIED_SESSIONS = set()
+_PROCESS_RECEIVE_UNVERIFIED_SHOPS = set()
+_EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq"}
+_CLEANUP_REASONS = {"none", "not_started", "explicit_stop", "expired", "account_changed",
+    "source_changed", "document_changed", "install_failed", "capacity", "invalid_state"}
+_DIAGNOSTICS = frozenset("INGRESS_" + code for code in (
+    "ACTION_INVALID", "CONFIG_INVALID", "ROUTE_UNVERIFIED", "ACCOUNT_UNVERIFIED", "DOCUMENT_UNVERIFIED",
+    "SOURCE_UNVERIFIED", "CACHE_NOT_READY", "CACHE_UNVERIFIED", "BASELINE_LIMIT", "SLOT_NOT_OWNED",
+    "TOKEN_RETIRED", "SUBSCRIBE_FAILED", "HANDLE_UNVERIFIED", "CLEANUP_UNVERIFIED", "UNSUBSCRIBE_FAILED",
+    "CLOCK_UNVERIFIED", "ACCOUNT_CHANGED", "SOURCE_CHANGED", "DOCUMENT_CHANGED", "CAPACITY_EXCEEDED",
+    "READ_FAILED", "BUDGET_EXCEEDED", "JOIN_PENDING", "JOIN_EXPIRED", "MESSAGE_CONFLICT", "TIMER_FAILED",
+    "NOT_STARTED", "START_CALLBACK_UNVERIFIED"))
+_SOFT_DIAGNOSTICS = frozenset({"INGRESS_JOIN_PENDING", "INGRESS_JOIN_EXPIRED"})
+# Budget for one page request in production. A loaded host stalls the page for
+# 14s and more; anything inside that range expires ordinary requests and turns
+# an unconfirmed cleanup into a permanent receive-unverified mark.
+PRODUCTION_REQUEST_TIMEOUT = 45.0
+# Preflight is a pure "can we start yet?" probe. Before the seller workspace
+# finishes its initial pull it legitimately reports one of these instead of
+# READY; that is "wait and re-probe", not an ownership fault, so the context
+# must stay alive rather than being retired.
+_PREFLIGHT_WAIT_DIAGNOSTICS = frozenset({"INGRESS_CACHE_NOT_READY", "INGRESS_CACHE_UNVERIFIED",
+    "INGRESS_ROUTE_UNVERIFIED", "INGRESS_DOCUMENT_UNVERIFIED",
+    "INGRESS_ACCOUNT_UNVERIFIED", "INGRESS_SOURCE_UNVERIFIED"})
+
+
+def _int(value, maximum=2147483647):
+    return type(value) is int and 0 <= value <= maximum
+
+
+def build_source_script(action, shop_id, operator_id, owner_token, document_epoch=None,
+                        *, duration_ms=30000, reader_source=None, account_script=None,
+                        platform="douyin"):
+    """Project the private result in the renderer, before the Qt IPC bridge."""
+    if (action not in {"preflight", "start", "poll", "stop"}
+            or not all(_identifier(v) for v in (shop_id, operator_id))
+            or type(owner_token) is not str or len(owner_token) != 32
+            or any(c not in "0123456789abcdef" for c in owner_token)
+            or (document_epoch is not None and not _identifier(document_epoch))
+            or type(duration_ms) is not int or not 1000 <= duration_ms <= 300000
+            or platform not in _READER_FILES):
+        raise ValueError("native_source_arguments_unverified")
+    if action != "preflight" and document_epoch is None:
+        raise ValueError("native_source_document_required")
+    if account_script is None:
+        from core.reception_dom import build_account_identity_script
+        account_script = build_account_identity_script(platform)
+    reader = reader_source if reader_source is not None else _READER_FILES[platform].read_text("utf-8")
+    cfg = json.dumps({"shopId": shop_id, "operatorId": operator_id, "ownerToken": owner_token,
+        "documentEpoch": document_epoch, "durationMs": duration_ms}, ensure_ascii=True)
+    # Unknown result members and diagnostic strings never cross the bridge.
+    projected_header = _HEADER | ({"stop_inspection"} if platform == "douyin" and action == "stop" else set()) | ({"start_inspection"} if platform == "douyin" and action == "start" else set())
+    return ("/* owned_native_store_source:" + action + " */(()=>{'use strict';const cfg=" + cfg + ";"
+        + ("cfg.documentEpoch=String(performance.timeOrigin);" if action == "preflight" else "")
+        + "const own=(o,k)=>{if(!o||(typeof o!=='object'&&typeof o!=='function'))return undefined;"
+          "const d=Object.getOwnPropertyDescriptor(o,k);return d&&'value'in d?d.value:undefined;};"
+          "try{const r=(" + reader + ")(" + json.dumps(action) + ",cfg,function(){return " + account_script + ";});"
+          "const out={};for(const k of " + json.dumps(sorted(projected_header - {"events", "diagnostics"})) + ")"
+          "{const v=own(r,k);out[k]=(typeof v==='string'||typeof v==='boolean'||typeof v==='number'||v===null)?v:null;}"
+          "const es=own(r,'events'),ds=own(r,'diagnostics');out.events=[];out.diagnostics=[];"
+          "if(!Array.isArray(es)||es.length>16)return null;for(let i=0;i<es.length;i++){const e=own(es,String(i)),v={};"
+          "for(const k of ['shop_id','buyer_id','conversation_id','message_id','seq']){const x=own(e,k);"
+          "v[k]=(typeof x==='string'||typeof x==='number')?x:null;}out.events.push(v);}"
+          "if(!Array.isArray(ds)||ds.length>16)return null;for(let i=0;i<ds.length;i++)"
+          "{const d=own(ds,String(i));out.diagnostics.push(" + json.dumps(sorted(_DIAGNOSTICS))
+        + ".includes(d)?d:'INGRESS_READ_FAILED');}return out;}catch(_){return null;}})()")
+
+
+@dataclass(repr=False)
+class _Context:
+    owned: tuple
+    generation: int
+    owner_token: str = field(default_factory=lambda: uuid.uuid4().hex)
+    renderer_epoch: str = ""
+    ready: bool = False
+    last_checked: float = float("-inf")
+    run: object = None
+    attempted: bool = False
+    cleanup_done: bool = True
+    cleanup_confirmed: bool = True
+    stop_dispatched: bool = False
+    cleanup_finished_at: float = float("-inf")
+    retire_reason: str = ""
+    start_retries: int = 0
+    poll_retries: int = 0
+    probing_block: bool = False
+    # Most recent validated poll's callbacks still awaiting model association.
+    pending_association: bool = False
+    # A full export may have left additional events in the renderer queue.
+    exported_batch_full: bool = False
+
+
+@dataclass(repr=False)
+class _Run:
+    token: object
+    scope: OwnedIngressScope
+    generation: int
+    acknowledged: bool = False
+    retired: bool = False
+    cut: int | None = None
+    last_sequence: int = 0
+    delivered: dict = field(default_factory=dict)
+
+
+@dataclass(repr=False)
+class _Request:
+    action: str
+    context: _Context
+    deadline: float
+    token: object = field(default_factory=object)
+    timer: object = None
+    release_activity: object = None
+    owner_run: object = field(init=False)
+
+    def __post_init__(self):
+        # Callback processing must not attribute an old receipt to a newer run
+        # subsequently installed into the same context object.
+        self.owner_run = self.context.run
+
+
+class _SourceSignals(QObject):
+    baseline = pyqtSignal(str, object, object)
+    message = pyqtSignal(str, object, object)
+    status = pyqtSignal(str, object, str)
+    capability_changed = pyqtSignal(str)
+    cleanup_finished = pyqtSignal(str)
+
+
+class OwnedNativeStoreSource:
+    # ``event`` is part of the runtime's public signal contract. Keep the bus
+    # separate so this name cannot override the QObject.event virtual method.
+    def __init__(self, host, *, autostart=False, clock=time.monotonic, timeout=20.0,
+                 poll_ms=500, lease_ms=30000, reader_source=None, account_script=None,
+                 platforms=("douyin",)):
+        self._signals = _SourceSignals(host)
+        self.baseline, self.event, self.status = self._signals.baseline, self._signals.message, self._signals.status
+        self.capability_changed, self.cleanup_finished = self._signals.capability_changed, self._signals.cleanup_finished
+        self.host, self.clock = host, clock
+        # Measured page probes take 5-7s and stretch past 14s while the host is
+        # loaded (see pending_scan_probe timeout and late_callback entries in
+        # logs/app.log). Both the old 8s value and a 20s ceiling sat inside that
+        # range, so ordinary load expired requests mid-flight: an unconfirmed
+        # stop then marks the store receive-unverified, which no path clears
+        # short of restarting -- the shop silently stopped serving. Callers may
+        # still pass a shorter timeout deliberately.
+        self.timeout = max(0.1, min(90.0, float(timeout)))
+        if type(lease_ms) is not int or not 1000 <= lease_ms <= 300000:
+            raise ValueError("native_source_lease_unverified")
+        self.lease_ms = lease_ms
+        # platforms gates which embedded records this source will own. Reader
+        # JS and the account-identity expression are chosen per session platform
+        # at request time; an injected reader_source/account_script overrides all
+        # platforms (test fakes), otherwise the platform-specific defaults are
+        # loaded by build_source_script.
+        self._platforms = tuple(platforms)
+        if any(platform not in _READER_FILES for platform in self._platforms):
+            raise ValueError("native_source_platform_unverified")
+        self._reader_source = reader_source
+        self._account_script = account_script
+        self.controller = None
+        self._disposed = self._preflight_started = False
+        self._tick_in_progress = False
+        self._contexts, self._pending, self._blocked, self.states = {}, {}, set(), {}
+        # A destructive Douyin poll may have consumed a batch even when its
+        # callback times out. Keep a distinct process-local receive warning;
+        # unsubscribe confirmation must never turn that uncertainty into a
+        # claim that all messages were received. This is not a send guard.
+        self._receive_unverified_sessions = _PROCESS_RECEIVE_UNVERIFIED_SESSIONS
+        self._receive_unverified_shops = _PROCESS_RECEIVE_UNVERIFIED_SHOPS
+        # Opaque, bounded proof handles for a *specific* acknowledged run.
+        # They do not alter source lifecycle, grant reception, or authorize sends.
+        self._cleanup_witnesses = {}
+        self._generation, self._cursor = 0, 0
+        self._bound_pages = {}
+        self._released_sessions = set()
+        self._tick_diag_count = 0
+        self.timer = QTimer(self._signals)
+        self.timer.setInterval(max(250, min(5000, int(poll_ms))))
+        self.timer.timeout.connect(self.tick)
+        if autostart:
+            self.start_preflight()
+
+    def _assert_ui(self):
+        if QThread.currentThread() != self._signals.thread():
+            raise RuntimeError("native_source_owner_thread_required")
+
+    def bind_controller(self, controller):
+        self._assert_ui()
+        if (self.controller is not None or getattr(controller, "host", None) is not self.host
+                or type(getattr(controller, "_epochs", None)) is not dict
+                or not callable(getattr(controller, "is_enabled", None))):
+            raise ValueError("native_source_controller_binding_unverified")
+        self.controller = controller
+
+    def start_preflight(self):
+        self._assert_ui()
+        if self._disposed:
+            return False
+        self._preflight_started = True
+        self.timer.start()
+        return True
+
+    def _owned(self, sid, *, inspect_closing=False):
+        if (self.controller is None or self.host._host_lock_failed
+                or (not inspect_closing and (sid in self._released_sessions
+                    or self._disposed or self.host._disposed))):
+            return None
+        try:
+            if self.host._host_lock.isLocked() is not True:
+                return None
+            record, browser = self.host.registry.get(sid), self.host.browsers.get(sid)
+            if (type(record) is not dict or record.get("session_id") != sid
+                    or record.get("platform") not in self._platforms
+                    or record.get("identity_verified") is not True
+                    or not all(_identifier(record.get(k)) for k in ("shop_id", "user_id"))
+                    or browser is None or browser._disposed or browser.current_route_kind != "chat_url"
+                    or type(browser.session) is not dict or browser.session.get("session_id") != sid
+                    or browser.session.get("platform") != record.get("platform")
+                    or self.host.page_states.get(sid, (None,))[0] != "ready"
+                    or self.host.account_states.get(sid) != "verified"):
+                return None
+            page, profile = browser.view.page(), browser.profile
+            url = browser.view.url().toString()
+            epoch = self.host._identity_epochs.get(sid, 0)
+            check = OwnedIngressScope(platform=record["platform"], session_id=sid, shop_id=record["shop_id"], operator_id=record["user_id"],
+                page_url=url, document_epoch="preflight", connection_epoch="local-listener",
+                session_exists=True, identity_verified=True, owned_page=True)
+            if (_scope_reason(check) or page is None or profile is None or page.profile() is not profile
+                    or type(epoch) is not int or epoch < 0 or not profile.persistentStoragePath()
+                    or Path(profile.persistentStoragePath()).resolve() != Path(record["profile_dir"]).resolve()):
+                return None
+            return browser, page, profile, epoch, record["shop_id"], record["user_id"], url, record["platform"]
+        except Exception:
+            return None
+
+    @staticmethod
+    def _same(a, b):
+        return (a is not None and b is not None and all(a[i] is b[i] for i in (0, 1, 2)) and a[3:] == b[3:])
+
+    def _scope(self, sid, ctx):
+        epoch = self.controller._epochs.get(sid, 0)
+        if type(epoch) is not int or epoch < 0 or not _identifier(ctx.renderer_epoch):
+            raise ValueError("native_source_epoch_unverified")
+        return OwnedIngressScope(platform=ctx.owned[7], session_id=sid, shop_id=ctx.owned[4], operator_id=ctx.owned[5],
+            document_epoch=str(epoch) + ":" + ctx.renderer_epoch,
+            connection_epoch="native-listener-" + ctx.owner_token, page_url=ctx.owned[6],
+            session_exists=True, identity_verified=True, owned_page=True)
+
+    def current_scope(self, sid):
+        self._assert_ui()
+        ctx = self._contexts.get(sid)
+        if (self._disposed or self._receive_result_unverified(sid)
+                or ctx is None or not ctx.ready or sid in self._blocked
+                or not self._same(ctx.owned, self._owned(sid))):
+            raise ValueError("native_source_scope_unverified")
+        scope = self._scope(sid, ctx)
+        if ctx.run is not None and (ctx.run.retired or ctx.run.scope != scope):
+            raise ValueError("native_source_scope_changed")
+        return scope, ctx.generation
+
+    def capability(self, sid):
+        try:
+            self.current_scope(sid)
+            ctx = self._contexts.get(sid)
+            platform = ctx.owned[7] if ctx is not None else "douyin"
+            return copy.deepcopy(SOURCE_CAPABILITY_PDD if platform == "pinduoduo" else SOURCE_CAPABILITY_V3)
+        except Exception:
+            return None
+
+    def _publish(self, sid, ctx, phase, reason):
+        previous = self.states.get(sid, {})
+        self.states[sid] = {"phase": phase, "reason": reason, "ready": ctx.ready,
+            "subscription_attempted": ctx.attempted,
+            "subscription_acknowledged": bool(ctx.run and ctx.run.acknowledged),
+            "cleanup_done": ctx.cleanup_done, "cleanup_confirmed": ctx.cleanup_confirmed,
+            "delivered_events": len(ctx.run.delivered) if ctx.run else 0, "can_send": False}
+        if previous != self.states[sid]:
+            self.capability_changed.emit(sid)
+
+    def _receive_result_unverified(self, sid):
+        if sid in self._receive_unverified_sessions:
+            return True
+        if not self._receive_unverified_shops:
+            return False
+        try:
+            record = self.host.registry.get(sid)
+            if (type(record) is not dict or type(record.get("platform")) is not str
+                    or not _identifier(record.get("shop_id"))):
+                return True
+            return (record.get("platform"), record.get("shop_id")) in self._receive_unverified_shops
+        except Exception:
+            # With an active warning, an unreadable binding must not provide a
+            # route around the same-process guard.
+            return True
+
+    def _mark_receive_unverified(self, sid, ctx):
+        if ctx.owned[7] not in ("douyin", "pinduoduo"):
+            return
+        first = sid not in self._receive_unverified_sessions
+        self._receive_unverified_sessions.add(sid)
+        self._receive_unverified_shops.add((ctx.owned[7], ctx.owned[4]))
+        # A reentrant stop can publish its cleanup before the callback sees
+        # that it could not deliver the remainder of a consumed batch.
+        if first and not self._disposed:
+            self.capability_changed.emit(sid)
+
+    def metadata(self, sid):
+        result = dict(self.states.get(sid, {"phase": "OFF", "reason": "NOT_PREFLIGHTED", "ready": False,
+            "subscription_attempted": False, "subscription_acknowledged": False,
+            "cleanup_done": True, "cleanup_confirmed": True, "delivered_events": 0, "can_send": False}))
+        if self._receive_result_unverified(sid):
+            result["receive_result_unverified"] = True
+            result["reason"] = "RECEIVE_RESULT_UNVERIFIED"
+            result["phase"] = "BLOCKED"
+            result["ready"] = False
+        return result
+
+    def capture_cleanup_witness(self, sid, run_token):
+        """Capture a read-only proof handle for this exact live native run.
+
+        A later context's default cleanup state never confirms this handle.
+        Only the original run's validated unsubscribe reply may do so.
+        """
+        self._assert_ui()
+        if type(sid) is not str or not _identifier(sid) or self._disposed or sid in self._released_sessions:
+            return None
+        try:
+            ctx = self._contexts.get(sid)
+            run = ctx.run if ctx is not None else None
+            if (ctx is None or run is None or run.token is not run_token
+                    or run.retired is not False or run.acknowledged is not True
+                    or ctx.attempted is not True or not _identifier(ctx.renderer_epoch)
+                    or ctx.owned[7] != "douyin" or self._valid(sid, ctx) is not True):
+                return None
+            for witness, entry in self._cleanup_witnesses.items():
+                if entry["sid"] == sid and entry["context"] is ctx and entry["run"] is run:
+                    return witness
+            if len(self._cleanup_witnesses) >= 32:
+                return None
+            witness = object()
+            self._cleanup_witnesses[witness] = {"sid": sid, "context": ctx, "run": run,
+                "token": run_token, "owner": ctx.owner_token, "renderer": ctx.renderer_epoch,
+                "confirmed": False}
+            return witness
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
+            return None
+
+    def cleanup_witness_confirmed(self, sid, run_token, witness):
+        """Whether the captured original subscription has proven unsubscribe."""
+        self._assert_ui()
+        if (type(sid) is not str or not _identifier(sid) or self._disposed
+                or sid in self._released_sessions or type(witness) is not object):
+            return False
+        entry = self._cleanup_witnesses.get(witness)
+        if entry is None:
+            return False
+        ctx, run = entry["context"], entry["run"]
+        return bool(entry["sid"] == sid and entry["token"] is run_token
+                    and ctx.run is run and run.token is run_token and run.retired is True
+                    and ctx.owner_token == entry["owner"] and ctx.renderer_epoch == entry["renderer"]
+                    and entry["confirmed"] is True)
+
+    def release_cleanup_witness(self, sid, run_token, witness):
+        """Forget one proof handle; release itself proves nothing about cleanup."""
+        self._assert_ui()
+        if type(sid) is not str or not _identifier(sid) or type(witness) is not object:
+            return False
+        entry = self._cleanup_witnesses.get(witness)
+        if entry is None or entry["sid"] != sid or entry["token"] is not run_token:
+            return False
+        self._cleanup_witnesses.pop(witness, None)
+        return True
+
+    def _new_context(self, sid, owned):
+        self._generation += 1
+        ctx = _Context(owned, self._generation)
+        self._contexts[sid] = ctx
+        if self._bound_pages.get(sid) != (owned[0], owned[1]):
+            self._bound_pages[sid] = (owned[0], owned[1])
+            signal = getattr(owned[0].view, "loadStarted", None)
+            if callable(getattr(signal, "connect", None)):
+                signal.connect(lambda sid=sid, page=owned[1]: self._page_changed(sid, page))
+        return ctx
+
+    def _page_changed(self, sid, page):
+        ctx = self._contexts.get(sid)
+        if ctx is not None and ctx.owned[1] is page:
+            self._retire(sid, ctx, "SCOPE_CHANGED")
+
+    def _valid(self, sid, ctx):
+        if (self._disposed or self._receive_result_unverified(sid) or self._contexts.get(sid) is not ctx or not ctx.ready
+                or not self._same(ctx.owned, self._owned(sid))):
+            return False
+        run = ctx.run
+        try:
+            if run is None or run.retired:
+                return False
+            current = self._scope(sid, ctx)
+            if current == run.scope:
+                return True
+            # Diagnose which scope field drifted (this fires during poll
+            # retries on a busy page and is the direct SCOPE_CHANGED cause).
+            fields = ("document_epoch", "connection_epoch", "page_url", "shop_id",
+                      "operator_id", "platform", "session_exists", "identity_verified", "owned_page")
+            drifted = [f for f in fields if getattr(current, f) != getattr(run.scope, f)]
+            self._trace(sid, "SCOPE_DRIFT", " fields=%s now=%s run=%s" % (
+                ",".join(drifted),
+                getattr(current, "document_epoch", None), getattr(run.scope, "document_epoch", None)))
+            return False
+        except Exception as exc:
+            self._trace(sid, "SCOPE_DRIFT", " exc=%s" % exc)
+            return False
+
+    def start(self, sid, run_token):
+        self._assert_ui()
+        ctx = self._contexts.get(sid)
+        if (self._disposed or sid in self._blocked or self._receive_result_unverified(sid)
+                or ctx is None or ctx.run is not None or sid in self._pending):
+            return False
+        try:
+            scope, generation = self.current_scope(sid)
+            ctx.run = _Run(run_token, scope, generation)
+            ctx.attempted, ctx.cleanup_done, ctx.cleanup_confirmed = True, False, False
+            self._publish(sid, ctx, "STARTING", "SUBSCRIPTION_PENDING")
+            if not self._valid(sid, ctx):
+                self._retire(sid, ctx, "SCOPE_CHANGED")
+                return False
+            self._request(sid, ctx, "start")
+            return self._valid(sid, ctx)
+        except Exception:
+            self._retire(sid, ctx, "ERROR")
+            return False
+
+    def _request(self, sid, ctx, action):
+        request = _Request(action, ctx, self.clock() + self.timeout)
+        original_run = ctx.run
+        self._pending[sid] = request
+        request.timer = QTimer(self._signals)
+        request.timer.setSingleShot(True)
+        request.timer.timeout.connect(lambda sid=sid, r=request: self._expire_request(sid, r))
+        request.timer.start(int(self.timeout * 1000) + 1)
+        try:
+            script = build_source_script(action, ctx.owned[4], ctx.owned[5], ctx.owner_token,
+                None if action == "preflight" else ctx.renderer_epoch,
+                duration_ms=self.lease_ms,
+                reader_source=self._reader_source, account_script=self._account_script,
+                platform=ctx.owned[7])
+            if ctx.owned[7] == "pinduoduo":
+                from ui.reception_native_input import hold_owned_page_active
+                release = hold_owned_page_active(ctx.owned[1])
+                # The visibility change can synchronously re-enter cleanup.
+                # A cancelled operation must not submit its renderer script or
+                # replace a newer request, and its activity hold still belongs
+                # to this stack frame until explicitly released.
+                try:
+                    if action == "preflight":
+                        scope_valid = self._same(ctx.owned, self._owned(sid))
+                    elif action in ("start", "poll"):
+                        scope_valid = self._valid(sid, ctx)
+                    else:
+                        # Stop remains necessary after retirement or disposal.
+                        scope_valid = True
+                except Exception:
+                    scope_valid = False
+                # Ownership checks can also re-enter; verify request identity
+                # after them, not just before acquiring the activity hold.
+                if (not scope_valid or self._pending.get(sid) is not request or self._contexts.get(sid) is not ctx
+                        or ctx.run is not original_run):
+                    try:
+                        self._drop_request(sid, request)
+                    except Exception:
+                        pass  # Still release the acquired activity hold.
+                    try:
+                        release()
+                    except Exception:
+                        pass
+                    if action in ("start", "poll", "stop") and ctx.attempted:
+                        self._mark_receive_unverified(sid, ctx)
+                    return
+                request.release_activity = release
+            # Script construction and page activation are synchronous.  They
+            # can outlast the request deadline or re-enter source lifecycle
+            # code before Qt gets a chance to deliver the timeout signal.
+            # Read the clock before checking ownership because an injected
+            # clock can itself re-enter, too.  Do not use _valid() here: a
+            # retired run still needs its stop/unsubscribe request dispatched.
+            dispatch_time = self.clock()
+            if (self._pending.get(sid) is not request or self._contexts.get(sid) is not ctx
+                    or ctx.run is not original_run):
+                try:
+                    self._drop_request(sid, request)
+                except Exception:
+                    pass  # Keep the successor and still mark uncertain cleanup.
+                if action in ("start", "poll", "stop") and ctx.attempted:
+                    self._mark_receive_unverified(sid, ctx)
+                return
+            if dispatch_time >= request.deadline:
+                self._failed_request(sid, request)
+                return
+            ctx.owned[1].runJavaScript(script, lambda raw, sid=sid, r=request: self._received(sid, r, raw))
+        except Exception:
+            self._failed_request(sid, request)
+
+    def _drop_request(self, sid, request):
+        if self._pending.get(sid) is request:
+            self._pending.pop(sid, None)
+        timer, request.timer = request.timer, None
+        release, request.release_activity = request.release_activity, None
+        try:
+            if timer is not None:
+                try:
+                    timer.stop()
+                finally:
+                    # A failed stop must not prevent requesting timer disposal.
+                    timer.deleteLater()
+        finally:
+            # A timer cleanup error must not leak a separately acquired hold.
+            if release is not None:
+                release()
+
+    def _request_current_after_drop(self, sid, request):
+        """Reject a callback whose release or warning signal re-entered work."""
+        ctx = request.context
+        if (self._contexts.get(sid) is ctx and ctx.run is request.owner_run
+                and sid not in self._pending):
+            return True
+        if request.action in ("start", "poll", "stop") and ctx.attempted:
+            self._mark_receive_unverified(sid, ctx)
+        return False
+
+    def _drop_request_failed(self, sid, request):
+        """Preserve unknown receive/cleanup state if request release fails."""
+        ctx = request.context
+        if ctx.attempted and request.action in ("start", "poll", "stop"):
+            self._mark_receive_unverified(sid, ctx)
+        if not self._request_current_after_drop(sid, request):
+            return
+        if request.action == "stop":
+            self._cleanup_done(sid, ctx, False)
+        else:
+            self._retire(sid, ctx, "SOURCE_UNVERIFIED")
+
+    def _expire_request(self, sid, request):
+        if self._pending.get(sid) is request and self.clock() >= request.deadline:
+            self._failed_request(sid, request)
+
+    # The fallback retry limits below apply only to other source contracts.
+    # Douyin and PDD start/poll callbacks can lose or duplicate work and are
+    # handled as receive-unverified before reaching this fallback.
+    MAX_START_RETRIES = 6
+    MAX_POLL_RETRIES = 4
+
+    def _failed_request(self, sid, request):
+        if self._pending.get(sid) is not request:
+            return
+        self._trace(sid, "REQUEST_FAILED", " action=%s expired=%s" % (
+            request.action, self.clock() >= request.deadline))
+        try:
+            self._drop_request(sid, request)
+        except Exception:
+            self._drop_request_failed(sid, request)
+            return
+        if not self._request_current_after_drop(sid, request):
+            return
+        if (request.action in ("start", "poll")
+                and request.context.owned[7] in ("douyin", "pinduoduo")):
+            # Start may have installed a subscription and discarded an ambiguous
+            # callback; poll may have removed a batch. Stop for review.
+            self._mark_receive_unverified(sid, request.context)
+            if not self._request_current_after_drop(sid, request):
+                return
+            self._retire(sid, request.context, "RECEIVE_RESULT_UNVERIFIED")
+            return
+        if request.action == "stop":
+            if request.context.owned[7] in ("douyin", "pinduoduo") and request.context.attempted:
+                self._mark_receive_unverified(sid, request.context)
+            if not self._request_current_after_drop(sid, request):
+                return
+            self._cleanup_done(sid, request.context, False)
+        elif request.action in ("start", "poll"):
+            ctx = request.context
+            if request.action == "start":
+                attempts, maximum = ctx.start_retries, self.MAX_START_RETRIES
+                # Start waits out a long init; poll must beat the 30s lease.
+                delay = min(8.0, 1.0 + attempts + 1)
+            else:
+                attempts, maximum = ctx.poll_retries, self.MAX_POLL_RETRIES
+                delay = 1.0
+            can_retry = (attempts < maximum and self._contexts.get(sid) is ctx
+                and ctx.run is not None and not ctx.run.retired and not self._disposed)
+            if can_retry:
+                if request.action == "start":
+                    ctx.start_retries = attempts + 1
+                else:
+                    ctx.poll_retries = attempts + 1
+                self._trace(sid, request.action.upper() + "_RETRY",
+                    " n=%s delay=%.1f" % (attempts + 1, delay))
+                QTimer.singleShot(int(delay * 1000),
+                    lambda sid=sid, c=ctx, a=request.action: self._retry_request(sid, c, a))
+            else:
+                self._retire(sid, ctx, "REQUEST_FAILED")
+        else:
+            self._retire(sid, request.context, "REQUEST_FAILED")
+
+    def _retry_request(self, sid, ctx, action):
+        try:
+            if (self._disposed or self._contexts.get(sid) is not ctx or ctx.run is None
+                    or ctx.run.retired or sid in self._pending or sid in self._blocked):
+                return
+            if not self._valid(sid, ctx):
+                self._retire(sid, ctx, "SCOPE_CHANGED")
+                return
+            self._request(sid, ctx, action)
+        except Exception:
+            self._retire(sid, ctx, "ERROR")
+
+    @staticmethod
+    def _parse(sid, raw, action, ctx):
+        platform = ctx.owned[7]
+        contract = _PLATFORM_CONTRACTS[platform]
+        raw_source = _PLATFORM_RAW_SOURCES[platform]
+        expected_header = _HEADER | ({"stop_inspection"} if platform == "douyin" and action == "stop" else set()) | ({"start_inspection"} if platform == "douyin" and action == "start" else set())
+        if (type(raw) is not dict or set(raw) != expected_header or type(raw["schema_version"]) is not int
+                or raw["schema_version"] != 1 or raw["platform"] != platform
+                or raw["source"] != raw_source or raw["delivery_contract"] != contract
+                or raw["action"] != action or type(raw["status"]) is not str or raw["status"] not in _STATUSES
+                or raw["owner_token"] != ctx.owner_token or not _identifier(raw["document_epoch"])
+                or any(type(raw[k]) is not bool for k in _BOOLS)
+                or raw["private_payload"] is not True or raw["readonly"] is not True
+                or raw["text_exported"] is not False or raw["can_send"] is not False
+                or type(raw["cleanup_reason"]) is not str or raw["cleanup_reason"] not in _CLEANUP_REASONS
+                or not _int(raw["loaded_id_count"], 32768) or not _int(raw["last_sequence"])
+                or not _int(raw["pending_count"], 32)
+                or (raw["registration_cut"] is not None and not _int(raw["registration_cut"]))
+                or type(raw["events"]) is not list or len(raw["events"]) > 16
+                or type(raw["diagnostics"]) is not list or len(raw["diagnostics"]) > 16
+                or any(type(v) is not str or v not in _DIAGNOSTICS for v in raw["diagnostics"])):
+            raise ValueError("native_source_result_unverified")
+        if platform == "douyin" and action == "start" and (type(raw["start_inspection"]) is not str
+                or raw["start_inspection"] != "owned-start-inspection-v2"):
+            raise ValueError("native_source_result_unverified")
+        if platform == "douyin" and action == "stop" and (type(raw["stop_inspection"]) is not str
+                or raw["stop_inspection"] != "owned-stop-inspection-v2"):
+            raise ValueError("native_source_result_unverified")
+        if action != "preflight" and raw["document_epoch"] != ctx.renderer_epoch:
+            raise ValueError("native_source_document_changed")
+        return raw
+
+    def _received(self, sid, request, raw):
+        self._assert_ui()
+        ctx = request.context
+        if self._pending.get(sid) is not request or self._contexts.get(sid) is not ctx:
+            return
+        if self.clock() >= request.deadline:
+            self._failed_request(sid, request)
+            return
+        try:
+            self._drop_request(sid, request)
+        except Exception:
+            self._drop_request_failed(sid, request)
+            return
+        if not self._request_current_after_drop(sid, request):
+            return
+        try:
+            data = self._parse(sid, raw, request.action, ctx)
+            if (request.action == "start" and ctx.owned[7] == "douyin"
+                    and "INGRESS_START_CALLBACK_UNVERIFIED" in data["diagnostics"]):
+                self._mark_receive_unverified(sid, ctx)
+                raise ValueError("native_source_start_callback_unverified")
+            if (request.action == "poll" and ctx.owned[7] == "douyin"
+                    and "INGRESS_JOIN_EXPIRED" in data["diagnostics"]):
+                # The renderer discarded a callback after association timed
+                # out. It cannot establish whether that message was handled.
+                raise ValueError("native_source_join_expired")
+            if request.action == "stop":
+                # Metadata's broader cleanup status may accept a missing page
+                # slot as "not_started". A witness instead needs an explicit
+                # verified unsubscribe for the same acknowledged original run.
+                run = ctx.run
+                if ctx.attempted and not self._scope_matches_during_cleanup(sid, ctx):
+                    self._mark_receive_unverified(sid, ctx)
+                if not self._request_current_after_drop(sid, request):
+                    return
+                proven = (run is not None and run.acknowledged is True and run.retired is True
+                    and data["status"] == "STOPPED" and data["active"] is False
+                    and data["subscription_installed"] is True and data["handle_verified"] is True
+                    and data["start_acknowledged"] is True and data["unsubscribe_called"] is True
+                    and data["cleanup_verified"] is True and data["cleanup_reason"] == "explicit_stop"
+                    and data["diagnostics"] == [])
+                if ctx.owned[7] == "douyin" and ctx.attempted and (
+                        not proven or data["pending_count"] != 0):
+                    self._mark_receive_unverified(sid, ctx)
+                if (ctx.owned[7] == "pinduoduo" and ctx.attempted
+                        and not (data["status"] == "STOPPED" and data["active"] is False
+                                 and data["cleanup_verified"] is True and data["pending_count"] == 0
+                                 and data["cleanup_reason"] == "explicit_stop" and data["diagnostics"] == []
+                                 and all(data[key] is True for key in ("account_verified", "source_verified",
+                                     "document_matches", "subscription_installed", "handle_verified",
+                                     "unsubscribe_called")))):
+                    self._mark_receive_unverified(sid, ctx)
+                if not self._request_current_after_drop(sid, request):
+                    return
+                if proven:
+                    for entry in self._cleanup_witnesses.values():
+                        if (entry["sid"] == sid and entry["context"] is ctx and entry["run"] is run
+                                and entry["token"] is run.token and entry["owner"] == ctx.owner_token
+                                and entry["renderer"] == ctx.renderer_epoch):
+                            entry["confirmed"] = True
+                self._cleanup_done(sid, ctx, data["status"] == "STOPPED" and data["active"] is False
+                                   and data["cleanup_verified"] is True)
+                return
+            if request.action == "preflight":
+                waiting = [d for d in data["diagnostics"] if d in _PREFLIGHT_WAIT_DIAGNOSTICS]
+                if data["status"] != "READY" and waiting:
+                    # Page still initializing: keep this context and re-probe on
+                    # the normal 5s cadence. Do not retire or touch the page.
+                    ctx.last_checked = self.clock()
+                    return
+            if (self._disposed or not self._same(ctx.owned, self._owned(sid))
+                    or not all(data[k] is True for k in ("account_verified", "source_verified", "document_matches"))
+                    or any(d not in _SOFT_DIAGNOSTICS for d in data["diagnostics"])):
+                raise ValueError("native_source_ownership_unverified")
+            if request.action == "preflight":
+                if (data["status"] != "READY" or data["active"] or data["subscription_installed"]
+                        or data["handle_verified"] or data["start_acknowledged"]
+                        or data["loaded_id_exclusion_verified"] or data["registration_cut"] is not None
+                        or data["events"]):
+                    raise ValueError("native_source_preflight_unverified")
+                if ctx.probing_block:
+                    # Preflight is READY with no active subscription: the old
+                    # ingress is gone, so the stale block can be lifted and this
+                    # context becomes the normal preflight-ready context.
+                    ctx.probing_block = False
+                    self._blocked.discard(sid)
+                    self._trace(sid, "BLOCK_LIFTED", " preflight_proved_ingress_gone")
+                ctx.renderer_epoch, ctx.ready, ctx.last_checked = data["document_epoch"], True, self.clock()
+                self._publish(sid, ctx, "READY", "PREFLIGHT_READY")
+                return
+            if not self._valid(sid, ctx):
+                raise ValueError("native_source_run_retired")
+            run = ctx.run
+            if (data["status"] != ("STARTED" if request.action == "start" else "ACTIVE")
+                    or (request.action == "start" and data["events"])
+                    or data["active"] is not True or not all(data[k] is True for k in
+                    ("subscription_installed", "handle_verified", "start_acknowledged", "loaded_id_exclusion_verified"))
+                    or data["registration_cut"] is None or data["registration_cut"] > data["last_sequence"]
+                    or data["last_sequence"] < run.last_sequence):
+                raise ValueError("native_source_subscription_unverified")
+            if run.acknowledged and data["registration_cut"] != run.cut:
+                raise ValueError("native_source_cut_changed")
+            if request.action == "poll" and ctx.owned[7] == "douyin":
+                ctx.pending_association = data["pending_count"] > 0
+            # A successful start/poll clears the transient-busy counters so a
+            # later isolated stall gets the full retry budget again.
+            ctx.start_retries, ctx.poll_retries = 0, 0
+            cut = data["registration_cut"]
+            batch, seen = [], dict(run.delivered)
+            for value in data["events"]:
+                if (type(value) is not dict or set(value) != _EVENT_KEYS
+                        or not all(_identifier(value[k]) for k in _EVENT_KEYS - {"seq"})
+                        or value["shop_id"] != run.scope.shop_id or not _int(value["seq"])
+                        or not cut < value["seq"] <= data["last_sequence"]):
+                    raise ValueError("native_source_event_unverified")
+                identity = tuple(value[k] for k in ("shop_id", "buyer_id", "conversation_id", "message_id"))
+                prior = seen.get(value["seq"])
+                if prior is not None and prior != identity:
+                    raise ValueError("native_source_sequence_conflict")
+                if prior is None:
+                    if len(seen) >= 4096:
+                        raise ValueError("native_source_event_limit")
+                    seen[value["seq"]] = identity
+                    batch.append((value["seq"], StoreMessageRef(*identity[1:])))
+            if request.action == "poll" and ctx.owned[7] == "douyin":
+                # Empty results can also mean the page cache is busy, in which
+                # case the renderer retains its queue. Only a nonempty short
+                # export demonstrates that the preceding full batch drained.
+                count = len(data["events"])
+                if count:
+                    ctx.exported_batch_full = count == 16
+            run.last_sequence = data["last_sequence"]
+            platform = ctx.owned[7]
+            contract = _PLATFORM_CONTRACTS[platform]
+            event_source = _PLATFORM_EVENT_SOURCES[platform]
+            if not run.acknowledged:
+                run.cut, run.acknowledged = cut, True
+                cohort = StoreCohort(run.scope, run.generation, self.clock(),
+                    source="verified_nonreplaying_registration_cut", generation_verified=True,
+                    baseline_kind="nonreplaying_registration_cut", registration_sequence=cut,
+                    delivery_contract=contract)
+                self.baseline.emit(sid, run.token, cohort)
+            if not self._valid(sid, ctx):
+                if request.action == "poll":
+                    self._mark_receive_unverified(sid, ctx)
+                return
+            self._publish(sid, ctx, "ACTIVE", "SDK_NEW_DELIVERY_READY")
+            if not self._valid(sid, ctx):
+                if request.action == "poll":
+                    self._mark_receive_unverified(sid, ctx)
+                return
+            self.status.emit(sid, run.token, "READY")
+            for sequence, message in batch:
+                if not self._valid(sid, ctx):
+                    if request.action == "poll":
+                        self._mark_receive_unverified(sid, ctx)
+                    break
+                run.delivered[sequence] = (run.scope.shop_id, message.buyer_id, message.conversation_id, message.message_id)
+                event = StoreInboundEvent(run.scope, run.generation, message, self.clock(),
+                    source=event_source, message_identity_verified=True,
+                    association_verified=True, direction_verified=True, generation_verified=True,
+                    direction="buyer", registration_sequence=sequence, delivery_contract=contract,
+                    sdk_delivery_verified=(platform == "douyin"), protocol_buyer_verified=True,
+                    loaded_id_exclusion_verified=True,
+                    pending_reply_verified=False)
+                self.event.emit(sid, run.token, event)
+            if self._valid(sid, ctx):
+                self._publish(sid, ctx, "ACTIVE", "SDK_NEW_DELIVERY_READY")
+            elif request.action == "poll":
+                self._mark_receive_unverified(sid, ctx)
+        except Exception as error:
+            # Preserve the first failing boundary before stop/cleanup replaces
+            # the public state. Never record raw account or message payloads.
+            checks = {"native_source_result_unverified", "native_source_document_changed",
+                "native_source_ownership_unverified", "native_source_preflight_unverified",
+                "native_source_run_retired", "native_source_subscription_unverified",
+                "native_source_cut_changed", "native_source_event_unverified",
+                "native_source_sequence_conflict", "native_source_event_limit", "native_source_join_expired",
+                "native_source_start_callback_unverified"}
+            code = str(error) if type(error) is ValueError and str(error) in checks else "unclassified"
+            diagnostics = raw.get("diagnostics") if type(raw) is dict else None
+            safe_diagnostics = ([d for d in diagnostics[:16] if type(d) is str and d in _DIAGNOSTICS]
+                                if type(diagnostics) is list else [])
+            self._trace(sid, "RESPONSE_REJECTED", " action=%s check=%s diagnostics=%s" % (
+                request.action, code, ",".join(safe_diagnostics)))
+            if request.action == "stop":
+                if ctx.owned[7] in ("douyin", "pinduoduo") and ctx.attempted:
+                    self._mark_receive_unverified(sid, ctx)
+                if not self._request_current_after_drop(sid, request):
+                    return
+                self._cleanup_done(sid, ctx, False)
+            else:
+                if request.action in ("start", "poll"):
+                    self._mark_receive_unverified(sid, ctx)
+                if not self._request_current_after_drop(sid, request):
+                    return
+                self._retire(sid, ctx, "SOURCE_UNVERIFIED")
+
+    def _scope_matches_during_cleanup(self, sid, ctx):
+        # Read the same page, profile, account and epochs during shutdown; the
+        # host's disposal/tombstone flags alone do not mean identity changed.
+        try:
+            return (self._same(ctx.owned, self._owned(sid, inspect_closing=True))
+                    and ctx.run is not None and self._scope(sid, ctx) == ctx.run.scope)
+        except Exception:
+            return False
+
+    def _retire(self, sid, ctx, reason):
+        if self._contexts.get(sid) is not ctx:
+            return
+        if ctx.run is not None and ctx.run.retired and ctx.cleanup_done:
+            return
+        original_run = ctx.run
+        was_live = original_run is not None and not original_run.retired
+        if (ctx.owned[7] == "douyin" and ctx.run is not None
+                and not ctx.run.retired and (ctx.pending_association or ctx.exported_batch_full
+                    or reason == "SCOPE_CHANGED"
+                    or not self._scope_matches_during_cleanup(sid, ctx))):
+            # Scope drift or renderer work still awaiting delivery leaves the
+            # receive result uncertain, even if later unsubscribe succeeds.
+            self._mark_receive_unverified(sid, ctx)
+        if (ctx.owned[7] == "pinduoduo" and ctx.run is not None
+                and not ctx.run.retired and (reason == "SCOPE_CHANGED"
+                    or not self._scope_matches_during_cleanup(sid, ctx))):
+            self._mark_receive_unverified(sid, ctx)
+        # Scope checks and warning signals may synchronously retire this run.
+        if (self._contexts.get(sid) is not ctx or ctx.run is not original_run
+                or (was_live and original_run.retired)):
+            return
+        if ctx.run is not None and not ctx.run.retired:
+            self._trace(sid, "RUN_RETIRED", " cause=%s" % reason)
+        ctx.ready = False
+        ctx.retire_reason = reason
+        pending = self._pending.get(sid)
+        if pending is not None and pending.action != "stop":
+            if (pending.action in ("start", "poll")
+                    and ctx.owned[7] in ("douyin", "pinduoduo")):
+                self._mark_receive_unverified(sid, ctx)
+            try:
+                self._drop_request(sid, pending)
+            except Exception:
+                # A failed release must not be mistaken for a confirmed stop.
+                # The next cleanup attempt may retry after the owned page is usable.
+                if ctx.attempted and pending.action in ("start", "poll", "stop"):
+                    self._mark_receive_unverified(sid, ctx)
+                return
+            # Releasing the page can synchronously install a new request,
+            # replace the run, or finish the same stop. The old stack frame
+            # must not overwrite that state or submit another unsubscribe.
+            if not self._request_current_after_drop(sid, pending):
+                return
+            if was_live and original_run.retired:
+                return
+        run = ctx.run
+        if run is not None:
+            was_retired, run.retired = run.retired, True
+        else:
+            was_retired = True
+        self._publish(sid, ctx, "STOPPING" if ctx.attempted else "UNAVAILABLE", reason)
+        if run is not None and not was_retired:
+            self.status.emit(sid, run.token, "STOPPED")
+        # Status handlers can synchronously replace or release the context.
+        # Do not let this older stack frame submit a request into the newer
+        # context's pending slot. An unconfirmed old run stays fail-closed.
+        if self._contexts.get(sid) is not ctx or ctx.run is not run:
+            if ctx.attempted and (ctx.run is not run or not (ctx.cleanup_done and ctx.cleanup_confirmed)):
+                # A run whose start was never acknowledged never held a confirmed
+                # subscription, so a scope change cannot have left a consumed
+                # batch behind: retiring it is not a receive ambiguity. Marking
+                # it stopped the shop for the rest of the process whenever the
+                # page settled its identity just after the start was dispatched
+                # (Pinduoduo does this within a minute of launch). A start that
+                # merely timed out is still marked -- there the page may have
+                # subscribed without the callback ever arriving.
+                if not (reason == "SCOPE_CHANGED" and run is not None and not run.acknowledged):
+                    self._mark_receive_unverified(sid, ctx)
+            return
+        # STOPPED handlers may synchronously re-enter stop() and complete the
+        # same unsubscribe before this outer call resumes. A finished attempt
+        # is retried, if needed, by the normal blocked cleanup tick instead of
+        # submitting a second stop from this stale stack frame.
+        if ctx.attempted and not ctx.stop_dispatched and not ctx.cleanup_done:
+            ctx.stop_dispatched = True
+            self._request(sid, ctx, "stop")
+        elif not ctx.attempted:
+            self._contexts.pop(sid, None)
+
+    def stop(self, sid, run_token):
+        self._assert_ui()
+        ctx = self._contexts.get(sid)
+        if ctx is None or ctx.run is None or ctx.run.token is not run_token:
+            return False
+        self._retire(sid, ctx, "STOP_REQUESTED")
+        return True
+
+    def release_session(self, sid):
+        """Tombstone one profile and require its actual unsubscribe confirmation.
+
+        The page stays owned while stop is pending or unconfirmed. Late callbacks
+        cannot restart this UUID; other shops keep their listeners and timers.
+        """
+        self._assert_ui()
+        if type(sid) is not str or not 0 < len(sid) <= 256:
+            return False
+        for witness, entry in tuple(self._cleanup_witnesses.items()):
+            if entry["sid"] == sid:
+                self._cleanup_witnesses.pop(witness, None)
+        self._released_sessions.add(sid)
+        ctx = self._contexts.get(sid)
+        if ctx is not None:
+            self._retire(sid, ctx, "SESSION_RELEASED")
+            if ctx.attempted and not (ctx.cleanup_done and ctx.cleanup_confirmed):
+                return False
+        if sid in self._pending:
+            return False
+        self._contexts.pop(sid, None)
+        self._bound_pages.pop(sid, None)
+        self._blocked.discard(sid)
+        self.states[sid] = {"phase": "STOPPED", "reason": "SESSION_RELEASED", "ready": False,
+            "subscription_attempted": False, "subscription_acknowledged": False,
+            "cleanup_done": True, "cleanup_confirmed": True, "delivered_events": 0, "can_send": False}
+        return True
+
+    def _cleanup_done(self, sid, ctx, confirmed):
+        ctx.cleanup_done, ctx.cleanup_confirmed = True, confirmed is True
+        ctx.cleanup_finished_at = self.clock()
+        # An unconfirmed stop leaves the old subscription ambiguous. Re-arming
+        # retries the stop once the page is usable again (see tick), so the
+        # flag is reset here to allow that re-dispatch.
+        ctx.stop_dispatched = False
+        if not confirmed:
+            self._blocked.add(sid)
+        self._publish(sid, ctx, "STOPPED", "CLEANUP_CONFIRMED" if confirmed else "CLEANUP_UNCONFIRMED")
+        self.cleanup_finished.emit(sid)
+
+    @staticmethod
+    def _trace(sid, reason, detail=""):
+        # Diagnostic only; no cookies, tokens or message bodies are written.
+        store_trace("_source_trace.log", "sid=%s reason=%s%s" % (sid, reason, detail))
+
+    def tick(self):
+        self._assert_ui()
+        # Page callbacks may synchronously request another tick while a
+        # blocked-context probe is still being dispatched. Defer that nested
+        # pass to the next timer tick rather than recursively probing the rest.
+        if self._tick_in_progress:
+            return
+        self._tick_in_progress = True
+        try:
+            self._tick_once()
+        finally:
+            self._tick_in_progress = False
+
+    def _tick_once(self):
+        for sid, request in tuple(self._pending.items()):
+            self._expire_request(sid, request)
+        self._tick_diag_count += 1
+        # Verbose per-store synchronous diagnostics are opt-in. Normal source
+        # status remains available through the existing bounded reporter.
+        if self._tick_diag_count % 10 == 0 and os.environ.get("VUTIDE_SOURCE_TICK_TRACE") == "1":
+            try:
+                from pathlib import Path as _P
+                import time as _t
+                _p = _P(__file__).resolve().parents[1] / "temp" / "_source_tick_trace.log"
+                _ctxs = {k[0:8]: ("ready" if v.ready else "notready",
+                                   "run" if v.run is not None else "norun",
+                                   "retired" if (v.run is not None and v.run.retired) else "active",
+                                   "cdone" if v.cleanup_done else "nocdone",
+                                   "cconf" if v.cleanup_confirmed else "nocconf",
+                                   v.retire_reason)
+                         for k, v in self._contexts.items()}
+                # Per-sid owned debug
+                _owns = {}
+                for sid in list(self.host.browsers)[:16]:
+                    reasons = []
+                    if sid in self._released_sessions: reasons.append("released")
+                    rec = self.host.registry.get(sid)
+                    br = self.host.browsers.get(sid)
+                    if type(rec) is not dict: reasons.append("no_record")
+                    else:
+                        if rec.get("session_id") != sid: reasons.append("sid_mismatch")
+                        if rec.get("platform") not in self._platforms: reasons.append("platform:"+str(rec.get("platform")))
+                        if rec.get("identity_verified") is not True: reasons.append("not_idverified")
+                        if not all(_identifier(rec.get(k)) for k in ("shop_id","user_id")): reasons.append("bad_ids")
+                    if br is None: reasons.append("no_browser")
+                    else:
+                        if getattr(br,"_disposed",False): reasons.append("browser_disposed")
+                        if br.current_route_kind != "chat_url": reasons.append("route:"+str(br.current_route_kind))
+                        if type(br.session) is not dict or br.session.get("session_id")!=sid: reasons.append("sess_mismatch")
+                    if self.host.page_states.get(sid,(None,))[0] != "ready": reasons.append("pagestate:"+str(self.host.page_states.get(sid,(None,))[0]))
+                    if self.host.account_states.get(sid) != "verified": reasons.append("acct:"+str(self.host.account_states.get(sid)))
+                    try:
+                        if self.host._host_lock.isLocked() is not True: reasons.append("lock_unlocked")
+                    except Exception: reasons.append("lock_err")
+                    _owns[sid[0:8]] = reasons
+                with _p.open("a", encoding="utf-8") as _fh:
+                    _fh.write("%s disposed=%s pfstarted=%s controller=%s blocked=%s pending=%s ctxs=%s\n" % (
+                        _t.strftime("%H:%M:%S"), self._disposed, self._preflight_started,
+                        self.controller is not None, sorted(k[0:8] for k in self._blocked),
+                        sorted(k[0:8] for k in self._pending), _ctxs))
+                    _fh.write("   owns=%s\n" % (_owns,))
+            except Exception:
+                pass
+        if self._disposed or not self._preflight_started or self.controller is None:
+            return
+        ids = list(self.host.browsers)[:16]
+        for sid, ctx in tuple(self._contexts.items()):
+            if sid not in self._blocked or ctx.run is None or not ctx.run.retired or not ctx.cleanup_done:
+                continue
+            owned = self._owned(sid)
+            # A scope/identity change retires the old context wholesale: its
+            # subscription belongs to a stale epoch and cannot be confirmed
+            # against the current page, so waiting for that confirmation would
+            # deadlock the rebuild forever. A scope-changed retirement is
+            # unblocked after the cooldown once the page is usable again.
+            scope_changed = ctx.retire_reason == "SCOPE_CHANGED"
+            if not ctx.cleanup_confirmed and not scope_changed:
+                # The old subscription is still ambiguous. Re-dispatch the stop
+                # as soon as the page is usable again; a successful confirmation
+                # is what makes a later preflight safe against double delivery.
+                if not ctx.stop_dispatched and owned is not None and sid not in self._pending:
+                    ctx.stop_dispatched = True
+                    self._request(sid, ctx, "stop")
+                continue
+            if owned is not None and self.clock() - ctx.cleanup_finished_at >= 5.0:
+                # Page restored and old subscription confirmed gone: lift the
+                # terminal blocked state and rebuild a fresh context, so the
+                # normal preflight loop re-arms the source without user action.
+                self._blocked.discard(sid)
+                self._contexts.pop(sid, None)
+        # Safety net: a sid left in _blocked after its context was popped can
+        # never be re-armed by the preflight loop (it skips blocked sids). The
+        # stop callback can be lost to a busy page even though the page-side
+        # ingress actually stopped (exportState status=STOPPED). Rebuild a
+        # probing context and run preflight; a READY result with no active
+        # subscription proves the old ingress is gone, at which point the block
+        # is lifted (see _received) and the normal flow starts the store.
+        for sid in tuple(self._blocked):
+            if sid in self._contexts or sid in self._pending:
+                continue
+            owned = self._owned(sid)
+            if owned is None:
+                continue
+            ctx = self._new_context(sid, owned)
+            ctx.probing_block = True
+            self._request(sid, ctx, "preflight")
+        for sid, ctx in tuple(self._contexts.items()):
+            if ctx.run is not None and ctx.run.retired:
+                if ctx.cleanup_done and ctx.cleanup_confirmed:
+                    self._contexts.pop(sid, None)
+                continue
+            owned = self._owned(sid)
+            if not self._same(ctx.owned, owned) or (ctx.run is not None and not self._valid(sid, ctx)):
+                detail = ""
+                if owned is not None and not self._same(ctx.owned, owned):
+                    detail = (" old_epoch=%s new_epoch=%s old_url=%s new_url=%s"
+                              % (ctx.owned[3], owned[3], ctx.owned[6], owned[6]))
+                    try:
+                        epochs = {key: value for key, value in dict(self.host._identity_epochs).items()
+                                  if type(key) is str and type(value) is int and 0 <= value <= 1024}
+                        detail += (" platform=%s shop=%s user=%s browsers=%s epochs=%s"
+                                   % (owned[7], owned[4], owned[5],
+                                      sorted(k for k in self.host.browsers if type(k) is str), epochs))
+                    except Exception:
+                        pass
+                self._trace(sid, "SCOPE_CHANGED", detail)
+                self._retire(sid, ctx, "SCOPE_CHANGED")
+        if not ids:
+            return
+        start = self._cursor % len(ids)
+        issued = 0
+        for sid in ids[start:] + ids[:start]:
+            if issued >= 4 or len(self._pending) >= 16:
+                break
+            self._cursor = (ids.index(sid) + 1) % len(ids)
+            if sid in self._blocked or sid in self._pending:
+                continue
+            owned = self._owned(sid)
+            if owned is None:
+                continue
+            ctx = self._contexts.get(sid)
+            if ctx is None:
+                ctx = self._new_context(sid, owned)
+            if ctx.run is not None:
+                if not ctx.run.retired:
+                    self._request(sid, ctx, "poll")
+                    issued += 1
+            elif self.clock() - ctx.last_checked >= 5:
+                self._request(sid, ctx, "preflight")
+                issued += 1
+
+    def dispose(self):
+        """False only while cleanup is pending; terminal failure is explicit.
+
+        On failure the host may destroy the owned page after cleanup_done=True,
+        but cleanup_confirmed remains False and this instance cannot restart it.
+        No nested event loop, blocking wait or automatic retry is used here.
+        """
+        self._assert_ui()
+        self._disposed = True
+        self._cleanup_witnesses.clear()
+        self.timer.stop()
+        for sid, ctx in tuple(self._contexts.items()):
+            if ctx.run is None or not ctx.run.retired:
+                self._retire(sid, ctx, "DISPOSED")
+        return all(ctx.cleanup_done for ctx in self._contexts.values())

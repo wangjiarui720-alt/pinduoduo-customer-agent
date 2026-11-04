@@ -1,0 +1,24 @@
+{
+  "pid": 29260,
+  "time": "2026-10-26T18:45:50.181482+00:00",
+  "stores": [
+    {
+      "alias": "shop-1",
+      "identity": "verified",
+      "phase": "RECONNECTING",
+      "deleting": false
+    },
+    {
+      "alias": "shop-2",
+      "identity": "verified",
+      "phase": "RUNNING",
+      "deleting": false
+    },
+    {
+      "alias": "shop-3",
+      "identity": "verified",
+      "phase": "RUNNING",
+      "deleting": false
+    }
+  ]
+}

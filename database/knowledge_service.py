@@ -17,6 +17,7 @@ from database.models import (
 )
 from database.db_manager import db_manager
 from database.vector_retriever import VectorItem, VectorRetriever
+from core.customer_query import is_learnable_answer, mask_buyer_identifiers
 
 logger = get_logger("KnowledgeService")
 MIN_PRODUCT_HIT_CHARS = 80
@@ -46,6 +47,9 @@ CUSTOMER_SCENE_ALIASES = {
 class KnowledgeService:
     """知识库服务，提供产品知识和客服知识的CRUD和检索功能"""
 
+    # knowledge_meta_entries.shop_id 为 0 表示「全平台通用」，不属于任何单个店铺。
+    GLOBAL_SHOP_ID = 0
+
     def __init__(self):
         """初始化知识库服务"""
         # 复用现有的数据库管理器，确保路径一致
@@ -60,6 +64,49 @@ class KnowledgeService:
         return self.session_factory()
 
     # ========== Meta 知识 ==========
+
+    def list_base_rules(self) -> List[KnowledgeMetaEntry]:
+        """列出全平台通用基础规则（shop_id == GLOBAL_SHOP_ID）。"""
+        with self.get_session() as session:
+            return list(session.scalars(
+                select(KnowledgeMetaEntry)
+                .where(KnowledgeMetaEntry.shop_id == self.GLOBAL_SHOP_ID)
+                .order_by(KnowledgeMetaEntry.id.asc())
+            ))
+
+    def update_base_rule(
+        self,
+        meta_id: int,
+        *,
+        scenario: Optional[str] = None,
+        aliases: Optional[str] = None,
+        answer: Optional[str] = None,
+        enabled: Optional[bool] = None,
+    ) -> bool:
+        """修改一条通用基础规则；只允许改动 shop_id == 0 的行。"""
+        with self.get_session() as session:
+            entry = session.scalar(select(KnowledgeMetaEntry).where(
+                and_(
+                    KnowledgeMetaEntry.id == meta_id,
+                    KnowledgeMetaEntry.shop_id == self.GLOBAL_SHOP_ID,
+                )
+            ))
+            if entry is None:
+                return False
+            if scenario is not None:
+                entry.scenario = scenario.strip() or entry.scenario
+            if aliases is not None:
+                entry.aliases = aliases.strip() or entry.aliases
+            if answer is not None:
+                if not answer.strip():
+                    raise ValueError("标准答案不能为空")
+                entry.answer = answer.strip()
+            if enabled is not None:
+                entry.enabled = bool(enabled)
+            entry.updated_at = datetime.now()
+            session.commit()
+            logger.info(f"通用基础规则已更新: id={meta_id}, enabled={entry.enabled}")
+            return True
 
     def replace_meta_entries(
         self,
@@ -315,8 +362,8 @@ class KnowledgeService:
         with self.get_session() as session:
             cs = CustomerServiceKnowledge(
                 shop_id=shop_id,
-                title=title,
-                content=content,
+                title=mask_buyer_identifiers(title),
+                content=mask_buyer_identifiers(content),
                 tags=tags,
                 enabled=enabled,
             )
@@ -339,9 +386,9 @@ class KnowledgeService:
             if not cs:
                 return None
             if title is not None:
-                cs.title = title
+                cs.title = mask_buyer_identifiers(title)
             if content is not None:
-                cs.content = content
+                cs.content = mask_buyer_identifiers(content)
             if tags is not None:
                 cs.tags = tags
             if enabled is not None:
@@ -379,9 +426,21 @@ class KnowledgeService:
         skipped = 0
         with self.get_session() as session:
             for row in rows:
-                title = row.get("title", "")
-                content = row.get("content", "")
+                title = mask_buyer_identifiers(row.get("title", ""))
+                content = mask_buyer_identifiers(row.get("content", ""))
                 tags = row.get("tags")
+
+                # 质量门禁（只拦答案侧）：内部指导语（「引导买家…」）、万金油
+                # 反问这类内容进池后会被检索注入，模型照着说出元话语。
+                # 问句侧不拦——批量导入的「话术标题」常是名词短语（如
+                # 「发货时间说明」），按问句标准会被误杀。
+                if not is_learnable_answer(content):
+                    skipped += 1
+                    logger.info(
+                        f"批量导入跳过（答案不像买家话术）: shop_id={shop_id}, "
+                        f"title={title!r}, content={content[:40]!r}"
+                    )
+                    continue
 
                 # 重复检测：同店铺下标题+内容完全相同
                 stmt = select(CustomerServiceKnowledge).where(
@@ -1016,6 +1075,76 @@ class KnowledgeService:
         }
         return mapping.get(name or "", name or "")
 
+    def _search_base_rules(
+        self,
+        session,
+        query: str,
+        limit: int = 3,
+    ) -> List[Dict[str, Any]]:
+        """检索全平台通用基础规则（knowledge_meta_entries.shop_id == GLOBAL_SHOP_ID）。
+
+        这类规则（如服装客服 11 条：尺码/面料/发货/退换/物流/色差/质量/漏发/
+        差评威胁/重复纠纷）属于「所有店铺都成立」的基础口径，直接使用 meta
+        自身的 answer 渲染，不经过 source_id 关联案例表——历史数据里
+        source_id 指向的是无关案例，走关联会把尺码答案注入到发货问题里。
+        """
+        text = (query or "").strip()
+        if not text:
+            return []
+        entries = list(session.scalars(
+            select(KnowledgeMetaEntry).where(
+                and_(
+                    KnowledgeMetaEntry.shop_id == self.GLOBAL_SHOP_ID,
+                    KnowledgeMetaEntry.enabled == True,
+                )
+            )
+        ))
+        scored: List[tuple] = []
+        for index, entry in enumerate(entries):
+            answer = (entry.answer or "").strip()
+            if not answer:
+                continue
+            score = self._base_rule_match_score(text, entry)
+            if score <= 0:
+                continue
+            scored.append((score + min(int(entry.priority or 0), 20), index, entry))
+        scored.sort(key=lambda item: (-item[0], item[1]))
+
+        rules: List[Dict[str, Any]] = []
+        for _, _, entry in scored[:limit]:
+            rules.append({
+                "title": (entry.section_title or entry.scenario or "基础规则").strip(),
+                "answer": (entry.answer or "").strip(),
+                "scenario": entry.scenario or "",
+                "tags": entry.tags or "",
+                "meta_id": entry.id,
+            })
+        return rules
+
+    @classmethod
+    def _base_rule_match_score(cls, query: str, entry: KnowledgeMetaEntry) -> int:
+        """基础规则匹配：别名精确/子串命中才算，避免意图模型把泛词当命中。
+
+        返回 0 表示未命中；1000=别名与问句完全相同，100+=别名是问句的一部分，
+        60+=分节标题出现在问句里（兜底，如「重复纠纷」）。
+        """
+        query_clean = cls._normalize_match_text(query)
+        if not query_clean:
+            return 0
+        best = 0
+        for alias in re.split(r"[/|;；\n\r]+", entry.aliases or ""):
+            alias_clean = cls._normalize_match_text(alias)
+            if len(alias_clean) < 2:
+                continue
+            if alias_clean == query_clean:
+                return 1000
+            if alias_clean in query_clean:
+                best = max(best, 100 + len(alias_clean))
+        title_clean = cls._normalize_match_text(entry.section_title or "")
+        if len(title_clean) >= 2 and title_clean in query_clean:
+            best = max(best, 60 + len(title_clean))
+        return best
+
     def _rank_meta_entries(
         self,
         entries: List[KnowledgeMetaEntry],
@@ -1094,6 +1223,19 @@ class KnowledgeService:
         raw_terms.extend(phrase for phrase in phrase_candidates if phrase.lower() in text.lower())
         if re.search(r"充(?:不|不了|不上|不进|不进去)|(?:不能|无法|没法)充电|不充电", text):
             raw_terms.extend(["充电", "充电异常"])
+        # 规格类问句的同义扩展：买家口语（穿多大码/什么色/几块）与商品知识
+        # 里的字段名（尺码/颜色/价格）不是同一词表，单字词又会被长度过滤，
+        # 不补内容侧词汇时「穿多大码」在「可选尺码：S85-95斤」上零命中。
+        if re.search(r"多大码|多大号|几码|码数|穿几|尺码|什么码", text):
+            raw_terms.extend(["尺码", "体重"])
+        if re.search(r"面料|材质|成分|料子|什么料", text):
+            raw_terms.extend(["面料", "材质", "成分"])
+        if re.search(r"颜色|色差|什么色|几个色", text):
+            raw_terms.extend(["颜色", "可选颜色"])
+        if re.search(r"价格|多少钱|几块|贵不贵|优惠", text):
+            raw_terms.extend(["价格", "拼单", "单买"])
+        if re.search(r"货号|款号|型号", text):
+            raw_terms.extend(["货号", "款号"])
 
         stop_words = {
             "多久", "多少", "什么", "怎么", "可以", "有没有", "是不是",
@@ -1963,6 +2105,7 @@ class KnowledgeService:
                                 f"场景客服知识未命中，已回退全量检索: shop_id={db_shop_id}, "
                                 f"scene={scene_key}, query={query!r}"
                             )
+                    result["base_rules"] = self._search_base_rules(session, query or "", limit=3)
                 return result
 
             if search_scope in ("all", "product"):
@@ -1986,12 +2129,14 @@ class KnowledgeService:
     def format_search_result(
         self,
         result: Dict[str, Any],
+        query: str = "",
     ) -> str:
         """
         将检索结果格式化为Agent可读的字符串
 
         Args:
             result: search_knowledge 返回的结果
+            query: 买家原始问题，用于判断「只有名称+价格」的商品是否值得注入
 
         Returns:
             格式化后的字符串
@@ -2001,25 +2146,54 @@ class KnowledgeService:
         products = result.get("product_knowledge", [])
         product_hits = result.get("product_knowledge_hits", {})
         product_force_full_content = result.get("product_force_full_content", {})
-        if products:
-            output_parts.append("【产品知识】")
-            for i, p in enumerate(products, 1):
-                info = []
-                info.append(f"{i}. {p.goods_name} (ID: {p.goods_id})")
-                if p.price:
-                    info.append(f"  价格: {p.price}")
-                matched_content = product_hits.get(p.id)
-                force_full_content = bool(product_force_full_content.get(p.id))
-                if matched_content and not force_full_content:
-                    info.append(f"  【与客户问题最相关的商品知识】\n  {matched_content}")
-                elif p.extracted_content:
-                    # 截断避免太长
-                    content = p.extracted_content
-                    max_content_length = 3200 if force_full_content else 1800
-                    if len(content) > max_content_length:
-                        content = content[:max_content_length] + "..."
-                    info.append(f"  {content}")
-                output_parts.append("\n".join(info))
+        # 只有名称/价格的商品行不是「知识」：问面料却拿到价格会误导模型。
+        # 仅在买家确实在问价格时才渲染这类空壳商品。
+        text_query = query or ""
+        price_intent = bool(re.search(
+            r"多少钱|价格|几块|贵不贵|便宜|优惠|最低|元", text_query))
+        # 没命中具体分节时默认会整篇注入商品知识。若买家问的是发货/快递/
+        # 退换这类非商品属性问题，整篇面料+尺码会变成噪声并带偏回答。
+        product_intent = bool(re.search(
+            r"面料|材质|成分|料子|里料|尺码|码数|多大码|几码|大小|颜色|色彩|配色|"
+            r"版型|领型|袖长|衣长|裤长|克重|重量|款式|型号|货号|质量|做工|起球|"
+            r"掉色|缩水|透不透|弹力|加绒|厚|薄|斤|身高|体重|尺码表|参数|规格",
+            text_query))
+        render_full_content = price_intent or product_intent
+        rendered = 0
+        for p in products:
+            matched_content = product_hits.get(p.id)
+            force_full_content = bool(product_force_full_content.get(p.id))
+            content = (p.extracted_content or "").strip()
+            if not matched_content and not content and not price_intent:
+                continue
+            if not matched_content and content and not render_full_content:
+                continue
+            rendered += 1
+            info = []
+            # 不渲染 goods_id：商品 ID 是长数字，会被渲染前的买家单号掩码
+            # 误伤成【单号已隐去】，对模型也没有信息价值。
+            info.append(f"{rendered}. {p.goods_name}")
+            if p.price:
+                info.append(f"  价格: {p.price}")
+            if matched_content and not force_full_content:
+                info.append(f"  【与客户问题最相关的商品知识】\n  {matched_content}")
+            elif content:
+                max_content_length = 3200 if force_full_content else 1800
+                if len(content) > max_content_length:
+                    content = content[:max_content_length] + "..."
+                info.append(f"  {content}")
+            output_parts.append("\n".join(info))
+            output_parts.append("")
+
+        if rendered:
+            output_parts.insert(0, "【产品知识】")
+
+        base_rules = result.get("base_rules", [])
+        if base_rules:
+            output_parts.append("【客服基础规则】")
+            for i, rule in enumerate(base_rules, 1):
+                output_parts.append(f"{i}. {rule.get('title') or '基础规则'}")
+                output_parts.append(f"  {rule.get('answer') or ''}")
                 output_parts.append("")
 
         cs_list = result.get("customer_service_knowledge", [])
@@ -2037,7 +2211,9 @@ class KnowledgeService:
                 output_parts.append("")
 
         if not output_parts:
-            return "未找到相关知识。"
+            # 空结果返回空串：调用方用它判断「有没有可注入内容」，
+            # 返回「未找到相关知识。」会被当成有效知识塞进提示词。
+            return ""
 
         return "\n".join(output_parts).strip()
 

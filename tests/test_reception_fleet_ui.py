@@ -1,0 +1,735 @@
+"""Fleet proof adapters with pure fakes; no QApplication/page/account is opened."""
+import copy
+from types import MethodType, SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from core.reception_fleet import ReceptionFleet
+from ui.reception_fleet import (DouyinFleetAdapter, FleetRegistryView,
+                                ReceptionFleetCoordinator, _read_explicit_pause)
+
+
+class FakeRegistry:
+    def __init__(self, records):
+        self.records = records
+        self.set_reply_policy = Mock()
+
+    def get(self, sid):
+        # Returning the original deliberately catches accidental mutation.
+        return self.records.get(sid)
+
+
+def pdd_record(verified=False):
+    return {"session_id": "pdd-a", "platform": "pinduoduo", "identity_verified": verified,
+        "shop_id": "browser-shop" if verified else "", "user_id": "browser-operator" if verified else "",
+        "legacy_account": {"channel_name": "pinduoduo", "shop_id": "backend-shop", "user_id": "backend-operator"}}
+
+
+def backend_binding():
+    return {"session_id": "pdd-a", "platform": "pinduoduo", "identity_verified": True,
+        "shop_id": "backend-shop", "user_id": "backend-operator"}
+
+
+class FleetRegistryViewTests(unittest.TestCase):
+    def setUp(self):
+        self.record = pdd_record()
+        self.registry = FakeRegistry({"pdd-a": self.record})
+        self.bridge = SimpleNamespace(backend_session_binding=Mock(return_value=backend_binding()))
+        self.view = FleetRegistryView(self.registry, self.bridge)
+
+    def test_backend_proof_is_projected_without_mutating_browser_identity(self):
+        before = copy.deepcopy(self.record)
+        value = self.view.get("pdd-a")
+        self.assertTrue(value["identity_verified"])
+        self.assertEqual((value["shop_id"], value["user_id"]), ("backend-shop", "backend-operator"))
+        self.assertEqual(self.record, before)
+        self.assertIsNot(value, self.record)
+        self.registry.set_reply_policy.assert_not_called()
+
+    def test_live_backend_proof_must_match_current_reference_exactly(self):
+        for key, value in (("shop_id", "other-shop"), ("user_id", "other-operator"),
+                           ("platform", "douyin"), ("session_id", "other-session"),
+                           ("identity_verified", False)):
+            with self.subTest(key=key):
+                self.bridge.backend_session_binding.return_value = {**backend_binding(), key: value}
+                result = self.view.get("pdd-a")
+                self.assertFalse(result["identity_verified"])
+                self.assertFalse(self.record["identity_verified"])
+
+    def test_verified_embedded_session_passes_through_without_legacy_backend_proof(self):
+        # The embedded session record itself is the identity binding: a verified
+        # pinduoduo record is returned untouched and no longer needs the legacy
+        # Titan backend to re-project shop_id/user_id.
+        self.record.update(pdd_record(verified=True))
+        before = copy.deepcopy(self.record)
+        self.bridge.backend_session_binding.return_value = None
+        value = self.view.get("pdd-a")
+        self.assertIs(value, self.record)
+        self.assertTrue(value["identity_verified"])
+        self.assertEqual((value["shop_id"], value["user_id"]), ("browser-shop", "browser-operator"))
+        self.assertEqual(self.record, before)
+
+    def test_verified_embedded_session_ignores_stale_legacy_reference(self):
+        # A verified embedded record passes through even when the legacy
+        # backend reference changes; the embedded identity is authoritative.
+        self.record.update(pdd_record(verified=True))
+        self.record["legacy_account"]["shop_id"] = "new-reference-shop"
+        value = self.view.get("pdd-a")
+        self.assertTrue(value["identity_verified"])
+        self.assertEqual(value["shop_id"], "browser-shop")
+
+    def test_non_pdd_record_does_not_request_or_import_pdd_backend_identity(self):
+        self.registry.records["douyin-a"] = {"session_id": "douyin-a", "platform": "douyin",
+            "identity_verified": True, "shop_id": "douyin-shop", "user_id": "douyin-operator"}
+        self.assertEqual(self.view.get("douyin-a"), self.registry.records["douyin-a"])
+        self.bridge.backend_session_binding.assert_not_called()
+
+    def test_missing_session_is_not_a_created_or_verified_account(self):
+        self.assertIsNone(self.view.get("missing"))
+        self.bridge.backend_session_binding.assert_not_called()
+
+
+class DouyinFleetAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.record = {"session_id": "douyin-a", "platform": "douyin", "identity_verified": True,
+            "shop_id": "douyin-shop", "user_id": "douyin-operator"}
+        self.registry = FakeRegistry({"douyin-a": self.record})
+        self.browser = SimpleNamespace(_disposed=False, current_route_kind="chat_url", open=Mock())
+        self.host = SimpleNamespace(registry=self.registry, _disposed=False,
+            browsers={"douyin-a": self.browser}, account_states={"douyin-a": "verified"},
+            page_states={"douyin-a": ("ready", "verified")},
+            store_runtime=SimpleNamespace(_capable=Mock(return_value=True),
+                metadata=Mock(return_value={"enabled": False, "ready": False, "phase": "OFF", "reason": "NOT_ENABLED"})),
+            auto_controller=SimpleNamespace(capability=Mock(return_value={"mode": "send", "can_observe": True, "can_send": True}),
+                has_unverified_dispatch=Mock(return_value=False),
+                core=SimpleNamespace(store_guarded=Mock(return_value=False))),
+            _set_auto_enabled=Mock(), ensure_session_browser=Mock(return_value=self.browser))
+        self.adapter = DouyinFleetAdapter(self.host)
+
+    def test_preflight_capability_is_available_before_explicit_enable(self):
+        state = self.adapter.inspect("douyin-a")
+        self.assertTrue(state["ready"])
+        self.assertTrue(state["can_send"])
+        self.assertEqual((state["platform"], state["shop_id"], state["user_id"]),
+                         ("douyin", "douyin-shop", "douyin-operator"))
+        self.host._set_auto_enabled.assert_not_called()
+        self.registry.set_reply_policy.assert_not_called()
+
+    def test_saved_identity_does_not_replace_page_and_source_readiness(self):
+        cases = (lambda: self.host.account_states.update({"douyin-a": "unverified"}),
+                 lambda: self.host.page_states.update({"douyin-a": ("loading", "loading")}),
+                 lambda: setattr(self.browser, "current_route_kind", "merchant"),
+                 lambda: setattr(self.host.store_runtime._capable, "return_value", False))
+        for mutate in cases:
+            with self.subTest(mutate=mutate):
+                self.setUp()
+                mutate()
+                self.assertFalse(self.adapter.inspect("douyin-a")["ready"])
+                self.host._set_auto_enabled.assert_not_called()
+
+    def test_read_only_capability_cannot_become_send_support(self):
+        self.host.auto_controller.capability.return_value = {"mode": "read_only", "can_observe": True, "can_send": False}
+        self.assertFalse(self.adapter.inspect("douyin-a")["can_send"])
+
+    def test_prepare_opens_only_the_requested_owned_browser_and_never_arms_replies(self):
+        self.assertTrue(self.adapter.prepare("douyin-a"))
+        self.host.ensure_session_browser.assert_called_once_with("douyin-a")
+        self.browser.open.assert_called_once_with()
+        self.host._set_auto_enabled.assert_not_called()
+
+    def test_enable_and_pause_use_existing_policy_and_runtime_entry(self):
+        self.adapter.set_enabled("douyin-a", True)
+        self.adapter.set_enabled("douyin-a", False)
+        self.assertEqual(self.registry.set_reply_policy.call_count, 2)
+        self.registry.set_reply_policy.assert_called_with("douyin-a", auto_reply_enabled=False)
+        self.host._set_auto_enabled.assert_called_with("douyin-a", False)
+
+    def test_unverified_delivery_is_reported_separately_from_readiness(self):
+        self.host.auto_controller.has_unverified_dispatch.return_value = True
+        self.assertTrue(self.adapter.metadata("douyin-a")["unverified_dispatch"])
+
+
+class FakeCoordinatorAdapter:
+    def __init__(self, registry):
+        self.registry = registry
+        self.prepares, self.enables = [], []
+        self.ready = True
+        self.ready_by_sid, self.prepare_results, self.inspect_errors = {}, {}, {}
+        self.states = {}
+        self.stop_rejected = False
+        self.enable_rejected = False
+        self.dispose = Mock(return_value=True)
+
+    def prepare(self, sid):
+        self.prepares.append(sid)
+        return self.prepare_results.get(sid, {"started": True, "reason": "SYNTHETIC_PREPARED"})
+
+    def inspect(self, sid):
+        if sid in self.inspect_errors:
+            raise RuntimeError(self.inspect_errors[sid])
+        ready = self.ready_by_sid.get(sid, self.ready)
+        return {**self.registry.get(sid), "ready": ready, "can_send": ready}
+
+    def backend_session_binding(self, sid):
+        return self.inspect(sid)
+
+    def set_enabled(self, sid, enabled):
+        self.enables.append((sid, enabled))
+        if not enabled and self.stop_rejected:
+            return False
+        if enabled and self.enable_rejected:
+            raise RuntimeError("synthetic enable failed")
+        self.states[sid] = {"enabled": enabled, "ready": enabled and self.ready,
+            "phase": "RUNNING" if enabled else "PAUSED", "reason": "SYNTHETIC_STATE"}
+        return True
+
+    def metadata(self, sid):
+        return copy.deepcopy(self.states.get(sid, {"enabled": False, "ready": False,
+            "phase": "OFF", "reason": "NOT_ENABLED"}))
+
+
+class PureCoordinatorHarness:
+    # Exercise the production methods without creating QObject/QTimer/app.
+    start = ReceptionFleetCoordinator.start
+    pause = ReceptionFleetCoordinator.pause
+    tick = ReceptionFleetCoordinator.tick
+    store_metadata = ReceptionFleetCoordinator.store_metadata
+    metadata = ReceptionFleetCoordinator.metadata
+    _publish = ReceptionFleetCoordinator._publish
+
+    def _admit_sequentially(self, ids):
+        # Launch admission runs on a QTimer in production. This harness has no
+        # QObject, so admit in the same order the interval would; the tests only
+        # need to see which stores the launch admits and which it leaves paused.
+        for sid in ids:
+            self.start((sid,))
+
+    def __getattr__(self, name):
+        method = getattr(ReceptionFleetCoordinator, name, None)
+        if isinstance(ReceptionFleetCoordinator.__dict__.get(name), staticmethod):
+            return method
+        if callable(method):
+            return MethodType(method, self)
+        raise AttributeError(name)
+
+    def __init__(self, records, registry_path=None):
+        self.registry = FakeRegistry(records)
+        # Mirrors the production constructor: a stored operator pause must be
+        # read back, never silently forgotten by a relaunch.
+        self.registry.path = registry_path
+        self.registry.list_sessions = lambda: list(records.values())
+        def write(sid, **policy):
+            self.registry.records[sid].update(policy)
+            return self.registry.records[sid]
+        self.registry.set_reply_policy.side_effect = write
+        self.adapter = FakeCoordinatorAdapter(self.registry)
+        self.pdd = self.adapter
+        self.host = SimpleNamespace(registry=self.registry, _disposed=False,
+            auto_controller=SimpleNamespace(core=SimpleNamespace(store_guarded=Mock(return_value=False))))
+        self.adapters = {"douyin": self.adapter, "pinduoduo": self.adapter}
+        self.fleet = ReceptionFleet(FleetRegistryView(self.registry, self.pdd), self.adapters)
+        self.now, self.timeout = 0.0, 10.0
+        self.clock = lambda: self.now
+        self._pending, self._targets, self._blocked = {}, set(), {}
+        self._restore_at = {}
+        self._explicit_pause = _read_explicit_pause(self.registry)
+        # This harness bypasses the QObject constructor; mirror its two
+        # receipt lifecycle containers without replacing any production check.
+        self._receipt_resume_permits = {}
+        self._pending_receipt_resumes = {}
+        self._page_resumes = {}
+        self._ever_enabled = set()
+        self._intents, self._pending_tokens, self._intent_generation = {}, {}, 0
+        self._pdd_intents = {}
+        self._preflights, self._preflight_states, self._preflight_prepared = {}, {}, set()
+        self._disposed, self._last = False, None
+        self.changed = SimpleNamespace(emit=Mock())
+        self.timer = SimpleNamespace(stop=Mock())
+
+
+def coordinator_record(sid, shop="shop-a", operator="operator-a"):
+    return {"session_id": sid, "platform": "douyin", "shop_id": shop, "user_id": operator,
+        "identity_verified": True, "auto_reply_enabled": False, "ai_enabled": False}
+
+
+class EmbeddedPinduoduoAdmissionTests(unittest.TestCase):
+    # Embedded-page pinduoduo delivery has no legacy Titan intent: the pending
+    # admission must stay probe-driven exactly like douyin. The FakeAdapter has
+    # no recovery_snapshot/set_enable_guard, so start() creates no pdd intent.
+
+    def test_pending_pinduoduo_without_intent_waits_then_enables_when_source_ready(self):
+        record = coordinator_record("pdd-a", "pdd-shop", "pdd-operator")
+        record["platform"] = "pinduoduo"
+        c = PureCoordinatorHarness({"pdd-a": record})
+        c.adapter.ready = False
+        c.start(["pdd-a"])
+        # Probe not ready: embedded pinduoduo pending stays (douyin semantics),
+        # never stranding through a legacy no-op, never blocking instantly.
+        self.assertIn("pdd-a", c._pending)
+        self.assertNotIn("pdd-a", c._blocked)
+        self.assertEqual(c.adapter.enables, [])
+        self.assertEqual(c.store_metadata("pdd-a")["phase"], "PREPARING")
+        # Native source becomes ready -> same probe-driven enable path as douyin.
+        c.adapter.ready = True
+        c.tick()
+        self.assertEqual(c.adapter.enables, [("pdd-a", True)])
+        self.assertNotIn("pdd-a", c._pending)
+        self.assertEqual(c.store_metadata("pdd-a")["phase"], "RUNNING")
+
+    def test_pending_pinduoduo_never_creates_legacy_titan_intent(self):
+        record = coordinator_record("pdd-b", "pdd-shop", "pdd-operator")
+        record["platform"] = "pinduoduo"
+        c = PureCoordinatorHarness({"pdd-b": record})
+        c.adapter.ready = False
+        c.start(["pdd-b"])
+        self.assertEqual(c._pdd_intents, {})
+        c.tick()
+        self.assertEqual(c._pdd_intents, {})
+
+    def test_pause_marks_explicit_stop_so_self_heal_never_readmits(self):
+        record = coordinator_record("pdd-c", "pdd-shop", "pdd-operator")
+        record["platform"] = "pinduoduo"
+        c = PureCoordinatorHarness({"pdd-c": record})
+        c.start(["pdd-c"])
+        self.assertIn("pdd-c", c._targets)
+        c.pause(["pdd-c"])
+        self.assertIn("pdd-c", c._explicit_pause)
+        # A read-only metadata() query re-adds the target; the explicit pause
+        # mark still keeps the self-heal scan from re-admitting the store.
+        c.store_metadata("pdd-c")
+        self.assertIn("pdd-c", c._targets)
+        c.adapter.ready = True
+        c.tick()
+        self.assertNotIn("pdd-c", c._pending)
+        self.assertFalse(c.store_metadata("pdd-c")["enabled"])
+        # Explicit start() clears the mark and admits normally.
+        c.start(["pdd-c"])
+        self.assertNotIn("pdd-c", c._explicit_pause)
+        self.assertEqual(c.store_metadata("pdd-c")["phase"], "RUNNING")
+
+    def test_tick_restore_readmits_faulted_store_once_source_recovers(self):
+        record = coordinator_record("pdd-d", "pdd-shop", "pdd-operator")
+        record["platform"] = "pinduoduo"
+        c = PureCoordinatorHarness({"pdd-d": record})
+        c.start(["pdd-d"])
+        self.assertEqual(c.store_metadata("pdd-d")["phase"], "RUNNING")
+        self.assertNotIn("pdd-d", c._explicit_pause)
+        # Transient source fault: the fleet stops the entry without pause().
+        c.fleet.disable(["pdd-d"])
+        c.adapter.ready = False
+        c.tick()
+        self.assertNotIn("pdd-d", c._pending)
+        self.assertNotIn("pdd-d", c._blocked)
+        # Source recovers: the self-heal scan re-enters pending admission,
+        # which restores the saved reply policy and re-enables the backend.
+        c.adapter.ready = True
+        c.tick()
+        self.assertNotIn("pdd-d", c._pending)
+        self.assertEqual(c.store_metadata("pdd-d")["phase"], "RUNNING")
+        self.assertTrue(c.registry.get("pdd-d")["auto_reply_enabled"])
+        self.assertIn(("pdd-d", True), c.adapter.enables)
+
+    def test_legacy_pdd_intent_is_excluded_from_source_restore_scan(self):
+        record = coordinator_record("pdd-e", "pdd-shop", "pdd-operator")
+        record["platform"] = "pinduoduo"
+        record["legacy_account"] = {"channel_name": "pinduoduo", "shop_id": "pdd-shop", "user_id": "pdd-operator"}
+        c = PureCoordinatorHarness({"pdd-e": record})
+        c.start(["pdd-e"])
+        self.assertIn("pdd-e", c._ever_enabled)
+        # A true legacy adapter populates _pdd_intents at start(); the restore
+        # scan must never re-admit a store owned by that intent path, even when
+        # the source looks healthy again.
+        c._pdd_intents["pdd-e"] = {"desired": True, "admitted": False, "recovering": False,
+            "binding": {"session_id": "pdd-e"}, "owner": None, "phase": "ACTIVE",
+            "reason": "EXPLICIT_START", "attempts": 0, "next_retry": 0.0, "started": 0.0}
+        c.fleet.disable(["pdd-e"])
+        c.adapter.ready = True
+        c.tick()
+        self.assertNotIn("pdd-e", c._pending)
+        self.assertFalse(c._pending_tokens.get("pdd-e"))
+
+
+class FleetCoordinatorContractTests(unittest.TestCase):
+    def setUp(self):
+        self.records = {"a": coordinator_record("a"), "b": coordinator_record("b", "shop-b", "operator-b")}
+        self.coordinator = PureCoordinatorHarness(self.records)
+
+    def test_pending_pause_removes_intent_and_source_ready_does_not_restore_it(self):
+        self.coordinator.adapter.ready = False
+        self.coordinator.start(["a"])
+        self.assertIn("a", self.coordinator._pending)
+        self.coordinator.pause(["a"])
+        self.coordinator.adapter.ready = True
+        state = self.coordinator.tick()
+        self.assertNotIn("a", self.coordinator._pending)
+        self.assertFalse(state["stores"]["a"]["enabled"])
+        self.assertNotIn(("a", True), self.coordinator.adapter.enables)
+
+    def test_delayed_launch_preserves_single_store_pause_across_platforms(self):
+        for platform in ("douyin", "pinduoduo"):
+            with self.subTest(platform=platform):
+                records = {"a": {**coordinator_record("a"), "platform": platform},
+                           "b": coordinator_record("b", "shop-b", "operator-b")}
+                c = PureCoordinatorHarness(records)
+                c.pause(["a"])
+                c.start_on_launch()
+                self.assertIn("a", c._explicit_pause)
+                self.assertNotIn("a", c.adapter.prepares)
+                self.assertNotIn(("a", True), c.adapter.enables)
+                self.assertIn(("b", True), c.adapter.enables)
+                self.assertFalse(records["a"]["auto_reply_enabled"])
+                c.set_enabled("a", True)
+                self.assertNotIn("a", c._explicit_pause)
+                self.assertIn(("a", True), c.adapter.enables)
+
+    def test_delayed_launch_preserves_ai_setting_pause_and_pending_admission(self):
+        c = self.coordinator
+        c.adapter.ready = False
+        c.start(["b"])
+        before = list(c.adapter.prepares)
+        c.set_ai_enabled("a", True)
+        c.start_on_launch()
+        self.assertEqual(c.adapter.prepares, before)
+        self.assertIn("b", c._pending)
+        self.assertNotIn("a", c._pending)
+        self.assertTrue(self.records["a"]["ai_enabled"])
+        c.adapter.ready = True
+        c.tick()
+        self.assertNotIn(("a", True), c.adapter.enables)
+        self.assertIn(("b", True), c.adapter.enables)
+
+    def test_delayed_launch_with_all_stores_paused_or_disposed_has_no_admission(self):
+        c = self.coordinator
+        c.pause(["a", "b"])
+        c.start_on_launch()
+        self.assertEqual(c.adapter.prepares, [])
+        self.assertFalse(any(enabled for _, enabled in c.adapter.enables))
+        c._explicit_pause.clear()
+        c.host._disposed = True
+        c.start_on_launch()
+        self.assertEqual(c.adapter.prepares, [])
+
+    def test_relaunch_restores_reception_that_a_safety_pause_had_switched_off(self):
+        # pause() writes auto_reply_enabled=False and the store runtime honours
+        # that policy, so a relaunch that only re-admitted the store would leave
+        # the shop silently off until someone clicked it. Restoring the policy
+        # on launch is what makes a restart the remedy for a stuck store.
+        records = {"a": coordinator_record("a")}
+        c = PureCoordinatorHarness(records)
+        self.assertFalse(records["a"]["auto_reply_enabled"])
+        c.start_on_launch()
+        self.assertTrue(records["a"]["auto_reply_enabled"])
+        self.assertIn(("a", True), c.adapter.enables)
+
+    def test_operator_pause_survives_a_relaunch_and_only_an_explicit_start_revokes_it(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "embedded_sessions.json")
+            records = {"a": coordinator_record("a")}
+            c = PureCoordinatorHarness(records, path)
+            c.set_enabled("a", True)
+            self.assertIn(("a", True), c.adapter.enables)
+            c.set_enabled("a", False)  # The operator stops this shop by hand.
+            self.assertIn("a", c._explicit_pause)
+            # Relaunch: the pause must still hold, so the launch must skip it.
+            relaunch = PureCoordinatorHarness(records, path)
+            self.assertIn("a", relaunch._explicit_pause)
+            relaunch.start_on_launch()
+            self.assertNotIn(("a", True), relaunch.adapter.enables)
+            # Starting it again is also an operator choice, so it is remembered.
+            relaunch.set_enabled("a", True)
+            self.assertIn(("a", True), relaunch.adapter.enables)
+            latest = PureCoordinatorHarness(records, path)
+            self.assertNotIn("a", latest._explicit_pause)
+
+    def test_rejected_duplicate_admission_does_not_leave_saved_auto_reply_enabled(self):
+        self.records["duplicate"] = coordinator_record("duplicate")
+        state = self.coordinator.start(["a", "duplicate"])
+        self.assertTrue(state["stores"]["a"]["ready"])
+        self.assertEqual(state["stores"]["duplicate"]["reason"], "DUPLICATE_ACCOUNT")
+        self.assertFalse(self.records["duplicate"]["auto_reply_enabled"])
+
+    def test_failed_backend_enable_rolls_back_saved_auto_reply_preference(self):
+        self.coordinator.adapter.enable_rejected = True
+        self.coordinator.start(["a"])
+        self.assertFalse(self.records["a"]["auto_reply_enabled"])
+        self.assertNotIn("a", self.coordinator._pending)
+
+    def test_pending_stop_rejection_is_visible_and_prevents_reprepare(self):
+        self.coordinator.adapter.ready = False
+        self.coordinator.start(["a"])
+        # Simulate an unresolved backend operation outside admission.
+        self.coordinator.adapter.states["a"] = {"enabled": True, "ready": False,
+            "phase": "STARTING", "reason": "SYNTHETIC_PENDING"}
+        self.coordinator.adapter.stop_rejected = True
+        state = self.coordinator.pause(["a"])
+        self.assertEqual(state["stores"]["a"]["reason"], "STOP_UNVERIFIED")
+        before = len(self.coordinator.adapter.prepares)
+        self.coordinator.start(["a"])
+        self.assertEqual(len(self.coordinator.adapter.prepares), before)
+
+    def test_core_stop_unverified_is_not_prepared_or_reauthorized_again(self):
+        self.coordinator.start(["a"])
+        self.coordinator.adapter.stop_rejected = True
+        self.coordinator.pause(["a"])
+        before = len(self.coordinator.adapter.prepares)
+        self.coordinator.start(["a"])
+        self.assertEqual(len(self.coordinator.adapter.prepares), before)
+        self.assertFalse(self.coordinator.store_metadata("a")["requested"])
+
+    def test_oversized_start_batch_never_hides_existing_running_store(self):
+        self.coordinator.start(["a"])
+        for index in range(16):
+            sid = "new-" + str(index)
+            self.records[sid] = coordinator_record(sid, "shop-" + sid, "operator-" + sid)
+        state = self.coordinator.start(tuple(self.records))
+        self.assertTrue(state["stores"]["a"]["enabled"])
+        self.assertTrue(state["stores"]["a"]["ready"])
+
+    def test_pending_timeout_is_removed_and_cannot_start_on_a_later_ready_tick(self):
+        self.coordinator.adapter.ready = False
+        self.coordinator.start(["a"])
+        self.coordinator.now = 11.0
+        self.coordinator.tick()
+        self.coordinator.adapter.ready = True
+        self.coordinator.tick()
+        self.assertNotIn("a", self.coordinator._pending)
+        self.assertNotIn(("a", True), self.coordinator.adapter.enables)
+
+
+class FleetPreflightTests(unittest.TestCase):
+    def setUp(self):
+        pdd = {**coordinator_record("pdd", "pdd-shop", "pdd-operator"), "platform": "pinduoduo",
+            "legacy_account": {"channel_name": "pinduoduo", "shop_id": "pdd-shop", "user_id": "pdd-operator"}}
+        self.records = {"dy": coordinator_record("dy", "dy-shop", "dy-operator"), "pdd": pdd}
+        self.coordinator = PureCoordinatorHarness(self.records)
+        self.coordinator.host.current_session_id = "selected-customer-store"
+        self.coordinator.host.draft_states = {"selected-customer-store": {"draft": "keep draft", "revision": 9}}
+
+    def assert_not_enabled_or_written(self):
+        self.assertEqual(self.coordinator.adapter.enables, [])
+        self.coordinator.registry.set_reply_policy.assert_not_called()
+        self.assertFalse(self.coordinator.metadata()["all_ready"])
+        self.assertEqual(self.coordinator.metadata()["ready"], 0)
+
+    def test_preflight_only_enqueues_until_existing_tick_and_never_authorizes_a_sender(self):
+        state = self.coordinator.preflight()
+        self.assertEqual((state["phase"], state["checking"], state["checked"], state["preflight_count"]),
+                         ("CHECKING", 2, 0, 2))
+        self.assertEqual(self.coordinator.adapter.prepares, [])
+        self.assert_not_enabled_or_written()
+        state = self.coordinator.tick()
+        self.assertEqual((state["phase"], state["checking"], state["checked"]), ("CHECKED", 0, 2))
+        self.assertEqual(self.coordinator.adapter.prepares, ["dy", "pdd"])
+        for item in state["stores"].values():
+            self.assertTrue(item["preflight_ready"])
+            self.assertFalse(item["ready"])
+            self.assertFalse(item["requested"])
+        self.assert_not_enabled_or_written()
+
+    def test_checked_preflight_continues_readonly_rechecks_without_duplicate_prepare(self):
+        self.coordinator.preflight()
+        self.coordinator.tick()
+        for _ in range(3):
+            self.coordinator.tick()
+        self.assertEqual(self.coordinator.adapter.prepares, ["dy", "pdd"])
+        self.assert_not_enabled_or_written()
+
+    def test_mixed_platform_failure_isolated_from_other_source_and_fixed_reason_is_visible(self):
+        self.coordinator.adapter.prepare_results["pdd"] = {"started": False, "reason": "PDD_AUTH_EXPIRED"}
+        self.coordinator.preflight()
+        state = self.coordinator.tick()
+        self.assertEqual(state["stores"]["pdd"]["preflight_phase"], "FAILED")
+        self.assertEqual(state["stores"]["pdd"]["preflight_reason"], "PDD_AUTH_EXPIRED")
+        self.assertEqual(state["stores"]["dy"]["preflight_phase"], "CHECKED")
+        self.assertEqual((state["checking"], state["checked"], state["preflight_count"]), (0, 1, 2))
+        self.assert_not_enabled_or_written()
+
+    def test_pdd_saved_switches_remain_off_while_backend_is_readonly_checked(self):
+        self.coordinator.preflight(["pdd"])
+        self.coordinator.tick()
+        self.assertTrue(self.coordinator.store_metadata("pdd")["preflight_ready"])
+        self.assertFalse(self.records["pdd"]["auto_reply_enabled"])
+        self.assertFalse(self.records["pdd"]["ai_enabled"])
+        self.assert_not_enabled_or_written()
+
+    def test_readonly_preflight_never_selects_another_store_or_changes_draft(self):
+        before = (self.coordinator.host.current_session_id, copy.deepcopy(self.coordinator.host.draft_states))
+        self.coordinator.preflight()
+        self.coordinator.tick()
+        self.assertEqual((self.coordinator.host.current_session_id, self.coordinator.host.draft_states), before)
+        self.assert_not_enabled_or_written()
+
+    def test_existing_running_store_is_kept_running_without_preparing_or_changing_its_switches(self):
+        self.coordinator.start(["dy"])
+        writes = self.coordinator.registry.set_reply_policy.call_count
+        enables = list(self.coordinator.adapter.enables)
+        self.coordinator.preflight()
+        state = self.coordinator.tick()
+        self.assertTrue(state["stores"]["dy"]["ready"])
+        self.assertNotIn("preflight_phase", state["stores"]["dy"])
+        self.assertEqual(self.coordinator.adapter.prepares.count("dy"), 1)
+        self.assertEqual(self.coordinator.adapter.enables, enables)
+        self.assertEqual(self.coordinator.registry.set_reply_policy.call_count, writes)
+        self.assertEqual(state["stores"]["pdd"]["preflight_phase"], "CHECKED")
+
+    def test_explicit_start_takes_over_checked_source_and_only_then_writes_preferences(self):
+        self.coordinator.preflight(["pdd"])
+        self.coordinator.tick()
+        self.assert_not_enabled_or_written()
+        state = self.coordinator.start(["pdd"])
+        self.assertTrue(state["stores"]["pdd"]["requested"])
+        self.assertTrue(state["stores"]["pdd"]["ready"])
+        self.assertEqual(state["preflight_count"], 0)
+        self.assertNotIn("pdd", self.coordinator._preflights)
+        self.assertEqual(self.coordinator.adapter.prepares, ["pdd"])
+        self.assertEqual(self.coordinator.adapter.enables, [("pdd", True)])
+        self.assertTrue(self.records["pdd"]["auto_reply_enabled"])
+        self.assertTrue(self.records["pdd"]["ai_enabled"])
+
+    def test_explicit_start_takes_over_checking_source_without_duplicate_prepare(self):
+        self.coordinator.adapter.ready_by_sid["dy"] = False
+        self.coordinator.preflight(["dy"])
+        self.coordinator.tick()
+        self.assert_not_enabled_or_written()
+        self.coordinator.start(["dy"])
+        self.assertIn("dy", self.coordinator._pending)
+        self.assertNotIn("dy", self.coordinator._preflights)
+        self.assertEqual(self.coordinator.adapter.prepares, ["dy"])
+        self.coordinator.adapter.ready_by_sid["dy"] = True
+        self.assertTrue(self.coordinator.tick()["stores"]["dy"]["ready"])
+
+    def test_preflight_does_not_replace_an_existing_explicit_start_pending(self):
+        self.coordinator.adapter.ready_by_sid["dy"] = False
+        self.coordinator.start(["dy"])
+        self.coordinator.preflight(["dy"])
+        self.assertIn("dy", self.coordinator._pending)
+        self.assertNotIn("dy", self.coordinator._preflights)
+        self.assertNotIn("preflight_phase", self.coordinator.store_metadata("dy"))
+        self.assertEqual(self.coordinator.adapter.prepares, ["dy"])
+
+    def test_unready_preflight_expires_after_300_seconds_without_arming_or_writing(self):
+        self.coordinator.adapter.ready = False
+        self.coordinator.preflight(["dy"])
+        self.coordinator.tick()
+        self.coordinator.now = 300.0
+        state = self.coordinator.tick()
+        self.assertEqual(state["stores"]["dy"]["preflight_phase"], "FAILED")
+        self.assertEqual(state["stores"]["dy"]["preflight_reason"], "LOGIN_OR_SOURCE_NOT_READY")
+        self.coordinator.adapter.ready = True
+        self.coordinator.tick()
+        self.assertNotIn("dy", self.coordinator._preflights)
+        self.assert_not_enabled_or_written()
+
+    def test_checked_proof_is_rechecked_on_disconnect_and_eventually_expires(self):
+        self.coordinator.preflight(["dy"])
+        self.coordinator.tick()
+        self.coordinator.adapter.ready_by_sid["dy"] = False
+        self.assertFalse(self.coordinator.tick()["stores"]["dy"]["preflight_ready"])
+        self.coordinator.adapter.ready_by_sid["dy"] = True
+        self.assertTrue(self.coordinator.tick()["stores"]["dy"]["preflight_ready"])
+        self.coordinator.now = 300.0
+        state = self.coordinator.tick()
+        self.assertEqual(state["stores"]["dy"]["preflight_reason"], "PREFLIGHT_EXPIRED")
+        self.assert_not_enabled_or_written()
+
+    def test_explicit_start_reprepares_an_expired_or_failed_monitor(self):
+        self.coordinator.preflight(["dy"])
+        self.coordinator.tick()
+        self.coordinator.now = 300.0
+        self.coordinator.tick()
+        self.assert_not_enabled_or_written()
+        state = self.coordinator.start(["dy"])
+        self.assertEqual(self.coordinator.adapter.prepares, ["dy", "dy"])
+        self.assertTrue(state["stores"]["dy"]["ready"])
+
+    def test_explicit_pause_cancels_preflight_and_later_ready_does_not_resurrect_it(self):
+        self.coordinator.adapter.ready = False
+        self.coordinator.preflight()
+        self.coordinator.tick()
+        self.coordinator.pause(["dy"])
+        self.coordinator.adapter.ready = True
+        self.coordinator.tick()
+        self.assertNotIn("dy", self.coordinator._preflights)
+        self.assertNotIn("preflight_phase", self.coordinator.store_metadata("dy"))
+        self.assertNotIn(("dy", True), self.coordinator.adapter.enables)
+        self.assertEqual(self.coordinator.store_metadata("pdd")["preflight_phase"], "CHECKED")
+
+    def test_dispose_stops_timer_cancels_preflights_and_uses_existing_backend_shutdown(self):
+        self.coordinator.adapter.ready = False
+        self.coordinator.preflight()
+        self.coordinator.tick()
+        self.assertTrue(self.coordinator.dispose())
+        self.assertEqual(self.coordinator._preflights, {})
+        self.assertEqual(self.coordinator._preflight_states, {})
+        self.coordinator.timer.stop.assert_called_once_with()
+        self.coordinator.adapter.dispose.assert_called_once_with()
+        prepared = list(self.coordinator.adapter.prepares)
+        self.coordinator.preflight()
+        self.coordinator.tick()
+        self.assertEqual(self.coordinator.adapter.prepares, prepared)
+        self.assertFalse(any(enabled for _sid, enabled in self.coordinator.adapter.enables))
+
+    def test_raw_error_body_is_not_exported_and_other_platform_remains_checked(self):
+        self.coordinator.adapter.prepare_results["pdd"] = {"started": False, "reason": "secret credential body"}
+        self.coordinator.preflight()
+        state = self.coordinator.tick()
+        self.assertEqual(state["stores"]["pdd"]["preflight_reason"], "PREFLIGHT_REJECTED")
+        self.assertNotIn("secret credential body", str(state))
+        self.assertTrue(state["stores"]["dy"]["preflight_ready"])
+        self.assert_not_enabled_or_written()
+
+    def test_uppercase_unlisted_error_body_is_not_treated_as_a_fixed_reason(self):
+        self.coordinator.adapter.prepare_results["pdd"] = {"started": False, "reason": "PRIVATE_ACCOUNT_123456"}
+        self.coordinator.preflight()
+        state = self.coordinator.tick()
+        self.assertEqual(state["stores"]["pdd"]["preflight_reason"], "PREFLIGHT_REJECTED")
+        self.assertNotIn("PRIVATE_ACCOUNT_123456", str(state))
+        self.assert_not_enabled_or_written()
+
+    def test_existing_unverified_dispatch_cannot_be_prepared_or_reported_checked(self):
+        self.coordinator._blocked["dy"] = "STOP_UNVERIFIED"
+        self.coordinator.preflight(["dy"])
+        self.coordinator.tick()
+        self.assertEqual(self.coordinator.store_metadata("dy")["preflight_reason"], "STOP_UNVERIFIED")
+        self.assertEqual(self.coordinator.adapter.prepares, [])
+        self.assert_not_enabled_or_written()
+
+    def test_same_shop_two_operators_may_be_checked_but_explicit_start_still_uses_one_ai_owner(self):
+        self.records["standby"] = coordinator_record("standby", "dy-shop", "other-operator")
+        self.coordinator.preflight(["dy", "standby"])
+        self.assertEqual(self.coordinator.tick()["checked"], 2)
+        self.assert_not_enabled_or_written()
+        state = self.coordinator.start(["dy", "standby"])
+        self.assertTrue(state["stores"]["dy"]["ready"])
+        self.assertEqual(state["stores"]["standby"]["reason"], "SHOP_ALREADY_ACTIVE")
+        self.assertNotIn(("standby", True), self.coordinator.adapter.enables)
+
+    def test_source_preflight_capacity_is_bounded_without_double_counting_checked_sources(self):
+        for index in range(15):
+            sid = "extra-" + str(index)
+            self.records[sid] = coordinator_record(sid, "shop-" + sid, "operator-" + sid)
+        self.coordinator.preflight(["dy", "pdd"])
+        self.coordinator.tick()
+        self.coordinator.preflight(tuple(self.records))
+        state = self.coordinator.tick()
+        self.assertEqual(state["checked"], 16)
+        self.assertEqual(state["preflight_count"], 17)
+        self.assertEqual(len(self.coordinator.adapter.prepares), 16)
+        self.assert_not_enabled_or_written()
+
+
+class CompositeSourceSummaryTests(unittest.TestCase):
+    def test_source_ready_uses_facade_metadata_without_requiring_states_attribute(self):
+        rows={"dy":{"ready":True,"phase":"ACTIVE"},"pdd":{"ready":True,"phase":"READY"},
+              "off":{"ready":False,"phase":"STOPPED"}}
+        source=SimpleNamespace(metadata=lambda sid:rows[sid])
+        coordinator=SimpleNamespace(_targets=set(rows),_pending={},_disposed=False,
+            host=SimpleNamespace(store_source=source),store_metadata=lambda sid:{
+                "enabled":True,"ready":rows[sid]["ready"],"phase":"RUNNING"})
+        self.assertEqual(ReceptionFleetCoordinator.metadata(coordinator)["source_ready"],2)
+
+
+if __name__ == "__main__":
+    unittest.main()

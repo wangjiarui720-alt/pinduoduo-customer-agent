@@ -1,0 +1,37 @@
+{
+  "at": 1793032608.9826968,
+  "checks": [
+    {
+      "source_key": "3a0af05c647e",
+      "source": "这衣服带子破了",
+      "reply": "改码需核实是否发货，破损请订单页申请售后。",
+      "ledger": "SENT",
+      "confirmed_at": 1793032146.4168663,
+      "independent_confirmed": true,
+      "outbound_hash": "9a1b3d495858a0c8",
+      "same_original_source": true
+    },
+    {
+      "source_key": "7c33246682d4",
+      "source": "[订单卡片]",
+      "reply": "请问这个订单有什么问题？",
+      "ledger": "SENT",
+      "confirmed_at": 1793032152.2779686,
+      "independent_confirmed": true,
+      "outbound_hash": "5ab289f49bbedda2",
+      "same_original_source": true
+    },
+    {
+      "source_key": "0c1c541a6b03",
+      "source": "尽快安排发货",
+      "reply": "好的，请发下订单号，我帮您查看发货情况。",
+      "ledger": "SENT",
+      "confirmed_at": 1793032160.820277,
+      "independent_confirmed": true,
+      "outbound_hash": "9fc38225b904665e",
+      "same_original_source": true
+    }
+  ],
+  "independent_probe_sends": 0,
+  "independent_probe_writes": 0
+}

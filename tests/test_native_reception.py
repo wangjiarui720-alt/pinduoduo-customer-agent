@@ -1,0 +1,989 @@
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import tempfile
+import asyncio
+import threading
+from types import SimpleNamespace
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from PyQt6.QtCore import Qt, QPoint, pyqtSignal, QCoreApplication, QEvent, QElapsedTimer
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QWidget, QPlainTextEdit, QPushButton
+from core.embedded_sessions import EmbeddedSessionRegistry
+from ui.native_reception import NativeReceptionUI, ReceptionDraftWorker
+
+
+class FakeBrowser(QWidget):
+    page_state = pyqtSignal(str, str)
+    page_title = pyqtSignal(str)
+    avatar_ready = pyqtSignal(str, str)
+
+    def __init__(self, session, parent=None):
+        super().__init__(parent)
+        self.session = session
+        self.loads = 0
+        self.opens = 0
+        self.disposed = False
+        self.selected = "客户选中的问题"
+
+    def open(self):
+        self.opens += 1
+        if not self.loads:
+            self.loads += 1
+            self.page_state.emit("ready", "页面已就绪")
+
+    def reload(self):
+        self.loads += 1
+
+    def selected_text(self):
+        return self.selected
+
+    def dispose(self):
+        self.disposed = True
+
+
+class ZoomBrowser(FakeBrowser):
+    page_zoom_changed = pyqtSignal(float)
+
+    def __init__(self, session, parent=None):
+        super().__init__(session, parent)
+        self.zoom_mode = None
+        self.zoom_factor = 0.82
+
+    def set_page_zoom(self, mode):
+        self.zoom_mode = mode
+        self.zoom_factor = 0.82 if mode is None else mode
+        self.page_zoom_changed.emit(self.zoom_factor)
+
+    def page_zoom_mode(self):
+        return self.zoom_mode
+
+    def page_zoom_factor(self):
+        return self.zoom_factor
+
+
+class NativeReceptionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
+        self.a = self.registry.create("pinduoduo", "测试店铺A")
+        self.b = self.registry.create("douyin", "测试店铺B")
+        self.ui = NativeReceptionUI(registry=self.registry, browser_factory=FakeBrowser, import_legacy=False)
+
+    def tearDown(self):
+        self.ui.close()
+        self.ui.deleteLater()
+        self.app.processEvents()
+        self.folder.cleanup()
+
+    def test_add_shop_cancel_keeps_registry_and_active_page(self):
+        from PyQt6.QtWidgets import QDialog
+        self.ui.open_session(self.a["session_id"])
+        page = self.ui.pages.currentWidget()
+        before = self.registry.list_sessions()
+        with patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Rejected), \
+                patch.object(self.ui, "create_shop") as create:
+            self.ui.open_add_shop(platform="douyin")
+        create.assert_not_called()
+        self.assertEqual(self.registry.list_sessions(), before)
+        self.assertIs(self.ui.pages.currentWidget(), page)
+
+    def test_add_shop_reveals_new_store_without_losing_previous_draft(self):
+        self.ui.open_session(self.a["session_id"])
+        self.ui.draft_text.setPlainText("原店未发送草稿")
+        self.ui.search.setText("不匹配新店的旧搜索")
+        self.ui.session_filter.setCurrentIndex(0)
+        created = self.ui.create_shop("douyin", "新增测试店")
+        self.assertEqual(self.ui.current_session_id, created["session_id"])
+        self.assertEqual(self.ui.shop_list.currentItem().data(Qt.ItemDataRole.UserRole), created["session_id"])
+        self.assertEqual(self.ui.session_filter.tabData(self.ui.session_filter.currentIndex()), "pending")
+        self.assertEqual(self.ui.search.text(), "")
+        self.ui.open_session(self.a["session_id"])
+        self.assertEqual(self.ui.draft_text.toPlainText(), "原店未发送草稿")
+
+    def test_platform_heading_cannot_open_a_null_shop(self):
+        heading = next(self.ui.shop_list.item(i) for i in range(self.ui.shop_list.count())
+                       if str(self.ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole) or "").startswith("group:"))
+        platform = str(heading.data(Qt.ItemDataRole.UserRole)).split(":", 1)[1]
+        before = self.ui.shop_list.count()
+        with patch.object(self.ui, "open_session") as open_page:
+            self.ui._selection_changed(heading, None)
+            self.ui._request_reception_item(heading)
+        open_page.assert_not_called()
+        # 分组标题只折叠/展开本平台店铺，不切换当前店铺。
+        self.assertIn(platform, self.ui._collapsed_platforms)
+        self.assertLessEqual(self.ui.shop_list.count(), before)
+        # 列表重建后旧项已被删除：展开要用新列表里的标题项。
+        heading = next(self.ui.shop_list.item(i) for i in range(self.ui.shop_list.count())
+                       if str(self.ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole) or "") == f"group:{platform}")
+        self.ui._request_reception_item(heading)
+        self.assertNotIn(platform, self.ui._collapsed_platforms)
+        self.assertEqual(self.ui.shop_list.count(), before)
+
+    def test_card_management_entry_does_not_open_or_arm_another_shop(self):
+        self.ui.open_session(self.a["session_id"])
+        self.ui.draft_text.setPlainText("保留草稿")
+        routes = []
+        self.ui.tool_requested.connect(routes.append)
+        with patch.object(self.ui, "open_session") as open_page, \
+                patch.object(self.ui.auto_controller, "set_enabled") as enable:
+            self.ui._open_shop_management(self.b["session_id"])
+        self.assertEqual(routes, ["shop_manager"])
+        self.assertEqual(self.ui.management_session_id, self.b["session_id"])
+        self.assertEqual(self.ui.current_session_id, self.a["session_id"])
+        self.assertEqual(self.ui.draft_text.toPlainText(), "保留草稿")
+        open_page.assert_not_called()
+        enable.assert_not_called()
+
+    def test_add_shop_accept_uses_selected_platform_and_trimmed_note(self):
+        from PyQt6.QtWidgets import QDialog
+        dialog, platform, name = self.ui._build_add_shop_dialog("pinduoduo")
+        name.setText("  新店备注  ")
+        with patch.object(self.ui, "_build_add_shop_dialog", return_value=(dialog, platform, name)), \
+                patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                patch.object(self.ui, "create_shop") as create:
+            self.ui.open_add_shop()
+        create.assert_called_once_with("pinduoduo", "新店备注")
+        dialog.deleteLater()
+
+    def test_collapsing_shops_reclaims_width_without_changing_page_or_drafts(self):
+        self.ui.resize(1320, 780)
+        self.ui.show()
+        self.ui.open_session(self.a["session_id"])
+        self.ui.source_text.setPlainText("未发送的人工问题")
+        self.ui.draft_text.setPlainText("未发送的草稿")
+        self.app.processEvents()
+        browser = self.ui.pages.currentWidget()
+        sizes = self.ui._splitter.sizes()
+        with patch.object(self.ui.auto_controller, "set_enabled") as enable:
+            self.ui.shops_button.click()
+            self.app.processEvents()
+            self.assertTrue(self.ui.shops_panel.isHidden())
+            self.assertGreater(self.ui._splitter.sizes()[1], sizes[1] + 200)
+            self.assertEqual(self.ui.shops_button.accessibleName(), "展开店铺")
+            self.assertTrue(self.ui.shops_restore_button.isVisible())
+            self.ui.shops_restore_button.click()
+            self.app.processEvents()
+            self.assertFalse(self.ui.shops_panel.isHidden())
+            self.assertAlmostEqual(self.ui._splitter.sizes()[0], sizes[0], delta=4)
+            self.assertIs(self.ui.pages.currentWidget(), browser)
+            self.assertEqual(browser.loads, 1)
+            self.assertEqual(self.ui.current_session_id, self.a["session_id"])
+            self.assertEqual(self.ui.source_text.toPlainText(), "未发送的人工问题")
+            self.assertEqual(self.ui.draft_text.toPlainText(), "未发送的草稿")
+            enable.assert_not_called()
+
+    def test_background_shop_creation_preserves_current_customer_and_draft(self):
+        self.ui.open_session(self.a["session_id"])
+        current = self.ui.pages.currentWidget()
+        self.ui.source_text.setPlainText("当前客户的问题")
+        self.ui.draft_text.setPlainText("当前人工草稿")
+        with patch.object(self.registry, "touch") as touch:
+            background = self.ui.ensure_session_browser(self.b["session_id"])
+            background.open()
+            self.assertIs(self.ui.ensure_session_browser(self.b["session_id"]), background)
+            touch.assert_not_called()
+        self.assertEqual(background.loads, 1)
+        self.assertEqual(self.ui.current_session_id, self.a["session_id"])
+        self.assertIs(self.ui.pages.currentWidget(), current)
+        self.assertEqual(self.ui.source_text.toPlainText(), "当前客户的问题")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "当前人工草稿")
+
+    def test_background_pages_keep_real_layout_without_covering_current_shop(self):
+        self.ui.resize(1320, 780)
+        self.ui.show()
+        self.ui.open_session(self.a["session_id"])
+        self.app.processEvents()
+        current = self.ui.pages.currentWidget()
+        self.ui.source_text.setPlainText("当前问题保留")
+        self.ui.draft_text.setPlainText("未发送草稿保留")
+        background = self.ui.ensure_session_browser(self.b["session_id"])
+        background.open()
+        self.app.processEvents()
+        self.assertTrue(current.isVisible())
+        self.assertTrue(background.isVisible())
+        self.assertEqual(background.geometry(), current.geometry())
+        self.assertGreater(background.height(), 500)
+        self.assertIs(self.ui.pages.currentWidget(), current)
+        self.assertIs(self.ui.pages.childAt(self.ui.pages.rect().center()), current)
+        self.assertEqual(self.ui.current_session_id, self.a["session_id"])
+        self.assertEqual(self.ui.source_text.toPlainText(), "当前问题保留")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "未发送草稿保留")
+        self.assertEqual(current.loads, 1)
+
+    def test_page_selection_still_raises_one_shop_and_empty_page_is_opaque(self):
+        self.ui.resize(1320, 780)
+        self.ui.show()
+        self.ui.open_session(self.a["session_id"])
+        self.ui.ensure_session_browser(self.b["session_id"])
+        self.app.processEvents()
+        self.ui.open_session(self.b["session_id"])
+        self.app.processEvents()
+        target = self.ui.browsers[self.b["session_id"]]
+        self.assertIs(self.ui.pages.currentWidget(), target)
+        self.assertIs(self.ui.pages.childAt(self.ui.pages.rect().center()), target)
+        self.ui.pages.setCurrentWidget(self.ui.empty)
+        self.app.processEvents()
+        self.assertTrue(self.ui.empty.autoFillBackground())
+        self.assertTrue(self.ui.empty.isVisible())
+
+    def test_compact_sidebar_leaves_platform_full_height_and_preserves_tools(self):
+        self.ui.resize(1458, 605)
+        self.ui.open_session(self.a["session_id"])
+        self.ui.show()
+        self.app.processEvents()
+        browser = self.ui.pages.currentWidget()
+        self.assertEqual(self.ui.pages.y(), 0)
+        self.assertEqual(self.ui.pages.height(), self.ui.height())
+        self.assertEqual(self.ui.pages.y(), self.ui.shops_panel.y())
+        self.assertAlmostEqual(self.ui.shops_panel.width(), 280, delta=2)
+        self.assertGreater(self.ui.shop_list.height(), 150)
+        for control in (self.ui.auto_reply_button, self.ui.ai_generation_button,
+                        self.ui.ai_button, self.ui.auto_review_button,
+                        self.ui.auto_status_label,
+                        self.ui.login_button, self.ui.workbench_button,
+                        self.ui.refresh_button, self.ui.page_zoom,
+                        self.ui.status, self.ui.reply_flow_label):
+            self.assertTrue(self.ui._shop_tools_action.defaultWidget().isAncestorOf(control))
+        self.ui.auto_status_label.setText("完整的接待状态，用于核对当前处理结果。" * 10)
+        self.app.processEvents()
+        self.assertEqual(self.ui.auto_status_label.toolTip(), self.ui.auto_status_label.text())
+        self.assertLessEqual(self.ui.auto_status_label.height(),
+                             self.ui.auto_status_label.fontMetrics().lineSpacing() * 3 + 4)
+        self.assertIs(self.ui.pages.currentWidget(), browser)
+        self.assertEqual(browser.loads, 1)
+
+    def test_fleet_startup_keeps_controls_in_tools_menu_not_desktop_windows(self):
+        fleet = Mock()
+        fleet.dispose.return_value = True
+        bundle = SimpleNamespace(controller=Mock(), runtime=Mock(), source=Mock(),
+                                 focus=Mock(), fleet_factory=lambda host: fleet)
+        bundle.source.dispose.return_value = True
+        bundle.controller.dispose.return_value = True
+        before = set(self.app.topLevelWidgets())
+        host = NativeReceptionUI(registry=self.registry, browser_factory=FakeBrowser,
+            import_legacy=False, enable_identity_probe=False, enable_cache_observer=False,
+            store_runtime_factory=lambda _: bundle)
+        try:
+            host.resize(1480, 693)
+            host.show()
+            self.app.processEvents()
+            self.assertIs(host.fleet, fleet)
+            self.assertEqual(host.all_shops_start_button.text(), "全部店铺接待")
+            self.assertTrue(host.shops_panel.isAncestorOf(host.all_shops_start_button))
+            self.assertFalse(host.all_shops_start_button.isWindow())
+            # 侧栏底部只留列表与留白：全部接待入口收进店铺工具菜单后不再单独显示。
+            self.assertFalse(host.all_shops_start_button.isVisible())
+            host.all_shops_start_button.click()
+            fleet.start.assert_called_once_with()
+            fleet.start.reset_mock()
+            tools = host._shop_tools_action.defaultWidget()
+            controls = (host.fleet_check_button, host.fleet_start_button, host.fleet_pause_button)
+            for control in controls:
+                self.assertTrue(tools.isAncestorOf(control))
+                self.assertFalse(control.isWindow())
+                self.assertFalse(control.isHidden())
+                self.assertFalse(control.isVisible())  # menu remains closed
+            self.assertEqual([w for w in self.app.topLevelWidgets()
+                              if w not in before and w.isVisible()], [host])
+            self.assertIs(host.platform_filter.parentWidget(), host.shops_panel)
+            # 平台多于两个时放出平台筛选；少平台时它只是噪声。
+            self.assertEqual(host.platform_filter.isHidden(),
+                             len(host.registry.platforms()) <= 2)
+            # Open the real menu without invoking its blocking exec loop.
+            host.shop_tools_menu.popup(host.shop_tools_button.mapToGlobal(QPoint(0, 0)))
+            self.app.processEvents()
+            for control in controls:
+                self.assertTrue(control.isVisible())
+                self.assertTrue(tools.rect().contains(control.geometry()))
+            host.fleet_check_button.click()
+            host.fleet_start_button.click()
+            host.fleet_pause_button.click()
+            fleet.preflight.assert_called_once_with()
+            fleet.start.assert_called_once_with()
+            fleet.pause.assert_called_once_with()
+            host.shop_tools_menu.hide()
+            host.hide()
+            self.app.processEvents()
+            self.assertFalse(any(w.isVisible() for w in self.app.topLevelWidgets()
+                                 if w not in before))
+        finally:
+            host.dispose()
+            host.close()
+            host.deleteLater()
+            self.app.processEvents()
+
+    def test_smallest_window_keeps_sidebar_jve_and_tools_reachable(self):
+        self.ui.resize(960, 525)
+        self.ui.open_session(self.a["session_id"])
+        self.ui.show()
+        self.app.processEvents()
+        browser = self.ui.pages.currentWidget()
+        self.ui.source_text.setPlainText("保留本轮客户问题")
+        self.ui.draft_text.setPlainText("保留尚未发送的草稿")
+        self.ui.auto_status_label.setText("已提交的操作结果待核验，可能仍会完成，无法保证撤回；不重发。后续接待等待核验。")
+        self.ui.ai_button.click()
+        self.app.processEvents()
+        self.assertEqual((self.ui.width(), self.ui.height()), (960, 525))
+        # 店铺工具入口已从搜索行移除，改由「+」右键打开，这里校验「+」仍可点。
+        for control in (self.ui.add_shop_button,
+                        self.ui.generate_button, self.ui.copy_button):
+            with self.subTest(control=control.objectName() or type(control).__name__):
+                visible_rect = control.rect()
+                visible_rect.moveTopLeft(control.mapTo(self.ui, QPoint()))
+                self.assertTrue(control.isVisible())
+                self.assertTrue(self.ui.rect().contains(visible_rect))
+        self.ui.shop_tools_menu.popup(self.ui.add_shop_button.mapToGlobal(QPoint()))
+        self.app.processEvents()
+        try:
+            tools = self.ui._shop_tools_action.defaultWidget()
+            for control in (self.ui.auto_reply_button, self.ui.ai_generation_button,
+                            self.ui.ai_button, self.ui.auto_status_label, self.ui.auto_review_button,
+                            self.ui.delete_shop_button, self.ui.login_button, self.ui.workbench_button,
+                            self.ui.refresh_button, self.ui.page_zoom,
+                            self.ui.status, self.ui.reply_flow_label):
+                tools.ensureWidgetVisible(control, 0, 4)
+                self.app.processEvents()
+                visible_rect = control.rect()
+                visible_rect.moveTopLeft(control.mapTo(tools.viewport(), QPoint()))
+                self.assertTrue(control.isVisible())
+                self.assertTrue(tools.viewport().rect().contains(visible_rect))
+            self.assertIs(self.ui.pages.currentWidget(), browser)
+            self.assertEqual(browser.loads, 1)
+            self.assertEqual(self.ui.source_text.toPlainText(), "保留本轮客户问题")
+            self.assertEqual(self.ui.draft_text.toPlainText(), "保留尚未发送的草稿")
+        finally:
+            self.ui.shop_tools_menu.hide()
+
+    def test_manual_fleet_actions_and_disposal_cancel_pending_startup(self):
+        from ui.reception_shop_manager import ReceptionShopManagerUI
+        for action in ("automatic", "tools_pause", "manager_pause", "manager_start", "dispose"):
+            with self.subTest(action=action):
+                fleet = Mock()
+                fleet.dispose.return_value = True
+                bundle = SimpleNamespace(controller=Mock(), runtime=Mock(), source=Mock(),
+                    focus=Mock(), fleet_factory=lambda _: fleet)
+                bundle.source.dispose.return_value = True
+                host = NativeReceptionUI(registry=self.registry, browser_factory=FakeBrowser,
+                    import_legacy=False, enable_identity_probe=False, enable_cache_observer=False,
+                    store_runtime_factory=lambda _: bundle)
+                try:
+                    self.assertTrue(host._fleet_start_timer.isActive())
+                    self.assertIs(host._fleet_start_timer.parent(), host)
+                    host._fleet_start_timer.start(40)
+                    manager = SimpleNamespace(native_reception=host,
+                        _available=lambda: True, refresh_sessions=Mock())
+                    if action == "tools_pause":
+                        host.fleet_pause_button.click()
+                    elif action == "manager_pause":
+                        ReceptionShopManagerUI._pause_all(manager)
+                    elif action == "manager_start":
+                        ReceptionShopManagerUI._start_all(manager)
+                    elif action == "dispose":
+                        host._schedule_refresh()
+                        host.dispose()
+                        self.assertFalse(host._refresh_timer.isActive())
+                        self.assertFalse(host._refresh_pending)
+                    if action != "automatic":
+                        self.assertFalse(host._fleet_start_timer.isActive())
+                    QTest.qWait(100)
+                    if action == "automatic":
+                        elapsed = QElapsedTimer()
+                        elapsed.start()
+                        while not fleet.start_on_launch.called and elapsed.elapsed() < 3000:
+                            QTest.qWait(20)
+                    self.assertEqual(fleet.start_on_launch.call_count, 1 if action == "automatic" else 0)
+                    self.assertEqual(fleet.start.call_count, 1 if action == "manager_start" else 0)
+                    if action not in ("automatic", "manager_start"):
+                        fleet.pause.assert_called_once_with()
+                finally:
+                    host.dispose()
+                    host.close()
+                    host.deleteLater()
+                    QCoreApplication.sendPostedEvents(host, QEvent.Type.DeferredDelete)
+
+    def test_ai_toggle_keeps_user_shop_width_and_does_not_reopen_hidden_shops(self):
+        self.ui.resize(1450, 820)
+        self.ui.show()
+        self.app.processEvents()
+        self.ui._splitter.setSizes([272, 1160, 0])
+        original = self.ui._splitter.sizes()[0]
+        self.ui.ai_button.click()
+        self.app.processEvents()
+        self.assertAlmostEqual(self.ui._splitter.sizes()[0], original, delta=4)
+        self.ui.ai_button.click()
+        self.app.processEvents()
+        self.assertAlmostEqual(self.ui._splitter.sizes()[0], original, delta=4)
+        self.ui.shops_button.click()
+        self.ui.ai_button.click()
+        self.app.processEvents()
+        self.assertTrue(self.ui.shops_panel.isHidden())
+        self.assertEqual(self.ui._splitter.sizes()[0], 0)
+        self.assertFalse(self.ui.shops_button.isChecked())
+
+    def test_zoom_controls_restore_per_shop_choice_without_reloading_or_dispatching(self):
+        self.ui.browser_factory = ZoomBrowser
+        self.ui.open_session(self.a["session_id"])
+        a = self.ui.browsers[self.a["session_id"]]
+        self.assertTrue(self.ui.page_zoom.isEnabled())
+        self.assertIn("82%", self.ui.page_zoom.itemText(0))
+        with patch.object(self.ui.auto_controller, "set_enabled") as enable:
+            self.ui.page_zoom.setCurrentIndex(self.ui.page_zoom.findData(0.9))
+            self.assertEqual(a.page_zoom_mode(), 0.9)
+            enable.assert_not_called()
+        self.ui.open_session(self.b["session_id"])
+        self.assertEqual(self.ui.page_zoom.currentIndex(), 0)
+        a.page_zoom_changed.emit(0.9)
+        self.assertEqual(self.ui.page_zoom.currentIndex(), 0)
+        self.ui.open_session(self.a["session_id"])
+        self.assertEqual(self.ui.page_zoom.currentData(), 0.9)
+        self.ui.page_zoom.setCurrentIndex(0)
+        self.assertIsNone(a.page_zoom_mode())
+        self.assertEqual(a.loads, 1)
+
+    def test_legacy_browser_keeps_zoom_disabled_and_sidebar_control_available(self):
+        self.ui.open_session(self.a["session_id"])
+        self.assertFalse(self.ui.page_zoom.isEnabled())
+        self.assertTrue(self.ui.shops_button.isEnabled())
+
+    def test_auto_candidate_review_keeps_plain_read_only_text_and_scrollable_summary(self):
+        source = "<b>客户原文</b>\n第二行保持原样"
+        reply = "<i>草稿原文</i>\n请先核对"
+        summary = "<b>JVE 原始判断</b>\n" + "需要人工核对事实与回复内容。\n" * 35
+        dialog = self.ui._build_auto_candidate_dialog(source, reply, summary)
+        try:
+            dialog.resize(440, 480)
+            dialog.show()
+            self.app.processEvents()
+            for name, original in (("autoCandidateSource", source),
+                                   ("autoCandidateReply", reply),
+                                   ("autoCandidateSummary", summary)):
+                view = dialog.findChild(QPlainTextEdit, name)
+                self.assertEqual(view.toPlainText(), original)
+                self.assertTrue(view.isReadOnly())
+                self.assertEqual(view.lineWrapMode(), QPlainTextEdit.LineWrapMode.WidgetWidth)
+            verdict = dialog.findChild(QPlainTextEdit, "autoCandidateSummary")
+            self.assertGreater(verdict.verticalScrollBar().maximum(), 0)
+            self.assertGreaterEqual(verdict.height(), verdict.minimumHeight())
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_auto_candidate_copy_buttons_keep_draft_and_jve_contents_separate_without_dispatch(self):
+        reply = "只复制这条草稿\n<b>保持纯文本</b>"
+        summary = "JVE 未允许发送：请核对事实"
+        clipboard = self.app.clipboard()
+        previous = clipboard.text()
+        dialog = self.ui._build_auto_candidate_dialog("客户原文", reply, summary)
+        try:
+            with patch.object(self.ui.auto_controller.transport, "send") as send, \
+                    patch.object(self.ui.auto_controller, "_start_worker") as worker, \
+                    patch.object(self.ui.auto_controller, "set_enabled") as enable:
+                dialog.findChild(QPushButton, "autoCandidateCopyReply").click()
+                self.assertEqual(clipboard.text(), reply)
+                dialog.findChild(QPushButton, "autoCandidateCopySummary").click()
+                self.assertEqual(clipboard.text(), summary)
+                send.assert_not_called()
+                worker.assert_not_called()
+                enable.assert_not_called()
+        finally:
+            clipboard.setText(previous)
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_pdd_without_adapter_disables_auto_but_preserves_manual_jve(self):
+        self.ui.auto_controller.profile_provider = lambda session: {}
+        self.ui.open_session(self.a["session_id"])
+        self.assertEqual(self.ui.auto_controller.capability(self.a["session_id"])["mode"], "unavailable")
+        self.assertFalse(self.ui.auto_reply_button.isEnabled())
+        self.assertFalse(self.ui.ai_generation_button.isEnabled())
+        self.assertIn("拼多多原生自动回复尚未接入", self.ui.auto_status_label.text())
+        self.assertTrue(self.ui.ai_button.isEnabled())
+        self.ui.auto_reply_button.setChecked(True)
+        self.assertFalse(self.registry.get(self.a["session_id"])["auto_reply_enabled"])
+        # Older injected controllers do not crash the capability presentation.
+        controller = self.ui.auto_controller
+        try:
+            self.ui.auto_controller = SimpleNamespace(is_enabled=lambda sid: False)
+            self.ui._restore_auto_controls()
+            self.assertIn("尚未接入", self.ui.auto_status_label.text())
+        finally:
+            self.ui.auto_controller = controller
+
+    def test_default_douyin_is_explicitly_read_only_and_provider_errors_fail_closed(self):
+        self.ui.open_session(self.b["session_id"])
+        self.assertEqual(self.ui.auto_controller.capability(self.b["session_id"])["mode"], "read_only")
+        self.assertEqual(self.ui.auto_reply_button.text(), "观察当前会话")
+        self.assertTrue(self.ui.auto_reply_button.isEnabled())
+        self.assertFalse(self.ui.ai_generation_button.isEnabled())
+        self.assertIn("不自动发送", self.ui.auto_status_label.text())
+        self.ui.auto_controller._status(self.b["session_id"], "ARMED", "仅观察当前会话")
+        self.assertIn("不自动发送", self.ui.auto_status_label.text())
+        with patch.object(self.ui.auto_controller, "_profile", side_effect=RuntimeError("private provider detail")):
+            self.ui._restore_auto_controls()
+            self.assertFalse(self.ui.auto_reply_button.isEnabled())
+            self.assertNotIn("private provider detail", self.ui.auto_status_label.text())
+
+    def test_target_send_profile_keeps_auto_controls_without_arming_or_global_mutation(self):
+        import copy
+        from core.reception_dom import DEFAULT_PROFILES
+        self.ui.open_session(self.b["session_id"])
+        approved = copy.deepcopy(DEFAULT_PROFILES["douyin"])
+        approved.update(read_only=False, allow_send=True, send_protocol="two_phase_react")
+        self.ui.auto_controller.profile_provider = lambda session: approved if session["session_id"] == self.b["session_id"] else None
+        self.ui._restore_auto_controls()
+        self.assertEqual(self.ui.auto_reply_button.text(), "本店自动回复")
+        self.assertTrue(self.ui.auto_reply_button.isEnabled())
+        self.assertTrue(self.ui.ai_generation_button.isEnabled())
+        self.assertFalse(self.ui.auto_controller.is_enabled(self.b["session_id"]))
+        self.assertTrue(DEFAULT_PROFILES["douyin"]["read_only"])
+
+    def test_fleet_pause_overrides_stale_ready_runtime_and_previous_success(self):
+        self.ui.open_session(self.b["session_id"])
+        sid = self.b["session_id"]
+        self.ui.source_text.setPlainText("当前客户问题")
+        self.ui.draft_text.setPlainText("未发送草稿")
+        page = self.ui.pages.currentWidget()
+        self.ui.auto_outcomes[sid] = ("SENT", "旧回复已送达")
+        state = {"enabled": False, "ready": False, "desired": False,
+                 "phase": "PAUSED", "reason": "SOURCE_OR_PAGE_NOT_READY",
+                 "recovery_phase": "BLOCKED", "recovery_reason": "RECOVERY_CLEANUP_UNCONFIRMED"}
+        runtime = {"enabled": True, "ready": True, "phase": "RUNNING",
+                   "pending_replies": {"candidate_count": 0}, "queued": 0}
+        with patch.object(self.ui, "fleet", SimpleNamespace(store_metadata=lambda _: state)), \
+                patch.object(self.ui, "store_runtime", SimpleNamespace(metadata=lambda _: runtime)), \
+                patch.object(self.ui, "_auto_capability", return_value={"mode": "send", "can_observe": True, "can_send": True}):
+            self.ui._restore_auto_controls()
+            self.assertIn("本店未运行", self.ui.auto_status_label.text())
+            self.assertIn("原连接退出未确认", self.ui.auto_status_label.text())
+            self.assertNotIn("运行中", self.ui.auto_status_label.text())
+            self.assertFalse(self.ui.auto_reply_button.isChecked())
+        self.assertIs(self.ui.pages.currentWidget(), page)
+        self.assertEqual(self.ui.source_text.toPlainText(), "当前客户问题")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "未发送草稿")
+
+    def test_authenticated_source_failure_keeps_retry_but_unknown_send_does_not(self):
+        sid = self.b["session_id"]
+        self.registry.bind_verified_identity(sid, {"success": True, "platform": "douyin",
+            "shop_id": "test-shop", "user_id": "test-operator"})
+        self.ui.open_session(sid)
+        self.ui.account_states[sid] = "verified"
+        state = dict(enabled=False, ready=False, desired=False, phase="PAUSED",
+                     reason="SOURCE_OR_PAGE_NOT_READY")
+        runtime = dict(enabled=False, ready=False, phase="PAUSED")
+        fleet = SimpleNamespace(store_metadata=lambda _: state, set_enabled=Mock())
+        with patch.object(self.ui, "fleet", fleet), \
+                patch.object(self.ui, "_store_factory_requested", True), \
+                patch.object(self.ui, "store_runtime", SimpleNamespace(metadata=lambda _: runtime)), \
+                patch.object(self.ui.auto_controller, "has_unverified_dispatch", return_value=False), \
+                patch.object(self.ui, "_auto_capability", return_value={"mode": "unavailable", "can_observe": False, "can_send": False}):
+            self.ui._restore_auto_controls()
+            self.assertTrue(self.ui.auto_reply_button.isEnabled())
+            self.assertEqual(self.ui.auto_reply_button.text(), "重试本店接待")
+            self.ui.auto_reply_button.click()
+            fleet.set_enabled.assert_called_once_with(sid, True)
+            # Clicking only requests the original coordinator. It cannot
+            # fabricate ready state or grant send permission.
+            self.assertFalse(state['ready'])
+            state.update(phase="STOP_UNVERIFIED", stop_unverified=True)
+            self.ui._restore_auto_controls()
+            self.assertFalse(self.ui.auto_reply_button.isEnabled())
+
+    def test_ready_source_without_enabled_reception_is_not_displayed_as_running(self):
+        self.ui.open_session(self.b["session_id"])
+        runtime = {"enabled": False, "ready": True, "phase": "OFF"}
+        with patch.object(self.ui, "store_runtime", SimpleNamespace(metadata=lambda _: runtime)), \
+                patch.object(self.ui, "_auto_capability", return_value={"mode": "send", "can_observe": True, "can_send": True}):
+            self.ui._restore_auto_controls()
+            self.assertIn("未开启", self.ui.auto_status_label.text())
+            self.assertNotIn("运行中", self.ui.auto_status_label.text())
+
+    def test_embedded_pdd_controls_use_live_runtime_without_legacy_account(self):
+        sid = self.a["session_id"]
+        self.ui.open_session(sid)
+        self.assertFalse(self.registry.get(sid).get("legacy_account"))
+        page = self.ui.pages.currentWidget()
+        self.ui.source_text.setPlainText("本店当前问题")
+        self.ui.draft_text.setPlainText("尚未发送草稿")
+        runtime = {"enabled": True, "ready": True, "phase": "RUNNING", "queued": 2,
+                   "pending_replies": {"candidate_count": 3, "phase": "READY"}}
+        state = {"enabled": True, "ready": True, "desired": True, "phase": "RUNNING"}
+        legacy = Mock(side_effect=AssertionError("legacy metadata must not be read"))
+        controller = SimpleNamespace(has_unverified_dispatch=Mock(return_value=False))
+        with patch.object(self.ui, "_store_factory_requested", True), \
+                patch.object(self.ui, "fleet", SimpleNamespace(store_metadata=lambda _: state,
+                    pdd=SimpleNamespace(metadata=legacy))), \
+                patch.object(self.ui, "store_runtime", SimpleNamespace(metadata=lambda _: runtime)), \
+                patch.object(self.ui, "auto_controller", controller), \
+                patch.object(self.ui, "_auto_capability", return_value={"mode": "send", "can_observe": True, "can_send": True}):
+            self.ui._restore_auto_controls()
+            self.assertTrue(self.ui.auto_reply_button.isEnabled())
+            self.assertTrue(self.ui.ai_generation_button.isEnabled())
+            self.assertIn("待回复候选 3，排队 2", self.ui.auto_status_label.text())
+            runtime["pending_replies"]["phase"] = "SOURCE_MANAGED"
+            self.ui._restore_auto_controls()
+            self.assertIn("平台页面待回复由消息源逐条核验", self.ui.auto_status_label.text())
+            self.assertNotIn("待回复候选", self.ui.auto_status_label.text())
+            runtime["pending_replies"]["phase"] = "READ_TIMEOUT"
+            self.ui._restore_auto_controls()
+            self.assertIn("待回复状态暂未核实", self.ui.auto_status_label.text())
+            self.assertNotIn("待回复候选 3", self.ui.auto_status_label.text())
+            self.ui.auto_outcomes[sid] = ("SENT", "较早的回复已确认")
+            controller.has_unverified_dispatch.return_value = True
+            self.ui._restore_auto_controls()
+            self.assertIn("结果待核验", self.ui.auto_status_label.text())
+            self.assertNotIn("已获平台确认", self.ui.auto_status_label.text())
+            controller.has_unverified_dispatch.return_value = False
+            state.update(enabled=False, ready=False, desired=False, phase="PAUSED")
+            self.ui._restore_auto_controls()
+            self.assertFalse(self.ui.auto_reply_button.isChecked())
+            self.assertNotIn("运行中", self.ui.auto_status_label.text())
+            legacy.assert_not_called()
+        self.assertIs(self.ui.pages.currentWidget(), page)
+        self.assertEqual(self.ui.source_text.toPlainText(), "本店当前问题")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送草稿")
+
+    def test_switch_reuses_browser_and_retains_shop_owned_drafts(self):
+        self.ui.open_session(self.a["session_id"])
+        browser_a = self.ui.browsers[self.a["session_id"]]
+        self.ui.source_text.setPlainText("A店的问题")
+        self.ui.draft_text.setPlainText("A店的草稿")
+        self.ui.open_session(self.b["session_id"])
+        self.assertEqual(self.ui.source_text.toPlainText(), "")
+        self.ui.source_text.setPlainText("B店的问题")
+        self.ui.open_session(self.a["session_id"])
+        self.assertIs(self.ui.pages.currentWidget(), browser_a)
+        self.assertEqual(browser_a.loads, 1)
+        self.assertEqual(self.ui.source_text.toPlainText(), "A店的问题")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "A店的草稿")
+        self.assertNotEqual(browser_a.session["profile_dir"], self.ui.browsers[self.b["session_id"]].session["profile_dir"])
+
+    def test_status_filter_requires_current_account_proof_not_saved_binding(self):
+        sid = self.a["session_id"]
+        self.registry.bind_verified_identity(sid, {"success": True, "platform": "pinduoduo",
+            "shop_id": "official-a", "user_id": "operator-a"})
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.session_filter.tabText(1), "已登录 0")
+        self.ui.open_session(sid)
+        self.ui.browsers[sid].current_route_kind = "chat_url"
+        self.ui.account_states[sid] = "verified"
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.session_filter.tabText(1), "已登录 1")
+        self.ui._page_state_changed(sid, "loading", "正在加载")
+        self.assertEqual(self.ui.session_filter.tabText(1), "已登录 0")
+
+    def test_page_resume_intent_captured_before_identity_invalidation(self):
+        sid = self.b["session_id"]
+        self.ui.open_session(sid)
+        self.ui.account_states[sid] = "verified"
+        epoch = self.ui._identity_epochs.get(sid, 0)
+        seen = []
+        def capture(current):
+            seen.append((current, self.ui.account_states.get(current),
+                         self.ui._identity_epochs.get(current, 0)))
+            return True
+        with patch.object(self.ui, "fleet", SimpleNamespace(capture_page_resume=capture)):
+            self.ui._page_state_changed(sid, "loading", "正在加载")
+        self.assertEqual(seen, [(sid, "verified", epoch)])
+        self.assertNotIn(sid, self.ui.account_states)
+        self.assertEqual(self.ui._identity_epochs[sid], epoch + 1)
+
+    def test_filter_does_not_switch_page_or_erase_hidden_store_draft(self):
+        sid = self.a["session_id"]
+        self.ui.open_session(sid)
+        browser = self.ui.browsers[sid]
+        self.ui.source_text.setPlainText("正在接待的问题")
+        self.ui.draft_text.setPlainText("未发送草稿")
+        self.ui.session_filter.setCurrentIndex(1)
+        self.assertEqual(self.ui.shop_list.count(), 0)
+        self.assertEqual(self.ui.current_session_id, sid)
+        self.assertIs(self.ui.pages.currentWidget(), browser)
+        self.assertEqual(self.ui.draft_text.toPlainText(), "未发送草稿")
+        self.ui.session_filter.setCurrentIndex(2)
+        self.assertEqual(browser.loads, 1)
+        self.assertEqual(self.ui.shop_list.currentItem().data(Qt.ItemDataRole.UserRole), sid)
+
+    def test_verified_read_only_observer_is_not_counted_as_automatic_duty(self):
+        sid = self.b["session_id"]
+        self.ui.open_session(sid)
+        self.ui.browsers[sid].current_route_kind = "chat_url"
+        self.ui.account_states[sid] = "verified"
+        self.registry.set_reply_policy(sid, ai_enabled=True, auto_reply_enabled=True)
+        self.ui.auto_controller.set_enabled(sid, True)
+        self.ui.session_filter.setCurrentIndex(1)
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.session_filter.tabText(1), "已登录 1")
+        self.assertEqual(self.ui.session_filter.tabText(0), "值班中 0")
+        self.assertIn("只读观察中", self.ui.shop_list.currentItem().data(Qt.ItemDataRole.AccessibleTextRole))
+
+    def test_armed_fixed_rule_engine_is_duty_even_with_ai_generation_off(self):
+        import copy
+        from core.reception_dom import DEFAULT_PROFILES
+        sid = self.b["session_id"]
+        self.ui.open_session(sid)
+        self.ui.browsers[sid].current_route_kind = "chat_url"
+        self.ui.account_states[sid] = "verified"
+        self.registry.set_reply_policy(sid, ai_enabled=False, auto_reply_enabled=True)
+        approved = copy.deepcopy(DEFAULT_PROFILES["douyin"])
+        approved.update(read_only=False, allow_send=True, send_protocol="native_sdk_v1")
+        self.ui.auto_controller.profile_provider = lambda session: approved
+        self.ui.auto_controller.set_enabled(sid, True)
+        self.ui.session_filter.setCurrentIndex(1)
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.session_filter.tabText(0), "值班中 1")
+        self.assertIn("AI 关 · 值班中", self.ui.shop_list.currentItem().data(Qt.ItemDataRole.AccessibleTextRole))
+        self.ui.auto_controller.set_enabled(sid, False)
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.session_filter.tabText(0), "值班中 0")
+
+    def test_shop_ai_setting_change_pauses_only_exact_platform_and_official_shop(self):
+        for session in (self.a, self.b):
+            self.registry.bind_verified_identity(session["session_id"], {"success": True,
+                "platform": session["platform"], "shop_id": "shared-raw-id", "user_id": "operator-a"})
+            self.ui.open_session(session["session_id"])
+        selected = self.ui.pages.currentWidget()
+        with patch.object(self.ui.auto_controller, "set_enabled") as pause:
+            self.ui.pause_native_scope("douyin", "shared-raw-id")
+        pause.assert_called_once_with(self.b["session_id"], False)
+        self.assertIs(self.ui.pages.currentWidget(), selected)
+        self.assertEqual(len(self.ui.browsers), 2)
+
+    def test_hidden_page_status_cannot_replace_active_shop_status(self):
+        self.ui.open_session(self.a["session_id"])
+        self.ui.open_session(self.b["session_id"])
+        self.ui._page_state_changed(self.b["session_id"], "ready", "B页面")
+        self.ui._page_state_changed(self.a["session_id"], "error", "A失败")
+        self.assertEqual(self.ui.status.text(), "B页面")
+
+    def test_late_draft_is_cached_for_own_shop_without_crossing_active_shop(self):
+        aid = self.a["session_id"]
+        self.ui.open_session(aid)
+        self.ui.source_text.setPlainText("A的问题")
+        revision = self.ui.draft_states[aid]["revision"]
+        self.ui.open_session(self.b["session_id"])
+        self.ui.source_text.setPlainText("B的问题")
+        self.ui._draft_ready(aid, revision, {"text": "A的结果", "jev_summary": "A判断"})
+        self.assertEqual(self.ui.draft_text.toPlainText(), "")
+        self.ui.open_session(aid)
+        self.assertEqual(self.ui.draft_text.toPlainText(), "A的结果")
+
+    def test_edited_draft_is_not_replaced_by_old_result(self):
+        aid = self.a["session_id"]
+        self.ui.open_session(aid)
+        self.ui.source_text.setPlainText("问题")
+        old_revision = self.ui.draft_states[aid]["revision"]
+        self.ui.draft_text.setPlainText("人工修改")
+        self.ui._draft_ready(aid, old_revision, {"text": "迟到结果"})
+        self.assertEqual(self.ui.draft_text.toPlainText(), "人工修改")
+
+    def test_selected_text_capture_does_not_send_or_read_other_shop(self):
+        self.ui.open_session(self.a["session_id"])
+        self.ui.read_selected_text()
+        self.assertEqual(self.ui.source_text.toPlainText(), "客户选中的问题")
+        self.assertEqual(len(self.ui.browsers), 1)
+        self.assertEqual(self.registry.get(self.a["session_id"])["shop_id"], "")
+
+    def test_filters_do_not_unload_active_platform_page(self):
+        self.ui.open_session(self.a["session_id"])
+        browser = self.ui.pages.currentWidget()
+        self.ui.search.setText("没有匹配的店铺")
+        self.assertEqual(self.ui.shop_list.count(), 0)
+        self.assertIs(self.ui.pages.currentWidget(), browser)
+        self.assertFalse(browser.disposed)
+
+    def test_refresh_only_refreshes_explicit_active_page(self):
+        self.ui.open_session(self.a["session_id"])
+        self.ui.open_session(self.b["session_id"])
+        self.ui.reload_page()
+        self.assertEqual(self.ui.browsers[self.a["session_id"]].loads, 1)
+        self.assertEqual(self.ui.browsers[self.b["session_id"]].loads, 2)
+
+    def test_shop_list_distinguishes_login_from_chat_and_errors(self):
+        self.ui.open_session(self.a["session_id"])
+        browser = self.ui.browsers[self.a["session_id"]]
+        browser.current_route_kind = "login"
+        self.ui._page_state_changed(self.a["session_id"], "ready", "登录页")
+        item = next(self.ui.shop_list.item(i) for i in range(self.ui.shop_list.count())
+                    if self.ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole) == self.a["session_id"])
+        self.assertIn("待扫码登录", item.data(Qt.ItemDataRole.AccessibleTextRole))
+        browser.current_route_kind = "chat_url"
+        self.ui._page_state_changed(self.a["session_id"], "ready", "聊天地址")
+        item = self.ui.shop_list.currentItem()
+        self.assertIn("聊天页面 · 待核验", item.data(Qt.ItemDataRole.AccessibleTextRole))
+        self.assertNotIn("已登录", item.data(Qt.ItemDataRole.AccessibleTextRole))
+        self.ui._page_state_changed(self.a["session_id"], "error", "进程退出")
+        self.assertIn("页面异常", self.ui.shop_list.currentItem().data(Qt.ItemDataRole.AccessibleTextRole))
+
+    def test_background_page_event_retains_shop_scroll_and_draft(self):
+        for number in range(18):
+            self.registry.create("pinduoduo", f"列表测试{number:02d}")
+        self.ui.resize(1200, 520)
+        self.ui.show()
+        self.ui.open_session(self.a["session_id"])
+        self.ui.source_text.setPlainText("当前未发送问题")
+        self.app.processEvents()
+        bar = self.ui.shop_list.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        bar.setValue(bar.maximum())
+        position = bar.value()
+        browser = self.ui.pages.currentWidget()
+        self.ui._page_state_changed(self.b["session_id"], "loading", "后台加载")
+        self.assertEqual(bar.value(), position)
+        self.assertEqual(self.ui.current_session_id, self.a["session_id"])
+        self.assertIs(self.ui.pages.currentWidget(), browser)
+        self.assertEqual(self.ui.source_text.toPlainText(), "当前未发送问题")
+
+    def test_invalid_rename_keeps_shop_page_and_draft(self):
+        self.ui.open_session(self.a["session_id"])
+        browser = self.ui.pages.currentWidget()
+        self.ui.source_text.setPlainText("未发送的问题")
+        with patch("ui.native_reception.QInputDialog.getText", return_value=("名" * 81, True)):
+            self.ui.rename_shop()
+        self.assertEqual(self.registry.get(self.a["session_id"])["display_name"], "测试店铺A")
+        self.assertIs(self.ui.pages.currentWidget(), browser)
+        self.assertEqual(self.ui.source_text.toPlainText(), "未发送的问题")
+        self.assertIn("备注未保存", self.ui.status.text())
+
+    def test_mru_write_failure_cannot_show_previous_shops_draft(self):
+        self.ui.open_session(self.a["session_id"])
+        self.ui.source_text.setPlainText("A客户问题")
+        self.ui.draft_text.setPlainText("A未发送草稿")
+        with patch.object(self.registry, "touch", side_effect=OSError("test write failure")):
+            self.ui.open_session(self.b["session_id"])
+        self.assertEqual(self.ui.current_session_id, self.b["session_id"])
+        self.assertEqual(self.ui.source_text.toPlainText(), "")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "")
+        self.assertEqual(self.ui.browsers[self.b["session_id"]].loads, 1)
+        self.ui.open_session(self.a["session_id"])
+        self.assertEqual(self.ui.draft_text.toPlainText(), "A未发送草稿")
+
+    def test_changed_question_keeps_draft_but_blocks_stale_copy(self):
+        self.ui.open_session(self.a["session_id"])
+        self.ui.source_text.setPlainText("第一位客户问题")
+        self.ui.draft_text.setPlainText("上一客户的未发送草稿")
+        self.assertTrue(self.ui.copy_button.isEnabled())
+        self.ui.source_text.setPlainText("下一位客户问题")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "上一客户的未发送草稿")
+        self.assertFalse(self.ui.copy_button.isEnabled())
+        with patch("ui.native_reception.QApplication.clipboard") as clipboard:
+            self.ui.copy_draft()
+            clipboard.assert_not_called()
+        self.ui.open_session(self.b["session_id"])
+        self.ui.open_session(self.a["session_id"])
+        self.assertFalse(self.ui.copy_button.isEnabled())
+        self.ui.draft_text.setPlainText("人工核对后的新回复")
+        self.assertTrue(self.ui.copy_button.isEnabled())
+
+    def test_disposed_host_cannot_open_any_browser_after_unlock(self):
+        self.ui.open_session(self.a["session_id"])
+        browser = self.ui.browsers[self.a["session_id"]]
+        self.ui.dispose()
+        self.ui.open_session(self.b["session_id"])
+        self.assertTrue(browser.disposed)
+        self.assertEqual(self.ui.browsers, {})
+        self.assertEqual(self.ui.current_session_id, self.a["session_id"])
+
+    def test_dispose_cancels_manual_async_draft_before_releasing_browser(self):
+        self.ui.open_session(self.a["session_id"])
+        browser = self.ui.browsers[self.a["session_id"]]
+        entered, cleaned = threading.Event(), threading.Event()
+
+        async def generation(*_args):
+            entered.set()
+            try:
+                await asyncio.sleep(3600)
+            finally:
+                await asyncio.sleep(0)
+                cleaned.set()
+
+        candidates = []
+        worker = ReceptionDraftWorker(self.a, 1, "合成问题", self.ui)
+        worker.ready.connect(lambda *_args: candidates.append(True))
+        self.ui.workers.append(worker)
+        with patch("core.reception_drafts.generate_reception_draft", generation):
+            worker.start()
+            self.assertTrue(entered.wait(3))
+            self.assertTrue(self.ui.dispose())
+        self.app.processEvents()
+        self.assertTrue(cleaned.is_set())
+        self.assertFalse(worker.isRunning())
+        self.assertEqual(candidates, [])
+        self.assertTrue(browser.disposed)
+
+    def test_shutdown_timeout_keeps_page_and_can_complete_after_worker_stops(self):
+        self.ui.open_session(self.a["session_id"])
+        browser = self.ui.browsers[self.a["session_id"]]
+        from unittest.mock import Mock
+        worker = Mock()
+        worker.isRunning.return_value = True
+        worker.wait.return_value = False
+        self.ui.workers.append(worker)
+        self.assertFalse(self.ui.dispose())
+        self.assertFalse(browser.disposed)
+        self.assertIn(self.a["session_id"], self.ui.browsers)
+        self.ui.open_session(self.b["session_id"])
+        self.assertNotIn(self.b["session_id"], self.ui.browsers)
+        worker.request_stop.assert_called_once()
+        worker.isRunning.return_value = False
+        self.assertTrue(self.ui.dispose())
+        self.assertTrue(browser.disposed)
+
+    def _account_probe_fixture(self):
+        self.ui.open_session(self.b["session_id"])
+        browser = self.ui.browsers[self.b["session_id"]]
+        callbacks = []
+        page = SimpleNamespace(runJavaScript=lambda _script, callback: callbacks.append(callback))
+        browser.view = SimpleNamespace(page=lambda: page)
+        browser.current_route_kind = "chat_url"
+        return browser, callbacks
+
+    def test_account_probe_binds_real_identity_without_arming_auto(self):
+        browser, callbacks = self._account_probe_fixture()
+        with patch("core.reception_dom.build_account_identity_script", return_value="account-only-read", create=True), \
+             patch("core.reception_dom.normalize_account_identity", create=True,
+                   return_value={"verified": True, "shop_id": "official-shop-123", "user_id": "operator-456"}):
+            self.ui._probe_account_identity(self.b["session_id"], browser)
+            self.assertEqual(len(callbacks), 1)
+            callbacks[0]({})
+        stored = self.registry.get(self.b["session_id"])
+        self.assertEqual((stored["shop_id"], stored["user_id"]), ("official-shop-123", "operator-456"))
+        self.assertTrue(stored["identity_verified"])
+        self.assertFalse(self.ui.auto_controller.is_enabled(self.b["session_id"]))
+        self.assertEqual(self.ui.account_states[self.b["session_id"]], "verified")
+
+    def test_account_probe_discards_old_document_callback(self):
+        browser, callbacks = self._account_probe_fixture()
+        with patch("core.reception_dom.build_account_identity_script", return_value="account-only-read", create=True), \
+             patch("core.reception_dom.normalize_account_identity", create=True,
+                   return_value={"verified": True, "shop_id": "official-shop-123", "user_id": "operator-456"}) as normalized:
+            self.ui._probe_account_identity(self.b["session_id"], browser)
+            self.ui._page_state_changed(self.b["session_id"], "loading", "正在加载")
+            callbacks[0]({})
+            normalized.assert_not_called()
+        self.assertFalse(self.registry.get(self.b["session_id"])["identity_verified"])
+
+    def test_account_mismatch_stops_only_this_store_and_keeps_original_binding(self):
+        browser, callbacks = self._account_probe_fixture()
+        sid = self.b["session_id"]
+        self.registry.bind_verified_identity(sid, {"success": True, "platform": "douyin",
+            "shop_id": "official-shop-123", "user_id": "operator-456"})
+        self.ui._auto_reply_toggled(True)
+        with patch("core.reception_dom.build_account_identity_script", return_value="account-only-read", create=True), \
+             patch("core.reception_dom.normalize_account_identity", create=True,
+                   return_value={"verified": True, "shop_id": "another-shop-789", "user_id": "another-operator-111"}):
+            self.ui._probe_account_identity(sid, browser)
+            callbacks[0]({})
+        stored = self.registry.get(sid)
+        self.assertEqual(stored["shop_id"], "official-shop-123")
+        self.assertFalse(stored["auto_reply_enabled"])
+        self.assertFalse(self.ui.auto_controller.is_enabled(sid))
+        self.assertEqual(self.ui.account_states[sid], "mismatch")
+
+
+if __name__ == "__main__":
+    unittest.main()

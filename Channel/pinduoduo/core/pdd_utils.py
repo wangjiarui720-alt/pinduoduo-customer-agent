@@ -1,5 +1,6 @@
 # 全局便捷函数模块
 from typing import Dict, List
+from core.connection_status import ConnectionStatusManager
 
 
 def get_pdd_connection_status() -> List:
@@ -54,6 +55,15 @@ def get_pdd_heartbeat_status_all() -> Dict[str, Dict]:
             "error_count": status.error_count if status else 0,
             "reconnect_count": status.reconnect_count if status else 0,
             "heartbeat_running": False,
+            "last_heartbeat_time": status.last_heartbeat_time.isoformat() if status and status.last_heartbeat_time else None,
+            "last_heartbeat_latency": status.last_heartbeat_latency if status else None,
+            # The primary m-ws socket may remain connected while the Titan
+            # business stream is unauthenticated.  Expose the separate
+            # business-stream state so the UI cannot call that account fully
+            # online when Titan auth has timed out.
+            "titan_state": getattr(status, "titan_state", "UNKNOWN") if status else "UNKNOWN",
+            "titan_enabled": bool(getattr(status, "titan_enabled", False)) if status else False,
+            "titan_last_error": getattr(status, "titan_last_error", None) if status else None,
         }
 
     return heartbeat_status

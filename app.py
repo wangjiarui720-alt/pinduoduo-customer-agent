@@ -19,40 +19,61 @@
 - PDDChannel 每个 AutoReplyThread 独立实例，共享 ConnectionStatusManager
 """
 import sys
-import ctypes
 import os
 from pathlib import Path
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import QApplication
-
-# ============================================================================
-# 全局单例预初始化（确保正确的初始化顺序）
-# ============================================================================
-# 1. 配置必须最先加载
-from config import config as _app_config
-
-# 2. 数据库管理器（通过 DI 代理，懒加载）
-from database import db_manager as _app_db_manager
-
-# 3. 日志系统（依赖配置）
-from utils.logger_loguru import get_logger as _get_logger
-
-# 4. 配置标准服务到 DI 容器（必须在其他业务模块导入前执行）
-from core.di_container import configure_standard_services
-configure_standard_services(_app_config)
-
-# ============================================================================
-
-from ui.main_ui import MainWindow
+from core.titan_registration import ensure_titan_registration_scope
+from core.application_instance import ensure_single_instance as _ensure_single_instance
 import time
+
+# Keep Chinese log text consistent across pythonw, packaged builds and Windows shells.
+os.environ.setdefault("PYTHONUTF8", "1")
+# Titan business registration must follow the account list loaded by the app,
+# including shops added later.  A caller may still set an explicit comma-list
+# before launch for a controlled diagnostic run.  Treat a blank inherited
+# value as unset: launchers sometimes export the variable with an empty value,
+# and ``setdefault`` would otherwise silently disable the registration gate.
+ensure_titan_registration_scope()
+
+
+if hasattr(sys, "stdout") and sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+_services_initialized = False
+
+
+def _initialize_services():
+    """Initialize the original DI/inbox once, after runtime preparation.
+
+    Keeping imports here makes both source and packaged app.py entrypoints
+    configure the owned WebEngine/CDP runtime before importing any Qt/UI.
+    Importing app as a library does not create services, a window or receivers.
+    """
+    global _services_initialized, _app_config, _app_db_manager, _get_logger
+    if _services_initialized:
+        return
+    from config import config as _app_config
+    from database import db_manager as _app_db_manager
+    from utils.logger_loguru import get_logger as _get_logger
+    from core.di_container import configure_standard_services
+    configure_standard_services(_app_config)
+    _services_initialized = True
+    try:
+        from database.inbox_service import message_inbox_service
+        message_inbox_service.recover_stale_processing()
+    except Exception as error:
+        _get_logger("MessageInbox").error(f"P0 Inbox 启动恢复失败: {error}")
 
 # 设置 Playwright 浏览器路径（支持打包后的 exe）
 def get_project_root():
     """获取项目根目录（支持 PyInstaller 打包后的 exe）"""
     import sys
     if getattr(sys, 'frozen', False):
-        # PyInstaller 打包后的 exe
-        return Path(sys._MEIPASS).parent
+        # One-dir and one-file packages both store writable app state beside
+        # their executable, never beside the temporary extraction directory.
+        return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
 
 def setup_playwright_browsers_path():
@@ -62,14 +83,34 @@ def setup_playwright_browsers_path():
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_path)
     return browsers_path
 
-def main():
-    """应用程序主函数"""
+def main(*, store_runtime_factory=None):
+    """Use the integrated runtime by default; retain explicit factory injection."""
+    if store_runtime_factory is None:
+        from scripts.run_integrated_reception import main as start_integrated
+        # Pass this function, including when its module is __main__. Importing
+        # app again here would create a second DI/application module in an exe.
+        return start_integrated(application_main=main)
+    _initialize_services()
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
     # 设置 Playwright 浏览器路径
     browsers_path = setup_playwright_browsers_path()
 
     # 创建应用
+    if os.name == "nt":
+        # This Windows deployment is also used over remote desktop. Chromium
+        # software rendering avoids driver context loss observed in validation.
+        os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
-    app.setApplicationName("Agent-Customer")
+    app.setApplicationName("观潮客服助手 · Vutide")
+    # QMessageBox 全局白底黑字，避免深色主题下文字看不见
+    app.setStyleSheet("""
+        QMessageBox { background-color: #FFFFFF; color: #1B2938; }
+        QMessageBox QLabel { color: #1B2938; background: transparent; }
+        QMessageBox QPushButton { background: #2C87F2; color: white; border: none; padding: 6px 16px; border-radius: 4px; min-width: 60px; }
+        QMessageBox QPushButton:hover { background: #1A75E0; }
+    """)
 
     # 创建主窗口
     logger = _get_logger("App")
@@ -80,7 +121,8 @@ def main():
     from ui.main_ui import MainWindow  # noqa: F401
     logger.info(f"  MainWindow 模块导入耗时: {time.perf_counter() - t_import:.2f}s")
     t_window = time.perf_counter()
-    window = MainWindow()
+    window = (MainWindow() if store_runtime_factory is None
+              else MainWindow(store_runtime_factory=store_runtime_factory))
     window.show()
     logger.info(f"  MainWindow 实例化耗时: {time.perf_counter() - t_window:.2f}s")
     logger.info(f"窗口创建与显示总耗时: {time.perf_counter() - t0:.2f}s")
@@ -88,8 +130,25 @@ def main():
     # 将窗口设为应用级别的变量，防止被垃圾回收
     app.main_window = window
 
+    # 后台线程启动 Chrome（暂时禁用，排查卡死问题）
+    # try:
+    #     from core.chrome_manager import get_chrome_manager
+    #     chrome_mgr = get_chrome_manager()
+    #     chrome_mgr.start_in_background(auto_hide_after_login=True)
+    #     logger.info("Chrome 后台启动已触发")
+    # except Exception as e:
+    #     logger.warning(f"Chrome 后台启动失败: {e}")
+
+    # 启动 CDP 网络监听服务（通过 Chrome CDP 监听新消息）
+    try:
+        pass  # 暂时禁用，排查闪退问题
+        # from core.cdp_poller_integration import start_cdp_listener
+        # start_cdp_listener()
+    except Exception as e:
+        logger.warning(f"CDP 监听启动失败: {e}")
+
     # 运行 Qt 事件循环
     sys.exit(app.exec())
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

@@ -1,0 +1,21 @@
+{
+  "at": 1793021638021,
+  "attempts": [
+    {
+      "input_method": "owned_qt_enter_v1",
+      "keys": [
+        "status",
+        "identity",
+        "baseline",
+        "text",
+        "input_method",
+        "cancel",
+        "reason"
+      ],
+      "reason": "SEND_DISPATCH_LEASE_EXPIRED",
+      "status": "blocked"
+    }
+  ],
+  "focus": false,
+  "visibility": "hidden"
+}

@@ -14,7 +14,11 @@ import importlib
 _refresh_locks = {}
 _refresh_locks_guard = threading.Lock()
 _refresh_last_attempt = {}
-_REFRESH_COOLDOWN_SECONDS = 60.0
+# 会话过期触发 cookies 刷新/重登的最小间隔。
+# 平台 43001 偶发时若冷却过短，会频繁触发无头刷新，刷新失败即标记离线，
+# 导致用户反复扫码重登。拉长到 30 分钟：偶发 43001 只返回原始响应，
+# 账号不会轻易被判离线，扫码周期随之拉长。
+_REFRESH_COOLDOWN_SECONDS = 1800.0
 
 
 class BaseRequest:
@@ -187,7 +191,12 @@ class BaseRequest:
             _refresh_last_attempt[refresh_key] = now
             credentials = self._get_account_credentials()
             if not credentials:
-                return False
+                # 拿不到账号凭据（如 DB 中无该 shop/user 记录）时不能据
+                # 此把账号标记离线，否则会误伤正常账号并触发用户反复扫码。
+                self.logger.warning(
+                    f"账号 {self.account_name} 无法获取凭据，不标记离线，等待下一轮"
+                )
+                return None
             username, password = credentials
 
             pdd_login_module = importlib.import_module('Channel.pinduoduo.pdd_login')
@@ -334,8 +343,13 @@ class BaseRequest:
                 if response and response.status_code == 200:
                     response_data = self._handle_response(response, expect_json)
                     
-                    # 检测会话是否过期
-                    if (response_data and self._is_session_expired(response_data) 
+                    # 检测会话是否过期：连续 2 次才触发重登，避免平台偶发
+                    # 43001 导致频繁刷新/重登，进而频繁要求扫码。
+                    if response_data and self._is_session_expired(response_data):
+                        self._session_expired_streak = getattr(self, "_session_expired_streak", 0) + 1
+                    else:
+                        self._session_expired_streak = 0
+                    if (self._session_expired_streak >= 2
                         and not relogin_attempted and self.shop_id and self.user_id):
                         
                         self.logger.info(f"检测到会话过期，尝试重新登录...")

@@ -31,6 +31,8 @@ a = Analysis(
     datas=[
         # 图标文件
         (str(PROJECT_ROOT / "icon" / "icon.ico"), "icon"),
+        # 观潮 UI 素材（品牌、英雄横幅、工作台装饰）
+        (str(PROJECT_ROOT / "assets"), "assets"),
         # 配置文件（如果存在）
     ],
     hiddenimports=[
@@ -39,6 +41,9 @@ a = Analysis(
         "PyQt6.QtCore",
         "PyQt6.QtGui",
         "PyQt6.QtWidgets",
+        "PyQt6.QtWebEngineCore",
+        "PyQt6.QtWebEngineWidgets",
+        "PyQt6.QtWebChannel",
         "PyQt6.sip",
         "qfluentwidgets",
         "qfluentwidgets.common",
@@ -239,7 +244,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(PROJECT_ROOT / "icon" / "icon.ico"),
+    icon=str(PROJECT_ROOT / "icon" / "vutide_customer_service.ico"),
     # Windows 特定
     version="",
     description="电商AI客服助手",

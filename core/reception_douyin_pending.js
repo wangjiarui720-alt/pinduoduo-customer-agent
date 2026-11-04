@@ -1,0 +1,179 @@
+/* Current official unanswered state only. No getter, wire event, selection or sender. */
+(function(cfg,readAccount){
+"use strict";
+const out={schema_version:1,platform:'douyin',source:'official_pending_reply_snapshot',readonly:true,
+ can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],next_cursor:0,scanned_count:0,total_count:0,
+ skipped:{inactive:0,conversation_unverified:0,latest_unverified:0,not_buyer:0,system_tail_unverified:0,unsupported_type:0,message_unverified:0,history_unverified:0,history_limit:0,message_ambiguous:0}};
+const L={ops:300000,cacheEntries:1000000,messages:16384,perGroup:4096,candidates:32,symbols:8};
+const extended=cfg!==null&&typeof cfg==='object'&&cfg.diagnosticsVersion===1;
+const expose=()=>{if(extended)return out;const {total_count,skipped,...legacy}=out;
+ legacy.diagnostics=out.diagnostics.filter(code=>['PENDING_ACCOUNT_UNVERIFIED','PENDING_CACHE_NOT_READY',
+  'PENDING_LATEST_UNVERIFIED','PENDING_BATCH_LIMIT','PENDING_BUDGET_EXCEEDED','PENDING_STATE_CHANGED'].includes(code));return legacy;};
+const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
+ SIZE=Object.getOwnPropertyDescriptor(Map.prototype,'size').get,NEXT=Object.getPrototypeOf(ENTRIES.call(new Map())).next;
+const HALT={},BAD={};let operations=0;
+const warn=c=>{if(!out.diagnostics.includes(c))out.diagnostics.push(c);};
+const skip=(key,code)=>{out.skipped[key]++;if(code)warn(code);};
+const object=o=>o!==null&&typeof o==='object',step=()=>{if(++operations>L.ops)throw HALT;};
+const rawDesc=(o,k)=>{step();return object(o)?Object.getOwnPropertyDescriptor(o,k):undefined;};
+const desc=(o,k)=>{const d=rawDesc(o,k);return d&&Object.hasOwn(d,'value')?d:undefined;};
+const own=(o,k)=>{const d=desc(o,k);return d?d.value:undefined;};
+const path=(o,keys)=>{for(const k of keys)o=own(o,k);return o;};
+const id=v=>typeof v==='string'&&v.length>0&&v.length<=256&&v===v.trim()&&!/[\x00-\x1f\x7f]/.test(v)&&!/^(0|-1|null|undefined|unknown|none)$/i.test(v);
+const has=(m,k)=>{step();return HAS.call(m,k);},get=(m,k)=>{step();return GET.call(m,k);};
+const size=m=>{step();const n=SIZE.call(m);if(!Number.isSafeInteger(n)||n<0||n>1000000)throw BAD;return n;};
+const next=it=>{step();return NEXT.call(it);};
+const admin=model=>{if(!object(model))return;step();const syms=Object.getOwnPropertySymbols(model);if(syms.length>L.symbols)throw HALT;
+ const keys=syms.filter(k=>/mobx/i.test(Symbol.prototype.toString.call(k)));if(keys.length!==1)return;
+ const a=path(model,[keys[0],'values_']);try{has(a,null);return a;}catch(e){if(e===HALT)throw e;}};
+const node=entry=>own(entry,'value_'),stored=entry=>own(node(entry),'storedValue');
+const field=(model,key)=>{const a=admin(model);return a&&has(a,key)?stored(get(a,key)):undefined;};
+// Hydrated official messages may leave sender empty while retaining the scoped
+// security identity. Never override a nonempty conflicting or missing sender.
+const buyerMatches=(message,ext,buyer)=>{const sender=field(message,'sender');
+ return sender===buyer||(sender===''&&own(ext,'security_sender_id')===buyer);};
+const knownNotice=m=>{
+ const text=field(m,'content'),ext=field(m,'ext');
+ if(field(m,'type')!==1000)return false;
+ const role=own(ext,'sender_role'),kind=own(ext,'type'),conv=field(m,'conversationId');
+ // Only observed non-answer templates. A generic robot answer is never skipped.
+ const scoped=()=>{const a=own(ext,'security_conversation_id'),b=own(ext,'security_biz_conversation_id');
+  return own(ext,'shop_id')===cfg.shopId&&(a===conv||b===conv)&&
+   (a===undefined||a===conv)&&(b===undefined||b===conv);};
+ if(text==='[用户正在查看订单]'&&role===''&&kind==='user_enter_from_order'&&
+  own(ext,'s:do_not_increase_unread')==='true'&&own(ext,'displayType')==='0')return scoped();
+ if(role==='3'&&own(ext,'is_allocated_event')==='1'){
+  if(kind==='allocated_service'&&own(ext,'displayType')==='1'&&
+   ['1','4'].includes(own(ext,'im_sender_role')))return scoped();
+  if(kind==='text'&&own(ext,'auto_welcome_tag')==='1'&&own(ext,'im_sender_role')==='2'&&
+   own(ext,'houston_unread_type')==='0'&&own(ext,'ticktock_ignore')==='true')return scoped();
+ }
+ if(role!=='4')return false;
+ if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&text.startsWith('当前会话长时间未回复')||
+  text==='当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。')return true;
+ if(text!=='【卡片消息】'||own(ext,'type')!=='template_card'||own(ext,'im_sender_role')!=='4'||
+  own(ext,'systemHint')!=='1'||own(ext,'houston_unread_type')!=='0')return false;
+ const raw=own(ext,'card_header');if(typeof raw!=='string'||!raw.length||raw.length>4096)return false;
+ let header;try{header=JSON.parse(raw);}catch(_){return false;}
+ return object(header)&&!Array.isArray(header)&&own(header,'cardSourceScene')==='privilege_card_freight_guarantee_new'&&
+  own(header,'templateType')==='pigeon_guarantee_card'&&own(header,'cardEntityType')==='plan_button_dynamic';
+};
+const nativeMap=value=>{try{has(value,null);return value;}catch(e){if(e===HALT)throw e;}
+ const b=own(value,'data_');try{has(b,null);return b;}catch(e){if(e===HALT)throw e;}};
+// Views read actual ObjectNodes, including lazy current children, never snapshots.
+const entity=entry=>{const n=node(entry),s=desc(n,'storedValue'),c=desc(n,'_childNodes');
+ return {entry,n,s,c,model:s&&object(s.value)?s.value:undefined};};
+const efield=(e,key)=>{if(e.model)return field(e.model,key);
+ if(e.s&&e.s.value===undefined&&e.c&&object(e.c.value))return own(own(e.c.value,key),'storedValue');};
+const stableEntity=e=>node(e.entry)===e.n&&own(e.n,'storedValue')===(e.s&&e.s.value)&&own(e.n,'_childNodes')===(e.c&&e.c.value);
+// Only a clean, already computed native value is inspected. Never invoke lastMessage.
+const latest=model=>{const a=admin(model);if(!a||!has(a,'lastMessage'))return;
+ const item=get(a,'lastMessage'),v=desc(item,'value_'),deps=desc(item,'dependenciesState_'),busy=desc(item,'isComputing_');
+ if(!v||!object(v.value)||!deps||deps.value!==0||!busy||busy.value!==false)return;
+ return {a,item,model:v.value,stable:()=>admin(model)===a&&get(a,'lastMessage')===item&&
+  own(item,'value_')===v.value&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false};};
+const businessLatest=(conversation,group,conv)=>{
+ const last=latest(conversation);if(!last)return;
+ const notice=m=>field(m,'conversationId')===conv&&id(field(m,'serverId'))&&field(m,'isFakeMessage')===false&&knownNotice(m);
+ if(!notice(last.model)){
+  const a=admin(group);
+  if(a&&has(a,'sortedMessages')){
+   const item=get(a,'sortedMessages'),data=own(item,'value_');
+   if(own(item,'dependenciesState_')!==0||own(item,'isComputing_')!==false||
+    !Array.isArray(data)||!data.length||own(data,String(data.length-1))!==last.model)return;
+  }
+  return last;
+ }
+ const a=admin(group);if(!a||!has(a,'sortedMessages'))return;
+ const item=get(a,'sortedMessages'),data=own(item,'value_');
+ if(own(item,'dependenciesState_')!==0||own(item,'isComputing_')!==false||
+  !Array.isArray(data)||!data.length||data.length>1000)return;
+ const n=data.length,skipped=[];let index=n-1;
+ while(index>=0&&notice(own(data,String(index))))skipped.push([index,own(data,String(index--))]);
+ // The list preview may point to an earlier notification in the same tail.
+ // It must occur exactly once inside the fully verified ignored suffix.
+ if(skipped.filter(([,m])=>m===last.model).length!==1)return;
+ const m=own(data,String(index));if(!object(m))return;
+ return {model:m,stable:()=>last.stable()&&admin(group)===a&&get(a,'sortedMessages')===item&&
+  own(item,'value_')===data&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false&&data.length===n&&
+  own(data,String(index))===m&&skipped.every(([i,x])=>own(data,String(i))===x&&notice(x))};
+};
+const route=()=>location.protocol==='https:'&&location.hostname==='im.jinritemai.com'&&(!location.port||location.port==='443')&&
+ location.pathname.replace(/\/$/,'')==='/pc_seller_v2/main/workspace';
+const refs=()=>{const root=path(window,['__monaGlobalStore','data','initContextData','Store','instance']),info=field(root,'conversationsInfo');
+ return {root,info,conversations:nativeMap(field(info,'conversationMap')),groups:nativeMap(field(info,'messagesByConversationId'))};};
+const same=(a,b)=>['root','info','conversations','groups'].every(k=>a[k]===b[k]);
+const initialized=r=>field(r.info,'isInitPulling')===false&&field(r.info,'isPullingConversations')===false;
+const account=()=>{const a=readAccount(),identity=own(a,'identity'),d=own(a,'account_diagnostics');
+ return own(a,'schema_version')===1&&own(a,'platform')==='douyin'&&own(a,'account_identity_verified')===true&&Array.isArray(d)&&d.length===0&&
+  own(identity,'shop_id')===cfg.shopId&&own(identity,'operator_id')===cfg.operatorId;};
+try{
+ if(!object(cfg)||!id(cfg.shopId)||!id(cfg.operatorId)||typeof cfg.documentEpoch!=='string'||
+  !/^\d+(?:\.\d+)?$/.test(cfg.documentEpoch)||typeof readAccount!=='function'||
+  !Number.isSafeInteger(cfg.cursor)||cfg.cursor<0||cfg.cursor>=(extended?L.cacheEntries:256))throw BAD;
+ out.document_matches=route()&&String(performance.timeOrigin)===cfg.documentEpoch;
+ out.account_verified=account();if(!out.document_matches||!out.account_verified){warn('PENDING_ACCOUNT_UNVERIFIED');return expose();}
+ const r=refs();if(!r.groups||!r.conversations||!initialized(r)){warn('PENDING_CACHE_NOT_READY');return expose();}
+ const count=size(r.conversations),nGroups=size(r.groups);out.total_count=count;
+ if(!extended&&(count>256||nGroups>256))throw HALT;
+ const start=count?cfg.cursor%count:0,batch=Math.min(L.candidates,count-start),iterator=ENTRIES.call(r.conversations),checks=[];let examined=0;
+ // A native Map has no indexed seek. Bound this separate, field-free walk by
+ // its validated size; only this page's <=32 entries consume the proof budget.
+ // No getter, message body, selection, or page-persistent cursor is touched.
+ for(let i=0;i<start;i++)if(NEXT.call(iterator).done)throw BAD;
+ for(let i=0;i<batch;i++){
+  const item=next(iterator);if(item.done)throw BAD;
+  out.scanned_count++;
+  const conv=item.value[0],ce=item.value[1],conversation=entity(ce),model=conversation.model;
+  if(!id(conv)||efield(conversation,'id')!==conv||!model){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
+  const buyer=efield(conversation,'buyerId');
+  if(!id(buyer)){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
+  if(efield(conversation,'closed')===true||efield(conversation,'chattingWithOther')===true){skip('inactive');continue;}
+  if(efield(conversation,'closed')!==false||efield(conversation,'chattingWithOther')!==false||
+   efield(conversation,'isPullingHistoryMessage')!==false){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
+  const ge=get(r.groups,conv),group=stored(ge);
+  const last=businessLatest(model,group,conv);if(!last){skip('latest_unverified','PENDING_LATEST_UNVERIFIED');continue;}
+  const message=last.model,server=field(message,'serverId'),client=field(message,'id'),conversationId=field(message,'conversationId'),
+   content=field(message,'content'),ext=field(message,'ext');
+  if(own(ext,'sender_role')==='2'){skip('not_buyer');continue;}
+  if(own(ext,'sender_role')==='4'){skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
+  if(own(ext,'sender_role')!=='1'){skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
+  if(field(message,'type')!==1000||content==='【卡片消息】'){skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
+  if(!id(server)||!id(client)||conversationId!==conv||field(message,'isFakeMessage')!==false||
+   !buyerMatches(message,ext,buyer)||typeof content!=='string'||!content.trim()||content.length>8000||
+   own(ext,'shop_id')!==cfg.shopId){skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
+  const security=desc(ext,'security_conversation_id'),biz=desc(ext,'security_biz_conversation_id');
+  // Official pages may supply only the business namespace. Missing is allowed;
+  // an accessor, undefined value or conflicting present namespace is not.
+  const securityRaw=rawDesc(ext,'security_conversation_id'),
+   bizRaw=rawDesc(ext,'security_biz_conversation_id');
+  if((securityRaw&&(!security||security.value!==conv))||(bizRaw&&(!biz||biz.value!==conv))||(!security&&!biz)){
+   skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
+  const messages=nativeMap(field(group,'map'));if(!messages){skip('history_unverified','PENDING_HISTORY_UNVERIFIED');continue;}
+  const n=size(messages);if(n>L.perGroup||examined+n>L.messages){if(!extended)throw HALT;
+   skip('history_limit','PENDING_HISTORY_LIMIT');continue;}examined+=n;
+  const mi=ENTRIES.call(messages);let matches=0,clientMatches=0,held;
+  for(let j=0;j<n;j++){const current=next(mi);if(current.done)throw BAD;const e=entity(current.value[1]);
+   if(efield(e,'id')===client)clientMatches++;
+   if(efield(e,'serverId')===server){matches++;held={key:current.value[0],e};
+    if(e.model!==message||efield(e,'id')!==client||efield(e,'conversationId')!==conv)throw BAD;}}
+  if(!next(mi).done||size(messages)!==n)throw BAD;if(matches!==1||clientMatches!==1){skip('message_ambiguous','PENDING_MESSAGE_AMBIGUOUS');continue;}
+  const check=()=>get(r.conversations,conv)===ce&&stableEntity(conversation)&&efield(conversation,'id')===conv&&
+   efield(conversation,'buyerId')===buyer&&efield(conversation,'closed')===false&&efield(conversation,'chattingWithOther')===false&&
+   efield(conversation,'isPullingHistoryMessage')===false&&last.stable()&&get(r.groups,conv)===ge&&stored(ge)===group&&
+   nativeMap(field(group,'map'))===messages&&size(messages)===n&&get(messages,held.key)===held.e.entry&&stableEntity(held.e)&&
+   field(message,'serverId')===server&&field(message,'id')===client&&field(message,'conversationId')===conv&&buyerMatches(message,ext,buyer)&&
+   field(message,'content')===content&&field(message,'type')===1000&&field(message,'isFakeMessage')===false&&field(message,'ext')===ext&&
+   own(ext,'sender_role')==='1'&&own(ext,'shop_id')===cfg.shopId&&
+   (security?own(ext,'security_conversation_id')===conv:rawDesc(ext,'security_conversation_id')===undefined)&&
+   (biz?own(ext,'security_biz_conversation_id')===conv:rawDesc(ext,'security_biz_conversation_id')===undefined);
+  if(!check())throw BAD;
+  out.candidates.push({shop_id:cfg.shopId,buyer_id:buyer,conversation_id:conv,message_id:server});checks.push(check);
+ }
+ if((start+batch===count&&!next(iterator).done)||size(r.conversations)!==count||size(r.groups)!==nGroups||!same(r,refs())||!initialized(r)||!account()||
+  !same(r,refs())||!initialized(r)||!route()||String(performance.timeOrigin)!==cfg.documentEpoch||checks.some(check=>!check()))throw BAD;
+ out.next_cursor=start+batch<count?start+batch:0;out.status='READ';return expose();
+}catch(e){out.candidates=[];out.next_cursor=0;out.scanned_count=0;out.total_count=0;
+ for(const key of Object.keys(out.skipped))out.skipped[key]=0;
+ out.status='UNVERIFIED';warn(e===HALT?'PENDING_BUDGET_EXCEEDED':'PENDING_STATE_CHANGED');return expose();}
+})

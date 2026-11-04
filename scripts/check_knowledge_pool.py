@@ -1,0 +1,88 @@
+"""案例池质量巡检：用学习门禁的标准复查全部启用案例。
+
+    python -X utf8 scripts/check_knowledge_pool.py          # 打印明细，有问题退出 1
+
+门禁五重（与 database/chat_record_service.py 的自动学习入口一致）：
+纯确认应答 / 承接型问句 / 问句不合格 / 答案内部语或万金油 / 问答案跑题。
+
+注意：门禁是保守的，个别「可疑」条目人工确认后可能合理（例如
+「商品的质量，颜色，布料全部不一样 -> 引导申诉售后」是合格回复，
+但按主题词判定为跑题）。本脚本用于**发现候选**，最终去留由人工在
+知识库界面停用/启用，不要写成自动停用。
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from core.customer_query import (  # noqa: E402
+    is_context_bound_question,
+    is_learnable_answer,
+    is_learnable_question,
+    is_pure_acknowledgement,
+    is_topic_matched,
+)
+
+
+def scan_pool(service) -> dict:
+    """扫描全部启用案例，返回 {total, breakdown, bad}。
+
+    bad 每项含 id/shop_id/title/reason，按严重度排序（跑题 > 答案 >
+    问句 > 承接型 > 纯确认）。
+    """
+    from sqlalchemy import select
+
+    from database.models import CustomerServiceKnowledge
+
+    with service.get_session() as session:
+        rows = list(session.scalars(select(CustomerServiceKnowledge).where(
+            CustomerServiceKnowledge.enabled == True)))  # noqa: E712
+
+    checks = (
+        ("跑题", lambda q, a: not is_topic_matched(q, a)),
+        ("答案不合格", lambda q, a: not is_learnable_answer(a)),
+        ("问句不合格", lambda q, a: not is_learnable_question(q)),
+        ("承接型", lambda q, a: is_context_bound_question(q)),
+        ("纯确认", lambda q, a: is_pure_acknowledgement(q)),
+    )
+    breakdown = {name: 0 for name, _ in checks}
+    bad = []
+    for row in rows:
+        question = (row.title or "").strip()
+        answer = (row.content or "").strip()
+        for name, check in checks:
+            if check(question, answer):
+                breakdown[name] += 1
+                bad.append({
+                    "id": row.id, "shop_id": row.shop_id,
+                    "title": question, "answer": answer,
+                    "reason": name,
+                })
+                break
+    return {"total": len(rows), "breakdown": breakdown, "bad": bad}
+
+
+def main() -> int:
+    from database.knowledge_service import KnowledgeService
+
+    result = scan_pool(KnowledgeService())
+    print(f"启用案例 {result['total']} 条")
+    for name, count in result["breakdown"].items():
+        print(f"  {name}: {count}")
+    if result["bad"]:
+        print(f"\n可疑明细（人工到知识库界面核实，勿自动停用）:")
+        for item in result["bad"][:30]:
+            print(f"  id={item['id']} shop={item['shop_id']} [{item['reason']}] "
+                  f"{item['title'][:22]!r} -> {item['answer'][:44]!r}")
+        if len(result["bad"]) > 30:
+            print(f"  ... 共 {len(result['bad'])} 条")
+        return 1
+    print("全部通过现有门禁")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

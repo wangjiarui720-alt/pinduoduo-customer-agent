@@ -16,6 +16,8 @@ class SessionRefreshBehaviorTests(TestCase):
         self.assertFalse(pdd_login._is_login_url("https://mms.pinduoduo.com/home/"))
         self.assertFalse(pdd_login._has_session_cookie([{"name": "foo", "value": "bar"}]))
         self.assertTrue(pdd_login._has_session_cookie([{"name": "JSESSIONID", "value": "session"}]))
+        self.assertFalse(pdd_login._has_authenticated_cookie([{"name": "_nano_fp", "value": "visitor"}]))
+        self.assertTrue(pdd_login._has_authenticated_cookie([{"name": "PASS_ID", "value": "session"}]))
 
     def test_refresh_page_rejects_delayed_login_redirect(self):
         """页面先短暂显示 /home、随后跳 /login 时必须判定失效。"""

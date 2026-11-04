@@ -1,0 +1,23 @@
+{
+  "phase": "PDD_RECEPTION_REQUESTED",
+  "pid": 22612,
+  "started_at": 1793020397.1505718,
+  "reference_auto_reply_disabled_by_user": true,
+  "scope": "one_pinduoduo_shop",
+  "old_send_replayed": false,
+  "build": {
+    "ui/reception_fleet.py": "0f375dd5366894aa240f096db2b9f7a7255b311a5de50343055f882f50930a2e",
+    "ui/reception_auto_reply.py": "7458f3303d363ecba77c859ba6511d78bc88acbce4c62f748a059bf5dce19981",
+    "ui/reception_receipt_recovery.py": "c30caef3b7c99b69f3b46087bac718f848193ad94a83957e4ba9807a9f10d077",
+    "ui/reception_store_production.py": "c7bedc3057f2264bb35b254dd1e9734b0fd34cbdc5b73135ade308863db2af63",
+    "core/reception_receipts.py": "11b5b683dc7900cd2f509cae48a64fce38f66738db9c560e5c884b486a846f7e",
+    "core/reception_pdd_receipt_reconcile.js": "de2d88a5528b8a072d38bdf5bc00881dd7486354b95eec03643faa58e4a4aa54"
+  },
+  "updated_at": 1793020514.0335414,
+  "paused_shop_count": 3,
+  "original_context_imported": true,
+  "recovery_phase": "READING",
+  "recovery_reason": "RECEIPT_ACCOUNT_CHECK",
+  "original_outgoing_id_present": true,
+  "original_send_attribution": "UNKNOWN_WITHOUT_SEND_ACK"
+}

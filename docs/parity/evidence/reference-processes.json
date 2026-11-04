@@ -1,0 +1,48 @@
+{
+  "captured_at": "2026-10-26T20:11:53.7749147+08:00",
+  "read_only": true,
+  "processes": [
+    {
+      "pid": 38144,
+      "parent": 8360,
+      "name": "OneDesk AI.exe"
+    },
+    {
+      "pid": 38080,
+      "parent": 38144,
+      "name": "msedgewebview2.exe"
+    },
+    {
+      "pid": 4092,
+      "parent": 38080,
+      "name": "msedgewebview2.exe"
+    },
+    {
+      "pid": 29012,
+      "parent": 38080,
+      "name": "msedgewebview2.exe"
+    },
+    {
+      "pid": 19672,
+      "parent": 38080,
+      "name": "msedgewebview2.exe"
+    },
+    {
+      "pid": 33292,
+      "parent": 38080,
+      "name": "msedgewebview2.exe"
+    },
+    {
+      "pid": 11488,
+      "parent": 38080,
+      "name": "msedgewebview2.exe"
+    },
+    {
+      "pid": 35436,
+      "parent": 38080,
+      "name": "msedgewebview2.exe"
+    }
+  ],
+  "listening_ports": [],
+  "requests_to_ports": 0
+}

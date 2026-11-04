@@ -34,6 +34,26 @@ class ConnectionStatus:
     reconnect_count: int = 0
     last_error: Optional[str] = None
     last_connect_time: Optional[datetime] = None
+    last_heartbeat_time: Optional[datetime] = None
+    last_heartbeat_latency: Optional[float] = None
+    # P0 message-reliability observability.  These fields describe the local
+    # WebSocket stream only; they never imply that the platform has no
+    # undiscovered messages.
+    last_ws_message_at: Optional[datetime] = None
+    ws_frame_count: int = 0
+    # Titan is the browser's business-notification stream.  These fields are
+    # deliberately separate from the primary m-ws connection state: a 101
+    # transport handshake is not proof that business authentication succeeded.
+    titan_state: str = "UNKNOWN"
+    titan_enabled: bool = False
+    titan_last_error: Optional[str] = None
+    titan_connected_at: Optional[datetime] = None
+    titan_authenticated_at: Optional[datetime] = None
+    last_titan_frame_at: Optional[datetime] = None
+    titan_frame_count: int = 0
+    titan_reconnect_count: int = 0
+    titan_last_retry_at: Optional[datetime] = None
+    titan_next_retry_delay: Optional[float] = None
 
 
 class ConnectionStatusManager:
@@ -108,6 +128,71 @@ class ConnectionStatusManager:
         connection_key = f"{shop_id}_{user_id}"
         with self._lock:
             return self._connections.get(connection_key)
+
+    def record_heartbeat(self, shop_id: str, user_id: str, latency: float = None) -> None:
+        """记录最近一次成功心跳，不改变连接状态。"""
+        connection_key = f"{shop_id}_{user_id}"
+        with self._lock:
+            status = self._connections.get(connection_key)
+            if status:
+                status.last_heartbeat_time = datetime.now()
+                status.last_heartbeat_latency = latency
+
+    def record_ws_message(self, shop_id: str, user_id: str) -> None:
+        """Record a received WebSocket frame without changing connection state."""
+        connection_key = f"{shop_id}_{user_id}"
+        with self._lock:
+            status = self._connections.get(connection_key)
+            if status:
+                status.last_ws_message_at = datetime.now()
+                status.ws_frame_count += 1
+
+    def record_titan_status(
+        self,
+        shop_id: str,
+        user_id: str,
+        state: str,
+        error: str = None,
+    ) -> None:
+        """Record Titan transport/auth state without changing m-ws state."""
+        connection_key = f"{shop_id}_{user_id}"
+        with self._lock:
+            status = self._connections.get(connection_key)
+            if not status:
+                return
+            status.titan_state = str(state or "UNKNOWN")
+            status.titan_enabled = True
+            status.titan_last_error = str(error or "") or None
+            if status.titan_state == "TRANSPORT_CONNECTED":
+                status.titan_connected_at = datetime.now()
+            elif status.titan_state == "AUTH_OK":
+                status.titan_authenticated_at = datetime.now()
+
+    def record_titan_frame(self, shop_id: str, user_id: str) -> None:
+        """Record a Titan binary frame after business auth has succeeded."""
+        connection_key = f"{shop_id}_{user_id}"
+        with self._lock:
+            status = self._connections.get(connection_key)
+            if status:
+                status.last_titan_frame_at = datetime.now()
+                status.titan_frame_count += 1
+
+    def record_titan_retry(
+        self,
+        shop_id: str,
+        user_id: str,
+        next_delay: float = None,
+    ) -> None:
+        """Record a Titan reconnect schedule without changing m-ws state."""
+        connection_key = f"{shop_id}_{user_id}"
+        with self._lock:
+            status = self._connections.get(connection_key)
+            if status:
+                status.titan_reconnect_count += 1
+                status.titan_last_retry_at = datetime.now()
+                status.titan_next_retry_delay = (
+                    float(next_delay) if next_delay is not None else None
+                )
 
     def clear_connection(self, shop_id: str, user_id: str) -> None:
         """清除连接记录"""

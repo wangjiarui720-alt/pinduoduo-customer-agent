@@ -1,0 +1,22 @@
+{
+  "phase": "BLOCKED",
+  "pid": 46048,
+  "started_at": 1793019809.685462,
+  "reference_auto_reply_disabled_by_user": true,
+  "scope": "one_pinduoduo_shop",
+  "old_send_replayed": false,
+  "build": {
+    "ui/reception_fleet.py": "0f375dd5366894aa240f096db2b9f7a7255b311a5de50343055f882f50930a2e",
+    "ui/reception_auto_reply.py": "7458f3303d363ecba77c859ba6511d78bc88acbce4c62f748a059bf5dce19981",
+    "ui/reception_receipt_recovery.py": "b4e855061a8c2741ab699790b827508fbf90585fcecad329425941b1a5f7dc93",
+    "ui/reception_store_production.py": "c7bedc3057f2264bb35b254dd1e9734b0fd34cbdc5b73135ade308863db2af63",
+    "core/reception_receipts.py": "11b5b683dc7900cd2f509cae48a64fce38f66738db9c560e5c884b486a846f7e",
+    "core/reception_pdd_receipt_reconcile.js": "de2d88a5528b8a072d38bdf5bc00881dd7486354b95eec03643faa58e4a4aa54"
+  },
+  "updated_at": 1793019990.6696029,
+  "paused_shop_count": 3,
+  "original_context_imported": true,
+  "recovery_phase": "WAIT",
+  "recovery_reason": "RECEIPT_RESPONSE_SCOPE_INVALID",
+  "reason": "IDENTITY_OR_RECEIPT_TIMEOUT"
+}

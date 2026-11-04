@@ -1,0 +1,193 @@
+"""Explicit official-pending admission shares the existing shop queue."""
+from dataclasses import replace
+import unittest
+from tests import test_reception_store_dispatch as fixtures
+from core.reception_store_dispatch import (StorePendingCandidate, PENDING_REPLY_CONTRACT,
+    PENDING_REPLY_BASELINE_KIND, CDP_DUAL_DELIVERY_CONTRACT, StoreFocusProof, StoreFocusFailure, event_delivery_contract)
+
+
+class PendingDispatchTests(unittest.TestCase):
+    def setUp(self):
+        self.fx = fixtures.ReceptionStoreDispatchTests()
+        self.fx.setUp()
+        self.flow = self.fx.flow
+    def candidate(self, name="pending-a", target="A", **changes):
+        return replace(StorePendingCandidate(self.fx.scope, 1, self.fx.message(name, target), self.fx.now,
+            account_verified=True, message_identity_verified=True, association_verified=True,
+            direction_verified=True, generation_verified=True, latest_incoming_verified=True,
+            pending_reply_verified=True, observation_complete=True), **changes)
+    def ready(self):
+        self.flow.arm(self.fx.scope, 1)
+        self.flow.install_baseline(self.fx.cut(delivery_contract=CDP_DUAL_DELIVERY_CONTRACT))
+    def proof(self, request, **changes):
+        return replace(StoreFocusProof(self.fx.scope, 1, request.event.message, self.fx.now,
+            account_verified=True, association_verified=True, page_ready=True, observation_complete=True,
+            composer_empty=True, attachments_present=False, at_latest=True, is_unreplied=True, manual=False), **changes)
+
+    def test_pending_uses_separate_contract_and_same_owned_ticket_without_wire_claims(self):
+        self.ready()
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+        request = self.flow.next_target(self.fx.scope, 1)
+        event = request.event
+        self.assertEqual(event_delivery_contract(event), PENDING_REPLY_CONTRACT)
+        self.assertIsNone(event.registration_sequence)
+        self.assertIsNone(event.history)
+        for name in ("realtime_verified", "sdk_delivery_verified", "cdp_delivery_verified",
+                     "cdp_binary_delivery_verified", "protocol_buyer_verified", "loaded_id_exclusion_verified"):
+            self.assertIs(getattr(event, name), False)
+        self.assertEqual(self.flow.observe(event).reason, "PENDING_REPLY_SEPARATE_ADMISSION_REQUIRED")
+        ticket = self.flow.focus_complete(request, self.proof(request))
+        self.assertEqual(ticket.baseline_kind, PENDING_REPLY_BASELINE_KIND)
+        self.flow.handoff(ticket, self.fx.adapter)
+        self.assertTrue(self.flow.owns_ticket(ticket))
+
+    def test_all_candidate_proofs_require_exact_true(self):
+        for field in ("account_verified", "message_identity_verified", "association_verified", "direction_verified",
+                      "generation_verified", "latest_incoming_verified", "pending_reply_verified", "observation_complete"):
+            for value in (False, 1, "true", None):
+                with self.subTest(field=field, value=value):
+                    self.ready()
+                    self.assertEqual(self.flow.observe_pending(self.candidate(**{field: value})).reason,
+                                     "PENDING_REPLY_UNVERIFIED")
+
+    def test_mixed_wire_and_pending_contracts_are_rejected(self):
+        self.ready()
+        self.flow.observe_pending(self.candidate())
+        event = self.flow.next_target(self.fx.scope, 1).event
+        for changes in ({"cdp_delivery_verified": True}, {"sdk_delivery_verified": True},
+                        {"registration_sequence": 11}, {"history": False}, {"realtime_verified": True},
+                        {"source": "verified_cdp_dual_text_delivery"}):
+            self.assertIsNone(event_delivery_contract(replace(event, **changes)))
+        self.assertIsNone(event_delivery_contract(replace(self.fx.event(), pending_reply_verified=True)))
+
+    def test_scope_generation_and_read_expiry_never_promote_old_candidate(self):
+        for changes in ({"generation": 2}, {"scope": replace(self.fx.scope, shop_id="different")},
+                        {"observed_at": self.fx.now - 100}, {"observed_at": self.fx.now + 1}):
+            self.fx.setUp(); self.flow = self.fx.flow
+            self.ready()
+            result = self.flow.observe_pending(self.candidate(**changes))
+            self.assertNotEqual(result.status, "QUEUED")
+            if "observed_at" in changes:
+                self.assertEqual(self.flow.metadata(self.fx.scope)["status"], "READY")
+
+    def test_pending_never_replaces_a_new_live_target_already_queued(self):
+        self.fx.ready()
+        self.flow.observe(self.fx.event("live-new"))
+        self.assertEqual(self.flow.observe_pending(self.candidate()).reason, "PENDING_TARGET_BUSY")
+        request = self.flow.next_target(self.fx.scope, 1)
+        self.assertEqual(request.event.message.message_id, "live-new")
+
+    def test_same_message_live_and_pending_are_deduplicated(self):
+        self.fx.ready()
+        event = self.fx.event("same-id")
+        self.flow.observe(event)
+        self.assertEqual(self.flow.observe_pending(self.candidate("same-id")).status, "DUPLICATE")
+        self.assertEqual(self.flow.metadata(self.fx.scope)["queued"], 1)
+
+    def test_only_in_memory_baseline_may_be_promoted_to_pending(self):
+        self.fx.ready(messages=(self.fx.message("pending-a"),))
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "DUPLICATE")
+
+    def test_changed_pending_target_skips_only_candidate_and_keeps_next_buyer(self):
+        for changes in ({"at_latest": False}, {"is_unreplied": False},
+                        {"message": self.fx.message("newer-a")}):
+            with self.subTest(changes=changes):
+                self.fx.setUp(); self.flow = self.fx.flow
+                self.ready()
+                self.flow.observe_pending(self.candidate())
+                self.flow.observe_pending(self.candidate("pending-b", "B"))
+                request = self.flow.next_target(self.fx.scope, 1)
+                self.assertIsNone(self.flow.focus_complete(request, self.proof(request, **changes)))
+                self.assertEqual(self.flow.metadata(self.fx.scope)["status"], "READY")
+                self.assertEqual(self.flow.next_target(self.fx.scope, 1).event.message.message_id, "pending-b")
+
+    def test_identity_and_manual_failures_still_stop_pending_shop(self):
+        for changes in ({"account_verified": False}, {"composer_empty": False}, {"manual": True},
+                        {"scope": replace(self.fx.scope, shop_id="different")}):
+            self.fx.setUp(); self.flow = self.fx.flow
+            self.ready(); self.flow.observe_pending(self.candidate())
+            request = self.flow.next_target(self.fx.scope, 1)
+            self.assertIsNone(self.flow.focus_complete(request, self.proof(request, **changes)))
+            self.assertEqual(self.flow.metadata(self.fx.scope)["status"], "PAUSED")
+
+    def test_expired_queued_pending_proof_drops_without_stopping_other_store_work(self):
+        for path in ("next", "expire"):
+            self.fx.setUp(); self.flow = self.fx.flow
+            self.ready(); self.flow.observe_pending(self.candidate())
+            self.fx.now += 16
+            if path == "next":
+                self.assertIsNone(self.flow.next_target(self.fx.scope, 1))
+            else:
+                self.flow.expire()
+            self.assertEqual(self.flow.metadata(self.fx.scope)["status"], "READY")
+            self.assertEqual(self.flow.metadata(self.fx.scope)["queued"], 0)
+    def test_baseline_promotion_reuses_its_record_slot_at_capacity(self):
+        self.flow = self.fx.make_flow(max_records=1)
+        self.fx.ready(flow=self.flow, messages=(self.fx.message("pending-a"),))
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+
+    def test_fresh_official_read_may_replace_an_expired_unhanded_pending_proof(self):
+        self.ready()
+        old = self.candidate()
+        self.flow.observe_pending(old)
+        self.fx.now += 16
+        self.flow.expire()
+        self.assertNotEqual(self.flow.observe_pending(old).status, "QUEUED")
+        self.fx.now += 0.001  # A new read must begin strictly after expiry.
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "DUPLICATE")
+
+    def test_focus_timeout_requires_new_pending_read_and_never_revives_old_request(self):
+        for path in ("callback", "expire"):
+            with self.subTest(path=path):
+                self.fx.setUp(); self.flow = self.fx.flow
+                self.ready()
+                old = self.candidate()
+                self.flow.observe_pending(old)
+                first = self.flow.next_target(self.fx.scope, 1)
+                self.fx.now = first.expires_at
+                if path == "callback":
+                    self.flow.focus_complete(first, StoreFocusFailure(first, "DEADLINE_EXPIRED"))
+                else:
+                    self.flow.expire()
+                self.assertEqual(self.flow.metadata(self.fx.scope)["status"], "READY")
+                self.assertEqual(self.flow.metadata(self.fx.scope)["queued"], 0)
+                # Old evidence cannot revive the expired attempt, even when it
+                # is still younger than the general event-age limit.
+                self.assertNotEqual(self.flow.observe_pending(old).status, "QUEUED")
+                self.fx.now += 0.001  # Equal timestamps do not prove ordering.
+                self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+                second = self.flow.next_target(self.fx.scope, 1)
+                self.assertIsNone(self.flow.focus_complete(first, self.proof(first)))
+                self.assertTrue(self.flow.owns_focus_request(second))
+                self.assertIsNotNone(self.flow.focus_complete(second, self.proof(second)))
+                self.assertEqual(self.fx.adapter.received, [])
+
+    def test_realtime_timeout_cannot_be_reclassified_as_pending_retry(self):
+        self.fx.ready()
+        self.flow.observe(self.fx.event("pending-a"))
+        request = self.flow.next_target(self.fx.scope, 1)
+        self.fx.now = request.expires_at
+        self.flow.expire()
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "DUPLICATE")
+        self.assertEqual(self.fx.adapter.received, [])
+
+    def test_unrenderable_pending_message_has_bounded_focus_attempts_and_keeps_new_work(self):
+        self.ready()
+        for _ in range(3):
+            self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+            request = self.flow.next_target(self.fx.scope, 1)
+            self.fx.now = request.expires_at
+            self.flow.expire()
+            self.fx.now += 0.001
+        blocked = self.flow.observe_pending(self.candidate())
+        self.assertEqual((blocked.status, blocked.reason), ("SKIPPED", "PENDING_FOCUS_RETRY_EXHAUSTED"))
+        self.assertEqual(self.flow.metadata(self.fx.scope)["status"], "READY")
+        self.assertEqual(self.flow.observe_pending(self.candidate("new-message")).status, "QUEUED")
+        self.assertEqual(self.flow.observe_pending(self.candidate("other-buyer", "B")).status, "QUEUED")
+        self.assertEqual(self.fx.adapter.received, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

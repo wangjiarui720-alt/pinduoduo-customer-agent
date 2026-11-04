@@ -175,15 +175,13 @@ class KeywordManagerWidget(QFrame):
             keywords = db_manager.get_all_keywords()
             self.keywords_data = [{"keyword": kw["keyword"]} for kw in keywords]
             
-            # 如果数据库为空，初始化示例关键词
-            if not self.keywords_data:
-                self.initializeSampleKeywords()
-            
             self.refreshKeywordList()
         except Exception as e:
             print(f"加载关键词失败: {e}")
-            # 如果数据库加载失败，使用示例数据
-            self.initializeSampleKeywords()
+            # Opening or refreshing a page must never seed/overwrite the DB.
+            # Keep the last successfully loaded list when a read fails.
+            self.refreshKeywordList()
+            self.stats_label.setText(f"共 {len(self.keywords_data)} 个关键词 · 读取失败，请重试")
     
     def initializeSampleKeywords(self):
         """初始化示例关键词到数据库"""

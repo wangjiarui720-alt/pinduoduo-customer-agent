@@ -1,0 +1,476 @@
+"""AI preferences for verified shops owned by the existing reception host."""
+from __future__ import annotations
+
+import copy
+
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import (QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                            QPlainTextEdit, QPushButton, QVBoxLayout)
+
+from core.reception_shop_settings import (DEFAULT_SETTINGS, REPLY_STYLES, LEGACY_REPLY_STYLES,
+    ReceptionShopSettingsError, ReceptionShopSettingsStore, _scope)
+
+
+class ReceptionShopSettingsUI(QFrame):
+    changed = pyqtSignal(str, str)  # platform, official shop ID (never session UUID)
+
+    def __init__(self, native_host, parent=None, store=None, knowledge_source_loader=None):
+        super().__init__(parent)
+        if native_host is None:
+            raise ValueError("native_host_required")
+        self.native_host = native_host
+        self.store = store if store is not None else ReceptionShopSettingsStore(
+            native_host.registry.path.parent / "reception_shop_settings.json")
+        self._selected_scope = None
+        self._drafts, self._saved = {}, {}
+        self._loading = False
+        self._load_failed = False
+        self._service_profile = None
+        if knowledge_source_loader is None:
+            from core.reception_reply_engine import list_shared_knowledge_sources
+            knowledge_source_loader = list_shared_knowledge_sources
+        self._knowledge_source_loader = knowledge_source_loader
+        self._knowledge_sources, self._knowledge_sources_failed = [], False
+        self.setObjectName("店铺AI配置")
+        self.setStyleSheet("""
+            QFrame#店铺AI配置 { background:#F7F9FC; color:#263A57; }
+            QPlainTextEdit,QLineEdit,QComboBox { background:white; border:1px solid #DCE4EF; border-radius:5px; padding:7px; }
+            QPushButton { padding:7px 14px; }
+        """)
+        root = QVBoxLayout(self)
+        from ui.reception_visual import apply_reception_palette
+        apply_reception_palette(self)
+        root.setContentsMargins(24, 20, 24, 20)
+        root.setSpacing(12)
+        title = QLabel("店铺 AI 配置")
+        title.setStyleSheet("font-size:16px;font-weight:600;color:#2C3E50")
+        root.addWidget(title)
+        note = QLabel("仅编辑已核验官方店铺的本地配置；保存不会启用自动回复。未保存草稿按店铺保留在此页，退出软件前请保存。")
+        note.setWordWrap(True)
+        root.addWidget(note)
+        row = QHBoxLayout()
+        self.shop_combo = QComboBox()
+        self.shop_combo.currentIndexChanged.connect(self._selection_changed)
+        row.addWidget(self.shop_combo, 1)
+        self.current_button = QPushButton("定位当前接待店铺")
+        self.current_button.clicked.connect(self.select_current_shop)
+        row.addWidget(self.current_button)
+        self.refresh_button = QPushButton("刷新已核验店铺")
+        self.refresh_button.clicked.connect(self.refresh_sessions)
+        row.addWidget(self.refresh_button)
+        root.addLayout(row)
+        self.scope_label = QLabel("尚未选择已核验官方店铺")
+        self.scope_label.setWordWrap(True)
+        root.addWidget(self.scope_label)
+        form = QFormLayout()
+        self.knowledge_source_combo = QComboBox()
+        self.knowledge_source_combo.addItem("使用本店知识（原数据库）", None)
+        self.knowledge_source_combo.currentIndexChanged.connect(self._edited)
+        form.addRow("共享知识来源", self.knowledge_source_combo)
+        self.knowledge_source_note = QLabel("直接读取多多智能客服原数据库；选择来源后复用通用客服知识，商品专属内容仍须匹配当前商品。")
+        self.knowledge_source_note.setWordWrap(True)
+        form.addRow("", self.knowledge_source_note)
+        self.knowledge_source_combo.currentIndexChanged.connect(self._update_source_note)
+        self.instructions_edit = QPlainTextEdit()
+        self.instructions_edit.setPlaceholderText("商家对回复方式的要求；最多6000字。不要填写凭据。")
+        form.addRow("商家指令", self.instructions_edit)
+        self.knowledge_edit = QPlainTextEdit()
+        self.knowledge_edit.setPlaceholderText("只填写本店已核实的商品、发货或售后事实；未知请留空，最多6000字。")
+        form.addRow("已核实店铺事实", self.knowledge_edit)
+        self.style_combo = QComboBox()
+        self.style_combo.addItems(REPLY_STYLES)
+        form.addRow("回复风格", self.style_combo)
+        self.prefix_edit = QLineEdit()
+        self.prefix_edit.setMaxLength(80)
+        self.prefix_edit.setPlaceholderText("可留空；最多80字，与最终候选一起交JVE核对")
+        form.addRow("回复前缀", self.prefix_edit)
+        root.addLayout(form, 1)
+        actions = QHBoxLayout()
+        self.save_button = QPushButton("保存本店配置")
+        self.save_button.clicked.connect(self.save_settings)
+        actions.addWidget(self.save_button)
+        self.setup_button = QPushButton("店铺信息助手 · 六步设置")
+        self.setup_button.clicked.connect(self.open_setup_wizard)
+        actions.addWidget(self.setup_button)
+        self.copy_basic_button = QPushButton("复制基础配置到其他店铺")
+        self.copy_basic_button.clicked.connect(self.open_basic_copy_dialog)
+        actions.addWidget(self.copy_basic_button)
+        actions.addStretch(1)
+        root.addLayout(actions)
+        copy_note = QLabel("下方“复制偏好”仅复制已保存的商家指令、风格和前缀，保留目标店铺的知识及物流售后政策。上方“复制基础配置”用于覆盖六步设置。")
+        copy_note.setWordWrap(True)
+        root.addWidget(copy_note)
+        copies = QHBoxLayout()
+        self.target_combo = QComboBox()
+        self.target_combo.currentIndexChanged.connect(self._update_enabled)
+        copies.addWidget(self.target_combo, 1)
+        self.copy_button = QPushButton("复制偏好到所选店铺")
+        self.copy_button.clicked.connect(self.copy_preferences)
+        copies.addWidget(self.copy_button)
+        root.addLayout(copies)
+        self.status_label = QLabel("")
+        self.status_label.setWordWrap(True)
+        root.addWidget(self.status_label)
+        for editor in (self.instructions_edit, self.knowledge_edit):
+            editor.textChanged.connect(self._edited)
+        self.style_combo.currentIndexChanged.connect(self._edited)
+        self.prefix_edit.textChanged.connect(self._edited)
+        self.refresh_sessions()
+        if getattr(native_host, "current_session_id", ""):
+            self.select_current_shop()
+
+    @property
+    def registry(self):
+        return self.native_host.registry
+
+    def _verified_sessions(self):
+        if getattr(self.native_host, "_disposed", False) or getattr(self.native_host, "_host_lock_failed", False):
+            return []
+        sessions = []
+        for session in self.registry.list_sessions():
+            if session.get("identity_verified") is not True:
+                continue
+            try:
+                _scope(session.get("platform"), session.get("shop_id"))
+                if not isinstance(session.get("user_id"), str) or not session["user_id"]:
+                    continue
+            except ReceptionShopSettingsError:
+                continue
+            sessions.append(session)
+        return sessions
+
+    def _verified_scopes(self):
+        return {(session["platform"], session["shop_id"]) for session in self._verified_sessions()}
+
+    @staticmethod
+    def _scope_index(combo, scope):
+        # QVariant stores tuples as Python objects: findData may compare their
+        # identity rather than their contents across newly loaded registry rows.
+        return next((index for index in range(combo.count())
+                     if combo.itemData(index) == scope), -1)
+
+    def _fields(self):
+        result = {"instructions": self.instructions_edit.toPlainText(), "knowledge_context": self.knowledge_edit.toPlainText(),
+                "reply_style": self.style_combo.currentText(), "reply_prefix": self.prefix_edit.text()}
+        source = self.knowledge_source_combo.currentData()
+        if source is not None or "knowledge_source" in self._saved.get(self._selected_scope, {}):
+            result["knowledge_source"] = copy.deepcopy(source)
+        if self._service_profile is not None:
+            result["service_profile"] = copy.deepcopy(self._service_profile)
+        return result
+
+    def _select_knowledge_source(self, source):
+        combo = self.knowledge_source_combo
+        index = next((i for i in range(combo.count()) if combo.itemData(i) == source), -1)
+        if index < 0:
+            combo.addItem("已保存的知识来源暂不可用，请刷新或重新选择", copy.deepcopy(source))
+            index = combo.count() - 1
+        combo.setCurrentIndex(index)
+        self._update_source_note()
+
+    def _update_source_note(self, *_):
+        if self._knowledge_sources_failed:
+            self.knowledge_source_note.setText("原数据库知识来源暂未读到；已保存的选择和草稿保留。请刷新后选择，或改为使用本店知识。")
+            return
+        source = self.knowledge_source_combo.currentData()
+        if source is not None:
+            self.knowledge_source_note.setText("直接引用原数据库所选店铺的通用客服知识，不复制数据；商品专属知识仍须匹配当前商品。"
+                if source in self._knowledge_sources else "已保存的知识来源暂未找到，请刷新或重新选择；不会自动改用其他店铺。")
+        elif self._selected_scope and not any((r["channel_name"], r["official_shop_id"]) == self._selected_scope
+                for r in self._knowledge_sources):
+            self.knowledge_source_note.setText("当前店铺尚未匹配原知识库，可选择已有店铺作为来源；未选择时仅使用当前会话提供的信息。")
+        else:
+            self.knowledge_source_note.setText("直接读取多多智能客服原数据库中的本店知识。")
+
+    def refresh_knowledge_sources(self):
+        combo, previous = self.knowledge_source_combo, self.knowledge_source_combo.currentData()
+        references, labels = [], []
+        try:
+            records = self._knowledge_source_loader()
+            if type(records) is not list:
+                raise ValueError("invalid_knowledge_sources")
+            for row in records[:1000]:
+                if (type(row) is not dict or type(row.get("internal_id")) is not int or row["internal_id"] <= 0
+                        or not all(type(row.get(k)) is str and row[k].strip() for k in ("platform", "shop_id", "display_name"))):
+                    raise ValueError("invalid_knowledge_source")
+                reference = {"internal_shop_id": row["internal_id"], "channel_name": row["platform"],
+                             "official_shop_id": row["shop_id"]}
+                if reference in references:
+                    continue
+                references.append(reference)
+                labels.append(f"{row['platform']} · {row['display_name']} · {row['shop_id']}")
+            self._knowledge_sources_failed = False
+            self.knowledge_source_note.setText("直接读取多多智能客服原数据库；选择来源后复用通用客服知识，商品专属内容仍须匹配当前商品。")
+        except Exception:
+            self._knowledge_sources_failed = True
+            self.knowledge_source_note.setText("原数据库知识来源暂未读到；已保存的选择和草稿保留。请刷新后选择，或改为使用本店知识。")
+        self._knowledge_sources = references
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItem("使用本店知识（原数据库）", None)
+            for label, reference in zip(labels, references):
+                combo.addItem(label, reference)
+            self._select_knowledge_source(previous)
+        finally:
+            combo.blockSignals(False)
+        return not self._knowledge_sources_failed
+
+    def _stash(self):
+        if self._selected_scope is not None and not self._loading and not self._load_failed:
+            self._drafts[self._selected_scope] = self._fields()
+
+    def _dirty(self, scope):
+        return scope in self._drafts and self._drafts[scope] != self._saved.get(scope, DEFAULT_SETTINGS)
+
+    def _edited(self):
+        if self._loading or self._selected_scope is None:
+            return
+        self._stash()
+        self.status_label.setText("本店有未保存草稿；切换店铺会保留，尚未更新实际回复配置。" if self._dirty(self._selected_scope)
+                                  else "本店内容与已读取配置一致。")
+
+    def _update_enabled(self):
+        try:
+            scopes = self._verified_scopes()
+        except Exception:
+            scopes = set()
+        valid = not self._load_failed and self._selected_scope in scopes
+        for widget in (self.knowledge_source_combo, self.instructions_edit, self.knowledge_edit, self.style_combo, self.prefix_edit, self.save_button, self.setup_button, self.copy_basic_button):
+            widget.setEnabled(valid)
+        self.copy_button.setEnabled(valid and self.target_combo.currentData() in scopes
+                                    and self.target_combo.currentData() != self._selected_scope)
+
+    def refresh_sessions(self):
+        self._stash()
+        self.refresh_knowledge_sources()
+        previous = self._selected_scope
+        try:
+            sessions = self._verified_sessions()
+        except Exception:
+            self._load_failed = True
+            self._update_enabled()
+            self.status_label.setText("已核验店铺列表读取失败，当前草稿保留，不能保存或复制。")
+            return False
+        self.shop_combo.blockSignals(True)
+        self.target_combo.blockSignals(True)
+        self.shop_combo.clear()
+        self.target_combo.clear()
+        self.shop_combo.addItem("请选择已核验官方店铺", None)
+        self.target_combo.addItem("明确选择另一家复制目标店铺", None)
+        seen = set()
+        for session in sessions:
+            scope = session["platform"], session["shop_id"]
+            if scope in seen:
+                continue
+            seen.add(scope)
+            label = f"{session.get('platform_name', session['platform'])} · {session.get('display_name', '')} · {session['shop_id']}"
+            self.shop_combo.addItem(label, scope)
+            self.target_combo.addItem(label, scope)
+        index = self._scope_index(self.shop_combo, previous) if previous is not None else 0
+        self.shop_combo.setCurrentIndex(max(0, index))
+        self.shop_combo.blockSignals(False)
+        self.target_combo.blockSignals(False)
+        self._selection_changed()
+        return True
+
+    def select_current_shop(self, session_id=None):
+        self.refresh_sessions()
+        sid = session_id if isinstance(session_id, str) else getattr(self.native_host, "current_session_id", "")
+        try:
+            session = next((item for item in self._verified_sessions() if item["session_id"] == sid), None)
+        except Exception:
+            session = None
+        if session is None:
+            self.shop_combo.setCurrentIndex(0)
+            self.status_label.setText("当前接待店铺尚未核验官方身份，请先在原生接待完成核验；原草稿仍保留。")
+            return False
+        self.shop_combo.setCurrentIndex(self._scope_index(self.shop_combo, (session["platform"], session["shop_id"])))
+        return True
+
+    def _selection_changed(self):
+        self._stash()
+        scope = self.shop_combo.currentData()
+        self._selected_scope = scope if isinstance(scope, tuple) and len(scope) == 2 else None
+        self._loading = True
+        try:
+            self._load_failed = False
+            if self._selected_scope is None:
+                settings = DEFAULT_SETTINGS
+                self.scope_label.setText("尚未选择已核验官方店铺")
+                self.status_label.setText("选择已核验店铺后才能保存；未选择时不会写配置。")
+            else:
+                persisted = self.store.get(*self._selected_scope) or dict(DEFAULT_SETTINGS)
+                self._saved[self._selected_scope] = copy.deepcopy(persisted)
+                settings = self._drafts.get(self._selected_scope, persisted)
+                self.scope_label.setText(f"当前配置范围：{self._selected_scope[0]} / 官方店铺 {self._selected_scope[1]}")
+                self.status_label.setText("已恢复本店未保存草稿，请保存后生效。" if self._dirty(self._selected_scope)
+                                          else "已读取本店配置；空事实不会自动填入示例。")
+            self.instructions_edit.setPlainText(settings["instructions"])
+            self.knowledge_edit.setPlainText(settings["knowledge_context"])
+            self._select_style(settings["reply_style"])
+            self.prefix_edit.setText(settings["reply_prefix"])
+            self._service_profile = copy.deepcopy(settings.get("service_profile"))
+            self._select_knowledge_source(settings.get("knowledge_source"))
+        except Exception:
+            self._load_failed = True
+            self._service_profile = None
+            self.instructions_edit.setPlainText("")
+            self.knowledge_edit.setPlainText("")
+            self.prefix_edit.setText("")
+            self._select_style(DEFAULT_SETTINGS["reply_style"])
+            self._select_knowledge_source(None)
+            self.scope_label.setText("本店配置尚未载入；已有店铺草稿仍保留")
+            self.status_label.setText("本店配置读取失败，原文件和已有草稿保留，不能保存或复制。")
+        finally:
+            self._loading = False
+            self._update_enabled()
+
+    def _select_style(self, style):
+        """Show the current legacy value, never offer unrelated legacy styles."""
+        previous = self.style_combo.blockSignals(True)
+        try:
+            self.style_combo.clear()
+            self.style_combo.addItems(REPLY_STYLES)
+            if style in LEGACY_REPLY_STYLES:
+                self.style_combo.addItem(style)
+            self.style_combo.setCurrentText(style)
+        finally:
+            self.style_combo.blockSignals(previous)
+
+    def save_settings(self):
+        self._stash()
+        return self._save_values(self._fields())
+
+    def _save_values(self, values):
+        try:
+            if self._load_failed or self._selected_scope not in self._verified_scopes():
+                raise ReceptionShopSettingsError("未选择已核验官方店铺")
+            source = self.knowledge_source_combo.currentData()
+            if source is not None and (self._knowledge_sources_failed or source not in self._knowledge_sources):
+                raise ReceptionShopSettingsError("共享知识来源不可用，请刷新后重新选择")
+            saved = self.store.save(*self._selected_scope, values)
+        except Exception:
+            self.status_label.setText("保存失败；请核对店铺身份、字段长度和配置文件，当前草稿仍保留。")
+            return False
+        self._saved[self._selected_scope] = copy.deepcopy(saved)
+        self._drafts[self._selected_scope] = copy.deepcopy(saved)
+        self._loading = True
+        try:
+            self.instructions_edit.setPlainText(saved["instructions"])
+            self.knowledge_edit.setPlainText(saved["knowledge_context"])
+            self.prefix_edit.setText(saved["reply_prefix"])
+            self._select_style(saved["reply_style"])
+            self._service_profile = copy.deepcopy(saved.get("service_profile"))
+        finally:
+            self._loading = False
+        self.status_label.setText("本店配置已保存；接待按配置更新流程暂停，请核对后重新启用。")
+        self.changed.emit(*self._selected_scope)
+        return True
+
+    def build_setup_wizard(self):
+        from ui.reception_shop_setup import ReceptionShopSetupDialog
+        if self._load_failed or self._selected_scope not in self._verified_scopes():
+            raise ReceptionShopSettingsError("请先选择已核验店铺")
+        scope = self._selected_scope
+
+        def save(profile, style):
+            if self._selected_scope != scope:
+                return False
+            values = self._fields()
+            values.update(service_profile=profile, reply_style=style)
+            return self._save_values(values)
+
+        def copy_basic():
+            if self._selected_scope != scope:
+                return False
+            return self.open_basic_copy_dialog()
+
+        return ReceptionShopSetupDialog(self.shop_combo.currentText(), self._fields(), save, self,
+                                        copy_callback=copy_basic)
+
+    def open_setup_wizard(self):
+        try:
+            dialog = self.build_setup_wizard()
+        except Exception:
+            self.status_label.setText("店铺信息助手暂不可用，请核对当前店铺身份与配置。")
+            return
+        dialog.exec()
+        dialog.deleteLater()
+
+    def build_basic_copy_dialog(self):
+        from ui.reception_shop_copy import ReceptionShopCopyDialog
+        self._stash()
+        source = self._selected_scope
+        sessions = self._verified_sessions()
+        scopes = {(s["platform"], s["shop_id"]) for s in sessions}
+        if self._load_failed or source not in scopes or self._dirty(source):
+            raise ReceptionShopSettingsError("请先保存源店铺配置并核对官方身份")
+        saved_source = self.store.get(*source)
+        if saved_source != self._saved.get(source, {}):
+            raise ReceptionShopSettingsError("源配置已变化，请刷新本店配置后重新复制")
+        if "service_profile" not in saved_source:
+            raise ReceptionShopSettingsError("请先完成并保存本店的六步基础配置")
+        targets, expected, seen = [], {}, set()
+        for session in sessions:
+            target = session["platform"], session["shop_id"]
+            if target == source or target in seen:
+                continue
+            seen.add(target)
+            expected[target] = self.store.get(*target)
+            targets.append({"scope": target, "blocked": self._dirty(target),
+                            "label": f"{session.get('platform_name', session['platform'])} · {session['display_name']}\n官方店铺 ID：{session['shop_id']}"})
+
+        def commit(selected):
+            self._stash()
+            current_scopes = self._verified_scopes()
+            if (self._load_failed or self._selected_scope != source or source not in current_scopes
+                    or self._dirty(source) or not selected
+                    or any(target not in expected or target not in current_scopes or self._dirty(target) for target in selected)):
+                return False
+            result = self.store.copy_basic_configuration(*source, selected, expected_source=saved_source,
+                expected_targets={target: expected[target] for target in selected})
+            for target, settings in result.items():
+                self._saved[target] = copy.deepcopy(settings)
+                self._drafts[target] = copy.deepcopy(settings)
+                self.changed.emit(*target)
+            self.status_label.setText(f"基础配置已复制到 {len(result)} 家店铺；请核对政策并重新启用受影响店铺的接待。")
+            return True
+
+        return ReceptionShopCopyDialog(self.shop_combo.currentText(), targets, commit, self)
+
+    def open_basic_copy_dialog(self):
+        try:
+            dialog = self.build_basic_copy_dialog()
+        except ReceptionShopSettingsError as exc:
+            self.status_label.setText(str(exc))
+            return False
+        except Exception:
+            self.status_label.setText("基础配置暂无法读取，请保留原配置并检查后重试。")
+            return False
+        dialog.exec()
+        dialog.deleteLater()
+        return True
+
+    def copy_preferences(self):
+        self._stash()
+        source, target = self._selected_scope, self.target_combo.currentData()
+        try:
+            scopes = self._verified_scopes()
+            if self._load_failed or source not in scopes or target not in scopes or source == target:
+                raise ReceptionShopSettingsError("复制范围无效")
+            if self._dirty(source):
+                self.status_label.setText("请先保存源店铺配置，再复制已保存偏好；当前草稿保留。")
+                return False
+            if self._dirty(target):
+                self.status_label.setText("目标店铺有未保存草稿，请先切到目标店铺处理；本次未覆盖。")
+                return False
+            saved = self.store.copy_preferences(*source, *target)
+        except Exception:
+            self.status_label.setText("复制失败；请先保存源配置并明确选择另一家已核验店铺，原文件和草稿保留。")
+            return False
+        self._saved[target] = copy.deepcopy(saved)
+        self._drafts[target] = copy.deepcopy(saved)
+        self.status_label.setText("偏好已复制并保存；目标店铺事实、身份、登录资料和开关保持不变。")
+        self.changed.emit(*target)
+        return True

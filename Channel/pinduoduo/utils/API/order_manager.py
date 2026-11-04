@@ -24,7 +24,7 @@ class OrderManager(BaseRequest):
         if cookies:
             self.update_cookies(cookies)
 
-    def get_user_orders(self, uid: str, page_size: int = 10) -> List[Dict[str, Any]]:
+    def get_user_orders(self, uid: str, page_size: int = 10, *, strict: bool = False) -> List[Dict[str, Any]]:
         """Fetch recent orders for a customer UID. This method never mutates order state."""
         uid_text = str(uid or "").strip()
         if not uid_text:
@@ -48,6 +48,10 @@ class OrderManager(BaseRequest):
         }
 
         result = self.post(self.USER_ALL_ORDER_URL, json_data=payload, headers=headers, timeout=12)
+        if strict and (not isinstance(result, dict) or result.get("success") is not True
+                       or not isinstance(result.get("result"), dict)
+                       or not isinstance(result["result"].get("orders"), list)):
+            raise RuntimeError("订单读取未成功，请检查店铺登录或稍后重试")
         orders = ((result or {}).get("result") or {}).get("orders") or []
         if not isinstance(orders, list):
             self.logger.warning(f"订单列表响应格式异常: uid={uid_text}, result_type={type(orders).__name__}")

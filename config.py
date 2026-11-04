@@ -66,6 +66,13 @@ class NightModeConfig(BaseModel):
             raise ValueError("时间格式必须为 HH:MM，例如 23:00")
 
 
+class ShippingPolicyConfig(BaseModel):
+    origin: str = "广州"
+    dispatch_hours: int = Field(default=48, ge=1, le=720)
+    presale_rule: str = "按商品页面标注的预售时间发货"
+    carrier: str = "申通快递"
+
+
 class PromptConfig(BaseModel):
     """提示词配置模型"""
     instructions: list[str] = Field(default_factory=list, description="指令")
@@ -82,6 +89,7 @@ class ConfigModel(BaseModel):
         default_factory=NightModeConfig,
         description="夜间不转人工配置",
     )
+    shipping_policy: ShippingPolicyConfig = Field(default_factory=ShippingPolicyConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig, description="LLM配置")
     prompt: PromptConfig = Field(default_factory=PromptConfig, description="提示词配置")
     db_path: str = Field(default="", description="数据库路径")
@@ -95,6 +103,12 @@ config_base = {
     "night_mode": {
         "start": "23:00",
         "end": "08:00",
+    },
+    "shipping_policy": {
+        "origin": "广州",
+        "dispatch_hours": 48,
+        "presale_rule": "按商品页面标注的预售时间发货",
+        "carrier": "申通快递",
     },
     "llm": {
         "model_name": "",

@@ -1,0 +1,24 @@
+{
+  "created_at": "2026-10-26T21:01:18.856107+08:00",
+  "branch": "codex/pdd-receipt-recovery-20261026",
+  "head": "7f49fcdeb8d283e65fb20619b512e1e227c78f21",
+  "files": {
+    "runtime/reception_auto_reply.sqlite3": {
+      "backup": "F:\\文档\\ChatGPT\\多多智能客服\\pinduoduo-customer-agent\\temp\\parity-repair-backup-20261026-210118\\reception_auto_reply.sqlite3",
+      "sha256": "f4ecafd89500950913e33962c8fda3f790c0476a1b046d720c42bdca288a3b7e"
+    },
+    "runtime/embedded_sessions.json": {
+      "backup": "F:\\文档\\ChatGPT\\多多智能客服\\pinduoduo-customer-agent\\temp\\parity-repair-backup-20261026-210118\\embedded_sessions.json",
+      "sha256": "d2e3943810d8cc5e2e1ae96a9036bc9f63ad4094b86c8c09ca770052727d7222"
+    },
+    "runtime/embedded_sessions.directory.sqlite3": {
+      "backup": "F:\\文档\\ChatGPT\\多多智能客服\\pinduoduo-customer-agent\\temp\\parity-repair-backup-20261026-210118\\embedded_sessions.directory.sqlite3",
+      "sha256": "26a75c8c4f03a2742872804cbb51b1dcb5524b7384e1cd831a643867d66cc914"
+    },
+    "runtime/reception_fleet_status.json": {
+      "backup": "F:\\文档\\ChatGPT\\多多智能客服\\pinduoduo-customer-agent\\temp\\parity-repair-backup-20261026-210118\\reception_fleet_status.json",
+      "sha256": "f4e81b935db35e973badcfd1c7a3e3d3ed90098125264fb99103daddb860661c"
+    }
+  },
+  "production_database_mutations": 0
+}

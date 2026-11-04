@@ -1,0 +1,117 @@
+"""Synthetic source + owned focus + real scheduler/reply core; no live account."""
+import copy
+import unittest
+
+from tests import test_reception_store_runtime as runtime_fixtures
+from tests.test_reception_store_focus import ACTION_RESULT, RecordingPage
+from ui.reception_store_focus import OwnedStoreFocusAdapter
+from ui.reception_store_runtime import SOURCE_CAPABILITY_V3
+
+
+class ContinuousCustomerReceptionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        runtime_fixtures.ReceptionStoreRuntimeTests.setUpClass()
+
+    def setUp(self):
+        self.case = runtime_fixtures.ReceptionStoreRuntimeTests(
+            "test_default_off_and_exact_verified_capability_required_without_fallback")
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        self.f = self.case.fixture
+        self.sid = self.case.sid
+        self.page = RecordingPage(self.f.browser.profile)
+        self.f.browser.view.owned_page = self.page
+        self.focus = OwnedStoreFocusAdapter(self.f.host, controller=self.case.controller,
+            scope_provider=self.case.source.current_scope, clock=lambda: self.f.now,
+            autostart=False)
+        self.addCleanup(self.focus.dispose)
+        self.case.runtime.focus_adapter = self.focus
+        self.case.source.capabilities = copy.deepcopy(SOURCE_CAPABILITY_V3)
+        self.case.source.on_start = self.case.emit_sdk_cut
+        self.assertTrue(self.case.runtime.enable(self.sid, True)["ready"])
+        self.expected_sends = []
+        original_send = self.f.transport.send
+
+        def record_send(page, session, profile, expected, text, callback):
+            self.expected_sends.append(copy.deepcopy(expected))
+            original_send(page, session, profile, expected, text, callback)
+
+        self.f.transport.send = record_send
+
+    def raw(self, name, target, *, outgoing=None):
+        raw = self.case.case.cut_raw(name, target, outgoing=outgoing)
+        if outgoing is not None:
+            receipt = "official-out-" + name
+            raw["messages"][-1]["message_id"] = receipt
+            raw["baseline"]["message_ids"][-1] = receipt
+            raw["baseline"]["latest_message_id"] = receipt
+            raw["baseline"]["model_message_ids"][-1] = receipt
+            raw["baseline"]["tail_server_id"] = receipt
+        return raw
+
+    def focus_target(self, name, target, sequence, *, stale_action=None):
+        self.case.emit_sdk_event(self.sid, self.case.token,
+            name=name, target=target, registration_sequence=sequence)
+        self.case.runtime.tick()
+        callback = self.page.commands[-1][1]
+        if stale_action is not None:
+            count = len(self.page.commands)
+            stale_action({"schema_version": 1, "status": "BLOCKED", "invoked": False,
+                "can_send": False, "reason": "FOCUS_CURRENT_PAGE_UNVERIFIED"})
+            self.assertEqual(len(self.page.commands), count)
+            self.assertIsNone(self.focus.metadata(self.sid)["last_action_result"])
+        callback(ACTION_RESULT)
+        self.page.respond(self.raw(name, target))
+        self.assertTrue(self.case.runtime.metadata(self.sid)["in_flight"])
+        self.f.transport.respond(self.sid, self.raw(name, target))
+        self.case.case.wait_prepared()
+        return callback
+
+    def confirm_target(self, name, target):
+        before = len(self.f.transport.sends)
+        self.f.transport.respond(self.sid, self.raw(name, target))
+        self.assertEqual(len(self.f.transport.sends), before + 1)
+        self.f.transport.respond(self.sid, {"status": "SENT_UNVERIFIED", "submitted": True}, "send")
+        self.case.controller.tick()
+        self.f.transport.respond(self.sid, self.raw(name, target, outgoing="synthetic safe candidate"))
+        self.case.case.wait_idle()
+        self.assertTrue(self.case.runtime.metadata(self.sid)["ready"])
+        self.assertFalse(self.case.runtime.metadata(self.sid)["in_flight"])
+
+    def test_a_b_a_uses_fresh_official_target_each_time_and_ignores_late_old_focus(self):
+        old_action = self.focus_target("a-first", "A", 11)
+        self.confirm_target("a-first", "A")
+        self.f.now += 0.2
+        self.focus_target("b-first", "B", 12, stale_action=old_action)
+        self.confirm_target("b-first", "B")
+        self.f.now += 0.2
+        self.focus_target("a-return", "A", 13, stale_action=old_action)
+        self.confirm_target("a-return", "A")
+        self.assertEqual(self.f.engine.await_count, 3)
+        self.assertEqual(len(self.f.transport.sends), 3)
+        self.assertEqual([(raw["identity"]["customer_id"],
+            raw["identity"]["conversation_id"], raw["latest_inbound"]["message_id"])
+            for raw in self.expected_sends], [
+                ("buyer-A", "conversation-A", "a-first"),
+                ("buyer-B", "conversation-B", "b-first"),
+                ("buyer-A", "conversation-A", "a-return")])
+
+    def test_jve_rejection_for_b_is_unsent_and_a_can_continue_with_new_event(self):
+        self.focus_target("a-first", "A", 11)
+        self.confirm_target("a-first", "A")
+        self.f.engine.return_value = {"text": "synthetic rejected candidate", "jev_available": True,
+            "may_auto_send": False, "reason": "jev_rejected", "verdict_summary": "synthetic gate only"}
+        self.focus_target("b-review", "B", 12)
+        self.f.transport.respond(self.sid, self.raw("b-review", "B"))
+        self.case.case.wait_idle()
+        self.assertEqual(len(self.f.transport.sends), 1)
+        self.assertTrue(self.case.runtime.metadata(self.sid)["ready"])
+        self.assertFalse(self.case.runtime.metadata(self.sid)["in_flight"])
+        self.f.engine.return_value = {"text": "synthetic safe candidate", "jev_available": True,
+            "may_auto_send": True, "reason": "ready", "verdict_summary": "synthetic gate only"}
+        self.focus_target("a-return", "A", 13)
+        self.confirm_target("a-return", "A")
+        self.assertEqual(self.f.engine.await_count, 3)
+        self.assertEqual([raw["latest_inbound"]["message_id"] for raw in self.expected_sends],
+            ["a-first", "a-return"])

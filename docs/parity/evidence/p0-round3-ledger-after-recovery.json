@@ -1,0 +1,16 @@
+{
+  "captured_at": "2026-10-26T21:18:14.039472+08:00",
+  "ledger": {
+    "ANSWER_PRESENT": 1,
+    "BASELINE": 380,
+    "CANCELLED": 5,
+    "DRAFT_REVIEW": 17,
+    "SENT": 73,
+    "SENT_UNVERIFIED": 9,
+    "SKIPPED": 6
+  },
+  "receipts": {
+    "CONFIRMED": 1
+  },
+  "production_database_read_only_query": true
+}

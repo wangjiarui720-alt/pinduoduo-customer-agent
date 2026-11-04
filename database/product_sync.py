@@ -5,7 +5,11 @@
 从拼多多API拉取商品列表，调用多模态LLM分析提取产品知识存入知识库。
 """
 import asyncio
+import re
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from typing import Optional, Callable, List, Dict, Any
 from dataclasses import dataclass
 import json
@@ -20,6 +24,24 @@ from utils.logger_loguru import get_logger
 
 logger = get_logger("ProductSync")
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+KNOWLEDGE_EXTRACT_SCRIPT = PROJECT_ROOT / "scripts" / "extract_product_knowledge.py"
+
+
+def build_extract_command(
+    shop_db_id: int,
+    max_goods: int,
+    include_existing: bool = False,
+    python_executable: Optional[str] = None,
+) -> List[str]:
+    """构造商品知识提取脚本的命令行（子进程执行，避免 Qt 线程内嵌 Playwright）。"""
+    python = python_executable or sys.executable
+    command = [python, "-X", "utf8", str(KNOWLEDGE_EXTRACT_SCRIPT),
+               str(int(shop_db_id)), str(int(max_goods))]
+    if include_existing:
+        command.append("--all")
+    return command
+
 
 @dataclass
 class SyncProgress:
@@ -31,6 +53,7 @@ class SyncProgress:
     current_goods_name: str
     cancelled: bool = False
     phase: str = "fetching"  # "fetching": 抓取商品列表, "extracting": 提取知识
+    last_error: str = ""
 
 
 class ProductSyncService:
@@ -477,3 +500,106 @@ class ProductSyncService:
             for spec in specs:
                 output.append(f"- {spec}")
         return "\n".join(output).strip()
+
+    # ---------- 浏览器提取路径（mms 商品详情页 + LLM） ----------
+    #
+    # 商家后台商品接口要求 anti-content（页面上下文动态生成），外部 HTTP 调用
+    # 必然 "bad params"。可行路径是用 Playwright 打开 mms 商品详情页读 DOM，
+    # 由 scripts/extract_product_knowledge.py 独立完成，本服务只负责以子进程
+    # 启动并流式解析进度（不在 Qt 线程里内嵌 Playwright sync API）。
+
+    @staticmethod
+    def parse_extract_output_line(line: str) -> Optional[Dict[str, Any]]:
+        """解析提取脚本的一行输出为进度事件；无关行返回 None。"""
+        text = (line or "").rstrip()
+        if not text:
+            return None
+        match = re.search(r"待处理 goods_id:\s*(\d+)", text)
+        if match:
+            return {"event": "total", "total": int(match.group(1))}
+        match = re.search(r"^\[(\d+)/(\d+)\]\s+(\d+)", text)
+        if match:
+            return {"event": "item", "current": int(match.group(1)),
+                    "total": int(match.group(2)), "goods_id": match.group(3)}
+        match = re.search(r"^\s+(\d+)\s+OK\s+(.*?)\s*知识\d+字", text)
+        if match:
+            return {"event": "success", "goods_name": match.group(2).strip()}
+        if re.search(r"^\s+\d+\s+(详情未就绪|LLM 返回空)", text):
+            return {"event": "failed"}
+        match = re.search(r"完成:\s*成功\s*(\d+)\s*失败\s*(\d+)", text)
+        if match:
+            return {"event": "done", "success": int(match.group(1)),
+                    "failed": int(match.group(2))}
+        if "会话失效" in text or "未找到 chromium" in text:
+            return {"event": "fatal", "message": text.strip()}
+        return None
+
+    def sync_shop_via_browser(
+        self,
+        shop_db_id: int,
+        max_goods: int = 200,
+        include_existing: bool = False,
+        progress_callback: Optional[Callable[[SyncProgress], None]] = None,
+        log_callback: Optional[Callable[[str], None]] = None,
+    ) -> SyncProgress:
+        """用浏览器提取脚本同步单个店铺的商品知识（阻塞调用，请在子线程中调用）。"""
+        self._reset_cancellation()
+        progress = SyncProgress(total=0, current=0, success=0, failed=0,
+                                current_goods_name="", phase="extracting")
+        command = build_extract_command(shop_db_id, max_goods, include_existing)
+        logger.info(f"商品知识提取(浏览器): shop_db_id={shop_db_id} max_goods={max_goods}")
+
+        process = subprocess.Popen(
+            command, cwd=str(PROJECT_ROOT), stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace", bufsize=1)
+        try:
+            assert process.stdout is not None
+            for raw_line in process.stdout:
+                line = raw_line.rstrip()
+                if self.is_cancelled():
+                    progress.cancelled = True
+                    break
+                event = self.parse_extract_output_line(line)
+                if event is None:
+                    if log_callback and line.strip():
+                        log_callback(line.strip())
+                    continue
+                kind = event["event"]
+                if kind == "total":
+                    progress.total = event["total"]
+                    progress.phase = "extracting"
+                elif kind == "item":
+                    progress.current = event["current"]
+                    progress.total = event["total"]
+                    progress.current_goods_name = event["goods_id"]
+                elif kind == "success":
+                    progress.success += 1
+                    progress.current_goods_name = event["goods_name"]
+                elif kind == "failed":
+                    progress.failed += 1
+                elif kind == "done":
+                    progress.success = max(progress.success, event["success"])
+                    progress.failed = max(progress.failed, event["failed"])
+                elif kind == "fatal":
+                    progress.failed += 1
+                    progress.last_error = event.get("message", "")
+                    logger.warning(f"商品知识提取中止: {event.get('message')}")
+                if progress_callback:
+                    progress_callback(progress)
+        finally:
+            if progress.cancelled:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                logger.info("商品知识提取已取消")
+            else:
+                try:
+                    process.wait(timeout=120)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+        if not progress.total:
+            progress.total = max(progress.current, progress.success + progress.failed)
+        return progress

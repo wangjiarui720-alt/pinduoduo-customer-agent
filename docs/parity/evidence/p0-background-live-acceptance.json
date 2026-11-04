@@ -1,0 +1,34 @@
+{
+  "phase": "PDD_RECEPTION_REQUESTED",
+  "pid": 22748,
+  "started_at": 1793022445.8566644,
+  "reference_auto_reply_disabled_by_user": true,
+  "scope": "one_pinduoduo_shop",
+  "old_send_replayed": false,
+  "build": {
+    "ui/reception_fleet.py": "0f375dd5366894aa240f096db2b9f7a7255b311a5de50343055f882f50930a2e",
+    "ui/reception_auto_reply.py": "c8ec24b82a75f556b14c565866e74508b68be078e639fe2b429b82d5e1184f29",
+    "ui/reception_receipt_recovery.py": "c30caef3b7c99b69f3b46087bac718f848193ad94a83957e4ba9807a9f10d077",
+    "ui/reception_store_production.py": "c7bedc3057f2264bb35b254dd1e9734b0fd34cbdc5b73135ade308863db2af63",
+    "ui/reception_native_input.py": "6a3770ac147c3d749aa7765cbff84f5a52a8315f26f3a9accecaf6be3086708f",
+    "core/reception_fleet.py": "7490a5c19d1081cf32e56b5927fab83e96fc86ba195dedc77f8c9a66e8e78e8f",
+    "core/reception_receipts.py": "11b5b683dc7900cd2f509cae48a64fce38f66738db9c560e5c884b486a846f7e",
+    "core/reception_pdd_receipt_reconcile.js": "de2d88a5528b8a072d38bdf5bc00881dd7486354b95eec03643faa58e4a4aa54"
+  },
+  "updated_at": 1793022524.611338,
+  "paused_shop_count": 3,
+  "original_context_imported": true,
+  "original_outgoing_id_present": true,
+  "original_send_attribution": "UNKNOWN_WITHOUT_SEND_ACK",
+  "background_probe": {
+    "elapsed_ms": 156,
+    "page_visible_before": false,
+    "widget_visible_after": false,
+    "page_visible_after": false,
+    "result": {
+      "route_ok": true,
+      "visibility": "visible"
+    },
+    "send_actions": 0
+  }
+}

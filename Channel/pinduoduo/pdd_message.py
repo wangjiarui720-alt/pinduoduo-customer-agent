@@ -106,15 +106,38 @@ class MessageTypeHandler:
 
     @staticmethod
     def handle_image(msg_data):
-        return MessageTypeHandler._get_content(msg_data, ContextType.IMAGE, ("message", "content"))
+        # The image body has changed shape across PDD web client versions:
+        # content may be a URL, an object/list, or may be omitted while the
+        # URL is carried by info/data.  Preserve the complete value so the
+        # Inbox/UI can render it later instead of recording an empty message.
+        candidates = (
+            _safe_get(msg_data, "message", "content"),
+            _safe_get(msg_data, "message", "image_url"),
+            _safe_get(msg_data, "message", "img_url"),
+            _safe_get(msg_data, "message", "info", "image_url"),
+            _safe_get(msg_data, "message", "info", "data"),
+        )
+        return ContextType.IMAGE, _first_non_null(*candidates)
 
     @staticmethod
     def handle_video(msg_data):
-        return MessageTypeHandler._get_content(msg_data, ContextType.VIDEO, ("message", "content"))
+        candidates = (
+            _safe_get(msg_data, "message", "content"),
+            _safe_get(msg_data, "message", "video_url"),
+            _safe_get(msg_data, "message", "info", "video_url"),
+            _safe_get(msg_data, "message", "info", "data"),
+        )
+        return ContextType.VIDEO, _first_non_null(*candidates)
 
     @staticmethod
     def handle_emotion(msg_data):
-        return MessageTypeHandler._get_content(msg_data, ContextType.EMOTION, ("info", "description"))
+        candidates = (
+            _safe_get(msg_data, "info", "description"),
+            _safe_get(msg_data, "message", "content"),
+            _safe_get(msg_data, "message", "info", "description"),
+            _safe_get(msg_data, "message", "info", "data"),
+        )
+        return ContextType.EMOTION, _first_non_null(*candidates)
 
     @staticmethod
     def handle_withdraw(msg_data):

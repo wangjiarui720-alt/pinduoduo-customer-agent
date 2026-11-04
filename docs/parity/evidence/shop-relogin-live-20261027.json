@@ -1,0 +1,40 @@
+{
+  "same_shop": true,
+  "same_operator": true,
+  "fresh_profile": true,
+  "old_session_absent": true,
+  "identity_verified": true,
+  "auto_preference": true,
+  "ai_preference": true,
+  "new_receipts_since_readd": [],
+  "observed_at": "2026-10-26T18:16:51.853267+00:00",
+  "running_store_count": 3,
+  "new_store_runtime": {
+    "phase": "RUNNING",
+    "reason": "BASELINE_READY",
+    "source_started": true,
+    "pending_replies": {
+      "phase": "READY",
+      "can_send": false,
+      "candidate_count": 0,
+      "queued_total": 0,
+      "read_count": 9,
+      "blocked_count": 0,
+      "scanned_count": 21,
+      "total_count": 21,
+      "skipped": {
+        "history_unverified": 0,
+        "conversation_unverified": 0,
+        "inactive": 21,
+        "latest_unverified": 0,
+        "unsupported_type": 0,
+        "history_limit": 0,
+        "message_unverified": 0,
+        "not_buyer": 0,
+        "system_tail_unverified": 0,
+        "message_ambiguous": 0
+      },
+      "diagnostics": []
+    }
+  }
+}

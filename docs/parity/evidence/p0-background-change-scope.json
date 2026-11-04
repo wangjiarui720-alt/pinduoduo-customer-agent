@@ -1,0 +1,43 @@
+{
+  "at": 1793022468.7341692,
+  "changed_baseline_files": [
+    "core/reception_fleet.py",
+    "tests/fixtures/pdd_native_input_browser.py",
+    "tests/test_native_auto_reply.py",
+    "tests/test_reception_fleet.py",
+    "tests/test_reception_fleet_ui.py",
+    "tests/test_reception_pdd_native_browser.py",
+    "tests/test_reception_pdd_receipt_reconcile.py",
+    "tests/test_reception_receipt_fleet_restore.py",
+    "tests/test_reception_receipt_recovery.py",
+    "tests/test_reception_store_production.py",
+    "ui/reception_auto_reply.py",
+    "ui/reception_fleet.py",
+    "ui/reception_native_input.py",
+    "ui/reception_receipt_recovery.py"
+  ],
+  "business_changes": [
+    "core/reception_fleet.py",
+    "ui/reception_auto_reply.py",
+    "ui/reception_fleet.py",
+    "ui/reception_native_input.py",
+    "ui/reception_receipt_recovery.py"
+  ],
+  "jev": "unchanged advisory",
+  "hashes": {
+    "core/reception_fleet.py": "7490a5c19d1081cf32e56b5927fab83e96fc86ba195dedc77f8c9a66e8e78e8f",
+    "tests/fixtures/pdd_native_input_browser.py": "a0ff4162bb0b3cb205b88fe8c0ea600570888dffbf535f3197c48cbab4a857f0",
+    "tests/test_native_auto_reply.py": "436c64b0d7a45fff904e2720ce972d19ffc627257803ebfb1daa57eeeab5e29a",
+    "tests/test_reception_fleet.py": "b81d53715523b9c56e4ed9e3cdf2742f35646dcd5e73e35797271a6a43309948",
+    "tests/test_reception_fleet_ui.py": "29f2de28d6f5107df0db277f6b5285e99d051748e55e4a34e07f559ab925e9db",
+    "tests/test_reception_pdd_native_browser.py": "23ea62f36735e7e6306b0646d75858acff5412e603c620693d31a061de03883a",
+    "tests/test_reception_pdd_receipt_reconcile.py": "e8b8e0658f24c178a7bfe2e48270373a521173c88b69a9763442b3baa971dd06",
+    "tests/test_reception_receipt_fleet_restore.py": "10c3450c856c27d16796f69ffbb0a7d002710f66169f28513fd14ddc098b83ef",
+    "tests/test_reception_receipt_recovery.py": "cb5165a7cef66c1414b72d7aef2316b42ad44dc149cda56869d03a972a398da6",
+    "tests/test_reception_store_production.py": "3cb8e9c3f81059d9d69a5a97308efa7245e196ef5dc6fc945b82094a484539a7",
+    "ui/reception_auto_reply.py": "c8ec24b82a75f556b14c565866e74508b68be078e639fe2b429b82d5e1184f29",
+    "ui/reception_fleet.py": "0f375dd5366894aa240f096db2b9f7a7255b311a5de50343055f882f50930a2e",
+    "ui/reception_native_input.py": "6a3770ac147c3d749aa7765cbff84f5a52a8315f26f3a9accecaf6be3086708f",
+    "ui/reception_receipt_recovery.py": "c30caef3b7c99b69f3b46087bac718f848193ad94a83957e4ba9807a9f10d077"
+  }
+}

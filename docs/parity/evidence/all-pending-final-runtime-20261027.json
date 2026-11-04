@@ -1,0 +1,102 @@
+{
+  "pid": 23888,
+  "at": "2026-10-26T16:42:50.285787+00:00",
+  "seconds_since_last_shop_armed": 238.4,
+  "source_pause_count": 0,
+  "stores": [
+    {
+      "alias": "shop-1",
+      "platform": "douyin",
+      "phase": "RUNNING",
+      "live_identity": "verified",
+      "source_reason": "CDP_DUAL_DELIVERY_READY",
+      "source_retire": {
+        "schema_version": 1,
+        "scope": "source_run",
+        "diagnostic_only": true,
+        "values_redacted": true,
+        "run_sequence": 2,
+        "retire_count": 0,
+        "current_run": true,
+        "first_retire": null,
+        "first_failure": null
+      },
+      "pending": {
+        "phase": "READY",
+        "can_send": false,
+        "candidate_count": 0,
+        "queued_total": 0,
+        "read_count": 16,
+        "blocked_count": 0,
+        "scanned_count": 21,
+        "total_count": 21,
+        "skipped": {
+          "message_ambiguous": 0,
+          "not_buyer": 0,
+          "conversation_unverified": 0,
+          "inactive": 21,
+          "latest_unverified": 0,
+          "unsupported_type": 0,
+          "history_limit": 0,
+          "history_unverified": 0,
+          "system_tail_unverified": 0,
+          "message_unverified": 0
+        },
+        "diagnostics": []
+      }
+    },
+    {
+      "alias": "shop-2",
+      "platform": "douyin",
+      "phase": "RUNNING",
+      "live_identity": "verified",
+      "source_reason": "CDP_DUAL_DELIVERY_READY",
+      "source_retire": {
+        "schema_version": 1,
+        "scope": "source_run",
+        "diagnostic_only": true,
+        "values_redacted": true,
+        "run_sequence": 1,
+        "retire_count": 0,
+        "current_run": true,
+        "first_retire": null,
+        "first_failure": null
+      },
+      "pending": {
+        "phase": "READY",
+        "can_send": false,
+        "candidate_count": 0,
+        "queued_total": 0,
+        "read_count": 17,
+        "blocked_count": 0,
+        "scanned_count": 21,
+        "total_count": 21,
+        "skipped": {
+          "message_ambiguous": 0,
+          "not_buyer": 3,
+          "conversation_unverified": 0,
+          "inactive": 18,
+          "latest_unverified": 0,
+          "unsupported_type": 0,
+          "history_limit": 0,
+          "history_unverified": 0,
+          "system_tail_unverified": 0,
+          "message_unverified": 0
+        },
+        "diagnostics": []
+      }
+    },
+    {
+      "alias": "shop-3",
+      "platform": "pinduoduo",
+      "phase": "RUNNING",
+      "live_identity": "verified",
+      "source_reason": "SDK_NEW_DELIVERY_READY",
+      "source_retire": null,
+      "pending": {
+        "phase": "SOURCE_MANAGED",
+        "can_send": false
+      }
+    }
+  ]
+}

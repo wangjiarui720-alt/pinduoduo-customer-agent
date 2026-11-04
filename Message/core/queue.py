@@ -55,12 +55,22 @@ class SimpleMessageQueue:
 
         try:
             await self._queue.put(message_wrapper)
-            self._stats.enqueue()
-            self.logger.debug(f"Message enqueued: {message_wrapper.message_id}")
-            return message_wrapper.message_id
-
         except asyncio.QueueFull:
+            # The queue can become full after the optimistic check above.
+            # Remove the reservation made by _should_deduplicate so a later
+            # retry is not silently discarded as a duplicate.
+            self._forget_deduplication(message_wrapper)
             raise RuntimeError("Queue is full")
+        except asyncio.CancelledError:
+            self._forget_deduplication(message_wrapper)
+            raise
+        except Exception:
+            self._forget_deduplication(message_wrapper)
+            raise
+
+        self._stats.enqueue()
+        self.logger.debug(f"Message enqueued: {message_wrapper.message_id}")
+        return message_wrapper.message_id
 
     async def get(self, timeout: Optional[float] = None) -> Optional[MessageWrapper]:
         """获取消息"""
@@ -108,6 +118,19 @@ class SimpleMessageQueue:
         if not self._deduplication_cache:
             return False
 
+        content_hash = self._deduplication_key(wrapper)
+        if not content_hash:
+            return False
+        if content_hash in self._deduplication_cache:
+            return True
+
+        # 添加到缓存，并定期清理 + 限制大小避免内存泄漏
+        self._deduplication_cache.add(content_hash)
+        self._cleanup_deduplication_cache()
+        return False
+
+    @staticmethod
+    def _deduplication_key(wrapper: MessageWrapper) -> str:
         kwargs = getattr(wrapper.context, "kwargs", None)
         msg_id = str(getattr(kwargs, "msg_id", "") or "").strip()
         shop_id = str(getattr(kwargs, "shop_id", "") or "").strip()
@@ -130,14 +153,13 @@ class SimpleMessageQueue:
             )
             if part
         )
-        content_hash = hashlib.md5(dedup_source.encode("utf-8")).hexdigest()
-        if content_hash in self._deduplication_cache:
-            return True
+        return hashlib.md5(dedup_source.encode("utf-8")).hexdigest() if dedup_source else ""
 
-        # 添加到缓存，并定期清理 + 限制大小避免内存泄漏
-        self._deduplication_cache.add(content_hash)
-        self._cleanup_deduplication_cache()
-        return False
+    def _forget_deduplication(self, wrapper: MessageWrapper) -> None:
+        if self._deduplication_cache:
+            key = self._deduplication_key(wrapper)
+            if key:
+                self._deduplication_cache.discard(key)
 
     def _cleanup_deduplication_cache(self):
         """清理过期的去重缓存，限制最大条目数避免内存泄漏"""

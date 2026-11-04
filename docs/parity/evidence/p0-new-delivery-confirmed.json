@@ -1,0 +1,59 @@
+{
+  "at": 1793022973.19424,
+  "checks": [
+    {
+      "key_prefix": "c22a0a5ff026",
+      "source_summary": "你好，今晚客服在线",
+      "candidate_text": "在的，您想问哪款衣服？",
+      "ledger_state": "SENT",
+      "receipt_state": "SETTLED_SENT",
+      "created_at": 1793022838.94041,
+      "submitted_at": 1793022839.2769065,
+      "ledger_confirmed_at": 1793022844.8699222,
+      "submission_to_confirmation_seconds": 5.593,
+      "scope_verified": true,
+      "proof_status": "CONFIRMED",
+      "proof_reason": "RECEIPT_OFFICIAL_ANSWER_PRESENT",
+      "outgoing_id_present": true,
+      "outgoing_id_hash": "728b2bb7ade2d56b",
+      "original_attempt": {
+        "cached_snapshot": true,
+        "history_reads": 3,
+        "input_method": "owned_qt_enter_v1",
+        "matches": 1,
+        "observation_source": "official_pdd_history",
+        "outgoing_matches_fresh": true,
+        "status": "submitted",
+        "submitted_at": 1793022839198
+      }
+    },
+    {
+      "key_prefix": "5b7df4c0758f",
+      "source_summary": "<product URL, query redacted>",
+      "candidate_text": "这款您想了解哪方面？尺码、面料还是发货？",
+      "ledger_state": "SENT",
+      "receipt_state": "SETTLED_SENT",
+      "created_at": 1793022785.7498276,
+      "submitted_at": 1793022786.1319885,
+      "ledger_confirmed_at": 1793022793.97467,
+      "submission_to_confirmation_seconds": 7.843,
+      "scope_verified": true,
+      "proof_status": "CONFIRMED",
+      "proof_reason": "RECEIPT_OFFICIAL_ANSWER_PRESENT",
+      "outgoing_id_present": true,
+      "outgoing_id_hash": "41393e4780be7186",
+      "original_attempt": {
+        "cached_snapshot": true,
+        "history_reads": 3,
+        "input_method": "owned_qt_enter_v1",
+        "matches": 1,
+        "observation_source": "official_pdd_history",
+        "outgoing_matches_fresh": true,
+        "status": "submitted",
+        "submitted_at": 1793022786040
+      }
+    }
+  ],
+  "send_actions": 0,
+  "ledger_writes": 0
+}

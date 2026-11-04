@@ -1,0 +1,45 @@
+{
+  "captured_at": 1793018112.49779,
+  "platform_read_only": true,
+  "business_db_mode": "ro",
+  "ledger_updates": 0,
+  "send_actions": 0,
+  "message_key_hash_prefix": "bf97c98e02cf",
+  "submitted_at": 1793012395.784,
+  "unknown_recorded_at": 1793012408.1747947,
+  "submission_to_unknown_seconds": 12.391,
+  "original_attempt": {
+    "attempt_keys": [
+      "status",
+      "identity",
+      "baseline",
+      "text",
+      "input_method",
+      "cancel",
+      "submitted_at",
+      "history"
+    ],
+    "cached_official_id_present": true,
+    "cached_snapshot": true,
+    "cached_source": "official_pdd_history",
+    "history_busy": false,
+    "history_keys": [
+      "busy",
+      "reads",
+      "next_at",
+      "snapshot"
+    ],
+    "next_at": 1793012401402,
+    "present": true,
+    "reads": 3,
+    "status": "submitted",
+    "submitted_at": 1793012395784
+  },
+  "fresh_history_state": "READY",
+  "fresh_scope_valid": true,
+  "proof_status": "CONFIRMED",
+  "proof_reason": "RECEIPT_OFFICIAL_ANSWER_PRESENT",
+  "official_outgoing_id_present": true,
+  "outgoing_id_hash": "0ed757dd5588e51c",
+  "original_auto_send_attribution": "UNKNOWN_WITHOUT_SEND_ACK"
+}

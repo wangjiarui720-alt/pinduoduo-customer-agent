@@ -4,11 +4,12 @@ import asyncio
 from typing import Any, Dict, Optional
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, pyqtSignal as Signal, QTimer
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QVBoxLayout, QWidget, QLabel,
-                            QMessageBox, QDialog, QFormLayout)
+                            QMessageBox, QDialog, QFormLayout, QGridLayout)
 from PyQt6.QtGui import QFont, QPixmap, QPainter, QPainterPath
 from qfluentwidgets import (CardWidget, SubtitleLabel, CaptionLabel, BodyLabel,
                            PrimaryPushButton, PushButton, StrongBodyLabel,
-                           InfoBadge, ScrollArea, FluentIcon as FIF)
+                           InfoBadge, ScrollArea, FluentIcon as FIF,
+                           SwitchButton, TransparentToolButton, ToolButton)
 from database.db_manager import db_manager
 from Channel.pinduoduo.pdd_login import login_pdd
 from utils.logger_loguru import get_logger
@@ -90,70 +91,166 @@ class LoginThread(QThread):
 
 
 class AccountCard(CardWidget):
-    """账号卡片组件"""
-    
+    """账号卡片组件（竖版 · 玻璃科技质感）"""
+
     # 定义信号
-    edit_clicked = pyqtSignal(dict)  # 编辑按钮点击信号，传递账号信息
-    delete_clicked = pyqtSignal(dict)  # 删除按钮点击信号，传递账号信息
-    verify_clicked = pyqtSignal(dict)  # 验证按钮点击信号，传递账号信息
-    
+    edit_clicked = pyqtSignal(dict)
+    delete_clicked = pyqtSignal(dict)
+    verify_clicked = pyqtSignal(dict)
+    flags_changed = pyqtSignal(dict)
+
+    GLASS_QSS = """
+    AccountCard {
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+            stop:0 rgba(40, 60, 100, 0.28),
+            stop:1 rgba(20, 30, 60, 0.22));
+        border: 1px solid rgba(120, 160, 255, 0.22);
+        border-radius: 16px;
+    }
+    AccountCard:hover {
+        border: 1px solid rgba(120, 170, 255, 0.55);
+    }
+    """
+
     def __init__(self, account_data: dict, parent=None):
         super().__init__(parent)
         self.account_data = account_data
-        self.shop_id = account_data.get("shop_id", "")
+        self.shop_id = str(account_data.get("shop_id", ""))
         self.shop_name = account_data.get("shop_name", "")
         self.shop_logo = account_data.get("shop_logo")
         self.account_name = account_data.get("username", "")
         self.platform = account_data.get("channel_name", "")
         self.status = self.getStatusText(account_data.get("status", 0))
+        self.account_type = account_data.get("account_type") or "unknown"
+        self.auto_reply = account_data.get("auto_reply_enabled", True)
+        self.ai_enabled = account_data.get("ai_enabled", True)
+        self.setStyleSheet(self.GLASS_QSS)
         self.setupUI()
         self.connectSignals()
         self.loadLogo()
-    
-    def getStatusText(self, status_code: int) -> str:
-        """将状态码转换为文本"""
-        status_map = {
-            0: "休息",
-            1: "在线", 
-            3: "离线",
-            None: "未验证"
-        }
+
+    def getStatusText(self, status_code) -> str:
+        status_map = {0: "休息", 1: "在线", 3: "离线", None: "未验证"}
         return status_map.get(status_code, "未知")
-        
+
     def setupUI(self):
-        """设置卡片UI"""
-        # 设置卡片样式
-        self.setFixedHeight(120)
-        # 主布局
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(20, 15, 20, 15)
-        layout.setSpacing(20)
-        
-        # Logo
-        logo_widget = self.createLogoWidget()
-        
-        # 左侧信息区域
-        info_widget = self.createInfoWidget()
-        
-        # 右侧操作区域
-        self.action_widget = self.createActionWidget()
-        
-        # 添加到主布局
-        layout.addWidget(logo_widget)
-        layout.addWidget(info_widget, 1)
-        layout.addWidget(self.action_widget, 0)
-    
-    def createLogoWidget(self):
-        """创建Logo显示区域"""
+        self.setMinimumHeight(230)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+        layout.addWidget(self._createTopRow())
+        layout.addWidget(self._createRoleBadge())
+
+        name_label = StrongBodyLabel(self.shop_name or "未命名店铺")
+        name_label.setFont(QFont("Microsoft YaHei", 13, QFont.Weight.Bold))
+        name_label.setStyleSheet("color: #1B2938;")
+        name_label.setWordWrap(True)
+        layout.addWidget(name_label)
+
+        layout.addWidget(self._createMetaLine("登录名", self.account_name))
+        layout.addWidget(self._createMetaLine("店铺ID", self.shop_id))
+        layout.addWidget(self._createSwitchRow())
+        layout.addStretch()
+        layout.addWidget(self._createButtons())
+
+    def _createTopRow(self):
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(10)
+
         self.logo_label = QLabel()
-        self.logo_label.setFixedSize(65, 65)
+        self.logo_label.setFixedSize(56, 56)
         self.logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.logo_label.setStyleSheet("border-radius: 30px; border: 1px solid #e0e0e0; background-color: #f5f5f5;")
-        self.logo_label.setText("加载中...")
-        return self.logo_label
-    
+        self.logo_label.setStyleSheet(
+            "border-radius: 28px; border: 1px solid rgba(120,160,255,0.55);"
+            " background-color: rgba(255,255,255,0.35); color: #5a6b80;")
+        self.logo_label.setText("加载中")
+        self.logo_label.setWordWrap(True)
+
+        self.status_dot = QLabel()
+        self.status_dot.setFixedSize(12, 12)
+        color = {"在线": "#3fb950", "离线": "#f85149", "休息": "#58a6ff"}.get(self.status, "#d29922")
+        self.status_dot.setStyleSheet(f"background:{color}; border-radius:6px; border:none;")
+        self.status_text = CaptionLabel(self.status)
+        self.status_text.setStyleSheet("color: #5a6b80; border:none; background:transparent;")
+
+        h.addWidget(self.logo_label)
+        h.addStretch()
+        h.addWidget(self.status_dot)
+        h.addWidget(self.status_text)
+        return row
+
+    def _createRoleBadge(self):
+        text = {"main": "主账号", "sub": "子账号"}.get(self.account_type, "身份未知")
+        badge = QLabel(text)
+        is_sub = self.account_type == "sub"
+        bg = "rgba(210,153,34,0.18)" if is_sub else "rgba(63,185,80,0.16)"
+        bd = "rgba(210,153,34,0.45)" if is_sub else "rgba(63,185,80,0.4)"
+        fg = "#e3b341" if is_sub else "#7ee787"
+        badge.setStyleSheet(
+            f"background:{bg}; border:1px solid {bd}; color:{fg};"
+            " border-radius:9px; padding:2px 10px;")
+        badge.setFixedHeight(22)
+        badge.setMaximumWidth(90)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        return badge
+
+    def _createMetaLine(self, label, value):
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+        lab = CaptionLabel(label)
+        lab.setStyleSheet("color:#6b7c93; border:none; background:transparent;")
+        lab.setFixedWidth(48)
+        val = CaptionLabel(str(value) if value else "-")
+        val.setStyleSheet("color:#2c3e50; border:none; background:transparent;")
+        val.setWordWrap(True)
+        h.addWidget(lab)
+        h.addWidget(val, 1)
+        return row
+
+    def _createSwitchRow(self):
+        wrap = QWidget()
+        v = QVBoxLayout(wrap)
+        v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(6)
+
+        self.auto_reply_switch = SwitchButton()
+        self.auto_reply_switch.setChecked(bool(self.auto_reply))
+        self.ai_switch = SwitchButton()
+        self.ai_switch.setChecked(bool(self.ai_enabled))
+
+        for text, sw in (("自动回复", self.auto_reply_switch), ("AI 接待", self.ai_switch)):
+            r = QWidget()
+            rh = QHBoxLayout(r)
+            rh.setContentsMargins(0, 0, 0, 0)
+            lab = CaptionLabel(text)
+            lab.setStyleSheet("color:#2c3e50; border:none; background:transparent;")
+            rh.addWidget(lab)
+            rh.addStretch()
+            rh.addWidget(sw)
+            v.addWidget(r)
+        return wrap
+
+    def _createButtons(self):
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+        self.verify_btn = TransparentToolButton(FIF.SYNC)
+        self.edit_btn = TransparentToolButton(FIF.EDIT)
+        self.delete_btn = TransparentToolButton(FIF.DELETE)
+        for b, tip in ((self.verify_btn, "验证连接"), (self.edit_btn, "编辑"),
+                       (self.delete_btn, "删除")):
+            b.setToolTip(tip)
+            b.setFixedSize(38, 34)
+            h.addWidget(b)
+        h.addStretch()
+        return row
+
     def loadLogo(self):
-        """异步加载Logo"""
         if self.shop_logo:
             def _start():
                 self.logo_loader_thread = LogoLoaderThread(self.shop_logo)
@@ -164,161 +261,45 @@ class AccountCard(CardWidget):
             self.logo_label.setText("无Logo")
 
     def setLogo(self, pixmap: QPixmap):
-        """设置Logo"""
         if not pixmap.isNull():
-            self.logo_label.setPixmap(pixmap)
+            scaled = pixmap.scaled(56, 56, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                   Qt.TransformationMode.SmoothTransformation)
+            out = QPixmap(56, 56)
+            out.fill(Qt.GlobalColor.transparent)
+            p = QPainter(out)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            path = QPainterPath()
+            path.addEllipse(0, 0, 56, 56)
+            p.setClipPath(path)
+            p.drawPixmap(0, 0, scaled)
+            p.end()
+            self.logo_label.setPixmap(out)
         else:
             self.logo_label.setText("加载失败")
-        
-    def createInfoWidget(self):
-        """创建信息显示区域"""
-        info_widget = QWidget()
-        info_layout = QVBoxLayout(info_widget)
-        info_layout.setSpacing(8)
-        info_layout.setContentsMargins(0, 0, 0, 0)
 
-        # 第一行：店铺名称 + 平台标签 + 平台logo
-        first_row = QWidget()
-        first_row_layout = QHBoxLayout(first_row)
-        first_row_layout.setContentsMargins(0, 0, 0, 0)
-        first_row_layout.setSpacing(10)
-        
-        # 店铺名称
-        shop_name_label = StrongBodyLabel(self.shop_name)
-        shop_name_label.setFont(QFont("Microsoft YaHei", 14, QFont.Weight.Bold))
-        shop_name_label.setStyleSheet("color: #2c3e50;")
-        
-        # 平台标签
-        platform_badge = InfoBadge.info(self.platform, self)
-        platform_badge.setFont(QFont("Microsoft YaHei", 9))
-
-        first_row_layout.addWidget(shop_name_label)
-        first_row_layout.addWidget(platform_badge)
-        first_row_layout.addStretch()
-        
-
-        # 第二行：店铺ID
-        second_row = self.createInfoRow("店铺ID:", self.shop_id)
-        
-        # 第三行：账号名称
-        third_row = self.createInfoRow("账号:", self.account_name)
-        
-        # 添加到布局
-        info_layout.addWidget(first_row)
-        info_layout.addWidget(second_row)
-        info_layout.addWidget(third_row)
-        info_layout.addStretch()
-        
-        return info_widget
-    
-    def createInfoRow(self, label_text: str, value_text: str):
-        """创建信息行"""
-        row_widget = QWidget()
-        row_layout = QHBoxLayout(row_widget)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        row_layout.setSpacing(8)
-        
-        # 标签
-        label = CaptionLabel(label_text)
-        label.setStyleSheet("color: #7f8c8d; font-weight: 500;")
-        label.setFixedWidth(60)
-        
-        # 值
-        value = BodyLabel(value_text)
-        value.setStyleSheet("color: #34495e;")
-        
-        row_layout.addWidget(label)
-        row_layout.addWidget(value)
-        row_layout.addStretch()
-        
-        return row_widget
-    
-    def createActionWidget(self):
-        """创建操作区域"""
-        action_widget = QWidget()
-        action_layout = QVBoxLayout(action_widget)
-        action_layout.setContentsMargins(0, 0, 0, 0)
-        action_layout.setSpacing(10)
-        action_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        
-        # 状态标签
-        status_badge = self.createStatusBadge()
-        
-        # 操作按钮容器
-        buttons_widget = QWidget()
-        buttons_layout = QHBoxLayout(buttons_widget)
-        buttons_layout.setContentsMargins(0, 0, 0, 0)
-        buttons_layout.setSpacing(8)
-        
-        # 验证按钮
-        self.verify_btn = PushButton("验证")
-        self.verify_btn.setIcon(FIF.SYNC)
-        self.verify_btn.setFixedSize(100, 32)
-        
-        # 编辑按钮
-        self.edit_btn = PushButton("编辑")
-        self.edit_btn.setIcon(FIF.EDIT)
-        self.edit_btn.setFixedSize(100, 32)
-       
-        # 删除按钮
-        self.delete_btn = PushButton("删除")
-        self.delete_btn.setIcon(FIF.DELETE)
-        self.delete_btn.setFixedSize(100, 32)
-
-        buttons_layout.addWidget(self.verify_btn)
-        buttons_layout.addWidget(self.edit_btn)
-        buttons_layout.addWidget(self.delete_btn)
-        
-        # 添加到操作布局
-        action_layout.addWidget(status_badge, 0, Qt.AlignmentFlag.AlignRight)
-        action_layout.addWidget(buttons_widget)
-        action_layout.addStretch()
-        
-        return action_widget
-    
-    def createStatusBadge(self):
-        """创建状态标签"""
-        if self.status == "在线":
-            status_badge = InfoBadge.success("● 在线", self)
-        elif self.status == "离线":
-            status_badge = InfoBadge.error("● 离线", self)
-        elif self.status == "未验证":
-            status_badge = InfoBadge.warning("● 未验证", self)
-        elif self.status == "休息":
-            status_badge = InfoBadge.info("● 休息", self)
-        else:
-            status_badge = InfoBadge.info(f"● {self.status}", self)
-        
-        status_badge.setFont(QFont("Microsoft YaHei", 9, QFont.Weight.Bold))
-        return status_badge
-    
     def connectSignals(self):
-        """连接信号"""
         self.verify_btn.clicked.connect(lambda: self.verify_clicked.emit(self.account_data))
         self.edit_btn.clicked.connect(lambda: self.edit_clicked.emit(self.account_data))
         self.delete_btn.clicked.connect(lambda: self.delete_clicked.emit(self.account_data))
-    
+        self.auto_reply_switch.checkedChanged.connect(self._onFlagsChanged)
+        self.ai_switch.checkedChanged.connect(self._onFlagsChanged)
+
+    def _onFlagsChanged(self, *_):
+        self.account_data["auto_reply_enabled"] = self.auto_reply_switch.isChecked()
+        self.account_data["ai_enabled"] = self.ai_switch.isChecked()
+        self.flags_changed.emit(self.account_data)
+
     def setVerifyStatus(self, is_verifying: bool):
-        """设置验证状态"""
-        if is_verifying:
-            self.verify_btn.setText("验证中...")
-            self.verify_btn.setEnabled(False)
-        else:
-            self.verify_btn.setText("验证")
-            self.verify_btn.setEnabled(True)
-    
-    def updateStatus(self, new_status: int):
-        """更新账号状态"""
+        self.verify_btn.setEnabled(not is_verifying)
+
+    def updateStatus(self, new_status):
         self.account_data["status"] = new_status
         self.status = self.getStatusText(new_status)
-        
-        # 重新创建状态标签
-        old_badge = self.action_widget.layout().itemAt(0).widget()
-        if old_badge:
-            old_badge.deleteLater()
-            
-        new_badge = self.createStatusBadge()
-        self.action_widget.layout().insertWidget(0, new_badge, 0, Qt.AlignmentFlag.AlignRight)
+        color = {"在线": "#3fb950", "离线": "#f85149", "休息": "#58a6ff"}.get(self.status, "#d29922")
+        self.status_dot.setStyleSheet(f"background:{color}; border-radius:6px; border:none;")
+        self.status_text.setText(self.status)
+
+
 
 
 class UserManagerWidget(QFrame):
@@ -432,10 +413,13 @@ class UserManagerWidget(QFrame):
         
         # 账号列表容器
         self.accounts_container = QWidget()
-        self.accounts_layout = QVBoxLayout(self.accounts_container)
-        self.accounts_layout.setSpacing(15)  # 设置账号卡片之间的间距
-        self.accounts_layout.setContentsMargins(20, 20, 20, 20)  # 设置容器内边距
+        self.accounts_layout = QGridLayout(self.accounts_container)
+        self.accounts_layout.setSpacing(16)  # 卡片间距
+        self.accounts_layout.setContentsMargins(20, 20, 20, 20)  # 容器内边距
         self.accounts_layout.setAlignment(Qt.AlignmentFlag.AlignTop)  # 顶部对齐
+        # 4 列等宽
+        for col in range(4):
+            self.accounts_layout.setColumnStretch(col, 1)
         
         # 设置容器样式，去除边框
         self.accounts_container.setStyleSheet("""
@@ -483,7 +467,10 @@ class UserManagerWidget(QFrame):
                             "username": account["username"],
                             "password": account["password"],
                             "status": account["status"],
-                            "cookies": account.get("cookies")
+                            "cookies": account.get("cookies"),
+                            "account_type": account.get("account_type"),
+                            "auto_reply_enabled": account.get("auto_reply_enabled", True),
+                            "ai_enabled": account.get("ai_enabled", True),
                         }
                         self.accounts_data.append(account_data)
             
@@ -498,30 +485,41 @@ class UserManagerWidget(QFrame):
         """刷新账号列表"""
         # 清空现有卡片
         self.clearAccountList()
-        
-        # 添加账号卡片
-        for account_data in self.accounts_data:
+
+        # 添加账号卡片到 4 列网格
+        for index, account_data in enumerate(self.accounts_data):
             account_card = AccountCard(account_data)
-            
+            row, col = divmod(index, 4)
+            self.accounts_layout.addWidget(account_card, row, col)
+
             # 连接卡片信号
             account_card.verify_clicked.connect(self.onVerifyAccount)
             account_card.edit_clicked.connect(self.onEditAccount)
             account_card.delete_clicked.connect(self.onDeleteAccount)
-            
-            self.accounts_layout.addWidget(account_card)
-        
-        # 添加弹性空间
-        self.accounts_layout.addStretch()
-        
+            account_card.flags_changed.connect(self.onAccountFlagsChanged)
+
         # 更新统计信息
         self.updateStats()
-    
+
     def clearAccountList(self):
         """清空账号列表"""
         while self.accounts_layout.count():
             child = self.accounts_layout.takeAt(0)
             if child.widget():
                 child.widget().deleteLater()
+
+    def onAccountFlagsChanged(self, account_data: dict):
+        """卡片开关变化：回写数据库的自动回复 / AI 开关。"""
+        try:
+            db_manager.update_account_flags(
+                channel_name=account_data.get("channel_name", "pinduoduo"),
+                shop_id=str(account_data.get("shop_id", "")),
+                user_id=str(account_data.get("user_id", "")),
+                auto_reply_enabled=account_data.get("auto_reply_enabled"),
+                ai_enabled=account_data.get("ai_enabled"),
+            )
+        except Exception as e:
+            logger.warning(f"账号开关回写失败: {e}")
     
     def updateStats(self):
         """更新统计信息"""
@@ -534,6 +532,14 @@ class UserManagerWidget(QFrame):
     
     def onVerifyAccount(self, account_data: dict):
         """验证账号"""
+        if not account_data.get("password"):
+            from ui.shop_login import ShopLoginDialog
+            dialog = ShopLoginDialog(self, account=account_data)
+            dialog.verified.connect(self.onAddAccountLoginFinished)
+            self._shop_login_dialogs = getattr(self, "_shop_login_dialogs", []) + [dialog]
+            dialog.show()
+            dialog.open_browser()
+            return
         # 找到对应的账号卡片
         account_card = None
         for i in range(self.accounts_layout.count() - 1):  # -1 因为最后一个是stretch
@@ -604,19 +610,29 @@ class UserManagerWidget(QFrame):
         self.reloadAccounts()
 
     def onAddAccount(self):
-        """通过登录添加账号"""
-        dialog = AddAccountDialog(self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            account_info = dialog.getAccountInfo()
-            
-            # 禁用添加按钮，防止重复点击
-            self.add_btn.setEnabled(False)
-            self.add_btn.setText("添加中...")
+        """Add only a browser-verified real platform account."""
+        main = self.parentWidget()
+        while main is not None:
+            reception = getattr(main, "native_reception_view", None)
+            if reception is not None:
+                main.switchTo(reception)
+                reception.open_add_shop(platform="pinduoduo")
+                return
+            main = main.parentWidget()
+        from ui.shop_login import ShopLoginDialog
+        dialogs = getattr(self, "_shop_login_dialogs", [])
+        dialog = ShopLoginDialog(self)
+        dialog.verified.connect(self.onAddAccountLoginFinished)
+        dialogs.append(dialog)
+        self._shop_login_dialogs = dialogs
+        dialog.show()
+        dialog.open_browser()
 
-            # 创建并启动登录线程
-            self.add_account_thread = LoginThread(account_info)
-            self.add_account_thread.login_finished.connect(self.onAddAccountLoginFinished)
-            self.add_account_thread.start()
+    @staticmethod
+    def _bind_browser_result(result):
+        if result.get("browser_session_id"):
+            from core.shop_sessions import ShopSessionRegistry
+            ShopSessionRegistry().bind(result["browser_session_id"], result)
 
     def onAddAccountLoginFinished(self, result: Optional[Dict[str, Any]]):
         """处理添加账号时的登录结果"""
@@ -637,7 +653,11 @@ class UserManagerWidget(QFrame):
             # 1. 检查账号是否已存在
             existing_account = db_manager.get_account(channel_name, shop_id, user_id)
             if existing_account:
-                QMessageBox.information(self, "提示", f"账号 '{username}' 已存在于店铺 '{shop_name}' 中，无需重复添加。")
+                self._bind_browser_result(result)
+                if not db_manager.update_account_cookies(channel_name, shop_id, user_id, result.get("cookies")):
+                    raise RuntimeError("登录凭据保存失败，请重试核验")
+                QMessageBox.information(self, "提示", f"店铺 '{shop_name}' 的登录信息已更新。请在工作台接入会话。")
+                self.reloadAccounts()
                 return
 
             # 2. 检查店铺是否存在，不存在则添加
@@ -660,10 +680,14 @@ class UserManagerWidget(QFrame):
                 username=username,
                 password=result["password"],
                 user_id=result.get("user_id"),
-                cookies=result.get("cookies")
+                cookies=result.get("cookies"),
+                account_type=result.get("account_type"),
+                auto_reply_enabled=False,
+                ai_enabled=False,
             )
 
             if success:
+                self._bind_browser_result(result)
                 QMessageBox.information(self, "成功", f"账号 '{username}' 已成功添加到店铺 '{shop_name}'！")
                 self.reloadAccounts()
             else:

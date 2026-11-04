@@ -1,0 +1,152 @@
+{
+  "at": 1793022550.218733,
+  "pid": 22748,
+  "acceptance_phase": "PDD_RECEPTION_REQUESTED",
+  "background_probe": {
+    "elapsed_ms": 156,
+    "page_visible_before": false,
+    "widget_visible_after": false,
+    "page_visible_after": false,
+    "result": {
+      "route_ok": true,
+      "visibility": "visible"
+    },
+    "send_actions": 0
+  },
+  "same_build": true,
+  "stores": [
+    {
+      "alias": "shop-1",
+      "platform": "douyin",
+      "identity": "verified",
+      "fleet": {
+        "enabled": false,
+        "requested": false,
+        "ready": false,
+        "desired": false,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "OFF",
+        "reason": "NOT_ENABLED",
+        "recovery_phase": "OFF",
+        "recovery_reason": "OFF",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": false,
+        "ready": false,
+        "can_send": false,
+        "phase": "OFF",
+        "reason": "NOT_ENABLED",
+        "last_focus_rejection": null
+      },
+      "source_phase": "OFF",
+      "dispatch": null
+    },
+    {
+      "alias": "shop-2",
+      "platform": "douyin",
+      "identity": "verified",
+      "fleet": {
+        "enabled": false,
+        "requested": false,
+        "ready": false,
+        "desired": false,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "OFF",
+        "reason": "NOT_ENABLED",
+        "recovery_phase": "OFF",
+        "recovery_reason": "OFF",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": false,
+        "ready": false,
+        "can_send": false,
+        "phase": "OFF",
+        "reason": "NOT_ENABLED",
+        "last_focus_rejection": null
+      },
+      "source_phase": "OFF",
+      "dispatch": null
+    },
+    {
+      "alias": "shop-3",
+      "platform": "pinduoduo",
+      "identity": "verified",
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "OFF",
+        "recovery_reason": "OFF",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "EXISTING_CONTROLLER_OWNS_REPLY",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_pdd_native_delivery_v1",
+        "delivery_origin": "pdd_native_delivery",
+        "pending_replies": {
+          "phase": "SOURCE_MANAGED",
+          "can_send": false
+        },
+        "dispatch_diagnostics": {
+          "transitions": [
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "SKIPPED",
+              "previous": "HANDOFF"
+            }
+          ]
+        }
+      },
+      "source_phase": "ACTIVE",
+      "dispatch": null
+    }
+  ],
+  "ledger_counts": {
+    "ANSWER_PRESENT": 1,
+    "BASELINE": 381,
+    "CANCELLED": 5,
+    "DRAFT_REVIEW": 17,
+    "SENT": 73,
+    "SENT_UNVERIFIED": 10,
+    "SKIPPED": 6
+  },
+  "original_new_message_status": "SENT_UNVERIFIED"
+}

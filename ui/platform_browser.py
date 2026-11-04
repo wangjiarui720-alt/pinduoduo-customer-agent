@@ -1,0 +1,601 @@
+"""A platform's real top-level webpage in an isolated persistent browser.
+
+No iframe, copied DOM, platform cards, message sender, or CDP discovery. The
+platform owns login, conversations, uploads, orders, and work-order UI.
+"""
+from pathlib import Path
+import math
+from PyQt6.QtCore import QEvent, QUrl, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QDialog, QFileDialog, QApplication
+from core.reception_routes import ReceptionHandoff, reception_page_kind, reception_page_message
+
+
+_PAGE_WIDTH_SCRIPT = """(()=>{try{const root=document.documentElement;
+if(!root)return null;const body=document.body;
+let width=Math.max(root.scrollWidth,body?body.scrollWidth:0),current=body;
+const fullViewport=node=>{const css=getComputedStyle(node),box=node.getBoundingClientRect();
+return node.getClientRects().length>0&&css.display!=="none"&&
+css.visibility!=="hidden"&&css.visibility!=="collapse"&&
+css.position!=="fixed"&&css.position!=="absolute"&&
+Math.abs(box.left)<=2&&Math.abs(box.top)<=2&&
+Math.abs(box.width-root.clientWidth)<=2&&Math.abs(box.height-window.innerHeight)<=2;};
+// Only follow an unambiguous full-viewport shell. Its own overflow can be
+// hidden by html/body; columns, message lists and card contents stay unvisited.
+for(let depth=0;current&&depth<8;depth++){
+const children=current.children;if(children.length>64)break;
+let next=null,ambiguous=false;
+for(let index=0;index<children.length;index++)if(fullViewport(children[index])){
+if(next){ambiguous=true;break;}next=children[index];}
+if(ambiguous||!next)break;
+if(Number.isFinite(next.scrollWidth))width=Math.max(width,next.scrollWidth);
+current=next;}
+return {scroll_width:width,
+client_width:root.clientWidth,inner_width:window.innerWidth};}catch(_){return null;}})()"""
+_ZOOM_EPSILON = 0.001
+
+
+def initial_reception_url(session):
+    # Real PDD verification: an anonymous chat request redirects to login;
+    # revisiting its login URL can remain there even with a reusable profile.
+    # Start at chat so the platform decides whether authentication is needed.
+    # Douyin instead leaves anonymous chat requests on an expired-session
+    # shell, so it must start at its official login URL. Neither route nor
+    # profile-directory presence certifies authentication.
+    # A user-remembered panel (千牛/视频号) beats both: that is the only page
+    # we know actually contains the chat workspace for those console-style
+    # platforms, and the saved profile decides whether login is still needed.
+    if session.get("custom_chat_url"):
+        return session["custom_chat_url"]
+    # 淘宝/天猫同拼多多：直接开聊天面板，未登录时由页面自己跳登录页，
+    # 登录完成后才能回到聊天页；先开 login.taobao.com 会停在淘宝首页。
+    if session.get("platform") == "pinduoduo":
+        return session["entry_url"]
+    # 淘宝/天猫的 H5 智能客服页在没有 Cookie 时只渲染空壳，也不会自己跳登录，
+    # 所以必须先去 login.taobao.com 拿登录态；登录完成后由观察器自动拉回聊天页。
+    return session.get("login_url") or session["entry_url"]
+
+
+class PlatformBrowser(QWidget):
+    page_state = pyqtSignal(str, str)
+    # Synchronous, internal URL observation; never logged or exported.
+    location_observed = pyqtSignal(str)
+    avatar_ready = pyqtSignal(str, str)  # session_id, avatar_url
+    page_title = pyqtSignal(str)
+    page_zoom_changed = pyqtSignal(float)
+
+    def __init__(self, session, parent=None):
+        super().__init__(parent)
+        from PyQt6.QtWebEngineCore import QWebEngineProfile, QWebEnginePage, QWebEngineSettings
+        from PyQt6.QtWebEngineWidgets import QWebEngineView
+        if not QApplication.instance().arguments():
+            # Chromium requires an argv[0]; an empty QApplication([]) test
+            # harness causes a native fail-fast in Qt 6.9 on Windows.
+            raise RuntimeError("接待内核需要有效的应用启动参数")
+        self.session = dict(session)
+        self._initial_url = initial_reception_url(session)
+        self._popups = []
+        self._popup_pages = {}
+        self._popup_loading = {}
+        self._popup_login_pages = set()
+        self._disposed = False
+        self._page_loading = False
+        self.current_route_kind = "other"
+        self._handoff = ReceptionHandoff(self.session)
+        self.profile = QWebEngineProfile("reception-" + session["session_id"])
+        self.profile.setPersistentStoragePath(session["profile_dir"])
+        self.profile.setCachePath(session["cache_dir"])
+        self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
+        self.profile.setHttpAcceptLanguage("zh-CN,zh;q=0.9,en;q=0.8")
+        self.profile.downloadRequested.connect(self._download)
+        owner = self
+
+        class PlatformPage(QWebEnginePage):
+            def createWindow(page, window_type):
+                # Popup logins and order-detail windows retain this shop's profile.
+                dialog = QDialog(owner.window())
+                dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+                dialog.setWindowFlag(Qt.WindowType.Tool, True)  # 不显示在任务栏
+                dialog.setWindowTitle("平台窗口 · " + session["display_name"])
+                dialog.resize(1000, 740)
+                layout = QVBoxLayout(dialog)
+                layout.setContentsMargins(0, 0, 0, 0)
+                view = QWebEngineView(dialog)
+                popup_page = PlatformPage(owner.profile, view)
+                view.setPage(popup_page)
+                layout.addWidget(view)
+                popup_page.windowCloseRequested.connect(dialog.close)
+                owner._popups.append(dialog)
+                owner._popup_pages[popup_page] = (dialog, view)
+                owner._popup_loading[popup_page] = False
+                owner._inherit_popup_login_intent(page, popup_page)
+                view.loadStarted.connect(lambda: owner._popup_load_started(popup_page))
+                view.loadFinished.connect(lambda ok: owner._popup_load_finished(popup_page, ok))
+                popup_page.urlChanged.connect(lambda url: owner._popup_url_changed(popup_page, url))
+                dialog.destroyed.connect(lambda: owner._forget_popup(dialog))
+                dialog.show()
+                return popup_page
+
+            def acceptNavigationRequest(page, url, navigation_type, is_main_frame):
+                if url.scheme().lower() in {"https", "http", "about", "blob", "data"}:
+                    return True
+                # External application schemes only follow the user's own link
+                # action. Automatic redirects never launch a system application.
+                if navigation_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
+                    QDesktopServices.openUrl(url)
+                return False
+
+        self.view = QWebEngineView(self)
+        self._page = PlatformPage(self.profile, self.view)
+        self.view.setPage(self._page)
+        self.view.settings().setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
+        # 拦截网页通知，不让 Chromium 弹出通知窗口出现在任务栏
+        try:
+            self._page.setNotificationPresenter(lambda notification: notification.close())
+        except Exception:
+            pass
+        self._page.fullScreenRequested.connect(self._fullscreen)
+        self.view.loadStarted.connect(self._load_started)
+        self.view.loadFinished.connect(self._load_finished)
+        self.view.urlChanged.connect(self._url_changed)
+        self.view.renderProcessTerminated.connect(lambda *_: self.page_state.emit("error", "平台页面进程已退出，请刷新重试"))
+        self.view.titleChanged.connect(self.page_title)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.view)
+        self._zoom_mode, self._zoom_factor = None, 1.0
+        self._zoom_min_css_width, self._zoom_location = None, None
+        self._zoom_generation, self._zoom_request = 0, 0
+        self._zoom_timer = QTimer(self)
+        self._zoom_timer.setSingleShot(True)
+        self._zoom_timer.timeout.connect(self._refresh_page_zoom)
+        self.view.installEventFilter(self)
+        self._watch_page_zoom(self._page)
+
+    def page_zoom_mode(self):
+        return self._zoom_mode
+
+    def page_zoom_factor(self):
+        return self._zoom_factor
+
+    def set_page_zoom(self, mode):
+        if mode is not None and (type(mode) not in (int, float)
+                or not 0.5 <= mode <= 1.5 or not math.isfinite(mode)):
+            raise ValueError("page_zoom_mode_invalid")
+        if self._disposed:
+            return False
+        self._zoom_mode = None if mode is None else float(mode)
+        self._zoom_request += 1  # Even auto -> manual -> auto invalidates old reads.
+        self._zoom_timer.stop()
+        if self._zoom_mode is not None:
+            self._apply_page_zoom(self._zoom_mode)
+        else:
+            self._schedule_page_zoom()
+        return True
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "view", None) and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            PlatformBrowser._schedule_page_zoom(self)
+        return super().eventFilter(watched, event)
+
+    def _watch_page_zoom(self, page):
+        if getattr(self, "_zoom_timer", None) is None:
+            return
+        page.contentsSizeChanged.connect(lambda *_: self._page_content_size_changed(page))
+
+    def _page_content_size_changed(self, page):
+        try:
+            if not self._disposed and page is self._page and self.view.page() is page:
+                self._schedule_page_zoom()
+        except RuntimeError:
+            pass
+
+    def _schedule_page_zoom(self, *, reset=False, location=None):
+        # View events can occur during construction/destruction.
+        timer = getattr(self, "_zoom_timer", None)
+        if timer is None or self._disposed:
+            return
+        if location is not None and location != self._zoom_location:
+            self._zoom_location, reset = location, True
+        self._zoom_request += 1
+        if reset:
+            self._zoom_generation += 1
+            self._zoom_min_css_width = None
+        timer.start(120)
+
+    def _apply_page_zoom(self, factor):
+        if self._disposed:
+            return
+        try:
+            current = self.view.zoomFactor()
+            if abs(current - factor) > _ZOOM_EPSILON:
+                self.view.setZoomFactor(factor)
+            if not self._disposed and abs(self._zoom_factor - factor) > _ZOOM_EPSILON:
+                self._zoom_factor = factor
+                self.page_zoom_changed.emit(factor)
+        except RuntimeError:
+            pass  # A deleted view cannot change a new page or emit telemetry.
+
+    def _refresh_page_zoom(self):
+        if self._disposed:
+            return
+        if self._zoom_mode is not None:
+            self._apply_page_zoom(self._zoom_mode)
+            return
+        if self._page_loading:
+            return
+        try:
+            page, width, factor = self.view.page(), self.view.width(), self.view.zoomFactor()
+            if page is not self._page or width <= 0:
+                return
+            self._zoom_request += 1
+            request, generation, mode = self._zoom_request, self._zoom_generation, self._zoom_mode
+            page.runJavaScript(_PAGE_WIDTH_SCRIPT, lambda raw: self._page_width_received(
+                page, generation, request, mode, width, factor, raw))
+        except RuntimeError:
+            return
+
+    def _page_width_received(self, page, generation, request, mode, width, factor, raw):
+        try:
+            if (self._disposed or self._page_loading or page is not self._page or self.view.page() is not page
+                    or generation != self._zoom_generation or request != self._zoom_request
+                    or mode != self._zoom_mode or mode is not None or width != self.view.width()
+                    or abs(factor - self.view.zoomFactor()) > _ZOOM_EPSILON):
+                return
+            if (type(raw) is not dict or set(raw) != {"scroll_width", "client_width", "inner_width"}
+                    or any(type(raw[k]) not in (int, float) or not 0 < raw[k] <= 10000000
+                        or not math.isfinite(raw[k]) for k in raw)
+                    or raw["scroll_width"] < raw["client_width"]):
+                return
+            if (self._disposed or page is not self._page or generation != self._zoom_generation
+                    or request != self._zoom_request or self._zoom_mode is not None):
+                return
+            if raw["scroll_width"] > raw["client_width"] + 2:
+                # Only actual overflow establishes a CSS requirement. At a
+                # reduced zoom scrollWidth otherwise just grows with viewport.
+                self._zoom_min_css_width = raw["scroll_width"]
+            minimum = self._zoom_min_css_width
+            available = width * min(raw["client_width"], raw["inner_width"]) / raw["inner_width"]
+            desired = 1.0 if minimum is None else max(0.5, min(1.0, available / minimum))
+            self._apply_page_zoom(desired)
+        except RuntimeError:
+            return
+
+    def adopt_chat_url(self, url):
+        """把当前页记为这个店铺的接待入口；传空串恢复平台默认入口。
+
+        千牛/视频号这类工作台没有固定的客服页 URL，只能记住用户实际走到的位置。
+        这只影响"打开去哪一页"，不代表登录成功。
+        """
+        if type(url) is not str or (url and not url.startswith("https://")):
+            return False
+        if url:
+            entry = url
+        else:
+            from core.embedded_sessions import PLATFORMS
+            entry = (PLATFORMS.get(self.session.get("platform")) or {}).get("entry_url") or self.session["entry_url"]
+        for target in (self.session, self._handoff.session):
+            target["custom_chat_url"] = url
+            target["entry_url"] = entry
+        self.current_route_kind = reception_page_kind(self.session, entry)
+        return True
+
+    def open(self):
+        if self.view.url().isEmpty():
+            self.view.load(QUrl(self._initial_url))
+
+    def login(self):
+        self._handoff.reset()
+        self.view.load(QUrl(self.session.get("login_url", self.session["entry_url"])))
+
+    def open_workbench(self):
+        # Opening chat may first redirect to login. Keep one automatic
+        # post-login handoff available, bounded to this explicit user action.
+        self._handoff.reset()
+        self.view.load(QUrl(self.session["entry_url"]))
+
+    def _load_started(self):
+        if self._disposed:
+            return
+        self._page_loading = True
+        PlatformBrowser._schedule_page_zoom(self, reset=True)
+        self._handoff.cancel(self._page)
+        self.current_route_kind = reception_page_kind(self.session, self.view.url().toString())
+        self.page_state.emit("loading", "正在加载平台页面…")
+
+    def _url_changed(self, url):
+        if not self._disposed:
+            # pushState/replaceState routes do not emit loadFinished.
+            self._observe_main_location(url.toString())
+
+    def _load_finished(self, ok):
+        if self._disposed:
+            return
+        self._page_loading = False
+        self.current_route_kind = reception_page_kind(self.session, self.view.url().toString())
+        if not ok:
+            self._handoff.cancel(self._page)
+            self.page_state.emit("error", "平台页面加载失败，请检查网络后刷新")
+            return
+        self._observe_main_location(self.view.url().toString())
+        # 提取店铺头像
+        QTimer.singleShot(1500, self._extract_shop_avatar)
+
+    def _extract_shop_avatar(self, attempt=0):
+        if self._disposed or self._page_loading:
+            return
+        page = self.view.page()
+        if page is None:
+            return
+        import json as _json
+        name = str(self.session.get("display_name") or "")
+        platform = str(self.session.get("platform") or "")
+        script = """(()=>{
+            // 只认同平台 CDN 上的图，避免把别家店铺或买家头像当成本店 logo。
+            const PLAT = %s, NAME = %s;
+            const HOSTS = PLAT === 'pinduoduo'
+                ? ['pddpic.com', 'yangkeduo.com', 'pinduoduo.com']
+                : ['douyinpic.com', 'byteimg.com', 'jinritemai.com', 'snssdk.com',
+                   'douyin.com', 'ecombdimg.com'];
+            const src = el => el && (el.currentSrc || el.src) || '';
+            const okUrl = u => typeof u === 'string' && /^https?:/i.test(u);
+            const hostOk = u => HOSTS.some(h => u.indexOf(h) >= 0);
+            // 商品主图和资质图的尺寸直接写在 URL 里，比 naturalWidth 可靠：
+            // background-image 拿不到 naturalWidth，懒加载图片的 naturalWidth 是 0。
+            // 实测样例 ..._www1095-1095 / ..._www800-800 / ...s:750.image / qualification-sign。
+            const urlSize = u => {
+                if (u.indexOf('qualification-sign') >= 0) return 9999;
+                const m = u.match(/[_-]www(\\d+)-(\\d+)/) || u.match(/s:(\\d+)\\.image/) ||
+                          u.match(/[_-](\\d+)x(\\d+)/);
+                return m ? parseInt(m[1], 10) : 0;
+            };
+            // 会话区、商品区、订单区里的图都不是店铺 logo。
+            // 抖音的商品主图就挂在 ecombdimg.com 上，只靠域名分不开。
+            const inBlock = el => !!(el && el.closest(
+                '[class*="conversation"],[class*="session"],[class*="chat-list"],' +
+                '[class*="chatList"],[class*="message-list"],[class*="goods"],' +
+                '[class*="product"],[class*="commodity"],[class*="sku"],' +
+                '[class*="item-card"],[class*="trade"],[class*="order"]'));
+            // 店铺 logo 是小尺寸方图；商品主图实测为 800x800 / 1095x1095。
+            const sizeOk = el => {
+                const w = el.naturalWidth || 0, h = el.naturalHeight || 0;
+                if (!w || !h) return true;
+                if (w < 24 || h < 24 || w > 512 || h > 512) return false;
+                const r = w / h;
+                return r >= 0.75 && r <= 1.33;
+            };
+            const usable = (el, needHost) => {
+                const u = src(el);
+                if (!okUrl(u)) return false;
+                if (needHost && !hostOk(u)) return false;
+                if (urlSize(u) > 512) return false;   // 商品主图 / 资质图
+                if (inBlock(el) || !sizeOk(el)) return false;
+                return true;
+            };
+            const near = (name, needHost) => {
+                if (!name) return null;
+                const nodes = Array.from(document.querySelectorAll('body *')).filter(
+                    el => el.children.length === 0 && (el.textContent || '').trim() === name);
+                for (const node of nodes) {
+                    let box = node;
+                    for (let i = 0; i < 5 && box; i++) {
+                        for (const img of box.querySelectorAll('img')) {
+                            if (usable(img, needHost)) return src(img);
+                        }
+                        box = box.parentElement;
+                    }
+                }
+                return null;
+            };
+            // 1) 以店铺名为锚点：同区块里的头像就是本店 logo
+            let found = near(NAME, true);
+            if (found) return found;
+            // 2) 平台各自的店铺信息选择器
+            const SELECTORS = PLAT === 'pinduoduo'
+                ? ['[class*="shopInfo"] img', '[class*="shop-info"] img', '[class*="shopHeader"] img',
+                   '[class*="mall"] img[class*="logo"]', 'img[class*="logo"]', 'img[src*="logo"]']
+                : ['img[class*="avatar"]', '.shop-avatar img', '.header-avatar img', 'img[alt*="店铺"]'];
+            for (const sel of SELECTORS) {
+                for (const el of document.querySelectorAll(sel)) {
+                    if (usable(el, true)) return src(el);
+                }
+            }
+            // 3) 有些头像用 CSS background-image，同样只认平台 CDN
+            for (const el of document.querySelectorAll('[style*="background"], [class*="avatar"], [class*="logo"]')) {
+                if (inBlock(el)) continue;
+                const bg = window.getComputedStyle(el).backgroundImage || '';
+                const m = bg.match(/url\\(["']?(https?:\\/\\/[^"')]+)/);
+                if (m && hostOk(m[1]) && urlSize(m[1]) <= 512) return m[1];
+            }
+            // 4) 名称锚点 + 平台 CDN 再兜底一次；仍找不到就交给文字头像，
+            //    绝不拿非平台 CDN 的图（那通常是买家、客服头像或商品图）。
+            return near(NAME, true);
+        })()""" % (_json.dumps(platform), _json.dumps(name, ensure_ascii=False))
+        page.runJavaScript(script, lambda url: self._on_avatar_extracted(url, attempt))
+
+    def run_page_script(self, script, callback=None):
+        """在店铺页面里执行只读脚本（结构探测/诊断用），不改页面也不注入任何内容。"""
+        if self._disposed or self._page_loading:
+            return False
+        try:
+            page = self.view.page()
+            if page is not self._page:
+                return False
+            page.runJavaScript(script, callback if callback is not None else (lambda _raw: None))
+            return True
+        except RuntimeError:
+            return False
+
+    def _on_avatar_extracted(self, url, attempt=0):
+        if self._disposed:
+            return
+        if not url:
+            # 店铺信息可能还没渲染出来：退避重试三次，而不是抓页面上第一张方图。
+            if attempt < 3:
+                QTimer.singleShot(2500 * (attempt + 1),
+                                  lambda: self._extract_shop_avatar(attempt + 1))
+            return
+        if not hasattr(self, 'session'):
+            return
+        self.session['_avatar_url'] = url
+        self.avatar_ready.emit(self.session.get('session_id', ''), url)
+
+    def _observe_main_location(self, current):
+        # Preserve the URL from this navigation event even if view.url() has
+        # already advanced or re-entered. Revoke page-bound work before any
+        # other page-state handling can observe the new location.
+        signal = getattr(self, "location_observed", None)
+        emit = getattr(signal, "emit", None)
+        if callable(emit):
+            emit(current if type(current) is str else "")
+        PlatformBrowser._schedule_page_zoom(self, location=current)
+        self.current_route_kind = reception_page_kind(self.session, current)
+        self.page_state.emit("loading" if self._page_loading else "ready",
+                             reception_page_message(self.session, current))
+        operation = self._handoff.observe(current, self._page, allow_handoff=not self._page_loading)
+        if operation:
+            self.page_state.emit("loading", "店铺后台过渡页 · 正在尝试进入客服聊天页…")
+            QTimer.singleShot(1200, lambda: self._finish_chat_handoff(operation))
+        # 淘宝/天猫登录成功后浏览器落在「我的淘宝」或淘宝首页，这里直接拉回
+        # 千牛工作台；只做一次，之后尊重用户自己的导航。不能依赖「先看到登录页」，
+        # 因为 Cookie 有效时根本不会经过 login.taobao.com。
+        if (self.session.get("platform") in ("taobao", "tmall")
+                and not getattr(self, "_login_return_done", False)):
+            if current.startswith(("https://i.taobao.com", "https://www.taobao.com",
+                                   "https://taobao.com", "https://login.taobao.com")):
+                target = str(self.session.get("entry_url") or "")
+                if "login.taobao.com" not in current and target:
+                    self._login_return_done = True
+                    self.page_state.emit("loading", "登录完成 · 正在进入千牛工作台…")
+                    QTimer.singleShot(1500, lambda: self.view.load(QUrl(target)))
+
+    def _finish_chat_handoff(self, operation):
+        if self._disposed:
+            return
+        if operation.source is self._page:
+            view, loading = self.view, self._page_loading
+        else:
+            popup = self._popup_pages.get(operation.source)
+            if not popup:
+                return
+            view, loading = popup[1], self._popup_loading.get(operation.source, False)
+        if loading:
+            self._handoff.cancel(operation.source)
+            return  # loadFinished will observe the final route again.
+        target = self._handoff.claim(operation, view.url().toString())
+        if target:
+            view.load(QUrl(target))
+
+    def _popup_load_started(self, page):
+        if page in self._popup_pages:
+            self._popup_loading[page] = True
+            self._handoff.cancel(page)
+
+    def _inherit_popup_login_intent(self, creator, popup):
+        # SSO can return directly to the merchant homepage without visiting
+        # our known login URL inside the popup. Only a login-page creator
+        # transfers this intent; order windows opened from chat stay ordinary.
+        if reception_page_kind(self.session, creator.url().toString()) == "login":
+            self._popup_login_pages.add(popup)
+
+    def _popup_load_finished(self, page, ok):
+        if page not in self._popup_pages or self._disposed:
+            return
+        self._popup_loading[page] = False
+        if ok:
+            self._popup_url_changed(page, page.url())
+        else:
+            self._handoff.cancel(page)
+
+    def _popup_url_changed(self, page, url):
+        if page not in self._popup_pages or self._disposed:
+            return
+        current = url.toString()
+        kind = reception_page_kind(self.session, current)
+        if kind == "chat_url":
+            self._handoff.cancel(page)
+            # Transfer the existing page, retaining this shop's profile and
+            # in-page state. Re-loading its URL would lose transient state.
+            QTimer.singleShot(0, lambda: self._promote_popup_page(page))
+            return
+        if kind == "login":
+            self._popup_login_pages.add(page)
+        operation = self._handoff.observe(current, page, allow_handoff=(
+            page in self._popup_login_pages and not self._popup_loading.get(page, False)))
+        if operation:
+            QTimer.singleShot(1200, lambda: self._finish_chat_handoff(operation))
+
+    def _promote_popup_page(self, page):
+        if self._disposed or page not in self._popup_pages:
+            return
+        if reception_page_kind(self.session, page.url().toString()) != "chat_url":
+            return
+        dialog, popup_view = self._popup_pages.pop(page)
+        loading = self._popup_loading.pop(page, False)
+        self._popup_login_pages.discard(page)
+        self._handoff.cancel()
+        old_page = self._page
+        # Move ownership before deleting the popup. Both pages were created
+        # with the same QWebEngineProfile; no credentials are copied.
+        page.setParent(self.view)
+        self._page = page
+        self._page_loading = loading
+        self.view.setPage(page)
+        PlatformBrowser._watch_page_zoom(self, page)
+        PlatformBrowser._schedule_page_zoom(self, reset=True)
+        page.fullScreenRequested.connect(self._fullscreen)
+        old_page.deleteLater()
+        dialog.close()
+        self.page_title.emit(page.title())
+        self._observe_main_location(page.url().toString())
+
+    def reload(self):
+        self.view.reload()
+
+    def selected_text(self):
+        return self.view.selectedText()
+
+    def _forget_popup(self, dialog):
+        if dialog in self._popups:
+            self._popups.remove(dialog)
+        for page, (popup_dialog, _) in list(self._popup_pages.items()):
+            if popup_dialog is dialog:
+                self._popup_pages.pop(page, None)
+                self._popup_loading.pop(page, None)
+                self._popup_login_pages.discard(page)
+                self._handoff.cancel(page)
+
+    def _download(self, request):
+        # The operator chooses where an export from the native platform goes.
+        name, _ = QFileDialog.getSaveFileName(self, "保存平台文件", request.suggestedFileName())
+        if not name:
+            request.cancel()
+            return
+        path = Path(name)
+        request.setDownloadDirectory(str(path.parent))
+        request.setDownloadFileName(path.name)
+        request.accept()
+
+    def _fullscreen(self, request):
+        request.accept()
+        if request.toggleOn():
+            self.window().showFullScreen()
+        else:
+            self.window().showNormal()
+
+    def dispose(self):
+        if self._disposed:
+            return
+        self._disposed = True
+        self._zoom_request += 1
+        self._zoom_timer.stop()
+        self._handoff.cancel()
+        from PyQt6 import sip
+        for dialog in list(self._popups):
+            if not sip.isdeleted(dialog):
+                sip.delete(dialog)
+        self.view.stop()
+        # Deterministic order matters at last-window exit: deferred deletion
+        # may otherwise stop before Chromium has flushed the persistent profile.
+        sip.delete(self.view)  # owns the main page; popup pages are gone above
+        sip.delete(self.profile)

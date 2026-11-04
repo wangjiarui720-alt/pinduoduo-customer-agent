@@ -230,7 +230,8 @@ class DatabaseManager:
             return True
 
     # ==================== 账号相关操作 ====================
-    def add_account(self, channel_name: str, shop_id: str, user_id: str, username: str, password: str, cookies: str = None) -> bool:
+    def add_account(self, channel_name: str, shop_id: str, user_id: str, username: str, password: str, cookies: str = None,
+                    account_type: str = None, auto_reply_enabled: bool = True, ai_enabled: bool = True) -> bool:
         """添加账号"""
         with self.session_scope() as session:
             channel = self._get_channel(session, channel_name)
@@ -245,16 +246,21 @@ class DatabaseManager:
             if existing:
                 self.logger.warning(f"账号 {username} 已存在于店铺 {shop_id}")
                 return False
+            # 主/子账号：显式传入优先，否则按 username 是否含 “:” 推断
+            inferred_type = account_type or ("sub" if ":" in username else "main")
             account = Account(
                 shop_id=shop.id,
                 user_id=user_id,
                 username=username,
                 password=password,
                 cookies=cookies,
-                status=None
+                status=None,
+                account_type=inferred_type,
+                auto_reply_enabled=bool(auto_reply_enabled),
+                ai_enabled=bool(ai_enabled),
             )
             session.add(account)
-            self.logger.info(f"成功添加账号: {username} 到店铺 {shop_id}")
+            self.logger.info(f"成功添加账号: {username} 到店铺 {shop_id} (类型: {inferred_type})")
             return True
 
     def get_account(self, channel_name: str, shop_id: str, user_id: str) -> Optional[Dict[str, Any]]:
@@ -279,7 +285,10 @@ class DatabaseManager:
                 'username': account.username,
                 'password': account.password,
                 'cookies': account.cookies,
-                'status': account.status
+                'status': account.status,
+                'account_type': account.account_type,
+                'auto_reply_enabled': account.auto_reply_enabled,
+                'ai_enabled': account.ai_enabled,
             }
 
     def update_account_info(self, channel_name: str, shop_id: str, user_id: str, username: Optional[str] = None, password: Optional[str] = None, cookies: Optional[str] = None, status: Optional[int] = None) -> bool:
@@ -326,7 +335,11 @@ class DatabaseManager:
                     'username': account.username,
                     'password': account.password,
                     'cookies': account.cookies,
-                    'status': account.status
+                    'status': account.status,
+                    'account_type': account.account_type,
+                    'auto_reply_enabled': account.auto_reply_enabled,
+                    'ai_enabled': account.ai_enabled,
+                    'last_active_at': account.last_active_at,
                 }
                 for account in accounts
             ]
@@ -354,6 +367,9 @@ class DatabaseManager:
                     'shop_name': shop.shop_name,
                     'shop_logo': shop.shop_logo,
                     'username': account.username,
+                    'account_type': account.account_type,
+                    'auto_reply_enabled': account.auto_reply_enabled,
+                    'ai_enabled': account.ai_enabled,
                     'password': account.password,
                     'status': account.status,
                     'user_id': account.user_id,
@@ -376,6 +392,33 @@ class DatabaseManager:
                 return False
             account.status = status
             return True
+
+    def update_account_flags(self, channel_name: str, shop_id: str, user_id: str,
+                             *, auto_reply_enabled: bool = None, ai_enabled: bool = None,
+                             touch_activity: bool = False) -> bool:
+        """更新账号的自动回复 / AI 开关，可同时刷新最后活跃时间。"""
+        from datetime import datetime
+        with self.session_scope() as session:
+            channel = self._get_channel(session, channel_name)
+            if not channel:
+                return False
+            shop = self._get_shop(session, channel, shop_id)
+            if not shop:
+                return False
+            account = self._get_account_by_user_id(session, shop, user_id)
+            if not account:
+                return False
+            if auto_reply_enabled is not None:
+                account.auto_reply_enabled = bool(auto_reply_enabled)
+            if ai_enabled is not None:
+                account.ai_enabled = bool(ai_enabled)
+            if touch_activity:
+                account.last_active_at = datetime.now()
+            return True
+
+    def touch_account_activity(self, channel_name: str, shop_id: str, user_id: str) -> bool:
+        """刷新账号最后活跃时间。"""
+        return self.update_account_flags(channel_name, shop_id, user_id, touch_activity=True)
 
     def update_account_cookies(self, channel_name: str, shop_id: str, user_id: str, cookies: str) -> bool:
         """更新账号cookies"""

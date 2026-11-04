@@ -152,7 +152,86 @@ python scripts/install_playwright.py
 
 ---
 
-### 4. version_info.txt - 版本信息配置
+### 4. verify_delivery.py - 交付自检
+
+**功能描述：**
+一条命令确认这台机器能不能把应用跑起来。只读检查，不修改任何数据。
+
+**检查项：**
+- Python 版本（>= 3.11）与关键第三方依赖可导入
+- `config.json` 是否存在、顶层配置是否齐全、`llm.api_key` 是否已填
+- 数据库与核心表是否就绪，各店知识规模、人工待办数量
+- 商品知识空壳数量（只有名称/价格的条目不会被当作事实注入）
+- Playwright chromium 是否可用（登录刷新与商品知识同步依赖它）
+
+**使用方法：**
+
+```bash
+python -X utf8 scripts/verify_delivery.py
+```
+
+输出形如：
+
+```text
+[PASS] Python 版本   3.11.9
+[PASS] 依赖导入        10 个关键包可用
+[PASS] 配置文件        7 个顶层配置齐全
+[PASS] 模型密钥        已配置
+[PASS] 数据库         channel_shop.db | 店铺 21 | 启用案例 1423 | 人工待办 0
+[PASS] 商品知识        按店: shop10=10, shop15=370
+[WARN] 商品知识空壳      250 条只有名称/价格，不会被当作事实注入
+[PASS] Playwright  chromium: chrome-win64
+```
+
+存在 `FAIL` 时退出码为 1，可直接接入交付验收脚本；`WARN` 不阻断。
+
+---
+
+### 5. extract_product_knowledge.py - 商品知识批量提取
+
+**功能描述：**
+从拼多多商家后台（mms）批量抓取商品属性与规格库存，用 LLM 压缩成客服知识（FAQ 结构）写入 `product_knowledge`。用于店铺商品知识为空、或需要刷新时。
+
+**原理：**
+- 用 `accounts` 表的 cookies 在独立 Playwright 上下文登录 mms（不碰应用会话）
+- 商品列表页提取 goods_id → 详情页读 DOM（页面自己生成 anti-content，无需逆向接口）
+- 详情页就绪判定：含「商品属性」或「规格与库存」（卖家常不填属性栏）
+- LLM 输出固定的 FAQ 格式（`## 分节` + `问法：/答案：`），与 `KnowledgeService._rank_product_faq_content` 的切片结构对齐
+
+**使用方法：**
+
+```bash
+# 列出待处理商品（dry run）
+python -X utf8 scripts/extract_product_knowledge.py 21 --dry
+
+# 提取该店最多 20 个商品的知识（跳过已有）
+python -X utf8 scripts/extract_product_knowledge.py 21
+
+# 提取 50 个
+python -X utf8 scripts/extract_product_knowledge.py 21 50
+
+# 忽略已有知识，全部重抓
+python -X utf8 scripts/extract_product_knowledge.py 21 50 --all
+```
+
+**参数：**
+- `shop_db_id`（必填）：店铺内部 ID（`accounts.shop_id` / `shops` 表的 shop_id 列）
+- `max_goods`（可选，默认 20）：本次最多处理多少个商品
+- `--dry`：只列出待处理 goods_id，不抓取
+- `--all`：忽略已有知识，全部重抓
+
+**输出：**
+- 写入 `product_knowledge` 表（`extracted_content` 为 FAQ 结构）
+- 运行报告：`runtime/product_knowledge_extract_<店ID>_<时间>.json`
+- Playwright 会话目录：`runtime/_pw_kb_profile_<店ID>/`
+
+**注意：**
+- cookies 过期时脚本会直接报「会话失效」，需先在应用内重新登录该店铺
+- 单个商品约 30~60 秒（含页面加载与 LLM 调用），请勿在应用重启期间运行
+
+---
+
+### 6. version_info.txt - 版本信息配置
 
 **功能描述：**
 Windows 可执行文件的版本信息配置文件，用于 PyInstaller 打包。

@@ -1,0 +1,454 @@
+{
+  "captured_at": "2026-10-28T21:34:46.684793+08:00",
+  "application_pid": 31536,
+  "cdp_port": 59881,
+  "message": {
+    "inbound_id": "1880298917264387",
+    "outbound_id": "1880300129084420",
+    "official_outbound": true,
+    "same_conversation": true,
+    "outbound_count_after_trigger": 1,
+    "ledger_key": "ecdb7640f666c16139a2351341c2252f3d57d67f87f667fbce75e0c94a17ba0e",
+    "ledger_status": "SENT",
+    "ledger_updated_at": 1793193952.8808427,
+    "ledger_local_time": "2026-10-28T21:25:52.880843"
+  },
+  "causality_boundary": "Reply completed at 21:25:52 before empty-sender JS patch at 21:29:28. Demonstrates restart recovery, not live exercise of new fallback.",
+  "empty_sender_observation": {
+    "before_patch": {
+      "sender_empty": true,
+      "security_sender_matches_canonical_buyer": true,
+      "official_conversation_and_shop_match": true
+    },
+    "after_reply": {
+      "sender_empty": false,
+      "security_sender_matches_canonical_buyer": true
+    }
+  },
+  "remaining_candidate": {
+    "store_alias": "shop-3",
+    "message_id": "1880299339817036",
+    "content_kind": "image_placeholder",
+    "type": 1000,
+    "later_kind": "platform_timeout_notice",
+    "reply_confirmed": false
+  },
+  "stores": [
+    {
+      "alias": "shop-1",
+      "identity": "verified",
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "ACTIVE",
+        "recovery_reason": "BACKEND_READY",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "EXISTING_CONTROLLER_OWNS_REPLY",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_sdk_delivery_v3",
+        "delivery_origin": "sdk_message_receive",
+        "pending_replies": {
+          "phase": "READY",
+          "can_send": false,
+          "candidate_count": 0,
+          "queued_total": 3,
+          "read_count": 50,
+          "blocked_count": 0,
+          "scanned_count": 21,
+          "total_count": 21,
+          "skipped": {
+            "latest_unverified": 0,
+            "system_tail_unverified": 0,
+            "message_unverified": 0,
+            "history_unverified": 0,
+            "conversation_unverified": 0,
+            "history_limit": 0,
+            "not_buyer": 3,
+            "unsupported_type": 0,
+            "inactive": 18,
+            "message_ambiguous": 0
+          },
+          "diagnostics": []
+        },
+        "dispatch_diagnostics": {
+          "transitions": [
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            }
+          ]
+        }
+      },
+      "decision": {
+        "can_send": false,
+        "last_status": "SENT",
+        "last_reason": "platform_confirmed",
+        "jve_mode": "advisory",
+        "jve_blocks_send": false,
+        "last_candidate_verdict": {
+          "available": true,
+          "intent": "aftersale",
+          "intent_conf": 0.89,
+          "auto": 0.08,
+          "anger": 0.1,
+          "refund_risk": 0.93
+        }
+      }
+    },
+    {
+      "alias": "shop-3",
+      "identity": "verified",
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "ACTIVE",
+        "recovery_reason": "BACKEND_READY",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "FOCUS_SUPERSEDED_OR_REJECTED",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_sdk_delivery_v3",
+        "delivery_origin": "sdk_message_receive",
+        "pending_replies": {
+          "phase": "READY",
+          "can_send": false,
+          "candidate_count": 1,
+          "queued_total": 2,
+          "read_count": 52,
+          "blocked_count": 0,
+          "scanned_count": 21,
+          "total_count": 21,
+          "skipped": {
+            "latest_unverified": 0,
+            "system_tail_unverified": 0,
+            "message_unverified": 0,
+            "history_unverified": 0,
+            "conversation_unverified": 0,
+            "history_limit": 0,
+            "not_buyer": 0,
+            "unsupported_type": 0,
+            "inactive": 20,
+            "message_ambiguous": 0
+          },
+          "diagnostics": []
+        },
+        "dispatch_diagnostics": {
+          "transitions": [
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "QUEUED",
+              "previous": null
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "HANDOFF",
+              "previous": "FOCUS"
+            },
+            {
+              "status": "COMPLETED",
+              "previous": "HANDOFF"
+            },
+            {
+              "status": "FOCUS",
+              "previous": "QUEUED"
+            },
+            {
+              "status": "SUPERSEDED",
+              "previous": "FOCUS"
+            }
+          ]
+        }
+      },
+      "decision": {
+        "can_send": false,
+        "last_status": "SENT",
+        "last_reason": "platform_confirmed",
+        "jve_mode": "advisory",
+        "jve_blocks_send": false,
+        "last_candidate_verdict": {
+          "available": true,
+          "intent": "aftersale",
+          "intent_conf": 0.46,
+          "auto": 0.52,
+          "anger": 0.73,
+          "refund_risk": 0.92
+        }
+      }
+    },
+    {
+      "alias": "shop-10",
+      "identity": "verified",
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "ACTIVE",
+        "recovery_reason": "BACKEND_READY",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "BASELINE_READY",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_sdk_delivery_v3",
+        "delivery_origin": "sdk_message_receive",
+        "pending_replies": {
+          "phase": "READY",
+          "can_send": false,
+          "candidate_count": 0,
+          "queued_total": 0,
+          "read_count": 49,
+          "blocked_count": 0,
+          "scanned_count": 21,
+          "total_count": 21,
+          "skipped": {
+            "latest_unverified": 0,
+            "system_tail_unverified": 0,
+            "message_unverified": 0,
+            "history_unverified": 0,
+            "conversation_unverified": 0,
+            "history_limit": 0,
+            "not_buyer": 0,
+            "unsupported_type": 0,
+            "inactive": 21,
+            "message_ambiguous": 0
+          },
+          "diagnostics": []
+        },
+        "dispatch_diagnostics": {
+          "transitions": []
+        }
+      },
+      "decision": null
+    },
+    {
+      "alias": "shop-11",
+      "identity": "verified",
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "ACTIVE",
+        "recovery_reason": "BACKEND_READY",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "BASELINE_READY",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_sdk_delivery_v3",
+        "delivery_origin": "sdk_message_receive",
+        "pending_replies": {
+          "phase": "READY",
+          "can_send": false,
+          "candidate_count": 0,
+          "queued_total": 0,
+          "read_count": 50,
+          "blocked_count": 0,
+          "scanned_count": 21,
+          "total_count": 21,
+          "skipped": {
+            "latest_unverified": 0,
+            "system_tail_unverified": 0,
+            "message_unverified": 0,
+            "history_unverified": 0,
+            "conversation_unverified": 0,
+            "history_limit": 0,
+            "not_buyer": 0,
+            "unsupported_type": 0,
+            "inactive": 21,
+            "message_ambiguous": 0
+          },
+          "diagnostics": []
+        },
+        "dispatch_diagnostics": {
+          "transitions": []
+        }
+      },
+      "decision": null
+    },
+    {
+      "alias": "shop-12",
+      "identity": "verified",
+      "fleet": {
+        "enabled": true,
+        "requested": true,
+        "ready": true,
+        "desired": true,
+        "reconnecting": false,
+        "stop_unverified": false,
+        "dispatch_pending": false,
+        "can_send": false,
+        "retry_count": 0,
+        "phase": "RUNNING",
+        "reason": "BACKEND_READY",
+        "recovery_phase": "ACTIVE",
+        "recovery_reason": "BACKEND_READY",
+        "retry_in_seconds": 0
+      },
+      "runtime": {
+        "enabled": true,
+        "ready": true,
+        "in_flight": false,
+        "source_started": true,
+        "focus_pending": false,
+        "can_send": false,
+        "queued": 0,
+        "phase": "RUNNING",
+        "reason": "BASELINE_READY",
+        "last_focus_rejection": null,
+        "delivery_contract": "owned_store_sdk_delivery_v3",
+        "delivery_origin": "sdk_message_receive",
+        "pending_replies": {
+          "phase": "READY",
+          "can_send": false,
+          "candidate_count": 0,
+          "queued_total": 0,
+          "read_count": 52,
+          "blocked_count": 0,
+          "scanned_count": 21,
+          "total_count": 21,
+          "skipped": {
+            "latest_unverified": 0,
+            "system_tail_unverified": 0,
+            "message_unverified": 0,
+            "history_unverified": 0,
+            "conversation_unverified": 0,
+            "history_limit": 0,
+            "not_buyer": 0,
+            "unsupported_type": 0,
+            "inactive": 21,
+            "message_ambiguous": 0
+          },
+          "diagnostics": []
+        },
+        "dispatch_diagnostics": {
+          "transitions": []
+        }
+      },
+      "decision": null
+    }
+  ],
+  "source_hashes": {
+    "core/reception_douyin_pending.js": "c69a12c3607a851d136c268e87b0d91a8b4faf7f042046423abab1014aaf021c",
+    "core/reception_douyin_target.js": "9491ca9aa90c7a3049e993b53d666fbef9937e0a7e7d129f47593eecc264e95b",
+    "ui/reception_store_focus.py": "32afab3355512615ff85242643728e410d9847a8ddefc6e80281edf55bdcf61b"
+  }
+}

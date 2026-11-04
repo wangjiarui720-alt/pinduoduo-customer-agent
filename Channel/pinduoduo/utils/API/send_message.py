@@ -1,5 +1,6 @@
 from ..base_request import BaseRequest
 from typing import Dict, Any
+import requests
 
 
 class SendMessage(BaseRequest):
@@ -10,6 +11,51 @@ class SendMessage(BaseRequest):
         if not hasattr(self, 'account_name'):
             self.logger.error(f"无法在数据库中找到账户: shop_id={shop_id}, user_id={user_id}")
             raise ValueError("找不到指定的账户信息")
+
+    def send_text_ticket(self, recipient_uid, message_content, *, is_current=None):
+        """Submit once with normal account authentication and retain its ticket.
+
+        This strict opt-in path does not use BaseRequest's retry/relogin loop.
+        A successful HTTP response is submission evidence only; an independent
+        server history read must confirm its exact official message ID.
+        """
+        request_id = self.generate_request_id()
+        ticket = {"request_id": request_id, "raw": None,
+                  "operator_name": self.account_name, "shop_id": self.shop_id,
+                  "user_id": self.user_id, "buyer_id": recipient_uid}
+        if (not isinstance(self.cookies, dict) or not self.cookies
+                or not isinstance(self.account_name, str) or not self.account_name.strip()
+                or self.account_name == "未知账号"):
+            return ticket
+        payload = {
+            "data": {
+                "cmd": "send_message", "request_id": request_id,
+                "message": {
+                    "to": {"role": "user", "uid": recipient_uid},
+                    "from": {"role": "mall_cs"},
+                    "content": message_content, "msg_id": None, "type": 0,
+                    "is_aut": 0, "manual_reply": 1,
+                },
+            },
+            "client": "WEB",
+        }
+        try:
+            if callable(is_current) and is_current() is not True:
+                ticket["not_submitted"] = True
+                return ticket
+            response = requests.post(
+                "https://mms.pinduoduo.com/plateau/chat/send_message",
+                json=payload, headers=self._merge_headers(), cookies=self.cookies,
+                timeout=(2.0, 5.0), allow_redirects=False,
+            )
+            if response.status_code == 200:
+                raw = response.json()
+                ticket["raw"] = raw if isinstance(raw, dict) else None
+        except Exception:
+            # Never log the payload, credentials, customer content or raw body.
+            # An exception may follow server acceptance, so never retry it.
+            pass
+        return ticket
 
     def send_text(self, recipient_uid, message_content):
         """

@@ -1,0 +1,725 @@
+"""Contract tests for the embedded-page Pinduoduo ingress reader.
+
+Mirrors tests/test_reception_douyin_native_ingress.py: the reader is executed
+in a Node sandbox with a mocked window/document and the returned contract is
+asserted exactly (header keys, bool fields, statuses, event identity and
+sequence rules, diagnostics whitelist, no private-string leakage).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+READER = ROOT / "core" / "reception_pinduoduo_native_ingress.js"
+
+_HEADER = {
+    "schema_version", "platform", "source", "delivery_contract", "action", "status",
+    "owner_token", "document_epoch", "private_payload", "readonly", "text_exported",
+    "can_send", "account_verified", "source_verified", "document_matches", "active",
+    "subscription_installed", "handle_verified", "unsubscribe_called", "cleanup_verified",
+    "start_acknowledged", "loaded_id_exclusion_verified", "loaded_id_count",
+    "registration_cut", "last_sequence", "pending_count", "events", "diagnostics",
+    "cleanup_reason",
+}
+_BOOLS = {"private_payload", "readonly", "text_exported", "can_send", "account_verified",
+          "source_verified", "document_matches", "active", "subscription_installed",
+          "handle_verified", "unsubscribe_called", "cleanup_verified",
+          "start_acknowledged", "loaded_id_exclusion_verified"}
+_EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq"}
+_STATUSES = {"READY", "STARTED", "ACTIVE", "STOPPED", "EXPIRED", "BLOCKED", "ERROR"}
+_DIAG_PREFIX = "INGRESS_"
+_TOKEN = "a" * 32
+
+_HARNESS = r"""
+const fs = require('fs');
+const readerSrc = fs.readFileSync(process.argv[2], 'utf8');
+const scenario = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+
+function makeTextNode(text){ return { textContent: text }; }
+function makeItem(random, text){
+  return {
+    nodeType: 1,
+    _attrs: {'data-random': random},
+    _text: text || '',
+    getAttribute(k){ return Object.prototype.hasOwnProperty.call(this._attrs, k) ? this._attrs[k] : null; },
+    querySelector(sel){
+      if (sel === '.chat-message-content') return this._text !== null ? { textContent: this._text } : null;
+      return null;
+    },
+  };
+}
+function makeList(items){ return { nodeType: 1, children: items, _items: items,
+  querySelectorAll(sel){ return sel === '.chat-item-box' ? this._items : []; } }; }
+
+const domGroups = (scenario.dom && scenario.dom.length) ? (Array.isArray(scenario.dom[0]) ? scenario.dom : [scenario.dom]) : [];
+const lists = domGroups.map(group => makeList(group.map(it => makeItem(it.random, it.text || ''))));
+function currentItems(){ return lists.reduce((acc, l) => acc.concat(l._items), []); }
+
+const observers = [];
+function MutationObserverStub(cb){ this.cb = cb; this.disconnected = false; observers.push(this); }
+MutationObserverStub.prototype.observe = function(el, opts){ this._opts = opts; };
+MutationObserverStub.prototype.disconnect = function(){ this.disconnected = true; };
+
+const store = { state: { chatList: scenario.chatList || [] } };
+const documentMock = {
+  querySelectorAll(sel){
+    if (sel === '.chat-list') return lists;
+    if (sel === '.chat-item-box') return currentItems();
+    return [];
+  },
+  querySelector(sel){
+    if (sel === '#app') return { __vue__: { $store: store } };
+    return null;
+  },
+};
+const windowMock = {
+  performance: { timeOrigin: scenario.epoch || '1' },
+  location: { protocol: scenario.route.protocol, hostname: scenario.route.hostname,
+    pathname: scenario.route.pathname, href: 'https://' + scenario.route.hostname + scenario.route.pathname + '#/' },
+  global_mall_id: scenario.globals.mall_id,
+  uid: scenario.globals.uid,
+  MutationObserver: MutationObserverStub,
+  document: documentMock,
+  setTimeout, clearTimeout, AbortController,
+};
+global.window = windowMock;
+global.document = documentMock;
+
+const fn = eval('(' + readerSrc + ')');
+const account = scenario.account || {
+  schema_version: 1, platform: 'pinduoduo', account_identity_verified: true,
+  identity: { shop_id: String(scenario.globals.mall_id), operator_id: String(scenario.globals.uid) },
+  account_state: { login_expired: false, network_error: false }, account_diagnostics: [],
+};
+const cfg = scenario.cfg;
+const results = [];
+let clock=1700000000000;
+Date.now=()=>clock;
+const historyRequests = [];
+let history = scenario.history || {};
+const heldReads = [];
+const settle = async () => { for(let i=0;i<12;i++)await Promise.resolve(); };
+windowMock.fetch = (url, options) => {
+  const body=JSON.parse(options.body),buyer=body.data.list.with.id;
+  if(url!=='/plateau/chat/list')throw new Error('unexpected endpoint');
+  historyRequests.push({url,method:options.method,credentials:options.credentials,redirect:options.redirect,
+    cache:options.cache,body,aborted:()=>options.signal.aborted});
+  const settings=JSON.parse(JSON.stringify(history));
+  if((settings.rejectBuyers||[]).includes(buyer))settings.reject=true;
+  const current=store.state.chatList.find(r=>String(r.userInfo.uid)===buyer);
+  const lm=current&&current.lastMessage;
+  const row=lm?{...lm,from:{role:'user',...lm.from},to:{role:'mall_cs',uid:cfg.shopId,mall_id:cfg.shopId}}:null;
+  const rows=settings.rows!==undefined?settings.rows:(row?[row]:[]);
+  const raw={success:settings.success!==undefined?settings.success:true,
+    error_code:settings.errorCode===undefined?1000000:settings.errorCode,
+    result:{response:'list',result:'ok',request_id:settings.requestMismatch?'wrong':body.data.request_id,messages:rows}};
+  if(settings.risk)raw.risk_info='PRIVATE_RISK';
+  const response={status:settings.httpStatus||200,json:async()=>raw};
+  if(settings.hold)return new Promise((resolve,reject)=>{
+    heldReads.push(()=>resolve(response));
+    options.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true});
+  });
+  return settings.reject?Promise.reject(new Error('synthetic read failure')):Promise.resolve(response);
+};
+(async()=>{for (const step of scenario.steps) {
+  if(step.advanceMs)clock+=step.advanceMs;
+  if(step.history!==undefined)history=step.history;
+  if(step.account!==undefined)Object.assign(account,step.account);
+  if(step.epoch!==undefined)windowMock.performance.timeOrigin=step.epoch;
+  if(step.ownerToken!==undefined)cfg.ownerToken=step.ownerToken;
+  if(step.legacySlot){
+    const slot=windowMock.__duoduo_pdd_native_ingress_v1__;
+    for(const key of ['histories','historyReads','historyRequestId','historyControllers','historyCursor'])delete slot[key];
+  }
+  if (step.chatList !== undefined) store.state.chatList = step.chatList;
+  for (const m of (step.mutate || [])) {
+    if (m.add) {
+      const item = makeItem(m.add.random, m.add.text || '');
+      if (lists.length) lists[0]._items.push(item);
+      const last = observers.length ? observers[observers.length - 1] : null;
+      if (last && !last.disconnected) last.cb([{ type: 'childList', addedNodes: [item] }]);
+    } else if (m.attrs) {
+      const target = currentItems().find(it => it._attrs['data-random'] === m.attrs.random) || null;
+      if (target) {
+        target._attrs['data-random'] = m.attrs.newRandom;
+        target._text = m.attrs.text || '';
+        const last = observers.length ? observers[observers.length - 1] : null;
+        if (last && !last.disconnected) last.cb([{ type: 'attributes', target: target, attributeName: 'data-random' }]);
+      }
+    }
+  }
+  if(step.advanceAfterMutationMs)clock+=step.advanceAfterMutationMs;
+  if(step.resolveHistory)while(heldReads.length)heldReads.shift()();
+  await settle();
+  const out = fn(step.action, cfg, () => account);
+  results.push({ step: step.action, out: out,
+    requests:historyRequests.map(r=>({...r,aborted:r.aborted()})) });
+  await settle();
+}
+process.stdout.write(JSON.stringify(results));
+})().catch(e=>{process.stderr.write(String(e.stack||e));process.exitCode=1;});
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is required for the ingress harness")
+class PinduoduoIngressContractTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.mkdtemp(prefix="pdd_ingress_")
+        cls._harness = Path(cls._tmp) / "pdd_ingress_harness.js"
+        cls._harness.write_text(_HARNESS, encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+    def _run(self, scenario):
+        scenario_path = Path(self._tmp) / ("scenario_%d.json" % id(scenario))
+        scenario_path.write_text(json.dumps(scenario), encoding="utf-8")
+        proc = subprocess.run(
+            [shutil.which("node"), str(self._harness), str(READER), str(scenario_path)],
+            capture_output=True, text=True, timeout=30)
+        if proc.returncode != 0:
+            self.fail("node harness failed: %s" % proc.stderr[:2000])
+        return json.loads(proc.stdout)
+
+    def _assert_contract(self, raw):
+        self.assertEqual(set(raw.keys()), _HEADER, "header keys")
+        for key in _BOOLS:
+            self.assertIs(type(raw[key]), bool, "bool field %s" % key)
+        self.assertIn(raw["status"], _STATUSES)
+        self.assertIs(type(raw["owner_token"]), str)
+        self.assertIs(type(raw["document_epoch"]), str)
+        self.assertIs(type(raw["loaded_id_count"]), int)
+        # registration_cut is null on preflight (mirrors the douyin reader and
+        # the Python preflight gate) and an int once a run is acknowledged.
+        if raw["action"] == "preflight":
+            self.assertIsNone(raw["registration_cut"])
+        else:
+            self.assertIs(type(raw["registration_cut"]), int)
+        self.assertIs(type(raw["last_sequence"]), int)
+        self.assertIs(type(raw["pending_count"]), int)
+        self.assertIsInstance(raw["events"], list)
+        self.assertIsInstance(raw["diagnostics"], list)
+        for diag in raw["diagnostics"]:
+            self.assertTrue(diag.startswith(_DIAG_PREFIX), "diagnostic whitelist: %s" % diag)
+        for event in raw["events"]:
+            self.assertEqual(set(event.keys()), _EVENT_KEYS, "event keys")
+            for key in ("shop_id", "buyer_id", "conversation_id", "message_id"):
+                value = event[key]
+                self.assertIs(type(value), str)
+                self.assertTrue(value and value == value.strip() and len(value) <= 256
+                                and not any(ord(c) < 32 for c in value), "identifier %s=%r" % (key, value))
+            self.assertIs(type(event["seq"]), int)
+            self.assertGreater(event["seq"], raw["registration_cut"])
+            self.assertLessEqual(event["seq"], raw["last_sequence"])
+        blob = json.dumps(raw, ensure_ascii=True)
+        self.assertNotIn("PRIVATE_", blob)
+        self.assertNotIn("global_uid", blob)
+
+    def _base_scenario(self):
+        return {
+            "route": {"protocol": "https:", "hostname": "mms.pinduoduo.com",
+                      "pathname": "/chat-merchant/index.html"},
+            "globals": {"mall_id": 348438542, "uid": 185083077},
+            "epoch": "1",
+            "cfg": {"shopId": "348438542", "operatorId": "185083077",
+                    "ownerToken": _TOKEN, "documentEpoch": "1", "durationMs": 30000},
+            "dom": [{"random": "9268985832-0-reply", "text": "你好"},
+                    {"random": "5113171232-2-unRead", "text": "在吗"},
+                    {"random": "9965225826-0-reply", "text": "嗯嗯"}],
+            "chatList": [
+                {"userInfo": {"uid": "5113171232"},
+                 "lastMessage": {"type": 0, "from": {"uid": "5113171232"}, "msg_id": "1792891325316",
+                                 "content": "在吗"}},
+                {"userInfo": {"uid": "9268985832"},
+                 "lastMessage": {"type": 0, "from": {"uid": "348438542"}, "msg_id": "1792903664377",
+                                 "content": "你好"}},
+            ],
+            "steps": [{"action": "preflight"}],
+        }
+
+    def test_preflight_ready(self):
+        results = self._run(self._base_scenario())
+        raw = results[0]["out"]
+        self._assert_contract(raw)
+        self.assertEqual(raw["status"], "READY")
+        self.assertTrue(raw["account_verified"])
+        self.assertTrue(raw["source_verified"])
+        self.assertTrue(raw["document_matches"])
+        self.assertEqual(raw["events"], [])
+        self.assertEqual(raw["diagnostics"], [])
+        self.assertEqual(raw["cleanup_reason"], "none")
+        self.assertFalse(raw["subscription_installed"])
+        # The preflight result must not carry a registration cut: the Python
+        # side rejects any non-None registration_cut on preflight
+        # (reception_store_source._received preflight gate), and the douyin
+        # reader's preflight also returns null here.
+        self.assertIsNone(raw["registration_cut"])
+
+    def test_preflight_route_rejected(self):
+        scenario = self._base_scenario()
+        scenario["route"]["hostname"] = "other.pinduoduo.com"
+        raw = self._run(scenario)[0]["out"]
+        self._assert_contract(raw)
+        self.assertEqual(raw["status"], "BLOCKED")
+        self.assertIn("INGRESS_ROUTE_UNVERIFIED", raw["diagnostics"])
+
+    def test_preflight_account_rejected(self):
+        scenario = self._base_scenario()
+        scenario["account"] = {
+            "schema_version": 1, "platform": "pinduoduo", "account_identity_verified": True,
+            "identity": {"shop_id": "999", "operator_id": "999"}, "account_diagnostics": []}
+        raw = self._run(scenario)[0]["out"]
+        self._assert_contract(raw)
+        self.assertEqual(raw["status"], "BLOCKED")
+        self.assertIn("INGRESS_ACCOUNT_UNVERIFIED", raw["diagnostics"])
+
+    def test_preflight_source_missing(self):
+        scenario = self._base_scenario()
+        scenario["dom"] = []
+        raw = self._run(scenario)[0]["out"]
+        self._assert_contract(raw)
+        self.assertEqual(raw["status"], "BLOCKED")
+        self.assertIn("INGRESS_SOURCE_UNVERIFIED", raw["diagnostics"])
+
+    def test_start_baseline_excludes_existing(self):
+        scenario = self._base_scenario()
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}]
+        raw, polled = (result["out"] for result in self._run(scenario))
+        self._assert_contract(raw)
+        self._assert_contract(polled)
+        self.assertEqual(raw["status"], "STARTED")
+        self.assertTrue(raw["account_verified"])
+        self.assertTrue(raw["source_verified"])
+        self.assertTrue(raw["start_acknowledged"])
+        self.assertTrue(raw["loaded_id_exclusion_verified"])
+        self.assertTrue(raw["handle_verified"])
+        # Existing DOM rows form the exclusion baseline, not emitted sequences.
+        self.assertEqual(raw["registration_cut"], raw["last_sequence"])
+        self.assertEqual(raw["events"], [])
+        self.assertEqual(polled["status"], "ACTIVE")
+        self.assertEqual(polled["events"], [])
+        self.assertEqual(polled["registration_cut"], raw["registration_cut"])
+
+    def test_poll_reports_new_buyer_message(self):
+        scenario = self._base_scenario()
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "poll"},
+            {"action": "poll",
+             "chatList": [
+                 {"userInfo": {"uid": "5113171232"},
+                  "lastMessage": {"type": 0, "from": {"uid": "5113171232"}, "msg_id": "1792891329000",
+                                  "content": "在吗？能便宜吗"}},
+                 {"userInfo": {"uid": "9268985832"},
+                  "lastMessage": {"type": 0, "from": {"uid": "348438542"}, "msg_id": "1792903664377",
+                                  "content": "你好"}},
+             ],
+             "mutate": [{"add": {"random": "5113171232-3-unRead", "text": "在吗？能便宜吗"}}]},
+            {"action": "poll"},
+        ]
+        results = self._run(scenario)
+        for result in results:
+            self._assert_contract(result["out"])
+        start, empty, delivered, empty2 = (r["out"] for r in results)
+        self.assertEqual(start["status"], "STARTED")
+        self.assertEqual(empty["status"], "ACTIVE")
+        self.assertEqual(empty["events"], [])
+        self.assertEqual(delivered["status"], "ACTIVE")
+        self.assertEqual(len(delivered["events"]), 1)
+        event = delivered["events"][0]
+        self.assertEqual(event["conversation_id"], "5113171232")
+        self.assertEqual(event["buyer_id"], "5113171232")
+        self.assertEqual(event["message_id"], "1792891329000")
+        self.assertEqual(event["shop_id"], "348438542")
+        self.assertGreater(event["seq"], delivered["registration_cut"])
+        self.assertEqual(empty2["events"], [])
+
+    def test_poll_reports_kind_reply_buyer_message(self):
+        # PDD data-random third segment: "reply" marks buyer messages (both
+        # new and historical); "unRead"/"all" mark robot/system rows. kind must
+        # never exclude a real buyer text: identity comes from lastMessage
+        # (type===0 && from.uid===conversation) plus the monotonic per-conversation
+        # seq, so a kind="reply" row whose last message is a plain buyer text
+        # is a genuine inbound event.
+        scenario = self._base_scenario()
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "poll"},
+            {"action": "poll",
+             "chatList": [
+                 {"userInfo": {"uid": "4430810117"},
+                  "lastMessage": {"type": 0, "from": {"uid": "4430810117"}, "msg_id": "1793000000001",
+                                  "content": "可以"}},
+             ],
+             "mutate": [{"add": {"random": "4430810117-0-reply", "text": "可以"}}]},
+            {"action": "poll"},
+        ]
+        results = self._run(scenario)
+        for result in results:
+            self._assert_contract(result["out"])
+        start, empty, delivered, empty2 = (r["out"] for r in results)
+        self.assertEqual(start["status"], "STARTED")
+        self.assertEqual(empty["events"], [])
+        self.assertEqual(delivered["status"], "ACTIVE")
+        self.assertEqual(len(delivered["events"]), 1)
+        event = delivered["events"][0]
+        self.assertEqual(event["conversation_id"], "4430810117")
+        self.assertEqual(event["buyer_id"], "4430810117")
+        self.assertEqual(event["message_id"], "1793000000001")
+        self.assertEqual(event["shop_id"], "348438542")
+        self.assertGreater(event["seq"], delivered["registration_cut"])
+        self.assertEqual(empty2["events"], [])
+
+    def test_merchant_reply_and_system_never_emit(self):
+        # The kind="reply" row below is a merchant reply whose lastMessage is
+        # from the operator (uid 348438542), not the buyer -- the reader must
+        # still drop it via the from.uid===conversation guard even though kind
+        # is no longer excluded. The unRead row is a type-31 system notice and
+        # is dropped by the type guard.
+        scenario = self._base_scenario()
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "poll",
+             "chatList": [
+                 {"userInfo": {"uid": "5113171232"},
+                  "lastMessage": {"type": 0, "from": {"uid": "348438542"}, "msg_id": "1792891329000",
+                                  "content": "有的"}},
+                 {"userInfo": {"uid": "6091122696166"},
+                  "lastMessage": {"type": 31, "from": {"uid": "6091122696166"}, "msg_id": "1792909228661",
+                                  "content": "消费者反馈的订单问题"}},
+             ],
+             "mutate": [
+                 {"add": {"random": "5113171232-3-reply", "text": "有的"}},
+                 {"add": {"random": "6091122696166-0-unRead", "text": "消费者反馈的订单问题"}},
+             ]},
+            {"action": "poll"},
+        ]
+        results = self._run(scenario)
+        for result in results:
+            self._assert_contract(result["out"])
+        delivered = results[1]["out"]
+        self.assertEqual(delivered["events"], [])
+
+    def test_stop_cleans_up(self):
+        scenario = self._base_scenario()
+        scenario["steps"] = [{"action": "start"}, {"action": "stop"}]
+        results = self._run(scenario)
+        stop = results[1]["out"]
+        self._assert_contract(stop)
+        self.assertEqual(stop["status"], "STOPPED")
+        self.assertTrue(stop["unsubscribe_called"])
+        self.assertTrue(stop["cleanup_verified"])
+        self.assertEqual(stop["cleanup_reason"], "explicit_stop")
+
+    def test_poll_without_start_blocked(self):
+        scenario = self._base_scenario()
+        scenario["steps"] = [{"action": "poll"}]
+        raw = self._run(scenario)[0]["out"]
+        self._assert_contract(raw)
+        self.assertEqual(raw["status"], "BLOCKED")
+        self.assertIn("INGRESS_SLOT_NOT_OWNED", raw["diagnostics"])
+
+    def test_invalid_action_blocked(self):
+        scenario = self._base_scenario()
+        scenario["steps"] = [{"action": "bogus"}]
+        raw = self._run(scenario)[0]["out"]
+        self._assert_contract(raw)
+        self.assertEqual(raw["status"], "BLOCKED")
+        self.assertIn("INGRESS_ACTION_INVALID", raw["diagnostics"])
+
+    def test_duplicate_same_fingerprint_not_redelivered(self):
+        scenario = self._base_scenario()
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "poll",
+             "chatList": [
+                 {"userInfo": {"uid": "5113171232"},
+                  "lastMessage": {"type": 0, "from": {"uid": "5113171232"}, "msg_id": "1792891329000",
+                                  "content": "在吗？能便宜吗"}},
+             ],
+             "mutate": [{"add": {"random": "5113171232-3-unRead", "text": "在吗？能便宜吗"}}]},
+            {"action": "poll",
+             "mutate": [{"add": {"random": "5113171232-3-unRead", "text": "在吗？能便宜吗"}}]},
+            {"action": "poll"},
+        ]
+        results = self._run(scenario)
+        self.assertEqual(len(results[1]["out"]["events"]), 1)
+        self.assertEqual(results[2]["out"]["events"], [])
+        self.assertEqual(results[3]["out"]["events"], [])
+
+    def test_pending_text_arriving_after_first_scan_is_delivered_once(self):
+        scenario = self._base_scenario()
+        scenario["dom"] = [{"random": "buyer1-0-unTimeout", "text": ""}]
+        scenario["chatList"] = [{"userInfo": {"uid": "buyer1"}, "lastMessage": {
+            "type": 0, "from": {"uid": "buyer1"}, "msg_id": "10001", "content": "hello"}}]
+        change = {"attrs": {"random": "buyer1-0-unTimeout", "newRandom": "buyer1-0-unTimeout", "text": "hello"}}
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"},
+            {"action": "poll", "mutate": [change]}, {"action": "poll", "mutate": [change]}]
+        results = self._run(scenario)
+        for result in results:
+            self._assert_contract(result["out"])
+        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 1, 0])
+
+    def test_pending_store_fields_arriving_later_are_rechecked(self):
+        scenario = self._base_scenario()
+        scenario["dom"] = [{"random": "buyer1-0-timeout", "text": "hello"}]
+        incomplete = {"userInfo": {"uid": "buyer1"}, "lastMessage": {
+            "type": 0, "msg_id": "10001", "content": "hello"}}
+        complete = {"userInfo": {"uid": "buyer1"}, "lastMessage": {
+            "type": 0, "from": {"uid": "buyer1"}, "msg_id": "10001", "content": "hello"}}
+        scenario["chatList"] = [incomplete]
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"},
+            {"action": "poll", "chatList": [complete]}, {"action": "poll"}]
+        results = self._run(scenario)
+        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 0, 1])
+
+    def test_new_row_without_text_is_retried_after_observer_then_poll(self):
+        for kind in ("reply", "unTimeout"):
+            with self.subTest(kind=kind):
+                scenario = self._base_scenario()
+                row = "buyer1-0-" + kind
+                scenario["steps"] = [{"action": "start"}, {"action": "poll",
+                    "chatList": [{"userInfo": {"uid": "buyer1"}, "lastMessage": {
+                        "type": 0, "from": {"uid": "buyer1"}, "msg_id": "10001", "content": "hello"}}],
+                    "mutate": [{"add": {"random": row, "text": ""}}]},
+                    {"action": "poll", "mutate": [{"attrs": {"random": row, "newRandom": row, "text": "hello"}}]},
+                    {"action": "poll"}]
+                results = self._run(scenario)
+                self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 1, 0])
+
+    def test_full_queue_does_not_consume_unqueued_pending_messages(self):
+        scenario = self._base_scenario()
+        scenario["dom"] = [{"random": f"buyer{i}-0-unTimeout", "text": "hello"} for i in range(257)]
+        scenario["chatList"] = [{"userInfo": {"uid": f"buyer{i}"}, "lastMessage": {
+            "type": 0, "from": {"uid": f"buyer{i}"}, "msg_id": str(10000 + i), "content": "hello"}}
+            for i in range(257)]
+        scenario["steps"] = [{"action": "start"}] + [{"action": "poll"} for _ in range(70)]
+        results = self._run(scenario)
+        events = [event for r in results for event in r["out"]["events"]]
+        for result in results:
+            self._assert_contract(result["out"])
+            self.assertLessEqual(len(result["out"]["events"]), 16)
+        self.assertEqual(len(events), 257)
+        self.assertEqual(len({event["message_id"] for event in events}), 257)
+        self.assertEqual([event["seq"] for event in events], list(range(1, 258)))
+        self.assertEqual(results[-1]["out"]["events"], [])
+
+    def _pending_history_scenario(self):
+        scenario = self._base_scenario()
+        scenario["dom"] = [{"random": "buyer1-0-timeout", "text": "PRIVATE_BODY"}]
+        scenario["chatList"] = [{"userInfo": {"uid": "buyer1"}, "lastMessage": {
+            "type": 0, "from": {"role": "user", "uid": "buyer1"},
+            "msg_id": "90071992547409931", "content": "PRIVATE_BODY"}}]
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"}, {"action": "poll"}]
+        return scenario
+
+    def _history_incoming(self, **changes):
+        row = {"msg_id": "90071992547409931", "type": 0, "content": "PRIVATE_BODY",
+               "from": {"role": "user", "uid": "buyer1"},
+               "to": {"role": "mall_cs", "uid": "348438542", "mall_id": "348438542"}}
+        row.update(changes)
+        return row
+
+    def _history_outgoing(self):
+        return {"msg_id": "90071992547409932", "type": 0, "content": "PRIVATE_REPLY",
+                "from": {"role": "mall_cs", "uid": "348438542", "mall_id": "348438542", "csid": "other-operator"},
+                "to": {"role": "user", "uid": "buyer1"}}
+
+    def test_pending_requires_fresh_history_before_first_admission(self):
+        results = self._run(self._pending_history_scenario())
+        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 1, 0])
+        self.assertEqual(len(results[-1]["requests"]), 1)
+        request = results[-1]["requests"][0]
+        self.assertEqual(request["url"], "/plateau/chat/list")
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["credentials"], "same-origin")
+        self.assertEqual(request["redirect"], "error")
+        self.assertEqual(request["cache"], "no-store")
+        data = request["body"]["data"]
+        self.assertEqual(data["cmd"], "list")
+        self.assertIs(data["notUpdateUnreplyTs"], True)
+        self.assertEqual(data["list"], {"with": {"role": "user", "id": "buyer1"},
+                                      "start_msg_id": None, "start_index": 0, "size": 11})
+        for result in results:
+            self._assert_contract(result["out"])
+
+    def test_official_nonreply_user_source_hint_does_not_hide_pending_buyer_text(self):
+        scenario = self._pending_history_scenario()
+        hint = self._history_incoming(msg_id='90071992547409932', type=41,
+            content='[当前用户来自 商品详情页]', template_name='user_source',
+            no_unreply_hint=1, is_aut=0)
+        scenario['history'] = {'rows': [hint, self._history_incoming()]}
+        results = self._run(scenario)
+        self.assertEqual([len(r['out']['events']) for r in results], [0, 0, 1, 0])
+        self.assertEqual(results[2]['out']['events'][0]['message_id'], '90071992547409931')
+
+    def test_unknown_or_replyable_source_card_and_foreign_scope_still_block(self):
+        for changes in ({'no_unreply_hint': 0}, {'no_unreply_hint': '1'},
+                        {'template_name': 'unknown'}, {'type': 0}, {'type': 42},
+                        {'is_aut': 1}, {'from': {'role': 'user', 'uid': 'other-buyer'}},
+                        {'to': {'role': 'mall_cs', 'uid': 'other-shop'}}):
+            with self.subTest(changes=changes):
+                hint = self._history_incoming(msg_id='90071992547409932', type=41,
+                    template_name='user_source', no_unreply_hint=1, is_aut=0)
+                hint.update(changes)
+                scenario = self._pending_history_scenario()
+                scenario['history'] = {'rows': [hint, self._history_incoming()]}
+                self.assertEqual(sum(len(r['out']['events']) for r in self._run(scenario)), 0)
+
+    def test_source_hint_does_not_hide_a_newer_actual_customer_or_agent_message(self):
+        for newer in (self._history_incoming(msg_id='90071992547409932'), self._history_outgoing()):
+            hint = self._history_incoming(msg_id='90071992547409933', type=41,
+                template_name='user_source', no_unreply_hint=1, is_aut=0)
+            scenario = self._pending_history_scenario()
+            scenario['history'] = {'rows': [hint, newer, self._history_incoming()]}
+            self.assertEqual(sum(len(r['out']['events']) for r in self._run(scenario)), 0)
+
+    def test_stale_vuex_buyer_tail_cannot_admit_when_server_has_newer_record(self):
+        # Even another operator's reply or a newer buyer message, including
+        # an incorrectly ordered response, invalidates the discovered old ID.
+        for rows in (
+            [self._history_outgoing(), self._history_incoming()],
+            [self._history_incoming(), self._history_outgoing()],
+            [self._history_incoming(msg_id="90071992547409932"), self._history_incoming()],
+        ):
+            with self.subTest(rows=rows):
+                scenario = self._pending_history_scenario()
+                scenario["history"] = {"rows": rows}
+                results = self._run(scenario)
+                self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+                self.assertEqual(len(results[-1]["requests"]), 1)
+
+    def test_history_must_match_request_scope_body_and_unambiguous_success(self):
+        for history in (
+            {"requestMismatch": True}, {"httpStatus": 403}, {"reject": True},
+            {"success": False}, {"errorCode": 43001}, {"risk": True},
+            {"rows": []}, {"rows": [self._history_incoming()] * 2},
+            {"rows": [self._history_incoming(content="PRIVATE_OTHER_BODY")]},
+            {"rows": [{key: value for key, value in self._history_incoming().items() if key != "from"}]},
+            {"rows": [self._history_incoming(**{"from": {"role": "user", "uid": "other-buyer"}})]},
+            {"rows": [self._history_incoming(to={"role": "mall_cs", "uid": "other-shop"})]},
+            {"rows": [self._history_incoming(is_system_hint=1)]},
+        ):
+            with self.subTest(history=history):
+                scenario = self._pending_history_scenario()
+                scenario["history"] = history
+                results = self._run(scenario)
+                self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+                for result in results:
+                    self._assert_contract(result["out"])
+
+    def test_late_history_cannot_validate_changed_native_candidate(self):
+        scenario = self._pending_history_scenario()
+        scenario["history"] = {"hold": True}
+        next_record = {"userInfo": {"uid": "buyer1"}, "lastMessage": {
+            "type": 0, "from": {"uid": "buyer1"}, "msg_id": "90071992547409933", "content": "PRIVATE_NEW"}}
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"},
+            {"action": "poll", "chatList": [next_record], "resolveHistory": True, "history": {}},
+            {"action": "poll"}, {"action": "poll"}]
+        results = self._run(scenario)
+        events = [event for result in results for event in result["out"]["events"]]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["message_id"], "90071992547409933")
+        self.assertEqual(len(results[-1]["requests"]), 2)
+
+    def test_account_document_or_owner_change_discards_inflight_history(self):
+        for changes in (
+            {"account": {"identity": {"shop_id": "other-shop", "operator_id": "other-operator"}}},
+            {"epoch": "another-document"},
+            {"ownerToken": "b" * 32},
+        ):
+            with self.subTest(changes=changes):
+                scenario = self._pending_history_scenario()
+                scenario["history"] = {"hold": True}
+                scenario["steps"] = [{"action": "start"}, {"action": "poll"},
+                    {"action": "poll", "resolveHistory": True, **changes}]
+                results = self._run(scenario)
+                self.assertEqual(results[-1]["out"]["status"], "BLOCKED")
+                self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+
+    def test_history_reads_are_bounded_and_stop_aborts_them_without_emission(self):
+        scenario = self._pending_history_scenario()
+        scenario["history"] = {"hold": True}
+        scenario["dom"] = [{"random": f"buyer{i}-0-timeout", "text": "hello"} for i in range(10)]
+        scenario["chatList"] = [{"userInfo": {"uid": f"buyer{i}"}, "lastMessage": {
+            "type": 0, "from": {"uid": f"buyer{i}"}, "msg_id": str(10000 + i), "content": "hello"}}
+            for i in range(10)]
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+                             {"action": "stop"}, {"action": "poll", "resolveHistory": True}]
+        results = self._run(scenario)
+        self.assertEqual(len(results[-1]["requests"]), 4)
+        self.assertTrue(all(request["aborted"] for request in results[-1]["requests"]))
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+
+    def test_duplicate_pending_and_all_rows_emit_only_one_verified_id(self):
+        scenario = self._pending_history_scenario()
+        scenario["dom"].append({"random": "buyer1-0-all", "text": "PRIVATE_BODY"})
+        results = self._run(scenario)
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 1)
+
+    def test_expired_queued_proof_is_rechecked_before_handoff(self):
+        scenario = self._pending_history_scenario()
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"},
+            {"action": "poll", "advanceAfterMutationMs": 4000, "mutate": [{"attrs": {
+                "random": "buyer1-0-timeout", "newRandom": "buyer1-0-timeout", "text": "PRIVATE_BODY"}}]},
+            {"action": "poll"}, {"action": "poll"}]
+        results = self._run(scenario)
+        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 0, 1, 0])
+        self.assertEqual(len(results[-1]["requests"]), 2)
+
+    def test_failed_history_read_retries_after_backoff_without_consuming_candidate(self):
+        scenario = self._pending_history_scenario()
+        scenario["history"] = {"reject": True}
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+            {"action": "poll", "advanceMs": 2001, "history": {}}, {"action": "poll"}]
+        results = self._run(scenario)
+        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 0, 0, 1])
+        self.assertEqual(len(results[-1]["requests"]), 2)
+
+    def test_repeated_first_rows_failure_cannot_starve_later_pending_buyers(self):
+        scenario = self._pending_history_scenario()
+        scenario["history"] = {"rejectBuyers": [f"buyer{i}" for i in range(4)]}
+        scenario["dom"] = [{"random": f"buyer{i}-0-timeout", "text": "hello"} for i in range(8)]
+        scenario["chatList"] = [{"userInfo": {"uid": f"buyer{i}"}, "lastMessage": {
+            "type": 0, "from": {"uid": f"buyer{i}"}, "msg_id": str(10000 + i), "content": "hello"}}
+            for i in range(8)]
+        scenario["steps"] = [{"action": "start"}] + [{"action": "poll", "advanceMs": 2001} for _ in range(5)]
+        results = self._run(scenario)
+        events = [event for result in results for event in result["out"]["events"]]
+        self.assertEqual({event["message_id"] for event in events}, {str(10000 + i) for i in range(4, 8)})
+        self.assertEqual(len(events), 4)
+
+    def test_retained_older_reader_slot_still_requires_history_before_admission(self):
+        scenario = self._pending_history_scenario()
+        scenario["steps"][1]["legacySlot"] = True
+        results = self._run(scenario)
+        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 1, 0])
+        self.assertEqual(len(results[-1]["requests"]), 1)
+
+    def test_source_hint_as_native_last_message_uses_scoped_loaded_business_tail(self):
+        question = self._history_incoming()
+        hint = self._history_incoming(msg_id="90071992547409933", type=41,
+            template_name="user_source", no_unreply_hint=1, is_aut=0, content="source hint")
+        for variant in ("valid", "merchant_newer", "unknown_card", "foreign", "missing_hint", "duplicate"):
+            with self.subTest(variant=variant):
+                scenario = self._pending_history_scenario()
+                rows = [question, hint]
+                if variant == "merchant_newer": rows.insert(1, self._history_outgoing())
+                if variant == "unknown_card": rows.insert(1, self._history_incoming(msg_id="90071992547409932", type=99))
+                if variant == "foreign": rows.insert(0, self._history_incoming(msg_id="90071992547409930", to={"role":"mall_cs","uid":"other"}))
+                if variant == "missing_hint": rows = [question]
+                if variant == "duplicate": rows.insert(0, question)
+                scenario["chatList"][0].update(lastMessage=hint, messageList=rows)
+                scenario["history"] = {"rows": list(reversed(rows))}
+                results = self._run(scenario)
+                self.assertEqual(sum(len(r["out"]["events"]) for r in results), 1 if variant == "valid" else 0)
+if __name__ == "__main__":
+    unittest.main()

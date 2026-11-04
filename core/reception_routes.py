@@ -1,0 +1,139 @@
+"""Distinguish login, merchant administration and the chat workspace URL.
+
+A route match describes a destination, never authentication or chat readiness.
+"""
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+_CHAT = {
+    "pinduoduo": ("mms.pinduoduo.com", "/chat-merchant/index.html"),
+    "douyin": ("im.jinritemai.com", "/pc_seller_v2/main/workspace"),
+    # 淘宝/天猫：聊天面板不是 qn.taobao.com/home.htm（那是管理后台），
+    # 而是千牛客户端内嵌的 H5「智能客服」页，地址从客户端日志实测得到。
+    # 工作台首页仍然判为 other，只有这一页才算聊天页。
+    "taobao": ("market.m.taobao.com", "/app/crs-qn/Intelligent-customer-service/index.html"),
+    "tmall": ("market.m.taobao.com", "/app/crs-qn/Intelligent-customer-service/index.html"),
+    # 京东京麦、小红书千帆、微店商家工作台
+    "jd": ("kf.jd.com", "/"),
+    "xiaohongshu": ("ark.xiaohongshu.com", "/app-im"),
+    "weidian": ("d.weidian.com", "/"),
+    # 快手小店客服系统网页版、微信小店（视频号）后台、有赞商家后台
+    "kuaishou": ("s.kwaixiaodian.com", "/"),
+    "weixin_store": ("store.weixin.qq.com", "/shop"),
+    "youzan": ("www.youzan.com", "/"),
+}
+_MERCHANT = {
+    "pinduoduo": {("mms.pinduoduo.com", "/home"), ("mms.pinduoduo.com", "/home/index.html")},
+    "douyin": {("fxg.jinritemai.com", "/ffa/mshop/homepage/index")},
+}
+
+
+def reception_page_kind(session, url):
+    try:
+        current = urlsplit(str(url))
+        if (current.scheme != "https" or current.username or current.password
+                or current.port not in (None, 443)):
+            return "other"
+        host, path = (current.hostname or "").lower(), current.path.rstrip("/") or "/"
+        platform = session.get("platform")
+        # 用户在页面里记住的客服面板（千牛/视频号这类隐藏式工作台）优先。
+        custom = urlsplit(session.get("custom_chat_url") or "")
+        if custom.hostname and (host, path) == (custom.hostname.lower(),
+                                                custom.path.rstrip("/") or "/"):
+            return "chat_url"
+        if (host, path) == _CHAT.get(platform):
+            return "chat_url"
+        if (host, path) in _MERCHANT.get(platform, set()):
+            return "merchant"
+        # 登录页判定不依赖 _CHAT：淘宝/天猫没有固定聊天页，但仍要认出登录页。
+        # 只有明确配置了 login_url 才算，否则入口页会被误判成登录页。
+        login_url = session.get("login_url")
+        if login_url:
+            login = urlsplit(login_url)
+            login_path = login.path.rstrip("/") or "/"
+            if host == login.hostname and (path == login_path or path.startswith(login_path + "/")):
+                return "login"
+        if platform not in _CHAT:
+            return "other"
+    except (ValueError, TypeError, KeyError):
+        pass
+    return "other"
+
+
+def chat_handoff_url(session, url, already_forwarded=False):
+    if already_forwarded or reception_page_kind(session, url) != "merchant":
+        return ""
+    target = session.get("entry_url", "")
+    return target if reception_page_kind(session, target) == "chat_url" else ""
+
+
+def reception_page_message(session, url):
+    kind = reception_page_kind(session, url)
+    return {
+        "login": "平台登录页 · 尚未进入客服聊天界面",
+        "merchant": "店铺管理后台 · 尚未进入客服聊天页",
+        "chat_url": "已打开客服聊天页面地址 · 登录与接待状态待核验",
+        "other": "平台网页已打开 · 尚未确认进入客服聊天页",
+    }[kind]
+
+
+@dataclass(frozen=True)
+class ChatHandoff:
+    epoch: int
+    serial: int
+    source: object
+    source_url: str
+    target_url: str
+
+
+class ReceptionHandoff:
+    """One automatic chat navigation per user-started login/open cycle.
+
+    Observing login or chat URLs never resets the allowance: a platform can
+    redirect chat back to login without creating a navigation loop. Pending
+    operations carry an epoch and source so stale timers cannot navigate a
+    different page, a replacement popup, or a new user-started cycle.
+    """
+
+    def __init__(self, session):
+        self.session = dict(session)
+        self.epoch = 0
+        self.serial = 0
+        self.attempted = False
+        self.pending = {}
+
+    def reset(self):
+        self.epoch += 1
+        self.attempted = False
+        self.pending.clear()
+
+    def cancel(self, source=None):
+        if source is None:
+            self.pending.clear()
+        else:
+            self.pending.pop(source, None)
+
+    def observe(self, url, source="main", *, allow_handoff=True):
+        current = str(url)
+        pending = self.pending.get(source)
+        if pending and pending.source_url != current:
+            self.cancel(source)
+            pending = None
+        if not allow_handoff or pending:
+            return None
+        target = chat_handoff_url(self.session, current, self.attempted)
+        if not target:
+            return None
+        self.serial += 1
+        operation = ChatHandoff(self.epoch, self.serial, source, current, target)
+        self.pending[source] = operation
+        return operation
+
+    def claim(self, operation, current_url):
+        if (self.attempted or operation.epoch != self.epoch
+                or self.pending.get(operation.source) != operation
+                or operation.source_url != str(current_url)):
+            return ""
+        self.attempted = True
+        self.pending.clear()
+        return operation.target_url

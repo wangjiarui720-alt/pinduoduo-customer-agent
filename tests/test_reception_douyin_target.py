@@ -1,0 +1,166 @@
+"""Target SDK reads must not depend on the selected customer or DOM bubbles."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+from core.reception_dom import normalize_snapshot, confirm_outbound, build_snapshot_script, build_sdk_send_script
+from tests.test_reception_douyin_pending import HARNESS as PENDING_HARNESS
+from tests.test_reception_douyin_sdk_send import PROFILE
+
+SOURCE = (Path(__file__).resolve().parents[1] / 'core/reception_douyin_target.js').read_text('utf-8')
+SETUP = PENDING_HARNESS.split('const account=()=>')[0]
+HARNESS = SETUP + r'''
+const source={kind:'window_mobx_mst',global_key:'__monaGlobalStore',path:['data','initContextData','Store','instance'],mobx_fields:['selfInfo','id'],evidence:'synthetic account'};
+const account=()=>{accountCalls++;
+ if(mode==='bodyChange'&&accountCalls===2)store(message,'content','CHANGED');
+ if(mode==='freightMutatedHeader'&&accountCalls===2)freightExt.card_header=JSON.stringify({cardSourceScene:'other',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'});
+ return {schema_version:1,platform:'douyin',account_identity_verified:mode!=='account',account_diagnostics:[],
+ account_state:{login_expired:false,network_error:false},identity:{shop_id:'shop-one',operator_id:'operator-one'},
+ identity_sources:{shop_id:source,operator_id:source}};};
+const sorted=values.get(group).get('sortedMessages')||{value_:[message],dependenciesState_:0,isComputing_:false};values.get(group).set('sortedMessages',sorted);
+class NativeSdk{sendText(){actions++;throw Error('must not send');}checkCanSendMessage(){actions++;throw Error('must not invoke');}}
+window.__monaGlobalStore.data.initContextData.im=new NativeSdk();
+const selected={value:'',textContent:''};let domReads=[];
+document.querySelectorAll=selector=>{domReads.push(selector);if(!selector.startsWith('#im-input-box '))throw Error('no chat DOM allowed');
+ return selector.includes('textarea')?[selected]:[];};
+if(mode==='draft')selected.value='Human draft';
+if(mode==='unmaterialized')values.get(group).delete('sortedMessages');
+if(mode==='sortedDirty')sorted.dependenciesState_=1;
+if(mode==='imagePlaceholder')store(message,'content','[图片]');
+if(mode==='wrongTarget')store(conversation,'buyerId','another-buyer');
+if(mode==='noSdk')delete window.__monaGlobalStore.data.initContextData.im;
+if(mode==='unconfirmed')store(message,'serverId','');
+if(mode==='detached')messages.clear();
+if(mode==='opaqueTail')store(message,'ext',{sender_role:'platform-event'});
+if(mode==='opaqueHistory'){
+ const notification=model({id:'system-client',serverId:'system-server',conversationId:'conv-one',sender:'platform',
+ content:'unclassified event',type:1005,isFakeMessage:false,ext:{sender_role:'3'}});
+ messages.set('system',wrap(notification));sorted.value_=[notification,message];
+}
+if(['noticeTail','robotTail','timeoutNotice','timeoutWithSystemCard','nearTimeoutNotice'].includes(mode)){
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+ content:mode==='noticeTail'?'[用户正在浏览订单卡片]':mode==='nearTimeoutNotice'?'当前会话已长时间未回复，机器人已代答':
+  mode.startsWith('timeout')?'当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。':'平台机器人已回复',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ const rows=[message];
+ if(mode==='timeoutWithSystemCard'){const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:'platform',
+  content:'【卡片消息】',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});messages.set('card',wrap(card));rows.push(card);}
+ rows.push(notice);messages.set('notice',wrap(notice));sorted.value_=rows;computed.value_=notice;
+}
+const cfg={platform:'douyin',profile:{...input.profile,sdk_target:{shop_id:'shop-one',operator_id:'operator-one',
+ buyer_id:'buyer-one',conversation_id:'conv-one',document_epoch:'1000'}}};
+const run=eval(input.source),before=run(cfg,'snapshot',account);
+if(mode==='ack'){
+ const reply=model({id:'client-reply',serverId:'official-reply',conversationId:'conv-one',sender:'operator-one',
+ content:'ANSWER',type:1000,isFakeMessage:false,ext:{sender_role:'2',shop_id:'shop-one',security_biz_conversation_id:'conv-one'}});
+ messages.set('reply',wrap(reply));sorted.value_=[message,reply];computed.value_=reply;
+ delete values.get(reply).get('ext').value_.storedValue.security_biz_conversation_id;
+}
+const after=mode==='ack'?run(cfg,'snapshot',account):null;
+process.stdout.write(JSON.stringify({before,after,getters,actions,domReads}));
+'''
+
+
+@unittest.skipUnless(shutil.which('node'), 'Node required')
+class TargetReaderTests(unittest.TestCase):
+    def test_empty_sender_requires_exact_official_security_sender(self):
+        self.assertTrue(normalize_snapshot(self.read('secureSenderValid')['before'], 'douyin')['replyable'])
+        for mode in ('secureSenderMissing', 'secureSenderWrong', 'secureSenderAccessor', 'secureSenderConflict',
+                     'secureSenderNull', 'secureSenderUndefined'):
+            with self.subTest(mode=mode):
+                self.assertFalse(normalize_snapshot(self.read(mode)['before'], 'douyin')['replyable'])
+
+    def read(self, mode='valid'):
+        p = subprocess.run([shutil.which('node'), '-e', HARNESS], input=json.dumps(
+            {'source': SOURCE, 'profile': PROFILE, 'mode': mode}), capture_output=True,
+            text=True, encoding='utf-8', timeout=15, check=True)
+        result = json.loads(p.stdout)
+        self.assertEqual((result['getters'], result['actions']), (0, 0))
+        return result
+
+    def test_background_target_is_readable_without_bubbles_selection_or_scroll(self):
+        raw = self.read()['before']
+        self.assertTrue(normalize_snapshot(raw, 'douyin')['replyable'])
+        self.assertEqual(raw['identity']['customer_id'], 'buyer-one')
+        self.assertEqual(raw['observation_source'], 'native_sdk_target')
+        self.assertEqual(raw['position_proof']['kind'], 'native_ordered_conversation_tail')
+
+    def test_account_target_dirty_model_and_detached_models_are_blocked(self):
+        for mode in ('account', 'wrongTarget', 'dirty', 'sortedDirty', 'unmaterialized', 'detached',
+                     'pulling', 'fake', 'wrongShop', 'buyer', 'bothMissing', 'bizAccessor', 'unconfirmed', 'bodyChange'):
+            with self.subTest(mode=mode):
+                raw = self.read(mode)['before']
+                self.assertFalse(normalize_snapshot(raw, 'douyin')['replyable'])
+
+    def test_drafts_closed_other_agent_media_and_absent_sdk_do_not_send(self):
+        for mode in ('draft', 'closed', 'otherAgent', 'imagePlaceholder', 'media', 'noSdk', 'opaqueTail', 'robotTail'):
+            with self.subTest(mode=mode):
+                self.assertFalse(normalize_snapshot(self.read(mode)['before'], 'douyin')['replyable'])
+
+    def test_opaque_official_history_is_kept_for_dedupe_but_not_used_as_prompt(self):
+        raw = self.read('opaqueHistory')['before']
+        self.assertTrue(normalize_snapshot(raw, 'douyin')['replyable'])
+        self.assertIn('system-server', raw['baseline']['model_message_ids'])
+        self.assertEqual((raw['messages'][0]['direction'], raw['messages'][0]['kind'], raw['messages'][0]['text']),
+                         ('system', 'unverified', ''))
+
+    def test_verified_notification_does_not_hide_latest_buyer_question(self):
+        raw = self.read('noticeTail')['before']
+        self.assertTrue(normalize_snapshot(raw, 'douyin')['replyable'])
+        self.assertEqual(raw['baseline']['tail_server_id'], 'notice-server')
+        self.assertEqual(raw['baseline']['business_tail_server_id'], 'message-one')
+        self.assertEqual(raw['baseline']['ignored_notification_tail_ids'], ['notice-server'])
+        self.assertIn('notice-server', raw['baseline']['model_message_ids'])
+
+    def test_observed_elapsed_notice_is_ignored_with_ids_preserved_for_send_recheck(self):
+        raw = self.read('timeoutNotice')['before']
+        self.assertTrue(normalize_snapshot(raw, 'douyin')['replyable'])
+        self.assertEqual(raw['baseline']['ignored_notification_tail_ids'], ['notice-server'])
+        self.assertEqual(raw['baseline']['business_tail_server_id'], 'message-one')
+        self.assertEqual(raw['baseline']['model_message_ids'], ['message-one', 'notice-server'])
+
+    def test_elapsed_notice_never_hides_unknown_system_card_or_near_match(self):
+        for mode in ('timeoutWithSystemCard', 'nearTimeoutNotice'):
+            raw = self.read(mode)['before']
+            self.assertFalse(normalize_snapshot(raw, 'douyin')['replyable'])
+            self.assertEqual(raw['latest_message']['direction'], 'system')
+            if mode == 'timeoutWithSystemCard':
+                self.assertEqual(raw['baseline']['ignored_notification_tail_ids'], ['notice-server'])
+                self.assertEqual(raw['baseline']['business_tail_server_id'], 'card-server')
+
+    def test_exact_freight_notice_signature_is_shared_by_pending_and_precommit_reader(self):
+        for mode in ('freightTail', 'freightWithTimeout'):
+            raw = self.read(mode)['before']
+            self.assertTrue(normalize_snapshot(raw, 'douyin')['replyable'])
+            ignored = ['card-server'] + (['notice-server'] if mode == 'freightWithTimeout' else [])
+            self.assertEqual(raw['baseline']['ignored_notification_tail_ids'], ignored)
+            self.assertEqual(raw['baseline']['model_message_ids'], ['message-one'] + ignored)
+            self.assertEqual(raw['baseline']['business_tail_server_id'], 'message-one')
+
+    def test_unknown_mutated_oversized_or_buyer_forged_freight_card_remains_blocked(self):
+        for mode in ('freightWrongScene','freightWrongTemplate','freightWrongEntity','freightWrongExtType',
+                     'freightWrongImRole','freightWrongSystemHint','freightWrongUnread','freightOversized',
+                     'freightInvalidJson','freightHeaderObject','freightHeaderAccessor','freightRole1','freightMutatedHeader'):
+            with self.subTest(mode=mode):
+                raw = self.read(mode)['before']
+                self.assertFalse(normalize_snapshot(raw, 'douyin')['replyable'])
+
+    def test_new_native_outbound_id_confirms_without_rendered_echo(self):
+        result = self.read('ack')
+        receipt = confirm_outbound(result['after'], result['before'], 'ANSWER')
+        self.assertTrue(receipt['confirmed'])
+        self.assertEqual(receipt['platform_message_id'], 'official-reply')
+        self.assertFalse(normalize_snapshot(result['after'], 'douyin')['replyable'])
+
+    def test_target_reader_is_embedded_in_both_snapshot_and_sdk_precommit(self):
+        profile = dict(PROFILE, sdk_target={'shop_id': 'shop-one', 'operator_id': 'operator-one',
+            'buyer_id': 'buyer-one', 'conversation_id': 'conv-one', 'document_epoch': '1000'})
+        expected = self.read()['before']
+        for script in (build_snapshot_script('douyin', profile), build_sdk_send_script('douyin', expected, 'ANSWER', profile)):
+            self.assertIn('native_ordered_conversation_tail', script)
+            self.assertIn('"sdk_target"', script)
+
+
+if __name__ == '__main__':
+    unittest.main()

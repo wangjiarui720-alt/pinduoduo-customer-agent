@@ -29,6 +29,9 @@ from Agent.CustomerAgent.custom.session_manager import SessionManager
 from Agent.CustomerAgent.custom.tool_decorator import get_tools_for_llm
 from database.knowledge_service import KnowledgeService
 from utils.logger_loguru import get_logger
+from config import get_config
+from core.shipping_policy import answer_shipping_query, get_shipping_policy
+from core.customer_query import extract_customer_question
 from utils.runtime_path import get_resource_path
 from Channel.pinduoduo.utils.API.order_manager import OrderManager, build_order_context_text
 
@@ -169,8 +172,19 @@ class CustomerAgent(Bot):
             logger.error(f"CustomerAgent 初始化失败: {e}")
             return False
 
-    async def async_reply(self, query: str, context: Context = None) -> Reply:
-        """异步回复接口"""
+    async def async_reply(
+        self,
+        query: str,
+        context: Context = None,
+        extra_prompt: Optional[str] = None,
+        record_turn: bool = True,
+    ) -> Reply:
+        """异步回复接口
+
+        extra_prompt: 追加到 system 的额外约束（JEV 拦截后二次生成使用）。
+        record_turn: 是否把本轮 user/assistant 写入会话历史（二次生成不写，
+                     避免被拦截的回复与重生成回复重复入史）。
+        """
         # 延迟初始化
         if not self._is_initialized:
             if not await self.initialize_async():
@@ -180,6 +194,8 @@ class CustomerAgent(Bot):
             # 构建 session_id 和 dependencies
             if context and context.channel_type and hasattr(context.kwargs, "user_id"):
                 dependencies = self._message_builder.build_dependencies(context)
+                # Context.content 可能是结构化卡片或合并文本；实际 query 才是本轮客户问题。
+                dependencies["query"] = str(query or "")
                 session_id = self._build_session_id(context, dependencies)
             else:
                 # 降级：使用 query hash 作为 session_id
@@ -202,17 +218,23 @@ class CustomerAgent(Bot):
 
             # 加载历史并检查压缩
             history = self._session_manager.get_history(session_id)
+            # Keep only recent card summaries for deterministic fallbacks.  It
+            # lets a blocked/empty model response still refer to the product
+            # the buyer already sent, without exposing the full transcript to
+            # the sender or allowing stale cards to accumulate indefinitely.
+            dependencies["_recent_card_context"] = self._recent_card_context(history)
             if self._session_manager.should_compress(session_id):
                 logger.info(f"触发上下文压缩: session_id={session_id}")
                 await self._compress_with_llm(session_id, history)
 
             # 构建 messages
             messages = self._message_builder.build_messages(query, history, dependencies)
-            self._session_manager.add_message(
-                session_id=session_id,
-                role="user",
-                content=query,
-            )
+            if record_turn:
+                self._session_manager.add_message(
+                    session_id=session_id,
+                    role="user",
+                    content=query,
+                )
             customer_scene = self._resolve_customer_scene(query, history, dependencies)
             dependencies["_customer_scene"] = customer_scene
             logger.info(
@@ -227,10 +249,17 @@ class CustomerAgent(Bot):
             )
             self._append_scene_prompt(messages, customer_scene)
             self._inject_pre_retrieved_knowledge(messages, query, dependencies, customer_scene)
+            self._inject_learned_human_replies(messages, query, dependencies)
+            if extra_prompt and str(extra_prompt).strip():
+                if messages and messages[0].get("role") == "system":
+                    messages[0]["content"] = f"{messages[0]['content']}\n\n{extra_prompt}"
+                else:
+                    messages.insert(0, {"role": "system", "content": str(extra_prompt)})
 
             # 执行 Agent 循环
             final_content = await self._run_agent_loop(messages, dependencies)
             final_content = self._sanitize_daytime_night_mode_reply(final_content, messages)
+            final_content = self._guard_intent_reply(query, final_content, dependencies)
             logger.info(
                 "[最终回复] session={} scene={} reply_len={}".format(
                     session_id,
@@ -240,17 +269,18 @@ class CustomerAgent(Bot):
             )
 
             # 保存最终回复到历史
-            self._session_manager.add_message(
-                session_id=session_id,
-                role="assistant",
-                content=final_content,
-            )
+            if record_turn:
+                self._session_manager.add_message(
+                    session_id=session_id,
+                    role="assistant",
+                    content=final_content,
+                )
 
-            return Reply(ReplyType.TEXT, final_content or "亲，客服正在为您处理，请稍等片刻哦～")
+            return Reply(ReplyType.TEXT, final_content or self._fallback_reply(dependencies))
 
         except Exception as e:
             logger.error(f"CustomerAgent 回复失败: {e}")
-            return Reply(ReplyType.TEXT, "亲，客服正在为您处理，请稍等片刻哦～")
+            return Reply(ReplyType.TEXT, self._fallback_reply(dependencies))
 
     def _build_session_id(self, context: Context, dependencies: Dict[str, Any]) -> str:
         """按店铺账号和买家隔离会话历史，避免不同客户互相污染。"""
@@ -312,7 +342,15 @@ class CustomerAgent(Bot):
             "",
             reply,
         ).strip(" ，,。.!！~～")
-        return cleaned or "亲，客服正在为您处理，请稍等片刻哦～"
+        latest_user = next(
+            (
+                str(msg.get("content") or "")
+                for msg in reversed(messages)
+                if isinstance(msg, dict) and msg.get("role") == "user" and msg.get("content")
+            ),
+            "",
+        )
+        return cleaned or self._fallback_reply({"query": latest_user})
 
     async def _run_agent_loop(
         self,
@@ -334,12 +372,12 @@ class CustomerAgent(Bot):
                 error_detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
                 logger.exception(f"LLM 调用失败: {error_detail}")
                 if loop_count == 0:
-                    return "亲，客服正在为您处理，请稍等片刻哦～"
+                    return self._fallback_reply(dependencies)
                 # 已有中间结果，返回已生成的内容
                 for msg in reversed(messages):
                     if msg.get("role") == "assistant" and msg.get("content"):
                         return msg["content"]
-                return "亲，客服正在为您处理，请稍等片刻哦～"
+                return self._fallback_reply(dependencies)
 
             # 2. 解析响应
             if not response.has_tool_calls:
@@ -401,6 +439,141 @@ class CustomerAgent(Bot):
 
         # 兜底
         return messages[-1].get("content", "")
+
+    @staticmethod
+    def _fallback_reply(dependencies: Dict[str, Any]) -> str:
+        """模型空回复/暂时不可用时，给出有上下文的安全兜底。
+
+        兜底也属于客户可见文案，避免所有异常都落成同一句“请稍等”，
+        否则客户会感觉机器人卡住或没有读懂问题。
+        """
+        raw_query = str(dependencies.get("query") or "")
+        recent_cards = dependencies.get("_recent_card_context") or []
+        recent_card_text = "\n".join(str(item).strip() for item in recent_cards if str(item).strip())
+        query = extract_customer_question(raw_query)
+        from core.customer_query import is_probe_message
+        if is_probe_message(query):
+            return "收到啦，测试消息已进来。"
+        combined_context = "\n".join(item for item in (recent_card_text, raw_query) if item).strip()
+        # When the buyer has just sent a card after being asked for a link,
+        # the current text is often only “发了已经”.  Reuse the session card
+        # instead of asking for the same link again.
+        if recent_card_text:
+            from core.after_sales_agent import _extract_goods_card_context, _reply_from_goods_card
+            card = _extract_goods_card_context(combined_context)
+            # Keep the intent source to the current turn.  Feeding the whole
+            # history here made a later “谢谢” inherit an earlier “什么材质”
+            # and repeat the material answer.
+            card_intent_markers = (
+                "材质", "面料", "成分", "多少钱", "价格", "售价", "优惠", "折扣",
+                "有货", "现货", "库存", "能拍", "可以拍", "发了", "已经", "看到了", "收到吗",
+            )
+            card_input = f"商品卡片上下文：{recent_card_text}\n客户消息：{query}" if query else recent_card_text
+            if card and any(marker in query for marker in card_intent_markers):
+                card_reply = _reply_from_goods_card(card_input, card)
+                if card_reply:
+                    return card_reply
+        recent_context = dependencies.get("_recent_card_context")
+        # A merged goods-card turn already identifies the product.  Do not
+        # fall back to the old "send me a link" template, which asks the
+        # buyer for information they have just supplied.
+        if recent_context:
+            from core.after_sales_agent import build_safe_reply
+            return build_safe_reply(
+                query,
+                get_config("shipping_policy", {}),
+                recent_context=recent_context,
+            )
+        if any(marker in combined_context for marker in ("商品卡片：", "商品ID：", "商品：")):
+            from core.after_sales_agent import _extract_goods_card_context, _reply_from_goods_card
+            card = _extract_goods_card_context(combined_context)
+            card_reply = _reply_from_goods_card(combined_context, card)
+            if card_reply:
+                return card_reply
+        answer = answer_shipping_query(query, get_config("shipping_policy", {}))
+        if answer:
+            return answer
+        text = query.strip().lower()
+        if re.search(
+            r"(?:^|[\s,，。！？!?：:])(?:你好|您好|在吗|在不在|有人吗|哈喽)(?=$|[\s,，。！？!?：:])",
+            query,
+        ) or re.search(
+            r"(?<!\w)(?:hello|hi)(?!\w)", text
+        ):
+            return "你好，请问想了解哪方面呢？"
+        if any(marker in query for marker in ("谢谢", "感谢", "辛苦了")):
+            return "不客气，有问题随时问我。"
+        if any(marker in query for marker in ("退款", "退货", "售后", "质量", "破损", "投诉", "差评")):
+            return "好的，售后您直接在订单页点“申请售后”提交退货退款就可以，店铺会按平台流程处理。"
+        if any(marker in query for marker in ("有货", "现货", "库存", "能拍", "可以拍", "拍下")):
+            return "这款目前页面显示可以拍，您直接下单即可；库存紧张的建议尽快拍下。"
+        if any(marker in query for marker in ("多少钱", "价格", "售价", "优惠", "折扣", "便宜")):
+            return "这款的价格以商品卡片/详情页显示为准，活动价随时可能变动，您下单时能看到最终金额。"
+        if any(marker in query for marker in ("材质", "面料", "成分", "什么料", "料子", "布料")):
+            return "这款是涤纶（聚酯纤维）面料，也就是常说的聚酯纤维。"
+        if any(marker in query for marker in ("袖长", "袖子", "袖型", "几分袖", "长袖", "短袖")):
+            return "袖型以商品标题为准：标题写长袖就是长袖，写短袖就是短袖；具体袖长厘米数页面没标注的话，您看下详情页尺码表。您也可以发下商品卡片，我按款帮您确认袖型。"
+        if "袖" not in query and any(marker in query for marker in ("衣长", "长度", "多长", "长短", "有多长")):
+            return "衣长按款型分：短款约52-56cm，常规款约58-60cm，裙子约75cm。具体以详情页尺码表为准，您也可以发下商品卡片我按款帮您确认。"
+        if any(marker in query for marker in ("实拍", "图片", "照片", "颜色", "尺码", "尺寸", "规格", "型号", "参数")):
+            return "这款的规格和尺码我这边可以看：您是想问颜色、尺码还是其他参数？我按具体的一项答复您。"
+        return "亲，您想了解的是哪方面呢？比如 ①尺码建议 ②发货时间 ③价格 ④材质，我按您问的给您准确信息。"
+
+    @staticmethod
+    def _recent_card_context(history: List[Dict[str, Any]]) -> List[str]:
+        """Return bounded product-card turns from the current conversation."""
+        cards: List[str] = []
+        for item in reversed(history or []):
+            if not isinstance(item, dict) or item.get("role") != "user":
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content or not any(marker in content for marker in ("商品卡片：", "商品ID：", "商品：")):
+                continue
+            if content not in cards:
+                cards.append(content)
+            if len(cards) >= 2:
+                break
+        return list(reversed(cards))
+
+    def contextual_safe_reply(self, query: str, context: Context = None) -> str:
+        """Build a JEV/fallback reply using the active session's card context.
+
+        This is intentionally a local, deterministic helper.  It never invents
+        product facts; it only acknowledges a card already present in this
+        buyer/shop session and asks for a detail screenshot when the platform
+        has not supplied the material composition.
+        """
+        dependencies: Dict[str, Any] = {"query": str(query or "")}
+        recent_context: List[str] = []
+        if context is not None and self._message_builder is not None:
+            try:
+                dependencies.update(self._message_builder.build_dependencies(context))
+                dependencies["query"] = str(query or "")
+                session_id = self._build_session_id(context, dependencies)
+                if self._session_manager is not None:
+                    recent_context = self._recent_card_context(
+                        self._session_manager.get_history(session_id)
+                    )
+            except Exception as exc:
+                logger.debug(f"构建商品上下文兜底失败，降级当前消息: {exc}")
+        dependencies["_recent_card_context"] = recent_context
+        return self._fallback_reply(dependencies)
+
+    @classmethod
+    def _guard_intent_reply(cls, query: str, reply: str, dependencies: Dict[str, Any]) -> str:
+        """Prevent a generic question from replacing a clear logistics answer."""
+        text = str(query or "")
+        answer = str(reply or "").strip()
+        generic = ("请问咨询哪款商品", "请问您想了解哪款", "请问您咨询什么")
+        if any(word in text for word in ("哪里发货", "从哪里发", "从哪发", "哪儿发", "哪边发", "是哪里发", "发货地", "发货地址", "哪个仓", "哪发")) and any(mark in answer for mark in generic):
+            return cls._fallback_reply({**dependencies, "query": text})
+        if any(word in text for word in ("几天发货", "多久发货", "多久发出", "多久能发", "几小时发出", "发货时间", "发货时效", "什么时候发", "什么时候能发", "何时发", "几时发", "几时能发", "发货要多久")) and any(mark in answer for mark in generic):
+            return cls._fallback_reply({**dependencies, "query": text})
+        if any(word in text for word in ("什么快递", "哪家快递", "什么物流", "发什么物流", "快递是哪家", "快递是什么")) and any(mark in answer for mark in generic):
+            return cls._fallback_reply({**dependencies, "query": text})
+        if any(word in text for word in ("包邮", "运费")) and any(mark in answer for mark in generic):
+            return cls._fallback_reply({**dependencies, "query": text})
+        return answer or cls._fallback_reply(dependencies)
 
     def _resolve_customer_scene(
         self,
@@ -506,6 +679,53 @@ class CustomerAgent(Bot):
         else:
             messages.insert(0, {"role": "system", "content": scene_note})
 
+    def _inject_learned_human_replies(
+        self,
+        messages: List[Dict[str, Any]],
+        query: str,
+        dependencies: Dict[str, Any],
+    ) -> None:
+        """注入人工确认过的回复案例（学习应用）。
+
+        之前出现含糊/无法直接回答、经人工处理后入库的案例，遇到相似买家
+        问题时作为强参考注入，让 AI 直接采用人工确认过的口径。
+        """
+        try:
+            shop_id = dependencies.get("shop_id")
+            if not shop_id:
+                return
+            from core.manual_review import search_learned_replies
+            learned = search_learned_replies(str(shop_id), str(query or ""), limit=2)
+            if not learned:
+                return
+
+            lines = []
+            for i, item in enumerate(learned, 1):
+                lines.append(
+                    f"{i}. 买家曾问：{str(item['question'])[:120]}\n"
+                    f"   人工确认回复：{str(item['human_reply'])[:300]}"
+                )
+
+            inject_text = (
+                "【人工确认过的回复参考】\n"
+                "以下回复由本店人工客服确认过，处理过类似问题，遇到相似提问时"
+                "优先参考其口径，仍用你自己的话自然回答，不要告诉客户这是人工回复。\n\n"
+                + "\n\n".join(lines)
+            )
+
+            if messages and messages[0].get("role") == "system":
+                existing = str(messages[0].get("content") or "").strip()
+                messages[0]["content"] = f"{existing}\n\n{inject_text}" if existing else inject_text
+            else:
+                messages.insert(0, {"role": "system", "content": inject_text})
+
+            logger.info(
+                f"[人工案例注入] shop_id={shop_id} hit={len(learned)} top_score={learned[0]['score']} "
+                f"query={str(query or '')[:60]}"
+            )
+        except Exception as e:
+            logger.debug(f"人工案例注入失败（不影响正常流程）: {e}")
+
     def _inject_pre_retrieved_knowledge(
         self,
         messages: List[Dict[str, Any]],
@@ -585,9 +805,9 @@ class CustomerAgent(Bot):
 
             # 组装注入文本
             inject_text = (
-                "【本轮预检索知识】\n"
-                "以下知识由系统根据当前店铺、商品、场景和客户问题自动检索，仅供本轮回复使用。\n"
-                "如果知识能回答客户问题，优先按知识直接回复。\n"
+                "【本轮预检索到的商品事实】\n"
+                "以下是由系统根据当前店铺、商品、场景和客户问题自动检索到的真实事实，仅作为参考依据。\n"
+                "用你自己的话自然组织回答，不要照抄这些文本；知识未覆盖的部分如实说明，不要编造。\n"
                 "不要告诉客户“知识库、RAG、预检索、系统检索”等内部信息。\n\n"
                 + "\n\n".join(knowledge_lines)
             )

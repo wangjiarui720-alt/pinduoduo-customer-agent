@@ -1,0 +1,466 @@
+"""Six-step merchant setup using the existing official-shop settings store."""
+import copy
+import re
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QSlider, QStackedWidget, QVBoxLayout, QWidget)
+
+from core.reception_service_profile import DEFAULT_PROFILE, TEXT_FIELDS, normalize_service_profile, service_profile_context
+from core.reception_shop_settings import REPLY_STYLES, LEGACY_REPLY_STYLES
+from ui.reception_visual import apply_reception_palette
+from ui.reception_multi_select import ReceptionMultiSelect, COMMON_COURIERS
+
+
+# Static display samples recovered from OneDesk's PreviewReply dictionary.
+# They NEVER enter settings, service facts or the reply engine's context.
+_STYLE_SAMPLES = {
+    "萝莉型": ("软萌可爱，语气亲切", "亲亲~这款目前是有货哒😆 拍下就能尽快发货哦~"),
+    "可爱型": ("活泼俏皮，轻松友好", "有的哦😜 库存足足哒，下单很快就能安排发货啦~"),
+    "实用性": ("简洁高效，直奔主题", "有货，正常发货。"),
+    "专业型": ("严谨规范，商务正式", "您好，该商品目前有现货，可正常下单发货。"),
+    "热情型": ("主动积极，情绪饱满", "有的有的～现货充足，现在下单马上就能安排发货啦！"),
+    "高冷型": ("简洁克制，不多废话", "有货。"),
+    "幽默型": ("轻松风趣，拉近距离", "货源管够，放心拍哈😉"),
+    "温柔型": ("轻声细语，耐心体贴", "有的哦，商品目前有库存，您可以安心下单呢。"),
+    "霸气型": ("果断自信，气场强大", "现货充足，尽管下单！"),
+    "文艺型": ("清新雅致，有格调", "货品齐备，静待您的挑选。"),
+    "耿直型": ("实话实说，不绕弯子", "有货，直接拍就行。"),
+    "佛系型": ("平和随缘，不急不躁", "有的呢，不急的话慢慢挑选哦。"),
+    "御姐型": ("成熟稳重，气场十足", "现货齐全，下单即可安排发出。"),
+}
+_LEGACY_STYLE_SAMPLES = {
+    "简短自然": ("自然交流，简短直接", "您想问哪款、什么颜色和尺码呀？"),
+    "耐心说明": ("温和回应，说明清楚", "您看中的是哪一款呢？可以告诉我颜色和尺码，具体库存还需要以对应规格的信息为准。"),
+    "专业简洁": ("信息明确，表达利落", "请提供商品款式、颜色及尺码，以便核对对应规格的库存信息。"),
+}
+
+
+class _StyleStep(QWidget):
+    """Keep the source's options/preview pairing usable in a narrow wizard."""
+    def __init__(self):
+        super().__init__()
+        self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self.columns.setContentsMargins(0, 0, 0, 0)
+        self.columns.setSpacing(20)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.columns.setDirection(QBoxLayout.Direction.LeftToRight if self.width() >= 700
+                                  else QBoxLayout.Direction.TopToBottom)
+
+
+class ReceptionShopSetupDialog(QDialog):
+    STEPS = ("引导界面", "客服风格", "物流设置", "发货政策", "售后政策", "完成设置")
+
+    def __init__(self, shop_label, settings, save_callback, parent=None, *, copy_callback=None):
+        super().__init__(parent)
+        self.save_callback = save_callback
+        self.copy_callback = copy_callback
+        self.initial_style = settings["reply_style"]
+        self.profile = copy.deepcopy(settings.get("service_profile", DEFAULT_PROFILE))
+        self.controls = {}
+        self.setWindowTitle("店铺信息助手")
+        self.setObjectName("shopSetupWizard")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, QColor("#F5F7FA"))
+        self.setPalette(palette)
+        self.setAutoFillBackground(True)
+        self.resize(960, 680)
+        self.setMinimumSize(720, 480)
+        apply_reception_palette(self)
+        self.setStyleSheet(self.styleSheet() + """
+            QDialog#shopSetupWizard {background:#F5F7FA;color:#2C3E50;}
+            QLabel {color:#2C3E50;font-size:14px;background:transparent;}
+            QScrollArea, QWidget#setupPage {background:#FFFFFF;}
+            QLineEdit,QPlainTextEdit,QComboBox {font-size:14px;}
+            QPushButton {font-size:13px;}
+            QPushButton:checked {background:#D6E4FF;color:#3A54CC;border-color:#4E6EF2;}
+        """)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 20, 24, 20)
+        heading = QLabel("店铺信息助手")
+        heading.setStyleSheet("font-size:20px;font-weight:600;color:#2C3E50")
+        outer.addWidget(heading)
+        shop = QLabel(shop_label)
+        shop.setTextFormat(Qt.TextFormat.PlainText)
+        shop.setWordWrap(True)
+        outer.addWidget(shop)
+        body = QHBoxLayout()
+        rail = QVBoxLayout()
+        self.step_buttons = []
+        for index, text in enumerate(self.STEPS):
+            button = QPushButton(f"{index + 1}  {text}")
+            button.setCheckable(True)
+            button.setMinimumWidth(130)
+            button.clicked.connect(lambda _=False, page=index: self.set_step(page))
+            self.step_buttons.append(button)
+            rail.addWidget(button)
+        rail.addStretch(1)
+        body.addLayout(rail)
+        self.pages = QStackedWidget()
+        body.addWidget(self.pages, 1)
+        outer.addLayout(body, 1)
+        forms = []
+        for title in self.STEPS:
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            page = QWidget()
+            page.setObjectName("setupPage")
+            page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            layout = QVBoxLayout(page)
+            label = QLabel(title)
+            label.setStyleSheet("font-size:16px;font-weight:600;color:#2C3E50")
+            layout.addWidget(label)
+            form = QFormLayout()
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            form.setVerticalSpacing(14)
+            layout.addLayout(form)
+            layout.addStretch(1)
+            scroll.setWidget(page)
+            self.pages.addWidget(scroll)
+            forms.append(form)
+        intro = QLabel("完成客服风格、物流、发货与售后设置，让 AI 依据本店实际政策回答。\n\n只填写已确认的内容。未知选“未配置”；最后保存前不会修改店铺设置或开启接待。")
+        intro.setWordWrap(True)
+        forms[0].addRow(intro)
+        start = QPushButton("开始设置")
+        start.clicked.connect(lambda: self.set_step(1))
+        forms[0].addRow(start)
+        self._build_style_step(forms[1], settings)
+        self._text(forms[2], "origins", "从哪里发货", "每行一个发货地，可填写实际仓库地址")
+        self._text(forms[2], "couriers", "合作快递／物流", "每行一个物流名称，可填写自定义物流")
+        self._bool(forms[2], "custom_courier", "支持客户指定快递")
+        self._text(forms[2], "allowed_couriers", "可指定的快递", "每行一个名称；支持指定快递时至少填写一项")
+        shipping = QComboBox()
+        shipping.setEditable(True)
+        shipping.addItems(["", "24小时内", "48小时内", "72小时内", "14点前下单，当天发货"])
+        shipping.setCurrentText(self.profile["shipping_time"])
+        shipping.lineEdit().setMaxLength(300)
+        shipping.lineEdit().setPlaceholderText("选择通常发货时间，或填写其他发货政策")
+        self.controls["shipping_time"] = shipping
+        forms[3].addRow("一般多久发货", shipping)
+        self._bool(forms[3], "insurance", "提供运费险")
+        self._combo(forms[3], "insurance_overage", "运费险超额承担方", [("未配置", "")] + [(x, x) for x in ("商家承担", "买家承担", "双方协商")])
+        self._text(forms[3], "insurance_note", "运费险其他说明")
+        for toggle, title, note in (("exchange", "支持换货", "exchange_note"), ("refund", "支持退货退款", "refund_note")):
+            self._bool(forms[4], toggle, title)
+            self._text(forms[4], note, TEXT_FIELDS[note][0])
+        self._bool(forms[4], "review_gift", "好评有礼活动")
+        self._text(forms[4], "gift_description", "活动权益说明")
+        self._text(forms[4], "gift_process", "参与／领取流程")
+        self._bool(forms[4], "compensation", "支持小额补偿")
+        amount = QLineEdit(self.profile["compensation_limit"])
+        amount.setMaxLength(13)
+        amount.setPlaceholderText("金额上限，最多两位小数；具体赔付仍由人工处理")
+        self.controls["compensation_limit"] = amount
+        forms[4].addRow("小额补偿上限（元）", amount)
+        self._text(forms[4], "compensation_note", "补偿说明")
+        self.summary = QPlainTextEdit()
+        self.summary.setReadOnly(True)
+        self.summary.setMinimumHeight(280)
+        forms[5].addRow("核对本店信息后保存", self.summary)
+        self.copy_button = QPushButton("复制配置到其他店铺")
+        self.copy_button.setEnabled(callable(copy_callback))
+        self.copy_button.clicked.connect(self.copy_settings)
+        forms[5].addRow(self.copy_button)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        outer.addWidget(self.status)
+        buttons = QHBoxLayout()
+        self.cancel_button = QPushButton("稍后再说")
+        self.cancel_button.clicked.connect(self.reject)
+        buttons.addWidget(self.cancel_button)
+        buttons.addStretch(1)
+        self.previous_button = QPushButton("上一步")
+        self.previous_button.clicked.connect(lambda: self.set_step(self.pages.currentIndex() - 1))
+        self.next_button = QPushButton("下一步")
+        self.next_button.clicked.connect(lambda: self.set_step(self.pages.currentIndex() + 1))
+        self.save_button = QPushButton("保存并完成")
+        self.save_button.clicked.connect(self.save)
+        for button in (self.previous_button, self.next_button, self.save_button):
+            buttons.addWidget(button)
+        outer.addLayout(buttons)
+        for key in ("custom_courier", "insurance", "exchange", "refund", "review_gift", "compensation"):
+            self.controls[key].currentIndexChanged.connect(self._update_dependencies)
+        self._update_dependencies()
+        self.set_step(0)
+
+    def _build_style_step(self, form, settings):
+        self.style_step = _StyleStep()
+        options = QWidget()
+        options.setMaximumWidth(376)
+        options.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        layout = QVBoxLayout(options)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        title = QLabel("AI 客服回复风格设置")
+        title.setStyleSheet("font-size:16px;font-weight:600")
+        layout.addWidget(title)
+        label = QLabel("选择基础风格（必选）")
+        label.setStyleSheet("font-size:13px")
+        layout.addWidget(label)
+        # Retain the existing draft/save interface without exposing a second
+        # selection control. Its parent is explicit; it cannot become a popup.
+        self.style_combo = QComboBox(options)
+        self.style_combo.addItems(REPLY_STYLES)
+        self.legacy_style_button = None
+        if settings["reply_style"] in LEGACY_REPLY_STYLES:
+            self.style_combo.addItem(settings["reply_style"])
+            self.legacy_style_button = QPushButton("保留已有风格：" + settings["reply_style"] + "（兼容）", options)
+            self.legacy_style_button.setCheckable(True)
+            self.legacy_style_button.setAutoExclusive(True)
+            self.legacy_style_button.clicked.connect(lambda: self.style_combo.setCurrentText(self.initial_style))
+            layout.addWidget(self.legacy_style_button)
+        self.style_combo.setCurrentText(settings["reply_style"])
+        self.style_combo.hide()
+        choices = QGridLayout()
+        choices.setContentsMargins(0, 4, 0, 0)
+        choices.setSpacing(4)
+        self.style_buttons = {}
+        for index, style in enumerate(REPLY_STYLES):
+            button = QPushButton()
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setFixedWidth(180)
+            button.setMinimumHeight(60)
+            button.setAccessibleName(style + "，" + _STYLE_SAMPLES[style][0])
+            button.setStyleSheet("""
+                QPushButton {background:#FFFFFF;border:1px solid #DCE4EF;border-radius:6px;padding:0;}
+                QPushButton:hover {background:#F3F6FF;border-color:#8599F8;}
+                QPushButton:checked {background:#EAF0FF;border:2px solid #4E6EF2;}
+                QPushButton:focus {border:2px solid #3A54CC;}
+            """)
+            contents = QVBoxLayout(button)
+            contents.setContentsMargins(10, 8, 10, 8)
+            contents.setSpacing(1)
+            for text, css in ((style, "font-size:13px;font-weight:500"),
+                              (_STYLE_SAMPLES[style][0], "font-size:11px;color:#52647A")):
+                text_label = QLabel(text)
+                text_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                text_label.setStyleSheet(css)
+                contents.addWidget(text_label)
+            button.clicked.connect(lambda _=False, value=style: self.style_combo.setCurrentText(value))
+            choices.addWidget(button, index // 2, index % 2)
+            self.style_buttons[style] = button
+        layout.addLayout(choices)
+        layout.addSpacing(8)
+        length_title = QLabel("回复热度（长度控制）")
+        length_title.setStyleSheet("font-size:14px;font-weight:500")
+        layout.addWidget(length_title)
+        length = QComboBox(options)
+        for value in ("", "精简", "适中", "自由"):
+            length.addItem(value or "未配置", value)
+        length.setCurrentIndex(length.findData(self.profile["reply_length"]))
+        length.hide()
+        self.controls["reply_length"] = length
+        self.length_unconfigured = QCheckBox("保留未配置", options)
+        self.length_unconfigured.setAccessibleName("回复长度未配置，保留原规则")
+        layout.addWidget(self.length_unconfigured)
+        slider_row = QHBoxLayout()
+        slider_row.setSpacing(8)
+        slider_row.addWidget(QLabel("精简"))
+        self.length_slider = QSlider(Qt.Orientation.Horizontal)
+        self.length_slider.setRange(0, 2)
+        self.length_slider.setSingleStep(1)
+        self.length_slider.setPageStep(1)
+        self.length_slider.setAccessibleName("回复热度：0精简、1适中、2自由")
+        slider_row.addWidget(self.length_slider, 1)
+        slider_row.addWidget(QLabel("自由"))
+        layout.addLayout(slider_row)
+        self.length_value = QLabel()
+        self.length_value.setStyleSheet("font-size:12px;color:#52647A")
+        layout.addWidget(self.length_value)
+        self.length_slider.valueChanged.connect(self._change_length)
+        self.length_unconfigured.toggled.connect(self._toggle_length_unconfigured)
+        length.currentIndexChanged.connect(self._sync_length)
+        self._sync_length()
+        note = QLabel("预览按基础风格展示固定样例；长度设置保存后用于实际回复。")
+        note.setWordWrap(True)
+        note.setStyleSheet("font-size:12px;color:#52647A")
+        layout.addWidget(note)
+        layout.addStretch(1)
+        self.style_step.columns.addWidget(options, 1, Qt.AlignmentFlag.AlignTop)
+
+        self.style_preview = QFrame()
+        self.style_preview.setObjectName("stylePreview")
+        self.style_preview.setMaximumWidth(480)
+        self.style_preview.setStyleSheet("QFrame#stylePreview {background:#F5F7FB;border:1px solid #DCE4EF;border-radius:8px;}")
+        preview = QVBoxLayout(self.style_preview)
+        preview.setContentsMargins(12, 8, 12, 14)
+        preview.setSpacing(12)
+        heading = QLabel("对话预览 · 本地样例")
+        heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        heading.setStyleSheet("font-size:14px;font-weight:500")
+        preview.addWidget(heading)
+        self.style_preview_question = self._preview_message(preview, "客户", "客", "这个有货吗？", False)
+        self.style_preview_reply = self._preview_message(preview, "AI", "AI", "", True)
+        self.style_preview_note = QLabel("仅展示表达方式，不代表商品库存，也不会发送给客户。")
+        self.style_preview_note.setWordWrap(True)
+        self.style_preview_note.setStyleSheet("font-size:12px;color:#52647A")
+        preview.addWidget(self.style_preview_note)
+        self.style_step.columns.addWidget(self.style_preview, 1, Qt.AlignmentFlag.AlignTop)
+        form.addRow(self.style_step)
+        self.style_combo.currentTextChanged.connect(self._update_style_preview)
+        self._update_style_preview()
+
+    @staticmethod
+    def _preview_message(layout, role, initials, text, outgoing):
+        role_label = QLabel(role)
+        role_label.setAlignment(Qt.AlignmentFlag.AlignRight if outgoing else Qt.AlignmentFlag.AlignLeft)
+        role_label.setStyleSheet("font-size:10px;font-weight:500;color:#52647A")
+        layout.addWidget(role_label)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        avatar = QLabel(initials)
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar.setFixedSize(28, 28)
+        avatar.setStyleSheet("font-size:11px;color:#3A54CC;background:#E3EBFF;border-radius:14px")
+        bubble = QLabel(text)
+        bubble.setTextFormat(Qt.TextFormat.PlainText)
+        bubble.setWordWrap(True)
+        bubble.setMaximumWidth(150)
+        bubble.setStyleSheet("font-size:12px;background:" + ("#E3EBFF" if outgoing else "#FFFFFF")
+                            + ";color:#2C3E50;padding:10px 8px;border-radius:10px")
+        if outgoing:
+            row.addStretch(1)
+            row.addWidget(bubble)
+            row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignBottom)
+        else:
+            row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignBottom)
+            row.addWidget(bubble)
+            row.addStretch(1)
+        layout.addLayout(row)
+        return bubble
+
+    def _update_style_preview(self, *_):
+        style = self.style_combo.currentText()
+        for value, button in self.style_buttons.items():
+            button.setChecked(value == style)
+        if self.legacy_style_button is not None:
+            self.legacy_style_button.setChecked(style == self.initial_style)
+        sample = (_STYLE_SAMPLES if style in _STYLE_SAMPLES else _LEGACY_STYLE_SAMPLES)[style][1]
+        self.style_preview_reply.setText(sample)
+        self.style_preview_reply.setAccessibleName(style + "回复样例：" + sample)
+
+    def _sync_length(self, *_):
+        value = self.controls["reply_length"].currentData()
+        self.length_unconfigured.blockSignals(True)
+        self.length_slider.blockSignals(True)
+        try:
+            self.length_unconfigured.setChecked(value == "")
+            self.length_slider.setEnabled(value != "")
+            self.length_slider.setValue(("精简", "适中", "自由").index(value) if value else 1)
+            self.length_value.setText(value or "未配置：保存时保留原规则")
+        finally:
+            self.length_unconfigured.blockSignals(False)
+            self.length_slider.blockSignals(False)
+
+    def _change_length(self, index):
+        if not self.length_unconfigured.isChecked():
+            self.controls["reply_length"].setCurrentIndex(index + 1)
+
+    def _toggle_length_unconfigured(self, unconfigured):
+        self.controls["reply_length"].setCurrentIndex(0 if unconfigured else self.length_slider.value() + 1)
+
+    def _update_dependencies(self, *_):
+        dependencies = {"custom_courier": ("allowed_couriers",),
+                        "insurance": ("insurance_overage", "insurance_note"),
+                        "exchange": ("exchange_note",), "refund": ("refund_note",),
+                        "review_gift": ("gift_description", "gift_process"),
+                        "compensation": ("compensation_limit", "compensation_note")}
+        for parent, children in dependencies.items():
+            for key in children:
+                self.controls[key].setEnabled(self.controls[parent].currentData() is True)
+
+    def _combo(self, form, key, label, choices):
+        combo = QComboBox()
+        for title, value in choices:
+            combo.addItem(title, value)
+        # findData(None) is unreliable on some Qt bindings; compare in Python.
+        combo.setCurrentIndex(next(i for i in range(combo.count()) if combo.itemData(i) == self.profile[key]))
+        self.controls[key] = combo
+        form.addRow(label, combo)
+
+    def _bool(self, form, key, label):
+        self._combo(form, key, label, (("未配置", None), ("是", True), ("否", False)))
+
+    def _text(self, form, key, label, placeholder="只填写本店已确认的政策，未知可留空"):
+        value = self.profile[key]
+        if isinstance(value, list):
+            edit = ReceptionMultiSelect(value, options=COMMON_COURIERS if key != "origins" else (),
+                                        label={"origins": "发货地", "couriers": "物流", "allowed_couriers": "可指定快递"}[key],
+                                        split_commas=key != "origins")
+            self.controls[key] = edit
+            form.addRow(label, edit)
+            return
+        edit = QPlainTextEdit("\n".join(value) if isinstance(value, list) else value)
+        edit.setMaximumHeight(78)
+        edit.setPlaceholderText(placeholder)
+        self.controls[key] = edit
+        form.addRow(label, edit)
+
+    def values(self):
+        result = {}
+        for key, control in self.controls.items():
+            if isinstance(control, ReceptionMultiSelect):
+                result[key] = control.selected_values()
+            elif isinstance(control, QPlainTextEdit):
+                text = control.toPlainText()
+                result[key] = [x.strip() for x in re.split(r"[\n,，、]+", text) if x.strip()] if isinstance(DEFAULT_PROFILE[key], list) else text
+            elif isinstance(control, QComboBox):
+                result[key] = control.currentText() if key == "shipping_time" else control.currentData()
+            else:
+                result[key] = control.text()
+        return normalize_service_profile(result)
+
+    def set_step(self, index):
+        index = max(0, min(index, len(self.STEPS) - 1))
+        self.status.clear()
+        if index == 5:
+            try:
+                facts = service_profile_context(self.values())
+            except ValueError as exc:
+                self.status.setText(str(exc))
+                for i, button in enumerate(self.step_buttons):
+                    button.setChecked(i == self.pages.currentIndex())
+                return
+            self.summary.setPlainText("客服风格：" + self.style_combo.currentText() + "\n\n" + (facts or "尚未填写物流或售后事实。") + "\n\n未配置的项目不会被解释为支持或不支持。保存不会开启自动回复。")
+        self.pages.setCurrentIndex(index)
+        for i, button in enumerate(self.step_buttons):
+            button.setChecked(i == index)
+        self.previous_button.setEnabled(index > 0)
+        self.next_button.setVisible(index < 5)
+        self.save_button.setVisible(index == 5)
+
+    def save(self):
+        if self.pages.currentIndex() != 5:
+            return False
+        try:
+            profile = self.values()
+            saved = self.save_callback(profile, self.style_combo.currentText())
+        except Exception:
+            saved = False
+        if not saved:
+            self.status.setText("保存未完成，请核对店铺身份和字段。当前填写内容仍保留。")
+            return False
+        self.accept()
+        return True
+
+    def copy_settings(self):
+        try:
+            if self.values() != self.profile or self.style_combo.currentText() != self.initial_style:
+                self.status.setText("请先保存本次修改，再从店铺 AI 配置页复制基础配置。")
+                return False
+            if not callable(self.copy_callback) or self.copy_callback() is not True:
+                self.status.setText("请先保存本店六步配置，并核对目标店铺后再复制。")
+                return False
+        except Exception:
+            self.status.setText("复制入口暂不可用；当前填写内容保留。")
+            return False
+        return True

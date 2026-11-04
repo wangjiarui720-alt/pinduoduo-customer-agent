@@ -1,0 +1,45 @@
+{
+  "at": 1793026513.0577736,
+  "pid": 47272,
+  "stores": [
+    {
+      "alias": "shop-1",
+      "identity": "verified",
+      "fleet": "OFF",
+      "reason": "NOT_ENABLED"
+    },
+    {
+      "alias": "shop-2",
+      "identity": "verified",
+      "fleet": "OFF",
+      "reason": "NOT_ENABLED"
+    },
+    {
+      "alias": "shop-3",
+      "identity": "verified",
+      "fleet": "RUNNING",
+      "reason": "BACKEND_READY"
+    }
+  ],
+  "counts": {
+    "ANSWER_PRESENT": 1,
+    "BASELINE": 381,
+    "CANCELLED": 6,
+    "DRAFT_REVIEW": 17,
+    "SENT": 75,
+    "SENT_UNVERIFIED": 10,
+    "SKIPPED": 6
+  },
+  "fabric_pending_state": [
+    [
+      "CANCELLED"
+    ]
+  ],
+  "hashes": {
+    "core/reception_pinduoduo_native_ingress.js": "fcb2ae01d44cffe036f5e38906b4c961f74249e98f87260b1ea895b808833406",
+    "ui/reception_store_source.py": "27145215c9bd3b2219cb880e59303ea1318ec555e0de2a50249dd2d6d051318c",
+    "tests/test_reception_pinduoduo_native_ingress.py": "0d9c3df131eefbcf17116de969eb341b3d62698c35ddfe92b65c00f2123f6d98",
+    "tests/test_reception_store_source.py": "466c529a08d124332617c0ae762d7b7b9cd2da8bf9d05b7e449688439d434f43"
+  },
+  "business_complete": false
+}

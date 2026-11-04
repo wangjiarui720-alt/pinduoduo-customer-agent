@@ -1,0 +1,443 @@
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from PyQt6.QtWidgets import QApplication
+
+from core.embedded_sessions import EmbeddedSessionRegistry
+from core.reception_shop_settings import ReceptionShopSettingsError, ReceptionShopSettingsStore
+from tests.test_reception_shop_settings import settings
+from ui.reception_shop_settings import ReceptionShopSettingsUI
+
+
+class ReceptionShopSettingsUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["shop-ai-settings-tests"])
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
+        self.a = self.registry.create("douyin", "shop A")
+        self.b = self.registry.create("pinduoduo", "shop B")
+        self.unverified = self.registry.create("douyin", "unverified", legacy_account={"shop_id": "legacy-shop"})
+        for session in (self.a, self.b):
+            self.registry.bind_verified_identity(session["session_id"], {"success": True, "platform": session["platform"],
+                "shop_id": "same-official-id", "user_id": "official-operator"})
+        self.host = SimpleNamespace(registry=self.registry, current_session_id="", open_session=Mock(),
+                                    auto_controller=Mock(), _disposed=False)
+        self.path = Path(self.folder.name) / "reception_shop_settings.json"
+        self.store = ReceptionShopSettingsStore(self.path)
+        self.ui = ReceptionShopSettingsUI(self.host, store=self.store)
+        self.changed = []
+        self.ui.changed.connect(lambda *args: self.changed.append(args))
+        self.registry_before = self.registry.path.read_bytes()
+
+    def tearDown(self):
+        self.ui.deleteLater()
+        self.app.processEvents()
+
+    def select(self, session):
+        index = next((i for i in range(self.ui.shop_combo.count())
+                      if self.ui.shop_combo.itemData(i) == (session["platform"], "same-official-id")), -1)
+        self.assertGreater(index, 0)
+        self.ui.shop_combo.setCurrentIndex(index)
+
+    def target(self, session):
+        index = next((i for i in range(self.ui.target_combo.count())
+                      if self.ui.target_combo.itemData(i) == (session["platform"], "same-official-id")), -1)
+        self.assertGreater(index, 0)
+        self.ui.target_combo.setCurrentIndex(index)
+
+    def test_only_verified_shops_are_selectable_and_no_selection_does_not_write_or_arm(self):
+        self.assertEqual(self.ui.shop_combo.count(), 3)
+        self.assertFalse(self.ui.save_button.isEnabled())
+        self.assertFalse(self.ui.save_settings())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.changed, [])
+        self.host.open_session.assert_not_called()
+        self.host.auto_controller.set_enabled.assert_not_called()
+        self.assertEqual(self.registry.path.read_bytes(), self.registry_before)
+
+    def test_basic_copy_preserves_other_shop_data_and_emits_only_target_scope(self):
+        from core.reception_service_profile import DEFAULT_PROFILE
+        self.select(self.a)
+        self.ui._service_profile = {**DEFAULT_PROFILE, "origins": ["广东仓"]}
+        self.assertTrue(self.ui.save_settings())
+        self.changed.clear()
+        self.store.save("pinduoduo", "same-official-id", settings(knowledge_context="目标商品事实"))
+        dialog = self.ui.build_basic_copy_dialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog._select_all(True)
+        self.assertTrue(dialog.copy())
+        target = self.store.get("pinduoduo", "same-official-id")
+        self.assertEqual(target["knowledge_context"], "目标商品事实")
+        self.assertEqual(target["service_profile"]["origins"], ["广东仓"])
+        self.assertEqual(self.changed, [("pinduoduo", "same-official-id")])
+        self.assertEqual(self.registry.path.read_bytes(), self.registry_before)
+        self.host.open_session.assert_not_called()
+        self.host.auto_controller.set_enabled.assert_not_called()
+
+    def test_basic_copy_rechecks_removed_target_and_unsaved_source(self):
+        from core.reception_service_profile import DEFAULT_PROFILE
+        self.select(self.a)
+        self.ui._service_profile = {**DEFAULT_PROFILE}
+        self.ui.save_settings()
+        self.changed.clear()
+        self.ui.instructions_edit.setPlainText("未保存指令")
+        with self.assertRaises(ReceptionShopSettingsError):
+            self.ui.build_basic_copy_dialog()
+        self.ui.save_settings()
+        self.changed.clear()
+        dialog = self.ui.build_basic_copy_dialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog._select_all(True)
+        before = self.path.read_bytes()
+        self.registry.remove(self.b["session_id"])
+        self.assertFalse(dialog.copy())
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.changed, [])
+
+    def test_basic_copy_rechecks_new_target_draft_before_writing(self):
+        from core.reception_service_profile import DEFAULT_PROFILE
+        self.select(self.a)
+        self.ui._service_profile = {**DEFAULT_PROFILE}
+        self.ui.save_settings()
+        self.changed.clear()
+        dialog = self.ui.build_basic_copy_dialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog._select_all(True)
+        before = self.path.read_bytes()
+        self.ui._drafts[("pinduoduo", "same-official-id")] = settings(instructions="目标新草稿")
+        self.assertFalse(dialog.copy())
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.changed, [])
+
+    def test_wizard_copy_requires_saving_edited_fields_first(self):
+        self.select(self.a)
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        dialog.copy_callback = Mock(return_value=True)
+        dialog.controls["origins"].setPlainText("新增仓库")
+        self.assertFalse(dialog.copy_settings())
+        dialog.copy_callback.assert_not_called()
+        self.assertIn("先保存", dialog.status.text())
+        self.assertFalse(self.path.exists())
+
+    def test_six_step_cancel_and_save_preserve_drafts_and_target_scope(self):
+        self.select(self.a)
+        self.ui.knowledge_edit.setPlainText("原知识草稿")
+        dialog = self.ui.build_setup_wizard()
+        dialog.controls["origins"].setPlainText("广东仓")
+        dialog.reject()
+        dialog.deleteLater()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.ui.knowledge_edit.toPlainText(), "原知识草稿")
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.pages.count(), 6)
+        dialog.controls["origins"].setPlainText("浙江仓")
+        dialog.controls["couriers"].setPlainText("中通\n顺丰")
+        dialog.controls["shipping_time"].setCurrentText("48小时内")
+        dialog.controls["insurance"].setCurrentIndex(2)
+        dialog.set_step(5)
+        self.assertIn("48小时内", dialog.summary.toPlainText())
+        self.assertTrue(dialog.save())
+        saved = self.store.get("douyin", "same-official-id")
+        self.assertEqual(saved["service_profile"]["origins"], ["浙江仓"])
+        self.assertFalse(saved["service_profile"]["insurance"])
+        self.assertEqual(saved["knowledge_context"], "原知识草稿")
+        self.assertEqual(self.changed, [("douyin", "same-official-id")])
+        self.assertEqual(self.store.get("pinduoduo", "same-official-id"), {})
+        self.select(self.b)
+        self.select(self.a)
+        self.assertTrue(self.ui.save_settings())
+        self.assertEqual(self.store.get("douyin", "same-official-id")["service_profile"], saved["service_profile"])
+        self.assertEqual(self.registry.path.read_bytes(), self.registry_before)
+        self.host.auto_controller.set_enabled.assert_not_called()
+
+    def test_setup_does_not_save_to_changed_scope_and_failure_keeps_form(self):
+        self.select(self.a)
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        dialog.controls["origins"].setPlainText("广东仓")
+        dialog.set_step(5)
+        self.select(self.b)
+        self.assertFalse(dialog.save())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(dialog.controls["origins"].toPlainText(), "广东仓")
+        self.select(self.a)
+        with patch.object(self.store, "save", side_effect=ReceptionShopSettingsError("disk")):
+            self.assertFalse(dialog.save())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.changed, [])
+
+    def test_setup_conditional_fields_and_compact_navigation_remain_available(self):
+        self.select(self.a)
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        self.assertFalse(dialog.controls["allowed_couriers"].isEnabled())
+        dialog.controls["custom_courier"].setCurrentIndex(1)
+        self.assertTrue(dialog.controls["allowed_couriers"].isEnabled())
+        dialog.set_step(2)
+        dialog.set_step(5)
+        self.assertEqual(dialog.pages.currentIndex(), 2)
+        self.assertIn("快递", dialog.status.text())
+        dialog.controls["allowed_couriers"].setPlainText("顺丰")
+        dialog.set_step(5)
+        self.assertEqual(dialog.pages.currentIndex(), 5)
+        self.assertIn("顺丰", dialog.summary.toPlainText())
+        dialog.resize(720, 480)
+        dialog.set_step(4)
+        dialog.show()
+        self.app.processEvents()
+        self.assertGreater(dialog.pages.currentWidget().verticalScrollBar().maximum(), 0)
+        self.assertLessEqual(dialog.next_button.geometry().bottom(), dialog.height())
+        self.assertTrue(dialog.next_button.isVisible())
+        dialog.reject()
+        self.assertFalse(self.path.exists())
+
+    def test_style_cards_preview_locally_and_cancel_preserves_parent_draft(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText("未保存的商家草稿")
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        dialog.set_step(1)
+        replies = set()
+        for style, button in dialog.style_buttons.items():
+            button.click()
+            self.assertEqual(dialog.style_combo.currentText(), style)
+            self.assertEqual([name for name, item in dialog.style_buttons.items() if item.isChecked()], [style])
+            replies.add(dialog.style_preview_reply.text())
+            self.assertIn(style, dialog.style_preview_reply.accessibleName())
+        self.assertEqual(len(replies), 13)
+        self.assertEqual(dialog.style_preview_question.text(), "这个有货吗？")
+        self.assertIn("不会发送", dialog.style_preview_note.text())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.changed, [])
+        dialog.reject()
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), "未保存的商家草稿")
+        self.assertEqual(self.ui.style_combo.currentText(), "简短自然")
+        self.assertEqual(self.registry.path.read_bytes(), self.registry_before)
+        self.host.open_session.assert_not_called()
+        self.host.auto_controller.set_enabled.assert_not_called()
+
+    def test_style_preview_preserves_length_and_saves_existing_fields_only(self):
+        self.select(self.a)
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        length = dialog.controls["reply_length"]
+        self.assertEqual([length.itemData(i) for i in range(length.count())], ["", "精简", "适中", "自由"])
+        for index in range(length.count()):
+            length.setCurrentIndex(index)
+            dialog.style_buttons["温柔型"].click()
+            preview = dialog.style_preview_reply.text()
+            dialog.set_step(2)
+            dialog.set_step(1)
+            self.assertEqual(length.currentIndex(), index)
+            self.assertEqual(dialog.style_preview_reply.text(), preview)
+        dialog.set_step(5)
+        self.assertTrue(dialog.save())
+        saved = self.store.get("douyin", "same-official-id")
+        self.assertEqual(saved["reply_style"], "温柔型")
+        self.assertEqual(saved["service_profile"]["reply_length"], "自由")
+        self.assertNotIn("preview", saved)
+        self.assertEqual(self.changed, [("douyin", "same-official-id")])
+        self.assertEqual(self.store.get("pinduoduo", "same-official-id"), {})
+
+    def test_style_preview_reflows_without_horizontal_scroll_or_saving(self):
+        from PyQt6.QtWidgets import QBoxLayout
+        self.select(self.a)
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        dialog.set_step(1)
+        dialog.show()
+        for width, height, direction in (
+                (960, 680, QBoxLayout.Direction.LeftToRight),
+                (720, 480, QBoxLayout.Direction.TopToBottom)):
+            dialog.resize(width, height)
+            self.app.processEvents()
+            scroll = dialog.pages.currentWidget()
+            self.assertEqual(dialog.style_step.columns.direction(), direction)
+            self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+            scroll.ensureWidgetVisible(dialog.style_preview_reply)
+            self.app.processEvents()
+            self.assertTrue(dialog.style_preview_reply.isVisible())
+            self.assertTrue(dialog.next_button.isVisible())
+            self.assertLessEqual(dialog.next_button.geometry().bottom(), dialog.height())
+        dialog.reject()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.changed, [])
+
+    def test_length_slider_has_verified_three_stops_without_converting_unknown(self):
+        self.select(self.a)
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.length_unconfigured.isChecked())
+        self.assertFalse(dialog.length_slider.isEnabled())
+        self.assertEqual(dialog.values()["reply_length"], "")
+        self.assertEqual((dialog.length_slider.minimum(), dialog.length_slider.maximum()), (0, 2))
+        dialog.length_unconfigured.setChecked(False)
+        for index, expected in enumerate(("精简", "适中", "自由")):
+            dialog.length_slider.setValue(index)
+            self.assertEqual(dialog.values()["reply_length"], expected)
+            self.assertEqual(dialog.length_value.text(), expected)
+        dialog.length_unconfigured.setChecked(True)
+        self.assertEqual(dialog.values()["reply_length"], "")
+        self.assertFalse(dialog.length_slider.isEnabled())
+        dialog.set_step(5)
+        self.assertTrue(dialog.save())
+        saved = self.store.get("douyin", "same-official-id")
+        self.assertEqual(saved["service_profile"]["reply_length"], "")
+        self.assertEqual(saved["reply_style"], "简短自然")
+
+    def test_legacy_style_is_compatible_only_when_current_and_not_rewritten(self):
+        from core.reception_shop_settings import LEGACY_REPLY_STYLES, REPLY_STYLES
+        for style in LEGACY_REPLY_STYLES:
+            with self.subTest(style=style):
+                self.select(self.b)
+                self.store.save("douyin", "same-official-id", settings(reply_style=style))
+                self.ui._drafts.pop(("douyin", "same-official-id"), None)
+                self.select(self.a)
+                before = self.path.read_bytes()
+                offered = [self.ui.style_combo.itemText(i) for i in range(self.ui.style_combo.count())]
+                self.assertEqual(offered, [*REPLY_STYLES, style])
+                dialog = self.ui.build_setup_wizard()
+                self.addCleanup(dialog.deleteLater)
+                self.assertEqual(tuple(dialog.style_buttons), REPLY_STYLES)
+                self.assertEqual(dialog.style_combo.currentText(), style)
+                self.assertTrue(dialog.legacy_style_button.isChecked())
+                self.assertFalse(any(button.isChecked() for button in dialog.style_buttons.values()))
+                dialog.style_buttons["专业型"].click()
+                dialog.legacy_style_button.click()
+                self.assertEqual(dialog.style_combo.currentText(), style)
+                dialog.reject()
+                self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.changed, [])
+
+    def test_original_style_has_no_legacy_choice_and_preview_is_not_saved(self):
+        from core.reception_shop_settings import REPLY_STYLES
+        self.store.save("douyin", "same-official-id", settings(reply_style="专业型"))
+        self.select(self.a)
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        self.assertIsNone(dialog.legacy_style_button)
+        self.assertEqual(dialog.style_combo.count(), 13)
+        self.assertEqual(tuple(self.ui.style_combo.itemText(i) for i in range(self.ui.style_combo.count())), REPLY_STYLES)
+        dialog.style_buttons["热情型"].click()
+        self.assertIn("现货充足", dialog.style_preview_reply.text())
+        dialog.set_step(5)
+        self.assertNotIn("现货充足", dialog.summary.toPlainText())
+        self.assertTrue(dialog.save())
+        self.assertNotIn("现货充足", self.path.read_text(encoding="utf-8"))
+        self.assertEqual(self.store.get("douyin", "same-official-id")["reply_style"], "热情型")
+
+    def test_save_restores_exact_scope_values_and_emits_official_scope_without_changing_registry(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText("A instructions")
+        self.ui.knowledge_edit.setPlainText("A verified fact")
+        self.ui.style_combo.setCurrentText("温柔型")
+        self.ui.prefix_edit.setText("您好，")
+        self.assertTrue(self.ui.save_settings())
+        self.assertEqual(self.changed, [("douyin", "same-official-id")])
+        self.assertEqual(self.store.get("douyin", "same-official-id")["knowledge_context"], "A verified fact")
+        self.assertEqual(self.store.get("douyin", "same-official-id")["reply_style"], "温柔型")
+        self.assertEqual(self.store.get("pinduoduo", "same-official-id"), {})
+        self.assertEqual(self.registry.path.read_bytes(), self.registry_before)
+        self.host.open_session.assert_not_called()
+        self.host.auto_controller.set_enabled.assert_not_called()
+
+    def test_switching_and_native_current_scope_restore_unsaved_drafts_without_opening_a_page(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText("A unsaved draft")
+        self.select(self.b)
+        self.ui.instructions_edit.setPlainText("B unsaved draft")
+        self.host.current_session_id = self.a["session_id"]
+        self.assertTrue(self.ui.select_current_shop())
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), "A unsaved draft")
+        self.assertIn("未保存", self.ui.status_label.text())
+        self.select(self.b)
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), "B unsaved draft")
+        self.assertFalse(self.path.exists())
+        self.host.open_session.assert_not_called()
+
+    def test_copy_requires_explicit_verified_target_and_keeps_its_facts(self):
+        self.store.save("douyin", "same-official-id", settings(instructions="source instruction", knowledge_context="source fact",
+                                                             reply_prefix="您好，", reply_style="专业简洁"))
+        self.store.save("pinduoduo", "same-official-id", settings(knowledge_context="target fact"))
+        self.select(self.a)
+        self.assertFalse(self.ui.copy_button.isEnabled())
+        self.assertFalse(self.ui.copy_preferences())
+        self.target(self.b)
+        self.assertTrue(self.ui.copy_preferences())
+        target = self.store.get("pinduoduo", "same-official-id")
+        self.assertEqual(target["knowledge_context"], "target fact")
+        self.assertEqual(target["instructions"], "source instruction")
+        self.assertEqual(target["reply_prefix"], "您好，")
+        self.assertEqual(self.changed, [("pinduoduo", "same-official-id")])
+        self.assertEqual(self.registry.path.read_bytes(), self.registry_before)
+
+    def test_copy_refuses_unsaved_source_or_target_instead_of_silently_overwriting_drafts(self):
+        self.store.save("pinduoduo", "same-official-id", settings(instructions="B saved"))
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText("A unsaved")
+        self.target(self.b)
+        self.assertFalse(self.ui.copy_preferences())
+        self.select(self.b)
+        self.target(self.a)
+        before = self.path.read_bytes()
+        self.assertFalse(self.ui.copy_preferences())
+        self.assertIn("目标店铺有未保存草稿", self.ui.status_label.text())
+        self.assertEqual(self.path.read_bytes(), before)
+        self.select(self.a)
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), "A unsaved")
+        self.assertEqual(self.changed, [])
+
+    def test_registry_identity_revocation_rejects_save_and_current_unverified_does_not_fallback(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText("unsaved")
+        self.host.current_session_id = self.unverified["session_id"]
+        self.assertFalse(self.ui.select_current_shop())
+        self.assertFalse(self.ui.save_button.isEnabled())
+        self.select(self.a)
+        with patch.object(self.registry, "list_sessions", return_value=[]):
+            self.assertFalse(self.ui.save_settings())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.changed, [])
+
+    def test_store_failure_preserves_current_draft_and_never_emits_changed(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText("keep draft")
+        with patch.object(self.store, "save", side_effect=ReceptionShopSettingsError("synthetic")):
+            self.assertFalse(self.ui.save_settings())
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), "keep draft")
+        self.assertEqual(self.changed, [])
+        self.assertFalse(self.path.exists())
+
+    def test_failed_other_shop_load_does_not_cache_prior_shops_fields_as_its_draft(self):
+        self.store.save("pinduoduo", "same-official-id", settings(instructions="B saved", knowledge_context="B fact"))
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText("A private draft")
+        original_get = self.store.get
+
+        def failed(platform, shop):
+            if platform == "pinduoduo":
+                raise ReceptionShopSettingsError("synthetic")
+            return original_get(platform, shop)
+
+        with patch.object(self.store, "get", side_effect=failed):
+            self.select(self.b)
+            self.assertFalse(self.ui.save_button.isEnabled())
+            self.assertEqual(self.ui.instructions_edit.toPlainText(), "")
+            self.select(self.a)
+            self.assertEqual(self.ui.instructions_edit.toPlainText(), "A private draft")
+        self.select(self.b)
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), "B saved")
+        self.assertEqual(self.ui.knowledge_edit.toPlainText(), "B fact")
+        self.assertEqual(self.changed, [])

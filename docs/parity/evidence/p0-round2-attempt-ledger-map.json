@@ -1,0 +1,38 @@
+[
+  {
+    "key_hash_prefix": "675968f781bd",
+    "ledger_status": "SENT",
+    "updated_at": 1793012368.863786,
+    "submitted_at": 1793012362078,
+    "cached_confirmation_present": true,
+    "baseline_size": 1,
+    "candidate_length": 11
+  },
+  {
+    "key_hash_prefix": "f0bb3d0fb078",
+    "ledger_status": "SENT",
+    "updated_at": 1793012380.851971,
+    "submitted_at": 1793012375913,
+    "cached_confirmation_present": true,
+    "baseline_size": 1,
+    "candidate_length": 21
+  },
+  {
+    "key_hash_prefix": "3b9eefa24d47",
+    "ledger_status": "SENT",
+    "updated_at": 1793012389.8689756,
+    "submitted_at": 1793012385002,
+    "cached_confirmation_present": true,
+    "baseline_size": 1,
+    "candidate_length": 21
+  },
+  {
+    "key_hash_prefix": "bf97c98e02cf",
+    "ledger_status": "SENT_UNVERIFIED",
+    "updated_at": 1793012408.1747947,
+    "submitted_at": 1793012395784,
+    "cached_confirmation_present": true,
+    "baseline_size": 1,
+    "candidate_length": 18
+  }
+]

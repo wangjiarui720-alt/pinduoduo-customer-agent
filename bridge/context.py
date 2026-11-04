@@ -41,6 +41,7 @@ class ContextType(str, Enum):
 class PinduoduoKwargs(BaseModel):
     """拼多多消息专用kwargs类型定义"""
     msg_id: Optional[str] = None
+    inbox_message_ids: Optional[list[str]] = None
     shop_name: Optional[str] = None
     from_user: Optional[str] = None
     from_uid: Optional[str] = None

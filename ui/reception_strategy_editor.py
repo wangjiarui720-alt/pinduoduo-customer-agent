@@ -1,0 +1,527 @@
+"""Real local reply-rule editing for verified native-reception shops."""
+import re
+
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import (QFrame, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
+    QLineEdit, QPlainTextEdit, QCheckBox, QComboBox, QSpinBox, QPushButton, QListWidget,
+    QListWidgetItem, QSplitter, QScrollArea, QMessageBox, QFileDialog)
+from qfluentwidgets import SubtitleLabel
+
+from core.reception_reply_strategies import (ReceptionReplyStrategyStore,
+    ReceptionReplyStrategyError, official_id_present)
+
+
+_PLATFORM_NAMES = {"all": "全部平台", "pinduoduo": "拼多多", "douyin": "抖音"}
+_MATCH_MODE_NAMES = {"contains": "包含", "whole": "整句", "regex": "正则"}
+_TURN_SCOPE_NAMES = {"any": "不限轮次", "first": "仅买家首问", "followup": "仅追问（需已看到前一条买家消息）"}
+
+
+class ReceptionStrategyEditorUI(QFrame):
+    rules_changed = pyqtSignal()
+
+    def __init__(self, native_host, parent=None, store=None):
+        super().__init__(parent)
+        self.setObjectName("接待回复规则")
+        self.native_host = native_host
+        self.store = store if store is not None else ReceptionReplyStrategyStore()
+        self._rules = []
+        self._current_id = None
+        self._drafts = {}
+        self._base_forms = {}
+        self._editor_loaded = False
+        self._read_error = False
+        self._verified_scopes = set()
+        self._list_shop_scope = None
+        self.setStyleSheet("""
+            QFrame#接待回复规则 { background:#F7F9FC; color:#23374E; }
+            QWidget#rule-editor-body { background:#FFFFFF; border-radius:4px; }
+            QLineEdit, QPlainTextEdit, QComboBox, QSpinBox { background:#FFFFFF; color:#23374E; border:1px solid #CCD7E4; border-radius:4px; padding:6px; }
+            QListWidget { background:#FFFFFF; border:1px solid #E1E7EF; border-radius:4px; outline:none; }
+            QListWidget::item { padding:12px 10px; border-bottom:1px solid #EFF2F7; }
+            QListWidget::item:selected { background:#EAF1FF; color:#245ECD; }
+            QPushButton { background:#FFFFFF; color:#2B4B71; border:1px solid #CCD7E4; border-radius:4px; min-height:30px; padding:0 12px; }
+            QPushButton:hover { background:#ECF2FF; border-color:#8EACED; }
+            QPushButton:disabled { color:#98A2B3; background:#F3F5F8; }
+            QPushButton#save-reception-rule { background:#346CFA; color:white; border-color:#346CFA; }
+            QPushButton#save-reception-rule:hover { background:#245BE2; }
+            QPushButton#save-reception-rule:disabled { background:#E6EAF0; border-color:#D9E0E9; color:#8A96A6; }
+            QLabel#rule-status { color:#52647D; }
+        """)
+        root = QVBoxLayout(self)
+        from ui.reception_visual import apply_reception_palette
+        apply_reception_palette(self)
+        root.setContentsMargins(24, 22, 24, 22)
+        root.setSpacing(12)
+        root.addWidget(SubtitleLabel("接待回复规则"))
+        note = QLabel("按客户本次消息匹配规则。新规则默认关闭；参考回复由 DeepSeek 润色后交 JEV 判断，直接回复也须通过发送守卫。更新规则会暂停接待自动回复，请核对后重新启用。未保存草稿按规则保留，退出软件前请保存。")
+        note.setWordWrap(True)
+        root.addWidget(note)
+        tools = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索规则名称、关键词或回复内容")
+        self.new_button = QPushButton("新增规则")
+        self.import_button = QPushButton("导入 JSON")
+        self.export_button = QPushButton("导出 JSON")
+        self.refresh_button = QPushButton("刷新")
+        tools.addWidget(self.search, 1)
+        tools.addWidget(self.new_button)
+        tools.addWidget(self.import_button)
+        tools.addWidget(self.export_button)
+        tools.addWidget(self.refresh_button)
+        root.addLayout(tools)
+        context = QHBoxLayout()
+        self.shop_filter_note = QLabel("规则列表：全部店铺")
+        self.shop_filter_note.setWordWrap(True)
+        context.addWidget(self.shop_filter_note, 1)
+        self.local_shop_id_edit = QLineEdit()
+        self.local_shop_id_edit.setPlaceholderText("本地店铺 ID")
+        self.local_shop_id_edit.setAccessibleName("按本地店铺ID定位规则")
+        self.local_shop_id_edit.setMaxLength(19)
+        self.local_shop_id_edit.setMaximumWidth(140)
+        self.locate_shop_button = QPushButton("定位店铺")
+        self.locate_shop_button.clicked.connect(self.locate_local_shop)
+        self.local_shop_id_edit.returnPressed.connect(self.locate_local_shop)
+        context.addWidget(self.local_shop_id_edit)
+        context.addWidget(self.locate_shop_button)
+        self.clear_shop_filter_button = QPushButton("查看全部店铺规则")
+        self.clear_shop_filter_button.clicked.connect(self.clear_shop_filter)
+        self.clear_shop_filter_button.hide()
+        context.addWidget(self.clear_shop_filter_button)
+        root.addLayout(context)
+        exchange_note = QLabel("导出全部已保存规则（含平台、官方店铺与商品范围，不含启用状态）。仅支持本页 v1 UTF-8 JSON，最多64MB；导入整批校验并追加为停用规则，UUID重复整批拒绝，不覆盖。规则正文也会导出，请勿填写凭据；未保存草稿不会导出。")
+        exchange_note.setWordWrap(True)
+        root.addWidget(exchange_note)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.rule_list = QListWidget()
+        self.rule_list.setMinimumWidth(220)
+        splitter.addWidget(self.rule_list)
+        self.editor_scroll = QScrollArea()
+        self.editor_scroll.setWidgetResizable(True)
+        self.editor_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        editor = QWidget()
+        editor.setObjectName("rule-editor-body")
+        form_root = QVBoxLayout(editor)
+        form_root.setContentsMargins(20, 4, 4, 4)
+        form = QFormLayout()
+        form.setVerticalSpacing(12)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.name_edit = QLineEdit()
+        self.name_edit.setMaxLength(80)
+        form.addRow("规则名称 *", self.name_edit)
+        self.enabled_check = QCheckBox("启用此规则（仅保存后生效）")
+        form.addRow("启用状态", self.enabled_check)
+        self.scope_combo = QComboBox()
+        form.addRow("店铺范围", self.scope_combo)
+        self.platform_combo = QComboBox()
+        for key, name in _PLATFORM_NAMES.items():
+            self.platform_combo.addItem(name, key)
+        form.addRow("平台范围", self.platform_combo)
+        self.scope_note = QLabel("全局规则适用于所选平台的所有已核验店铺；不会启用任何店铺的自动回复。")
+        self.scope_note.setWordWrap(True)
+        form.addRow("", self.scope_note)
+        self.match_combo = QComboBox()
+        for key, name in _MATCH_MODE_NAMES.items():
+            self.match_combo.addItem(name, key)
+        form.addRow("关键词匹配方式", self.match_combo)
+        self.match_note = QLabel("包含：消息里出现即命中。整句：整句话与关键词相同才命中。"
+                                 "正则：按正则表达式匹配，写法错误时该规则不会命中。")
+        self.match_note.setWordWrap(True)
+        form.addRow("", self.match_note)
+        self.turn_combo = QComboBox()
+        for key, name in _TURN_SCOPE_NAMES.items():
+            self.turn_combo.addItem(name, key)
+        form.addRow("生效轮次", self.turn_combo)
+        self.keywords_edit = QPlainTextEdit()
+        self.keywords_edit.setPlaceholderText("至少一个；每行一个关键词，按上方匹配方式判定")
+        self.keywords_edit.setMaximumHeight(84)
+        form.addRow("触发关键词 *", self.keywords_edit)
+        self.excluded_edit = QPlainTextEdit()
+        self.excluded_edit.setPlaceholderText("每行一个；任一出现即排除")
+        self.excluded_edit.setMaximumHeight(72)
+        form.addRow("排除关键词", self.excluded_edit)
+        self.goods_edit = QPlainTextEdit()
+        self.goods_edit.setPlaceholderText("可选，官方商品 ID 每行一个；当前消息无已核验商品 ID 时不匹配")
+        self.goods_edit.setMaximumHeight(72)
+        form.addRow("商品限定", self.goods_edit)
+        self.priority_spin = QSpinBox()
+        self.priority_spin.setRange(-1_000_000, 1_000_000)
+        form.addRow("优先级（数值高优先）", self.priority_spin)
+        self.direct_check = QCheckBox("直接采用规则回复；关闭时作为 AI 参考内容")
+        form.addRow("回复方式", self.direct_check)
+        self.handoff_check = QCheckBox("命中后转人工：不自动发送，只留草稿待人工处理")
+        form.addRow("转人工", self.handoff_check)
+        self.reply_edit = QPlainTextEdit()
+        self.reply_edit.setPlaceholderText("填写实际回复或 AI 参考内容，最多 2000 字")
+        self.reply_edit.setMinimumHeight(130)
+        form.addRow("回复内容 *", self.reply_edit)
+        form_root.addLayout(form)
+        actions = QHBoxLayout()
+        self.save_button = QPushButton("保存规则")
+        self.save_button.setObjectName("save-reception-rule")
+        self.toggle_button = QPushButton("启用已存规则")
+        self.delete_button = QPushButton("删除规则")
+        actions.addWidget(self.save_button)
+        actions.addWidget(self.toggle_button)
+        actions.addStretch()
+        actions.addWidget(self.delete_button)
+        form_root.addLayout(actions)
+        form_root.addStretch()
+        self.editor_scroll.setWidget(editor)
+        splitter.addWidget(self.editor_scroll)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 3)
+        root.addWidget(splitter, 1)
+        self.status = QLabel("")
+        self.status.setObjectName("rule-status")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+        self.search.textChanged.connect(self._filter_rules)
+        self.rule_list.currentItemChanged.connect(self._load_selected)
+        self.new_button.clicked.connect(self.new_rule)
+        self.refresh_button.clicked.connect(self.refresh_rules)
+        self.import_button.clicked.connect(self.import_rules)
+        self.export_button.clicked.connect(self.export_rules)
+        self.save_button.clicked.connect(self.save_rule)
+        self.toggle_button.clicked.connect(self.toggle_rule)
+        self.delete_button.clicked.connect(self.delete_rule)
+        self.scope_combo.currentIndexChanged.connect(self._scope_changed)
+        self.refresh_rules()
+
+    def _reload_scopes(self):
+        self.scope_combo.blockSignals(True)
+        self.scope_combo.clear()
+        self.scope_combo.addItem("全局（所选平台的所有已核验店铺）", None)
+        self._verified_scopes = set()
+        try:
+            sessions = self.native_host.registry.list_sessions()
+        except (AttributeError, ValueError, OSError):
+            sessions = []
+        for session in sessions:
+            platform, shop = session.get("platform"), session.get("shop_id")
+            if (session.get("identity_verified") is not True or platform not in {"pinduoduo", "douyin"}
+                    or not official_id_present(shop) or (platform, shop) in self._verified_scopes):
+                continue
+            self._verified_scopes.add((platform, shop))
+            self.scope_combo.addItem(f"{_PLATFORM_NAMES[platform]} · {session.get('display_name') or '已核验店铺'} · {shop}", (platform, shop))
+        self.scope_combo.blockSignals(False)
+
+    def refresh_rules(self, checked=False, *, select_id=None):
+        self._stash_draft()
+        try:
+            rules = self.store.list_rules()
+        except ReceptionReplyStrategyError as exc:
+            self._read_error = True
+            self._rules = []
+            self.rule_list.clear()
+            for button in (self.new_button, self.save_button, self.toggle_button, self.delete_button,
+                           self.import_button, self.export_button):
+                button.setEnabled(False)
+            self.status.setText(str(exc) + "；未自动覆盖，可修复文件后点击刷新。")
+            return False
+        self._read_error = False
+        self._rules = sorted(rules, key=lambda rule: (-rule["priority"], rule["id"]))
+        # The preceding stash captured the intact form. Rebuilding scope choices
+        # must not later replace that draft with the combo's temporary default.
+        self._editor_loaded = False
+        self._reload_scopes()
+        self.new_button.setEnabled(True)
+        self.save_button.setEnabled(True)
+        self.import_button.setEnabled(True)
+        self.export_button.setEnabled(True)
+        self._filter_rules()
+        if select_id:
+            for index in range(self.rule_list.count()):
+                if self.rule_list.item(index).data(Qt.ItemDataRole.UserRole) == select_id:
+                    self.rule_list.setCurrentRow(index)
+                    break
+        if self.rule_list.currentItem() is None:
+            self.new_rule()
+        else:
+            self._load_selected(self.rule_list.currentItem())
+        self.status.setText((f"已读取 {len(self._rules)} 条本地规则。" if self._rules else "尚无规则。点击新增规则，填写后保存；新规则默认关闭。")
+                            + ("当前未保存草稿仍保留，尚未生效。" if self._current_id in self._drafts else ""))
+        return True
+
+    def import_rules(self, checked=False, *, path=None):
+        if self._read_error:
+            return False
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "导入接待回复规则", "", "回复规则 JSON (*.json)")
+        if not path:
+            return False
+        try:
+            imported = self.store.import_rules(path)
+        except ReceptionReplyStrategyError as exc:
+            self.status.setText("导入失败：" + str(exc))
+            return False
+        self.rules_changed.emit()
+        self.search.clear()
+        if not self.refresh_rules(select_id=imported[0]["id"]):
+            return False
+        self.status.setText(f"已导入 {len(imported)} 条规则，全部停用；原规则未覆盖。自动回复已通知暂停，请核对后按需启用。")
+        return True
+
+    def export_rules(self, checked=False, *, path=None):
+        if self._read_error:
+            return False
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "导出全部已保存接待规则", "接待回复规则.json", "回复规则 JSON (*.json)")
+        if not path:
+            return False
+        try:
+            count = self.store.export_rules(path)
+        except ReceptionReplyStrategyError as exc:
+            self.status.setText("导出失败：" + str(exc))
+            return False
+        self.status.setText(f"已导出 {count} 条已保存规则及范围；不含启用状态，未改变规则或自动回复开关。")
+        return True
+
+    def show_shop_rules(self, sid):
+        """Read-only list context. Never rewrite the scope of an open draft."""
+        try:
+            session = next((s for s in self.native_host.registry.list_sessions()
+                            if s.get("session_id") == sid), None)
+        except (AttributeError, ValueError, OSError):
+            session = None
+        valid = (session is not None and session.get("identity_verified") is True
+                 and session.get("platform") in {"douyin", "pinduoduo"}
+                 and official_id_present(session.get("shop_id")))
+        self._list_shop_scope = (session["platform"], session["shop_id"]) if valid else False
+        self.shop_filter_note.setText(
+            f"规则列表：{session.get('display_name') or '所选店铺'}（含平台通用规则）。编辑区原草稿保留，保存前请核对店铺范围。"
+            if valid else "所选店铺尚未核验或已移除，暂不能确定适用规则。编辑区原草稿保留。")
+        self.clear_shop_filter_button.show()
+        self.search.clear()
+        self._filter_rules()
+
+    def locate_local_shop(self, *_):
+        try:
+            from core.reception_shop_directory import ReceptionShopDirectory
+            session = ReceptionShopDirectory(self.native_host.registry).resolve(
+                self.local_shop_id_edit.text().strip(), require_verified=True)
+        except (ValueError, OSError, AttributeError) as exc:
+            self.status.setText(str(exc) if isinstance(exc, ValueError) else "本地店铺编号不可用，请先打开店铺管理。")
+            return False
+        except Exception:
+            self.status.setText("本地编号文件读取失败，请保留原文件并检查。")
+            return False
+        self.show_shop_rules(session["session_id"])
+        self.status.setText("已按本地编号定位规则列表。编辑区原草稿和规则范围未改动，未启用自动回复。")
+        return True
+
+    def clear_shop_filter(self, *_):
+        self._list_shop_scope = None
+        self.shop_filter_note.setText("规则列表：全部店铺")
+        self.clear_shop_filter_button.hide()
+        self._filter_rules()
+
+    def _filter_rules(self):
+        selected = self._current_id
+        query = self.search.text().strip().casefold()
+        self.rule_list.blockSignals(True)
+        self.rule_list.clear()
+        for rule in self._rules:
+            if self._list_shop_scope is False:
+                continue
+            if self._list_shop_scope is not None:
+                platform, shop = self._list_shop_scope
+                if rule["platform"] not in {"all", platform} or (rule["shop_id"] and rule["shop_id"] != shop):
+                    continue
+            if query and query not in " ".join([rule["name"], rule["reply"], *rule["keywords"]]).casefold():
+                continue
+            scope = _PLATFORM_NAMES[rule["platform"]] + (" · 指定店铺" if rule["shop_id"] else " · 全部店铺")
+            mode = "直接回复" if rule["direct_reply"] else "AI参考"
+            if rule.get("handoff") is True:
+                mode += " · 命中转人工"
+            if rule.get("match_mode", "contains") != "contains" or rule.get("turn_scope", "any") != "any":
+                mode += f" · {_MATCH_MODE_NAMES.get(rule.get('match_mode', 'contains'), '包含')}" \
+                        f"/{_TURN_SCOPE_NAMES.get(rule.get('turn_scope', 'any'), '不限轮次')}"
+            item = QListWidgetItem(f"{rule['name']}\n{'已启用' if rule['enabled'] else '已停用'} · {scope}\n优先级 {rule['priority']} · {mode}")
+            item.setData(Qt.ItemDataRole.UserRole, rule["id"])
+            self.rule_list.addItem(item)
+            if rule["id"] == selected:
+                self.rule_list.setCurrentItem(item)
+        self.rule_list.blockSignals(False)
+
+    def _form(self):
+        return {"name": self.name_edit.text(), "enabled": self.enabled_check.isChecked(),
+                "scope": self.scope_combo.currentData(), "platform": self.platform_combo.currentData(),
+                "keywords": self.keywords_edit.toPlainText(), "excluded_keywords": self.excluded_edit.toPlainText(),
+                "goods_ids": self.goods_edit.toPlainText(), "priority": self.priority_spin.value(),
+                "direct_reply": self.direct_check.isChecked(), "reply": self.reply_edit.toPlainText(),
+                "match_mode": self.match_combo.currentData(), "turn_scope": self.turn_combo.currentData(),
+                "handoff": self.handoff_check.isChecked()}
+
+    @staticmethod
+    def _rule_form(rule=None):
+        rule = rule or {"name": "", "enabled": False, "platform": "all", "shop_id": "", "keywords": [],
+                        "excluded_keywords": [], "goods_ids": [], "priority": 0, "direct_reply": False,
+                        "reply": "", "match_mode": "contains", "turn_scope": "any", "handoff": False}
+        return {"name": rule["name"], "enabled": rule["enabled"],
+                "scope": (rule["platform"], rule["shop_id"]) if rule["shop_id"] else None,
+                "platform": rule["platform"], "keywords": "\n".join(rule["keywords"]),
+                "excluded_keywords": "\n".join(rule["excluded_keywords"]), "goods_ids": "\n".join(rule["goods_ids"]),
+                "priority": rule["priority"], "direct_reply": rule["direct_reply"], "reply": rule["reply"],
+                "match_mode": rule.get("match_mode", "contains"),
+                "turn_scope": rule.get("turn_scope", "any"),
+                "handoff": rule.get("handoff") is True}
+
+    def _stash_draft(self):
+        if not self._editor_loaded:
+            return
+        form = self._form()
+        if form == self._base_forms.get(self._current_id):
+            self._drafts.pop(self._current_id, None)
+        else:
+            self._drafts[self._current_id] = form
+
+    def _show_form(self, form):
+        self.name_edit.setText(form["name"])
+        self.enabled_check.setChecked(form["enabled"])
+        self.direct_check.setChecked(form["direct_reply"])
+        self.handoff_check.setChecked(form.get("handoff") is True)
+        self.match_combo.setCurrentIndex(self.match_combo.findData(form.get("match_mode", "contains")))
+        self.turn_combo.setCurrentIndex(self.turn_combo.findData(form.get("turn_scope", "any")))
+        scope = form["scope"]
+        # Python-object QVariant data is compared by contents explicitly.
+        index = next((i for i in range(self.scope_combo.count()) if self.scope_combo.itemData(i) == scope), -1)
+        if index < 0:
+            self.scope_combo.addItem(f"已存店铺（当前未核验） · {scope[1]}", scope)
+            index = self.scope_combo.count() - 1
+        self.scope_combo.setCurrentIndex(index)
+        self.platform_combo.setCurrentIndex(self.platform_combo.findData(form["platform"]))
+        for field, key in ((self.keywords_edit, "keywords"), (self.excluded_edit, "excluded_keywords"), (self.goods_edit, "goods_ids")):
+            field.setPlainText(form[key])
+        self.reply_edit.setPlainText(form["reply"])
+        self.priority_spin.setValue(form["priority"])
+        self._scope_changed()
+        self._editor_loaded = True
+
+    def new_rule(self, checked=False):
+        self._stash_draft()
+        self.rule_list.blockSignals(True)
+        self.rule_list.setCurrentRow(-1)
+        self.rule_list.clearSelection()
+        self.rule_list.blockSignals(False)
+        self._current_id = None
+        self._base_forms[None] = self._rule_form()
+        self._show_form(self._drafts.get(None, self._base_forms[None]))
+        self.toggle_button.setEnabled(False)
+        self.delete_button.setEnabled(False)
+        self._scope_changed()
+        if not self._read_error:
+            self.status.setText("已恢复未保存的新规则草稿，请保存后生效。" if None in self._drafts
+                                else "正在新增规则；默认停用，保存后才会写入本地。")
+
+    def _selected_rule(self):
+        return next((rule for rule in self._rules if rule["id"] == self._current_id), None)
+
+    def _load_selected(self, item, previous=None):
+        self._stash_draft()
+        if item is None:
+            return
+        self._current_id = item.data(Qt.ItemDataRole.UserRole)
+        rule = self._selected_rule()
+        if rule is None:
+            return
+        self._base_forms[self._current_id] = self._rule_form(rule)
+        self._show_form(self._drafts.get(self._current_id, self._base_forms[self._current_id]))
+        self.toggle_button.setText("停用已存规则" if rule["enabled"] else "启用已存规则")
+        self.toggle_button.setEnabled(True)
+        self.delete_button.setEnabled(True)
+        self.status.setText("已恢复本规则未保存草稿，尚未更新实际匹配内容。" if self._current_id in self._drafts
+                            else "已读取本规则的已保存内容。")
+
+    def _scope_changed(self):
+        scope = self.scope_combo.currentData()
+        self.platform_combo.setEnabled(scope is None)
+        if scope is not None:
+            self.platform_combo.setCurrentIndex(self.platform_combo.findData(scope[0]))
+        self.scope_note.setText("全局规则适用于所选平台的所有已核验店铺；不会启用任何店铺的自动回复。" if scope is None
+                               else "仅匹配此平台的精确官方店铺 ID；备注名和旧账号不会用于店铺关联。")
+
+    @staticmethod
+    def _split_terms(field):
+        return [word.strip() for word in re.split(r"[\r\n,，]+", field.toPlainText()) if word.strip()]
+
+    def save_rule(self, checked=False):
+        if self._read_error:
+            return False
+        scope = self.scope_combo.currentData()
+        if scope is not None and scope not in self._verified_scopes and self.enabled_check.isChecked():
+            self.status.setText("该店铺当前没有已核验身份，不能启用；请回接待页核验后刷新，或先停用保存。")
+            return False
+        rule = {
+            "name": self.name_edit.text(), "enabled": self.enabled_check.isChecked(),
+            "platform": scope[0] if scope else self.platform_combo.currentData(),
+            "shop_id": scope[1] if scope else "", "keywords": self._split_terms(self.keywords_edit),
+            "excluded_keywords": self._split_terms(self.excluded_edit), "goods_ids": self._split_terms(self.goods_edit),
+            "priority": self.priority_spin.value(), "reply": self.reply_edit.toPlainText(),
+            "direct_reply": self.direct_check.isChecked(),
+            "match_mode": self.match_combo.currentData(), "turn_scope": self.turn_combo.currentData(),
+            "handoff": self.handoff_check.isChecked(),
+        }
+        if self._current_id:
+            rule["id"] = self._current_id
+        try:
+            saved = self.store.save_rule(rule)
+        except ReceptionReplyStrategyError as exc:
+            self.status.setText("保存失败：" + str(exc))
+            return False
+        self._drafts.pop(self._current_id, None)
+        self._current_id = saved["id"]
+        self._editor_loaded = False
+        self.rules_changed.emit()
+        if not self.refresh_rules(select_id=saved["id"]):
+            return False
+        self.status.setText("规则已写入本地。" + ("已启用匹配；店铺自动回复开关保持不变。" if saved["enabled"] else "当前停用，不参与匹配。"))
+        return True
+
+    def toggle_rule(self, checked=False):
+        rule = self._selected_rule()
+        if not rule or self._read_error:
+            return False
+        self._stash_draft()
+        scope = (rule["platform"], rule["shop_id"])
+        if not rule["enabled"] and rule["shop_id"] and scope not in self._verified_scopes:
+            self.status.setText("指定店铺当前未核验，不能启用；请回接待页核验后刷新。")
+            return False
+        try:
+            saved = self.store.set_enabled(rule["id"], not rule["enabled"])
+        except ReceptionReplyStrategyError as exc:
+            self.status.setText("启停失败：" + str(exc))
+            return False
+        if saved["id"] in self._drafts:
+            self._drafts[saved["id"]]["enabled"] = saved["enabled"]
+        self._base_forms[saved["id"]] = self._rule_form(saved)
+        self.enabled_check.setChecked(saved["enabled"])
+        self.rules_changed.emit()
+        if not self.refresh_rules(select_id=saved["id"]):
+            return False
+        self.status.setText(("已启用规则；店铺自动回复开关保持不变。" if saved["enabled"] else "已停用规则。")
+                            + ("其他未保存编辑仍保留，尚未生效。" if saved["id"] in self._drafts else ""))
+        return True
+
+    def delete_rule(self, checked=False):
+        rule = self._selected_rule()
+        if not rule or self._read_error:
+            return False
+        answer = QMessageBox.question(self, "删除回复规则", f"确定删除规则“{rule['name']}”？此操作仅删除本地规则。",
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        try:
+            self.store.delete_rule(rule["id"])
+        except ReceptionReplyStrategyError as exc:
+            self.status.setText("删除失败：" + str(exc))
+            return False
+        self.rules_changed.emit()
+        self._drafts.pop(rule["id"], None)
+        self._base_forms.pop(rule["id"], None)
+        self._editor_loaded = False
+        self._current_id = None
+        if not self.refresh_rules():
+            return False
+        self.status.setText("规则及本条未保存草稿已删除；其他规则草稿仍保留。")
+        return True

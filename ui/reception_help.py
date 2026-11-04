@@ -1,0 +1,52 @@
+"""Local help for implemented reception features; no network or account access."""
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import QFrame, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QTextBrowser
+from ui.reception_visual import PALETTE
+
+
+SECTIONS = (
+    ("添加店铺", "在客户接待页点击＋，选择抖音或拼多多，填写可选备注后进入平台页面，由账号本人完成扫码。每个店铺独立保存登录资料；平台页面已加载不等于账号核验通过。"),
+    ("店铺管理", "从顶栏 AI配置进入管理区域。可按平台、店名和状态筛选；点击店铺卡片的状态标签可定位对应店铺。设置按目标店铺保存，不替换其他店铺的配置。"),
+    ("自动回复与 AI", "店铺管理分别提供自动回复和 AI自动回复开关。AI开关表示生成偏好；是否正在接待还要看真实运行状态。买家消息经现有回复流程调用 DeepSeek，JVE 提供建议，发送和回执沿用平台接入链路。"),
+    ("知识库与回复策略", "在管理导航中进入知识库、聊天学习或回复规则。店铺 AI配置可选择共享原数据库知识来源，填写已核实事实和回复要求。保存设置不会自动开启接待，修改规则后请核对对应店铺状态。"),
+    ("JVE 与人工协作", "客户接待页的 JVE辅助可查看问题和草稿；复制草稿后由你核对发送。切换店铺或筛选列表不会把其他店铺草稿覆盖到当前会话。JVE为建议模式，不作为发送评分门禁。"),
+    ("回执与重新登录", "等待平台回执表示尚未确认送达；结果待核验不能当作失败后直接重发。登录失效时使用店铺工具重新扫码，核对店铺及客服身份。不要将另一店铺的登录资料覆盖到当前绑定。"),
+)
+
+
+class ReceptionHelpUI(QFrame):
+    return_requested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("接待使用说明书")
+        self.setStyleSheet(f"QFrame#接待使用说明书 {{ background:{PALETTE['BgPrimary']}; }}")
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 20, 24, 20)
+        header = QHBoxLayout()
+        title = QLabel("使用说明书 · 从店铺登录到日常接待")
+        title.setStyleSheet("font-size:16px;font-weight:600;color:#2C3E50")
+        header.addWidget(title, 1)
+        back = QPushButton("返回聊天")
+        back.clicked.connect(self.return_requested.emit)
+        header.addWidget(back)
+        root.addLayout(header)
+        body = QHBoxLayout()
+        directory = QVBoxLayout()
+        directory.addWidget(QLabel("快速目录"))
+        self.document = QTextBrowser()
+        self.document.setOpenExternalLinks(False)
+        self.document.setStyleSheet("background:white;border:1px solid #E4E7ED;padding:20px;color:#2C3E50;font-size:14px")
+        content = []
+        for index, (name, text) in enumerate(SECTIONS):
+            key = f"chapter-{index}"
+            button = QPushButton(f"{index + 1:02d}  {name}")
+            button.setMinimumHeight(36)
+            button.clicked.connect(lambda _=False, key=key: self.document.scrollToAnchor(key))
+            directory.addWidget(button)
+            content.append(f'<h2 id="{key}" style="font-size:16px">{index + 1:02d} {name}</h2><p>{text}</p><br>')
+        directory.addStretch(1)
+        body.addLayout(directory)
+        body.addWidget(self.document, 1)
+        root.addLayout(body, 1)
+        self.document.setHtml("".join(content))

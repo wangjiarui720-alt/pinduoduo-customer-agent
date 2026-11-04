@@ -56,9 +56,13 @@ class AutoReplyThread(QThread):
     connection_success = pyqtSignal()  # 连接成功信号
     connection_failed = pyqtSignal(str)  # 连接失败信号
 
-    def __init__(self, account_data: dict):
+    def __init__(self, account_data: dict, *, channel_factory=None):
         super().__init__()
         self.account_data = account_data
+        self.channel_factory = channel_factory
+        if channel_factory is not None:
+            self._reception_cleanup_confirmed = False
+            self._reception_cleanup_started = False
         self.channel = None
         self.logger = get_logger("AutoReplyThread")
 
@@ -72,7 +76,7 @@ class AutoReplyThread(QThread):
             asyncio.set_event_loop(self.loop)
 
             # 创建 PDDChannel 实例
-            self.channel = PDDChannel()
+            self.channel = self.channel_factory() if self.channel_factory is not None else PDDChannel()
 
             # 定义成功和失败的回调函数
             def on_success():
@@ -80,7 +84,7 @@ class AutoReplyThread(QThread):
 
             def on_failure(error_msg):
                 self.connection_failed.emit(error_msg)
-                if "已达到最大重试次数" in str(error_msg) or "账号" in str(error_msg):
+                if self.channel_factory is None and ("已达到最大重试次数" in str(error_msg) or "账号" in str(error_msg)):
                     try:
                         if hasattr(self, 'loop') and self.loop and self.loop.is_running():
                             self.loop.call_soon_threadsafe(self.loop.stop)
@@ -104,13 +108,56 @@ class AutoReplyThread(QThread):
             self.logger.error(f"自动回复线程启动失败: {e}")
             self.connection_failed.emit(str(e))
         finally:
-            if self.loop.is_running():
-                self.loop.stop()
-            self.loop.close()
+            if self.channel_factory is not None:
+                self._reception_cleanup_started = True
+            loop = getattr(self, "loop", None)
+            if loop is not None:
+                try:
+                    if loop.is_running():
+                        loop.stop()
+                    if not loop.is_closed():
+                        if self.channel_factory is not None:
+                            pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+                            for task in pending:
+                                task.cancel()
+                            if pending:
+                                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                            # Cancelling to_thread() only cancels its awaiter;
+                            # a normal bounded HTTP request can still be in
+                            # the executor. Drain on this worker, never on Qt's
+                            # UI thread, before isRunning=False can prove exit.
+                            loop.run_until_complete(loop.shutdown_default_executor())
+                        loop.close()
+                        if self.channel_factory is not None:
+                            self._reception_cleanup_confirmed = True
+                except Exception as close_error:
+                    self.logger.warning(f"自动回复线程事件循环收尾失败: {close_error}")
 
     def stop(self):
         """停止后端引擎"""
         try:
+            if self.channel_factory is not None:
+                # The strict receiver owns asyncio resources on its worker
+                # thread. Revoke replies immediately, then close those
+                # resources on that loop; never cancel tasks from the UI.
+                if self.channel is not None and hasattr(self.channel, "set_reply_enabled"):
+                    self.channel.set_reply_enabled(False)
+                if getattr(self, "_reception_cleanup_started", False):
+                    # UI close retries must not stop the loop while its
+                    # run_until_complete is draining executor-owned HTTP work.
+                    return
+                loop = getattr(self, "loop", None)
+                if loop is not None and loop.is_running():
+                    async def shutdown_strict():
+                        if getattr(self, "_reception_cleanup_started", False):
+                            return
+                        if self.channel is not None:
+                            self.channel.request_stop()
+                            await self.channel.stop_all_connections()
+                        if not getattr(self, "_reception_cleanup_started", False):
+                            loop.stop()
+                    asyncio.run_coroutine_threadsafe(shutdown_strict(), loop)
+                return
             if self.channel:
                 self.channel.request_stop()
 
@@ -164,7 +211,14 @@ class SetStatusThread(QThread):
             api_success = account_monitor.set_csstatus(self.target_status)
 
             if not api_success:
-                # API调用失败
+                # 上线失败时不能保留旧的在线状态。
+                if self.target_status == 1:
+                    db_manager.update_account_status(
+                        channel_name=self.account_data["channel_name"],
+                        shop_id=self.account_data["shop_id"],
+                        user_id=self.account_data["user_id"],
+                        status=3,
+                    )
                 self.status_set_failed.emit(self.account_data, "平台状态设置失败")
                 return
 
