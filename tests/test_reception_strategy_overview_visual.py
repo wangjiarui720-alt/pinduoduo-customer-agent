@@ -5,7 +5,9 @@ from unittest.mock import Mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QPushButton
+from qfluentwidgets import CheckBox
 from ui.reception_strategy_overview import ReceptionStrategyOverview
 
 
@@ -50,6 +52,23 @@ class StrategyOverviewVisualTests(unittest.TestCase):
         self.assertEqual(item.data(Qt.ItemDataRole.UserRole), value)
         self.assertTrue(item.toolTip().endswith(value))
         self.assertEqual(self.view.table.rowHeight(0), 76)
+
+    def test_checkbox_mouse_and_keyboard_emit_exact_rule_identity(self):
+        self.view.set_rules([rule('first', '内容'), rule('second', '内容')])
+        self.app.processEvents()
+        checkbox = self.view.table.cellWidget(1, 1).findChild(CheckBox)
+        self.assertIsNotNone(checkbox)
+        self.assertFalse(checkbox.isChecked())
+        handler = Mock()
+        self.view.toggle_requested.connect(handler)
+        QTest.mouseClick(checkbox, Qt.MouseButton.LeftButton)
+        self.assertTrue(checkbox.isChecked())
+        handler.assert_called_once_with('second')
+        handler.reset_mock()
+        checkbox.setFocus()
+        QTest.keyClick(checkbox, Qt.Key.Key_Space)
+        self.assertFalse(checkbox.isChecked())
+        handler.assert_called_once_with('second')
 
 
 if __name__ == '__main__':

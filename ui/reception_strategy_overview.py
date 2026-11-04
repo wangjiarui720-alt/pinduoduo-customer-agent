@@ -1,8 +1,9 @@
 """Read-only strategy overview with actions delegated to the existing editor."""
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout,
+from PyQt6.QtWidgets import (QAbstractItemView, QHBoxLayout,
                              QHeaderView, QLabel, QPushButton, QTableWidget,
                              QTableWidgetItem, QVBoxLayout, QWidget)
+from qfluentwidgets import CheckBox
 
 _PREVIEW_CHAR_LIMIT = 512
 
@@ -40,7 +41,11 @@ class ReceptionStrategyOverview(QWidget):
         self.table.setStyleSheet('''
             QTableWidget {background:#FFFFFF; color:#2C3E50; border:0;
                 selection-background-color:#D6E4FF; selection-color:#2C3E50;}
+            QTableWidget::item {border-bottom:1px solid #E8EDF3;}
             QHeaderView::section {background:#F5F7FA; color:#2C3E50; border:0; padding:8px;}
+            QWidget#strategy-enabled-cell, QWidget#strategy-actions-cell {
+                border-bottom:1px solid #E8EDF3; background:transparent;
+            }
         ''')
         self.table.cellDoubleClicked.connect(self._edit_row)
         layout.addWidget(self.table, 1)
@@ -65,11 +70,13 @@ class ReceptionStrategyOverview(QWidget):
             scope = rule.get('shop_id') or '全部店铺'
             name.setToolTip(f"{rule['name']}\n平台：{rule['platform']}；店铺：{scope}\n优先级：{rule['priority']}")
             self.table.setItem(row, 0, name)
-            enabled = QCheckBox()
+            enabled = CheckBox()
+            enabled.setFixedSize(22, 22)
             enabled.setAccessibleName(f"{'停用' if rule['enabled'] else '启用'}策略 {rule['name']}")
             enabled.setChecked(rule['enabled'])
             enabled.clicked.connect(lambda _checked=False, rid=rule_id: self.toggle_requested.emit(rid))
             cell = QWidget()
+            cell.setObjectName('strategy-enabled-cell')
             cell_layout = QHBoxLayout(cell)
             cell_layout.setContentsMargins(0, 0, 0, 0)
             cell_layout.addWidget(enabled, 0, Qt.AlignmentFlag.AlignCenter)
@@ -92,6 +99,7 @@ class ReceptionStrategyOverview(QWidget):
                 item.setToolTip(tooltip)
                 self.table.setItem(row, column, item)
             actions = QWidget()
+            actions.setObjectName('strategy-actions-cell')
             action_layout = QHBoxLayout(actions)
             action_layout.setContentsMargins(4, 4, 4, 4)
             action_layout.setSpacing(4)

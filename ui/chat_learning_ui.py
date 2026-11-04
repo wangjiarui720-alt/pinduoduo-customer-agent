@@ -377,7 +377,10 @@ class ChatLearningUI(QFrame):
             QMessageBox.warning(self, "店铺已变化", "店铺选择已变化，本次没有清空记录；请重新核对后操作。")
             return
         count = self.service.clear_records(target_shop_key)
-        QMessageBox.information(self, "完成", f"已清空 {count} 条聊天记录。")
+        if type(count) is int and count > 0:
+            QMessageBox.information(self, "完成", f"已清空 {count} 条聊天记录。")
+        else:
+            QMessageBox.warning(self, "结果待核实", "未确认清除任何记录：可能没有匹配记录，也可能清空失败；请刷新核对。")
         self.load_records()
 
     def _has_unique_shop_key(self, key):

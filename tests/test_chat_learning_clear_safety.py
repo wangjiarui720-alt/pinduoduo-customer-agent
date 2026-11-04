@@ -69,6 +69,17 @@ class ChatLearningClearSafetyTests(unittest.TestCase):
         warning.assert_called_once()
         self.page.service.clear_records.assert_not_called()
 
+    def test_zero_or_unknown_clear_result_is_not_reported_as_success(self):
+        for result in (0, None):
+            with self.subTest(result=result):
+                self.page.service.clear_records.return_value = result
+                with patch("ui.chat_learning_ui.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes), \
+                        patch("ui.chat_learning_ui.QMessageBox.information") as success, \
+                        patch("ui.chat_learning_ui.QMessageBox.warning") as warning:
+                    ChatLearningUI.clear_records(self.page)
+                success.assert_not_called()
+                self.assertIn("结果待核实", warning.call_args.args[1])
+
 
 if __name__ == "__main__":
     unittest.main()

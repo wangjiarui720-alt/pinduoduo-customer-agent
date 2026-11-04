@@ -229,3 +229,10 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 对照 `resources/onedesk_ref/images_guide_current_products.png`，商品表中“已有内容/暂无内容”增加绿色/灰色区分；其含义仅为是否保存知识内容，不表示平台学习成功。保留表格项、商品 ID、店铺筛选和操作。离线预览 `temp/product-knowledge-480.png` / `temp/product-knowledge-1100.png`，基于 mock 数据。
 - 隔离的聊天学习、记录服务和商品过滤专项共 31 项通过；知识库四页签、300ms 防抖、500 行及 ID 冒烟通过；交付自检 FAIL 0 / WARN 2。没有修改数据库服务、DeepSeek/JEV、平台接待或真实数据；前述 5 个接待整合回归失败尚未解决。
 - `run_regression.py --changed ui.chat_learning_ui,ui.Knowledge_ui`：23 模块、303 用例、失败 0；这是本次变更范围回归，不能取代前述完整接待回归或真实平台验证。
+
+## 第十九轮：策略表视觉与清空结果提示
+
+- 对照 `resources/onedesk_ref/images_guide_current_strategy.png`，回复策略表增加浅色行分隔线及蓝色复选框。沿用现有规则 ID、启停信号和编辑器；隔离测试验证鼠标和空格各触发一次对应 ID。模拟预览为 `temp/strategy-lines-500.png`、`temp/strategy-lines-1100.png`。
+- `ChatRecordService.clear_records()` 将数据库异常与无匹配记录都返回为 0，原界面会显示“已清空 0 条”。现对 0 或无法识别的返回值显示“结果待核实”，仅在返回正整数时显示已清空条数；原确认、店铺核验和服务调用未改。真实原因仍需内容侧提供可区分的服务结果，UI 不将未知结果当作成功。
+- 聊天学习安全、紧凑布局、策略总览与编辑器专项合计 33 项通过；知识库四页签、搜索和 ID 冒烟通过；交付自检 FAIL 0 / WARN 2。全部验证使用隔离或模拟数据，没有清空真实记录，也未更改数据库服务、DeepSeek/JEV、接待或平台发送。此前接待整合回归的 5 个失败模块仍未修复，本轮不能宣称完整交付。
+- `run_regression.py --changed ui.chat_learning_ui,ui.reception_strategy_overview`：19 模块、282 用例、失败 0；这是局部回归，不代表先前接待整合失败已消除。
