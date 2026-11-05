@@ -3,7 +3,7 @@ import re
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import (QFrame, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
+from PyQt6.QtWidgets import (QFrame, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
     QLineEdit, QPlainTextEdit, QCheckBox, QComboBox, QSpinBox, QPushButton, QListWidget,
     QListWidgetItem, QSplitter, QScrollArea, QMessageBox, QFileDialog, QToolButton, QStackedWidget)
 from qfluentwidgets import SubtitleLabel
@@ -37,6 +37,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.setStyleSheet("""
             QFrame#接待回复规则 { background:#F7F9FC; color:#23374E; }
             QWidget#rule-editor-body { background:#FFFFFF; border-radius:4px; }
+            QWidget#strategy-toolbar { background:#F2F6FC; border-radius:4px; }
             QLineEdit, QPlainTextEdit, QComboBox, QSpinBox { background:#FFFFFF; color:#23374E; border:1px solid #CCD7E4; border-radius:4px; padding:6px; }
             QListWidget { background:#FFFFFF; border:1px solid #E1E7EF; border-radius:4px; outline:none; }
             QListWidget::item { padding:12px 10px; border-bottom:1px solid #EFF2F7; }
@@ -78,8 +79,16 @@ class ReceptionStrategyEditorUI(QFrame):
             Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow))
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索规则名称、关键词或回复内容")
-        root.addWidget(self.search)
-        tools = QHBoxLayout()
+        self.toolbar = QWidget()
+        self.toolbar.setObjectName('strategy-toolbar')
+        self.toolbar_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, self.toolbar)
+        self.toolbar_layout.setContentsMargins(10, 8, 10, 8)
+        self.toolbar_layout.setSpacing(8)
+        self.toolbar_layout.addWidget(self.search, 1)
+        tools_widget = QWidget()
+        tools = QHBoxLayout(tools_widget)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(8)
         self.new_button = QPushButton("新增规则")
         self.import_button = QPushButton("导入 JSON")
         self.export_button = QPushButton("导出 JSON")
@@ -89,7 +98,8 @@ class ReceptionStrategyEditorUI(QFrame):
         tools.addWidget(self.export_button)
         tools.addWidget(self.refresh_button)
         tools.addStretch(1)
-        root.addLayout(tools)
+        self.toolbar_layout.addWidget(tools_widget)
+        root.addWidget(self.toolbar)
         context = QHBoxLayout()
         self.shop_filter_note = QLabel("规则列表：全部店铺")
         self.shop_filter_note.setWordWrap(True)
@@ -257,6 +267,11 @@ class ReceptionStrategyEditorUI(QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, 'toolbar_layout'):
+            direction = (QBoxLayout.Direction.TopToBottom if self.width() < 700
+                         else QBoxLayout.Direction.LeftToRight)
+            if self.toolbar_layout.direction() != direction:
+                self.toolbar_layout.setDirection(direction)
         if not hasattr(self, 'rule_splitter'):
             return
         compact = self.width() < 700

@@ -288,8 +288,7 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
     def test_old_shop_read_failure_does_not_clear_new_shop_results(self):
         def read(shop_id):
             if shop_id == 1:
-                self.page.current_shop_id = 2
-                self.page._refresh_cs_table()
+                self.page.shop_combo.setCurrentIndex(1)
                 raise RuntimeError('old shop failed')
             return [case(20, 2)]
         self.service.list_customer_service_with_disabled.side_effect = read
@@ -298,6 +297,32 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 20)
         self.assertEqual(self.page.cs_hint_label.text(), '共 1 条')
         self.page._show_message.assert_not_called()
+
+    def test_case_read_blocks_same_id_replacement_until_refresh(self):
+        self.service.get_all_shops.return_value = [Row(id=1, shop_name='new', channel_id=1, shop_id='new-platform')]
+        self.service.list_customer_service_with_disabled.reset_mock()
+        self.page._refresh_cs_table()
+        self.service.list_customer_service_with_disabled.assert_not_called()
+        self.assertEqual(self.page.cs_table.rowCount(), 0)
+        self.assertFalse(self.page.cs_retry_btn.isHidden())
+        self.service.list_customer_service_with_disabled.return_value = [case(99)]
+        self.page.cs_retry_btn.click()
+        self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 99)
+
+    def test_old_case_read_result_cannot_overwrite_same_id_replacement(self):
+        fired = False
+        def read(_shop_id):
+            nonlocal fired
+            if not fired:
+                fired = True
+                self.service.get_all_shops.return_value = [Row(id=1, shop_name='new', channel_id=1, shop_id='new-platform')]
+                self.page._load_shops()
+                return [case(10)]
+            return [case(99)]
+        self.service.list_customer_service_with_disabled.side_effect = read
+        self.page._refresh_cs_table()
+        self.assertEqual(self.page.cs_table.rowCount(), 1)
+        self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 99)
 
     def test_shop_change_hides_old_read_error_and_retry(self):
         self.service.list_customer_service_with_disabled.side_effect = RuntimeError('unavailable')

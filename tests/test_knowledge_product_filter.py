@@ -10,8 +10,8 @@ from qfluentwidgets import PushButton
 from ui.Knowledge_ui import KnowledgeUI
 
 
-def product(goods_id, name, content):
-    return Row(id=goods_id, goods_id=goods_id, goods_name=name, extracted_content=content,
+def product(goods_id, name, content, shop_id=1):
+    return Row(id=goods_id, shop_id=shop_id, goods_id=goods_id, goods_name=name, extracted_content=content,
                price='¥29', last_extracted_at=None)
 
 
@@ -22,10 +22,10 @@ class KnowledgeProductFilterTests(unittest.TestCase):
 
     def setUp(self):
         self.service = Mock()
-        self.service.get_all_shops.return_value = [Row(id=1, shop_name='店铺 A'), Row(id=2, shop_name='店铺 B')]
+        self.service.get_all_shops.return_value = [Row(id=1, shop_name='店铺 A', channel_id=1, shop_id='shop-a'), Row(id=2, shop_name='店铺 B', channel_id=1, shop_id='shop-b')]
         self.service.list_base_rules.return_value = []
         self.products = {1: [product(101, '棉衣 Alpha', '商品知识'), product(102, '棉衣 Beta', '   ')],
-                         2: [product(102, '另一家店 Beta', '本店商品知识')]}
+                         2: [product(102, '另一家店 Beta', '本店商品知识', shop_id=2)]}
         self.service.list_products_by_shop.side_effect = lambda shop: list(self.products[shop])
         with patch('ui.Knowledge_ui.container.get', return_value=self.service), \
              patch('ui.Knowledge_ui.ProductSyncService'):
@@ -184,7 +184,7 @@ class KnowledgeProductFilterTests(unittest.TestCase):
     def test_cancel_button_is_enabled_for_a_later_sync(self):
         worker = Mock()
         worker.isRunning.return_value = True
-        shop = Row(id=1, shop_id='demo', accounts=[Row(user_id='demo-user')])
+        shop = Row(id=1, channel_id=1, shop_id='shop-a', accounts=[Row(user_id='demo-user')])
         with patch('ui.Knowledge_ui.SyncWorker', return_value=worker), patch.object(self.page, '_show_message'):
             self.page._start_sync(shop, False)
             self.page._on_cancel_sync()
@@ -195,3 +195,11 @@ class KnowledgeProductFilterTests(unittest.TestCase):
             self.page._start_sync(shop, False)
             self.assertTrue(self.page.cancel_sync_btn.isEnabled())
         self.assertEqual(worker.start.call_count, 2)
+
+    def test_sync_does_not_start_for_replaced_same_id_shop(self):
+        shop = Row(id=1, channel_id=1, shop_id='shop-a', accounts=[Row(user_id='demo-user')])
+        self.service.get_all_shops.return_value = [Row(id=1, shop_name='新店', channel_id=1, shop_id='new-shop')]
+        with patch('ui.Knowledge_ui.SyncWorker') as worker, patch.object(self.page, '_show_message') as message:
+            self.page._start_sync(shop, False)
+        worker.assert_not_called()
+        self.assertIn('未启动同步', message.call_args.args[1])

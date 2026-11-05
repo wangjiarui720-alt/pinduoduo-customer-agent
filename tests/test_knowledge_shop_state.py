@@ -16,8 +16,8 @@ class KnowledgeShopStateTests(unittest.TestCase):
 
     def setUp(self):
         self.service = Mock()
-        self.service.get_all_shops.return_value = [SimpleNamespace(id=1, shop_name='演示店A'),
-                                                    SimpleNamespace(id=2, shop_name='演示店B')]
+        self.service.get_all_shops.return_value = [SimpleNamespace(id=1, shop_name='演示店A', channel_id=1, shop_id='a'),
+                                                    SimpleNamespace(id=2, shop_name='演示店B', channel_id=1, shop_id='b')]
         self.service.list_products_by_shop.return_value = []
         self.service.get_all_tags.return_value = ['物流']
         self.service.list_customer_service_with_disabled.return_value = [
@@ -55,7 +55,7 @@ class KnowledgeShopStateTests(unittest.TestCase):
         page.shop_combo.setCurrentIndex(1)
         page._switch_to_cs_tab()
         page.tag_combo.setCurrentIndex(1)
-        self.service.get_all_shops.return_value = [SimpleNamespace(id=1, shop_name='演示店A')]
+        self.service.get_all_shops.return_value = [SimpleNamespace(id=1, shop_name='演示店A', channel_id=1, shop_id='a')]
         page._load_shops()
         self.assertEqual(page.current_shop_id, 1)
         self.assertEqual(page.shop_combo.currentData(), 1)

@@ -218,6 +218,10 @@ class ProductDetailDialog(QDialog):
             "extracted_content": self.content_edit.toPlainText().strip(),
         }
 
+    def get_raw_snapshot(self):
+        return {"goods_name": self.name_edit.text(),
+                "extracted_content": self.content_edit.toPlainText()}
+
 
 class CsAddEditDialog(QDialog):
     """客服知识添加/编辑对话框"""
@@ -462,6 +466,11 @@ class SceneKnowledgeEditDialog(QDialog):
             "enabled": self.enabled_cb.isChecked(),
         }
 
+    def get_raw_snapshot(self):
+        return {"section_title": self.section_edit.text(), "sub_intent": self.intent_edit.text(),
+                "aliases": self.aliases_edit.toPlainText(), "answer": self.answer_edit.toPlainText(),
+                "priority": self.priority_spin.value(), "enabled": self.enabled_cb.isChecked()}
+
 
 class SceneKnowledgeListDialog(QDialog):
     """某个商品某个场景的知识列表。"""
@@ -474,6 +483,9 @@ class SceneKnowledgeListDialog(QDialog):
         goods_name: str,
         scene_key: str,
         parent=None,
+        identity_guard=None,
+        entry_guard=None,
+        save_draft=None,
     ):
         super().__init__(parent)
         self.knowledge_service = knowledge_service
@@ -481,13 +493,16 @@ class SceneKnowledgeListDialog(QDialog):
         self.goods_id = goods_id
         self.goods_name = goods_name
         self.scene_key = scene_key
+        self.identity_guard = identity_guard or (lambda: False)
+        self.entry_guard = entry_guard or (lambda _entry: False)
+        self.save_draft = save_draft or (lambda _entry, _snapshot, _state: None)
         self.entries: List[Dict] = []
         scene_label = {"presale": "售前", "insale": "售中", "aftersale": "售后"}.get(scene_key, scene_key)
         self.setWindowTitle(f"{scene_label}知识 - {goods_id}")
         self.resize(1100, 720)
         self.setStyleSheet(SCENE_KNOWLEDGE_LIGHT_STYLE)
         self._init_ui()
-        self._refresh_entries()
+        self.ready = self._refresh_entries()
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -519,11 +534,25 @@ class SceneKnowledgeListDialog(QDialog):
         layout.addWidget(buttons)
 
     def _refresh_entries(self):
-        self.entries = self.knowledge_service.list_scene_knowledge_by_goods(
-            self.scene_key,
-            self.shop_id,
-            self.goods_id,
-        )
+        if not self.identity_guard():
+            self.entries = []
+            self.table.setRowCount(0)
+            self.detail.clear()
+            return False
+        try:
+            entries = self.knowledge_service.list_scene_knowledge_by_goods(
+                self.scene_key, self.shop_id, self.goods_id)
+        except Exception:
+            self.entries = []
+            self.table.setRowCount(0)
+            self.detail.clear()
+            return False
+        if not self.identity_guard():
+            self.entries = []
+            self.table.setRowCount(0)
+            self.detail.clear()
+            return False
+        self.entries = entries
         self.table.setRowCount(len(self.entries))
         for row, item in enumerate(self.entries):
             values = [
@@ -547,8 +576,15 @@ class SceneKnowledgeListDialog(QDialog):
             self.table.setCellWidget(row, 5, edit_btn)
 
         self.detail.clear()
+        return True
 
     def _show_entry_detail(self, row: int, column: int):
+        if not self.identity_guard():
+            self.detail.clear()
+            self.table.setRowCount(0)
+            self.entries = []
+            self.reject()
+            return
         if row < 0 or row >= len(self.entries):
             return
         item = self.entries[row]
@@ -566,27 +602,37 @@ class SceneKnowledgeListDialog(QDialog):
         if row < 0 or row >= len(self.entries):
             return
         entry = self.entries[row]
+        if not self.identity_guard() or not self.entry_guard(entry):
+            QMessageBox.warning(self, "无法编辑", "店铺、商品或知识身份无法确认，请重新打开。")
+            return
         dialog = SceneKnowledgeEditDialog(entry, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         data = dialog.get_data()
+        snapshot = dialog.get_raw_snapshot()
         if not data["aliases"] or not data["answer"]:
+            self.save_draft(entry, snapshot, '未提交')
             QMessageBox.warning(self, "保存失败", "问法和答案不能为空")
             return
-        ok = self.knowledge_service.update_scene_knowledge(
-            self.scene_key,
-            entry["id"],
-            aliases=data["aliases"],
-            answer=data["answer"],
-            sub_intent=data["sub_intent"],
-            section_title=data["section_title"],
-            priority=data["priority"],
-            enabled=data["enabled"],
-        )
+        if not self.identity_guard() or not self.entry_guard(entry) or not self.identity_guard():
+            self.save_draft(entry, snapshot, '未提交')
+            QMessageBox.warning(self, "保存失败", "店铺、商品或知识已变化，草稿已保留。")
+            return
+        try:
+            ok = self.knowledge_service.update_scene_knowledge(
+                self.scene_key, entry["id"], aliases=data["aliases"], answer=data["answer"],
+                sub_intent=data["sub_intent"], section_title=data["section_title"],
+                priority=data["priority"], enabled=data["enabled"])
+        except Exception:
+            self.save_draft(entry, snapshot, '结果未确认')
+            QMessageBox.warning(self, "保存结果未确认", "草稿已保留，请先核对，避免重复操作。")
+            return
         if ok:
-            self._refresh_entries()
+            if not self._refresh_entries():
+                self.detail.setPlainText("保存已完成，但列表读取失败；请关闭后重新打开核对。")
         else:
-            QMessageBox.warning(self, "保存失败", "知识不存在或场景无效")
+            self.save_draft(entry, snapshot, '结果未确认')
+            QMessageBox.warning(self, "保存失败", "知识不存在或场景无效，草稿已保留。")
 
 
 class KnowledgeUI(QWidget):
@@ -616,6 +662,9 @@ class KnowledgeUI(QWidget):
         self._scene_products: List[ProductKnowledge] = []
         self._product_cache: List[ProductKnowledge] = []
         self._product_cache_shop_id: Optional[int] = None
+        self._shop_view_epoch = 0
+        self._product_read_failed = False
+        self._scene_read_failed = False
         # 标签缓存，避免重复重建下拉框
         self._last_cs_tags: tuple = ()
         self._cs_drafts = []
@@ -703,6 +752,8 @@ class KnowledgeUI(QWidget):
         from ui.knowledge_visual import apply_knowledge_visual
         apply_knowledge_visual(self)
         self._cs_empty_default = self.cs_table.empty_hint.text()
+        self._product_empty_default = self.product_table.empty_hint.text()
+        self._scene_empty_default = self.scene_product_table.empty_hint.text()
         logger.info("KnowledgeUI 初始化完成")
 
     @staticmethod
@@ -737,6 +788,7 @@ class KnowledgeUI(QWidget):
         return identity
 
     def _clear_shop_view(self):
+        self._shop_view_epoch += 1
         self._product_search_timer.stop()
         self._cs_search_timer.stop()
         self._product_cache = []
@@ -745,6 +797,11 @@ class KnowledgeUI(QWidget):
         for table in (self.product_table, self.cs_table, self.scene_product_table):
             table.setRowCount(0)
         self.product_hint_label.clear()
+        self._product_read_failed = self._scene_read_failed = False
+        self.product_retry_btn.hide()
+        self.scene_retry_btn.hide()
+        self.product_table.empty_hint.setText(self._product_empty_default)
+        self.scene_product_table.empty_hint.setText(self._scene_empty_default)
         self.cs_hint_label.clear()
         self.cs_retry_btn.hide()
         self.cs_table.empty_hint.setText(self._cs_empty_default)
@@ -760,6 +817,8 @@ class KnowledgeUI(QWidget):
             self._current_shop_identity = None
             self._invalidate_cs_draft_viewers()
             self._clear_shop_view()
+            self._product_scene_read_error('product')
+            self._product_scene_read_error('scene')
             self._sync_cs_draft_button()
             self._show_message('warning', '店铺身份读取失败，暂无法查看草稿或提交案例。')
             return
@@ -768,6 +827,7 @@ class KnowledgeUI(QWidget):
         self.shop_combo.clear()
         self._shop_cache.clear()
         if not shops:
+            self._shop_view_epoch += 1
             self.shop_combo.addItem("请先在账号管理添加店铺")
             self.shop_combo.setItemData(0, None)
             del blocker
@@ -781,6 +841,11 @@ class KnowledgeUI(QWidget):
             self._product_cache_shop_id = None
             self._product_search_timer.stop()
             self.product_hint_label.clear()
+            self._product_read_failed = self._scene_read_failed = False
+            self.product_retry_btn.hide()
+            self.scene_retry_btn.hide()
+            self.product_table.empty_hint.setText(self._product_empty_default)
+            self.scene_product_table.empty_hint.setText(self._scene_empty_default)
             with QSignalBlocker(self.tag_combo):
                 self.tag_combo.clear()
                 self.tag_combo.addItem("全部", None)
@@ -911,6 +976,14 @@ class KnowledgeUI(QWidget):
 
         toolbar.addWidget(self.sync_btn)
         toolbar.addWidget(self.clear_btn)
+        self.product_retry_btn = PushButton("重试读取")
+        self.product_retry_btn.clicked.connect(lambda: self._retry_product_scene('product'))
+        self.product_retry_btn.hide()
+        toolbar.addWidget(self.product_retry_btn)
+        self.product_drafts_btn = PushButton("查看本店草稿")
+        self.product_drafts_btn.clicked.connect(self._show_cs_drafts)
+        self.product_drafts_btn.hide()
+        toolbar.addWidget(self.product_drafts_btn)
         toolbar.addStretch()
         layout.addLayout(toolbar)
         sync_scope = QLabel("当前商品同步流程面向拼多多；其他平台尚未验证。")
@@ -963,6 +1036,14 @@ class KnowledgeUI(QWidget):
         self.scene_product_search.setPlaceholderText("搜索商品ID或商品名")
         self.scene_product_search.textChanged.connect(self._refresh_scene_products)
         toolbar.addWidget(self.scene_product_search)
+        self.scene_retry_btn = PushButton("重试读取")
+        self.scene_retry_btn.clicked.connect(lambda: self._retry_product_scene('scene'))
+        self.scene_retry_btn.hide()
+        toolbar.addWidget(self.scene_retry_btn)
+        self.scene_drafts_btn = PushButton("查看本店草稿")
+        self.scene_drafts_btn.clicked.connect(self._show_cs_drafts)
+        self.scene_drafts_btn.hide()
+        toolbar.addWidget(self.scene_drafts_btn)
         layout.addLayout(toolbar)
 
         self.scene_product_table = TableWidget()
@@ -1040,7 +1121,7 @@ class KnowledgeUI(QWidget):
         hint_row = QHBoxLayout()
         hint_row.addWidget(self.cs_hint_label, 1)
         self.cs_retry_btn = PushButton("重试")
-        self.cs_retry_btn.clicked.connect(self._refresh_cs_table)
+        self.cs_retry_btn.clicked.connect(self._retry_cs_table)
         self.cs_retry_btn.hide()
         hint_row.addWidget(self.cs_retry_btn)
         layout.addLayout(hint_row)
@@ -1162,17 +1243,81 @@ class KnowledgeUI(QWidget):
         self._refresh_base_rules_table()
         self._show_message("success", "已保存，下一条消息立即生效")
 
+    def _product_scene_read_error(self, kind):
+        if kind == 'product':
+            self._product_read_failed = True
+            self._product_cache = []
+            self._product_cache_shop_id = None
+            self.product_table.setRowCount(0)
+            self.product_table.empty_hint.setText('产品知识读取失败或店铺身份无法确认\n请点击重试读取')
+            self.product_hint_label.setText('读取失败，请重试')
+            self.product_retry_btn.show()
+        else:
+            self._scene_read_failed = True
+            self._scene_products = []
+            self.scene_product_table.setRowCount(0)
+            self.scene_product_table.empty_hint.setText('场景商品读取失败或店铺身份无法确认\n请点击重试读取')
+            self.scene_retry_btn.show()
+
+    def _retry_product_scene(self, kind):
+        # Re-read the store list first so a temporary identity failure can recover.
+        self._load_shops()
+        if kind == 'product':
+            self._refresh_product_table()
+        else:
+            self._refresh_scene_products()
+
+    def _read_product_scene(self, kind):
+        shop_id, identity, epoch = self.current_shop_id, self._current_shop_identity, self._shop_view_epoch
+        if shop_id is None:
+            return None
+
+        def current():
+            return (self.current_shop_id == shop_id and self._current_shop_identity == identity
+                    and self._shop_view_epoch == epoch)
+
+        if identity is None or self._verified_shop_identity(shop_id) != identity:
+            if current():
+                self._product_scene_read_error(kind)
+            return None
+        if not current():
+            return None
+        try:
+            products = self.knowledge_service.list_products_by_shop(shop_id)
+        except Exception:
+            if current():
+                self._product_scene_read_error(kind)
+            return None
+        if not current():
+            return None
+        if self._verified_shop_identity(shop_id) != identity:
+            if current():
+                self._product_scene_read_error(kind)
+            return None
+        if not current():
+            return None
+        return products
+
     def _refresh_product_table(self):
         """刷新产品知识表格"""
         if self.current_shop_id is None:
             return
 
-        self._product_cache = self.knowledge_service.list_products_by_shop(self.current_shop_id)
-        self._product_cache_shop_id = self.current_shop_id
+        shop_id = self.current_shop_id
+        products = self._read_product_scene('product')
+        if products is None:
+            return
+        self._product_read_failed = False
+        self.product_retry_btn.hide()
+        self.product_table.empty_hint.setText(self._product_empty_default)
+        self._product_cache = products
+        self._product_cache_shop_id = shop_id
         self._render_product_table()
 
     def _render_product_table(self, *_args):
         """仅筛选本页已读取的商品；不影响回复知识检索。"""
+        if self._product_read_failed:
+            return
         id_query = self.product_id_search.text().strip().casefold()
         name_query = self.product_name_search.text().strip().casefold()
         state = self.product_content_filter.currentData()
@@ -1248,7 +1393,12 @@ class KnowledgeUI(QWidget):
         if self.current_shop_id is None or not hasattr(self, "scene_product_table"):
             return
 
-        products = self.knowledge_service.list_products_by_shop(self.current_shop_id)
+        products = self._read_product_scene('scene')
+        if products is None:
+            return
+        self._scene_read_failed = False
+        self.scene_retry_btn.hide()
+        self.scene_product_table.empty_hint.setText(self._scene_empty_default)
         keyword = self.scene_product_search.text().strip().lower() if hasattr(self, "scene_product_search") else ""
         if keyword:
             products = [
@@ -1271,7 +1421,8 @@ class KnowledgeUI(QWidget):
                 start=3,
             ):
                 btn = PushButton(label)
-                btn.clicked.connect(lambda _, r=row, s=scene_key: self._open_scene_dialog(r, s))
+                btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id,
+                                    pid=product.id, s=scene_key: self._open_scene_identity(sid, gid, pid, s))
                 self.scene_product_table.setCellWidget(row, col, btn)
 
     def _open_scene_dialog(self, row: int, scene_key: str):
@@ -1279,15 +1430,59 @@ class KnowledgeUI(QWidget):
         if row < 0 or row >= len(self._scene_products):
             return
         product = self._scene_products[row]
+        self._open_scene_identity(self.current_shop_id, product.goods_id, product.id, scene_key)
+
+    def _scene_scope_valid(self, shop_id, identity, goods_id, product_id):
+        if self._product_for_identity(shop_id, goods_id, product_id, identity) is None:
+            return False
+        try:
+            shops = self.knowledge_service.get_all_shops()
+            conflict = any(s.id != shop_id and s.shop_id == str(shop_id) for s in shops)
+        except Exception:
+            return False
+        return not conflict and self._verified_shop_identity(shop_id) == identity
+
+    def _scene_entry_current(self, scene_key, shop_id, goods_id, entry):
+        model = KnowledgeService._SCENE_MODEL_MAP.get(scene_key)
+        if model is None or not entry.get('id'):
+            return False
+        try:
+            with self.knowledge_service.get_session() as session:
+                row = session.get(model, entry['id'])
+                return bool(row and row.shop_id == shop_id and row.goods_id == goods_id)
+        except Exception:
+            return False
+
+    def _open_scene_identity(self, shop_id, goods_id, product_id, scene_key):
+        identity = self._verified_shop_identity(shop_id)
+        guard = lambda: self._scene_scope_valid(shop_id, identity, goods_id, product_id)
+        if not guard():
+            self._show_message('warning', '店铺或商品身份无法确认，请刷新后重试。')
+            return
+        product = self._product_for_identity(shop_id, goods_id, product_id, identity)
+        if product is None:
+            self._show_message('warning', '店铺或商品身份无法确认，请刷新后重试。')
+            return
         dialog = SceneKnowledgeListDialog(
             self.knowledge_service,
-            self.current_shop_id,
-            int(product.goods_id),
+            shop_id,
+            int(goods_id),
             product.goods_name or "",
             scene_key,
             self,
+            identity_guard=guard,
+            entry_guard=lambda entry: self._scene_entry_current(scene_key, shop_id, goods_id, entry),
+            save_draft=lambda entry, snapshot, state: self._save_product_scene_draft(
+                shop_id, identity, entry['id'], goods_id, '场景编辑', snapshot, state),
         )
-        dialog.exec()
+        if dialog.ready:
+            dialog.exec()
+        else:
+            self._show_message('warning', '场景知识读取失败或店铺身份已变化，请重试。')
+
+    def _retry_cs_table(self):
+        self._load_shops()
+        self._refresh_cs_table()
 
     def _refresh_cs_table(self):
         """刷新客服知识表格"""
@@ -1295,7 +1490,26 @@ class KnowledgeUI(QWidget):
             return
 
         current_selection = self.tag_combo.currentData()
-        shop_id = self.current_shop_id
+        shop_id, identity, epoch = self.current_shop_id, self._current_shop_identity, self._shop_view_epoch
+
+        def current():
+            return (self.current_shop_id == shop_id and self._current_shop_identity == identity
+                    and self._shop_view_epoch == epoch)
+
+        def fail():
+            if not current():
+                return
+            self.cs_table.setRowCount(0)
+            self.cs_table.empty_hint.setText("案例读取失败\n请点击重试重新读取")
+            self.cs_hint_label.setText("案例读取失败，请刷新后重试")
+            self.cs_retry_btn.show()
+            self._show_message("error", "案例读取失败，请刷新后重试")
+
+        if identity is None or self._verified_shop_identity(shop_id) != identity:
+            fail()
+            return
+        if not current():
+            return
 
         # 先完成读取，再更新界面；读取失败时不能把上一家店的案例留在当前页面。
         try:
@@ -1307,15 +1521,14 @@ class KnowledgeUI(QWidget):
             else:
                 cs_list = self.knowledge_service.filter_customer_service_by_tag(shop_id, current_selection)
         except Exception:
-            if self.current_shop_id != shop_id:
-                return
-            self.cs_table.setRowCount(0)
-            self.cs_table.empty_hint.setText("案例读取失败\n请点击重试重新读取")
-            self.cs_hint_label.setText("案例读取失败，请刷新后重试")
-            self.cs_retry_btn.show()
-            self._show_message("error", "案例读取失败，请刷新后重试")
+            fail()
             return
-        if self.current_shop_id != shop_id:
+        if not current():
+            return
+        if self._verified_shop_identity(shop_id) != identity:
+            fail()
+            return
+        if not current():
             return
         self.cs_table.empty_hint.setText(self._cs_empty_default)
         self.cs_retry_btn.hide()
@@ -1419,13 +1632,27 @@ class KnowledgeUI(QWidget):
         if item is not None:
             self._view_product_identity(self.current_shop_id, int(item.text()), item.data(Qt.ItemDataRole.UserRole))
 
+    def _product_for_identity(self, shop_id, goods_id, product_id, identity):
+        if identity is None or self._verified_shop_identity(shop_id) != identity:
+            return None
+        try:
+            product = self.knowledge_service.get_product_by_goods_id(shop_id, goods_id)
+            valid = bool(product and product.id == product_id and product.shop_id == shop_id
+                         and product.goods_id == goods_id)
+        except Exception:
+            return None
+        if not valid or self._verified_shop_identity(shop_id) != identity:
+            return None
+        return product
+
     def _view_product_identity(self, shop_id, goods_id, product_id):
-        if shop_id != self.current_shop_id:
-            self._show_message("warning", "店铺已切换，请重新选择商品")
-            return
-        product = self.knowledge_service.get_product_by_goods_id(shop_id, goods_id)
-        if not product or product.id != product_id:
-            QMessageBox.warning(self, "错误", "产品不存在")
+        identity = self._verified_shop_identity(shop_id)
+        product = self._product_for_identity(shop_id, goods_id, product_id, identity)
+        if not product:
+            if identity is None:
+                self._show_message("warning", "店铺或商品身份无法确认，请刷新后重试。")
+            else:
+                QMessageBox.warning(self, "错误", "产品不存在或店铺身份已变化")
             return
 
         dialog = ProductDetailDialog(product, self)
@@ -1433,18 +1660,29 @@ class KnowledgeUI(QWidget):
             data = dialog.get_data()
             # 更新
             if product.extracted_content != data["extracted_content"] or product.goods_name != data["goods_name"]:
-                current = self.knowledge_service.get_product_by_goods_id(shop_id, goods_id)
-                if self.current_shop_id != shop_id or not current or current.id != product_id:
-                    self._show_message("warning", "店铺或商品已变化，请重新打开详情")
+                snapshot = dialog.get_raw_snapshot()
+                current = self._product_for_identity(shop_id, goods_id, product_id, identity)
+                if not current:
+                    self._save_product_scene_draft(shop_id, identity, product_id, goods_id, '商品编辑', snapshot, '未提交')
+                    self._show_message("warning", "店铺或商品已变化，草稿已保留。")
                     return
-                with self.knowledge_service.get_session() as session:
-                    prod = session.get(ProductKnowledge, product.id)
-                    if prod:
+                try:
+                    with self.knowledge_service.get_session() as session:
+                        prod = session.get(ProductKnowledge, product.id)
+                        if (not prod or prod.shop_id != shop_id or prod.goods_id != goods_id
+                                or self._verified_shop_identity(shop_id) != identity):
+                            self._save_product_scene_draft(shop_id, identity, product_id, goods_id, '商品编辑', snapshot, '未提交')
+                            self._show_message("warning", "店铺或商品已变化，草稿已保留。")
+                            return
                         prod.goods_name = data["goods_name"]
                         prod.extracted_content = data["extracted_content"]
                         session.commit()
-                        self._show_message("success", "更新成功")
-                        self._refresh_product_table()
+                except Exception:
+                    self._save_product_scene_draft(shop_id, identity, product_id, goods_id, '商品编辑', snapshot, '结果未确认')
+                    self._show_message("warning", "保存结果未确认，草稿已保留；请先核对，避免重复操作。")
+                    return
+                self._show_message("success", "更新成功")
+                self._refresh_product_table()
 
     def _on_delete_product(self, row: int):
         """删除产品"""
@@ -1453,12 +1691,10 @@ class KnowledgeUI(QWidget):
             self._delete_product_identity(self.current_shop_id, int(item.text()), item.data(Qt.ItemDataRole.UserRole))
 
     def _delete_product_identity(self, shop_id, goods_id, product_id):
-        if shop_id != self.current_shop_id:
-            self._show_message("warning", "店铺已切换，请重新选择商品")
-            return
-        product = self.knowledge_service.get_product_by_goods_id(shop_id, goods_id)
-        if not product or product.id != product_id:
-            QMessageBox.warning(self, "错误", "产品不存在")
+        identity = self._verified_shop_identity(shop_id)
+        product = self._product_for_identity(shop_id, goods_id, product_id, identity)
+        if not product:
+            self._show_message("warning", "店铺或商品身份无法确认，请刷新后重试。")
             return
 
         confirm = QMessageBox.question(
@@ -1467,11 +1703,15 @@ class KnowledgeUI(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if confirm == QMessageBox.StandardButton.Yes:
-            current = self.knowledge_service.get_product_by_goods_id(shop_id, goods_id)
-            if self.current_shop_id != shop_id or not current or current.id != product_id:
+            current = self._product_for_identity(shop_id, goods_id, product_id, identity)
+            if not current:
                 self._show_message("warning", "店铺或商品已变化，请重新选择")
                 return
-            success = self.knowledge_service.delete_product(product.id)
+            try:
+                success = self.knowledge_service.delete_product(product.id)
+            except Exception:
+                self._show_message("warning", "删除结果未确认，请先核对商品后再操作。")
+                return
             if success:
                 self._show_message("success", "删除成功")
                 self._refresh_product_table()
@@ -1483,6 +1723,10 @@ class KnowledgeUI(QWidget):
         if self.current_shop_id is None:
             return
         target_shop_id = self.current_shop_id
+        identity = self._verified_shop_identity(target_shop_id)
+        if identity is None:
+            self._show_message("warning", "店铺身份无法确认，请刷新后重试。")
+            return
 
         confirm = QMessageBox.question(
             self, "确认清空",
@@ -1490,10 +1734,14 @@ class KnowledgeUI(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if confirm == QMessageBox.StandardButton.Yes:
-            if self.current_shop_id != target_shop_id:
+            if self._verified_shop_identity(target_shop_id) != identity:
                 self._show_message("warning", "店铺已切换，请重新确认清空范围")
                 return
-            total_deleted = self.knowledge_service.clear_products_by_shop(target_shop_id)
+            try:
+                total_deleted = self.knowledge_service.clear_products_by_shop(target_shop_id)
+            except Exception:
+                self._show_message("warning", "清空结果未确认，请先核对商品后再操作。")
+                return
             self._show_message("success", f"已清空，共删除 {total_deleted} 条记录")
             self._refresh_product_table()
 
@@ -1503,9 +1751,15 @@ class KnowledgeUI(QWidget):
             self._show_message("warning", "请先选择店铺")
             return
 
+        shop_identity = self._verified_shop_identity(self.current_shop_id)
+        if shop_identity is None:
+            self._show_message("warning", "店铺身份无法确认，请刷新后重试。")
+            return
+
         # 获取当前选中的店铺
         shop_to_sync = self._get_shop_by_id(self.current_shop_id)
-        if not shop_to_sync:
+        if (not shop_to_sync or (shop_to_sync.channel_id, shop_to_sync.shop_id) != shop_identity
+                or self._verified_shop_identity(self.current_shop_id) != shop_identity):
             self._show_message("error", "无法获取店铺信息")
             return
 
@@ -1546,6 +1800,10 @@ class KnowledgeUI(QWidget):
 
     def _start_sync(self, shop: Shop, is_full_sync: bool):
         """开始同步"""
+        identity = (getattr(shop, 'channel_id', None), getattr(shop, 'shop_id', None))
+        if self._verified_shop_identity(getattr(shop, 'id', None)) != identity:
+            self._show_message("warning", "店铺身份已变化或无法确认，本次未启动同步。")
+            return
         # 获取pdd shop_id和user_id
         pdd_shop_id = shop.shop_id
         # 从shop.accounts[0]获取user_id，假设一个店铺只有一个账号
@@ -1743,13 +2001,33 @@ class KnowledgeUI(QWidget):
         count = sum(d["shop_id"] == self.current_shop_id and self._current_shop_identity is not None
                     and d['shop_identity'] == self._current_shop_identity for d in self._cs_drafts)
         self.cs_drafts_btn.setText(f"查看本店草稿 ({count})")
+        for name in ('product_drafts_btn', 'scene_drafts_btn'):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setText(f"查看草稿 ({count})")
+                button.setVisible(count > 0)
 
-    def _save_cs_draft(self, shop_id, case_id, state, snapshot, shop_identity=None):
+    def _save_cs_draft(self, shop_id, case_id, state, snapshot, shop_identity=None, draft_label=None):
         if shop_identity is None:
             shop_identity = self._verified_shop_identity(shop_id)
         self._cs_drafts.append({"shop_id": shop_id, "case_id": case_id,
-                                "shop_identity": shop_identity, "state": state, "snapshot": snapshot})
+                                "shop_identity": shop_identity, "state": state, "snapshot": snapshot,
+                                "draft_label": draft_label})
         self._sync_cs_draft_button()
+
+    def _save_product_scene_draft(self, shop_id, identity, product_id, goods_id, label, snapshot, state):
+        if label == '商品编辑':
+            title = snapshot['goods_name']
+            content = snapshot['extracted_content']
+        else:
+            title = snapshot['section_title']
+            content = (f"细分意图：\n{snapshot['sub_intent']}\n问法：\n{snapshot['aliases']}\n"
+                       f"答案：\n{snapshot['answer']}\n优先级：{snapshot['priority']}")
+        raw = {'title': title, 'content': content, 'tags': [], 'custom_tags': '',
+               'enabled': snapshot.get('enabled', True)}
+        self._save_cs_draft(shop_id, product_id, state, raw, identity,
+                            f'{label} · 商品 {goods_id} · 记录 {product_id}')
+        self._cs_drafts[-1]['editor_snapshot'] = dict(snapshot)
 
     def _invalidate_cs_draft_viewers(self):
         for viewer in list(self._cs_draft_viewers):
@@ -1765,17 +2043,17 @@ class KnowledgeUI(QWidget):
         dialog._draft_shop_id = shop_id
         identity = self._verified_shop_identity(shop_id)
         dialog._draft_shop_identity = identity
-        dialog.setWindowTitle("本店案例草稿")
+        dialog.setWindowTitle("本店知识草稿")
         dialog.resize(600, 480)
         layout = QVBoxLayout(dialog)
-        notice = QLabel("仅保存在本次运行的内存中，关闭应用后丢失。结果未确认时请先核对案例，避免重复提交。")
+        notice = QLabel("仅保存在本次运行的内存中，关闭应用后丢失。结果未确认时请先核对对应知识，避免重复提交。")
         notice.setWordWrap(True)
         layout.addWidget(notice)
         drafts = [draft for draft in self._cs_drafts if identity is not None
                   and draft["shop_id"] == shop_id and draft['shop_identity'] == identity]
         dialog.draft_list = QListWidget()
         for index, draft in enumerate(drafts, 1):
-            case_label = "新增" if draft["case_id"] is None else f"编辑案例 {draft['case_id']}"
+            case_label = draft.get('draft_label') or ("新增案例" if draft["case_id"] is None else f"编辑案例 {draft['case_id']}")
             dialog.draft_list.addItem(f"草稿 {index} · {case_label} · {draft['state']}")
         layout.addWidget(dialog.draft_list)
         dialog.draft_preview = QTextEdit()
