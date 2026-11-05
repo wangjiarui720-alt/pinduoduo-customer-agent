@@ -5,9 +5,9 @@ import unittest
 from types import SimpleNamespace as Row
 from unittest.mock import Mock, patch
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QRect
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QTableWidgetItem
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QTableWidgetItem, QWidget, QVBoxLayout
 from qfluentwidgets import PushButton
 from ui.Knowledge_ui import CsAddEditDialog, KnowledgeUI
 
@@ -24,7 +24,10 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
 
     def setUp(self):
         self.service = Mock()
-        self.service.get_all_shops.return_value = [Row(id=1, shop_name='店铺一'), Row(id=2, shop_name='店铺二')]
+        self.service.get_all_shops.return_value = [
+            Row(id=1, shop_name='店铺一', channel_id=1, shop_id='platform-1'),
+            Row(id=2, shop_name='店铺二', channel_id=1, shop_id='platform-2'),
+        ]
         self.service.get_all_tags.return_value = []
         self.service.list_base_rules.return_value = []
         self.service.list_products_by_shop.return_value = []
@@ -200,7 +203,8 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
             dialog.return_value.get_data.return_value = dict(title='新标题', content='新内容', tags='', enabled=True)
             self.page._edit_cs_identity(1, 10)
         self.service.update_customer_service.assert_not_called()
-        self.page._show_message.assert_called_with('error', '案例读取失败，请重试；本次未修改。')
+        self.page._show_message.assert_any_call('error', '案例读取失败，请重试；本次未修改。')
+        self.page._show_message.assert_called_with('warning', '店铺或案例身份无法确认，草稿已保留。')
 
     def test_add_error_after_possible_commit_requires_read_before_retry(self):
         calls = []
@@ -254,6 +258,8 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.service.list_customer_service_with_disabled.side_effect = RuntimeError('database unavailable')
         self.page._refresh_cs_table()
         self.assertEqual(self.page.cs_table.rowCount(), 0)
+        self.assertIn('读取失败', self.page.cs_table.empty_hint.text())
+        self.assertIn('重试', self.page.cs_table.empty_hint.text())
         self.assertIn('读取失败', self.page.cs_hint_label.text())
         self.assertFalse(self.page.cs_retry_btn.isHidden())
         self.page._show_message.assert_called_with('error', '案例读取失败，请刷新后重试')
@@ -263,6 +269,20 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.assertEqual(self.page.cs_table.rowCount(), 1)
         self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 20)
         self.assertEqual(self.page.cs_hint_label.text(), '共 1 条')
+        self.assertEqual(self.page.cs_table.empty_hint.text(), self.page._cs_empty_default)
+        self.assertTrue(self.page.cs_table.empty_hint.isHidden())
+        self.assertTrue(self.page.cs_retry_btn.isHidden())
+
+    def test_empty_results_recover_normal_empty_hint_after_read_failure(self):
+        self.service.get_all_tags.side_effect = RuntimeError('unavailable')
+        self.page._refresh_cs_table()
+        self.assertIn('读取失败', self.page.cs_table.empty_hint.text())
+        self.service.get_all_tags.side_effect = None
+        self.service.list_customer_service_with_disabled.return_value = []
+        self.page.cs_retry_btn.click()
+        self.assertEqual(self.page.cs_table.rowCount(), 0)
+        self.assertEqual(self.page.cs_table.empty_hint.text(), self.page._cs_empty_default)
+        self.assertFalse(self.page.cs_table.empty_hint.isHidden())
         self.assertTrue(self.page.cs_retry_btn.isHidden())
 
     def test_old_shop_read_failure_does_not_clear_new_shop_results(self):
@@ -288,6 +308,48 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.assertEqual(self.page.current_shop_id, 2)
         self.assertTrue(self.page.cs_retry_btn.isHidden())
         self.assertEqual(self.page.cs_hint_label.text(), '')
+        self.assertEqual(self.page.cs_table.empty_hint.text(), self.page._cs_empty_default)
+
+    def test_case_toolbar_fits_narrow_embedded_widths_and_preserves_state(self):
+        self.service.get_all_tags.return_value = ['尺码']
+        self.service.filter_customer_service_by_tag.return_value = list(self.cases.values())
+        self.page._refresh_cs_table()
+        self.page.tag_combo.setCurrentIndex(1)
+        self.page.cs_search_edit.setText('保留搜索')
+        self.assertEqual(self.page._cs_search_timer.interval(), 300)
+        self.assertTrue(self.page._cs_search_timer.isActive())
+        host = QWidget()
+        host_layout = QVBoxLayout(host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.addWidget(self.page)
+        try:
+            for width in (320, 480, 640, 800, 320):
+                with self.subTest(width=width):
+                    host.setFixedSize(width, 650)
+                    host.show()
+                    self.page.show()
+                    self.app.processEvents()
+                    self.assertEqual(self.page.width(), width)
+                    bounds = []
+                    controls = (self.page.add_cs_btn, self.page.batch_import_btn,
+                                self.page.tag_label, self.page.tag_combo,
+                                self.page.cs_search_edit, self.page.cs_drafts_btn)
+                    for control in controls:
+                        self.assertTrue(control.isVisible())
+                        origin = control.mapTo(host, control.rect().topLeft())
+                        rect = QRect(origin, control.size())
+                        self.assertTrue(host.rect().contains(rect), control.objectName())
+                        bounds.append(rect)
+                    for index, rect in enumerate(bounds):
+                        self.assertTrue(all(not rect.intersects(other) for other in bounds[index + 1:]))
+                    for button in (self.page.add_cs_btn, self.page.batch_import_btn, self.page.cs_drafts_btn):
+                        self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                    self.assertEqual(self.page.tag_combo.currentData(), '尺码')
+                    self.assertEqual(self.page.cs_search_edit.text(), '保留搜索')
+        finally:
+            host.hide()
+            self.page.setParent(None)
+            host.deleteLater()
 
     def test_failed_real_dialog_fields_are_retained_per_shop_and_copied_explicitly(self):
         submissions = iter(['  一号标题  ', '  二号标题  ', '  编辑标题  ', '  切店草稿  '])
@@ -367,6 +429,163 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
             self.service.add_customer_service.return_value = True
             self.page._on_add_cs_clicked()
             self.assertEqual(len(self.page._cs_drafts), 2)
+
+    def test_switching_shop_invalidates_open_draft_view_without_deleting_drafts(self):
+        raw = dict(title='私有内容', content='正文', tags=[('物流', True)],
+                   custom_tags=' 自定义 ', enabled=True)
+        self.page._save_cs_draft(1, None, '结果未确认', raw)
+        self.page._save_cs_draft(1, 10, '未提交', raw)
+        viewer = self.page._create_cs_drafts_dialog(1)
+        viewer.show()
+        self.app.processEvents()
+        self.assertTrue(viewer.isVisible())
+        self.assertTrue(viewer.copy_button.isEnabled())
+        self.assertIn('私有内容', viewer.draft_preview.toPlainText())
+        self.page.shop_combo.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertFalse(viewer.isVisible())
+        self.assertEqual(viewer.draft_preview.toPlainText(), '')
+        self.assertEqual(viewer.draft_list.count(), 0)
+        self.assertFalse(viewer.copy_button.isEnabled())
+        self.assertEqual(len(self.page._cs_drafts), 2)
+        self.assertEqual(self.page.cs_drafts_btn.text(), '查看本店草稿 (0)')
+        self.page.shop_combo.setCurrentIndex(0)
+        restored = self.page._create_cs_drafts_dialog(1)
+        self.assertEqual(restored.draft_list.count(), 2)
+        restored.close()
+
+    def test_selection_also_invalidates_draft_if_identity_changes_without_signal(self):
+        raw = dict(title='private', content='content', tags=[], custom_tags='', enabled=True)
+        self.page._save_cs_draft(1, None, '未提交', raw)
+        self.page._save_cs_draft(1, 10, '未提交', raw)
+        viewer = self.page._create_cs_drafts_dialog(1)
+        viewer.show()
+        self.page.current_shop_id = 2
+        viewer.draft_list.setCurrentRow(1)
+        self.assertFalse(viewer.isVisible())
+        self.assertEqual(viewer.draft_preview.toPlainText(), '')
+        self.assertFalse(viewer.copy_button.isEnabled())
+
+    def test_reused_database_id_invalidates_old_view_and_separates_drafts(self):
+        raw = dict(title='old store draft', content='private', tags=[], custom_tags='', enabled=True)
+        self.page._save_cs_draft(1, None, '未提交', raw)
+        self.page._save_cs_draft(1, 10, '结果未确认', raw)
+        viewer = self.page._create_cs_drafts_dialog(1)
+        viewer.show()
+        self.assertEqual(viewer.draft_list.count(), 2)
+        self.page.stacked_widget.setCurrentWidget(self.page.product_tab)
+        self.service.get_all_shops.return_value = [Row(id=1, shop_name='新店', channel_id=1, shop_id='platform-new')]
+        self.page._load_shops()
+        self.assertFalse(viewer.isVisible())
+        self.assertEqual(viewer.draft_preview.toPlainText(), '')
+        self.assertFalse(viewer.copy_button.isEnabled())
+        self.assertEqual(self.page.cs_table.rowCount(), 0)
+        self.assertEqual(len(self.page._cs_drafts), 2)
+        self.assertEqual(self.page.cs_drafts_btn.text(), '查看本店草稿 (0)')
+        self.assertEqual(self.page._create_cs_drafts_dialog(1).draft_list.count(), 0)
+        self.service.add_customer_service.assert_not_called()
+        self.service.update_customer_service.assert_not_called()
+
+    def test_copy_revalidates_reused_id_before_shop_refresh(self):
+        raw = dict(title='private', content='secret', tags=[], custom_tags='', enabled=True)
+        self.page._save_cs_draft(1, None, '未提交', raw)
+        viewer = self.page._create_cs_drafts_dialog(1)
+        viewer.show()
+        self.assertTrue(viewer.copy_button.isEnabled())
+        self.service.get_all_shops.return_value = [
+            Row(id=1, shop_name='同名店', channel_id=1, shop_id='platform-new')]
+        with patch('ui.Knowledge_ui.QApplication.clipboard') as clipboard:
+            viewer.copy_button.click()
+            clipboard.assert_not_called()
+        self.assertFalse(viewer.isVisible())
+        self.assertEqual(viewer.draft_preview.toPlainText(), '')
+        self.assertFalse(viewer.copy_button.isEnabled())
+        self.assertEqual(len(self.page._cs_drafts), 1)
+
+    def test_name_change_preserves_identity_but_missing_duplicate_or_read_failure_blocks_drafts(self):
+        raw = dict(title='draft', content='private', tags=[], custom_tags='', enabled=True)
+        self.page._save_cs_draft(1, None, '未提交', raw)
+        self.service.get_all_shops.return_value = [Row(id=1, shop_name='改名', channel_id=1, shop_id='platform-1')]
+        self.page._load_shops()
+        self.assertEqual(self.page._create_cs_drafts_dialog(1).draft_list.count(), 1)
+        bad_sets = (
+            [Row(id=1, shop_name='x', channel_id=None, shop_id='platform-1')],
+            [Row(id=1, shop_name='x', channel_id=1, shop_id='')],
+            [Row(id=1, shop_name='x', channel_id=1, shop_id='platform-1'),
+             Row(id=2, shop_name='y', channel_id=1, shop_id='platform-1')],
+            [Row(id=1, shop_name='x', channel_id=1, shop_id='platform-1'),
+             Row(id=1, shop_name='y', channel_id=1, shop_id='platform-2')],
+        )
+        for shops in bad_sets:
+            with self.subTest(shops=shops):
+                self.service.get_all_shops.return_value = shops
+                self.assertEqual(self.page._create_cs_drafts_dialog(1).draft_list.count(), 0)
+                with patch('ui.Knowledge_ui.CsAddEditDialog') as dialog:
+                    self.page._on_add_cs_clicked()
+                    self.page._edit_cs_identity(1, 10)
+                    dialog.assert_not_called()
+        self.service.get_all_shops.side_effect = RuntimeError('identity read failed')
+        self.assertEqual(self.page._create_cs_drafts_dialog(1).draft_list.count(), 0)
+        self.page._on_add_cs_clicked()
+        self.page._edit_cs_identity(1, 10)
+        self.page._load_shops()
+        self.assertIsNone(self.page._current_shop_identity)
+        self.assertEqual(self.page.cs_table.rowCount(), 0)
+        self.assertEqual(len(self.page._cs_drafts), 1)
+        self.service.add_customer_service.assert_not_called()
+        self.service.update_customer_service.assert_not_called()
+
+    def test_shop_replaced_during_add_or_edit_never_writes_and_binds_original_identity(self):
+        old = [Row(id=1, shop_name='原店', channel_id=1, shop_id='platform-1')]
+        new = [Row(id=1, shop_name='新店', channel_id=1, shop_id='platform-new')]
+        raw = dict(title='标题', content='内容', tags=[], custom_tags='', enabled=True)
+        data = dict(title='标题', content='内容', tags=None, enabled=True)
+        self.service.get_all_shops.return_value = old
+        with patch('ui.Knowledge_ui.CsAddEditDialog') as dialog:
+            def replace():
+                self.service.get_all_shops.return_value = new
+                return QDialog.DialogCode.Accepted
+            dialog.return_value.exec.side_effect = replace
+            dialog.return_value.get_data.return_value = data
+            dialog.return_value.get_raw_snapshot.return_value = raw
+            self.page._on_add_cs_clicked()
+            self.service.get_all_shops.return_value = old
+            self.page._edit_cs_identity(1, 10)
+        self.service.add_customer_service.assert_not_called()
+        self.service.update_customer_service.assert_not_called()
+        self.assertEqual(len(self.page._cs_drafts), 2)
+        self.assertTrue(all(d['shop_identity'] == (1, 'platform-1') for d in self.page._cs_drafts))
+        self.assertTrue(all(d['state'] == '未提交' for d in self.page._cs_drafts))
+
+    def test_shop_replaced_before_import_toggle_or_delete_never_writes(self):
+        old = [Row(id=1, shop_name='原店', channel_id=1, shop_id='platform-1')]
+        new = [Row(id=1, shop_name='新店', channel_id=1, shop_id='platform-new')]
+        def choose(*args, **kwargs):
+            self.service.get_all_shops.return_value = new
+            return ('demo.xlsx', '')
+        self.service.get_all_shops.return_value = old
+        with patch('ui.Knowledge_ui.QFileDialog.getOpenFileName', side_effect=choose), \
+             patch.object(self.page, '_parse_excel') as parse:
+            self.page._on_batch_import_clicked()
+            parse.assert_not_called()
+        self.service.batch_import_customer_service.assert_not_called()
+
+        self.service.get_all_shops.return_value = old
+        def lookup(cid):
+            self.service.get_all_shops.return_value = new
+            return self.cases[cid]
+        self.service.get_customer_service_by_id.side_effect = lookup
+        self.page._toggle_cs_identity(1, 10)
+        self.service.update_customer_service.assert_not_called()
+
+        self.service.get_all_shops.return_value = old
+        self.service.get_customer_service_by_id.side_effect = lambda cid: self.cases[cid]
+        def confirm(*args, **kwargs):
+            self.service.get_all_shops.return_value = new
+            return QMessageBox.StandardButton.Yes
+        with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
+            self.page._delete_cs_identity(1, 10)
+        self.service.delete_customer_service.assert_not_called()
 
     def test_switch_to_shop_without_tags_drops_previous_shop_tags(self):
         self.service.get_all_tags.side_effect = lambda shop_id: ['旧标签'] if shop_id == 1 else []

@@ -39,7 +39,7 @@ QWidget#KnowledgeUI QTableView {
     selection-color: #2C3E50; gridline-color: #F0F0F0; font-size: 14px;
 }
 QWidget#KnowledgeUI QHeaderView::section {
-    background: #F5F7FA; color: #2C3E50; border: 0;
+    background: #ECF4FF; color: #2C3E50; border: 0;
     padding: 8px; font-size: 14px; font-weight: 400;
 }
 """
@@ -137,6 +137,7 @@ def apply_knowledge_visual(page):
         table.setStyleSheet("")
         table.setShowGrid(False)
         table.setAlternatingRowColors(False)
+        table.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         table.horizontalHeader().setMinimumHeight(38)
         table.horizontalHeader().setMinimumSectionSize(80)
         # Edits must use the existing dialogs/services, never transient cell text.
