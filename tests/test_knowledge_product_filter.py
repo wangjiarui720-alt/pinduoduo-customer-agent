@@ -4,8 +4,9 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import unittest
 from types import SimpleNamespace as Row
 from unittest.mock import Mock, patch
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
-from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget, QVBoxLayout
+from PyQt6.QtCore import QRect
+from PyQt6.QtTest import QSignalSpy
 from qfluentwidgets import PushButton
 from ui.Knowledge_ui import KnowledgeUI
 
@@ -44,9 +45,10 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         before = self.service.list_products_by_shop.call_count
         self.assertEqual(self.page._product_search_timer.interval(), 300)
         self.assertTrue(self.page._product_search_timer.isSingleShot())
+        timeout = QSignalSpy(self.page._product_search_timer.timeout)
         self.page.product_name_search.setText('bEtA')
         self.assertTrue(self.page._product_search_timer.isActive())
-        QTest.qWait(350)
+        self.assertTrue(timeout.wait(1500), '商品搜索防抖定时器未触发')
         self.assertEqual(self.page.product_table.rowCount(), 1)
         self.assertEqual(self.page.product_table.item(0, 0).text(), '102')
         self.assertEqual(self.page.product_hint_label.text(), '显示 1 / 2 条')
@@ -171,6 +173,52 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         self.assertIn('不受当前筛选限制', confirm.call_args.args[2])
         self.service.clear_products_by_shop.assert_not_called()
 
+    def test_product_toolbar_wraps_retry_and_draft_without_losing_controls(self):
+        self.page.product_name_search.setText('Alpha')
+        self.page._product_search_timer.stop()
+        self.page._save_product_scene_draft(1, (1, 'shop-a'), 101, 101, '商品编辑',
+                                            {'goods_name': 'demo', 'extracted_content': 'draft'}, '未提交')
+        self.page._product_scene_read_error('product')
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.page)
+        controls = (self.page.sync_btn, self.page.clear_btn,
+                    self.page.product_retry_btn, self.page.product_drafts_btn)
+        try:
+            for width in (320, 480, 800, 320):
+                with self.subTest(width=width):
+                    host.setFixedSize(width, 650)
+                    host.show()
+                    self.page.show()
+                    self.app.processEvents()
+                    self.assertEqual(self.page.width(), width)
+                    bounds = []
+                    for control in controls:
+                        self.assertTrue(control.isVisible())
+                        rect = QRect(control.mapTo(host, control.rect().topLeft()), control.size())
+                        self.assertTrue(host.rect().contains(rect))
+                        self.assertGreaterEqual(control.width(), control.sizeHint().width())
+                        self.assertGreater(control.receivers(control.clicked), 0)
+                        bounds.append(rect)
+                    for index, rect in enumerate(bounds):
+                        self.assertTrue(all(not rect.intersects(other) for other in bounds[index + 1:]))
+                    self.assertEqual(self.page.product_name_search.text(), 'Alpha')
+                    self.assertEqual(self.page._product_search_timer.interval(), 300)
+            with patch.object(self.page, '_create_cs_drafts_dialog') as create:
+                self.page.product_drafts_btn.click()
+                create.assert_called_once_with(1)
+                create.return_value.exec.assert_called_once()
+            self.service.list_products_by_shop.reset_mock()
+            self.page.product_retry_btn.click()
+            self.service.list_products_by_shop.assert_called()
+            self.assertTrue(self.page.product_retry_btn.isHidden())
+            self.assertEqual(self.page.product_name_search.text(), 'Alpha')
+        finally:
+            host.hide()
+            self.page.setParent(None)
+            host.deleteLater()
+
     def test_clear_aborts_if_shop_changes_during_confirmation(self):
         def switch_shop(*_args):
             self.page.current_shop_id = 2
@@ -195,6 +243,54 @@ class KnowledgeProductFilterTests(unittest.TestCase):
             self.page._start_sync(shop, False)
             self.assertTrue(self.page.cancel_sync_btn.isEnabled())
         self.assertEqual(worker.start.call_count, 2)
+
+    def test_sync_callbacks_do_not_refresh_another_shop_and_report_origin(self):
+        worker = Mock()
+        shop = Row(id=1, channel_id=1, shop_id='shop-a', shop_name='店铺 A',
+                   accounts=[Row(user_id='demo-user')])
+        with patch('ui.Knowledge_ui.SyncWorker', return_value=worker), \
+             patch.object(self.page, '_show_message') as message, \
+             patch.object(self.page, '_refresh_product_table') as refresh:
+            self.page._start_sync(shop, False)
+            progress = worker.progress_updated.connect.call_args.args[0]
+            finish = worker.sync_finished.connect.call_args.args[0]
+            progress(1, 10, 0, '模拟商品', 'saving_basic')
+            refresh.assert_called_once()
+            self.page.shop_combo.setCurrentIndex(1)
+            refresh.reset_mock()
+            progress(10, 10, 4, '原店商品', 'saving_basic')
+            refresh.assert_not_called()
+            self.assertEqual(self.page.progress_label.text(), '原店同步进行中，当前页面不刷新')
+            finish(0, 0, False)
+            refresh.assert_not_called()
+            self.assertIn('店铺 A', message.call_args.args[1])
+            self.assertIn('待核对', message.call_args.args[1])
+            finish(3, 0, True)
+            self.assertIn('店铺 A', message.call_args.args[1])
+            self.assertIn('可能保留', message.call_args.args[1])
+            self.page.shop_combo.setCurrentIndex(0)
+            refresh.reset_mock()
+            finish(2, 1, False)
+            refresh.assert_called_once()
+            self.assertEqual(message.call_args.args[0], 'warning')
+            self.assertIn('店铺 A', message.call_args.args[1])
+            self.assertIn('报告成功 2', message.call_args.args[1])
+
+    def test_sync_callbacks_do_not_refresh_replacement_with_same_database_id(self):
+        worker = Mock()
+        shop = Row(id=1, channel_id=1, shop_id='shop-a', shop_name='店铺 A',
+                   accounts=[Row(user_id='demo-user')])
+        with patch('ui.Knowledge_ui.SyncWorker', return_value=worker), \
+             patch.object(self.page, '_show_message') as message, \
+             patch.object(self.page, '_refresh_product_table') as refresh:
+            self.page._start_sync(shop, False)
+            progress = worker.progress_updated.connect.call_args.args[0]
+            finish = worker.sync_finished.connect.call_args.args[0]
+            self.service.get_all_shops.return_value = [Row(id=1, shop_name='新店', channel_id=1, shop_id='new-shop')]
+            progress(1, 1, 1, '原店商品', 'saving_basic')
+            finish(1, 0, False)
+            refresh.assert_not_called()
+            self.assertIn('店铺 A', message.call_args.args[1])
 
     def test_sync_does_not_start_for_replaced_same_id_shop(self):
         shop = Row(id=1, channel_id=1, shop_id='shop-a', accounts=[Row(user_id='demo-user')])

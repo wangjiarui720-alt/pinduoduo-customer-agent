@@ -285,6 +285,22 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.assertFalse(self.page.cs_table.empty_hint.isHidden())
         self.assertTrue(self.page.cs_retry_btn.isHidden())
 
+    def test_shop_identity_load_failure_shows_case_retry_and_recovers(self):
+        self.assertIs(self.page.stacked_widget.currentWidget(), self.page.cs_tab)
+        for rows in ([], [case(99)]):
+            with self.subTest(expected_rows=len(rows)):
+                self.service.get_all_shops.side_effect = RuntimeError('identity read failed')
+                self.page._load_shops()
+                self.assertEqual(self.page.cs_table.rowCount(), 0)
+                self.assertIn('读取失败', self.page.cs_table.empty_hint.text())
+                self.assertFalse(self.page.cs_retry_btn.isHidden())
+                self.service.get_all_shops.side_effect = None
+                self.service.list_customer_service_with_disabled.return_value = rows
+                self.page.cs_retry_btn.click()
+                self.assertEqual(self.page.cs_table.rowCount(), len(rows))
+                self.assertEqual(self.page.cs_table.empty_hint.text(), self.page._cs_empty_default)
+                self.assertTrue(self.page.cs_retry_btn.isHidden())
+
     def test_old_shop_read_failure_does_not_clear_new_shop_results(self):
         def read(shop_id):
             if shop_id == 1:

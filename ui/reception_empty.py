@@ -9,7 +9,15 @@ class _ReceptionDiagram(QWidget):
         super().__init__()
         self.setFixedHeight(164)
         self.setMinimumWidth(200)
-        self.setAccessibleName("客服工作台：抖音、拼多多")
+        self.setAccessibleName("客服工作台示意图：抖音、拼多多；不表示接待状态")
+
+    def _decorative_pills(self):
+        """Static illustration labels; hidden when there is insufficient room."""
+        if self.width() < 380:
+            return ()
+        x = self.width() / 2 + 78
+        return ((QRectF(x, 20, 76, 26), "AI 匹配", "#4675EE"),
+                (QRectF(x, 116, 76, 26), "知识库", "#9370E7"))
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -20,6 +28,8 @@ class _ReceptionDiagram(QWidget):
         painter.setPen(pen)
         painter.drawArc(QRectF(max(12, cx - 200), 25, min(400, w - 24), 108), 8 * 16, 164 * 16)
         painter.drawArc(QRectF(max(12, cx - 200), 42, min(400, w - 24), 105), 190 * 16, 150 * 16)
+        painter.setPen(QPen(QColor("#D8D4F7"), 1.5, Qt.PenStyle.DashLine))
+        painter.drawArc(QRectF(max(12, cx - 180), 35, min(360, w - 24), 95), 205 * 16, 120 * 16)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#D9E4FF"))
         painter.drawEllipse(QRectF(cx - 65, 14, 130, 130))
@@ -38,6 +48,13 @@ class _ReceptionDiagram(QWidget):
                 painter.setBrush(QColor("#FFFFFF")); painter.setPen(QPen(QColor("#DCE5FA"), 1))
                 painter.drawRoundedRect(QRectF(x, 64, 74, 34), 8, 8)
                 painter.setPen(QColor(color)); painter.drawText(QRectF(x, 64, 74, 34), Qt.AlignmentFlag.AlignCenter, label)
+        font.setPixelSize(12); font.setBold(False); painter.setFont(font)
+        for rect, label, color in self._decorative_pills():
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawRoundedRect(rect, 13, 13)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
         painter.end()
 
 

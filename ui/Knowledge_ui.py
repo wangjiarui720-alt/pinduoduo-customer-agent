@@ -819,6 +819,7 @@ class KnowledgeUI(QWidget):
             self._clear_shop_view()
             self._product_scene_read_error('product')
             self._product_scene_read_error('scene')
+            self._case_read_error()
             self._sync_cs_draft_button()
             self._show_message('warning', '店铺身份读取失败，暂无法查看草稿或提交案例。')
             return
@@ -967,24 +968,28 @@ class KnowledgeUI(QWidget):
         self.product_content_filter.currentIndexChanged.connect(self._render_product_table)
 
         # 顶部工具栏
-        toolbar = QHBoxLayout()
+        toolbar = QGridLayout()
+        toolbar.setHorizontalSpacing(8)
+        toolbar.setVerticalSpacing(8)
         self.sync_btn = PrimaryPushButton("同步产品知识")
         self.sync_btn.setToolTip("现有同步流程使用拼多多商家后台；其他平台尚未验证。")
         self.sync_btn.clicked.connect(self._on_sync_clicked)
         self.clear_btn = PushButton("清空全部")
         self.clear_btn.clicked.connect(self._on_clear_clicked)
 
-        toolbar.addWidget(self.sync_btn)
-        toolbar.addWidget(self.clear_btn)
+        toolbar.addWidget(self.sync_btn, 0, 0)
+        toolbar.addWidget(self.clear_btn, 0, 1)
         self.product_retry_btn = PushButton("重试读取")
         self.product_retry_btn.clicked.connect(lambda: self._retry_product_scene('product'))
         self.product_retry_btn.hide()
-        toolbar.addWidget(self.product_retry_btn)
+        toolbar.addWidget(self.product_retry_btn, 0, 2)
         self.product_drafts_btn = PushButton("查看本店草稿")
         self.product_drafts_btn.clicked.connect(self._show_cs_drafts)
         self.product_drafts_btn.hide()
-        toolbar.addWidget(self.product_drafts_btn)
-        toolbar.addStretch()
+        toolbar.addWidget(self.product_drafts_btn, 0, 3)
+        toolbar.setColumnStretch(4, 1)
+        self._product_toolbar = toolbar
+        self._product_toolbar_wrapped = False
         layout.addLayout(toolbar)
         sync_scope = QLabel("当前商品同步流程面向拼多多；其他平台尚未验证。")
         sync_scope.setObjectName("product-sync-scope")
@@ -1252,6 +1257,7 @@ class KnowledgeUI(QWidget):
             self.product_table.empty_hint.setText('产品知识读取失败或店铺身份无法确认\n请点击重试读取')
             self.product_hint_label.setText('读取失败，请重试')
             self.product_retry_btn.show()
+            self._arrange_product_toolbar()
         else:
             self._scene_read_failed = True
             self._scene_products = []
@@ -1309,6 +1315,7 @@ class KnowledgeUI(QWidget):
             return
         self._product_read_failed = False
         self.product_retry_btn.hide()
+        self._arrange_product_toolbar()
         self.product_table.empty_hint.setText(self._product_empty_default)
         self._product_cache = products
         self._product_cache_shop_id = shop_id
@@ -1480,6 +1487,12 @@ class KnowledgeUI(QWidget):
         else:
             self._show_message('warning', '场景知识读取失败或店铺身份已变化，请重试。')
 
+    def _case_read_error(self):
+        self.cs_table.setRowCount(0)
+        self.cs_table.empty_hint.setText("案例读取失败\n请点击重试重新读取")
+        self.cs_hint_label.setText("案例读取失败，请刷新后重试")
+        self.cs_retry_btn.show()
+
     def _retry_cs_table(self):
         self._load_shops()
         self._refresh_cs_table()
@@ -1499,10 +1512,7 @@ class KnowledgeUI(QWidget):
         def fail():
             if not current():
                 return
-            self.cs_table.setRowCount(0)
-            self.cs_table.empty_hint.setText("案例读取失败\n请点击重试重新读取")
-            self.cs_hint_label.setText("案例读取失败，请刷新后重试")
-            self.cs_retry_btn.show()
+            self._case_read_error()
             self._show_message("error", "案例读取失败，请刷新后重试")
 
         if identity is None or self._verified_shop_identity(shop_id) != identity:
@@ -1812,6 +1822,10 @@ class KnowledgeUI(QWidget):
             return
 
         user_id = shop.accounts[0].user_id
+        origin_name = getattr(shop, 'shop_name', None) or self._shop_cache.get(shop.id) or f'ID {shop.id}'
+
+        def same_scope():
+            return self._verified_shop_identity(shop.id) == identity
 
         # 显示进度条
         self.progress_bar.setVisible(True)
@@ -1832,6 +1846,9 @@ class KnowledgeUI(QWidget):
 
         # 连接信号
         def on_progress(current: int, total: int, success: int, current_name: str, phase: str):
+            if not same_scope():
+                self.progress_label.setText("原店同步进行中，当前页面不刷新")
+                return
             self.progress_bar.setMaximum(total)
             self.progress_bar.setValue(current)
             # 根据阶段显示不同的提示
@@ -1856,14 +1873,16 @@ class KnowledgeUI(QWidget):
             self.cancel_sync_btn.setVisible(False)
             self.sync_btn.setEnabled(True)
 
-            # 最后刷新一次表格
-            self._refresh_product_table()
+            if same_scope():
+                self._refresh_product_table()
 
             if cancelled:
-                self._show_message("info", "同步已取消")
+                self._show_message("info", f"店铺 «{origin_name}» 的同步已取消，已处理商品可能保留。")
+            elif success == 0 and failed == 0:
+                self._show_message("warning", f"店铺 «{origin_name}» 的同步结果待核对，请检查商品知识。")
             else:
-                msg = f"同步完成: 成功 {success}, 失败 {failed}"
-                self._show_message("success", msg)
+                msg = f"店铺 «{origin_name}» 的同步已结束：报告成功 {success}、失败 {failed}，请核对商品知识。"
+                self._show_message("warning" if failed else "info", msg)
 
         self._sync_worker.progress_updated.connect(on_progress)
         self._sync_worker.sync_finished.connect(on_finished)
@@ -2006,6 +2025,23 @@ class KnowledgeUI(QWidget):
             if button is not None:
                 button.setText(f"查看草稿 ({count})")
                 button.setVisible(count > 0)
+        self._arrange_product_toolbar()
+
+    def _arrange_product_toolbar(self):
+        if not hasattr(self, '_product_toolbar'):
+            return
+        buttons = (self.sync_btn, self.clear_btn, self.product_retry_btn, self.product_drafts_btn)
+        visible = [button for button in buttons if not button.isHidden()]
+        required = sum(button.sizeHint().width() for button in visible)
+        required += max(0, len(visible) - 1) * self._product_toolbar.horizontalSpacing()
+        wrapped = required > max(0, self.width() - 32)
+        if wrapped == self._product_toolbar_wrapped:
+            return
+        self._product_toolbar_wrapped = wrapped
+        for index, button in enumerate(buttons):
+            self._product_toolbar.removeWidget(button)
+            row, column = (divmod(index, 2) if wrapped else (0, index))
+            self._product_toolbar.addWidget(button, row, column)
 
     def _save_cs_draft(self, shop_id, case_id, state, snapshot, shop_identity=None, draft_label=None):
         if shop_identity is None:
@@ -2285,6 +2321,7 @@ class KnowledgeUI(QWidget):
             # 紧凑窗口保留身份、内容状态和操作；价格与时间仍可在商品名称提示中查看。
             self.product_table.setColumnHidden(2, compact)
             self.product_table.setColumnHidden(3, compact)
+        self._arrange_product_toolbar()
         if hasattr(self, '_cs_filter_separate'):
             separate = event.size().width() < 400
             if separate != self._cs_filter_separate:
