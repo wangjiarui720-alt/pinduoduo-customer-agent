@@ -22,6 +22,20 @@ def _pdd_avatar_event(event):
         pass  # Diagnostics must never interrupt image loading or reception.
 
 
+def _douyin_avatar_event(event):
+    """Log only a fixed diagnostic vocabulary, never platform data."""
+    if type(event) is not str or event not in {'started', 'request_failed', 'timeout', 'rejected',
+                     'image_received', 'image_fetch_failed', 'image_decoded', 'image_decode_failed', 'MISSING', 'EMPTY',
+                     'NON_HTTPS', 'HTTPS_DOUYINPIC', 'HTTPS_BYTEIMG', 'HTTPS_JINRITEMAI',
+                     'HTTPS_SNSSDK', 'HTTPS_DOUYIN', 'HTTPS_ECOMBDIMG', 'HTTPS_OTHER'}:
+        return
+    try:
+        from loguru import logger
+        logger.info('DY_AVATAR {}', event)
+    except Exception:
+        pass
+
+
 class ReceptionDraftWorker(CancellableReceptionThread):
     ready = pyqtSignal(str, int, object)
     failed = pyqtSignal(str, int, str)
@@ -94,6 +108,9 @@ class NativeReceptionUI(QFrame):
         self.shop_login = None
         self.shop_labels = None
         self.pdd_avatars = None
+        self.douyin_avatar_probe = None
+        self._douyin_avatar_bindings = {}
+        self._douyin_page_avatars = {}
         self._pdd_avatar_bindings = {}
         self._pdd_page_avatars = {}
         self._label_authorizations = {}
@@ -123,6 +140,8 @@ class NativeReceptionUI(QFrame):
         self._avatar_pixmaps = {}
         self._avatar_failed = set()
         self._avatar_fetching = set()
+        # PDD image failures get one delayed retry, never an endless refresh loop.
+        self._pdd_avatar_retries = {}
         self._avatar_store = None
         self._shop_logos = {}
         self._shop_logos_loaded = False
@@ -571,6 +590,13 @@ class NativeReceptionUI(QFrame):
                 self.pdd_avatars.completed.connect(self._on_pdd_avatar_verified)
             except Exception:
                 self.pdd_avatars = None
+            try:
+                from ui.douyin_shop_avatar import DouyinShopAvatarController
+                self.douyin_avatar_probe = DouyinShopAvatarController(self)
+                self.douyin_avatar_probe.completed.connect(self._on_douyin_avatar_verified)
+                self.douyin_avatar_probe.status.connect(_douyin_avatar_event)
+            except Exception:
+                self.douyin_avatar_probe = None
         try:
             from pathlib import Path as _P
             import time as _t
@@ -827,6 +853,14 @@ class NativeReceptionUI(QFrame):
                             self._probe_pdd_shop_avatar(sid, browser)
                         except Exception:
                             pass  # Avatar metadata cannot affect account/reception state.
+                    if self.account_states.get(sid) == "verified" and session.get("platform") == "douyin":
+                        avatar_probe = getattr(self, "_probe_douyin_shop_avatar", None)
+                        if callable(avatar_probe):
+                            avatar_probe(sid, browser)
+                    elif self.account_states.get(sid) != "verified":
+                        avatar_cancel = getattr(self, "_cancel_douyin_shop_avatar", None)
+                        if callable(avatar_cancel):
+                            avatar_cancel(sid)
                     if self.cache_observer and self.account_states[sid] != "verified":
                         self.cache_observer.invalidate(sid)
                     if sid == self.current_session_id:
@@ -874,6 +908,9 @@ class NativeReceptionUI(QFrame):
 
     def _probe_identity_unverified(self, sid):
         """A transient identity failure must not revive an old pilot permit."""
+        cancel_douyin_avatar = getattr(self, "_cancel_douyin_shop_avatar", None)
+        if callable(cancel_douyin_avatar):
+            cancel_douyin_avatar(sid, transient=True)
         cancel_avatar = getattr(self, "_cancel_pdd_shop_avatar", None)
         if callable(cancel_avatar):
             cancel_avatar(sid, clear_cached=False, transient=True)
@@ -2188,6 +2225,91 @@ class NativeReceptionUI(QFrame):
             self._platform_icons[platform] = platform_icon(platform, name)
         return self._platform_icons[platform]
 
+    def _probe_douyin_shop_avatar(self, sid, browser):
+        try:
+            probe = getattr(self, 'douyin_avatar_probe', None)
+            binding = self._douyin_avatar_binding(sid, browser)
+            if probe is not None and binding is not None:
+                if sid not in getattr(probe, '_pending', {}):
+                    self._douyin_avatar_bindings[sid] = binding
+                started = probe.probe(sid, browser)
+                if not started and sid not in getattr(probe, '_pending', {}):
+                    self._douyin_avatar_bindings.pop(sid, None)
+                return started
+        except Exception:
+            _douyin_avatar_event('request_failed')
+        return False
+
+    def _cancel_douyin_shop_avatar(self, sid, *, transient=False):
+        try:
+            probe = getattr(self, 'douyin_avatar_probe', None)
+            if probe is not None:
+                probe.cancel(sid, transient=transient)
+        except Exception:
+            pass
+        getattr(self, '_douyin_avatar_bindings', {}).pop(sid, None)
+        if not transient:
+            getattr(self, '_douyin_page_avatars', {}).pop(sid, None)
+
+    def _douyin_avatar_binding(self, sid, browser):
+        """Bind a shop logo to the verified browser, account and page."""
+        try:
+            import weakref
+            from pathlib import Path
+            from ui.douyin_avatar_probe import _route
+            record = self.registry.get(sid)
+            if (self._disposed or self._host_lock_failed or sid in self._deleting_sessions
+                    or type(record) is not dict or record.get('session_id') != sid
+                    or record.get('platform') != 'douyin' or record.get('identity_verified') is not True
+                    or not all(type(record.get(k)) is str and record[k] for k in ('shop_id', 'user_id', 'profile_dir'))
+                    or self.browsers.get(sid) is not browser or getattr(browser, '_disposed', True)
+                    or self.account_states.get(sid) != 'verified'
+                    or self.page_states.get(sid, (None,))[0] != 'ready'
+                    or getattr(browser, 'current_route_kind', None) != 'chat_url'
+                    or type(browser.session) is not dict or browser.session.get('session_id') != sid
+                    or browser.session.get('platform') != 'douyin'):
+                return None
+            page, profile = browser.view.page(), browser.profile
+            url = page.url().toString()
+            if (page.profile() is not profile or browser.view.url().toString() != url or not _route(url)
+                    or not profile.persistentStoragePath()
+                    or Path(profile.persistentStoragePath()).resolve() != Path(record['profile_dir']).resolve()):
+                return None
+            epoch = self._identity_epochs.get(sid, 0)
+            if type(epoch) is not int:
+                return None
+            return (weakref.ref(browser), weakref.ref(page), weakref.ref(profile), epoch,
+                    record['shop_id'], record['user_id'], record['profile_dir'], url)
+        except Exception:
+            return None
+
+    def _douyin_avatar_binding_current(self, sid, binding):
+        try:
+            if not binding or len(binding) != 8:
+                return False
+            browser, page, profile = (binding[i]() for i in range(3))
+            if browser is None or page is None or profile is None:
+                return False
+            current = self._douyin_avatar_binding(sid, browser)
+            return (current is not None and current[0]() is browser and current[1]() is page
+                    and current[2]() is profile and current[3:] == binding[3:])
+        except Exception:
+            return False
+
+    def _on_douyin_avatar_verified(self, sid, shop, user, epoch, url):
+        try:
+            from ui.douyin_shop_avatar import valid_douyin_logo_url
+            binding = self._douyin_avatar_bindings.pop(sid, None)
+            if (not self._douyin_avatar_binding_current(sid, binding)
+                    or (binding[3], binding[4], binding[5]) != (epoch, shop, user)
+                    or not valid_douyin_logo_url(url)):
+                return
+            self._douyin_page_avatars[sid] = (binding, url)
+            self._avatar_failed.discard('douyin:' + url)
+            self._schedule_refresh()
+        except Exception:
+            pass
+
     def _pdd_avatar_binding(self, sid, browser):
         """Capture a weak, fully verified page binding for metadata only."""
         try:
@@ -2275,7 +2397,9 @@ class NativeReceptionUI(QFrame):
                     or not valid_pdd_logo_url(url)):
                 return
             self._pdd_page_avatars[sid] = (binding, url)
-            self._avatar_failed.discard("pdd:" + url)
+            key = "pdd:" + url
+            if key not in getattr(self, "_pdd_avatar_retries", {}):
+                self._avatar_failed.discard(key)
             self._schedule_refresh()
         except Exception:
             pass  # Never let optional metadata interrupt reception.
@@ -2305,6 +2429,21 @@ class NativeReceptionUI(QFrame):
 
     def _avatar_url_for(self, session):
         """PDD uses the verified shop's official DB logo; other paths are unchanged."""
+        if session.get('platform') == 'douyin':
+            sid = session.get('session_id')
+            if (session.get('identity_verified') is not True
+                    or getattr(self, 'account_states', {}).get(sid) != 'verified'):
+                return ''
+            entry = getattr(self, '_douyin_page_avatars', {}).get(sid)
+            if entry:
+                binding, url = entry
+                current = getattr(self, '_douyin_avatar_binding_current', None)
+                if callable(current) and current(sid, binding):
+                    if (binding[4], binding[5]) == (session.get('shop_id'), session.get('user_id')):
+                        return url
+                else:
+                    getattr(self, '_douyin_page_avatars', {}).pop(sid, None)
+            return ''
         if session.get("platform") == "pinduoduo":
             if (session.get("identity_verified") is not True or not session.get("session_id")
                     or not session.get("shop_id") or not session.get("user_id")):
@@ -2391,7 +2530,7 @@ class NativeReceptionUI(QFrame):
         digest = hashlib.sha1(str(url).encode("utf-8", "ignore")).hexdigest()
         return _Path(__file__).resolve().parents[1] / "runtime" / "avatars" / (digest + ".img")
 
-    def _avatar_pixmap_for(self, url, *, pdd=False):
+    def _avatar_pixmap_for(self, url, *, pdd=False, douyin=False, session=None):
         """头像由磁盘/内存缓存提供；缺失时后台拉取一次，不阻塞界面。"""
         if not url:
             return None
@@ -2399,12 +2538,27 @@ class NativeReceptionUI(QFrame):
             from ui.pdd_shop_avatar import valid_pdd_logo_url
             if not valid_pdd_logo_url(url):
                 return None
-        key = ("pdd:" + url) if pdd else url
+        if douyin:
+            from ui.douyin_shop_avatar import valid_douyin_logo_url
+            if not valid_douyin_logo_url(url):
+                return None
+        key = ("pdd:" + url) if pdd else ("douyin:" + url) if douyin else url
         cached = self._avatar_pixmaps.get(key)
         if cached is not None and not cached.isNull():
             return cached
         if key in self._avatar_failed:
-            return None
+            retry = getattr(self, "_pdd_avatar_retries", {}).get(key) if pdd else None
+            if not retry or retry[0] != 1 or time.monotonic() < retry[1] + 30:
+                return None
+            # A cached URL alone is not permission to retry: it must still be
+            # the current, verified identity's logo at the time of rendering.
+            try:
+                if not isinstance(session, dict) or self._avatar_url_for(session) != url:
+                    return None
+            except Exception:
+                return None
+            self._avatar_failed.discard(key)
+            self._pdd_avatar_retries[key] = (2, retry[1])
         try:
             path = self._avatar_disk_path(key)
             if path.exists():
@@ -2412,6 +2566,7 @@ class NativeReceptionUI(QFrame):
                 if not pixmap.isNull():
                     self._avatar_pixmaps[key] = pixmap
                     if pdd:
+                        getattr(self, "_pdd_avatar_retries", {}).pop(key, None)
                         _pdd_avatar_event("image_decoded")
                     return pixmap
                 path.unlink(missing_ok=True)
@@ -2420,29 +2575,32 @@ class NativeReceptionUI(QFrame):
         if key not in self._avatar_fetching:
             self._avatar_fetching.add(key)
             import threading
-            threading.Thread(target=self._fetch_avatar, args=(url, pdd), daemon=True).start()
+            threading.Thread(target=self._fetch_avatar, args=(url, pdd, douyin), daemon=True).start()
         return None
 
-    def _fetch_avatar(self, url, pdd=False):
-        key = ("pdd:" + url) if pdd else url
+    def _fetch_avatar(self, url, pdd=False, douyin=False):
+        key = ("pdd:" + url) if pdd else ("douyin:" + url) if douyin else url
         data = b""
         try:
             import urllib.request
-            if pdd:
+            if pdd or douyin:
                 from ui.pdd_shop_avatar import valid_pdd_logo_url
-                if not valid_pdd_logo_url(url):
-                    raise ValueError("invalid_pdd_logo")
+                from ui.douyin_shop_avatar import valid_douyin_logo_url
+                if not (valid_pdd_logo_url(url) if pdd else valid_douyin_logo_url(url)):
+                    raise ValueError("invalid_shop_logo")
                 class _NoRedirect(urllib.request.HTTPRedirectHandler):
                     def redirect_request(self, req, fp, code, msg, headers, newurl):
                         return None
             request = urllib.request.Request(str(url), headers={"User-Agent": "Mozilla/5.0"})
-            opener = urllib.request.build_opener(_NoRedirect()) if pdd else None
-            with (opener.open(request, timeout=6) if pdd else urllib.request.urlopen(request, timeout=6)) as response:
+            opener = urllib.request.build_opener(_NoRedirect()) if (pdd or douyin) else None
+            with (opener.open(request, timeout=6) if opener else urllib.request.urlopen(request, timeout=6)) as response:
                 data = response.read(400_000)
         except Exception:
             data = b""
         if pdd:
             _pdd_avatar_event("image_received" if data else "image_fetch_failed")
+        if douyin:
+            _douyin_avatar_event('image_received' if data else 'image_fetch_failed')
         if data:
             try:
                 path = self._avatar_disk_path(key)
@@ -2471,8 +2629,36 @@ class NativeReceptionUI(QFrame):
             loaded = False
         if not loaded:
             self._avatar_failed.add(url)
+            if isinstance(url, str) and url.startswith("pdd:"):
+                retries = getattr(self, "_pdd_avatar_retries", None)
+                if retries is not None and url not in retries:
+                    retries[url] = (1, time.monotonic())
+                    # The timer only requests a normal UI refresh. No network
+                    # request is made unless a verified current card needs it.
+                    try:
+                        import weakref
+                        owner = weakref.ref(self)
+                        def refresh_after_delay():
+                            host = owner()
+                            if host is not None and not getattr(host, "_disposed", True):
+                                current = getattr(host, "_pdd_avatar_retries", {}).get(url)
+                                if not current or current[0] != 1:
+                                    return
+                                remaining = current[1] + 30 - time.monotonic()
+                                if remaining > 0:
+                                    QTimer.singleShot(max(1, int(remaining * 1000) + 1), refresh_after_delay)
+                                    return
+                                host._schedule_refresh()
+                        QTimer.singleShot(30_000, refresh_after_delay)
+                    except (TypeError, RuntimeError):
+                        pass
+        elif isinstance(url, str) and url.startswith("pdd:"):
+            self._avatar_failed.discard(url)
+            getattr(self, "_pdd_avatar_retries", {}).pop(url, None)
         if isinstance(url, str) and url.startswith("pdd:"):
             _pdd_avatar_event("image_decoded" if loaded else "image_decode_failed")
+        elif isinstance(url, str) and url.startswith('douyin:'):
+            _douyin_avatar_event('image_decoded' if loaded else 'image_decode_failed')
         self._schedule_refresh()
 
     def _platform_group_card(self, platform, name, count, collapsed):
@@ -2659,7 +2845,8 @@ class NativeReceptionUI(QFrame):
                         reception_state=reception_state,
                         auto_supported=auto_supported,
                         avatar_pixmap=self._avatar_pixmap_for(
-                            self._avatar_url_for(session), pdd=session["platform"] == "pinduoduo"),
+                            self._avatar_url_for(session), pdd=session["platform"] == "pinduoduo",
+                            douyin=session["platform"] == "douyin", session=session),
                         login_required=bool(
                             flags[session["session_id"]].get("login_required")),
                     )
@@ -2955,6 +3142,14 @@ class NativeReceptionUI(QFrame):
                 or self.browsers.get(session_id) is not browser
                 or getattr(browser, "_disposed", True)):
             return
+        probe = getattr(self, 'douyin_avatar_probe', None)
+        pending = getattr(probe, '_pending', {}).get(session_id)
+        dy_cached = getattr(self, '_douyin_page_avatars', {}).get(session_id)
+        if ((pending is not None and observed_url != getattr(pending, 'url', None))
+                or (dy_cached and observed_url != dy_cached[0][7])):
+            cancel_douyin = getattr(self, '_cancel_douyin_shop_avatar', None)
+            if callable(cancel_douyin):
+                cancel_douyin(session_id)
         binding = getattr(self, "_pdd_avatar_bindings", {}).get(session_id)
         cached = getattr(self, "_pdd_page_avatars", {}).get(session_id)
         if ((binding and observed_url != binding[7]) or (cached and observed_url != cached[0][7])):
@@ -3030,6 +3225,9 @@ class NativeReceptionUI(QFrame):
         if self.shop_login:
             self.shop_login.page_state_changed(session_id, kind)
         if kind != "ready":
+            cancel_douyin = getattr(self, '_cancel_douyin_shop_avatar', None)
+            if callable(cancel_douyin):
+                cancel_douyin(session_id)
             cancel_avatar = getattr(self, "_cancel_pdd_shop_avatar", None)
             if callable(cancel_avatar):
                 cancel_avatar(session_id)
@@ -3420,7 +3618,7 @@ class NativeReceptionUI(QFrame):
             self._shop_logos_loaded = False
             self._shop_logos = {}
             logo = self._avatar_url_for(session)
-            if logo:
+            if logo and "pdd:" + logo not in getattr(self, "_pdd_avatar_retries", {}):
                 self._avatar_failed.discard("pdd:" + logo)
         if browser is not None and session is not None:
             browser.session.update({key: session[key] for key in
@@ -3460,6 +3658,9 @@ class NativeReceptionUI(QFrame):
         """Delete the exact managed profile without changing the active chat."""
         if self._disposed or not sid or not self.registry.get(sid):
             return
+        cancel_douyin = getattr(self, '_cancel_douyin_shop_avatar', None)
+        if callable(cancel_douyin):
+            cancel_douyin(sid)
         cancel_avatar = getattr(self, "_cancel_pdd_shop_avatar", None)
         if callable(cancel_avatar):
             cancel_avatar(sid)
@@ -3743,6 +3944,14 @@ class NativeReceptionUI(QFrame):
             self.status_reporter.poll("closing")
         self.identity_timer.stop()
         self._identity_pending.clear()
+        probe = getattr(self, 'douyin_avatar_probe', None)
+        if probe is not None:
+            try:
+                probe.dispose()
+            except Exception:
+                pass
+        getattr(self, '_douyin_avatar_bindings', {}).clear()
+        getattr(self, '_douyin_page_avatars', {}).clear()
         if self.pdd_avatars is not None:
             self.pdd_avatars.dispose()
         self._pdd_avatar_bindings.clear()
