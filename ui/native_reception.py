@@ -142,6 +142,7 @@ class NativeReceptionUI(QFrame):
         self._avatar_fetching = set()
         # PDD image failures get one delayed retry, never an endless refresh loop.
         self._pdd_avatar_retries = {}
+        self._douyin_avatar_retries = {}
         self._avatar_store = None
         self._shop_logos = {}
         self._shop_logos_loaded = False
@@ -2305,7 +2306,9 @@ class NativeReceptionUI(QFrame):
                     or not valid_douyin_logo_url(url)):
                 return
             self._douyin_page_avatars[sid] = (binding, url)
-            self._avatar_failed.discard('douyin:' + url)
+            key = 'douyin:' + url
+            if key not in getattr(self, '_douyin_avatar_retries', {}):
+                self._avatar_failed.discard(key)
             self._schedule_refresh()
         except Exception:
             pass
@@ -2547,7 +2550,8 @@ class NativeReceptionUI(QFrame):
         if cached is not None and not cached.isNull():
             return cached
         if key in self._avatar_failed:
-            retry = getattr(self, "_pdd_avatar_retries", {}).get(key) if pdd else None
+            retries = getattr(self, '_pdd_avatar_retries' if pdd else '_douyin_avatar_retries', {}) if (pdd or douyin) else {}
+            retry = retries.get(key)
             if not retry or retry[0] != 1 or time.monotonic() < retry[1] + 30:
                 return None
             # A cached URL alone is not permission to retry: it must still be
@@ -2558,7 +2562,7 @@ class NativeReceptionUI(QFrame):
             except Exception:
                 return None
             self._avatar_failed.discard(key)
-            self._pdd_avatar_retries[key] = (2, retry[1])
+            retries[key] = (2, retry[1])
         try:
             path = self._avatar_disk_path(key)
             if path.exists():
@@ -2568,6 +2572,8 @@ class NativeReceptionUI(QFrame):
                     if pdd:
                         getattr(self, "_pdd_avatar_retries", {}).pop(key, None)
                         _pdd_avatar_event("image_decoded")
+                    elif douyin:
+                        getattr(self, '_douyin_avatar_retries', {}).pop(key, None)
                     return pixmap
                 path.unlink(missing_ok=True)
         except OSError:
@@ -2629,8 +2635,9 @@ class NativeReceptionUI(QFrame):
             loaded = False
         if not loaded:
             self._avatar_failed.add(url)
-            if isinstance(url, str) and url.startswith("pdd:"):
-                retries = getattr(self, "_pdd_avatar_retries", None)
+            if isinstance(url, str) and url.startswith(('pdd:', 'douyin:')):
+                retry_attr = '_pdd_avatar_retries' if url.startswith('pdd:') else '_douyin_avatar_retries'
+                retries = getattr(self, retry_attr, None)
                 if retries is not None and url not in retries:
                     retries[url] = (1, time.monotonic())
                     # The timer only requests a normal UI refresh. No network
@@ -2641,7 +2648,7 @@ class NativeReceptionUI(QFrame):
                         def refresh_after_delay():
                             host = owner()
                             if host is not None and not getattr(host, "_disposed", True):
-                                current = getattr(host, "_pdd_avatar_retries", {}).get(url)
+                                current = getattr(host, retry_attr, {}).get(url)
                                 if not current or current[0] != 1:
                                     return
                                 remaining = current[1] + 30 - time.monotonic()
@@ -2652,9 +2659,10 @@ class NativeReceptionUI(QFrame):
                         QTimer.singleShot(30_000, refresh_after_delay)
                     except (TypeError, RuntimeError):
                         pass
-        elif isinstance(url, str) and url.startswith("pdd:"):
+        elif isinstance(url, str) and url.startswith(('pdd:', 'douyin:')):
             self._avatar_failed.discard(url)
-            getattr(self, "_pdd_avatar_retries", {}).pop(url, None)
+            retry_attr = '_pdd_avatar_retries' if url.startswith('pdd:') else '_douyin_avatar_retries'
+            getattr(self, retry_attr, {}).pop(url, None)
         if isinstance(url, str) and url.startswith("pdd:"):
             _pdd_avatar_event("image_decoded" if loaded else "image_decode_failed")
         elif isinstance(url, str) and url.startswith('douyin:'):

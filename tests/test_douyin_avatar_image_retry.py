@@ -1,0 +1,114 @@
+"""Offline checks for bounded, identity-bound Douyin avatar retries."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+from PyQt6.QtGui import QColor, QPixmap
+from PyQt6.QtWidgets import QApplication, QWidget
+from ui.native_reception import NativeReceptionUI
+
+URL = 'https://img.ecombdimg.com/synthetic.png'
+KEY = 'douyin:' + URL
+
+
+class DouyinImageRetryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.host = QWidget()
+        self.addCleanup(self.host.deleteLater)
+        self.host._disposed = False
+        self.host._avatar_failed = set()
+        self.host._avatar_fetching = set()
+        self.host._avatar_pixmaps = {}
+        self.host._pdd_avatar_retries = {}
+        self.host._douyin_avatar_retries = {}
+        self.host._avatar_disk_path = lambda key: Path(self.tmp.name) / 'image.png'
+        self.host._avatar_url_for = Mock(return_value=URL)
+        self.host._fetch_avatar = Mock()
+        self.host._schedule_refresh = Mock()
+        self.session = {'session_id': 'synthetic', 'platform': 'douyin'}
+        self.now = 100.0
+        self.timer_callbacks = []
+        self.clock = patch('ui.native_reception.time.monotonic', side_effect=lambda: self.now)
+        self.timer = patch('ui.native_reception.QTimer.singleShot',
+                           side_effect=lambda ms, callback: self.timer_callbacks.append((ms, callback)))
+        self.thread = patch('threading.Thread')
+        self.clock.start(); self.timer.start(); self.threads = self.thread.start()
+        self.addCleanup(self.clock.stop); self.addCleanup(self.timer.stop); self.addCleanup(self.thread.stop)
+
+    def render(self, session=None):
+        return NativeReceptionUI._avatar_pixmap_for(
+            self.host, URL, douyin=True, session=self.session if session is None else session)
+
+    def fail(self):
+        NativeReceptionUI._on_avatar_loaded(self.host, KEY)
+
+    def test_one_retry_only_after_thirty_seconds(self):
+        self.render(); self.fail()
+        self.assertEqual(self.timer_callbacks[0][0], 30_000)
+        self.assertEqual(self.threads.call_count, 1)
+        self.now += 29.5
+        self.timer_callbacks[0][1]()
+        self.assertEqual(len(self.timer_callbacks), 2)
+        self.render()
+        self.assertEqual(self.threads.call_count, 1)
+        self.now += .5
+        self.timer_callbacks[1][1]()
+        self.render()
+        self.assertEqual(self.threads.call_count, 2)
+        self.fail(); self.now += 60
+        self.render(); self.render()
+        self.assertEqual(self.threads.call_count, 2)
+        self.assertEqual(len(self.timer_callbacks), 2)
+
+    def test_retry_requires_current_verified_card(self):
+        self.render(); self.fail(); self.now += 30
+        for result in ('', 'https://img.ecombdimg.com/other.png'):
+            self.host._avatar_url_for.return_value = result
+            self.render()
+        self.assertEqual(self.threads.call_count, 1)
+        self.host._avatar_url_for.return_value = URL
+        self.render()
+        self.assertEqual(self.threads.call_count, 2)
+        self.host._avatar_url_for.assert_called_with(self.session)
+
+    def test_no_retry_for_missing_session(self):
+        self.render(); self.fail(); self.now += 30
+        NativeReceptionUI._avatar_pixmap_for(self.host, URL, douyin=True, session=None)
+        self.assertEqual(self.threads.call_count, 1)
+
+    def test_successful_decode_clears_retry_and_failed_state(self):
+        self.render(); self.fail(); self.now += 30; self.render()
+        pixmap = QPixmap(16, 16); pixmap.fill(QColor('blue'))
+        self.assertTrue(pixmap.save(str(self.host._avatar_disk_path(KEY)), 'PNG'))
+        NativeReceptionUI._on_avatar_loaded(self.host, KEY)
+        self.assertNotIn(KEY, self.host._douyin_avatar_retries)
+        self.assertNotIn(KEY, self.host._avatar_failed)
+        self.assertFalse(self.host._avatar_pixmaps[KEY].isNull())
+
+    def test_corrupt_file_removed_before_retry(self):
+        self.render()
+        image = self.host._avatar_disk_path(KEY)
+        image.write_bytes(b'not an image')
+        self.fail(); self.now += 30; self.render()
+        self.assertFalse(image.exists())
+        self.assertEqual(self.threads.call_count, 2)
+
+    def test_timer_does_not_refresh_disposed_widget(self):
+        self.render(); self.fail()
+        self.host._schedule_refresh.reset_mock()
+        self.host._disposed = True
+        self.timer_callbacks[0][1]()
+        self.host._schedule_refresh.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
