@@ -284,3 +284,11 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 案例、店铺状态、日志及设置离屏专项 33 项通过。测试均使用 mock 或临时数据，未操作真实店铺、配置和平台；没有更改 DeepSeek/JEV、数据库服务或 CodeBuddy 并行文件。
 - `run_regression.py --changed ui.Knowledge_ui,ui.log_ui,ui.setting_ui`：24 模块、320 项通过；知识库四页签、300ms 防抖、500 行及 ID 冒烟通过；交付自检 FAIL 0 / WARN 2。
 - 模拟数据离屏预览为 `temp/codex-setting-320.png` / `800.png` 和 `temp/codex-log-320x190.png` / `480x190.png`，使用本机加载的微软雅黑；截图不代表打包成品或真实业务验收。
+
+## 第二十五轮：案例内存草稿与策略表头
+
+- 新增或编辑案例后，如果切店、身份复核失败、更新返回空或写入结果不明，按原店铺及案例保留独立内存草稿；保留输入空格、换行、预设标签、自定义标签及启用状态。用户可在所属店铺只读查看和主动复制；不自动提交、不持久化或记录草稿原文。结果不明确时需先核对，关闭应用后内存草稿丢失；当前没有草稿删除或持久恢复功能。
+- 对照 `resources/onedesk_ref/images_guide_current_strategy.png`，将策略表头改为浅蓝色、文字左对齐。策略 ID、操作信号及业务未改。离屏模拟预览 `temp/strategy-header-500.png` / `1100.png`；仅对照表头，不代表整页 1:1。
+- 知识库与策略页面专项 60 项通过，涵盖真实对话框字段、多个独立草稿、切店、复制、策略 ID 和操作。嵌入 320/480px 下草稿入口及搜索框可见；320px 时原有“添加客服知识”按钮文字存在截断，未确认是否为本轮引入，待后续处理。
+- 内容侧待核查：`database/knowledge_service.py` 添加成功日志目前包含传入的原始案例标题，可能含敏感内容；本轮没有更改服务日志，UI 未新增草稿原文日志。
+- `run_regression.py --changed ui.Knowledge_ui,ui.reception_strategy_overview`：23 模块、321 项通过；知识库 offscreen 冒烟通过；交付自检 FAIL 0 / WARN 2。回归后将草稿标签的复选符号替换为“已选/未选”文字以兼容字体，案例专项 22 项再次通过。草稿对话框模拟预览为 `temp/codex-case-draft.png`。

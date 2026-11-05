@@ -15,7 +15,8 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QStackedWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QPushButton, QMessageBox, QDialog, QDialogButtonBox,
-    QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout
+    QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout,
+    QApplication, QListWidget
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker
 from PyQt6.QtGui import QColor
@@ -335,6 +336,16 @@ class CsAddEditDialog(QDialog):
             "enabled": enabled,
         }
 
+    def get_raw_snapshot(self):
+        """Capture the actual editor fields, including whitespace and unchecked state."""
+        return {
+            "title": self.title_edit.text(),
+            "content": self.content_edit.toPlainText(),
+            "tags": [(cb.text(), cb.isChecked()) for cb in self.tag_checkboxes],
+            "custom_tags": self.custom_edit.text(),
+            "enabled": self.enabled_cb.isChecked(),
+        }
+
 
 class BaseRuleEditDialog(QDialog):
     """通用基础规则编辑对话框（全平台共享，不分店铺）。"""
@@ -604,6 +615,7 @@ class KnowledgeUI(QWidget):
         self._product_cache_shop_id: Optional[int] = None
         # 标签缓存，避免重复重建下拉框
         self._last_cs_tags: tuple = ()
+        self._cs_drafts = []
 
         self._init_ui()
         self._load_shops()
@@ -714,6 +726,7 @@ class KnowledgeUI(QWidget):
                 table.setRowCount(0)
             self.cs_hint_label.clear()
             self.cs_retry_btn.hide()
+            self._sync_cs_draft_button()
             return
 
         selected_index = 0
@@ -770,6 +783,7 @@ class KnowledgeUI(QWidget):
                 self.cs_hint_label.clear()
                 self.cs_retry_btn.hide()
             self.current_shop_id = shop_id
+            self._sync_cs_draft_button()
             self._product_loaded = False
             self._cs_loaded = False
             self._scene_loaded = False
@@ -927,6 +941,10 @@ class KnowledgeUI(QWidget):
         self.batch_import_btn = PushButton("批量导入")
         self.batch_import_btn.clicked.connect(self._on_batch_import_clicked)
 
+        self.cs_drafts_btn = PushButton("查看本店草稿 (0)")
+        self.cs_drafts_btn.setToolTip("草稿仅保存在内存，关闭应用后丢失。")
+        self.cs_drafts_btn.clicked.connect(self._show_cs_drafts)
+
         toolbar.addWidget(self.add_cs_btn)
         toolbar.addWidget(self.batch_import_btn)
         toolbar.addStretch()
@@ -948,6 +966,7 @@ class KnowledgeUI(QWidget):
         self.cs_hint_label = QLabel("")
         self.cs_hint_label.setStyleSheet("color: #888888;")
         search_row.addWidget(self.cs_search_edit, 1)
+        search_row.addWidget(self.cs_drafts_btn)
         layout.addLayout(search_row)
         hint_row = QHBoxLayout()
         hint_row.addWidget(self.cs_hint_label, 1)
@@ -1537,7 +1556,9 @@ class KnowledgeUI(QWidget):
         dialog = CsAddEditDialog(shop_id, None, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.get_data()
+            snapshot = dialog.get_raw_snapshot()
             if self.current_shop_id != shop_id:
+                self._save_cs_draft(shop_id, None, "未提交", snapshot)
                 self._show_message("warning", "店铺已变化，本次未添加案例，请重新选择店铺。")
                 return
             try:
@@ -1549,6 +1570,7 @@ class KnowledgeUI(QWidget):
                     enabled=data["enabled"],
                 )
             except Exception:
+                self._save_cs_draft(shop_id, None, "结果未确认", snapshot)
                 self._case_write_uncertain(shop_id)
                 return
             self._show_message("success", "添加成功")
@@ -1638,6 +1660,74 @@ class KnowledgeUI(QWidget):
             self.cs_retry_btn.show()
         self._show_message("warning", "操作结果未确认，请核对案例后再操作，避免重复提交。")
 
+    def _sync_cs_draft_button(self):
+        count = sum(d["shop_id"] == self.current_shop_id for d in self._cs_drafts)
+        self.cs_drafts_btn.setText(f"查看本店草稿 ({count})")
+
+    def _save_cs_draft(self, shop_id, case_id, state, snapshot):
+        self._cs_drafts.append({"shop_id": shop_id, "case_id": case_id,
+                                "state": state, "snapshot": snapshot})
+        self._sync_cs_draft_button()
+
+    def _create_cs_drafts_dialog(self, shop_id):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("本店案例草稿")
+        dialog.resize(600, 480)
+        layout = QVBoxLayout(dialog)
+        notice = QLabel("仅保存在本次运行的内存中，关闭应用后丢失。结果未确认时请先核对案例，避免重复提交。")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        drafts = [draft for draft in self._cs_drafts if draft["shop_id"] == shop_id]
+        dialog.draft_list = QListWidget()
+        for index, draft in enumerate(drafts, 1):
+            identity = "新增" if draft["case_id"] is None else f"编辑案例 {draft['case_id']}"
+            dialog.draft_list.addItem(f"草稿 {index} · {identity} · {draft['state']}")
+        layout.addWidget(dialog.draft_list)
+        dialog.draft_preview = QTextEdit()
+        dialog.draft_preview.setReadOnly(True)
+        layout.addWidget(dialog.draft_preview)
+        dialog.copy_button = PushButton("复制当前草稿")
+        dialog.copy_button.setEnabled(False)
+        layout.addWidget(dialog.copy_button)
+
+        def select(index):
+            if index < 0 or index >= len(drafts):
+                dialog.draft_preview.clear()
+                dialog.copy_button.setEnabled(False)
+                return
+            draft = drafts[index]
+            raw = draft["snapshot"]
+            checks = "\n".join(f"{'已选' if checked else '未选'}：{tag}" for tag, checked in raw["tags"])
+            dialog.draft_preview.setPlainText(
+                f"店铺 ID：{shop_id}\n状态：{draft['state']}\n"
+                f"标题：\n{raw['title']}\n正文：\n{raw['content']}\n"
+                f"预设标签：\n{checks}\n自定义标签：\n{raw['custom_tags']}\n"
+                f"启用：{'是' if raw['enabled'] else '否'}")
+            dialog.copy_button.setEnabled(True)
+
+        def copy_selected():
+            if self.current_shop_id != shop_id:
+                self._show_message("warning", "店铺已变化，请切回草稿所属店铺后查看。")
+                return
+            if dialog.draft_list.currentRow() >= 0:
+                QApplication.clipboard().setText(dialog.draft_preview.toPlainText())
+
+        dialog.draft_list.currentRowChanged.connect(select)
+        dialog.copy_button.clicked.connect(copy_selected)
+        if drafts:
+            dialog.draft_list.setCurrentRow(0)
+        return dialog
+
+    def _show_cs_drafts(self):
+        if self.current_shop_id is None:
+            self._show_message("warning", "请先选择店铺。")
+            return
+        dialog = self._create_cs_drafts_dialog(self.current_shop_id)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
     def _case_for_identity(self, shop_id, cs_id):
         if shop_id is None or self.current_shop_id != shop_id or not cs_id:
             self._show_message("warning", "店铺或案例已变化，请刷新后重试。")
@@ -1659,7 +1749,9 @@ class KnowledgeUI(QWidget):
         dialog = CsAddEditDialog(cs.shop_id, cs, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.get_data()
+            snapshot = dialog.get_raw_snapshot()
             if self._case_for_identity(shop_id, cs_id) is None:
+                self._save_cs_draft(shop_id, cs_id, "未提交", snapshot)
                 return
             try:
                 updated = self.knowledge_service.update_customer_service(
@@ -1670,12 +1762,14 @@ class KnowledgeUI(QWidget):
                     enabled=data["enabled"],
                 )
             except Exception:
+                self._save_cs_draft(shop_id, cs_id, "结果未确认", snapshot)
                 self._case_write_uncertain(shop_id)
                 return
             if updated:
                 self._show_message("success", "更新成功")
                 self._refresh_cs_table()
             else:
+                self._save_cs_draft(shop_id, cs_id, "结果未确认", snapshot)
                 self._show_message("warning", "案例未更新，可能已发生变化，请重新核对。")
                 self._refresh_cs_table()
 

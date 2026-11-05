@@ -70,6 +70,28 @@ class StrategyOverviewVisualTests(unittest.TestCase):
         self.assertFalse(checkbox.isChecked())
         handler.assert_called_once_with('second')
 
+    def test_header_matches_reference_at_compact_and_wide_widths(self):
+        self.view.set_rules([rule('first', '内容')])
+        header = self.view.table.horizontalHeader()
+        self.assertEqual(header.defaultAlignment(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        for width in (500, 1100):
+            with self.subTest(width=width):
+                self.view.resize(width, 300)
+                self.app.processEvents()
+                self.assertEqual(self.view.width(), width)
+                self.assertEqual(header.grab().toImage().pixelColor(10, 4).name(), '#ecf4ff')
+
+    def test_delete_and_double_click_keep_rule_identity(self):
+        self.view.set_rules([rule('first', '内容'), rule('second', '内容')])
+        edit, delete = Mock(), Mock()
+        self.view.edit_requested.connect(edit)
+        self.view.delete_requested.connect(delete)
+        actions = self.view.table.cellWidget(1, 4)
+        next(button for button in actions.findChildren(QPushButton) if button.text() == '删除').click()
+        delete.assert_called_once_with('second')
+        self.view.table.cellDoubleClicked.emit(1, 0)
+        edit.assert_called_once_with('second')
+
 
 if __name__ == '__main__':
     unittest.main()

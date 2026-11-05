@@ -9,7 +9,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QTableWidgetItem
 from qfluentwidgets import PushButton
-from ui.Knowledge_ui import KnowledgeUI
+from ui.Knowledge_ui import CsAddEditDialog, KnowledgeUI
 
 
 def case(case_id, shop_id=1):
@@ -288,6 +288,85 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.assertEqual(self.page.current_shop_id, 2)
         self.assertTrue(self.page.cs_retry_btn.isHidden())
         self.assertEqual(self.page.cs_hint_label.text(), '')
+
+    def test_failed_real_dialog_fields_are_retained_per_shop_and_copied_explicitly(self):
+        submissions = iter(['  一号标题  ', '  二号标题  ', '  编辑标题  ', '  切店草稿  '])
+
+        def accept(real_dialog):
+            real_dialog.title_edit.setText(next(submissions))
+            real_dialog.content_edit.setPlainText('  第一行\n第二行  ')
+            real_dialog.tag_checkboxes[0].setChecked(True)
+            real_dialog.tag_checkboxes[1].setChecked(False)
+            real_dialog.custom_edit.setText(' 自定义 , 另一个 ')
+            real_dialog.enabled_cb.setChecked(False)
+            return QDialog.DialogCode.Accepted
+
+        self.service.add_customer_service.side_effect = RuntimeError('outcome unknown')
+        self.service.update_customer_service.side_effect = RuntimeError('outcome unknown')
+        with patch.object(CsAddEditDialog, 'exec', accept):
+            self.page._on_add_cs_clicked()
+            self.page._on_add_cs_clicked()
+            self.page._edit_cs_identity(1, 10)
+            def switch_and_accept(dialog):
+                result = accept(dialog)
+                self.page.current_shop_id = 2
+                return result
+            with patch.object(CsAddEditDialog, 'exec', switch_and_accept):
+                self.page._on_add_cs_clicked()
+
+        self.assertEqual(self.service.add_customer_service.call_count, 2)
+        self.assertEqual(self.service.update_customer_service.call_count, 1)
+        drafts = self.page._cs_drafts
+        self.assertEqual(len(drafts), 4)
+        self.assertTrue(all(d['shop_id'] == 1 for d in drafts))
+        self.assertEqual([d['state'] for d in drafts], ['结果未确认'] * 3 + ['未提交'])
+        self.assertEqual(drafts[2]['case_id'], 10)
+        raw = drafts[0]['snapshot']
+        self.assertEqual(raw['title'], '  一号标题  ')
+        self.assertEqual(raw['content'], '  第一行\n第二行  ')
+        self.assertEqual(raw['tags'][:2], [('物流', True), ('售后', False)])
+        self.assertEqual(raw['custom_tags'], ' 自定义 , 另一个 ')
+        self.assertFalse(raw['enabled'])
+        self.assertEqual(self.page.cs_drafts_btn.text(), '查看本店草稿 (0)')
+
+        self.page.current_shop_id = 1
+        viewer = self.page._create_cs_drafts_dialog(1)
+        self.assertEqual(viewer.draft_list.count(), 4)
+        self.assertIn('  一号标题  ', viewer.draft_preview.toPlainText())
+        self.assertIn('已选：物流', viewer.draft_preview.toPlainText())
+        self.assertIn('未选：售后', viewer.draft_preview.toPlainText())
+        with patch('ui.Knowledge_ui.QApplication.clipboard') as clipboard:
+            clipboard.assert_not_called()
+            viewer.copy_button.click()
+            clipboard.return_value.setText.assert_called_once_with(viewer.draft_preview.toPlainText())
+            self.page.current_shop_id = 2
+            viewer.copy_button.click()
+            self.assertEqual(clipboard.return_value.setText.call_count, 1)
+        viewer.close()
+        self.assertEqual(self.page._create_cs_drafts_dialog(2).draft_list.count(), 0)
+
+    def test_edit_recheck_failure_and_empty_write_keep_draft_but_success_does_not(self):
+        def accept(dialog):
+            dialog.title_edit.setText('  retained  ')
+            dialog.content_edit.setPlainText('  content  ')
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(CsAddEditDialog, 'exec', accept):
+            self.service.get_customer_service_by_id.side_effect = [self.cases[10], RuntimeError('read')]
+            self.page._edit_cs_identity(1, 10)
+            self.service.update_customer_service.assert_not_called()
+            self.assertEqual(self.page._cs_drafts[-1]['state'], '未提交')
+            self.assertEqual(self.page._cs_drafts[-1]['snapshot']['title'], '  retained  ')
+            self.service.get_customer_service_by_id.side_effect = lambda cid: self.cases[cid]
+            self.service.update_customer_service.return_value = None
+            self.page._edit_cs_identity(1, 10)
+            self.assertEqual(self.page._cs_drafts[-1]['state'], '结果未确认')
+            self.assertEqual(len(self.page._cs_drafts), 2)
+            self.service.update_customer_service.return_value = True
+            self.page._edit_cs_identity(1, 10)
+            self.service.add_customer_service.return_value = True
+            self.page._on_add_cs_clicked()
+            self.assertEqual(len(self.page._cs_drafts), 2)
 
     def test_switch_to_shop_without_tags_drops_previous_shop_tags(self):
         self.service.get_all_tags.side_effect = lambda shop_id: ['旧标签'] if shop_id == 1 else []

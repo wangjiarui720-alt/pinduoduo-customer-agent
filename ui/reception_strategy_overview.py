@@ -30,6 +30,7 @@ class ReceptionStrategyOverview(QWidget):
         # tooltip and user data, while two-line replies fit comfortably.
         self.table.verticalHeader().setDefaultSectionSize(76)
         header = self.table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setMinimumSectionSize(66)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
@@ -42,7 +43,7 @@ class ReceptionStrategyOverview(QWidget):
             QTableWidget {background:#FFFFFF; color:#2C3E50; border:0;
                 selection-background-color:#D6E4FF; selection-color:#2C3E50;}
             QTableWidget::item {border-bottom:1px solid #E8EDF3;}
-            QHeaderView::section {background:#F5F7FA; color:#2C3E50; border:0; padding:8px;}
+            QHeaderView::section {background:#ECF4FF; color:#2C3E50; border:0; padding:8px;}
             QWidget#strategy-enabled-cell, QWidget#strategy-actions-cell {
                 border-bottom:1px solid #E8EDF3; background:transparent;
             }
