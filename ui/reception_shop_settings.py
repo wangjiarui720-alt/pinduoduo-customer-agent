@@ -24,6 +24,8 @@ class ReceptionShopSettingsUI(QFrame):
             native_host.registry.path.parent / "reception_shop_settings.json")
         self._selected_scope = None
         self._drafts, self._saved = {}, {}
+        self._conflicts = set()
+        self._selection_epoch = 0
         self._loading = False
         self._load_failed = False
         self._service_profile = None
@@ -114,6 +116,10 @@ class ReceptionShopSettingsUI(QFrame):
         self.copy_basic_button = QPushButton("复制基础配置到其他店铺")
         self.copy_basic_button.clicked.connect(self.open_basic_copy_dialog)
         actions.addWidget(self.copy_basic_button, 1, 0, 1, 2)
+        self.discard_button = QPushButton("放弃本店草稿并重读")
+        self.discard_button.clicked.connect(self._discard_current_draft)
+        self.discard_button.setVisible(False)
+        actions.addWidget(self.discard_button, 2, 0, 1, 2)
         root.addLayout(actions)
         copy_note = QLabel("下方“复制偏好”仅复制已保存的商家指令、风格和前缀，保留目标店铺的知识及物流售后政策。上方“复制基础配置”用于覆盖六步设置。")
         copy_note.setWordWrap(True)
@@ -247,6 +253,9 @@ class ReceptionShopSettingsUI(QFrame):
         if self._loading or self._selected_scope is None:
             return
         self._stash()
+        if self._selected_scope in self._conflicts:
+            self.status_label.setText("本店配置已在外部变化，草稿保留；请复制所需内容后选择放弃并重读。")
+            return
         self.status_label.setText("本店有未保存草稿；切换店铺会保留，尚未更新实际回复配置。" if self._dirty(self._selected_scope)
                                   else "本店内容与已读取配置一致。")
 
@@ -258,7 +267,12 @@ class ReceptionShopSettingsUI(QFrame):
         valid = not self._load_failed and self._selected_scope in scopes
         for widget in (self.knowledge_source_combo, self.instructions_edit, self.knowledge_edit, self.style_combo, self.prefix_edit, self.save_button, self.setup_button, self.copy_basic_button):
             widget.setEnabled(valid)
-        self.copy_button.setEnabled(valid and self.target_combo.currentData() in scopes
+        conflicted = self._selected_scope in self._conflicts
+        for widget in (self.save_button, self.setup_button, self.copy_basic_button):
+            widget.setEnabled(valid and not conflicted)
+        self.discard_button.setVisible(conflicted or self._load_failed)
+        self.discard_button.setEnabled(self._selected_scope in scopes)
+        self.copy_button.setEnabled(valid and not conflicted and self.target_combo.currentData() in scopes
                                     and self.target_combo.currentData() != self._selected_scope)
 
     def refresh_sessions(self):
@@ -308,10 +322,16 @@ class ReceptionShopSettingsUI(QFrame):
         self.shop_combo.setCurrentIndex(self._scope_index(self.shop_combo, (session["platform"], session["shop_id"])))
         return True
 
-    def _selection_changed(self):
+    def _discard_current_draft(self):
+        self._selection_changed(discard=True)
+
+    def _selection_changed(self, _index=None, discard=False):
         self._stash()
         scope = self.shop_combo.currentData()
         self._selected_scope = scope if isinstance(scope, tuple) and len(scope) == 2 else None
+        scope = self._selected_scope
+        self._selection_epoch += 1
+        epoch = self._selection_epoch
         self._loading = True
         try:
             self._load_failed = False
@@ -320,19 +340,42 @@ class ReceptionShopSettingsUI(QFrame):
                 self.scope_label.setText("尚未选择已核验官方店铺")
                 self.status_label.setText("选择已核验店铺后才能保存；未选择时不会写配置。")
             else:
-                persisted = self.store.get(*self._selected_scope) or dict(DEFAULT_SETTINGS)
-                self._saved[self._selected_scope] = copy.deepcopy(persisted)
-                settings = self._drafts.get(self._selected_scope, persisted)
+                persisted = self.store.get(*scope) or dict(DEFAULT_SETTINGS)
+                if epoch != self._selection_epoch or scope != self._selected_scope:
+                    return
+                dirty = self._dirty(scope)
+                if discard:
+                    self._drafts.pop(scope, None)
+                    self._conflicts.discard(scope)
+                    dirty = False
+                if (dirty and persisted != self._saved.get(scope, DEFAULT_SETTINGS)) or (scope in self._conflicts and not discard):
+                    self._conflicts.add(scope)
+                elif not dirty:
+                    self._conflicts.discard(scope)
+                    self._drafts.pop(scope, None)
+                    self._saved[scope] = copy.deepcopy(persisted)
+                settings = self._drafts.get(scope, persisted)
                 self.scope_label.setText(f"当前配置范围：{self._selected_scope[0]} / 官方店铺 {self._selected_scope[1]}")
-                self.status_label.setText("已恢复本店未保存草稿，请保存后生效。" if self._dirty(self._selected_scope)
+                self.status_label.setText("本店配置已在外部变化，草稿保留；请复制所需内容后选择放弃并重读。" if scope in self._conflicts else
+                                          "已恢复本店未保存草稿，请保存后生效。" if self._dirty(self._selected_scope)
                                           else "已读取本店配置；空事实不会自动填入示例。")
             self.instructions_edit.setPlainText(settings["instructions"])
+            if epoch != self._selection_epoch:
+                return
             self.knowledge_edit.setPlainText(settings["knowledge_context"])
+            if epoch != self._selection_epoch:
+                return
             self._select_style(settings["reply_style"])
+            if epoch != self._selection_epoch:
+                return
             self.prefix_edit.setText(settings["reply_prefix"])
+            if epoch != self._selection_epoch:
+                return
             self._service_profile = copy.deepcopy(settings.get("service_profile"))
             self._select_knowledge_source(settings.get("knowledge_source"))
         except Exception:
+            if epoch != self._selection_epoch or scope != self._selected_scope:
+                return
             self._load_failed = True
             self._service_profile = None
             self.instructions_edit.setPlainText("")
@@ -343,8 +386,9 @@ class ReceptionShopSettingsUI(QFrame):
             self.scope_label.setText("本店配置尚未载入；已有店铺草稿仍保留")
             self.status_label.setText("本店配置读取失败，原文件和已有草稿保留，不能保存或复制。")
         finally:
-            self._loading = False
-            self._update_enabled()
+            if epoch == self._selection_epoch:
+                self._loading = False
+                self._update_enabled()
 
     def _select_style(self, style):
         """Show the current legacy value, never offer unrelated legacy styles."""
@@ -363,18 +407,41 @@ class ReceptionShopSettingsUI(QFrame):
         return self._save_values(self._fields())
 
     def _save_values(self, values):
+        scope = self._selected_scope
+        epoch = self._selection_epoch
+        initial_fields = self._fields()
         try:
-            if self._load_failed or self._selected_scope not in self._verified_scopes():
+            if self._load_failed or scope in self._conflicts or scope not in self._verified_scopes():
                 raise ReceptionShopSettingsError("未选择已核验官方店铺")
             source = self.knowledge_source_combo.currentData()
             if source is not None and (self._knowledge_sources_failed or source not in self._knowledge_sources):
                 raise ReceptionShopSettingsError("共享知识来源不可用，请刷新后重新选择")
-            saved = self.store.save(*self._selected_scope, values)
+            current = self.store.get(*scope) or dict(DEFAULT_SETTINGS)
+            if epoch != self._selection_epoch or scope != self._selected_scope:
+                return False
+            if current != self._saved.get(scope, DEFAULT_SETTINGS):
+                self._conflicts.add(scope)
+                self.status_label.setText("本店配置已在外部变化，草稿保留；请复制所需内容后选择放弃并重读。")
+                self._update_enabled()
+                return False
+            saved = self.store.save(*scope, values)
         except Exception:
             self.status_label.setText("保存失败；请核对店铺身份、字段长度和配置文件，当前草稿仍保留。")
             return False
-        self._saved[self._selected_scope] = copy.deepcopy(saved)
-        self._drafts[self._selected_scope] = copy.deepcopy(saved)
+        self._saved[scope] = copy.deepcopy(saved)
+        if self._drafts.get(scope) == values:
+            self._drafts[scope] = copy.deepcopy(saved)
+        if epoch != self._selection_epoch or scope != self._selected_scope:
+            self.status_label.setText("原店配置已保存；当前店铺未改动，请核对原店草稿。")
+            self.changed.emit(*scope)
+            return True
+        current_values = self._fields()
+        if current_values != initial_fields:
+            self._drafts[scope] = copy.deepcopy(current_values)
+            self.status_label.setText("本店提交时的配置已保存；之后的新修改仍未保存。")
+            self.changed.emit(*scope)
+            return True
+        self._drafts[scope] = copy.deepcopy(saved)
         self._loading = True
         try:
             self.instructions_edit.setPlainText(saved["instructions"])
@@ -385,12 +452,12 @@ class ReceptionShopSettingsUI(QFrame):
         finally:
             self._loading = False
         self.status_label.setText("本店配置已保存；接待按配置更新流程暂停，请核对后重新启用。")
-        self.changed.emit(*self._selected_scope)
+        self.changed.emit(*scope)
         return True
 
     def build_setup_wizard(self):
         from ui.reception_shop_setup import ReceptionShopSetupDialog
-        if self._load_failed or self._selected_scope not in self._verified_scopes():
+        if self._load_failed or self._selected_scope in self._conflicts or self._selected_scope not in self._verified_scopes():
             raise ReceptionShopSettingsError("请先选择已核验店铺")
         scope = self._selected_scope
 
@@ -424,7 +491,7 @@ class ReceptionShopSettingsUI(QFrame):
         source = self._selected_scope
         sessions = self._verified_sessions()
         scopes = {(s["platform"], s["shop_id"]) for s in sessions}
-        if self._load_failed or source not in scopes or self._dirty(source):
+        if self._load_failed or source in self._conflicts or source not in scopes or self._dirty(source):
             raise ReceptionShopSettingsError("请先保存源店铺配置并核对官方身份")
         saved_source = self.store.get(*source)
         if saved_source != self._saved.get(source, {}):
@@ -475,9 +542,10 @@ class ReceptionShopSettingsUI(QFrame):
     def copy_preferences(self):
         self._stash()
         source, target = self._selected_scope, self.target_combo.currentData()
+        epoch = self._selection_epoch
         try:
             scopes = self._verified_scopes()
-            if self._load_failed or source not in scopes or target not in scopes or source == target:
+            if self._load_failed or source in self._conflicts or source not in scopes or target not in scopes or source == target:
                 raise ReceptionShopSettingsError("复制范围无效")
             if self._dirty(source):
                 self.status_label.setText("请先保存源店铺配置，再复制已保存偏好；当前草稿保留。")
@@ -485,12 +553,34 @@ class ReceptionShopSettingsUI(QFrame):
             if self._dirty(target):
                 self.status_label.setText("目标店铺有未保存草稿，请先切到目标店铺处理；本次未覆盖。")
                 return False
+            saved_source = self.store.get(*source)
+            if (self._selection_epoch != epoch or self._selected_scope != source
+                    or self.target_combo.currentData() != target):
+                self.status_label.setText("店铺选择已变化，本次未复制；请重新核对。")
+                return False
+            if not saved_source:
+                self.status_label.setText("请先保存源店铺配置，再复制偏好。")
+                return False
+            if saved_source != self._saved.get(source):
+                self._conflicts.add(source)
+                self.status_label.setText("源店铺配置已在外部变化；请核对后选择放弃并重读，尚未复制。")
+                self._update_enabled()
+                return False
+            scopes = self._verified_scopes()
+            if (self._selection_epoch != epoch or self._selected_scope != source
+                    or self.target_combo.currentData() != target or source not in scopes
+                    or target not in scopes or self._dirty(source) or self._dirty(target)):
+                self.status_label.setText("店铺选择或草稿已变化，本次未复制；请重新核对。")
+                return False
             saved = self.store.copy_preferences(*source, *target)
         except Exception:
             self.status_label.setText("复制失败；请先保存源配置并明确选择另一家已核验店铺，原文件和草稿保留。")
             return False
+        target_has_new_draft = self._dirty(target)
         self._saved[target] = copy.deepcopy(saved)
-        self._drafts[target] = copy.deepcopy(saved)
-        self.status_label.setText("偏好已复制并保存；目标店铺事实、身份、登录资料和开关保持不变。")
+        if not target_has_new_draft:
+            self._drafts[target] = copy.deepcopy(saved)
+        self.status_label.setText(f"偏好已复制至 {target[0]} / {target[1]}；目标店铺事实、身份、登录资料和开关保持不变。"
+                                  + ("目标店铺的新草稿仍未保存。" if target_has_new_draft else ""))
         self.changed.emit(*target)
         return True

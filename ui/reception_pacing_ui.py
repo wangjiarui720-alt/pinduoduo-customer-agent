@@ -31,6 +31,9 @@ class ReceptionPacingUI(QFrame):
         self.store = timing_store if timing_store is not None else ReceptionReplyTimingStore()
         self.shop_lister = shop_lister
         self._handoff_load_failed = False
+        self._handoff_conflict = False
+        self._handoff_baseline = None
+        self._handoff_epoch = 0
         self._timing_load_failed = False
         self._timing_conflict = False
         self._loaded_scope = None
@@ -218,7 +221,9 @@ class ReceptionPacingUI(QFrame):
 
     def _discard_and_reload(self):
         self._capture_timing_draft()
-        self.load_handoff()
+        if not self.load_handoff():
+            self.status.setText("高风险设置读取失败，草稿仍保留；请检查后重新读取。")
+            return
         self.load_timing(discard=True)
 
     def _timing_values(self):
@@ -243,16 +248,25 @@ class ReceptionPacingUI(QFrame):
             self._timing_drafts.pop(scope, None)
 
     def load_handoff(self):
+        self._handoff_epoch += 1
+        epoch = self._handoff_epoch
         try:
             policy = load_handoff_policy(config_store=self.config_store)
         except AutoReplyPolicyError as exc:
+            if epoch != self._handoff_epoch:
+                return False
             self._handoff_load_failed = True
-            self.risk_check.setChecked(True)
+            if self._handoff_baseline is None:
+                self.risk_check.setChecked(True)
             self.risk_check.setEnabled(False)
             self.status.setText(str(exc))
             self._update_save_availability()
             return False
+        if epoch != self._handoff_epoch:
+            return False
         self._handoff_load_failed = False
+        self._handoff_conflict = False
+        self._handoff_baseline = dict(policy, risk_words=list(policy['risk_words']))
         self.risk_check.setEnabled(True)
         self.risk_check.setChecked(policy["risk_handoff"] is True)
         self.risk_words.setPlainText("\n".join(policy["risk_words"]))
@@ -306,6 +320,8 @@ class ReceptionPacingUI(QFrame):
             self.status.setText("店铺节奏设置已在外部变化；草稿仍保留，请先复制草稿，再重读放弃修改。")
         elif self._handoff_load_failed:
             self.status.setText("高风险设置读取失败，暂不能保存；请检查后重新读取。")
+        elif self._handoff_conflict:
+            self.status.setText("高风险设置已在外部变化；草稿仍保留，请先复制草稿，再重读放弃修改。")
         elif shop is None:
             self.status.setText("未选择已核验店铺；节奏设置需要先选择店铺。")
         else:
@@ -314,19 +330,23 @@ class ReceptionPacingUI(QFrame):
         return not self._timing_load_failed
 
     def _update_save_availability(self):
-        failed = self._handoff_load_failed or self._timing_load_failed or self._timing_conflict
+        failed = (self._handoff_load_failed or self._handoff_conflict
+                  or self._timing_load_failed or self._timing_conflict)
         self.save_button.setEnabled(not failed)
         self.reload_button.setVisible(failed)
 
     # ---- saving ----------------------------------------------------------
     def save(self):
-        if self._handoff_load_failed or self._timing_load_failed or self._timing_conflict:
+        if self._handoff_load_failed or self._handoff_conflict or self._timing_load_failed or self._timing_conflict:
             self.status.setText("配置读取失败或已发生变化，暂不能保存；请核对草稿后重新读取。")
             return False
         shop = self._current_shop()
         origin_label = self.shop_combo.currentText()
         epoch = self._timing_load_epoch
+        handoff_epoch = self._handoff_epoch
         payload = self._timing_values()
+        risk_enabled = self.risk_check.isChecked()
+        risk_words_raw = self.risk_words.toPlainText()
         if shop is not None:
             self._capture_timing_draft()
             try:
@@ -347,14 +367,46 @@ class ReceptionPacingUI(QFrame):
                 self._update_save_availability()
                 return False
         try:
-            save_handoff_policy(risk_handoff=self.risk_check.isChecked(),
+            latest_handoff = load_handoff_policy(config_store=self.config_store)
+        except AutoReplyPolicyError:
+            if self._handoff_epoch != handoff_epoch:
+                return False
+            self._handoff_load_failed = True
+            self.status.setText("高风险设置读取失败，草稿已保留；请检查后重新读取。")
+            self._update_save_availability()
+            return False
+        if (self._handoff_epoch != handoff_epoch or self._current_shop() != shop
+                or self._timing_load_epoch != epoch):
+            return False
+        if latest_handoff != self._handoff_baseline:
+            self._handoff_conflict = True
+            self.status.setText("高风险设置已在外部变化；草稿仍保留，请先复制草稿，再重读放弃修改。")
+            self._update_save_availability()
+            return False
+        if risk_enabled != self.risk_check.isChecked() or risk_words_raw != self.risk_words.toPlainText():
+            self.status.setText("高风险草稿已变化，请核对后重新保存。")
+            return False
+        try:
+            saved_handoff = save_handoff_policy(risk_handoff=risk_enabled,
                                 risk_words=[line.strip() for line in
-                                            self.risk_words.toPlainText().splitlines() if line.strip()],
+                                            risk_words_raw.splitlines() if line.strip()],
                                 config_store=self.config_store)
         except AutoReplyPolicyError as exc:
             self.status.setText(str(exc))
             InfoBar.error("保存失败", "高风险识别设置未确认写入，请检查后重试。",
                           position=InfoBarPosition.TOP, parent=self)
+            return False
+        if self._handoff_epoch == handoff_epoch:
+            if isinstance(saved_handoff, dict):
+                self._handoff_baseline = dict(saved_handoff, risk_words=list(saved_handoff['risk_words']))
+            else:
+                words = list(dict.fromkeys(line.strip() for line in risk_words_raw.splitlines() if line.strip()))
+                self._handoff_baseline = dict(self._handoff_baseline, risk_handoff=risk_enabled, risk_words=words)
+        else:
+            self.status.setText("高风险设置已提交；读取状态已变化，请重新核对；店铺节奏未改动。")
+            return False
+        if risk_enabled != self.risk_check.isChecked() or risk_words_raw != self.risk_words.toPlainText():
+            self.status.setText("高风险设置已保存提交时的内容；新修改尚未保存，店铺节奏未改动。")
             return False
         if self._current_shop() != shop or self._timing_load_epoch != epoch:
             self.status.setText("高风险识别设置已保存；店铺已变化，节奏设置未改动。")

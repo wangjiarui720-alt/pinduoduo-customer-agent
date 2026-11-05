@@ -17,10 +17,11 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QPushButton, QMessageBox, QDialog, QDialogButtonBox,
     QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout,
-    QApplication, QListWidget, QBoxLayout, QSizePolicy
+    QApplication, QListWidget, QBoxLayout, QSizePolicy, QStyledItemDelegate,
+    QStyleOptionViewItem, QStyle
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect
+from PyQt6.QtGui import QColor, QBrush
 from qfluentwidgets import (
     PrimaryPushButton, PushButton,
     InfoBar, InfoBarPosition, TableWidget, SegmentedWidget,
@@ -41,6 +42,43 @@ logger = get_logger("KnowledgeUI")
 
 # 单店案例可达 500+ 条，一次性铺满表格会明显卡顿；超出的靠搜索定位。
 CS_TABLE_ROW_LIMIT = 500
+
+
+class ProductContentBadgeDelegate(QStyledItemDelegate):
+    """Draw the existing content state as a badge without replacing table items."""
+
+    def badge_rect(self, option, text):
+        width = min(max(0, option.rect.width() - 8), option.fontMetrics.horizontalAdvance(text) + 18)
+        height = min(max(0, option.rect.height() - 6), option.fontMetrics.height() + 6)
+        return QRect(option.rect.center().x() - width // 2,
+                     option.rect.center().y() - height // 2, width, height)
+
+    def paint(self, painter, option, index):
+        # Let the style paint selection and focus, but reserve item text and
+        # its background for the compact badge rather than the whole cell.
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        text = opt.text
+        background = QBrush(opt.backgroundBrush)
+        opt.text = ''
+        opt.backgroundBrush = QBrush(Qt.BrushStyle.NoBrush)
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+        rect = self.badge_rect(option, text)
+        if rect.isEmpty():
+            return
+        painter.save()
+        painter.setClipRect(option.rect)
+        painter.setRenderHint(painter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(background)
+        painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+        foreground = index.data(Qt.ItemDataRole.ForegroundRole)
+        painter.setPen(foreground.color() if foreground is not None else opt.palette.color(opt.palette.ColorRole.Text))
+        painter.setFont(option.font)
+        label = option.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight, max(0, rect.width() - 8))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+        painter.restore()
 
 
 def filter_cs_rows(rows: List[Any], keyword: str = "",
@@ -1030,6 +1068,7 @@ class KnowledgeUI(QWidget):
         self.product_table = TableWidget()
         self.product_table.setColumnCount(6)
         self.product_table.setHorizontalHeaderLabels(["商品ID", "商品名称", "价格", "同步时间", "内容状态", "操作"])
+        self.product_table.setItemDelegateForColumn(4, ProductContentBadgeDelegate(self.product_table))
         self.product_table.setAlternatingRowColors(True)  # 交替行颜色
         self.product_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)  # 选择整行
         self.product_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)  # 单选
