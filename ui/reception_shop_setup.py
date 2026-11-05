@@ -202,6 +202,7 @@ class ReceptionShopSetupDialog(QDialog):
             QPushButton:checked {background:#D6E4FF;color:#3A54CC;border-color:#4E6EF2;}
             QPushButton#setup-save {background:#4E6EF2;color:#FFFFFF;border:1px solid #4E6EF2;}
             QPushButton#setup-save:hover {background:#3A54CC;}
+            QPushButton#setup-save:focus {border:2px solid #A8C5FF;}
             QPushButton#setup-save:disabled {background:#E4E7ED;color:#7F8C8D;border-color:#E4E7ED;}
             QFrame#setup-summary-card {background:#F5F7FA;border:1px solid #E4E7ED;border-radius:6px;}
             QPlainTextEdit#setup-summary-text {background:#F5F7FA;border:none;color:#2C3E50;}
@@ -330,6 +331,12 @@ class ReceptionShopSetupDialog(QDialog):
         self.save_button = QPushButton("保存并完成")
         self.save_button.setObjectName("setup-save")
         self.save_button.clicked.connect(self.save)
+        # Keep the bottom actions easy to identify and use at each step.
+        for button in (self.cancel_button, self.previous_button, self.next_button, self.save_button):
+            button.setMinimumHeight(40)
+            button.setMinimumWidth(88)
+        self.save_button.setMinimumWidth(144)
+        self.next_button.setMinimumWidth(120)
         for button in (self.previous_button, self.next_button, self.save_button):
             buttons.addWidget(button)
         outer.addLayout(buttons)

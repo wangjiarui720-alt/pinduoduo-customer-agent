@@ -588,10 +588,15 @@ class ReceptionShopSettingsUI(QFrame):
             self.status_label.setText("复制失败；请先保存源配置并明确选择另一家已核验店铺，原文件和草稿保留。")
             return False
         target_has_new_draft = self._dirty(target)
-        self._saved[target] = copy.deepcopy(saved)
-        if not target_has_new_draft:
+        if target_has_new_draft:
+            # The draft was based on the pre-copy preferences. Keep its old
+            # baseline so saving it cannot silently undo the copied values.
+            self._conflicts.add(target)
+        else:
+            self._saved[target] = copy.deepcopy(saved)
             self._drafts[target] = copy.deepcopy(saved)
+        self._update_enabled()
         self.status_label.setText(f"偏好已复制至 {target[0]} / {target[1]}；目标店铺事实、身份、登录资料和开关保持不变。"
-                                  + ("目标店铺的新草稿仍未保存。" if target_has_new_draft else ""))
+                                  + ("目标店铺的新草稿已保留，请核对并复制草稿后重读配置。" if target_has_new_draft else ""))
         self.changed.emit(*target)
         return True

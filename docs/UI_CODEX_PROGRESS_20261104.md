@@ -364,3 +364,9 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 临时 store 复现复制基础配置期间切换到目标店并产生新草稿，复制返回时覆盖该草稿。现逐店检查新草稿，保留有变动目标的原草稿与读取基线并标记冲突；用户核对并明确重读前禁止保存，避免旧基础配置随草稿覆盖刚复制的内容。无新草稿目标继续更新基线并通知接待侧。覆盖多个目标、当前目标切换与失败场景；未修改复制服务。
 - 对照 `resources/onedesk_ref/images_guide_current_strategy.png` 的主操作视觉，将“新增规则”设置为蓝色主按钮，保留名称、点击与键盘行为；480/1100px 隔离预览为 `temp/strategy-new-button-480.png` / `1100.png`。仅验证局部视觉，不能代表整体 1:1。
 - 复制、店铺设置、策略与按钮专项 99 项通过，均使用临时 store、Mock 或离屏界面；`run_regression.py --changed ui.reception_shop_settings,ui.reception_strategy_editor`：21 模块、330 项通过。知识库四页签、300ms 防抖、500 行及 ID 冒烟通过，交付自检 FAIL 0 / WARN 2。未操作真实店铺，未验证平台自动回复；此前服务层版本校验与店铺节奏读取错误转换为默认值的限制仍在。
+
+## 第三十五轮：偏好复制草稿与信息助手按钮
+
+- 用临时 store 复现复制偏好期间目标店产生新草稿：旧实现保留草稿却以复制后的数据更新草稿基线，允许后续保存时悄然覆盖复制结果。现检测到新草稿时保留原基线并标记冲突，需用户核对、明确重读后才能保存；干净目标仍按原流程更新。覆盖当前目标、切店、失败及明确重读。
+- 对照 `resources/onedesk_ref/images_guide_current_setup.png` 的完成按钮，增大信息助手底栏主次操作按钮的最小尺寸并增加主按钮焦点样式，保留六步、草稿及原保存和复制信号。隔离预览为 `temp/setup-footer-720.png` / `960.png` / `1100.png`；缩放测试使用 Qt 逻辑坐标，尚非真实 Windows 高 DPI 屏幕验收。
+- 店铺设置、复制和向导布局专项 82 项通过；`run_regression.py --changed ui.reception_shop_settings,ui.reception_shop_setup`：20 模块、307 项通过。知识库四页签、300ms 防抖、500 行及 ID 离屏冒烟通过；交付自检 FAIL 0 / WARN 2。测试使用临时 store 或 Mock，未操作真实店铺，也未验证真实自动回复或整体 1:1。既有服务端事务版本校验和节奏配置吞读错误问题仍待内容侧处理。
