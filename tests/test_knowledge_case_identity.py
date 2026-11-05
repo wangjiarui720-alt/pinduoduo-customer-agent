@@ -191,13 +191,15 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.page._refresh_cs_table()
         self.assertEqual(self.page.cs_table.rowCount(), 0)
         self.assertIn('读取失败', self.page.cs_hint_label.text())
+        self.assertFalse(self.page.cs_retry_btn.isHidden())
         self.page._show_message.assert_called_with('error', '案例读取失败，请刷新后重试')
         self.service.list_customer_service_with_disabled.side_effect = None
         self.service.list_customer_service_with_disabled.return_value = [case(20, 2)]
-        self.page._refresh_cs_table()
+        self.page.cs_retry_btn.click()
         self.assertEqual(self.page.cs_table.rowCount(), 1)
         self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 20)
         self.assertEqual(self.page.cs_hint_label.text(), '共 1 条')
+        self.assertTrue(self.page.cs_retry_btn.isHidden())
 
     def test_old_shop_read_failure_does_not_clear_new_shop_results(self):
         def read(shop_id):
@@ -212,6 +214,16 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 20)
         self.assertEqual(self.page.cs_hint_label.text(), '共 1 条')
         self.page._show_message.assert_not_called()
+
+    def test_shop_change_hides_old_read_error_and_retry(self):
+        self.service.list_customer_service_with_disabled.side_effect = RuntimeError('unavailable')
+        self.page._refresh_cs_table()
+        self.assertFalse(self.page.cs_retry_btn.isHidden())
+        self.page.stacked_widget.setCurrentWidget(self.page.product_tab)
+        self.page.shop_combo.setCurrentIndex(1)
+        self.assertEqual(self.page.current_shop_id, 2)
+        self.assertTrue(self.page.cs_retry_btn.isHidden())
+        self.assertEqual(self.page.cs_hint_label.text(), '')
 
     def test_switch_to_shop_without_tags_drops_previous_shop_tags(self):
         self.service.get_all_tags.side_effect = lambda shop_id: ['旧标签'] if shop_id == 1 else []

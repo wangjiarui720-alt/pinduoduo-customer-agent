@@ -713,6 +713,7 @@ class KnowledgeUI(QWidget):
             for table in (self.product_table, self.cs_table, self.scene_product_table):
                 table.setRowCount(0)
             self.cs_hint_label.clear()
+            self.cs_retry_btn.hide()
             return
 
         selected_index = 0
@@ -766,6 +767,8 @@ class KnowledgeUI(QWidget):
                 self._product_cache_shop_id = None
                 self.product_table.setRowCount(0)
                 self.product_hint_label.clear()
+                self.cs_hint_label.clear()
+                self.cs_retry_btn.hide()
             self.current_shop_id = shop_id
             self._product_loaded = False
             self._cs_loaded = False
@@ -946,7 +949,13 @@ class KnowledgeUI(QWidget):
         self.cs_hint_label.setStyleSheet("color: #888888;")
         search_row.addWidget(self.cs_search_edit, 1)
         layout.addLayout(search_row)
-        layout.addWidget(self.cs_hint_label)
+        hint_row = QHBoxLayout()
+        hint_row.addWidget(self.cs_hint_label, 1)
+        self.cs_retry_btn = PushButton("重试")
+        self.cs_retry_btn.clicked.connect(self._refresh_cs_table)
+        self.cs_retry_btn.hide()
+        hint_row.addWidget(self.cs_retry_btn)
+        layout.addLayout(hint_row)
 
         # 客服知识表格
         self.cs_table = TableWidget()
@@ -1214,10 +1223,12 @@ class KnowledgeUI(QWidget):
                 return
             self.cs_table.setRowCount(0)
             self.cs_hint_label.setText("案例读取失败，请刷新后重试")
+            self.cs_retry_btn.show()
             self._show_message("error", "案例读取失败，请刷新后重试")
             return
         if self.current_shop_id != shop_id:
             return
+        self.cs_retry_btn.hide()
 
         # 更新标签下拉框（只有标签变化时才重建，避免卡顿）
         if all_tags != self._last_cs_tags:
