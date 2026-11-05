@@ -462,11 +462,13 @@ class ReceptionShopSettingsUI(QFrame):
         scope = self._selected_scope
         original_saved = copy.deepcopy(self._saved.get(scope))
         original_fields = copy.deepcopy(self._fields())
+        conflict_detail = "本店配置已在外部变化；当前填写内容仍保留，请先复制所需内容，关闭向导后选择“放弃本店草稿并重读”再重新打开。"
 
         def wizard_is_current():
             if (self._load_failed or self._selected_scope != scope or scope in self._conflicts
                     or self._saved.get(scope) != original_saved or self._fields() != original_fields):
-                message = "店铺配置或选择已变化，请保留当前填写内容，关闭后重新打开并核对。"
+                message = (conflict_detail if scope in self._conflicts else
+                           "店铺配置或选择已变化，请保留当前填写内容，关闭后重新打开并核对。")
                 self.status_label.setText(message)
                 dialog.failure_detail = message
                 return False
@@ -477,7 +479,10 @@ class ReceptionShopSettingsUI(QFrame):
                 return False
             values = self._fields()
             values.update(service_profile=profile, reply_style=style)
-            return self._save_values(values)
+            saved = self._save_values(values)
+            if not saved and scope in self._conflicts:
+                dialog.failure_detail = conflict_detail
+            return saved
 
         def copy_basic():
             if not wizard_is_current():

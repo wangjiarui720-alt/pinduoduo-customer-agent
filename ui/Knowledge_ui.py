@@ -234,12 +234,22 @@ class ProductDetailDialog(QDialog):
         # 提取内容
         self.content_label = QLabel("商品知识")
         self.content_label.setObjectName("product-knowledge-heading")
+        content_header = QHBoxLayout()
+        content_header.addWidget(self.content_label, 1)
+        self.copy_content_button = QPushButton("复制内容")
+        self.copy_content_button.setToolTip("复制当前编辑框中的商品知识，不会保存修改")
+        self.copy_content_button.clicked.connect(self._copy_content)
+        content_header.addWidget(self.copy_content_button)
         self.content_edit = QTextEdit()
         self.content_edit.setPlainText(self.product.extracted_content or "")
         self.content_edit.setAccessibleName("商品知识内容")
         self.content_edit.setPlaceholderText("暂无商品知识，可在这里手动编辑")
-        layout.addWidget(self.content_label)
+        layout.addLayout(content_header)
         layout.addWidget(self.content_edit, 1)
+        self.copy_status = QLabel("")
+        self.copy_status.setWordWrap(True)
+        self.copy_status.hide()
+        layout.addWidget(self.copy_status)
 
         # 按钮
         buttons = QDialogButtonBox(
@@ -248,6 +258,24 @@ class ProductDetailDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _copy_content(self):
+        text = self.content_edit.toPlainText()
+        if not text.strip():
+            self.copy_status.setText("暂无内容可复制，剪贴板未改变。")
+        else:
+            try:
+                clipboard = QApplication.clipboard()
+                if clipboard is None:
+                    raise RuntimeError("clipboard_unavailable")
+                clipboard.setText(text)
+                if clipboard.text() == text:
+                    self.copy_status.setText("已复制当前内容；未保存的修改仍需保存。")
+                else:
+                    self.copy_status.setText("复制结果未确认，请手动选择内容复制。")
+            except Exception:
+                self.copy_status.setText("复制失败，请手动选择内容复制。")
+        self.copy_status.show()
 
     def get_data(self):
         """获取编辑后的数据"""
