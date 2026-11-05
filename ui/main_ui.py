@@ -155,6 +155,17 @@ class VutideTitleBar(FluentTitleBar):
         pm = QPixmap(str(Path(__file__).resolve().parents[1] / "icon" / "onedesk_logo.png"))
         logo.setPixmap(pm.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation))
         brand_layout.addWidget(logo)
+        version_label = QLabel("V1.0.0", brand)
+        version_label.setStyleSheet("color: #98A2B3; font-size: 12px; background: transparent;")
+        brand_layout.addWidget(version_label)
+        status_badge = QLabel("99%", brand)
+        status_badge.setFixedSize(36, 36)
+        status_badge.setStyleSheet("""
+            background: #4E6EF2; color: white; border-radius: 18px;
+            font-size: 12px; font-weight: 600;
+            qproperty-alignment: AlignCenter;
+        """)
+        brand_layout.addWidget(status_badge)
         self.hBoxLayout.insertWidget(0, brand, 0, Qt.AlignmentFlag.AlignVCenter)
 
         shortcuts = QWidget(self)
