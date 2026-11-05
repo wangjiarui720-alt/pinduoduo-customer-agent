@@ -37,10 +37,11 @@ class KeywordTableWidget(TableWidget):
         
         # 设置列宽
         header = self.horizontalHeader()
+        header.setMinimumSectionSize(60)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # 关键词列自动拉伸
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)   # 操作列固定宽度
         
-        self.setColumnWidth(1, 250)  # 操作列
+        self.setColumnWidth(1, 165)  # 两个操作按钮在窄窗口中仍可完整显示
         
         # 设置行高
         self.verticalHeader().setDefaultSectionSize(50)
@@ -65,13 +66,13 @@ class KeywordTableWidget(TableWidget):
         # 编辑按钮
         edit_btn = PushButton("编辑")
         edit_btn.setIcon(FIF.EDIT)
-        edit_btn.setFixedSize(100, 30)
+        edit_btn.setFixedSize(72, 30)
         edit_btn.clicked.connect(lambda: self.edit_clicked.emit(keyword))
         
         # 删除按钮
         delete_btn = PushButton("删除")
         delete_btn.setIcon(FIF.DELETE)
-        delete_btn.setFixedSize(100, 30)
+        delete_btn.setFixedSize(72, 30)
         delete_btn.clicked.connect(lambda: self.delete_clicked.emit(keyword))
         
         action_layout.addWidget(edit_btn)
@@ -96,8 +97,8 @@ class KeywordManagerWidget(QFrame):
         """设置主界面UI"""
         # 主布局
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(30, 30, 30, 30)
-        main_layout.setSpacing(25)
+        main_layout.setContentsMargins(16, 16, 16, 16)
+        main_layout.setSpacing(12)
         
         # 创建头部区域
         header_widget = self.createHeaderWidget()
@@ -123,9 +124,9 @@ class KeywordManagerWidget(QFrame):
     def createHeaderWidget(self):
         """创建头部区域"""
         header_widget = QWidget()
-        header_layout = QHBoxLayout(header_widget)
+        header_layout = QVBoxLayout(header_widget)
         header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(20)
+        header_layout.setSpacing(10)
         
         # 标题
         title_label = SubtitleLabel("关键词管理")
@@ -161,7 +162,6 @@ class KeywordManagerWidget(QFrame):
         
         # 添加到头部布局
         header_layout.addWidget(title_area)
-        header_layout.addStretch()
         header_layout.addWidget(buttons_widget)
         
         return header_widget

@@ -772,9 +772,9 @@ class KnowledgeUI(QWidget):
             self._scene_loaded = False
             self._last_cs_tags = ()
             # 换店后旧标签可能在本店不存在，重置到「全部」否则会显示 0 条
-            self.tag_combo.blockSignals(True)
-            self.tag_combo.setCurrentIndex(0)
-            self.tag_combo.blockSignals(False)
+            with QSignalBlocker(self.tag_combo):
+                self.tag_combo.clear()
+                self.tag_combo.addItem("全部", None)
             # 只刷新当前可见的标签页（通用规则与店铺无关，不刷新）
             if self.stacked_widget.currentWidget() == self.product_tab:
                 self._refresh_product_table()
@@ -1198,9 +1198,28 @@ class KnowledgeUI(QWidget):
             return
 
         current_selection = self.tag_combo.currentData()
+        shop_id = self.current_shop_id
+
+        # 先完成读取，再更新界面；读取失败时不能把上一家店的案例留在当前页面。
+        try:
+            all_tags = tuple(sorted(self.knowledge_service.get_all_tags(shop_id)))
+            if current_selection not in all_tags:
+                current_selection = None
+            if current_selection is None:
+                cs_list = self.knowledge_service.list_customer_service_with_disabled(shop_id)
+            else:
+                cs_list = self.knowledge_service.filter_customer_service_by_tag(shop_id, current_selection)
+        except Exception:
+            if self.current_shop_id != shop_id:
+                return
+            self.cs_table.setRowCount(0)
+            self.cs_hint_label.setText("案例读取失败，请刷新后重试")
+            self._show_message("error", "案例读取失败，请刷新后重试")
+            return
+        if self.current_shop_id != shop_id:
+            return
 
         # 更新标签下拉框（只有标签变化时才重建，避免卡顿）
-        all_tags = tuple(sorted(self.knowledge_service.get_all_tags(self.current_shop_id)))
         if all_tags != self._last_cs_tags:
             self._last_cs_tags = all_tags
 
@@ -1222,12 +1241,6 @@ class KnowledgeUI(QWidget):
                         break
             self.tag_combo.blockSignals(False)
             current_selection = self.tag_combo.currentData()
-
-        # 获取数据
-        if current_selection is None:
-            cs_list = self.knowledge_service.list_customer_service_with_disabled(self.current_shop_id)
-        else:
-            cs_list = self.knowledge_service.filter_customer_service_by_tag(self.current_shop_id, current_selection)
 
         keyword = (self.cs_search_edit.text() or "").strip()
         cs_list, total, truncated = filter_cs_rows(cs_list, keyword)
@@ -1282,7 +1295,8 @@ class KnowledgeUI(QWidget):
             edit_btn = PushButton("编辑")
             edit_btn.clicked.connect(lambda _, sid=self.current_shop_id, cid=cs.id: self._edit_cs_identity(sid, cid))
             toggle_btn = PushButton("停用" if cs.enabled else "启用")
-            toggle_btn.clicked.connect(lambda _, sid=self.current_shop_id, cid=cs.id: self._toggle_cs_identity(sid, cid))
+            toggle_btn.clicked.connect(lambda _, sid=self.current_shop_id, cid=cs.id, enabled=cs.enabled:
+                                       self._toggle_cs_identity(sid, cid, expected_enabled=enabled))
             delete_btn = PushButton("删除")
             delete_btn.clicked.connect(lambda _, sid=self.current_shop_id, cid=cs.id: self._delete_cs_identity(sid, cid))
 
@@ -1633,9 +1647,13 @@ class KnowledgeUI(QWidget):
         cs_id = self._get_cs_id_from_row(row)
         return self._toggle_cs_identity(self.current_shop_id, cs_id)
 
-    def _toggle_cs_identity(self, shop_id, cs_id):
+    def _toggle_cs_identity(self, shop_id, cs_id, expected_enabled=None):
         cs = self._case_for_identity(shop_id, cs_id)
         if cs is None:
+            return
+        if expected_enabled is not None and cs.enabled != expected_enabled:
+            self._show_message("warning", "案例状态已变化，请核对后重新操作。")
+            self._refresh_cs_table()
             return
         target = not cs.enabled
         updated = self.knowledge_service.update_customer_service(cs_id, enabled=target)

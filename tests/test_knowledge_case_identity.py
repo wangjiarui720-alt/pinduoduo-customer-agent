@@ -48,6 +48,14 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         button.click()
         self.service.update_customer_service.assert_called_once_with(11, enabled=False)
 
+    def test_stale_disable_button_does_not_reenable_case(self):
+        button = next(b for b in self.page.cs_table.cellWidget(0, 5).findChildren(PushButton) if b.text() == '停用')
+        self.cases[10].enabled = False  # another instance changed it after rendering
+        button.click()
+        self.service.update_customer_service.assert_not_called()
+        self.page._show_message.assert_called_with('warning', '案例状态已变化，请核对后重新操作。')
+        self.assertEqual(self.page.cs_table.item(0, 3).text(), '禁用')
+
     def test_debounced_search_reorders_rows_while_edit_is_open(self):
         self.cases[10].title = '甲案例'
         self.cases[11].title = '乙案例'
@@ -175,6 +183,44 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.page._delete_cs_identity(1, 999)
         self.service.update_customer_service.assert_not_called()
         self.service.delete_customer_service.assert_not_called()
+
+    def test_case_read_failure_clears_old_rows_and_refresh_recovers(self):
+        self.assertEqual(self.page.cs_table.rowCount(), 2)
+        self.page.current_shop_id = 2
+        self.service.list_customer_service_with_disabled.side_effect = RuntimeError('database unavailable')
+        self.page._refresh_cs_table()
+        self.assertEqual(self.page.cs_table.rowCount(), 0)
+        self.assertIn('读取失败', self.page.cs_hint_label.text())
+        self.page._show_message.assert_called_with('error', '案例读取失败，请刷新后重试')
+        self.service.list_customer_service_with_disabled.side_effect = None
+        self.service.list_customer_service_with_disabled.return_value = [case(20, 2)]
+        self.page._refresh_cs_table()
+        self.assertEqual(self.page.cs_table.rowCount(), 1)
+        self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 20)
+        self.assertEqual(self.page.cs_hint_label.text(), '共 1 条')
+
+    def test_old_shop_read_failure_does_not_clear_new_shop_results(self):
+        def read(shop_id):
+            if shop_id == 1:
+                self.page.current_shop_id = 2
+                self.page._refresh_cs_table()
+                raise RuntimeError('old shop failed')
+            return [case(20, 2)]
+        self.service.list_customer_service_with_disabled.side_effect = read
+        self.page._refresh_cs_table()
+        self.assertEqual(self.page.cs_table.rowCount(), 1)
+        self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 20)
+        self.assertEqual(self.page.cs_hint_label.text(), '共 1 条')
+        self.page._show_message.assert_not_called()
+
+    def test_switch_to_shop_without_tags_drops_previous_shop_tags(self):
+        self.service.get_all_tags.side_effect = lambda shop_id: ['旧标签'] if shop_id == 1 else []
+        self.page._refresh_cs_table()
+        self.assertEqual(self.page.tag_combo.count(), 2)
+        self.page.shop_combo.setCurrentIndex(1)
+        self.assertEqual(self.page.current_shop_id, 2)
+        self.assertEqual(self.page.tag_combo.count(), 1)
+        self.assertIsNone(self.page.tag_combo.currentData())
 
 
 if __name__ == '__main__':
