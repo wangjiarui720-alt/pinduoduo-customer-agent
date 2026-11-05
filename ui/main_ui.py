@@ -155,10 +155,18 @@ class VutideTitleBar(FluentTitleBar):
         pm = QPixmap(str(Path(__file__).resolve().parents[1] / "icon" / "onedesk_logo.png"))
         logo.setPixmap(pm.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation))
         brand_layout.addWidget(logo)
-        version_label = QLabel("V1.0.0", brand)
+        # Qt on Windows may report the Python executable's version here;
+        # no authoritative application version has been wired into this UI.
+        version_label = QLabel("版本未设置", brand)
+        version_label.setObjectName("shell-version-label")
         version_label.setStyleSheet("color: #98A2B3; font-size: 12px; background: transparent;")
         brand_layout.addWidget(version_label)
-        status_badge = QLabel("99%", brand)
+        # The reference screenshot contains a percentage, but this product
+        # has no verified source or defined meaning for that value yet.
+        status_badge = QLabel("—", brand)
+        status_badge.setObjectName("shell-status-badge")
+        status_badge.setToolTip("暂无状态数据")
+        status_badge.setAccessibleName("暂无状态数据")
         status_badge.setFixedSize(36, 36)
         status_badge.setStyleSheet("""
             background: #4E6EF2; color: white; border-radius: 18px;

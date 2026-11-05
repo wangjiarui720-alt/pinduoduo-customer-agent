@@ -18,14 +18,14 @@ from PyQt6.QtWidgets import (
     QPushButton, QMessageBox, QDialog, QDialogButtonBox,
     QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout,
     QApplication, QListWidget, QBoxLayout, QSizePolicy, QStyledItemDelegate,
-    QStyleOptionViewItem, QStyle
+    QStyleOptionViewItem, QStyle, QStyleOptionButton, QStylePainter
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect
-from PyQt6.QtGui import QColor, QBrush
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize
+from PyQt6.QtGui import QColor, QBrush, QIcon
 from qfluentwidgets import (
     PrimaryPushButton, PushButton,
     InfoBar, InfoBarPosition, TableWidget, SegmentedWidget,
-    ComboBox,
+    ComboBox, FluentIcon,
 )
 
 from core.di_container import container
@@ -42,6 +42,35 @@ logger = get_logger("KnowledgeUI")
 
 # 单店案例可达 500+ 条，一次性铺满表格会明显卡顿；超出的靠搜索定位。
 CS_TABLE_ROW_LIMIT = 500
+
+
+class ProductActionIconButton(PushButton):
+    """Compact icon action that retains its text for accessibility and callers."""
+
+    def __init__(self, text, icon, accessible_name, parent=None):
+        super().__init__(parent)
+        self.setText(text)
+        self._product_icon = icon
+        self.setFixedSize(40, 32)
+        self.setAccessibleName(accessible_name)
+        self.setToolTip(accessible_name)
+        self.setStyleSheet('''
+            QPushButton { background:transparent; border:1px solid transparent; border-radius:4px; padding:0; }
+            QPushButton:hover { background:#ECF4FF; }
+            QPushButton:focus { border:1px solid #315FCE; }
+            QPushButton:disabled { background:transparent; }
+        ''')
+
+    def paintEvent(self, event):
+        # Keep QPushButton.text() and accessibility intact while displaying
+        # the compact icon layout used by the reference table.
+        painter = QStylePainter(self)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = ''
+        option.icon = self._product_icon
+        option.iconSize = QSize(18, 18)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
 
 
 class ProductContentBadgeDelegate(QStyledItemDelegate):
@@ -1106,7 +1135,7 @@ class KnowledgeUI(QWidget):
         self.product_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.product_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.product_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
-        self.product_table.setColumnWidth(5, 180)  # 操作列固定宽度
+        self.product_table.setColumnWidth(5, 112)  # 两个紧凑操作入口
         self.product_table.verticalHeader().setDefaultSectionSize(50)  # 设置默认行高
         layout.addWidget(self.product_table)
 
@@ -1569,6 +1598,10 @@ class KnowledgeUI(QWidget):
             products.append(product)
         self.product_hint_label.setText(f"显示 {len(products)} / {len(source)} 条")
         self.product_table.setRowCount(len(products))
+        from pathlib import Path
+        view_icon = FluentIcon.VIEW.icon()
+        delete_asset = Path(__file__).resolve().parents[1] / 'icon' / 'onedesk_icons' / 'delete-danger.png'
+        delete_icon = QIcon(str(delete_asset)) if delete_asset.is_file() else FluentIcon.DELETE.icon()
 
         for row, product in enumerate(products):
             # 商品ID
@@ -1610,10 +1643,12 @@ class KnowledgeUI(QWidget):
             btn_layout.setContentsMargins(4, 4, 4, 4)
             btn_layout.setSpacing(4)
 
-            detail_btn = PushButton("详情")
+            detail_btn = ProductActionIconButton("详情", view_icon,
+                                                 f"查看商品详情：{product.goods_name}（商品 ID：{product.goods_id}）")
             detail_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id:
                                        self._view_product_identity(sid, gid, pid))
-            delete_btn = PushButton("删除")
+            delete_btn = ProductActionIconButton("删除", delete_icon,
+                                                 f"删除商品知识：{product.goods_name}（商品 ID：{product.goods_id}）")
             delete_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id:
                                        self._delete_product_identity(sid, gid, pid))
 
