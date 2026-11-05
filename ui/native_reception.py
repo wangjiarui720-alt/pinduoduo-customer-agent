@@ -14,6 +14,14 @@ from ui.reception_workers import CancellableReceptionThread
 from ui.reception_page_stack import ReceptionPageStack
 
 
+def _pdd_avatar_event(event):
+    try:
+        from ui.pdd_shop_avatar import pdd_avatar_diagnostic
+        pdd_avatar_diagnostic(event)
+    except Exception:
+        pass  # Diagnostics must never interrupt image loading or reception.
+
+
 class ReceptionDraftWorker(CancellableReceptionThread):
     ready = pyqtSignal(str, int, object)
     failed = pyqtSignal(str, int, str)
@@ -85,6 +93,9 @@ class NativeReceptionUI(QFrame):
         self._fleet_factory = None
         self.shop_login = None
         self.shop_labels = None
+        self.pdd_avatars = None
+        self._pdd_avatar_bindings = {}
+        self._pdd_page_avatars = {}
         self._label_authorizations = {}
         self._deleting_sessions = set()
         self._shop_actions = None
@@ -553,6 +564,13 @@ class NativeReceptionUI(QFrame):
             from ui.reception_douyin_login import DouyinShopLabelController
             self.shop_labels = DouyinShopLabelController(self)
             self.shop_labels.completed.connect(self._shop_label_completed)
+            # Metadata only: failure must never affect reception or login.
+            try:
+                from ui.pdd_shop_avatar import PddShopAvatarController
+                self.pdd_avatars = PddShopAvatarController(self)
+                self.pdd_avatars.completed.connect(self._on_pdd_avatar_verified)
+            except Exception:
+                self.pdd_avatars = None
         try:
             from pathlib import Path as _P
             import time as _t
@@ -804,6 +822,11 @@ class NativeReceptionUI(QFrame):
                             self._label_authorizations[sid] = label_key
                             self.shop_labels.authorize(sid)
                         self.shop_labels.probe(sid, browser)
+                    if self.account_states.get(sid) == "verified" and session.get("platform") == "pinduoduo":
+                        try:
+                            self._probe_pdd_shop_avatar(sid, browser)
+                        except Exception:
+                            pass  # Avatar metadata cannot affect account/reception state.
                     if self.cache_observer and self.account_states[sid] != "verified":
                         self.cache_observer.invalidate(sid)
                     if sid == self.current_session_id:
@@ -851,6 +874,9 @@ class NativeReceptionUI(QFrame):
 
     def _probe_identity_unverified(self, sid):
         """A transient identity failure must not revive an old pilot permit."""
+        cancel_avatar = getattr(self, "_cancel_pdd_shop_avatar", None)
+        if callable(cancel_avatar):
+            cancel_avatar(sid, clear_cached=False, transient=True)
         once = getattr(self, "_pilot_once", None)
         if once is not None and sid == once.sid and self.account_states.get(sid) == "verified":
             once.cancel()
@@ -2162,31 +2188,166 @@ class NativeReceptionUI(QFrame):
             self._platform_icons[platform] = platform_icon(platform, name)
         return self._platform_icons[platform]
 
+    def _pdd_avatar_binding(self, sid, browser):
+        """Capture a weak, fully verified page binding for metadata only."""
+        try:
+            import weakref
+            from pathlib import Path
+            from ui.pdd_shop_avatar import _chat_url
+            record = self.registry.get(sid)
+            if (self._disposed or self._host_lock_failed or sid in self._deleting_sessions
+                    or type(record) is not dict or record.get("session_id") != sid
+                    or record.get("platform") != "pinduoduo" or record.get("identity_verified") is not True
+                    or not all(type(record.get(k)) is str and record[k] for k in ("shop_id", "user_id", "profile_dir"))
+                    or self.browsers.get(sid) is not browser or getattr(browser, "_disposed", True)
+                    or self.account_states.get(sid) != "verified"
+                    or self.page_states.get(sid, (None,))[0] != "ready"
+                    or getattr(browser, "current_route_kind", None) != "chat_url"
+                    or type(browser.session) is not dict or browser.session.get("session_id") != sid
+                    or browser.session.get("platform") != "pinduoduo"):
+                return None
+            page, profile = browser.view.page(), browser.profile
+            url = page.url().toString()
+            if (page.profile() is not profile or browser.view.url().toString() != url or not _chat_url(url)
+                    or not profile.persistentStoragePath()
+                    or Path(profile.persistentStoragePath()).resolve() != Path(record["profile_dir"]).resolve()):
+                return None
+            epoch = self._identity_epochs.get(sid, 0)
+            if type(epoch) is not int:
+                return None
+            return (weakref.ref(browser), weakref.ref(page), weakref.ref(profile), epoch,
+                    record["shop_id"], record["user_id"], record["profile_dir"], url)
+        except Exception:
+            return None
+
+    def _pdd_avatar_binding_current(self, sid, binding):
+        try:
+            if not binding or len(binding) != 8:
+                return False
+            browser, page, profile = (binding[i]() for i in range(3))
+            if browser is None or page is None or profile is None:
+                return False
+            current = self._pdd_avatar_binding(sid, browser)
+            return (current is not None and current[0]() is browser and current[1]() is page
+                    and current[2]() is profile and current[3:] == binding[3:])
+        except Exception:
+            return False
+
+    def _probe_pdd_shop_avatar(self, sid, browser):
+        controller = getattr(self, "pdd_avatars", None)
+        if controller is None:
+            return False
+        binding = self._pdd_avatar_binding(sid, browser)
+        if binding is None:
+            return False
+        pending = getattr(controller, "_pending", {})
+        if sid not in pending:
+            self._pdd_avatar_bindings[sid] = binding
+        try:
+            started = controller.probe(sid, browser)
+        except Exception:
+            started = False
+        if not started and sid not in getattr(controller, "_pending", {}):
+            self._pdd_avatar_bindings.pop(sid, None)
+        return started
+
+    def _cancel_pdd_shop_avatar(self, sid, *, clear_cached=True, transient=False):
+        try:
+            controller = getattr(self, "pdd_avatars", None)
+            if controller is not None:
+                if transient:
+                    controller.cancel(sid, transient=True)
+                else:
+                    controller.cancel(sid)
+        except Exception:
+            pass
+        getattr(self, "_pdd_avatar_bindings", {}).pop(sid, None)
+        if clear_cached:
+            getattr(self, "_pdd_page_avatars", {}).pop(sid, None)
+
+    def _on_pdd_avatar_verified(self, sid, shop, user, epoch, url):
+        """Accept only a result for the original, still-owned verified page."""
+        try:
+            from ui.pdd_shop_avatar import valid_pdd_logo_url
+            binding = self._pdd_avatar_bindings.pop(sid, None)
+            if (not self._pdd_avatar_binding_current(sid, binding)
+                    or (binding[3], binding[4], binding[5]) != (epoch, shop, user)
+                    or not valid_pdd_logo_url(url)):
+                return
+            self._pdd_page_avatars[sid] = (binding, url)
+            self._avatar_failed.discard("pdd:" + url)
+            self._schedule_refresh()
+        except Exception:
+            pass  # Never let optional metadata interrupt reception.
+
     def _load_shop_logos(self):
-        """拼多多店铺 logo（本地数据库里的原账号头像），只读一次。"""
+        """Read official PDD logos, rejecting conflicting entries for one shop."""
         if self._shop_logos_loaded:
             return self._shop_logos
         self._shop_logos_loaded = True
         try:
             from database.db_manager import db_manager
-            for account in db_manager.get_all_accounts_with_details():
+            from ui.pdd_shop_avatar import normalize_pdd_logo_url, valid_pdd_logo_url
+            shops = {}
+            for account in db_manager.get_shops_by_channel("pinduoduo"):
                 if account.get("channel_name") != "pinduoduo":
                     continue
-                logo = str(account.get("shop_logo") or "").strip()
+                logo = normalize_pdd_logo_url(account.get("shop_logo") or "")
                 shop_id = str(account.get("shop_id") or "").strip()
-                if logo.startswith("http") and shop_id:
-                    self._shop_logos[shop_id] = logo
+                if shop_id:
+                    shops.setdefault(shop_id, []).append(logo)
+            self._shop_logos = {shop_id: rows[0] for shop_id, rows in shops.items()
+                                if len(rows) == 1 and valid_pdd_logo_url(rows[0])}
         except Exception:
-            pass
+            self._shop_logos = {}
+            self._shop_logos_loaded = False
         return self._shop_logos
 
     def _avatar_url_for(self, session):
-        """头像取原账号：内存提取 → 本地记住的 URL → 店铺后台 logo。"""
+        """PDD uses the verified shop's official DB logo; other paths are unchanged."""
+        if session.get("platform") == "pinduoduo":
+            if (session.get("identity_verified") is not True or not session.get("session_id")
+                    or not session.get("shop_id") or not session.get("user_id")):
+                return ""
+            sid = session["session_id"]
+            # A saved registry binding alone does not prove the currently
+            # displayed account. Hide both page and DB logos while live
+            # identity is unverified or mismatched, without destroying the
+            # already-bound page result on a transient probe failure.
+            def binding_is_current():
+                try:
+                    states = getattr(self, "account_states", None)
+                    if (getattr(self, "_disposed", False) or getattr(self, "_host_lock_failed", False)
+                            or sid in getattr(self, "_deleting_sessions", ())
+                            or type(sid) is not str or not sid
+                            or not isinstance(states, dict) or states.get(sid) != "verified"):
+                        return False
+                    record = self.registry.get(sid)
+                    return (type(record) is dict and record.get("session_id") == sid
+                            and record.get("platform") == "pinduoduo"
+                            and record.get("identity_verified") is True
+                            and all(type(record.get(k)) is str and record[k].strip()
+                                    for k in ("shop_id", "user_id"))
+                            and (record["shop_id"], record["user_id"]) ==
+                                (session.get("shop_id"), session.get("user_id")))
+                except Exception:
+                    return False
+            if not binding_is_current():
+                return ""
+            page_avatars = getattr(self, "_pdd_page_avatars", {})
+            entry = page_avatars.get(sid)
+            if entry:
+                binding, url = entry
+                current = getattr(self, "_pdd_avatar_binding_current", None)
+                if (callable(current) and current(sid, binding)
+                        and (binding[4], binding[5]) == (session["shop_id"], session["user_id"])):
+                    return url
+                page_avatars.pop(sid, None)
+            url = self._load_shop_logos().get(str(session.get("shop_id") or ""), "")
+            return url if binding_is_current() else ""
         sid = session.get("session_id") or ""
         url = str(self._avatar_cache.get(sid) or session.get("_avatar_url")
                   or self._load_avatar_store().get(sid) or "").strip()
-        if not url and session.get("platform") == "pinduoduo":
-            url = self._load_shop_logos().get(str(session.get("shop_id") or ""), "")
         return url if url.startswith(("http://", "https://")) else ""
 
     def _avatar_store_path(self):
@@ -2230,49 +2391,67 @@ class NativeReceptionUI(QFrame):
         digest = hashlib.sha1(str(url).encode("utf-8", "ignore")).hexdigest()
         return _Path(__file__).resolve().parents[1] / "runtime" / "avatars" / (digest + ".img")
 
-    def _avatar_pixmap_for(self, url):
+    def _avatar_pixmap_for(self, url, *, pdd=False):
         """头像由磁盘/内存缓存提供；缺失时后台拉取一次，不阻塞界面。"""
         if not url:
             return None
-        cached = self._avatar_pixmaps.get(url)
+        if pdd:
+            from ui.pdd_shop_avatar import valid_pdd_logo_url
+            if not valid_pdd_logo_url(url):
+                return None
+        key = ("pdd:" + url) if pdd else url
+        cached = self._avatar_pixmaps.get(key)
         if cached is not None and not cached.isNull():
             return cached
-        if url in self._avatar_failed:
+        if key in self._avatar_failed:
             return None
         try:
-            path = self._avatar_disk_path(url)
+            path = self._avatar_disk_path(key)
             if path.exists():
                 pixmap = QPixmap(str(path))
                 if not pixmap.isNull():
-                    self._avatar_pixmaps[url] = pixmap
+                    self._avatar_pixmaps[key] = pixmap
+                    if pdd:
+                        _pdd_avatar_event("image_decoded")
                     return pixmap
                 path.unlink(missing_ok=True)
         except OSError:
             pass
-        if url not in self._avatar_fetching:
-            self._avatar_fetching.add(url)
+        if key not in self._avatar_fetching:
+            self._avatar_fetching.add(key)
             import threading
-            threading.Thread(target=self._fetch_avatar, args=(url,), daemon=True).start()
+            threading.Thread(target=self._fetch_avatar, args=(url, pdd), daemon=True).start()
         return None
 
-    def _fetch_avatar(self, url):
+    def _fetch_avatar(self, url, pdd=False):
+        key = ("pdd:" + url) if pdd else url
         data = b""
         try:
             import urllib.request
+            if pdd:
+                from ui.pdd_shop_avatar import valid_pdd_logo_url
+                if not valid_pdd_logo_url(url):
+                    raise ValueError("invalid_pdd_logo")
+                class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                    def redirect_request(self, req, fp, code, msg, headers, newurl):
+                        return None
             request = urllib.request.Request(str(url), headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(request, timeout=6) as response:
+            opener = urllib.request.build_opener(_NoRedirect()) if pdd else None
+            with (opener.open(request, timeout=6) if pdd else urllib.request.urlopen(request, timeout=6)) as response:
                 data = response.read(400_000)
         except Exception:
             data = b""
+        if pdd:
+            _pdd_avatar_event("image_received" if data else "image_fetch_failed")
         if data:
             try:
-                path = self._avatar_disk_path(url)
+                path = self._avatar_disk_path(key)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
             except OSError:
                 pass
         try:
-            self.avatar_loaded.emit(str(url))
+            self.avatar_loaded.emit(str(key))
         except RuntimeError:
             pass
 
@@ -2292,6 +2471,8 @@ class NativeReceptionUI(QFrame):
             loaded = False
         if not loaded:
             self._avatar_failed.add(url)
+        if isinstance(url, str) and url.startswith("pdd:"):
+            _pdd_avatar_event("image_decoded" if loaded else "image_decode_failed")
         self._schedule_refresh()
 
     def _platform_group_card(self, platform, name, count, collapsed):
@@ -2478,7 +2659,7 @@ class NativeReceptionUI(QFrame):
                         reception_state=reception_state,
                         auto_supported=auto_supported,
                         avatar_pixmap=self._avatar_pixmap_for(
-                            self._avatar_url_for(session)),
+                            self._avatar_url_for(session), pdd=session["platform"] == "pinduoduo"),
                         login_required=bool(
                             flags[session["session_id"]].get("login_required")),
                     )
@@ -2704,6 +2885,13 @@ class NativeReceptionUI(QFrame):
     def _on_avatar_ready(self, session_id, url):
         if self._disposed or not url:
             return
+        try:
+            session = self.registry.get(session_id)
+        except Exception:
+            # A stale signal or unreadable registry must not escape the Qt slot.
+            return
+        if type(session) is not dict or session.get("platform") == "pinduoduo":
+            return
         # 缓存头像 URL，并落盘，重启后直接复用
         self._avatar_cache[session_id] = url
         self._remember_avatar(session_id, url)
@@ -2767,6 +2955,12 @@ class NativeReceptionUI(QFrame):
                 or self.browsers.get(session_id) is not browser
                 or getattr(browser, "_disposed", True)):
             return
+        binding = getattr(self, "_pdd_avatar_bindings", {}).get(session_id)
+        cached = getattr(self, "_pdd_page_avatars", {}).get(session_id)
+        if ((binding and observed_url != binding[7]) or (cached and observed_url != cached[0][7])):
+            cancel_avatar = getattr(self, "_cancel_pdd_shop_avatar", None)
+            if callable(cancel_avatar):
+                cancel_avatar(session_id)
         once = getattr(self, "_pilot_once", None)
         if once is not None:
             once.observed_location(session_id, browser, observed_url)
@@ -2836,6 +3030,9 @@ class NativeReceptionUI(QFrame):
         if self.shop_login:
             self.shop_login.page_state_changed(session_id, kind)
         if kind != "ready":
+            cancel_avatar = getattr(self, "_cancel_pdd_shop_avatar", None)
+            if callable(cancel_avatar):
+                cancel_avatar(session_id)
             if self.shop_labels is not None:
                 self.shop_labels.cancel(session_id)
             self._label_authorizations.pop(session_id, None)
@@ -3213,6 +3410,18 @@ class NativeReceptionUI(QFrame):
             return
         browser = self.browsers.get(sid)
         session = self.registry.get(sid)
+        if (session is not None and session.get("platform") == "pinduoduo"
+                and session.get("identity_verified") is True and type(result) is dict
+                and result.get("success") is True and result.get("identity_verified") is True
+                and result.get("session_id") == sid and result.get("shop_id") == session.get("shop_id")
+                and result.get("user_id") == session.get("user_id")):
+            # Only a completion bound to this exact shop/operator may reset
+            # the shared metadata cache or release its failed-image marker.
+            self._shop_logos_loaded = False
+            self._shop_logos = {}
+            logo = self._avatar_url_for(session)
+            if logo:
+                self._avatar_failed.discard("pdd:" + logo)
         if browser is not None and session is not None:
             browser.session.update({key: session[key] for key in
                 ("display_name", "shop_id", "user_id", "identity_verified", "legacy_account")})
@@ -3251,6 +3460,9 @@ class NativeReceptionUI(QFrame):
         """Delete the exact managed profile without changing the active chat."""
         if self._disposed or not sid or not self.registry.get(sid):
             return
+        cancel_avatar = getattr(self, "_cancel_pdd_shop_avatar", None)
+        if callable(cancel_avatar):
+            cancel_avatar(sid)
         actions = self._shop_actions
         in_progress = getattr(actions, "deletion_in_progress", None)
         if callable(in_progress) and in_progress(sid) is True:
@@ -3531,6 +3743,10 @@ class NativeReceptionUI(QFrame):
             self.status_reporter.poll("closing")
         self.identity_timer.stop()
         self._identity_pending.clear()
+        if self.pdd_avatars is not None:
+            self.pdd_avatars.dispose()
+        self._pdd_avatar_bindings.clear()
+        self._pdd_page_avatars.clear()
         if self.shop_labels is not None:
             self.shop_labels.dispose()
         if self.shop_login is not None and self.shop_login.dispose() is not True:
@@ -3638,7 +3854,11 @@ def _rounded_pixmap(source, size, radius=10):
     try:
         from PyQt6.QtGui import QPainterPath
         from PyQt6.QtCore import QRectF
-        scaled = source.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+        # Treat source dimensions as image pixels even when the input has a
+        # device pixel ratio, then crop the expanded image about its centre.
+        pixels = source.copy()
+        pixels.setDevicePixelRatio(1.0)
+        scaled = pixels.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                                Qt.TransformationMode.SmoothTransformation)
         target = QPixmap(size, size)
         target.fill(Qt.GlobalColor.transparent)
@@ -3647,7 +3867,7 @@ def _rounded_pixmap(source, size, radius=10):
         path = QPainterPath()
         path.addRoundedRect(QRectF(0, 0, size, size), radius, radius)
         painter.setClipPath(path)
-        painter.drawPixmap(0, 0, scaled)
+        painter.drawPixmap((size - scaled.width()) // 2, (size - scaled.height()) // 2, scaled)
         painter.end()
         return target
     except Exception:
@@ -3871,9 +4091,11 @@ class _ShopCard(QWidget):
         root.setSpacing(10)
         # 左图标：原账号头像优先，缺失时回退平台图标（均为 44×44 圆角方形）
         icon_lbl = QLabel()
+        icon_lbl.setObjectName("shop-card-avatar")
         icon_lbl.setFixedSize(44, 44)
         icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         avatar = _rounded_pixmap(avatar_pixmap, 44)
+        icon_lbl.setAccessibleName("店铺头像" if avatar is not None else "店铺头像占位")
         if avatar is None:
             # 店铺没上传 logo（拼多多常见）：按平台自己的做法用店名前两字生成头像
             avatar = _text_avatar_pixmap(name, 44)
