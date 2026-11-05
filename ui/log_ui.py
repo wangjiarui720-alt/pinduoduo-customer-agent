@@ -12,7 +12,7 @@ from threading import Lock
 
 from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont
-from PyQt6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QTableView, QVBoxLayout
+from PyQt6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QTableView, QVBoxLayout, QWidget
 from qfluentwidgets import ComboBox, LineEdit, PushButton
 
 from utils.logger_loguru import logger
@@ -108,6 +108,8 @@ class LogUI(QFrame):
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(10)
+        self._log_root = root
+        self._log_tight = False
 
         heading = QHBoxLayout()
         heading.setSpacing(8)
@@ -131,20 +133,26 @@ class LogUI(QFrame):
         heading.addStretch(1)
         root.addLayout(heading)
 
-        filters = QHBoxLayout()
+        filter_row = QWidget(self)
+        filters = QHBoxLayout(filter_row)
+        filters.setContentsMargins(0, 0, 0, 0)
         filters.setSpacing(8)
         filters.addWidget(self.level_combo)
         filters.addWidget(self.search_edit, 1)
-        filters.addStretch(1)
-        root.addLayout(filters)
+        root.addWidget(filter_row)
 
-        actions = QHBoxLayout()
+        self._log_filters = filters
+        self._log_action_row = QWidget(self)
+        actions = QHBoxLayout(self._log_action_row)
+        actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(8)
         actions.addWidget(self.pause_btn)
         actions.addWidget(self.clear_btn)
         actions.addWidget(self.export_btn)
         actions.addStretch(1)
-        root.addLayout(actions)
+        self._log_actions = actions
+        self._log_actions_inline = False
+        root.addWidget(self._log_action_row)
 
         self.table = QTableView(self)
         self.model = RuntimeLogModel(self)
@@ -170,6 +178,30 @@ class LogUI(QFrame):
         self.pause_btn.clicked.connect(self._toggle_pause)
         self.clear_btn.clicked.connect(self._clear)
         self.export_btn.clicked.connect(self._export)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "_log_actions_inline"):
+            return
+        tight = event.size().height() <= 230
+        if tight != self._log_tight:
+            self._log_tight = tight
+            if tight:
+                self._log_root.setContentsMargins(12, 6, 12, 6)
+            else:
+                self._log_root.setContentsMargins(16, 12, 16, 12)
+            self._log_root.setSpacing(6 if tight else 10)
+        inline = event.size().width() >= 480
+        if inline == self._log_actions_inline:
+            return
+        self._log_actions_inline = inline
+        target = self._log_filters if inline else self._log_actions
+        for button in (self.pause_btn, self.clear_btn, self.export_btn):
+            if inline:
+                target.addWidget(button)
+            else:
+                target.insertWidget(target.count() - 1, button)
+        self._log_action_row.setVisible(not inline)
 
     def _sink(self, message) -> None:
         record = message.record

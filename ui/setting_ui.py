@@ -449,8 +449,8 @@ class SettingUI(QFrame):
 
     def setupUI(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(30, 30, 30, 30)
-        main_layout.setSpacing(25)
+        main_layout.setContentsMargins(16, 16, 16, 16)
+        main_layout.setSpacing(12)
 
         header_widget = self.createHeaderWidget()
         content_widget = self.createContentWidget()
@@ -463,9 +463,9 @@ class SettingUI(QFrame):
 
     def createHeaderWidget(self):
         header_widget = QWidget()
-        header_layout = QHBoxLayout(header_widget)
+        header_layout = QVBoxLayout(header_widget)
         header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(20)
+        header_layout.setSpacing(10)
 
         title_label = SubtitleLabel("系统设置")
         title_label.setFont(QFont("Microsoft YaHei", 18, QFont.Weight.Bold))
@@ -497,14 +497,15 @@ class SettingUI(QFrame):
         buttons_layout.addWidget(self.save_btn)
 
         header_layout.addWidget(title_area)
-        header_layout.addStretch()
         header_layout.addWidget(buttons_widget)
         return header_widget
 
     def createContentWidget(self):
         scroll_area = ScrollArea()
         scroll_area.setWidgetResizable(True)
-        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Some settings cards have wide form labels; keep every field reachable
+        # when the available width is narrower than their minimum size.
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll_area.setStyleSheet("""
             ScrollArea {

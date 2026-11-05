@@ -9,6 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtTest import QTest
+from PyQt6.QtCore import QRect
 from PyQt6.QtWidgets import QApplication
 
 from ui.log_ui import LogUI, RuntimeLog
@@ -78,6 +79,34 @@ class LogCompactLayoutTests(unittest.TestCase):
         self.panel.clear_btn.click()
         self.assertEqual(self.panel.model.rowCount(), 0)
         self.assertEqual(len(self.panel._logs), 0)
+
+    def test_short_embedded_panel_keeps_a_complete_row(self):
+        self.panel.setMinimumHeight(190)
+        self.panel.setMaximumHeight(300)
+        controls = (self.panel.level_combo, self.panel.search_edit, self.panel.pause_btn,
+                    self.panel.clear_btn, self.panel.export_btn)
+        for width in (320, 480, 800, 320, 480):
+            with self.subTest(width=width):
+                self.panel.resize(width, 190)
+                self.app.processEvents()
+                self.assertEqual(self.panel.height(), 190)
+                bounds = []
+                for control in controls:
+                    self.assertTrue(control.isVisible())
+                    origin = control.mapTo(self.panel, control.rect().topLeft())
+                    self.assertTrue(self.panel.rect().contains(origin))
+                    self.assertTrue(self.panel.rect().contains(origin + control.rect().bottomRight()))
+                    bounds.append(QRect(origin, control.size()))
+                for index, rect in enumerate(bounds):
+                    self.assertTrue(all(not rect.intersects(other) for other in bounds[index + 1:]))
+                self.assertGreaterEqual(self.panel.table.viewport().height(),
+                                        self.panel.table.verticalHeader().defaultSectionSize())
+        self.panel.resize(480, 300)
+        self.app.processEvents()
+        self.assertEqual(self.panel.layout().contentsMargins().top(), 12)
+        self.panel.resize(480, 190)
+        self.app.processEvents()
+        self.assertEqual(self.panel.layout().contentsMargins().top(), 6)
 
 
 if __name__ == "__main__":

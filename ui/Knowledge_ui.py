@@ -1540,13 +1540,17 @@ class KnowledgeUI(QWidget):
             if self.current_shop_id != shop_id:
                 self._show_message("warning", "店铺已变化，本次未添加案例，请重新选择店铺。")
                 return
-            self.knowledge_service.add_customer_service(
-                shop_id=shop_id,
-                title=data["title"],
-                content=data["content"],
-                tags=data["tags"],
-                enabled=data["enabled"],
-            )
+            try:
+                self.knowledge_service.add_customer_service(
+                    shop_id=shop_id,
+                    title=data["title"],
+                    content=data["content"],
+                    tags=data["tags"],
+                    enabled=data["enabled"],
+                )
+            except Exception:
+                self._case_write_uncertain(shop_id)
+                return
             self._show_message("success", "添加成功")
             self._refresh_cs_table()
 
@@ -1579,9 +1583,13 @@ class KnowledgeUI(QWidget):
             self._show_message("warning", "店铺已变化，本次未导入案例，请重新选择店铺。")
             return
 
-        success, import_skipped = self.knowledge_service.batch_import_customer_service(
-            shop_id, rows
-        )
+        try:
+            success, import_skipped = self.knowledge_service.batch_import_customer_service(
+                shop_id, rows
+            )
+        except Exception:
+            self._case_write_uncertain(shop_id)
+            return
         total_skipped = parse_skipped + import_skipped
         self._show_message("success", f"导入完成：成功 {success} 条，跳过 {total_skipped} 条")
         self._refresh_cs_table()
@@ -1623,11 +1631,22 @@ class KnowledgeUI(QWidget):
         cs_id = self._get_cs_id_from_row(row)
         return self._edit_cs_identity(self.current_shop_id, cs_id)
 
+    def _case_write_uncertain(self, shop_id):
+        # A write can raise after committing: never retry it automatically.
+        if self.current_shop_id == shop_id:
+            self.cs_hint_label.setText("操作结果未确认，请重试读取后核对案例。")
+            self.cs_retry_btn.show()
+        self._show_message("warning", "操作结果未确认，请核对案例后再操作，避免重复提交。")
+
     def _case_for_identity(self, shop_id, cs_id):
         if shop_id is None or self.current_shop_id != shop_id or not cs_id:
             self._show_message("warning", "店铺或案例已变化，请刷新后重试。")
             return None
-        cs = self.knowledge_service.get_customer_service_by_id(cs_id)
+        try:
+            cs = self.knowledge_service.get_customer_service_by_id(cs_id)
+        except Exception:
+            self._show_message("error", "案例读取失败，请重试；本次未修改。")
+            return None
         if self.current_shop_id != shop_id or not cs or cs.id != cs_id or cs.shop_id != shop_id:
             self._show_message("warning", "案例不存在或不属于当前店铺，请刷新后重试。")
             return None
@@ -1642,15 +1661,22 @@ class KnowledgeUI(QWidget):
             data = dialog.get_data()
             if self._case_for_identity(shop_id, cs_id) is None:
                 return
-            updated = self.knowledge_service.update_customer_service(
-                cs_id,
-                title=data["title"],
-                content=data["content"],
-                tags=data["tags"],
-                enabled=data["enabled"],
-            )
+            try:
+                updated = self.knowledge_service.update_customer_service(
+                    cs_id,
+                    title=data["title"],
+                    content=data["content"],
+                    tags=data["tags"],
+                    enabled=data["enabled"],
+                )
+            except Exception:
+                self._case_write_uncertain(shop_id)
+                return
             if updated:
                 self._show_message("success", "更新成功")
+                self._refresh_cs_table()
+            else:
+                self._show_message("warning", "案例未更新，可能已发生变化，请重新核对。")
                 self._refresh_cs_table()
 
     def _on_toggle_cs(self, row: int):
@@ -1667,7 +1693,11 @@ class KnowledgeUI(QWidget):
             self._refresh_cs_table()
             return
         target = not cs.enabled
-        updated = self.knowledge_service.update_customer_service(cs_id, enabled=target)
+        try:
+            updated = self.knowledge_service.update_customer_service(cs_id, enabled=target)
+        except Exception:
+            self._case_write_uncertain(shop_id)
+            return
         if updated:
             self._show_message("success", "已启用" if target else "已停用")
             self._refresh_cs_table()
@@ -1692,7 +1722,11 @@ class KnowledgeUI(QWidget):
         if confirm == QMessageBox.StandardButton.Yes:
             if self._case_for_identity(shop_id, cs_id) is None:
                 return
-            success = self.knowledge_service.delete_customer_service(cs_id)
+            try:
+                success = self.knowledge_service.delete_customer_service(cs_id)
+            except Exception:
+                self._case_write_uncertain(shop_id)
+                return
             if success:
                 self._show_message("success", "删除成功")
                 self._refresh_cs_table()

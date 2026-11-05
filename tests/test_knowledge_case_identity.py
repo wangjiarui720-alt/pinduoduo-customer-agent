@@ -184,6 +184,70 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.service.update_customer_service.assert_not_called()
         self.service.delete_customer_service.assert_not_called()
 
+    def test_case_identity_read_failure_reports_and_never_writes(self):
+        self.service.get_customer_service_by_id.side_effect = RuntimeError('read unavailable')
+        self.page._edit_cs_identity(1, 10)
+        self.page._toggle_cs_identity(1, 10)
+        self.page._delete_cs_identity(1, 10)
+        self.service.update_customer_service.assert_not_called()
+        self.service.delete_customer_service.assert_not_called()
+        self.page._show_message.assert_called_with('error', '案例读取失败，请重试；本次未修改。')
+
+    def test_case_recheck_failure_after_dialog_does_not_write(self):
+        self.service.get_customer_service_by_id.side_effect = [self.cases[10], RuntimeError('read unavailable')]
+        with patch('ui.Knowledge_ui.CsAddEditDialog') as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.get_data.return_value = dict(title='新标题', content='新内容', tags='', enabled=True)
+            self.page._edit_cs_identity(1, 10)
+        self.service.update_customer_service.assert_not_called()
+        self.page._show_message.assert_called_with('error', '案例读取失败，请重试；本次未修改。')
+
+    def test_add_error_after_possible_commit_requires_read_before_retry(self):
+        calls = []
+        def write(**data):
+            calls.append(data)
+            raise RuntimeError('commit outcome unknown')
+        self.service.add_customer_service.side_effect = write
+        with patch('ui.Knowledge_ui.CsAddEditDialog') as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.get_data.return_value = dict(title='模拟', content='内容', tags='', enabled=True)
+            self.page._on_add_cs_clicked()
+        self.assertEqual(len(calls), 1)
+        self.assertIn('结果未确认', self.page.cs_hint_label.text())
+        self.assertFalse(self.page.cs_retry_btn.isHidden())
+        self.page.cs_retry_btn.click()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(self.page.cs_retry_btn.isHidden())
+
+    def test_import_edit_toggle_delete_write_errors_are_not_retried(self):
+        data = dict(title='模拟', content='内容', tags='', enabled=True)
+        self.service.batch_import_customer_service.side_effect = RuntimeError('unknown')
+        with patch('ui.Knowledge_ui.QFileDialog.getOpenFileName', return_value=('demo.xlsx', '')), \
+             patch.object(self.page, '_parse_excel', return_value=([data], 0)):
+            self.page._on_batch_import_clicked()
+        self.service.batch_import_customer_service.assert_called_once()
+        self.service.update_customer_service.side_effect = RuntimeError('unknown')
+        with patch('ui.Knowledge_ui.CsAddEditDialog') as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.get_data.return_value = data
+            self.page._edit_cs_identity(1, 10)
+        self.page._toggle_cs_identity(1, 10)
+        self.assertEqual(self.service.update_customer_service.call_count, 2)
+        self.service.delete_customer_service.side_effect = RuntimeError('unknown')
+        with patch('ui.Knowledge_ui.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+            self.page._delete_cs_identity(1, 10)
+        self.service.delete_customer_service.assert_called_once_with(10)
+        self.assertIn('结果未确认', self.page.cs_hint_label.text())
+        self.assertFalse(self.page.cs_retry_btn.isHidden())
+
+    def test_edit_missing_record_from_write_has_visible_feedback(self):
+        self.service.update_customer_service.return_value = None
+        with patch('ui.Knowledge_ui.CsAddEditDialog') as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.get_data.return_value = dict(title='模拟', content='内容', tags='', enabled=True)
+            self.page._edit_cs_identity(1, 10)
+        self.page._show_message.assert_called_with('warning', '案例未更新，可能已发生变化，请重新核对。')
+
     def test_case_read_failure_clears_old_rows_and_refresh_recovers(self):
         self.assertEqual(self.page.cs_table.rowCount(), 2)
         self.page.current_shop_id = 2
