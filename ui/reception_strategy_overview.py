@@ -1,11 +1,29 @@
 """Read-only strategy overview with actions delegated to the existing editor."""
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QHBoxLayout,
                              QHeaderView, QLabel, QPushButton, QTableWidget,
                              QTableWidgetItem, QVBoxLayout, QWidget)
 from qfluentwidgets import CheckBox
 
 _PREVIEW_CHAR_LIMIT = 512
+
+
+class _StrategyCheckBox(CheckBox):
+    """Keep the existing Fluent interaction while lightening the idle outline."""
+    def _borderColor(self):
+        if self.isEnabled() and not self.isChecked() and not self.isHover and not self.isPressed:
+            return QColor('#CBD8E9')
+        return super()._borderColor()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.hasFocus():
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor('#315FCE'), 1, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 3, 3)
 
 
 class ReceptionStrategyOverview(QWidget):
@@ -71,7 +89,7 @@ class ReceptionStrategyOverview(QWidget):
             scope = rule.get('shop_id') or '全部店铺'
             name.setToolTip(f"{rule['name']}\n平台：{rule['platform']}；店铺：{scope}\n优先级：{rule['priority']}")
             self.table.setItem(row, 0, name)
-            enabled = CheckBox()
+            enabled = _StrategyCheckBox()
             enabled.setFixedSize(22, 22)
             enabled.setAccessibleName(f"{'停用' if rule['enabled'] else '启用'}策略 {rule['name']}")
             enabled.setChecked(rule['enabled'])
@@ -103,9 +121,11 @@ class ReceptionStrategyOverview(QWidget):
             actions.setObjectName('strategy-actions-cell')
             action_layout = QHBoxLayout(actions)
             action_layout.setContentsMargins(4, 4, 4, 4)
-            action_layout.setSpacing(4)
+            action_layout.setSpacing(8)
             edit = QPushButton('编辑')
             edit.setAccessibleName('编辑策略 ' + rule['name'])
+            edit.setStyleSheet('''QPushButton {color:#27466B;background:#EAF3FF;border:0;}
+                                   QPushButton:focus {border:1px solid #315FCE;}''')
             edit.clicked.connect(lambda _checked=False, rid=rule_id: self.edit_requested.emit(rid))
             delete = QPushButton('删除')
             delete.setAccessibleName('删除策略 ' + rule['name'])

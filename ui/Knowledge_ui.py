@@ -659,6 +659,7 @@ class KnowledgeUI(QWidget):
         self._cs_loaded = False
         self._scene_loaded = False
         self._base_rules_loaded = False
+        self._base_rules_refresh_required = False
         self._scene_products: List[ProductKnowledge] = []
         self._product_cache: List[ProductKnowledge] = []
         self._product_cache_shop_id: Optional[int] = None
@@ -1184,6 +1185,14 @@ class KnowledgeUI(QWidget):
 
         self._base_rules: List[KnowledgeMetaEntry] = []
 
+    def _invalidate_base_rules(self, message):
+        """Do not allow stale global rules to be edited after an uncertain result."""
+        self._base_rules_loaded = False
+        self._base_rules_refresh_required = True
+        self._base_rules = []
+        self.base_rules_table.setRowCount(0)
+        self.base_rules_table.empty_hint.setText(message)
+
     def _refresh_base_rules_table(self):
         """重新读取通用规则。"""
         if not hasattr(self, "base_rules_table"):
@@ -1191,10 +1200,8 @@ class KnowledgeUI(QWidget):
         try:
             rules = self.knowledge_service.list_base_rules()
         except Exception as exc:
-            logger.warning(f"读取通用规则失败: {type(exc).__name__}: {exc}")
-            self._base_rules_loaded = False
-            if self.base_rules_table.rowCount() == 0:
-                self.base_rules_table.empty_hint.setText("通用规则读取失败\n请点击刷新重试")
+            logger.warning(f"读取通用规则失败: {type(exc).__name__}")
+            self._invalidate_base_rules("通用规则读取失败\n请点击刷新重试")
             self._show_message("warning", "通用规则读取失败，请点击刷新重试")
             return False
         self.base_rules_table.empty_hint.setText("暂无可显示的通用规则\n可点击刷新重新读取")
@@ -1221,10 +1228,14 @@ class KnowledgeUI(QWidget):
                     if item:
                         item.setForeground(Qt.GlobalColor.gray)
         self._base_rules_loaded = True
+        self._base_rules_refresh_required = False
         return True
 
     def _on_edit_base_rule(self, row: int):
         """双击编辑一条通用规则。"""
+        if self._base_rules_refresh_required:
+            self._show_message("warning", "请先刷新并核对通用规则。")
+            return
         if not (0 <= row < len(self._base_rules)):
             return
         rule = self._base_rules[row]
@@ -1239,6 +1250,7 @@ class KnowledgeUI(QWidget):
             return
         except Exception as exc:
             logger.warning(f"保存通用规则结果未确认: {type(exc).__name__}")
+            self._invalidate_base_rules("保存结果未确认\n请点击刷新核对后再操作")
             self._show_message("warning", "保存结果未确认，请刷新核对后再操作。")
             return
         if not updated:

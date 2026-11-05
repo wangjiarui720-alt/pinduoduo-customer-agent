@@ -92,6 +92,33 @@ class StrategyOverviewVisualTests(unittest.TestCase):
         self.view.table.cellDoubleClicked.emit(1, 0)
         edit.assert_called_once_with('second')
 
+    def test_actions_and_checkbox_focus_are_visible_at_both_widths(self):
+        self.view.set_rules([rule('first', '内容')])
+        self.view.activateWindow()
+        for width in (500, 1100):
+            with self.subTest(width=width):
+                self.view.resize(width, 300)
+                self.app.processEvents()
+                cell = self.view.table.cellWidget(0, 4)
+                buttons = {button.text(): button for button in cell.findChildren(QPushButton)}
+                edit, delete = buttons['编辑'], buttons['删除']
+                self.assertEqual(edit.accessibleName(), '编辑策略 同名')
+                self.assertEqual(delete.accessibleName(), '删除策略 同名')
+                self.assertEqual(cell.layout().spacing(), 8)
+                for button in (edit, delete):
+                    self.assertTrue(cell.rect().contains(button.geometry()))
+                self.assertIn('#EAF3FF', edit.styleSheet())
+
+                checkbox = self.view.table.cellWidget(0, 1).findChild(CheckBox)
+                self.assertEqual(checkbox.accessibleName(), '启用策略 同名')
+                checkbox.clearFocus()
+                self.app.processEvents()
+                normal = checkbox.grab().toImage()
+                checkbox.setFocus(Qt.FocusReason.TabFocusReason)
+                self.app.processEvents()
+                self.assertTrue(checkbox.hasFocus())
+                self.assertNotEqual(normal, checkbox.grab().toImage())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -47,7 +47,9 @@ class BaseRuleSaveStatusTests(unittest.TestCase):
     def test_saved_but_refresh_fails_reports_saved_and_requires_check(self):
         self.service.update_base_rule.return_value = True
         self.service.list_base_rules.side_effect = RuntimeError('synthetic read failure')
-        self.edit()
+        with patch('ui.Knowledge_ui.logger.warning') as log:
+            self.edit()
+        self.assertNotIn('synthetic read failure', str(log.call_args))
         self.service.update_base_rule.assert_called_once_with(42, **self.data)
         self.service.list_base_rules.assert_called_once_with()
         self.page._show_message.assert_called_with('warning', '已保存，但列表读取失败，请刷新核对。')
@@ -69,6 +71,43 @@ class BaseRuleSaveStatusTests(unittest.TestCase):
         self.service.list_base_rules.assert_not_called()
         self.page._show_message.assert_called_once_with('warning', '保存结果未确认，请刷新核对后再操作。')
         self.assertNotIn('synthetic private content', str(log.call_args))
+
+    def assert_edit_blocked_until_explicit_refresh(self, uncertain_write):
+        rule = SimpleNamespace(id=42, section_title='示例', scenario='示例',
+                               aliases='问法', answer='已核对口径', enabled=True)
+        self.page._base_rules = [rule]
+        self.page.base_rules_table.setRowCount(1)
+        if uncertain_write:
+            self.service.update_base_rule.side_effect = [RuntimeError('synthetic'), True]
+            self.service.list_base_rules.side_effect = [[rule], [rule]]
+        else:
+            self.service.update_base_rule.return_value = True
+            self.service.list_base_rules.side_effect = [RuntimeError('synthetic'), [rule], [rule]]
+        with patch('ui.Knowledge_ui.BaseRuleEditDialog') as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.get_data.return_value = self.data
+            self.page._on_edit_base_rule(0)
+            self.assertEqual(self.service.update_base_rule.call_count, 1)
+            self.assertEqual(self.page.base_rules_table.rowCount(), 0)
+            self.assertTrue(self.page._base_rules_refresh_required)
+            reads = self.service.list_base_rules.call_count
+            self.page._on_edit_base_rule(0)
+            self.assertEqual(self.service.update_base_rule.call_count, 1)
+            self.assertEqual(dialog.call_count, 1)
+            self.assertEqual(self.service.list_base_rules.call_count, reads)
+            self.page.base_rules_refresh_btn.click()
+            self.assertFalse(self.page._base_rules_refresh_required)
+            self.assertEqual(self.page.base_rules_table.rowCount(), 1)
+            self.assertEqual(self.page.base_rules_table.item(0, 2).text(), '已核对口径')
+            self.page._on_edit_base_rule(0)
+            self.assertEqual(self.service.update_base_rule.call_count, 2)
+            self.assertEqual(dialog.call_count, 2)
+
+    def test_saved_then_failed_read_cannot_edit_stale_rule(self):
+        self.assert_edit_blocked_until_explicit_refresh(False)
+
+    def test_uncertain_write_cannot_edit_stale_rule(self):
+        self.assert_edit_blocked_until_explicit_refresh(True)
 
     def test_missing_rule_keeps_existing_warning_and_refresh(self):
         self.service.update_base_rule.return_value = False

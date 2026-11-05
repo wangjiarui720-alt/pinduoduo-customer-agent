@@ -325,3 +325,11 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 对照 `resources/onedesk_ref/images_guide_current_setup.png`，店铺信息助手的标题和店名置于浅蓝灰顶栏，保留长店名纯文本换行、六步、保存和复制。模拟预览为 `temp/setup-heading-720.png` / `1100.png`；仅对照局部视觉，未虚构平台或完成状态。
 - 知识库状态、店铺设置及复制专项 42 项通过，均使用 Mock 或临时配置；未修改数据库服务、DeepSeek/JEV、接待与平台登录。之前商品同步事务风险、场景编号歧义和接待整合失败模块仍待内容侧处理。
 - `run_regression.py --changed ui.Knowledge_ui,ui.reception_shop_setup`：28 模块、380 项通过；知识库四页签、300ms、500 行、ID 冒烟通过；交付自检 FAIL 0 / WARN 2。关联回归后补充通用规则写入异常的“结果未确认”提示，避免把可能已提交的操作误报失败或重试，同时异常日志不记录异常原文；相关专项 17 项再次通过。
+
+## 第三十轮：规则旧数据保护、长店名及策略操作区
+
+- Mock 复现通用规则写入后重读失败或写入结果不明时，旧行仍可再次编辑；现清除不可信列表、提示刷新，阻止旧行编辑直到重新读取成功。进入页面或点击刷新均可重新读取；不自动重试写入，已写入后读取失败仍显示“已保存，列表读取失败”。读取异常日志只记录异常类型。
+- 修复设置顶栏连续长店名在 720px 下的截断：以纯文本按可用宽度换行并保留原文；Mock 测试覆盖连续 W、中英文、尖括号、缩放与字体变化，保留六步、草稿和保存回调。
+- 对照 `resources/onedesk_ref/images_guide_current_strategy.png`，策略操作区采用浅蓝编辑按钮、较轻的未选框和 8px 按钮间距；保留鼠标和空格触发的规则 ID 及可见焦点。预览 `temp/strategy-actions-page-500.png` / `1100.png` 为模拟数据。复选框颜色适配当前安装的 qfluentwidgets 私有 `_borderColor` 方法，依赖升级时需重新验证；参考图不证明焦点或悬停细节一致。
+- 知识库、设置与策略页面专项 70 项通过，均使用 Mock 或临时数据；未更改数据库服务、DeepSeek/JEV、登录或接待。此前服务事务和真实平台接待仍需验收。
+- `run_regression.py --changed ui.Knowledge_ui,ui.reception_shop_setup,ui.reception_strategy_overview`：29 模块、390 项通过；知识库四页签、300ms、500 行和 ID 冒烟通过；交付自检 FAIL 0 / WARN 2。

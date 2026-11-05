@@ -2,7 +2,7 @@
 import copy
 import re
 
-from PyQt6.QtCore import Qt, QRectF
+from PyQt6.QtCore import Qt, QRect, QRectF, QEvent
 from PyQt6.QtGui import QColor, QPalette, QPainter, QPen, QFont, QPixmap
 from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
@@ -37,6 +37,40 @@ _LEGACY_STYLE_SAMPLES = {
     "耐心说明": ("温和回应，说明清楚", "您看中的是哪一款呢？可以告诉我颜色和尺码，具体库存还需要以对应规格的信息为准。"),
     "专业简洁": ("信息明确，表达利落", "请提供商品款式、颜色及尺码，以便核对对应规格的库存信息。"),
 }
+
+
+class _PlainWrapLabel(QLabel):
+    """Display the unchanged plain text, including long words, within the available width."""
+
+    _FLAGS = int(Qt.TextFlag.TextWordWrap) | int(Qt.TextFlag.TextWrapAnywhere)
+
+    def __init__(self, text, parent=None):
+        super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+
+    def heightForWidth(self, width):
+        area = QRect(0, 0, max(1, width), 1_000_000)
+        return self.fontMetrics().boundingRect(area, self._FLAGS, self.text()).height()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        required = self.heightForWidth(event.size().width())
+        if self.minimumHeight() != required:
+            self.setMinimumHeight(required)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            required = self.heightForWidth(self.width())
+            if self.minimumHeight() != required:
+                self.setMinimumHeight(required)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
+        painter.drawText(self.contentsRect(), self._FLAGS, self.text())
 
 
 class _StyleStep(QWidget):
@@ -176,16 +210,17 @@ class ReceptionShopSetupDialog(QDialog):
         outer.setContentsMargins(24, 20, 24, 20)
         heading_bar = QFrame()
         heading_bar.setObjectName("setup-heading-bar")
+        heading_policy = heading_bar.sizePolicy()
+        heading_policy.setHeightForWidth(True)
+        heading_bar.setSizePolicy(heading_policy)
         heading_layout = QVBoxLayout(heading_bar)
         heading_layout.setContentsMargins(14, 10, 14, 10)
         heading_layout.setSpacing(4)
         heading = QLabel("店铺信息助手")
         heading.setStyleSheet("font-size:20px;font-weight:600;color:#2C3E50")
         heading_layout.addWidget(heading)
-        shop = QLabel(shop_label)
+        shop = _PlainWrapLabel(shop_label)
         shop.setObjectName("setup-shop-label")
-        shop.setTextFormat(Qt.TextFormat.PlainText)
-        shop.setWordWrap(True)
         heading_layout.addWidget(shop)
         outer.addWidget(heading_bar)
         rail = QHBoxLayout()
