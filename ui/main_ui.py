@@ -218,10 +218,32 @@ class VutideTitleBar(FluentTitleBar):
         self.more_actions = {}
         shortcut_layout.addWidget(self.more_button)
         self.hBoxLayout.insertWidget(1, shortcuts, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # Right side: user profile (OneDesk style)
+        user_widget = QWidget(self)
+        user_widget.setObjectName("main-shell-user")
+        user_layout = QHBoxLayout(user_widget)
+        user_layout.setContentsMargins(0, 0, 16, 0)
+        user_layout.setSpacing(8)
+        user_avatar = QLabel(user_widget)
+        user_avatar.setFixedSize(32, 32)
+        user_avatar.setStyleSheet("""
+            background: #E8F0FF; border-radius: 16px;
+            color: #4E6EF2; font-size: 14px; font-weight: 600;
+            qproperty-alignment: AlignCenter;
+        """)
+        user_avatar.setText("客")
+        user_name = QLabel("运营团队", user_widget)
+        user_name.setStyleSheet("color: #333333; font-size: 14px; background: transparent;")
+        user_layout.addWidget(user_avatar)
+        user_layout.addWidget(user_name)
+        self.hBoxLayout.insertWidget(2, user_widget, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.setStyleSheet("""
             VutideTitleBar#main-shell-titlebar { background: #FFFFFF; border-bottom: 1px solid #E2E7EF; }
             QWidget#main-shell-brand { background: transparent; }
             QWidget#main-shell-brand QLabel { color: #173353; background: transparent; }
+            QWidget#main-shell-user { background: transparent; }
         """)
 
     def set_menu_entries(self, entries):
