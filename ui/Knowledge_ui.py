@@ -1238,15 +1238,17 @@ class KnowledgeUI(QWidget):
             self._show_message("warning", str(exc))
             return
         except Exception as exc:
-            logger.warning(f"保存通用规则失败: {type(exc).__name__}: {exc}")
-            self._show_message("error", "保存失败，请查看日志")
+            logger.warning(f"保存通用规则结果未确认: {type(exc).__name__}")
+            self._show_message("warning", "保存结果未确认，请刷新核对后再操作。")
             return
         if not updated:
             self._show_message("warning", "这条规则已不存在，请刷新后重试")
             self._refresh_base_rules_table()
             return
-        self._refresh_base_rules_table()
-        self._show_message("success", "已保存，下一条消息立即生效")
+        if self._refresh_base_rules_table():
+            self._show_message("success", "已保存")
+        else:
+            self._show_message("warning", "已保存，但列表读取失败，请刷新核对。")
 
     def _product_scene_read_error(self, kind):
         if kind == 'product':

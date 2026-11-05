@@ -1,0 +1,82 @@
+"""Base-rule save feedback; all services and rule content are synthetic."""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from PyQt6.QtWidgets import QApplication, QDialog
+from ui.Knowledge_ui import KnowledgeUI
+
+
+class BaseRuleSaveStatusTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.service = Mock()
+        self.service.get_all_shops.return_value = []
+        self.service.list_base_rules.return_value = []
+        with patch('ui.Knowledge_ui.container.get', return_value=self.service), \
+                patch('ui.Knowledge_ui.ProductSyncService'):
+            self.page = KnowledgeUI()
+        self.page._base_rules = [SimpleNamespace(id=42)]
+        self.page._show_message = Mock()
+        self.data = dict(scenario='示例', aliases='问法', answer='回答', enabled=True)
+
+    def tearDown(self):
+        self.page.close()
+        self.page.deleteLater()
+        self.app.processEvents()
+
+    def edit(self):
+        with patch('ui.Knowledge_ui.BaseRuleEditDialog') as dialog:
+            dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            dialog.return_value.get_data.return_value = self.data
+            self.page._on_edit_base_rule(0)
+
+    def test_saved_and_refreshed_reports_saved_without_delivery_promise(self):
+        self.service.update_base_rule.return_value = True
+        self.edit()
+        self.service.update_base_rule.assert_called_once_with(42, **self.data)
+        self.service.list_base_rules.assert_called_once_with()
+        self.page._show_message.assert_called_once_with('success', '已保存')
+        self.assertTrue(self.page._base_rules_loaded)
+
+    def test_saved_but_refresh_fails_reports_saved_and_requires_check(self):
+        self.service.update_base_rule.return_value = True
+        self.service.list_base_rules.side_effect = RuntimeError('synthetic read failure')
+        self.edit()
+        self.service.update_base_rule.assert_called_once_with(42, **self.data)
+        self.service.list_base_rules.assert_called_once_with()
+        self.page._show_message.assert_called_with('warning', '已保存，但列表读取失败，请刷新核对。')
+        self.assertFalse(self.page._base_rules_loaded)
+        self.assertFalse(any(call.args[0] == 'success' for call in self.page._show_message.call_args_list))
+
+    def test_validation_error_keeps_existing_feedback_and_does_not_reload(self):
+        self.service.update_base_rule.side_effect = ValueError('处理口径不能为空')
+        self.edit()
+        self.service.update_base_rule.assert_called_once_with(42, **self.data)
+        self.service.list_base_rules.assert_not_called()
+        self.page._show_message.assert_called_once_with('warning', '处理口径不能为空')
+
+    def test_uncertain_write_is_not_retried_and_does_not_log_exception_content(self):
+        self.service.update_base_rule.side_effect = RuntimeError('synthetic private content')
+        with patch('ui.Knowledge_ui.logger.warning') as log:
+            self.edit()
+        self.service.update_base_rule.assert_called_once_with(42, **self.data)
+        self.service.list_base_rules.assert_not_called()
+        self.page._show_message.assert_called_once_with('warning', '保存结果未确认，请刷新核对后再操作。')
+        self.assertNotIn('synthetic private content', str(log.call_args))
+
+    def test_missing_rule_keeps_existing_warning_and_refresh(self):
+        self.service.update_base_rule.return_value = False
+        self.edit()
+        self.service.update_base_rule.assert_called_once_with(42, **self.data)
+        self.service.list_base_rules.assert_called_once_with()
+        self.page._show_message.assert_called_once_with('warning', '这条规则已不存在，请刷新后重试')
+
+
+if __name__ == '__main__':
+    unittest.main()

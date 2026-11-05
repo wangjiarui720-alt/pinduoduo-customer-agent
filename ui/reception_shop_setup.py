@@ -160,6 +160,7 @@ class ReceptionShopSetupDialog(QDialog):
         apply_reception_palette(self)
         self.setStyleSheet(self.styleSheet() + """
             QDialog#shopSetupWizard {background:#F5F7FA;color:#2C3E50;}
+            QFrame#setup-heading-bar {background:#EDF3FC;border:0;border-radius:4px;}
             QLabel {color:#2C3E50;font-size:14px;background:transparent;}
             QScrollArea, QWidget#setupPage {background:#FFFFFF;}
             QLineEdit,QPlainTextEdit,QComboBox {font-size:14px;}
@@ -173,13 +174,20 @@ class ReceptionShopSetupDialog(QDialog):
         """)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 20, 24, 20)
+        heading_bar = QFrame()
+        heading_bar.setObjectName("setup-heading-bar")
+        heading_layout = QVBoxLayout(heading_bar)
+        heading_layout.setContentsMargins(14, 10, 14, 10)
+        heading_layout.setSpacing(4)
         heading = QLabel("店铺信息助手")
         heading.setStyleSheet("font-size:20px;font-weight:600;color:#2C3E50")
-        outer.addWidget(heading)
+        heading_layout.addWidget(heading)
         shop = QLabel(shop_label)
+        shop.setObjectName("setup-shop-label")
         shop.setTextFormat(Qt.TextFormat.PlainText)
         shop.setWordWrap(True)
-        outer.addWidget(shop)
+        heading_layout.addWidget(shop)
+        outer.addWidget(heading_bar)
         rail = QHBoxLayout()
         rail.setSpacing(0)
         self.step_buttons = []
