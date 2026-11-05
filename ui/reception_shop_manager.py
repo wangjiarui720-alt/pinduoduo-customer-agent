@@ -174,7 +174,7 @@ class ReceptionShopManagerUI(QFrame):
             name: QIcon(str(get_resource_path(f"resources/onedesk_ref/images_{name}.png")))
             for name in ("douyin", "pinduoduo")
         }
-        self.table.setHorizontalHeaderLabels(["", "店铺名称", "隶属客服", "自动回复", "自动回复策略", "AI自动回复", "在线状态", "操作"])
+        self.table.setHorizontalHeaderLabels(["平台", "店铺名称", "隶属客服", "自动回复", "自动回复策略", "AI自动回复", "在线状态", "操作"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -201,7 +201,9 @@ class ReceptionShopManagerUI(QFrame):
         self.table.setColumnWidth(1, 200)
         # The selection checkbox remains combined with the 100px platform
         # column for now. Other widths follow the original resource grid.
-        for column, width in ((0, 140), (2, 100), (3, 70), (4, 120), (5, 80), (6, 80), (7, 120)):
+        # Leave room for the dot and full “账号不匹配” status; narrower panes
+        # retain the table's existing horizontal scrollbar.
+        for column, width in ((0, 140), (2, 100), (3, 70), (4, 120), (5, 80), (6, 120), (7, 120)):
             self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(column, width)
         self.table.itemSelectionChanged.connect(self._selection_changed)
@@ -420,15 +422,53 @@ class ReceptionShopManagerUI(QFrame):
             if callable(display):
                 preserve = host._preserve_delivery_status(status)
                 preference = display(sid, preference, preserve=preserve)
-            if session.get("platform") == "pinduoduo":
-                proof = fleet.pdd.backend_session_binding(sid)
-                if isinstance(proof, dict) and proof.get("identity_verified") is True:
-                    verification = "原消息引擎账号已核验"
+        account_status = self._account_status(session)
+        if account == "verified" and account_status != "已登录":
+            verification = "历史状态：当前账号已核验（页面待核验）"
+        elif (session.get("platform") == "pinduoduo" and account_status == "已登录"
+                and (account != "verified" or state != "ready" or route != "chat_url")):
+            # Native flags have verified the full backend-to-embedded binding.
+            verification = "原消息引擎账号已核验"
         ai = "开启（偏好）" if session.get("ai_enabled") is True else "关闭（偏好）"
         return (sid, str(session.get("platform_name") or session.get("platform") or ""),
                 str(session.get("display_name") or "") + (f"\n本地ID：{self._local_ids[sid]}" if sid in self._local_ids else ""), str(session.get("user_id") or "尚未核验"),
                 preference if fleet is not None else "未运行", "查看回复策略", ai,
-                page + " · " + verification, "双击进入接待")
+                page + " · " + verification + " · " + account_status, "双击进入接待")
+
+    def _account_status(self, session):
+        """Show login evidence separately from automatic reception readiness."""
+        sid = session.get("session_id")
+        host = self.native_reception
+        # A valid backend account does not resolve a different account open
+        # in the visible browser, so never hide a known mismatch with green.
+        if getattr(host, "account_states", {}).get(sid) == "mismatch":
+            return "账号不匹配"
+        flags_fn = getattr(host, "_session_flags", None)
+        try:
+            flags = flags_fn(session) if callable(flags_fn) else None
+            if isinstance(flags, dict) and flags.get("verified") is True:
+                return "已登录"
+            if callable(flags_fn) and (not isinstance(flags, dict) or flags.get("verified") is not False):
+                return "待核验"
+            if not callable(flags_fn):
+                browser = getattr(host, "browsers", {}).get(sid)
+                page_state = getattr(host, "page_states", {}).get(sid, ("", ""))[0]
+                if (session.get("identity_verified") is True
+                        and getattr(host, "account_states", {}).get(sid) == "verified"
+                        and page_state == "ready"
+                        and getattr(browser, "current_route_kind", "") == "chat_url"
+                        and isinstance(getattr(browser, "session", None), dict)
+                        and all(session.get(key) and browser.session.get(key) == session.get(key)
+                                for key in ("session_id", "platform", "shop_id", "user_id"))):
+                    return "已登录"
+        except Exception:
+            # Unknown evidence is not an expired login.
+            return "待核验"
+        browser = getattr(host, "browsers", {}).get(sid)
+        page_state = getattr(host, "page_states", {}).get(sid, ("", ""))[0]
+        if page_state == "ready" and getattr(browser, "current_route_kind", "") == "login":
+            return "未登录"
+        return "待核验"
 
     def settings_selected(self):
         session = self._target()
@@ -497,7 +537,7 @@ class ReceptionShopManagerUI(QFrame):
         if session is None:
             # A store may disappear between the list read and control binding.
             # Keep the remaining snapshot readable; do not bind stale actions.
-            for column in (1, 3, 4, 5, 7):
+            for column in (1, 3, 4, 5, 6, 7):
                 self.table.removeCellWidget(row, column)
             return
         fleet = getattr(self.native_reception, "fleet", None)
@@ -508,7 +548,7 @@ class ReceptionShopManagerUI(QFrame):
         platform_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         # Preserve searchable/accessibility text without painting it underneath
         # the embedded controls, whose backgrounds can be transparent.
-        for column in (1, 3, 4, 5, 7):
+        for column in (1, 3, 4, 5, 6, 7):
             self.table.item(row, column).setForeground(QColor(Qt.GlobalColor.transparent))
         name_box = QWidget()
         name_layout = QVBoxLayout(name_box)
@@ -581,15 +621,24 @@ class ReceptionShopManagerUI(QFrame):
         strategy_layout.setContentsMargins(0, 4, 0, 4)
         strategy_layout.addWidget(strategy, 0, Qt.AlignmentFlag.AlignCenter)
         self.table.setCellWidget(row, 4, strategy_box)
-        # Online status: green/gray dot + label
-        is_online = state.get("ready") is True
+        # Login evidence is independent of the auto-reception running switch.
+        account_status = self.table.item(row, 6).text().rsplit(" · ", 1)[-1]
+        if account_status not in {"已登录", "未登录", "待核验", "账号不匹配"}:
+            account_status = "待核验"
+        is_online = account_status == "已登录"
         status_box = QWidget()
         status_layout = QHBoxLayout(status_box)
         status_layout.setContentsMargins(8, 0, 8, 0)
         status_layout.setSpacing(6)
         dot = QLabel("●")
-        dot.setStyleSheet(f"color: #52C41A; font-size: 12px; " if is_online else f"color: #BFBFBF; font-size: 12px;")
-        status_text = QLabel("在线" if is_online else "未登录")
+        dot_color = "#52C41A" if is_online else "#D58A27" if account_status in {"待核验", "账号不匹配"} else "#BFBFBF"
+        dot.setStyleSheet(f"color: {dot_color}; font-size: 12px;")
+        status_text = QLabel(account_status)
+        details = self.table.item(row, 6).text()
+        status_box.setAccessibleName(details)
+        status_box.setToolTip(details)
+        status_text.setAccessibleName(details)
+        status_text.setToolTip(details)
         status_text.setStyleSheet("font-size: 13px; color: #333333;" if is_online else "font-size: 13px; color: #999999;")
         status_layout.addWidget(dot)
         status_layout.addWidget(status_text)

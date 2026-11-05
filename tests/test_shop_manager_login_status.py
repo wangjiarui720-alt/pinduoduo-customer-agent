@@ -1,0 +1,153 @@
+"""Shop login display must not depend on automatic reception being enabled."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QLabel
+
+from core.embedded_sessions import EmbeddedSessionRegistry
+from tests.test_reception_shop_manager import FakeNativeHost
+from ui.reception_shop_manager import ReceptionShopManagerUI
+
+
+class ShopManagerLoginStatusTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
+        self.session = self.registry.create("pinduoduo", "Synthetic store")
+        self.sid = self.session["session_id"]
+        self.registry.bind_verified_identity(self.sid, {
+            "success": True, "platform": "pinduoduo", "shop_id": "shop-A", "user_id": "user-A"})
+        self.host = FakeNativeHost(self.registry)
+        self.host.open_session(self.sid)
+        self.host.account_states[self.sid] = "verified"
+        self.host._session_flags = Mock(return_value={"verified": True})
+        self.host._fleet_store_text = lambda _state: "自动接待未运行"
+        self.host.fleet = Mock()
+        self.host.fleet.store_metadata.return_value = {"ready": False, "enabled": False}
+        self.host.fleet.metadata.return_value = {"ready": 0, "preparing": 0}
+        self.host.fleet.pdd.backend_session_binding.return_value = {"identity_verified": True}
+        self.before = self.registry.path.read_bytes()
+        self.ui = ReceptionShopManagerUI(self.host)
+
+    def tearDown(self):
+        self.ui.close()
+        self.ui.deleteLater()
+        self.app.processEvents()
+        self.folder.cleanup()
+
+    def displayed(self):
+        box = self.ui.table.cellWidget(0, 6)
+        labels = box.findChildren(QLabel)
+        return labels[-1].text(), box
+
+    def test_verified_login_is_visible_even_when_reception_is_stopped(self):
+        text, box = self.displayed()
+        self.assertEqual(text, "已登录")
+        item = self.ui.table.item(0, 6)
+        self.assertIn("当前账号已核验", item.text())
+        self.assertEqual(item.foreground().color().alpha(), 0)
+        self.assertEqual(box.toolTip(), item.text())
+        self.assertEqual(box.accessibleName(), item.text())
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+        self.host.fleet.set_enabled.assert_not_called()
+
+    def test_unknown_or_login_page_is_not_mislabeled_by_ready_flag(self):
+        self.host._session_flags.return_value = {"verified": False}
+        self.host.fleet.store_metadata.return_value = {"ready": True, "enabled": True}
+        self.ui.refresh_sessions()
+        self.assertEqual(self.displayed()[0], "待核验")
+        self.assertIn("页面待核验", self.ui.table.item(0, 6).text())
+        self.host.browsers[self.sid].current_route_kind = "login"
+        self.ui.refresh_sessions()
+        self.assertEqual(self.displayed()[0], "未登录")
+        self.host.account_states[self.sid] = "mismatch"
+        self.ui.refresh_sessions()
+        self.assertEqual(self.displayed()[0], "账号不匹配")
+
+    def test_status_updates_preserve_selected_shop_and_do_not_trust_partial_backend(self):
+        self.host.account_states[self.sid] = "unverified"
+        self.host._session_flags.return_value = {"verified": False}
+        self.ui.refresh_sessions()
+        self.ui.table.selectRow(0)
+        self.assertNotIn("原消息引擎账号已核验", self.ui.table.item(0, 6).text())
+        self.host._session_flags.return_value = {"verified": True}
+        self.ui.refresh_sessions()
+        self.assertEqual(self.displayed()[0], "已登录")
+        self.assertEqual(self.ui._selected_sid(), self.sid)
+        self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole), self.sid)
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+
+    def test_visible_account_mismatch_overrides_verified_backend(self):
+        self.host._session_flags.return_value = {"verified": True}
+        self.host.account_states[self.sid] = "mismatch"
+        self.ui.refresh_sessions()
+        self.assertEqual(self.displayed()[0], "账号不匹配")
+        self.assertIn("账号不匹配", self.ui.table.item(0, 6).text())
+
+    def test_mismatch_status_is_fully_visible_at_narrow_and_wide_widths(self):
+        self.host.account_states[self.sid] = "mismatch"
+        self.ui.show()
+        self.ui.refresh_sessions()
+        for width in (480, 1350):
+            with self.subTest(width=width):
+                self.ui.resize(width, 450)
+                self.app.processEvents()
+                label = self.ui.table.cellWidget(0, 6).findChildren(QLabel)[-1]
+                self.assertEqual(label.text(), "账号不匹配")
+                self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
+                self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole), self.sid)
+                self.assertTrue(self.ui.table.item(0, 0).flags() & Qt.ItemFlag.ItemIsUserCheckable)
+                if width == 480:
+                    self.assertGreater(self.ui.table.horizontalScrollBar().maximum(), 0)
+
+    def test_failed_identity_probe_is_unknown_not_logged_out(self):
+        self.host.browsers[self.sid].current_route_kind = "login"
+        self.host._session_flags.side_effect = RuntimeError("offline")
+        self.ui.refresh_sessions()
+        self.assertEqual(self.displayed()[0], "待核验")
+        self.host._session_flags.side_effect = None
+        for value in (None, {}, {"verified": None}):
+            self.host._session_flags.return_value = value
+            self.ui.refresh_sessions()
+            self.assertEqual(self.displayed()[0], "待核验")
+
+    def test_status_refresh_preserves_selection_and_scroll(self):
+        for number in range(18):
+            self.registry.create("douyin", f"Synthetic {number}")
+        self.ui.resize(1000, 360)
+        self.ui.show()
+        self.ui.refresh_sessions()
+        self.app.processEvents()
+        row = next(i for i in range(self.ui.table.rowCount())
+                   if self.ui.table.item(i, 0).data(Qt.ItemDataRole.UserRole) == self.sid)
+        self.ui.table.selectRow(row)
+        scroll = self.ui.table.verticalScrollBar()
+        self.assertGreater(scroll.maximum(), 0)
+        scroll.setValue(scroll.maximum() // 2)
+        before = scroll.value()
+        self.host._session_flags.return_value = {"verified": False}
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui._selected_sid(), self.sid)
+        self.assertEqual(scroll.value(), before)
+
+    def test_platform_header_keeps_checkbox_and_identity_on_narrow_page(self):
+        self.ui.resize(480, 360)
+        self.ui.show()
+        self.app.processEvents()
+        self.assertEqual(self.ui.table.horizontalHeaderItem(0).text(), "平台")
+        platform = self.ui.table.item(0, 0)
+        self.assertEqual(platform.data(Qt.ItemDataRole.UserRole), self.sid)
+        self.assertTrue(platform.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+
+
+if __name__ == "__main__":
+    unittest.main()

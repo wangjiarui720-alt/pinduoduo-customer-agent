@@ -2182,26 +2182,38 @@ class NativeReceptionUI(QFrame):
     def _session_flags(self, session):
         """Use current page evidence; saved profiles alone never count as online."""
         sid = session["session_id"]
-        # 优先用 registry 里的 identity_verified 状态
-        if session.get("identity_verified") is True:
-            verified = True
-        else:
-            verified = False
-        if self.fleet is not None and session.get("platform") == "pinduoduo":
-            state = self.fleet.store_metadata(sid)
-            proof = self.fleet.pdd.backend_session_binding(sid)
-            backend_verified = isinstance(proof, dict) and proof.get("identity_verified") is True
-            browser_verified = (session.get("identity_verified") is True
-                and self.account_states.get(sid) == "verified"
-                and self.page_states.get(sid, ("", ""))[0] == "ready")
-            verified = backend_verified or browser_verified or verified
-            return {"all": True, "verified": verified, "pending": not verified,
-                    "duty": state.get("enabled") is True and state.get("ready") is True,
-                    "observing": False, "login_required": False}
         state = self.page_states.get(sid, ("", ""))[0]
         route = getattr(self.browsers.get(sid), "current_route_kind", "other")
-        verified = verified or (state == "ready" and route == "chat_url"
-                    and self.account_states.get(sid) == "verified")
+        browser_verified = (session.get("identity_verified") is True
+            and self.account_states.get(sid) == "verified"
+            and state == "ready" and route == "chat_url")
+        if self.fleet is not None and session.get("platform") == "pinduoduo":
+            try:
+                state = self.fleet.store_metadata(sid)
+                if not isinstance(state, dict):
+                    state = {}
+            except Exception:
+                state = {}
+            try:
+                proof = self.fleet.pdd.backend_session_binding(sid)
+            except Exception:
+                proof = None
+            reference = session.get("legacy_account")
+            backend_verified = (isinstance(proof, dict) and isinstance(reference, dict)
+                and proof.get("identity_verified") is True
+                and proof.get("session_id") == sid and proof.get("platform") == "pinduoduo"
+                and reference.get("channel_name") == "pinduoduo"
+                and all(isinstance(proof.get(key), str) and proof[key]
+                        and str(reference.get(key) or "") == proof[key] for key in ("shop_id", "user_id"))
+                and (session.get("identity_verified") is not True
+                     or all(session.get(key) == proof[key] for key in ("shop_id", "user_id"))))
+            # A separate valid backend must not hide a known mismatch in the
+            # currently open browser account in the sidebar.
+            verified = (backend_verified or browser_verified) and self.account_states.get(sid) != "mismatch"
+            return {"all": True, "verified": verified, "pending": not verified,
+                    "duty": verified and state.get("enabled") is True and state.get("ready") is True,
+                    "observing": False, "login_required": not verified and route == "login"}
+        verified = browser_verified
         duty = observing = False
         if verified and self.auto_controller:
             try:
@@ -2785,7 +2797,9 @@ class NativeReceptionUI(QFrame):
                         status_text = "加载中"
                     elif state == "ready":
                         if route == "login":
-                            status_text = "待扫码登录"
+                            status_text = ("后台账号已核验 · 接待页待登录"
+                                if session["platform"] == "pinduoduo"
+                                and flags[session["session_id"]]["verified"] else "待扫码登录")
                         elif route == "chat_url" and self.account_states.get(session["session_id"]) == "verified":
                             status_text = "接待页面 · 账号已核验"
                         elif route == "chat_url":

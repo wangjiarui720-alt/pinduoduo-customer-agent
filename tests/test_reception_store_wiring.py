@@ -139,6 +139,8 @@ class ReceptionStoreWiringTests(unittest.TestCase):
         self.assertTrue(self.registry.get(self.sid)["auto_reply_enabled"])
 
     def test_toggle_routes_once_and_duty_waits_for_actual_source_baseline(self):
+        self.registry.bind_verified_identity(self.sid, {"success": True, "platform": "douyin",
+            "shop_id": "synthetic-shop", "user_id": "synthetic-operator"})
         self.ready()
         self.ui._auto_reply_toggled(True)
         self.assertEqual([c for c in self.calls if c[0] == "runtime"], [("runtime", self.sid, True)])

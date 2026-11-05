@@ -710,16 +710,20 @@ class NativeReceptionTests(unittest.TestCase):
 
     def test_verified_read_only_observer_is_not_counted_as_automatic_duty(self):
         sid = self.b["session_id"]
+        self.registry.bind_verified_identity(sid, {"success": True, "platform": "douyin",
+            "shop_id": "synthetic-shop", "user_id": "synthetic-operator"})
         self.ui.open_session(sid)
         self.ui.browsers[sid].current_route_kind = "chat_url"
         self.ui.account_states[sid] = "verified"
         self.registry.set_reply_policy(sid, ai_enabled=True, auto_reply_enabled=True)
-        self.ui.auto_controller.set_enabled(sid, True)
-        self.ui.session_filter.setCurrentIndex(1)
-        self.ui.refresh_sessions()
-        self.assertEqual(self.ui.session_filter.tabText(1), "已登录 1")
-        self.assertEqual(self.ui.session_filter.tabText(0), "值班中 0")
-        self.assertIn("只读观察中", self.ui.shop_list.currentItem().data(Qt.ItemDataRole.AccessibleTextRole))
+        with patch.object(self.ui.auto_controller, "capability", return_value={
+                "mode": "read_only", "can_observe": True, "can_send": False}):
+            self.ui.auto_controller.set_enabled(sid, True)
+            self.ui.session_filter.setCurrentIndex(1)
+            self.ui.refresh_sessions()
+            self.assertEqual(self.ui.session_filter.tabText(1), "已登录 1")
+            self.assertEqual(self.ui.session_filter.tabText(0), "值班中 0")
+            self.assertIn("只读观察中", self.ui.shop_list.currentItem().data(Qt.ItemDataRole.AccessibleTextRole))
 
     def test_armed_fixed_rule_engine_is_duty_even_with_ai_generation_off(self):
         import copy
