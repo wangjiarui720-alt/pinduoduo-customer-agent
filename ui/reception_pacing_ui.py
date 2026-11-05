@@ -11,9 +11,9 @@ Two independent groups live here:
 Both are fail-closed. A group that cannot be read keeps its conservative
 behaviour and tells the operator instead of silently switching protection off.
 """
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QEvent
 from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QComboBox,
-                             QSpinBox, QPlainTextEdit, QScrollArea, QWidget, QLayout, QPushButton, QLabel)
+                             QSpinBox, QPlainTextEdit, QScrollArea, QWidget, QLayout, QPushButton, QLabel, QSizePolicy)
 from qfluentwidgets import (SubtitleLabel, CaptionLabel, CheckBox, PrimaryPushButton,
                             InfoBar, InfoBarPosition)
 
@@ -22,6 +22,46 @@ from core.reception_reply_timing import (DEFAULT_TIMING, MAX_DELAY_SECONDS, MAX_
                                          MAX_HUMAN_WAIT_SECONDS, MAX_TIMEOUT_SECONDS,
                                          MIN_HUMAN_WAIT_SECONDS, MIN_TIMEOUT_SECONDS,
                                          ReceptionReplyTimingStore, ReceptionReplyTimingError)
+
+
+class WrappedCheckBox(CheckBox):
+    """Keep the native checkbox and its full wording visible on narrow pages."""
+
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self._full_text = text
+        self.setText(text)
+        self.setAccessibleName(text)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._wrap_text(event.size().width())
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange and hasattr(self, '_full_text'):
+            self._wrap_text(self.width())
+
+    def _wrap_text(self, width):
+        if not hasattr(self, '_full_text'):
+            return
+        available = max(1, width - 30)
+        lines, line = [], ''
+        for char in self._full_text:
+            if line and self.fontMetrics().horizontalAdvance(line + char) > available:
+                if char in '，。、；：！？）》】」' and len(line) > 1:
+                    lines.append(line[:-1])
+                    line = line[-1] + char
+                    continue
+                lines.append(line)
+                line = ''
+            line += char
+        lines.append(line)
+        wrapped = '\n'.join(lines)
+        if super().text() != wrapped:
+            self.setText(wrapped)
+            self.updateGeometry()
 
 
 class ReceptionPacingUI(QFrame):
@@ -103,7 +143,7 @@ class ReceptionPacingUI(QFrame):
         self.shop_combo = QComboBox()
         self.shop_combo.setMaximumWidth(340)
         form.addRow("店铺", self.shop_combo)
-        self.enabled_check = CheckBox("启用节奏控制（人工优先等待 + 拟人延时）")
+        self.enabled_check = WrappedCheckBox("启用节奏控制（人工优先等待 + 拟人延时）")
         form.addRow("节奏控制", self.enabled_check)
         self.human_wait = QSpinBox()
         self.human_wait.setMaximumWidth(160)
@@ -130,7 +170,7 @@ class ReceptionPacingUI(QFrame):
         self._delays_wide = None
         self._arrange_delays()
         form.addRow(delays)
-        self.fallback_check = CheckBox("未答超时后发送兜底回复（每条消息最多一次）")
+        self.fallback_check = WrappedCheckBox("未答超时后发送兜底回复（每条消息最多一次）")
         form.addRow("超时兜底", self.fallback_check)
         self.fallback_seconds = QSpinBox()
         self.fallback_seconds.setMaximumWidth(160)
@@ -145,16 +185,21 @@ class ReceptionPacingUI(QFrame):
 
         self.status = CaptionLabel("")
         self.status.setWordWrap(True)
-        footer = QHBoxLayout()
+        footer = QGridLayout()
+        self._footer_layout = footer
+        self._footer_wide = None
         footer.setContentsMargins(24, 8, 24, 12)
-        footer.addWidget(self.status, 1)
+        footer.setHorizontalSpacing(6)
+        footer.setVerticalSpacing(8)
+        footer.setColumnStretch(0, 1)
         self.reload_button = QPushButton("重读（放弃修改）")
         self.reload_button.setToolTip("重新读取配置会丢弃本页未保存的修改")
         self.reload_button.clicked.connect(self._discard_and_reload)
-        footer.addWidget(self.reload_button)
         self.save_button = PrimaryPushButton("保存设置")
+        self.save_button.setMinimumSize(120, 40)
+        self.reload_button.setMinimumHeight(40)
         self.save_button.clicked.connect(self.save)
-        footer.addWidget(self.save_button)
+        self._arrange_footer()
         outer.addLayout(footer)
         self.shop_combo.currentIndexChanged.connect(self._shop_changed)
         root.addStretch(1)
@@ -178,9 +223,24 @@ class ReceptionPacingUI(QFrame):
         grid.addWidget(self.followup_delay, 0 if wide else 1, 3 if wide else 1)
         grid.setColumnStretch(4, 1)
 
+    def _arrange_footer(self):
+        if not hasattr(self, '_footer_layout') or not hasattr(self, 'save_button'):
+            return
+        wide = self.width() >= 600
+        if wide == self._footer_wide:
+            return
+        self._footer_wide = wide
+        footer = self._footer_layout
+        for widget in (self.status, self.reload_button, self.save_button):
+            footer.removeWidget(widget)
+        footer.addWidget(self.status, 0, 0, 1, 1 if wide else 3)
+        footer.addWidget(self.reload_button, 0 if wide else 1, 1)
+        footer.addWidget(self.save_button, 0 if wide else 1, 2)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._arrange_delays()
+        self._arrange_footer()
 
     # ---- shops -----------------------------------------------------------
     def _load_shops(self):

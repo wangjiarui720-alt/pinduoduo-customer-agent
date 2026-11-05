@@ -595,24 +595,26 @@ class ReceptionShopSetupDialog(QDialog):
     def save(self):
         if self.pages.currentIndex() != 5:
             return False
+        self.failure_detail = ""
         try:
             profile = self.values()
             saved = self.save_callback(profile, self.style_combo.currentText())
         except Exception:
             saved = False
         if not saved:
-            self.status.setText("保存未完成，请核对店铺身份和字段。当前填写内容仍保留。")
+            self.status.setText(self.failure_detail or "保存未完成，请核对店铺身份和字段。当前填写内容仍保留。")
             return False
         self.accept()
         return True
 
     def copy_settings(self):
+        self.failure_detail = ""
         try:
             if self.values() != self.profile or self.style_combo.currentText() != self.initial_style:
                 self.status.setText("请先保存本次修改，再从店铺 AI 配置页复制基础配置。")
                 return False
             if not callable(self.copy_callback) or self.copy_callback() is not True:
-                self.status.setText("请先保存本店六步配置，并核对目标店铺后再复制。")
+                self.status.setText(self.failure_detail or "请先保存本店六步配置，并核对目标店铺后再复制。")
                 return False
         except Exception:
             self.status.setText("复制入口暂不可用；当前填写内容保留。")

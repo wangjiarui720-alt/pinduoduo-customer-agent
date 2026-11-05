@@ -460,21 +460,33 @@ class ReceptionShopSettingsUI(QFrame):
         if self._load_failed or self._selected_scope in self._conflicts or self._selected_scope not in self._verified_scopes():
             raise ReceptionShopSettingsError("请先选择已核验店铺")
         scope = self._selected_scope
+        original_saved = copy.deepcopy(self._saved.get(scope))
+        original_fields = copy.deepcopy(self._fields())
+
+        def wizard_is_current():
+            if (self._load_failed or self._selected_scope != scope or scope in self._conflicts
+                    or self._saved.get(scope) != original_saved or self._fields() != original_fields):
+                message = "店铺配置或选择已变化，请保留当前填写内容，关闭后重新打开并核对。"
+                self.status_label.setText(message)
+                dialog.failure_detail = message
+                return False
+            return True
 
         def save(profile, style):
-            if self._selected_scope != scope:
+            if not wizard_is_current():
                 return False
             values = self._fields()
             values.update(service_profile=profile, reply_style=style)
             return self._save_values(values)
 
         def copy_basic():
-            if self._selected_scope != scope:
+            if not wizard_is_current():
                 return False
             return self.open_basic_copy_dialog()
 
-        return ReceptionShopSetupDialog(self.shop_combo.currentText(), self._fields(), save, self,
-                                        copy_callback=copy_basic)
+        dialog = ReceptionShopSetupDialog(self.shop_combo.currentText(), original_fields, save, self,
+                                           copy_callback=copy_basic)
+        return dialog
 
     def open_setup_wizard(self):
         try:
