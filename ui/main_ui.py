@@ -167,7 +167,8 @@ class VutideTitleBar(FluentTitleBar):
                 background-color: transparent;
                 color: #42536C;
                 border: none;
-                border-radius: 4px;
+                border-bottom: 3px solid transparent;
+                border-radius: 0;
                 padding: 6px 16px;
                 outline: none;
             }
@@ -183,15 +184,21 @@ class VutideTitleBar(FluentTitleBar):
                 color: #98A2B3;
                 background-color: transparent;
             }
+            QPushButton[shellActive="true"] {
+                background-color: #ECF5FF;
+                color: #4E6EF2;
+                border-bottom: 3px solid #4E6EF2;
+                font-weight: 600;
+            }
         """
         for key, text in (("settings", "通用设置"), ("ai_management", "AI配置"), ("help", "使用说明书"), ("contact", "联系客服")):
-            button = PushButton(text, shortcuts)
+            button = QPushButton(text, shortcuts)
             button.setObjectName("shell-shortcut-" + key)
             font = preferred_font(10)
             font.setPixelSize(14)
             button.setFont(font)
             button.setStyleSheet(button_style)
-            button.setFixedHeight(38)
+            button.setFixedHeight(75)
             button.setMinimumWidth(88)
             button.setFlat(True)
             button.setEnabled(False)
@@ -230,6 +237,16 @@ class VutideTitleBar(FluentTitleBar):
         for button in self.shortcut_buttons.values():
             button.setEnabled(True)
         self.more_button.setEnabled(bool(self.more_actions))
+
+    def set_active_section(self, section):
+        """Reflect the selected page without emitting clicks or changing routes."""
+        for key, button in self.shortcut_buttons.items():
+            active = key == section
+            if button.property("shellActive") != active:
+                button.setProperty("shellActive", active)
+                button.style().unpolish(button)
+                button.style().polish(button)
+                button.update()
 
 
 class MainWindow(FluentWindow):
@@ -475,14 +492,10 @@ class MainWindow(FluentWindow):
         routes = [
             (reception, "dashboard", "客户接待", "客户接待"),
             (self.reception_shop_manager_view, "shop", "店铺管理", "统一管理当前接待店铺"),
-            (self.customer_workspace_view, "record", "AI记录", "AI辅助记录"),
             (self.reception_strategy_editor_view, "sliders", "回复策略", "按店铺与关键词匹配的回复规则"),
             (self.reception_shop_settings_view, "chat", "AI配置", "按已核验店铺配置 AI 回复要求与事实"),
             (self.auto_reply_policy_view, "sliders", "回复范围", "全局自动回复范围"),
             (self.reception_pacing_view, "sliders", "回复节奏", "高风险转人工、等待延时与未答超时兜底"),
-            (self.review_recovery_view, "star", "评价恢复", "评价恢复"),
-            (self.compensation_policy_view, "gift", "补偿策略", "补偿策略"),
-            (self.keyword_manager_view, "tag", "关键词", "关键词管理"),
             (self.knowledge_view, "book", "知识库", "知识库"),
             (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
             (self.reception_help_view, "book", "使用说明", "使用说明书：店铺接入与日常接待"),
@@ -493,6 +506,11 @@ class MainWindow(FluentWindow):
                 item = self.addSubInterface(view, solid_nav_icon(icon), label, NavigationItemPosition.SCROLL)
                 item.setToolTip(tooltip)
                 menu_entries.append((view.objectName(), label, lambda page=view: self.switchTo(page)))
+        # Register these after reception so they cannot become the startup page.
+        # Internal callers can still open them without exposing old menu items.
+        for page in (self.customer_workspace_view, self.review_recovery_view,
+                     self.compensation_policy_view, self.keyword_manager_view):
+            self.stackedWidget.addWidget(page)
         self.addSubInterface(self.settingInterface, solid_nav_icon("gear"), "设置", NavigationItemPosition.BOTTOM)
         navigation.addItem(
             routeKey="contact_us", icon=solid_nav_icon("contact"), text="联系我们",
@@ -534,6 +552,12 @@ class MainWindow(FluentWindow):
         reception = getattr(self, "native_reception_view", None)
         reception_selected = reception is not None and self.stackedWidget.currentWidget() is reception
         self.navigationInterface.setVisible(reception is not None and not reception_selected)
+        current = self.stackedWidget.currentWidget()
+        section = None
+        if reception is not None and not reception_selected and current is not getattr(self, "_startup_page", None):
+            section = ("settings" if current is self.settingInterface else
+                       "help" if current is self.reception_help_view else "ai_management")
+        self.titleBar.set_active_section(section)
         heading = getattr(self, "configuration_heading", None)
         if heading is not None:
             current = self.stackedWidget.currentWidget()

@@ -1,8 +1,8 @@
 """Shop management for the one existing native reception host."""
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal, QSize
+from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLayout, QScrollArea,
     QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QComboBox, QCheckBox, QWidget, QMessageBox, QApplication, QSizePolicy,
@@ -77,6 +77,16 @@ class ReceptionShopManagerUI(QFrame):
         root = QVBoxLayout(self)
         from ui.reception_visual import apply_reception_palette
         apply_reception_palette(self)
+        self.setStyleSheet(self.styleSheet() + """
+            QPushButton#shop-search, QPushButton#shop-add {
+                background:#4E6EF2; border:1px solid #4E6EF2; color:white;
+            }
+            QPushButton#shop-search:hover, QPushButton#shop-add:hover { background:#3A54CC; }
+            QPushButton#shop-delete { background:white; border:1px solid #F5222D; color:#F5222D; }
+            QPushButton#shop-delete:hover { background:#FFF1F0; }
+            QPushButton#shop-search:disabled, QPushButton#shop-add:disabled,
+            QPushButton#shop-delete:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
+        """)
         # ShopManageControl BAML: filter margin 24,20,24,12; card padding 16,
         # radius 8; controls 13 logical pixels and minimum height 32.
         root.setContentsMargins(24, 20, 24, 20)
@@ -121,6 +131,7 @@ class ReceptionShopManagerUI(QFrame):
         self.platform_filter.currentIndexChanged.connect(self.refresh_sessions)
         self.status_filter.currentIndexChanged.connect(self.refresh_sessions)
         self.refresh_button = QPushButton("搜索")
+        self.refresh_button.setObjectName("shop-search")
         self.refresh_button.setMinimumHeight(32)
         self.refresh_button.clicked.connect(self.refresh_sessions)
         toolbar.addSpacing(8)
@@ -137,9 +148,11 @@ class ReceptionShopManagerUI(QFrame):
         self.select_all_check.clicked.connect(self._check_visible)
         batch.addWidget(self.select_all_check)
         self.add_button = QPushButton("新增")
+        self.add_button.setObjectName("shop-add")
         self.add_button.clicked.connect(self._add_shop)
         batch.addWidget(self.add_button)
         self.delete_button = QPushButton("删除")
+        self.delete_button.setObjectName("shop-delete")
         self.delete_button.clicked.connect(self.delete_checked)
         batch.addWidget(self.delete_button)
         batch.addStretch(1)
@@ -154,14 +167,33 @@ class ReceptionShopManagerUI(QFrame):
             button.setStyleSheet("font-size:13px; padding:0 12px;")
         root.addWidget(self.batch_scroll)
         self.table = QTableWidget(0, 8)
-        self.table.setHorizontalHeaderLabels(["平台", "店铺名称", "隶属客服", "自动回复", "自动回复策略", "AI自动回复", "在线状态", "操作"])
+        self.table.setIconSize(QSize(20, 20))
+        self.table.setShowGrid(False)
+        from utils.runtime_path import get_resource_path
+        self._platform_icons = {
+            name: QIcon(str(get_resource_path(f"resources/onedesk_ref/images_{name}.png")))
+            for name in ("douyin", "pinduoduo")
+        }
+        self.table.setHorizontalHeaderLabels(["", "店铺名称", "隶属客服", "自动回复", "自动回复策略", "AI自动回复", "在线状态", "操作"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(68)
-        self.table.setAlternatingRowColors(True)
+        self.table.setAlternatingRowColors(False)
+        # OneDesk-style light blue header
+        self.table.horizontalHeader().setStyleSheet("""
+            QHeaderView::section {
+                background-color: #F0F5FF;
+                color: #4E6EF2;
+                padding: 8px 12px;
+                border: none;
+                border-bottom: 1px solid #E4ECFF;
+                font-weight: 500;
+            }
+        """)
+        self.table.horizontalHeader().setFixedHeight(40)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         # Stretch can shrink the name/ID/copy cell to a few pixels on small
         # windows. Preserve its usable width and let the existing table scroll.
@@ -470,6 +502,10 @@ class ReceptionShopManagerUI(QFrame):
             return
         fleet = getattr(self.native_reception, "fleet", None)
         state = fleet.store_metadata(sid) if fleet is not None else {}
+        # Platform column: icon + platform name side by side
+        platform_item = self.table.item(row, 0)
+        platform_item.setIcon(self._platform_icons.get(session.get("platform"), QIcon()))
+        platform_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         # Preserve searchable/accessibility text without painting it underneath
         # the embedded controls, whose backgrounds can be transparent.
         for column in (1, 3, 4, 5, 7):
@@ -513,18 +549,52 @@ class ReceptionShopManagerUI(QFrame):
             switch_layout.setContentsMargins(8, 0, 8, 0)
             switch_layout.addWidget(check, 0, Qt.AlignmentFlag.AlignCenter)
             self.table.setCellWidget(row, col, box)
-        strategy = QPushButton("查看策略")
-        strategy.setStyleSheet("font-size:12px; padding:0 8px;")
-        strategy.setMaximumWidth(110)
+        # Strategy tag: OneDesk shows blue "兜底" or gray "未选择" tags
+        has_strategy = bool(state.get("strategy_bound"))
+        strategy = QPushButton("兜底" if has_strategy else "未选择")
+        strategy.setCursor(Qt.CursorShape.PointingHandCursor)
+        if has_strategy:
+            strategy.setStyleSheet("""
+                QPushButton {
+                    background: #E6F4FF; color: #1677FF;
+                    border: 1px solid #91D5FF; border-radius: 4px;
+                    font-size: 12px; padding: 2px 10px;
+                }
+                QPushButton:hover { background: #BAE7FF; }
+            """)
+        else:
+            strategy.setStyleSheet("""
+                QPushButton {
+                    background: #F5F5F5; color: #8C8C8C;
+                    border: 1px solid #D9D9D9; border-radius: 4px;
+                    font-size: 12px; padding: 2px 10px;
+                }
+                QPushButton:hover { background: #E8E8E8; }
+            """)
+        strategy.setMaximumWidth(80)
         strategy.setMinimumHeight(28)
         strategy.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        strategy.setToolTip("查看适用于该店铺的已保存规则；不会自动绑定或启用规则。")
+        strategy.setToolTip("查看适用于该店铺的已保存规则；点击进入策略设置。")
         strategy.clicked.connect(lambda _=False, sid=sid: self._select_and_act(sid, "strategy"))
         strategy_box = QWidget()
         strategy_layout = QHBoxLayout(strategy_box)
         strategy_layout.setContentsMargins(0, 4, 0, 4)
         strategy_layout.addWidget(strategy, 0, Qt.AlignmentFlag.AlignCenter)
         self.table.setCellWidget(row, 4, strategy_box)
+        # Online status: green/gray dot + label
+        is_online = state.get("ready") is True
+        status_box = QWidget()
+        status_layout = QHBoxLayout(status_box)
+        status_layout.setContentsMargins(8, 0, 8, 0)
+        status_layout.setSpacing(6)
+        dot = QLabel("●")
+        dot.setStyleSheet(f"color: #52C41A; font-size: 12px; " if is_online else f"color: #BFBFBF; font-size: 12px;")
+        status_text = QLabel("在线" if is_online else "未登录")
+        status_text.setStyleSheet("font-size: 13px; color: #333333;" if is_online else "font-size: 13px; color: #999999;")
+        status_layout.addWidget(dot)
+        status_layout.addWidget(status_text)
+        status_layout.addStretch(1)
+        self.table.setCellWidget(row, 6, status_box)
         actions = QWidget()
         layout = QHBoxLayout(actions)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -535,6 +605,7 @@ class ReceptionShopManagerUI(QFrame):
             button.setFixedSize(52, 28)
             button.setStyleSheet("padding:0;")
             if key == "delete":
+                button.setStyleSheet("QPushButton { padding:0; border:0; background:transparent; color:#F5222D; } QPushButton:disabled { color:#B0B8C1; }")
                 button.setEnabled(callable(getattr(self.native_reception, "delete_session", None)))
             button.clicked.connect(lambda _=False, sid=sid, key=key: self._select_and_act(sid, key))
             layout.addWidget(button)

@@ -90,6 +90,16 @@ class ReceptionShopManagerTests(unittest.TestCase):
         return next(index for index in range(self.ui.table.rowCount())
                     if self.ui.table.item(index, 0).data(Qt.ItemDataRole.UserRole) == sid)
 
+    def test_reference_platform_icons_preserve_row_identity_and_checkbox(self):
+        for session in (self.a, self.b):
+            item = self.ui.table.item(self.row(session["session_id"]), 0)
+            self.assertFalse(item.icon().isNull())
+            self.assertEqual(item.data(Qt.ItemDataRole.UserRole), session["session_id"])
+            self.assertTrue(item.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+        self.assertFalse(self.ui.table.showGrid())
+        self.assertEqual(self.host.open_calls, [])
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+
     def choose(self, sid):
         self.ui.table.selectRow(self.row(sid))
 

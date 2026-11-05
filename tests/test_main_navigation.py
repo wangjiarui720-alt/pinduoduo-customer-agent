@@ -157,14 +157,26 @@ class MainNavigationTests(unittest.TestCase):
         self.assertTrue(window.monitor_view.isHidden())
         self.assertIsNone(getattr(window, "user_manager_view", None))
         self.assertIsNotNone(window.reception_shop_manager_view)
-        for attr in ("native_reception_view", "reception_shop_manager_view", "customer_workspace_view", "review_recovery_view",
-                     "compensation_policy_view", "auto_reply_policy_view", "keyword_manager_view",
+        for attr in ("native_reception_view", "reception_shop_manager_view", "auto_reply_policy_view",
                      "reception_strategy_editor_view",
                      "reception_shop_settings_view",
                      "knowledge_view", "chat_learning_view", "settingInterface"):
             page = getattr(window, attr)
             window.navigationInterface.widget(page.objectName()).click()
             self.assertIs(window.stackedWidget.currentWidget(), page)
+
+    def test_legacy_entries_hidden_but_internal_workspace_remains_registered(self):
+        window = self.window
+        for name in ("customer_workspace_view", "review_recovery_view",
+                     "compensation_policy_view", "keyword_manager_view"):
+            page = getattr(window, name)
+            self.assertNotIn(page.objectName(), window.navigationInterface.panel.items)
+            self.assertNotIn(page.objectName(), window.titleBar.more_actions)
+            self.assertGreaterEqual(window.stackedWidget.indexOf(page), 0)
+        window.switchTo(window.customer_workspace_view)
+        self.assertIs(window.stackedWidget.currentWidget(), window.customer_workspace_view)
+        window.switchTo(window.native_reception_view)
+        self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
 
     def test_real_constructor_sizes_window_and_loads_pages_without_manual_call(self):
         startup = MainWindow()
@@ -251,6 +263,21 @@ class MainNavigationTests(unittest.TestCase):
         window.reception_shop_settings_view.changed.emit("douyin", "official-shop-a")
         window.native_reception_view.pause_native_scope.assert_called_once_with("douyin", "official-shop-a")
 
+    def test_header_section_tracks_routes_without_triggering_business_actions(self):
+        window = self.window
+        for page, key in ((window.knowledge_view, "ai_management"),
+                          (window.reception_shop_manager_view, "ai_management"),
+                          (window.settingInterface, "settings"),
+                          (window.reception_help_view, "help"),
+                          (window.native_reception_view, None)):
+            window.switchTo(page)
+            self.app.processEvents()
+            active = [name for name, button in window.titleBar.shortcut_buttons.items()
+                      if button.property("shellActive")]
+            self.assertEqual(active, [] if key is None else [key])
+        window.native_reception_view.pause_native_auto.assert_not_called()
+        window.native_reception_view.pause_native_scope.assert_not_called()
+
     def test_compact_labels_fit_and_header_does_not_cover_content(self):
         window = self.window
         window.switchTo(window.knowledge_view)
@@ -315,8 +342,7 @@ class MainNavigationTests(unittest.TestCase):
     def test_more_menu_excludes_obsolete_login_and_shop_pages(self):
         window = self.window
         pages = [getattr(window, name) for name in (
-            "native_reception_view", "reception_shop_manager_view", "customer_workspace_view", "review_recovery_view",
-            "compensation_policy_view", "auto_reply_policy_view", "keyword_manager_view",
+            "native_reception_view", "reception_shop_manager_view", "auto_reply_policy_view",
             "reception_strategy_editor_view", "reception_pacing_view",
             "reception_shop_settings_view", "knowledge_view", "chat_learning_view", "reception_help_view", "settingInterface")]
         actions = window.titleBar.more_actions
