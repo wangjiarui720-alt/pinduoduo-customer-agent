@@ -60,6 +60,8 @@ class ReceptionShopCopyDialog(QDialog):
             suffix = "\n有未保存草稿，请先处理" if target.get("blocked") else ""
             item = QListWidgetItem(target["label"] + suffix)
             item.setData(Qt.ItemDataRole.UserRole, target["scope"])
+            item.setToolTip(target["label"] + suffix)
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, target["label"] + suffix)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             if target.get("blocked"):
