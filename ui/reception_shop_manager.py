@@ -9,6 +9,27 @@ from PyQt6.QtWidgets import (
 )
 
 
+# The search and batch controls live inside separately styled scroll areas.
+# Apply their visual roles on the controls themselves so nested styles do not
+# replace the intended primary and destructive states.
+_PRIMARY_ACTION_STYLE = """
+    QPushButton { font-size:13px; padding:0 12px; background:#4E6EF2;
+                  border:1px solid #4E6EF2; border-radius:4px; color:white; }
+    QPushButton:hover { background:#3A54CC; border-color:#3A54CC; }
+    QPushButton:pressed { background:#304ABF; border-color:#304ABF; }
+    QPushButton:focus { border:1px solid #1B45B5; }
+    QPushButton:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
+"""
+_DANGER_ACTION_STYLE = """
+    QPushButton { font-size:13px; padding:0 12px; background:white;
+                  border:1px solid #F5222D; border-radius:4px; color:#F5222D; }
+    QPushButton:hover { background:#FFF1F0; }
+    QPushButton:pressed { background:#FFE2E1; }
+    QPushButton:focus { border:1px solid #B91C27; }
+    QPushButton:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
+"""
+
+
 class _HorizontalToolBar(QScrollArea):
     """Keep a complete action row reachable when the configuration pane is narrow."""
 
@@ -77,16 +98,6 @@ class ReceptionShopManagerUI(QFrame):
         root = QVBoxLayout(self)
         from ui.reception_visual import apply_reception_palette
         apply_reception_palette(self)
-        self.setStyleSheet(self.styleSheet() + """
-            QPushButton#shop-search, QPushButton#shop-add {
-                background:#4E6EF2; border:1px solid #4E6EF2; color:white;
-            }
-            QPushButton#shop-search:hover, QPushButton#shop-add:hover { background:#3A54CC; }
-            QPushButton#shop-delete { background:white; border:1px solid #F5222D; color:#F5222D; }
-            QPushButton#shop-delete:hover { background:#FFF1F0; }
-            QPushButton#shop-search:disabled, QPushButton#shop-add:disabled,
-            QPushButton#shop-delete:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
-        """)
         # ShopManageControl BAML: filter margin 24,20,24,12; card padding 16,
         # radius 8; controls 13 logical pixels and minimum height 32.
         root.setContentsMargins(24, 20, 24, 20)
@@ -132,6 +143,7 @@ class ReceptionShopManagerUI(QFrame):
         self.status_filter.currentIndexChanged.connect(self.refresh_sessions)
         self.refresh_button = QPushButton("搜索")
         self.refresh_button.setObjectName("shop-search")
+        self.refresh_button.setStyleSheet(_PRIMARY_ACTION_STYLE)
         self.refresh_button.setMinimumHeight(32)
         self.refresh_button.clicked.connect(self.refresh_sessions)
         toolbar.addSpacing(8)
@@ -164,7 +176,9 @@ class ReceptionShopManagerUI(QFrame):
         batch.addWidget(self.pause_all_button)
         for button in (self.add_button, self.delete_button, self.start_all_button, self.pause_all_button):
             button.setMinimumHeight(34)
-            button.setStyleSheet("font-size:13px; padding:0 12px;")
+            button.setStyleSheet(_PRIMARY_ACTION_STYLE if button is self.add_button else
+                                 _DANGER_ACTION_STYLE if button is self.delete_button else
+                                 "font-size:13px; padding:0 12px;")
         root.addWidget(self.batch_scroll)
         self.table = QTableWidget(0, 8)
         self.table.setIconSize(QSize(20, 20))

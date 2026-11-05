@@ -2811,6 +2811,9 @@ class NativeReceptionUI(QFrame):
                     is_verified = flags[session["session_id"]]["verified"]
                     is_duty = flags[session["session_id"]]["duty"]
                     observing = flags[session["session_id"]]["observing"]
+                    login_required = bool(flags[session["session_id"]].get("login_required"))
+                    identity_status = ("账号不匹配" if self.account_states.get(session["session_id"]) == "mismatch"
+                        else "已登录" if is_verified else "未登录" if login_required else "待核验")
                     reception_state = "值班中" if is_duty else ("只读观察中" if observing else "自动回复未开")
                     if self.fleet is not None:
                         fleet_state = self.fleet.store_metadata(session["session_id"])
@@ -2828,6 +2831,11 @@ class NativeReceptionUI(QFrame):
                         elif fleet_state.get("dispatch_pending") is True:
                             reception_state = "等待平台回执"
                             status_text = self._fleet_store_text(fleet_state)
+                        elif fleet_state.get("in_flight") is True:
+                            # A task can be in flight while selecting a chat or
+                            # generating, before a send has been attempted.
+                            reception_state = "处理中"
+                            status_text = "本轮消息处理中 · 未确认前不重复发送"
                         elif fleet_state.get("reconnecting") is True:
                             reception_state = "重连中"
                             status_text = self._fleet_store_text(fleet_state)
@@ -2839,23 +2847,35 @@ class NativeReceptionUI(QFrame):
                             elif pilot:
                                 ready = (fleet_state.get("enabled") is True
                                          and fleet_state.get("ready") is True)
-                                reception_state = "实时试运行" if ready else "试运行准备中"
+                                reception_state = ("状态待核验" if not is_verified else
+                                                   "实时试运行" if ready else "试运行准备中")
                     warning = self._receive_display_warning(session["session_id"])
                     if warning:
                         if self.fleet is not None and self._preserve_delivery_status(fleet_state):
                             status_text = warning + "；" + self._fleet_store_text(fleet_state)
+                        elif self.fleet is not None and fleet_state.get("in_flight") is True:
+                            status_text = warning + "；" + status_text
                         else:
                             reception_state = "接收待核验" if "待核验" in warning else "接收状态未知"
                             status_text = warning
+                    # A valid legacy backend account and the embedded login
+                    # page are separate facts; preserve both when an alert
+                    # replaces the normal page description.
+                    if (state == "ready" and route == "login" and is_verified
+                            and session["platform"] == "pinduoduo"
+                            and "接待页待登录" not in status_text):
+                        status_text = "后台账号已核验 · 接待页待登录；" + status_text
                     item = QListWidgetItem()
                     item.setSizeHint(QSize(0, 80))
                     item.setData(Qt.ItemDataRole.UserRole, session["session_id"])
-                    item.setData(Qt.ItemDataRole.AccessibleTextRole, " · ".join(
-                        part for part in (session["display_name"], status_text, reception_state) if part))
                     auto_supported = session["platform"] in auto_reply_platforms()
                     if not auto_supported:
                         # 未接入自动回复的平台：如实标注能力，别显示"自动回复未开"误导
                         reception_state = "仅人工接待"
+                    accessible_text = " · ".join(
+                        part for part in (session["display_name"], identity_status, status_text, reception_state) if part)
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
+                    item.setToolTip(accessible_text)
                     card = _ShopCard(
                         self._shop_icon(session["platform"]),
                         session["display_name"],
@@ -2869,8 +2889,8 @@ class NativeReceptionUI(QFrame):
                         avatar_pixmap=self._avatar_pixmap_for(
                             self._avatar_url_for(session), pdd=session["platform"] == "pinduoduo",
                             douyin=session["platform"] == "douyin", session=session),
-                        login_required=bool(
-                            flags[session["session_id"]].get("login_required")),
+                        login_required=login_required,
+                        identity_status=identity_status,
                     )
                     card.manage_requested.connect(
                         lambda sid=session["session_id"]: self._open_shop_management(sid))
@@ -4315,7 +4335,7 @@ class _ShopCard(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mousePressEvent(event)
-    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True):
+    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None):
         super().__init__(parent)
         root = QHBoxLayout(self)
         root.setContentsMargins(12, 8, 8, 8)
@@ -4366,12 +4386,8 @@ class _ShopCard(QWidget):
         row1.addWidget(self.toggle, 0)
         col.addLayout(row1)
         # 第二行：状态
-        dot_color = "#22c55e" if verified else "#ef4444"
-        # 1:1 with OneDesk (sessionlistcontrol.baml): the shop state is exactly
-        # "已登录" or "未登录" and nothing else. The stronger "you must log in
-        # again" hint is carried by the tooltip and colour below, not by
-        # inventing a third wording that drifts from the reference product.
-        state_text = "已登录" if verified else "未登录"
+        state_text = identity_status if identity_status in {"已登录", "未登录", "待核验", "账号不匹配"} else ("已登录" if verified else "未登录")
+        dot_color = "#22c55e" if state_text == "已登录" else "#ef4444" if state_text in {"未登录", "账号不匹配"} else "#D58A27"
         state_row = QHBoxLayout()
         state_row.setSpacing(4)
         dot = QLabel("●")
@@ -4385,7 +4401,7 @@ class _ShopCard(QWidget):
             # The page is on the platform login screen; waiting will never fix
             # it, so point the operator at the place that can. Colour matches
             # the AUTH_EXPIRED colour already used by the main shop card.
-            state_lbl.setToolTip("该店铺页面已跳到平台登录页，请在店铺工具中重新扫码登录")
+            state_lbl.setToolTip(state_lbl.full_text + "\n该店铺页面已跳到平台登录页，请在店铺工具中重新扫码登录")
             state_lbl.setStyleSheet("font-size:12px;color:#D58A27;padding:0;")
         state_row.addWidget(state_lbl, 1)
         col.addLayout(state_row)

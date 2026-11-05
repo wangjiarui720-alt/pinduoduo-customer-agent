@@ -1,0 +1,152 @@
+"""Offline checks for independent identity, reception and send warnings."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QPushButton
+from core.embedded_sessions import EmbeddedSessionRegistry
+from tests.test_native_reception import FakeBrowser
+from ui.native_reception import NativeReceptionUI, _ShopElidedLabel
+
+
+class CombinedShopCardStatusTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.registry = EmbeddedSessionRegistry(Path(self.temp.name) / 'sessions.json')
+        self.sid = self.registry.create('douyin', '模拟店铺')['session_id']
+        self.registry.bind_verified_identity(self.sid, {'success': True, 'platform': 'douyin',
+            'shop_id': 'synthetic-shop', 'user_id': 'synthetic-user'})
+        self.ui = NativeReceptionUI(registry=self.registry, browser_factory=FakeBrowser,
+                                    import_legacy=False, enable_identity_probe=False)
+        self.ui.open_session(self.sid)
+        self.ui.browsers[self.sid].current_route_kind = 'chat_url'
+        self.ui.account_states[self.sid] = 'mismatch'
+        self.ui.session_filter.setCurrentIndex(2)
+
+    def tearDown(self):
+        self.ui.dispose()
+        self.ui.deleteLater()
+        self.app.processEvents()
+        self.temp.cleanup()
+
+    def current_card(self):
+        item = next(self.ui.shop_list.item(i) for i in range(self.ui.shop_list.count())
+                    if self.ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole) == self.sid)
+        card = self.ui.shop_list.itemWidget(item)
+        labels = card.findChildren(_ShopElidedLabel)
+        return item, next(label for label in labels if label.full_text.startswith(('账号不匹配', '待核验', '未登录', '已登录')))
+
+    def test_mismatch_and_unknown_reception_are_both_visible_to_assistive_tech(self):
+        warning = '实时消息接收结果待核验，请检查平台待回复；该提示仅保留至本次软件关闭'
+        with patch.object(self.ui, '_receive_display_warning', return_value=warning):
+            self.ui.refresh_sessions()
+            item, label = self.current_card()
+            text = item.data(Qt.ItemDataRole.AccessibleTextRole)
+            self.assertEqual(text.count('账号不匹配'), 1)
+            self.assertIn(warning, text)
+            self.assertIn('接收待核验', text)
+            self.assertEqual(item.toolTip(), text)
+            self.assertEqual(label.accessibleName(), '账号不匹配 · ' + warning)
+            self.assertEqual(label.toolTip(), label.accessibleName())
+            self.assertFalse(self.ui._session_flags(self.registry.get(self.sid))['duty'])
+
+    def test_pilot_ready_does_not_hide_a_current_identity_mismatch(self):
+        fleet = SimpleNamespace(store_metadata=Mock(return_value={
+            'enabled': True, 'ready': True, 'phase': 'RUNNING'}))
+        pilot = SimpleNamespace(pilot_active=lambda sid: sid == self.sid)
+        self.ui._pilot_guard_sid = self.sid
+        with patch.object(self.ui, 'fleet', fleet), \
+             patch.object(self.ui, '_pilot_core', return_value=pilot), \
+             patch.object(self.ui, '_receive_display_warning', return_value=''):
+            self.ui.refresh_sessions()
+            item, _ = self.current_card()
+            card = self.ui.shop_list.itemWidget(item)
+            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '状态待核验')
+            self.assertNotIn('实时试运行', item.data(Qt.ItemDataRole.AccessibleTextRole))
+
+    def test_mismatch_preserves_receive_and_delivery_warnings(self):
+        warning = '消息接收状态暂不可读取，请检查平台待回复'
+        for state, expected in [
+            ({'phase': 'SEND_UNVERIFIED'}, '已提交结果或停止状态待核验；暂停后续接待，不重复发送'),
+            ({'dispatch_pending': True}, '本轮回复等待平台回执 · 尚未确认送达，不重复发送'),
+            ({'in_flight': True, 'enabled': True}, '本轮消息处理中 · 未确认前不重复发送'),
+        ]:
+            with self.subTest(state=state):
+                fleet = SimpleNamespace(store_metadata=Mock(return_value=state))
+                with patch.object(self.ui, 'fleet', fleet), \
+                     patch.object(self.ui, '_receive_display_warning', return_value=warning):
+                    self.ui.refresh_sessions()
+                    item, label = self.current_card()
+                    text = item.data(Qt.ItemDataRole.AccessibleTextRole)
+                    self.assertEqual(text.count('账号不匹配'), 1)
+                    self.assertIn(warning, text)
+                    self.assertIn(expected, text)
+                    self.assertIn(expected, label.toolTip())
+                    self.assertFalse(self.ui._session_flags(self.registry.get(self.sid))['duty'])
+
+    def test_pending_identity_and_actual_login_page_are_distinct(self):
+        self.ui.account_states[self.sid] = 'unverified'
+        with patch.object(self.ui, '_receive_display_warning', return_value=''):
+            self.ui.refresh_sessions()
+            item, label = self.current_card()
+            self.assertTrue(label.accessibleName().startswith('待核验 · '))
+            self.assertNotIn('未登录', item.data(Qt.ItemDataRole.AccessibleTextRole))
+            self.ui.browsers[self.sid].current_route_kind = 'login'
+            self.ui.refresh_sessions()
+            item, label = self.current_card()
+            self.assertTrue(label.accessibleName().startswith('未登录 · 待扫码登录'))
+            self.assertIn('待扫码登录', label.toolTip())
+            self.assertIn('重新扫码登录', label.toolTip())
+        warning = '消息接收状态暂不可读取，请检查平台待回复'
+        with patch.object(self.ui, '_receive_display_warning', return_value=warning):
+            self.ui.refresh_sessions()
+            item, label = self.current_card()
+            self.assertIn(warning, label.toolTip())
+            self.assertIn('重新扫码登录', label.toolTip())
+            self.assertIn(warning, item.data(Qt.ItemDataRole.AccessibleTextRole))
+
+    def test_unsupported_platform_uses_visible_state_in_accessibility_text(self):
+        with patch('ui.native_reception.auto_reply_platforms', return_value=set()), \
+             patch.object(self.ui, '_receive_display_warning', return_value=''):
+            self.ui.refresh_sessions()
+            item, _ = self.current_card()
+            card = self.ui.shop_list.itemWidget(item)
+            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '仅人工接待')
+            self.assertIn('仅人工接待', item.data(Qt.ItemDataRole.AccessibleTextRole))
+
+    def test_verified_pdd_backend_and_login_page_are_both_explained(self):
+        reference = {'channel_name': 'pinduoduo', 'shop_id': 'pdd-shop', 'user_id': 'pdd-user'}
+        sid = self.registry.create('pinduoduo', '模拟拼多多店', legacy_account=reference)['session_id']
+        self.registry.bind_verified_identity(sid, {'success': True, 'platform': 'pinduoduo',
+            'shop_id': 'pdd-shop', 'user_id': 'pdd-user'})
+        self.ui.open_session(sid)
+        self.ui.browsers[sid].current_route_kind = 'login'
+        self.ui.page_states[sid] = ('ready', '')
+        self.ui.account_states[sid] = 'unverified'
+        proof = dict(reference, session_id=sid, platform='pinduoduo', identity_verified=True)
+        fleet = SimpleNamespace(store_metadata=Mock(return_value={}),
+                                pdd=SimpleNamespace(backend_session_binding=Mock(return_value=proof)))
+        warning = '消息接收状态暂不可读取，请检查平台待回复'
+        with patch.object(self.ui, 'fleet', fleet), \
+             patch.object(self.ui, '_receive_display_warning', return_value=warning):
+            self.ui.session_filter.setCurrentIndex(1)
+            self.ui.refresh_sessions()
+            item = next(self.ui.shop_list.item(i) for i in range(self.ui.shop_list.count())
+                        if self.ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole) == sid)
+            text = item.data(Qt.ItemDataRole.AccessibleTextRole)
+            self.assertIn('后台账号已核验 · 接待页待登录', text)
+            self.assertIn(warning, text)
+            self.assertTrue(self.ui._session_flags(self.registry.get(sid))['verified'])
+
+
+if __name__ == '__main__':
+    unittest.main()
