@@ -45,6 +45,10 @@ class ReceptionStrategyEditorUI(QFrame):
             QPushButton { background:#FFFFFF; color:#2B4B71; border:1px solid #CCD7E4; border-radius:4px; min-height:30px; padding:0 12px; }
             QPushButton:hover { background:#ECF2FF; border-color:#8EACED; }
             QPushButton:disabled { color:#98A2B3; background:#F3F5F8; }
+            QPushButton#new-reception-rule { background:#0757F8; color:white; border:1px solid #0757F8; }
+            QPushButton#new-reception-rule:hover { background:#064BD9; border-color:#064BD9; }
+            QPushButton#new-reception-rule:focus { border:2px solid #93B6FF; }
+            QPushButton#new-reception-rule:disabled { background:#E6EAF0; border:1px solid #D9E0E9; color:#66758A; }
             QPushButton#save-reception-rule { background:#346CFA; color:white; border-color:#346CFA; }
             QPushButton#save-reception-rule:hover { background:#245BE2; }
             QPushButton#save-reception-rule:disabled { background:#E6EAF0; border-color:#D9E0E9; color:#8A96A6; }
@@ -90,6 +94,7 @@ class ReceptionStrategyEditorUI(QFrame):
         tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(8)
         self.new_button = QPushButton("新增规则")
+        self.new_button.setObjectName("new-reception-rule")
         self.import_button = QPushButton("导入 JSON")
         self.export_button = QPushButton("导出 JSON")
         self.refresh_button = QPushButton("刷新")

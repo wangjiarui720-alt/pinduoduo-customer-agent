@@ -517,11 +517,22 @@ class ReceptionShopSettingsUI(QFrame):
                 return False
             result = self.store.copy_basic_configuration(*source, selected, expected_source=saved_source,
                 expected_targets={target: expected[target] for target in selected})
+            retained_drafts = 0
             for target, settings in result.items():
-                self._saved[target] = copy.deepcopy(settings)
-                self._drafts[target] = copy.deepcopy(settings)
+                # Nested callbacks may edit a target while copying. Its draft
+                # is based on the old configuration: keep both and require an
+                # explicit review instead of overwriting the draft or silently
+                # rebasing its old service profile onto the copied settings.
+                if self._dirty(target):
+                    self._conflicts.add(target)
+                    retained_drafts += 1
+                else:
+                    self._saved[target] = copy.deepcopy(settings)
+                    self._drafts[target] = copy.deepcopy(settings)
                 self.changed.emit(*target)
-            self.status_label.setText(f"基础配置已复制到 {len(result)} 家店铺；请核对政策并重新启用受影响店铺的接待。")
+            self._update_enabled()
+            self.status_label.setText(f"基础配置已复制到 {len(result)} 家店铺；请核对政策并重新启用受影响店铺的接待。"
+                                      + (f"其中 {retained_drafts} 家店铺的新草稿仍保留，请先核对并复制草稿，再重读配置。" if retained_drafts else ""))
             return True
 
         return ReceptionShopCopyDialog(self.shop_combo.currentText(), targets, commit, self)

@@ -358,3 +358,9 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 对照 `resources/onedesk_ref/images_guide_current_products.png` 的状态标签，将商品内容状态绘制为圆角标签，保留原有数据语义、表格项、筛选、选择和 ID；本项目的“已有内容”不能等同于参考软件的“已学习”。离屏预览为 `temp/product-filters-500.png` 和 `temp/product-filters-1100.png`，仅证明局部视觉。
 - 店铺设置/复制相关 46 项、风险节奏 29 次、商品和规则界面 26 项隔离测试通过；风险节奏测试包含继承的重复测试。最终 `run_regression.py --changed ui.Knowledge_ui,ui.reception_pacing_ui,ui.reception_shop_settings`：37 模块、452 项通过。知识库四页签、300ms 防抖、500 行及 ID 离屏冒烟通过；交付自检 FAIL 0 / WARN 2。未接入真实店铺、未验证实际自动回复或整体 1:1。
 - 交接内容侧：店铺设置保存、偏好复制和全局风险配置的界面预检与服务实际写入之间仍存在并发窗口；需要服务事务内校验配置版本/源版本，界面校验不能代替 CAS。未修改 core、database、DeepSeek/JEV 或平台接待。
+
+## 第三十四轮：基础配置复制时的草稿保护
+
+- 临时 store 复现复制基础配置期间切换到目标店并产生新草稿，复制返回时覆盖该草稿。现逐店检查新草稿，保留有变动目标的原草稿与读取基线并标记冲突；用户核对并明确重读前禁止保存，避免旧基础配置随草稿覆盖刚复制的内容。无新草稿目标继续更新基线并通知接待侧。覆盖多个目标、当前目标切换与失败场景；未修改复制服务。
+- 对照 `resources/onedesk_ref/images_guide_current_strategy.png` 的主操作视觉，将“新增规则”设置为蓝色主按钮，保留名称、点击与键盘行为；480/1100px 隔离预览为 `temp/strategy-new-button-480.png` / `1100.png`。仅验证局部视觉，不能代表整体 1:1。
+- 复制、店铺设置、策略与按钮专项 99 项通过，均使用临时 store、Mock 或离屏界面；`run_regression.py --changed ui.reception_shop_settings,ui.reception_strategy_editor`：21 模块、330 项通过。知识库四页签、300ms 防抖、500 行及 ID 冒烟通过，交付自检 FAIL 0 / WARN 2。未操作真实店铺，未验证平台自动回复；此前服务层版本校验与店铺节奏读取错误转换为默认值的限制仍在。
