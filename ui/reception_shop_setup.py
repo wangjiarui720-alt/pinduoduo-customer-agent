@@ -3,7 +3,7 @@ import copy
 import re
 
 from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import QColor, QPalette, QPainter, QPen, QFont
+from PyQt6.QtGui import QColor, QPalette, QPainter, QPen, QFont, QPixmap
 from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
     QSlider, QStackedWidget, QVBoxLayout, QWidget)
@@ -12,6 +12,7 @@ from core.reception_service_profile import DEFAULT_PROFILE, TEXT_FIELDS, normali
 from core.reception_shop_settings import REPLY_STYLES, LEGACY_REPLY_STYLES
 from ui.reception_visual import apply_reception_palette
 from ui.reception_multi_select import ReceptionMultiSelect, COMMON_COURIERS
+from utils.runtime_path import get_resource_path
 
 
 # Static display samples recovered from OneDesk's PreviewReply dictionary.
@@ -50,6 +51,42 @@ class _StyleStep(QWidget):
         super().resizeEvent(event)
         self.columns.setDirection(QBoxLayout.Direction.LeftToRight if self.width() >= 700
                                   else QBoxLayout.Direction.TopToBottom)
+
+
+class _SetupFinishPage(QWidget):
+    """Decorative reference artwork, independent of all shop settings."""
+    def __init__(self):
+        super().__init__()
+        self._background = QPixmap(str(get_resource_path("resources/onedesk_ref/images_bg.png")))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._background.isNull():
+            # Published builds may not include the optional reference image.
+            # Draw a quiet local equivalent; it contains no shop data.
+            width, height = self.width(), self.height()
+            painter.fillRect(self.rect(), QColor('#F8FAFE'))
+            painter.setPen(QPen(QColor('#E9F3FC'), max(4.0, min(12.0, width * 0.012)),
+                                Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            center_x, center_y = width * 0.13, height * 0.93
+            unit = float(min(width, height))
+            for factor in (1.0, 1.45, 1.9, 2.35):
+                diameter = unit * factor
+                painter.drawArc(QRectF(center_x - diameter / 2, center_y - diameter / 2,
+                                       diameter, diameter), 0, 155 * 16)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor('#E7F0FC'))
+            for x, y, radius in ((0.08, 0.78, 0.04), (0.73, 0.31, 0.055), (0.93, 0.70, 0.035)):
+                r = unit * radius
+                painter.drawEllipse(QRectF(width * x - r, height * y - r, 2 * r, 2 * r))
+            painter.end()
+            return
+        # The reference PNG already carries very low alpha (up to 32/255).
+        painter.setOpacity(0.85)
+        painter.drawPixmap(self.rect(), self._background)
+        painter.end()
 
 
 class _SetupStepButton(QPushButton):
@@ -155,11 +192,11 @@ class ReceptionShopSetupDialog(QDialog):
         self.pages = QStackedWidget()
         outer.addWidget(self.pages, 1)
         forms = []
-        for title in self.STEPS:
+        for index, title in enumerate(self.STEPS):
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-            page = QWidget()
+            page = _SetupFinishPage() if index == len(self.STEPS) - 1 else QWidget()
             page.setObjectName("setupPage")
             page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             layout = QVBoxLayout(page)

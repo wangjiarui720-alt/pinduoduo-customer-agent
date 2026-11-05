@@ -244,3 +244,13 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - `tests.test_reception_strategy_editor`、`tests.test_reception_strategy_overview_visual` 和 `tests.test_reception_reply_strategies` 共 42 项通过；隔离复现脚本 `temp/codex_strategy_failure_audit.py` 输出写入成功但读取失败及正确提示。`temp/codex_strategy_table_preview.py` 验证紧凑窗口、导航和草稿，无规则写入或平台操作。知识库四页签及搜索/ID 冒烟通过；交付自检 FAIL 0 / WARN 2。
 - 尚未更改 `core/` / `database/`、接待发送或 JVE 运行方式；风险信号与转人工同时命中的业务顺序仍需内容侧核查。此前接待整合回归 5 个失败模块未在本轮处理，不代表真实自动接待完成。
 - `run_regression.py --changed ui.reception_strategy_editor`：17 模块、293 用例、失败 0；运行期间补充保存与删除后读取失败测试，最终上述 42 项专项重新通过。局部回归不替代接待整合验证。
+
+## 第二十一轮：案例目标核验与完成页背景
+
+- 隔离审查复现案例新增、编辑、删除或导入对话框期间切店后，原 UI 可能对错误店铺或原店案例继续操作；停用也未核验案例所属店铺。现在按店铺 ID 和案例 ID 绑定按钮，操作前核对所属关系，模态窗口/导入解析返回后复核店铺或案例，变化时中止；保留双击入口、ID、四页签、300ms 防抖、500 行、停用优先和现有 DI/服务方法。新增真实 300ms 定时器重排期间编辑的模拟测试，确认仍使用原案例 ID。
+- 以上是界面级核验，服务端更新和删除仍只按案例 ID 执行；核验与写入之间的跨进程并发窗口仍需内容侧提供按店铺/案例及必要版本条件的原子接口。没有更改服务签名，未操作真实案例。
+- 策略页读取失败后，“定位店铺”此前可能覆盖“操作已写入但读取失败”的状态。现读取失败期间停用定位及输入、程序调用同样拒绝；读取恢复后重新启用。模拟写入后读取失败并尝试定位，确认原状态不被覆盖。
+- 对照 `resources/onedesk_ref/images_guide_current_setup.png`，店铺信息助手完成页使用现有淡蓝轨迹资源；保留真实摘要、六步、保存/复制/取消和验证。资源缺失时以本地绘制的淡蓝弧线及圆点回退。离线原图预览 `temp/setup-reference-bg-720.png` / `temp/setup-reference-bg-1100.png`，缺图预览 `temp/setup-fallback-bg-720.png` / `temp/setup-fallback-bg-1100.png`。
+- 打包限制：当前 `scripts/agent_customer.spec` 未包含 `resources/onedesk_ref/`，若使用该配置发布且可执行文件旁没有此资源，将使用上述绘制回退，而非原参考图片；需要负责打包一侧核查资源并验证成品。本轮不修改打包脚本，也未验证打包后界面。
+- 验证均为隔离或 mock 数据，没有真实店铺操作；未更改接待执行、DeepSeek/JEV、数据库服务或 CodeBuddy 并行修改。此前接待整合回归的 5 个失败模块仍待核查，不能声明真实自动接待或全功能 1:1 完成。
+- `run_regression.py --changed ui.Knowledge_ui,ui.reception_shop_setup,ui.reception_strategy_editor`：24 模块、353 用例、失败 0；背景缺图回退实现后，案例身份、策略编辑、店铺设置/复制专项共 65 项重新通过。知识库四页签、300ms、500 行和 ID 冒烟通过；交付自检 FAIL 0 / WARN 2。局部回归不替代接待整合或打包成品验证。

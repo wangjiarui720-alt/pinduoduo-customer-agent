@@ -1280,11 +1280,11 @@ class KnowledgeUI(QWidget):
             btn_layout.setSpacing(4)
 
             edit_btn = PushButton("编辑")
-            edit_btn.clicked.connect(lambda _, r=row: self._on_edit_cs(r))
+            edit_btn.clicked.connect(lambda _, sid=self.current_shop_id, cid=cs.id: self._edit_cs_identity(sid, cid))
             toggle_btn = PushButton("停用" if cs.enabled else "启用")
-            toggle_btn.clicked.connect(lambda _, r=row: self._on_toggle_cs(r))
+            toggle_btn.clicked.connect(lambda _, sid=self.current_shop_id, cid=cs.id: self._toggle_cs_identity(sid, cid))
             delete_btn = PushButton("删除")
-            delete_btn.clicked.connect(lambda _, r=row: self._on_delete_cs(r))
+            delete_btn.clicked.connect(lambda _, sid=self.current_shop_id, cid=cs.id: self._delete_cs_identity(sid, cid))
 
             btn_layout.addWidget(edit_btn)
             btn_layout.addWidget(toggle_btn)
@@ -1508,11 +1508,15 @@ class KnowledgeUI(QWidget):
             self._show_message("warning", "请先选择店铺")
             return
 
-        dialog = CsAddEditDialog(self.current_shop_id, None, self)
+        shop_id = self.current_shop_id
+        dialog = CsAddEditDialog(shop_id, None, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.get_data()
+            if self.current_shop_id != shop_id:
+                self._show_message("warning", "店铺已变化，本次未添加案例，请重新选择店铺。")
+                return
             self.knowledge_service.add_customer_service(
-                shop_id=self.current_shop_id,
+                shop_id=shop_id,
                 title=data["title"],
                 content=data["content"],
                 tags=data["tags"],
@@ -1527,6 +1531,7 @@ class KnowledgeUI(QWidget):
             self._show_message("warning", "请先选择店铺")
             return
 
+        shop_id = self.current_shop_id
         filepath, _ = QFileDialog.getOpenFileName(
             self,
             "选择客服话术文件",
@@ -1535,6 +1540,9 @@ class KnowledgeUI(QWidget):
         )
         if not filepath:
             return
+        if self.current_shop_id != shop_id:
+            self._show_message("warning", "店铺已变化，本次未导入案例，请重新选择店铺。")
+            return
 
         try:
             rows, parse_skipped = self._parse_excel(filepath)
@@ -1542,8 +1550,12 @@ class KnowledgeUI(QWidget):
             self._show_message("error", f"文件读取失败: {e}")
             return
 
+        if self.current_shop_id != shop_id:
+            self._show_message("warning", "店铺已变化，本次未导入案例，请重新选择店铺。")
+            return
+
         success, import_skipped = self.knowledge_service.batch_import_customer_service(
-            self.current_shop_id, rows
+            shop_id, rows
         )
         total_skipped = parse_skipped + import_skipped
         self._show_message("success", f"导入完成：成功 {success} 条，跳过 {total_skipped} 条")
@@ -1584,14 +1596,27 @@ class KnowledgeUI(QWidget):
     def _on_edit_cs(self, row: int):
         """编辑客服知识"""
         cs_id = self._get_cs_id_from_row(row)
-        cs = self.knowledge_service.get_customer_service_by_id(cs_id)
-        if not cs:
-            self._show_message("error", "知识不存在")
-            return
+        return self._edit_cs_identity(self.current_shop_id, cs_id)
 
+    def _case_for_identity(self, shop_id, cs_id):
+        if shop_id is None or self.current_shop_id != shop_id or not cs_id:
+            self._show_message("warning", "店铺或案例已变化，请刷新后重试。")
+            return None
+        cs = self.knowledge_service.get_customer_service_by_id(cs_id)
+        if self.current_shop_id != shop_id or not cs or cs.id != cs_id or cs.shop_id != shop_id:
+            self._show_message("warning", "案例不存在或不属于当前店铺，请刷新后重试。")
+            return None
+        return cs
+
+    def _edit_cs_identity(self, shop_id, cs_id):
+        cs = self._case_for_identity(shop_id, cs_id)
+        if cs is None:
+            return
         dialog = CsAddEditDialog(cs.shop_id, cs, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.get_data()
+            if self._case_for_identity(shop_id, cs_id) is None:
+                return
             updated = self.knowledge_service.update_customer_service(
                 cs_id,
                 title=data["title"],
@@ -1606,9 +1631,11 @@ class KnowledgeUI(QWidget):
     def _on_toggle_cs(self, row: int):
         """一键停用/启用一条案例（停用比删除安全，可随时恢复）。"""
         cs_id = self._get_cs_id_from_row(row)
-        cs = self.knowledge_service.get_customer_service_by_id(cs_id)
-        if not cs:
-            self._show_message("error", "案例不存在，请刷新后重试")
+        return self._toggle_cs_identity(self.current_shop_id, cs_id)
+
+    def _toggle_cs_identity(self, shop_id, cs_id):
+        cs = self._case_for_identity(shop_id, cs_id)
+        if cs is None:
             return
         target = not cs.enabled
         updated = self.knowledge_service.update_customer_service(cs_id, enabled=target)
@@ -1621,9 +1648,11 @@ class KnowledgeUI(QWidget):
     def _on_delete_cs(self, row: int):
         """删除客服知识"""
         cs_id = self._get_cs_id_from_row(row)
-        cs = self.knowledge_service.get_customer_service_by_id(cs_id)
-        if not cs:
-            self._show_message("error", "知识不存在")
+        return self._delete_cs_identity(self.current_shop_id, cs_id)
+
+    def _delete_cs_identity(self, shop_id, cs_id):
+        cs = self._case_for_identity(shop_id, cs_id)
+        if cs is None:
             return
 
         confirm = QMessageBox.question(
@@ -1632,6 +1661,8 @@ class KnowledgeUI(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if confirm == QMessageBox.StandardButton.Yes:
+            if self._case_for_identity(shop_id, cs_id) is None:
+                return
             success = self.knowledge_service.delete_customer_service(cs_id)
             if success:
                 self._show_message("success", "删除成功")

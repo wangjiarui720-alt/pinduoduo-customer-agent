@@ -165,8 +165,15 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
             self.ui.search.setText('演示')
             self.assertIn('读取失败', self.ui.overview.empty.text())
             self.assertFalse(self.ui.new_button.isEnabled())
+            self.assertFalse(self.ui.locate_shop_button.isEnabled())
+            self.assertFalse(self.ui.local_shop_id_edit.isEnabled())
+            status = self.ui.status.text()
+            self.assertFalse(self.ui.locate_local_shop())
+            self.assertEqual(self.ui.status.text(), status)
         self.assertTrue(self.store.list_rules()[0]['enabled'])
         self.assertTrue(self.ui.refresh_rules(select_id=rule['id']))
+        self.assertTrue(self.ui.locate_shop_button.isEnabled())
+        self.assertTrue(self.ui.local_shop_id_edit.isEnabled())
         self.assertTrue(self.ui.overview.table.cellWidget(0, 1).findChild(QCheckBox).isChecked())
 
     def test_handoff_explains_unconfirmed_risk_interaction_without_saving(self):

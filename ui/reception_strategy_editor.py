@@ -297,8 +297,9 @@ class ReceptionStrategyEditorUI(QFrame):
             self.overview.set_rules([])
             self.overview.empty.setText('策略读取失败，请修复文件后点击刷新。')
             for button in (self.new_button, self.save_button, self.toggle_button, self.delete_button,
-                           self.import_button, self.export_button):
+                           self.import_button, self.export_button, self.locate_shop_button):
                 button.setEnabled(False)
+            self.local_shop_id_edit.setEnabled(False)
             self.status.setText(str(exc) + "；未自动覆盖，可修复文件后点击刷新。")
             return False
         self._read_error = False
@@ -311,6 +312,8 @@ class ReceptionStrategyEditorUI(QFrame):
         self.save_button.setEnabled(True)
         self.import_button.setEnabled(True)
         self.export_button.setEnabled(True)
+        self.locate_shop_button.setEnabled(True)
+        self.local_shop_id_edit.setEnabled(True)
         self._filter_rules()
         if select_id:
             for index in range(self.rule_list.count()):
@@ -379,6 +382,8 @@ class ReceptionStrategyEditorUI(QFrame):
         self._filter_rules()
 
     def locate_local_shop(self, *_):
+        if self._read_error:
+            return False
         try:
             from core.reception_shop_directory import ReceptionShopDirectory
             session = ReceptionShopDirectory(self.native_host.registry).resolve(

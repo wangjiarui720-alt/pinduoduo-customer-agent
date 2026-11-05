@@ -274,6 +274,50 @@ class ReceptionShopSettingsUiTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertEqual(self.changed, [])
 
+    def test_finish_background_is_decorative_and_missing_asset_falls_back(self):
+        self.select(self.a)
+        save = Mock(return_value=True)
+        dialog = self.ui.build_setup_wizard()
+        self.addCleanup(dialog.deleteLater)
+        dialog.save_callback = save
+        dialog.controls['origins'].setPlainText('演示仓库')
+        dialog.set_step(5)
+        page = dialog.pages.widget(5).widget()
+        self.assertFalse(page._background.isNull())
+        for width, height in ((720, 480), (1100, 780)):
+            dialog.resize(width, height)
+            dialog.show()
+            self.app.processEvents()
+            pixel = page.grab().toImage().pixelColor(5, page.height() - 5)
+            self.assertLess(pixel.red(), 255)
+            self.assertGreaterEqual(pixel.blue(), pixel.red())
+            self.assertIn('演示仓库', dialog.summary.toPlainText())
+            self.assertTrue(dialog.save_button.isVisible())
+        dialog.reject()
+        save.assert_not_called()
+        self.assertFalse(self.path.exists())
+        with patch('ui.reception_shop_setup.get_resource_path', return_value=self.path / 'missing.png'):
+            fallback = self.ui.build_setup_wizard()
+            self.addCleanup(fallback.deleteLater)
+            fallback_save = Mock(return_value=True)
+            fallback.save_callback = fallback_save
+            fallback.controls['origins'].setPlainText('回退背景演示仓库')
+            fallback.set_step(5)
+            for width, height in ((720, 480), (1100, 780)):
+                fallback.resize(width, height)
+                fallback.show()
+                self.app.processEvents()
+                page = fallback.pages.widget(5).widget()
+                self.assertTrue(page._background.isNull())
+                pixel = page.grab().toImage().pixelColor(5, page.height() - 5)
+                self.assertLess(pixel.red(), 255)
+                self.assertGreater(pixel.blue(), pixel.red())
+                self.assertIn('回退背景演示仓库', fallback.summary.toPlainText())
+                self.assertTrue(fallback.save_button.isVisible())
+            fallback.reject()
+            fallback_save.assert_not_called()
+        self.assertFalse(self.path.exists())
+
     def test_style_cards_preview_locally_and_cancel_preserves_parent_draft(self):
         self.select(self.a)
         self.ui.instructions_edit.setPlainText("未保存的商家草稿")
