@@ -2,9 +2,10 @@
 from PyQt6.QtCore import Qt, QSignalBlocker
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
-                            QListWidget, QListWidgetItem, QPushButton)
+                            QListWidget, QListWidgetItem, QPushButton, QScrollArea, QFrame, QSizePolicy)
 
 from ui.reception_visual import apply_reception_palette
+from ui.reception_shop_setup import _PlainWrapLabel
 
 
 class ReceptionShopCopyDialog(QDialog):
@@ -34,10 +35,19 @@ class ReceptionShopCopyDialog(QDialog):
         heading = QLabel("复制基础配置")
         heading.setStyleSheet("font-size:20px;font-weight:600;color:#2C3E50")
         layout.addWidget(heading)
-        source = QLabel("复制来源：" + source_label)
-        source.setTextFormat(Qt.TextFormat.PlainText)
-        source.setWordWrap(True)
-        layout.addWidget(source)
+        source = _PlainWrapLabel("复制来源：" + source_label)
+        source.setObjectName("copy-source-label")
+        source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        source.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        source_scroll = QScrollArea()
+        source_scroll.setObjectName("copy-source-scroll")
+        source_scroll.setWidgetResizable(True)
+        source_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        source_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        source_scroll.setMinimumHeight(40)
+        source_scroll.setMaximumHeight(80)
+        source_scroll.setWidget(source)
+        layout.addWidget(source_scroll)
         notice = QLabel("将覆盖所选店铺的客服风格、物流、发货与售后政策，源配置中的“未配置”项也会覆盖。\n保留目标店的商品知识、知识来源、商家指令和回复前缀；不复制账号或登录资料。受影响店铺按原配置更新流程暂停接待，请核对后重新启用。")
         notice.setWordWrap(True)
         layout.addWidget(notice)
