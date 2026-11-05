@@ -4,7 +4,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QDialog, QTableWidgetItem
 from ui.Knowledge_ui import KnowledgeUI, BaseRuleEditDialog
 
 
@@ -79,6 +80,10 @@ class BaseRuleConflictTests(unittest.TestCase):
             with self.subTest(rows=rows):
                 self.page._base_rules = [self.original]
                 self.page._base_rules_refresh_required = False
+                self.page.base_rules_table.setRowCount(1)
+                item = QTableWidgetItem('分类')
+                item.setData(Qt.ItemDataRole.UserRole, 42)
+                self.page.base_rules_table.setItem(0, 0, item)
                 self.page._base_rule_drafts.clear()
                 self.service.list_base_rules.return_value = rows
                 self.accept()

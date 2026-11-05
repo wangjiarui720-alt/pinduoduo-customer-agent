@@ -90,6 +90,11 @@ class KnowledgeShopStateTests(unittest.TestCase):
         rule = SimpleNamespace(id=42, section_title='示例', scenario='示例',
                                aliases='问法', answer='原口径', enabled=True, updated_at=None)
         self.page._base_rules = [rule]
+        from PyQt6.QtWidgets import QTableWidgetItem
+        self.page.base_rules_table.setRowCount(1)
+        item = QTableWidgetItem('示例')
+        item.setData(Qt.ItemDataRole.UserRole, 42)
+        self.page.base_rules_table.setItem(0, 0, item)
         self.service.list_base_rules.return_value = [rule]
         self.service.update_base_rule.side_effect = ValueError('处理口径不能为空')
         with patch('ui.Knowledge_ui.BaseRuleEditDialog') as dialog_type, \

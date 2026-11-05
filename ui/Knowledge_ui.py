@@ -666,6 +666,7 @@ class KnowledgeUI(QWidget):
         self._scene_loaded = False
         self._base_rules_loaded = False
         self._base_rules_refresh_required = False
+        self._base_rules_generation = 0
         self._base_rule_drafts = []
         self._scene_products: List[ProductKnowledge] = []
         self._product_cache: List[ProductKnowledge] = []
@@ -904,7 +905,7 @@ class KnowledgeUI(QWidget):
         """切换到通用规则标签页（不分店铺，懒加载）。"""
         self.stacked_widget.setCurrentWidget(self.base_rules_tab)
         if not self._base_rules_loaded:
-            self._base_rules_loaded = self._refresh_base_rules_table()
+            self._refresh_base_rules_table()
 
     def _on_shop_changed(self, index: int):
         """店铺切换（懒加载，只刷新当前可见标签页）"""
@@ -1211,46 +1212,76 @@ class KnowledgeUI(QWidget):
 
     def _invalidate_base_rules(self, message):
         """Do not allow stale global rules to be edited after an uncertain result."""
+        self._base_rules_generation += 1
+        generation = self._base_rules_generation
         self._base_rules_loaded = False
         self._base_rules_refresh_required = True
         self._base_rules = []
         self.base_rules_table.setRowCount(0)
+        if self._base_rules_generation != generation:
+            return False
         self.base_rules_table.empty_hint.setText(message)
+        return self._base_rules_generation == generation
 
     def _refresh_base_rules_table(self):
         """重新读取通用规则。"""
         if not hasattr(self, "base_rules_table"):
             return
+        self._base_rules_generation += 1
+        generation = self._base_rules_generation
+        self._base_rules_loaded = False
+        self._base_rules_refresh_required = True
         try:
             rules = self.knowledge_service.list_base_rules()
         except Exception as exc:
+            if self._base_rules_generation != generation:
+                return None
             logger.warning(f"读取通用规则失败: {type(exc).__name__}")
-            self._invalidate_base_rules("通用规则读取失败\n请点击刷新重试")
+            if not self._invalidate_base_rules("通用规则读取失败\n请点击刷新重试"):
+                return None
             self._show_message("warning", "通用规则读取失败，请点击刷新重试")
             return False
+        if self._base_rules_generation != generation:
+            return None
         self.base_rules_table.empty_hint.setText("暂无可显示的通用规则\n可点击刷新重新读取")
-        self._base_rules = rules
+        if self._base_rules_generation != generation:
+            return None
         self.base_rules_table.setRowCount(len(rules))
+        if self._base_rules_generation != generation:
+            return None
         for row, rule in enumerate(rules):
             title_item = QTableWidgetItem(rule.section_title or rule.scenario or "未命名")
             title_item.setData(Qt.ItemDataRole.UserRole, rule.id)
             self.base_rules_table.setItem(row, 0, title_item)
+            if self._base_rules_generation != generation:
+                return None
 
             aliases_item = QTableWidgetItem((rule.aliases or "").replace("|", " / "))
             aliases_item.setToolTip(rule.aliases or "")
             self.base_rules_table.setItem(row, 1, aliases_item)
+            if self._base_rules_generation != generation:
+                return None
 
             answer_item = QTableWidgetItem(rule.answer or "")
             answer_item.setToolTip(rule.answer or "")
             self.base_rules_table.setItem(row, 2, answer_item)
+            if self._base_rules_generation != generation:
+                return None
 
             status_item = QTableWidgetItem("启用" if rule.enabled else "已停用")
             self.base_rules_table.setItem(row, 3, status_item)
+            if self._base_rules_generation != generation:
+                return None
             if not rule.enabled:
                 for column in range(self.base_rules_table.columnCount()):
                     item = self.base_rules_table.item(row, column)
                     if item:
                         item.setForeground(Qt.GlobalColor.gray)
+                        if self._base_rules_generation != generation:
+                            return None
+        if self._base_rules_generation != generation:
+            return None
+        self._base_rules = rules
         self._base_rules_loaded = True
         self._base_rules_refresh_required = False
         return True
@@ -1316,9 +1347,18 @@ class KnowledgeUI(QWidget):
         if self._base_rules_refresh_required:
             self._show_message("warning", "请先刷新并核对通用规则。")
             return
-        if not (0 <= row < len(self._base_rules)):
+        if row < 0 or row >= self.base_rules_table.rowCount():
             return
-        rule = self._base_rules[row]
+        title_item = self.base_rules_table.item(row, 0)
+        rule_id = title_item.data(Qt.ItemDataRole.UserRole) if title_item else None
+        if not isinstance(rule_id, int) or isinstance(rule_id, bool) or rule_id <= 0:
+            self._show_message('warning', '规则身份无法确认，请刷新后重试。')
+            return
+        candidates = [item for item in self._base_rules if getattr(item, 'id', None) == rule_id]
+        if len(candidates) != 1:
+            self._show_message('warning', '规则身份无法确认，请刷新后重试。')
+            return
+        rule = candidates[0]
         fingerprint = self._base_rule_fingerprint(rule)
         if sum(getattr(item, 'id', None) == rule.id for item in self._base_rules) != 1:
             self._show_message('warning', '规则身份无法确认，请刷新后重试。')
@@ -1332,9 +1372,10 @@ class KnowledgeUI(QWidget):
             self._save_base_rule_draft(rule.id, snapshot, '未提交')
             self._show_message('warning', '规则读取状态已变化，草稿已保留，请刷新核对。')
             return
-        if not self._refresh_base_rules_table():
+        refreshed = self._refresh_base_rules_table()
+        if refreshed is not True:
             self._save_base_rule_draft(rule.id, snapshot, '未提交')
-            self._show_message('warning', '规则读取失败，草稿已保留，请刷新核对。')
+            self._show_message('warning', '规则读取未确认，草稿已保留，请刷新核对。')
             return
         matches = [item for item in self._base_rules if getattr(item, 'id', None) == rule.id]
         if (self._base_rules_refresh_required or len(matches) != 1
@@ -1359,8 +1400,11 @@ class KnowledgeUI(QWidget):
             self._show_message("warning", "这条规则已不存在，请刷新后重试")
             self._refresh_base_rules_table()
             return
-        if self._refresh_base_rules_table():
+        refreshed = self._refresh_base_rules_table()
+        if refreshed is True:
             self._show_message("success", "已保存")
+        elif refreshed is None:
+            self._show_message("warning", "已保存，规则列表正在更新，请核对。")
         else:
             self._show_message("warning", "已保存，但列表读取失败，请刷新核对。")
 

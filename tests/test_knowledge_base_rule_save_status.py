@@ -5,7 +5,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PyQt6.QtWidgets import QApplication, QDialog
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QDialog, QTableWidgetItem
 from ui.Knowledge_ui import KnowledgeUI
 
 
@@ -24,6 +25,10 @@ class BaseRuleSaveStatusTests(unittest.TestCase):
         self.rule = SimpleNamespace(id=42, section_title='示例', scenario='示例',
                                     aliases='问法', answer='旧回答', enabled=True, updated_at=None)
         self.page._base_rules = [self.rule]
+        self.page.base_rules_table.setRowCount(1)
+        item = QTableWidgetItem('示例')
+        item.setData(Qt.ItemDataRole.UserRole, 42)
+        self.page.base_rules_table.setItem(0, 0, item)
         self.service.list_base_rules.return_value = [self.rule]
         self.page._show_message = Mock()
         self.data = dict(scenario='示例', aliases='问法', answer='回答', enabled=True)
