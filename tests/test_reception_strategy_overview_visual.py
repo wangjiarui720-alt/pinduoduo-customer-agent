@@ -4,7 +4,8 @@ import unittest
 from unittest.mock import Mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QEvent
+from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QPushButton
 from qfluentwidgets import CheckBox
@@ -70,6 +71,73 @@ class StrategyOverviewVisualTests(unittest.TestCase):
         self.assertFalse(checkbox.isChecked())
         handler.assert_called_once_with('second')
 
+    def test_table_navigation_space_toggles_current_rule_once_and_marks_focus(self):
+        self.view.set_rules([rule('first', '内容'), rule('second', '内容')])
+        self.view.activateWindow()
+        handler = Mock()
+        self.view.toggle_requested.connect(handler)
+        table = self.view.table
+        for width in (500, 1100):
+            with self.subTest(width=width):
+                self.view.resize(width, 300)
+                self.app.processEvents()
+                first_cell = table.visualItemRect(table.item(0, 0))
+                QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=first_cell.center())
+                self.app.processEvents()
+                self.assertTrue(table.hasFocus())
+                self.assertEqual((table.currentRow(), table.currentColumn()), (0, 0))
+                checkbox = table.cellWidget(1, 1).findChild(CheckBox)
+                normal = checkbox.grab().toImage()
+                QTest.keyClick(table, Qt.Key.Key_Right)
+                QTest.keyClick(table, Qt.Key.Key_Down)
+                self.app.processEvents()
+                self.assertTrue(table.hasFocus())
+                self.assertEqual((table.currentRow(), table.currentColumn()), (1, 1))
+                self.assertNotEqual(normal, checkbox.grab().toImage())
+                before = checkbox.isChecked()
+                handler.reset_mock()
+                QTest.keyClick(table, Qt.Key.Key_Space)
+                self.assertNotEqual(checkbox.isChecked(), before)
+                handler.assert_called_once_with('second')
+                repeat = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space,
+                                   Qt.KeyboardModifier.NoModifier, ' ', True, 2)
+                QApplication.sendEvent(table, repeat)
+                handler.assert_called_once_with('second')
+                QTest.keyClick(table, Qt.Key.Key_Space, Qt.KeyboardModifier.ControlModifier)
+                handler.assert_called_once_with('second')
+                QTest.keyClick(table, Qt.Key.Key_Left)
+                QTest.keyClick(table, Qt.Key.Key_Space)
+                handler.assert_called_once_with('second')
+                QTest.keyClick(table, Qt.Key.Key_Tab)
+                self.assertEqual((table.currentRow(), table.currentColumn()), (1, 1))
+                QTest.keyClick(table, Qt.Key.Key_Space)
+                self.assertEqual(handler.call_count, 2)
+                handler.assert_called_with('second')
+
+    def test_table_space_survives_synchronous_rule_refresh(self):
+        self.view.set_rules([rule('first', '内容'), rule('second', '内容')])
+        self.view.activateWindow()
+        table = self.view.table
+        calls = []
+        def refresh(rule_id):
+            calls.append(rule_id)
+            second = rule('second', '内容')
+            second['enabled'] = True
+            self.view.set_rules([rule('first', '内容'), second])
+        self.view.toggle_requested.connect(refresh)
+        self.app.processEvents()
+        QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton,
+                         pos=table.visualItemRect(table.item(0, 0)).center())
+        QTest.keyClick(table, Qt.Key.Key_Right)
+        QTest.keyClick(table, Qt.Key.Key_Down)
+        QTest.keyClick(table, Qt.Key.Key_Space)
+        self.app.processEvents()
+        self.assertEqual(calls, ['second'])
+        self.assertTrue(table.hasFocus())
+        self.assertEqual((table.currentRow(), table.currentColumn()), (1, 1))
+        checkbox = table.cellWidget(1, 1).findChild(CheckBox)
+        self.assertTrue(checkbox.isChecked())
+        self.assertTrue(checkbox._table_current_focus)
     def test_header_matches_reference_at_compact_and_wide_widths(self):
         self.view.set_rules([rule('first', '内容')])
         header = self.view.table.horizontalHeader()

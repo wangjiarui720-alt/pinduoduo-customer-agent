@@ -333,3 +333,11 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 对照 `resources/onedesk_ref/images_guide_current_strategy.png`，策略操作区采用浅蓝编辑按钮、较轻的未选框和 8px 按钮间距；保留鼠标和空格触发的规则 ID 及可见焦点。预览 `temp/strategy-actions-page-500.png` / `1100.png` 为模拟数据。复选框颜色适配当前安装的 qfluentwidgets 私有 `_borderColor` 方法，依赖升级时需重新验证；参考图不证明焦点或悬停细节一致。
 - 知识库、设置与策略页面专项 70 项通过，均使用 Mock 或临时数据；未更改数据库服务、DeepSeek/JEV、登录或接待。此前服务事务和真实平台接待仍需验收。
 - `run_regression.py --changed ui.Knowledge_ui,ui.reception_shop_setup,ui.reception_strategy_overview`：29 模块、390 项通过；知识库四页签、300ms、500 行和 ID 冒烟通过；交付自检 FAIL 0 / WARN 2。
+
+## 第三十一轮：通用规则冲突、键盘操作与商品筛选布局
+
+- Mock 复现通用规则编辑弹窗打开期间规则读取失败或同 ID 内容变化，旧弹窗仍可写回。现保存前重读并以唯一规则 ID、原字段和更新时间比较；仅重排而内容未变仍可保存一次，变化、删除、重复或读取失败则不写，并保留全局内存草稿。草稿只读查看、用户主动复制，关闭应用后丢失，不自动提交。服务更新仍非 CAS，最终复核与写入之间的跨进程竞态需内容侧处理。
+- 通用规则说明和刷新/草稿按钮在窄窗口分行，320/480/800px 模拟嵌入宽度下按钮可见且不重叠；商品知识三组既有筛选在宽屏同排、窄屏分行，对照 `resources/onedesk_ref/images_guide_current_products.png` 的宽屏布局；筛选、店铺、缓存及 300ms 防抖未改。
+- 策略表获得焦点后，可用方向键或 Tab 到启用列并按空格触发当前规则一次，按住空格的自动重复不再次触发；保留鼠标与复选框本身操作、规则 ID、焦点提示。仅使用 Mock 与离屏键盘事件，不能代表真实平台接待。
+- 规则冲突、草稿、窄屏、商品筛选及策略专项 72 项通过；未改数据库服务、DeepSeek/JEV、店铺登录或平台接待，既有服务事务与真实自动回复仍需验收。
+- `run_regression.py --changed ui.Knowledge_ui,ui.reception_strategy_overview`：30 模块、376 项通过；知识库四页签、300ms、500 行和 ID 冒烟通过；交付自检 FAIL 0 / WARN 2。商品筛选模拟预览为 `temp/product-filters-500.png` / `1100.png`。

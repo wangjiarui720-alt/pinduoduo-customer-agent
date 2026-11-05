@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QPushButton, QMessageBox, QDialog, QDialogButtonBox,
     QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout,
-    QApplication, QListWidget
+    QApplication, QListWidget, QBoxLayout, QSizePolicy
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker
 from PyQt6.QtGui import QColor
@@ -402,6 +402,12 @@ class BaseRuleEditDialog(QDialog):
             "enabled": self.enabled_cb.isChecked(),
         }
 
+    def get_raw_snapshot(self):
+        return {"scenario": self.scenario_edit.text(),
+                "aliases": self.aliases_edit.toPlainText(),
+                "answer": self.answer_edit.toPlainText(),
+                "enabled": self.enabled_cb.isChecked()}
+
 
 class SceneKnowledgeEditDialog(QDialog):
     """场景知识编辑对话框。"""
@@ -660,6 +666,7 @@ class KnowledgeUI(QWidget):
         self._scene_loaded = False
         self._base_rules_loaded = False
         self._base_rules_refresh_required = False
+        self._base_rule_drafts = []
         self._scene_products: List[ProductKnowledge] = []
         self._product_cache: List[ProductKnowledge] = []
         self._product_cache_shop_id: Optional[int] = None
@@ -950,16 +957,22 @@ class KnowledgeUI(QWidget):
             self.product_content_filter.addItem(label, userData=value)
         self.product_hint_label = QLabel("")
         self.product_hint_label.setWordWrap(True)
-        filters.addWidget(QLabel("商品 ID"), 0, 0)
+        self._product_id_label = QLabel("商品 ID")
+        self._product_name_label = QLabel("商品名称")
+        self._product_content_label = QLabel("内容状态")
+        filters.addWidget(self._product_id_label, 0, 0)
         filters.addWidget(self.product_id_search, 0, 1)
-        filters.addWidget(QLabel("商品名称"), 0, 2)
+        filters.addWidget(self._product_name_label, 0, 2)
         filters.addWidget(self.product_name_search, 0, 3)
-        filters.addWidget(QLabel("内容状态"), 1, 0)
+        filters.addWidget(self._product_content_label, 1, 0)
         filters.addWidget(self.product_content_filter, 1, 1)
         filters.addWidget(self.product_hint_label, 1, 2, 1, 2)
         filters.setColumnStretch(1, 1)
         filters.setColumnStretch(3, 1)
+        self._product_filters = filters
+        self._product_filters_wide = False
         layout.addLayout(filters)
+        self._arrange_product_filters()
         self._product_search_timer = QTimer(self)
         self._product_search_timer.setSingleShot(True)
         self._product_search_timer.setInterval(300)
@@ -1158,15 +1171,26 @@ class KnowledgeUI(QWidget):
         layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(8)
 
-        toolbar = QHBoxLayout()
-        hint = QLabel("通用规则由所有店铺共享，双击一行编辑。支持 {发货地}、{默认快递}、{发货时效}："
-                      "按各店六步配置替换；缺少被引用的事实时跳过本条规则。")
-        hint.setWordWrap(True)
-        toolbar.addWidget(hint, 1)
+        self._base_rules_toolbar = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.base_rules_hint = QLabel("通用规则由所有店铺共享，双击一行编辑。支持 {发货地}、{默认快递}、{发货时效}："
+                                      "按各店六步配置替换；缺少被引用的事实时跳过本条规则。")
+        self.base_rules_hint.setWordWrap(True)
+        self.base_rules_hint.setMinimumWidth(0)
+        self.base_rules_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._base_rules_toolbar.addWidget(self.base_rules_hint, 1)
+        self.base_rules_actions = QWidget()
+        self.base_rules_actions.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        actions = QHBoxLayout(self.base_rules_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(8)
         self.base_rules_refresh_btn = PushButton("刷新")
         self.base_rules_refresh_btn.clicked.connect(self._refresh_base_rules_table)
-        toolbar.addWidget(self.base_rules_refresh_btn)
-        layout.addLayout(toolbar)
+        actions.addWidget(self.base_rules_refresh_btn)
+        self.base_rules_drafts_btn = PushButton("查看全局草稿 (0)")
+        self.base_rules_drafts_btn.clicked.connect(self._show_base_rule_drafts)
+        actions.addWidget(self.base_rules_drafts_btn)
+        self._base_rules_toolbar.addWidget(self.base_rules_actions)
+        layout.addLayout(self._base_rules_toolbar)
 
         self.base_rules_table = TableWidget()
         self.base_rules_table.setColumnCount(4)
@@ -1231,6 +1255,62 @@ class KnowledgeUI(QWidget):
         self._base_rules_refresh_required = False
         return True
 
+    @staticmethod
+    def _base_rule_fingerprint(rule):
+        return tuple(getattr(rule, field, None) for field in
+                     ('id', 'scenario', 'aliases', 'answer', 'enabled', 'updated_at'))
+
+    def _save_base_rule_draft(self, rule_id, snapshot, state):
+        self._base_rule_drafts.append({'rule_id': rule_id, 'snapshot': dict(snapshot), 'state': state})
+        self.base_rules_drafts_btn.setText(f"查看全局草稿 ({len(self._base_rule_drafts)})")
+
+    def _create_base_rule_drafts_dialog(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('全局规则草稿')
+        dialog.resize(600, 480)
+        layout = QVBoxLayout(dialog)
+        notice = QLabel('草稿仅保存在本次运行的内存中，关闭应用后丢失。结果未确认时请先刷新核对。')
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        drafts = list(self._base_rule_drafts)
+        dialog.draft_list = QListWidget()
+        for index, draft in enumerate(drafts, 1):
+            dialog.draft_list.addItem(f"草稿 {index} · 规则 {draft['rule_id']} · {draft['state']}")
+        layout.addWidget(dialog.draft_list)
+        dialog.draft_preview = QTextEdit()
+        dialog.draft_preview.setReadOnly(True)
+        layout.addWidget(dialog.draft_preview)
+        dialog.copy_button = PushButton('复制当前草稿')
+        dialog.copy_button.setEnabled(False)
+        layout.addWidget(dialog.copy_button)
+
+        def select(index):
+            if not 0 <= index < len(drafts):
+                dialog.draft_preview.clear()
+                dialog.copy_button.setEnabled(False)
+                return
+            draft = drafts[index]
+            raw = draft['snapshot']
+            dialog.draft_preview.setPlainText(
+                f"规则 ID：{draft['rule_id']}\n状态：{draft['state']}\n"
+                f"场景：\n{raw['scenario']}\n买家问法：\n{raw['aliases']}\n"
+                f"处理口径：\n{raw['answer']}\n启用：{'是' if raw['enabled'] else '否'}")
+            dialog.copy_button.setEnabled(True)
+
+        dialog.draft_list.currentRowChanged.connect(select)
+        dialog.copy_button.clicked.connect(lambda: QApplication.clipboard().setText(
+            dialog.draft_preview.toPlainText()) if dialog.draft_list.currentRow() >= 0 else None)
+        if drafts:
+            dialog.draft_list.setCurrentRow(0)
+        return dialog
+
+    def _show_base_rule_drafts(self):
+        dialog = self._create_base_rule_drafts_dialog()
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
     def _on_edit_base_rule(self, row: int):
         """双击编辑一条通用规则。"""
         if self._base_rules_refresh_required:
@@ -1239,21 +1319,43 @@ class KnowledgeUI(QWidget):
         if not (0 <= row < len(self._base_rules)):
             return
         rule = self._base_rules[row]
+        fingerprint = self._base_rule_fingerprint(rule)
+        if sum(getattr(item, 'id', None) == rule.id for item in self._base_rules) != 1:
+            self._show_message('warning', '规则身份无法确认，请刷新后重试。')
+            return
         dialog = BaseRuleEditDialog(rule, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         data = dialog.get_data()
+        snapshot = dialog.get_raw_snapshot()
+        if self._base_rules_refresh_required:
+            self._save_base_rule_draft(rule.id, snapshot, '未提交')
+            self._show_message('warning', '规则读取状态已变化，草稿已保留，请刷新核对。')
+            return
+        if not self._refresh_base_rules_table():
+            self._save_base_rule_draft(rule.id, snapshot, '未提交')
+            self._show_message('warning', '规则读取失败，草稿已保留，请刷新核对。')
+            return
+        matches = [item for item in self._base_rules if getattr(item, 'id', None) == rule.id]
+        if (self._base_rules_refresh_required or len(matches) != 1
+                or self._base_rule_fingerprint(matches[0]) != fingerprint):
+            self._save_base_rule_draft(rule.id, snapshot, '未提交')
+            self._show_message('warning', '规则已变化或不存在，草稿已保留，请核对后再操作。')
+            return
         try:
             updated = self.knowledge_service.update_base_rule(rule.id, **data)
         except ValueError as exc:
+            self._save_base_rule_draft(rule.id, snapshot, '未提交')
             self._show_message("warning", str(exc))
             return
         except Exception as exc:
+            self._save_base_rule_draft(rule.id, snapshot, '结果未确认')
             logger.warning(f"保存通用规则结果未确认: {type(exc).__name__}")
             self._invalidate_base_rules("保存结果未确认\n请点击刷新核对后再操作")
             self._show_message("warning", "保存结果未确认，请刷新核对后再操作。")
             return
         if not updated:
+            self._save_base_rule_draft(rule.id, snapshot, '未提交')
             self._show_message("warning", "这条规则已不存在，请刷新后重试")
             self._refresh_base_rules_table()
             return
@@ -2041,6 +2143,23 @@ class KnowledgeUI(QWidget):
                 button.setVisible(count > 0)
         self._arrange_product_toolbar()
 
+    def _arrange_product_filters(self):
+        if not hasattr(self, '_product_filters'):
+            return
+        wide = self.width() >= 850
+        if wide == self._product_filters_wide:
+            return
+        self._product_filters_wide = wide
+        filters = self._product_filters
+        if wide:
+            filters.addWidget(self._product_content_label, 0, 4)
+            filters.addWidget(self.product_content_filter, 0, 5)
+            filters.addWidget(self.product_hint_label, 0, 6)
+        else:
+            filters.addWidget(self._product_content_label, 1, 0)
+            filters.addWidget(self.product_content_filter, 1, 1)
+            filters.addWidget(self.product_hint_label, 1, 2, 1, 2)
+
     def _arrange_product_toolbar(self):
         if not hasattr(self, '_product_toolbar'):
             return
@@ -2330,6 +2449,12 @@ class KnowledgeUI(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, '_base_rules_toolbar'):
+            narrow = event.size().width() < 500
+            self._base_rules_toolbar.setDirection(QBoxLayout.Direction.TopToBottom if narrow
+                                                  else QBoxLayout.Direction.LeftToRight)
+            self._base_rules_toolbar.setStretch(0, 0 if narrow else 1)
+        self._arrange_product_filters()
         if hasattr(self, 'product_table'):
             compact = self.width() < 650
             # 紧凑窗口保留身份、内容状态和操作；价格与时间仍可在商品名称提示中查看。

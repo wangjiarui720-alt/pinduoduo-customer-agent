@@ -87,14 +87,17 @@ class KnowledgeShopStateTests(unittest.TestCase):
     def test_rule_validation_warning_uses_correct_info_bar_position(self):
         from PyQt6.QtWidgets import QDialog
         from qfluentwidgets import InfoBarPosition
-        rule = SimpleNamespace(id=42)
+        rule = SimpleNamespace(id=42, section_title='示例', scenario='示例',
+                               aliases='问法', answer='原口径', enabled=True, updated_at=None)
         self.page._base_rules = [rule]
+        self.service.list_base_rules.return_value = [rule]
         self.service.update_base_rule.side_effect = ValueError('处理口径不能为空')
         with patch('ui.Knowledge_ui.BaseRuleEditDialog') as dialog_type, \
              patch('ui.Knowledge_ui.InfoBar.warning') as warning:
             dialog = dialog_type.return_value
             dialog.exec.return_value = QDialog.DialogCode.Accepted
             dialog.get_data.return_value = dict(scenario='示例', aliases='问法', answer='', enabled=True)
+            dialog.get_raw_snapshot.return_value = dict(scenario='示例', aliases='问法', answer='', enabled=True)
             self.page._on_edit_base_rule(0)
         warning.assert_called_once_with(title='', content='处理口径不能为空',
             orient=Qt.Orientation.Horizontal, position=InfoBarPosition.TOP, parent=self.page)

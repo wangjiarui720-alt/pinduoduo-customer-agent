@@ -18,12 +18,59 @@ class _StrategyCheckBox(CheckBox):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self.hasFocus():
+        if self.hasFocus() or getattr(self, '_table_current_focus', False):
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(QPen(QColor('#315FCE'), 1, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 3, 3)
+
+    def set_table_current_focus(self, active):
+        self._table_current_focus = active
+        self.update()
+
+
+class _StrategyTable(QTableWidget):
+    """Keep table navigation and expose the current enabled cell to Space."""
+
+    def __init__(self):
+        super().__init__(0, 5)
+        self.setAccessibleDescription('使用方向键或 Tab 移动到启用列，按空格切换当前策略。')
+        self.currentCellChanged.connect(self._current_cell_changed)
+
+    def _mark_enabled_cell(self, row, active):
+        cell = self.cellWidget(row, 1) if row >= 0 else None
+        checkbox = cell.findChild(_StrategyCheckBox) if cell else None
+        if checkbox is not None:
+            checkbox.set_table_current_focus(active)
+        return checkbox
+
+    def _current_cell_changed(self, row, column, old_row, old_column):
+        if old_column == 1:
+            self._mark_enabled_cell(old_row, False)
+        if column == 1:
+            self._mark_enabled_cell(row, self.hasFocus())
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        if self.currentColumn() == 1:
+            self._mark_enabled_cell(self.currentRow(), True)
+
+    def focusOutEvent(self, event):
+        if self.currentColumn() == 1:
+            self._mark_enabled_cell(self.currentRow(), False)
+        super().focusOutEvent(event)
+
+    def keyPressEvent(self, event):
+        if (event.key() == Qt.Key.Key_Space and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and self.currentColumn() == 1):
+            event.accept()
+            if not event.isAutoRepeat():
+                checkbox = self._mark_enabled_cell(self.currentRow(), self.hasFocus())
+                if checkbox is not None and checkbox.isEnabled():
+                    checkbox.click()
+            return
+        super().keyPressEvent(event)
 
 
 class ReceptionStrategyOverview(QWidget):
@@ -35,7 +82,7 @@ class ReceptionStrategyOverview(QWidget):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.table = QTableWidget(0, 5)
+        self.table = _StrategyTable()
         self.table.setHorizontalHeaderLabels(['策略名称', '启用', '匹配条件', '回复内容', '操作'])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -134,3 +181,5 @@ class ReceptionStrategyOverview(QWidget):
             action_layout.addWidget(edit)
             action_layout.addWidget(delete)
             self.table.setCellWidget(row, 4, actions)
+        if self.table.currentColumn() == 1:
+            self.table._mark_enabled_cell(self.table.currentRow(), self.table.hasFocus())
