@@ -55,6 +55,9 @@ class Source(QObject):
     def start_preflight(self):
         self.calls.append(("preflight",))
 
+    def metadata(self, _sid):
+        return {"receive_result_unverified": False, "cleanup_done": self.cleanup_done}
+
     def dispose(self):
         self.calls.append(("source_dispose",))
         return self.cleanup_done
@@ -128,6 +131,12 @@ class ReceptionStoreWiringTests(unittest.TestCase):
     def ready(self):
         self.bundle.source.ready.add(self.sid)
         self.bundle.source.capability_changed.emit(self.sid)
+
+    def test_unknown_or_unverified_receive_state_stays_visible(self):
+        with patch.object(self.bundle.source, 'metadata', return_value={'receive_result_unverified': True}):
+            self.assertIn('接收结果待核验', self.ui._receive_display_warning(self.sid))
+        with patch.object(self.bundle.source, 'metadata', side_effect=RuntimeError('unavailable')):
+            self.assertIn('接收状态暂不可读取', self.ui._receive_display_warning(self.sid))
 
     def test_saved_true_stays_off_and_unknown_source_disables_whole_store_start(self):
         self.assertEqual(self.calls, [("preflight",)])

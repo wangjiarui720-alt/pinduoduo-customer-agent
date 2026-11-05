@@ -4,6 +4,7 @@ import copy
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "ui/native_reception.py"
@@ -191,7 +192,7 @@ class PddControlsContractTests(unittest.TestCase):
             pdd=SimpleNamespace(metadata=metadata)), _disposed=False, auto_candidates={},
             auto_reply_button=FakeButton(), ai_generation_button=FakeButton(),
             auto_status_label=FakeButton(), auto_review_button=FakeButton(),
-            _fleet_store_text=method("_fleet_store_text"))
+            _fleet_store_text=method("_fleet_store_text"), _refresh_risk_review_badge=Mock())
         self.fake._fleet_desired = MethodType(method("_fleet_desired"), self.fake)
         self.session = {"session_id": "synthetic-session", "platform": "pinduoduo",
                         "ai_enabled": True, "legacy_account": {"synthetic": "reference"}}
@@ -202,6 +203,7 @@ class PddControlsContractTests(unittest.TestCase):
     def test_restore_reads_only_owned_backend_metadata_and_preserves_switch_state(self):
         before = copy.deepcopy(self.session)
         self.restore()
+        self.fake._refresh_risk_review_badge.assert_called_once_with()
         self.assertEqual(self.metadata_calls, ["synthetic-session"])
         self.assertEqual(self.fake.auto_status_label.text,
                          "消息监听运行 · 上条为旧版 JVE 留审记录；当前 JVE 仅提供建议")

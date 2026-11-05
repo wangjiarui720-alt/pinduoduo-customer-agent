@@ -173,8 +173,8 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.assertTrue(self.fixture.core.pilot_active(self.sid), self.ui.status.text())
         self.assertTrue(self.runtime.metadata(self.sid)['ready'], self.ui.fleet.store_metadata(self.sid))
 
-    def shop_card(self, sid):
-        self.ui.session_filter.setCurrentIndex(1)  # logged-in stores
+    def shop_card(self, sid, filter_index=1):
+        self.ui.session_filter.setCurrentIndex(filter_index)
         self.ui.refresh_sessions()
         for index in range(self.ui.shop_list.count()):
             item = self.ui.shop_list.item(index)
@@ -232,7 +232,9 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
             'shop_id': 'other-official-shop', 'user_id': 'other-official-operator'})
         self.fixture.registry.set_reply_policy(other_id, auto_reply_enabled=False, ai_enabled=True)
         self.start_pilot()
-        card = self.shop_card(other_id)
+        # A saved binding alone is not evidence of a currently logged-in page.
+        self.assertFalse(self.ui._session_flags(self.fixture.registry.get(other_id))['verified'])
+        card = self.shop_card(other_id, filter_index=2)
         self.assertNotEqual(card.findChild(QPushButton, 'receptionCardState').text(), '实时试运行')
         self.assertFalse(card.toggle.isEnabled())
         self.assertTrue(card.toggle.isChecked())  # this other store's AI preference is independently enabled

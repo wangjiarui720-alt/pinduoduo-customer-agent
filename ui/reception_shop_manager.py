@@ -28,6 +28,14 @@ _DANGER_ACTION_STYLE = """
     QPushButton:focus { border:1px solid #B91C27; }
     QPushButton:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
 """
+_SECONDARY_ACTION_STYLE = """
+    QPushButton { font-size:13px; padding:0 12px; background:#E9F2FD;
+                  border:1px solid #E9F2FD; border-radius:4px; color:#263A57; }
+    QPushButton:hover { background:#DCEBFC; border-color:#DCEBFC; }
+    QPushButton:pressed { background:#D0E2FA; border-color:#D0E2FA; }
+    QPushButton:focus { border:1px solid #315FCE; }
+    QPushButton:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
+"""
 
 
 class _HorizontalToolBar(QScrollArea):
@@ -105,7 +113,7 @@ class ReceptionShopManagerUI(QFrame):
         self.filter_card = QFrame()
         self.filter_card.setObjectName("shop-manager-filter-card")
         self.filter_card.setStyleSheet("""
-            QFrame#shop-manager-filter-card {background:white; border-radius:8px;}
+            QFrame#shop-manager-filter-card {background:#F4F5F8; border-radius:8px;}
             QLabel {font-size:13px; color:#2C3E50;}
             QLineEdit, QComboBox {font-size:13px; padding:0 8px;}
             QPushButton {font-size:13px; padding:0 12px;}
@@ -149,6 +157,7 @@ class ReceptionShopManagerUI(QFrame):
         toolbar.addSpacing(8)
         toolbar.addWidget(self.refresh_button)
         self.reset_button = QPushButton("重置")
+        self.reset_button.setStyleSheet(_SECONDARY_ACTION_STYLE)
         self.reset_button.setMinimumHeight(32)
         self.reset_button.clicked.connect(self.reset_filters)
         toolbar.addWidget(self.reset_button)
