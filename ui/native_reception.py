@@ -4409,8 +4409,9 @@ class _ShopCard(QWidget):
         row3 = QHBoxLayout()
         row3.setSpacing(4)
         if auto_supported:
-            tag_global = QLabel("全局兜底")
-            tag_global.setToolTip("未开启自动接待的店铺沿用全局兜底策略")
+            # No per-store strategy proof is supplied to this card.
+            tag_global = QLabel("策略待核验")
+            tag_global.setToolTip("侧栏未读取具体策略；请在店铺管理查看实际配置。此提示不代表自动接待已开启")
             tag_global.setStyleSheet(
                 "background:#EEF3FF;color:#3B6CFF;border-radius:5px;padding:0 6px;font-size:12px;")
         else:
@@ -4419,6 +4420,8 @@ class _ShopCard(QWidget):
             tag_global.setToolTip("该平台暂未接入自动回复，消息需在平台页面人工回复")
             tag_global.setStyleSheet(
                 "background:#F2F4F7;color:#5A6B80;border-radius:5px;padding:0 6px;font-size:12px;")
+        tag_global.setObjectName("receptionCardStrategyState")
+        tag_global.setAccessibleName(tag_global.text())
         tag_global.setFixedHeight(22)
         row3.addWidget(tag_global)
         # 运行状态标签

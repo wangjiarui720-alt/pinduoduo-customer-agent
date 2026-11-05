@@ -171,12 +171,21 @@ class ReceptionStrategyOverview(QWidget):
             action_layout.setSpacing(8)
             edit = QPushButton('编辑')
             edit.setAccessibleName('编辑策略 ' + rule['name'])
-            edit.setStyleSheet('''QPushButton {color:#27466B;background:#EAF3FF;border:0;}
-                                   QPushButton:focus {border:1px solid #315FCE;}''')
+            edit.setFixedHeight(32)
+            edit.setStyleSheet('''QPushButton {color:#27466B;background:#EAF3FF;
+                                               border:1px solid transparent;border-radius:4px;padding:0 6px;}
+                                   QPushButton:hover {background:#DFEBFA;}
+                                   QPushButton:focus {border:1px solid #315FCE;}
+                                   QPushButton:disabled {color:#9AA6B4;background:#F3F5F8;border-color:transparent;}''')
             edit.clicked.connect(lambda _checked=False, rid=rule_id: self.edit_requested.emit(rid))
             delete = QPushButton('删除')
             delete.setAccessibleName('删除策略 ' + rule['name'])
-            delete.setStyleSheet('QPushButton {color:#D93025;background:#FFF2F2;border:0;}')
+            delete.setFixedHeight(32)
+            delete.setStyleSheet('''QPushButton {color:#D93025;background:#FFF2F2;
+                                                 border:1px solid transparent;border-radius:4px;padding:0 6px;}
+                                     QPushButton:hover {background:#FFE7E7;}
+                                     QPushButton:focus {border:1px solid #B42318;}
+                                     QPushButton:disabled {color:#9AA6B4;background:#F3F5F8;border-color:transparent;}''')
             delete.clicked.connect(lambda _checked=False, rid=rule_id: self.delete_requested.emit(rid))
             action_layout.addWidget(edit)
             action_layout.addWidget(delete)
