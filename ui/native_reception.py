@@ -1236,6 +1236,11 @@ class NativeReceptionUI(QFrame):
             self.ai_generation_button.setEnabled(available and capability["can_send"])
             self.ai_generation_button.setToolTip("JVE 手动草稿仍可使用；当前自动接待能力按平台核验")
             runtime = self.auto_states.get(self.current_session_id, "")
+            last_kind, last_detail = self.auto_outcomes.get(self.current_session_id, ("", ""))
+            # A GENERATING signal records that preparation began, not that a
+            # model is still running. Preserve any newer, different status.
+            if last_kind == "GENERATING" and runtime == last_detail:
+                runtime = ""
             if not self.current_session_id:
                 text = "选择店铺后查看接待能力；自动发送按平台分别核验"
             elif mode == "unavailable":
@@ -1267,8 +1272,11 @@ class NativeReceptionUI(QFrame):
                         kind, detail = self.auto_outcomes.get(self.current_session_id, ("", ""))
                         if store.get("focus_pending") is True:
                             text = "全店接待运行中 · 正在核对客户会话"
-                        elif store.get("in_flight") is True or kind == "GENERATING":
-                            text = "全店接待运行中 · DeepSeek 生成回复，JVE 提供建议"
+                        elif store.get("in_flight") is True:
+                            # In-flight includes session focus and preparation;
+                            # neither it nor an old GENERATING event proves a
+                            # model is still running on the current task.
+                            text = "全店接待运行中 · 消息处理中"
                         elif kind == "SENT":
                             text = "全店接待运行中 · 最近一次回复已获平台确认"
                         elif kind in {"DRAFT_REVIEW", "NOT_SENT", "CANCELLED", "ERROR", "SKIPPED"}:
@@ -1577,9 +1585,11 @@ class NativeReceptionUI(QFrame):
         if state.get("dispatch_pending") is True:
             return "本轮回复等待平台回执 · 尚未确认送达，不重复发送"
         if state.get("in_flight") is True:
-            return ("本轮正在发送并核对平台回执 · 未确认前不重复发送"
-                    if state.get("enabled") is True else
-                    "本轮发送结果仍在核对 · 后续接待已暂停，不重复发送")
+            if state.get("enabled") is True:
+                return "本轮消息处理中 · 未确认前不重复发送"
+            if state.get("enabled") is False:
+                return "本轮消息处理状态仍在核对 · 后续接待已暂停，不重复发送"
+            return "本轮消息处理状态待核验 · 不重复发送"
         if state.get("reconnecting") is True or phase == "RECONNECTING":
             detail = {"WAIT_CLEANUP": "等待原连接退出",
                       "WAIT_PROOF": "正在重新核对店铺登录与消息源",

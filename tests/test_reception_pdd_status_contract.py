@@ -121,9 +121,12 @@ class PddStatusTextTests(unittest.TestCase):
 
     def test_inflight_has_clear_pending_wording_without_claiming_delivery(self):
         result = text(self.running, dict(self.held, in_flight=True))
-        self.assertIn("正在发送", result)
-        self.assertIn("核对平台回执", result)
+        # Generic in_flight starts during focus, before any send is proven.
+        self.assertIn("消息处理中", result)
+        self.assertIn("未确认", result)
         self.assertIn("不重复发送", result)
+        self.assertNotIn("正在发送", result)
+        self.assertNotIn("核对平台回执", result)
         self.assertNotIn("已获平台", result)
 
     def test_stopping_an_inflight_attempt_does_not_claim_reception_is_running(self):
