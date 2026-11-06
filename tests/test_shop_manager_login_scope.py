@@ -199,14 +199,16 @@ class ShopManagerLoginScopeTests(unittest.TestCase):
 
     def test_result_from_old_selection_does_not_add_notice_to_new_selection(self):
         self.assertTrue(self.ui.select_current_shop(self.a))
-        def switch_selection(_action):
+        def switch_selection(_action, context_guard=None):
             self.ui.select_current_shop(self.b)
             return "NOT_REQUESTED"
         self.host._navigate_platform = switch_selection
         self.ui.login_selected()
         self.assertEqual(self.ui._selected_sid(), self.b)
         self.assertIsNone(self.ui._login_navigation_notice)
-        self.assertNotIn("上次登录请求", self.ui.status_label.text())
+        self.assertIn("原店", self.ui.status_label.text())
+        self.assertIn("无法确认已撤回", self.ui.status_label.text())
+        self.assertNotIn("上次已请求打开登录页", self.ui.status_label.text())
 
 
 if __name__ == "__main__":

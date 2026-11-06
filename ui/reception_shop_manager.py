@@ -107,7 +107,9 @@ class ReceptionShopManagerUI(QFrame):
         self._disposed = False
         self._read_failed = False
         self._selected_session_id = ""
+        self._shop_action_generation = 0
         self._login_navigation_notice = None
+        self._superseded_operation_notice = ""
         self._row_snapshot = None
         self._checked_sessions = set()
         self._local_ids = {}
@@ -327,6 +329,8 @@ class ReceptionShopManagerUI(QFrame):
 
     def select_current_shop(self, session_id=None):
         """Select only the requested shop; never retain an unrelated old row."""
+        self._shop_action_generation += 1
+        self._superseded_operation_notice = ""
         target = (getattr(self.native_reception, "current_session_id", "")
                   if session_id is None else session_id)
         target = target if isinstance(target, str) else ""
@@ -401,6 +405,10 @@ class ReceptionShopManagerUI(QFrame):
         return key == "pending"
 
     def _selection_changed(self):
+        # A selection round trip (A -> B -> A) must still retire in-flight
+        # actions that started for the first A selection.
+        self._shop_action_generation += 1
+        self._superseded_operation_notice = ""
         sid = self._selected_sid()
         notice = self._login_navigation_notice
         if notice is not None and sid != notice[0]:
@@ -540,7 +548,36 @@ class ReceptionShopManagerUI(QFrame):
             display = getattr(host, "_receive_display_text", None)
             if callable(display):
                 preserve = host._preserve_delivery_status(status)
-                preference = display(sid, preference, preserve=preserve)
+                phase, reason = status.get("phase"), status.get("reason")
+                inflight = status.get("in_flight") is True
+                recovery = (phase in {"BLOCKED", "PAUSED"}
+                            and status.get("recovery_phase") == "BLOCKED"
+                            and isinstance(status.get("recovery_reason"), str)
+                            and bool(status.get("recovery_reason")))
+                failed_preflight = (status.get("preflight_phase") == "FAILED"
+                                    and isinstance(status.get("preflight_reason"), str)
+                                    and bool(status.get("preflight_reason")))
+                stale_ready = status.get("preflight_ready") is True
+                if (recovery and not preserve and not inflight
+                        and phase == "PAUSED" and reason == "EXPLICIT_PAUSE"):
+                    # A previous preflight cannot override a later recovery
+                    # blocker. Normalize a display-only copy, not fleet state.
+                    display_status = dict(status)
+                    display_status["preflight_ready"] = False
+                    display_status["preflight_phase"] = ""
+                    preference = host._fleet_store_text(display_status)
+                if (not preserve and not inflight and not recovery
+                        and phase == "PAUSED" and reason == "EXPLICIT_PAUSE"
+                        and (stale_ready or not failed_preflight)):
+                    # A preflight may be older than the receive warning. Do
+                    # not append its "ready" text to a current unknown result.
+                    warning = display(sid, "", preserve=False)
+                    if isinstance(warning, str) and warning:
+                        preference = warning + "；本店接待已暂停"
+                else:
+                    blocker = (phase in {"BLOCKED", "PAUSED"}
+                               and isinstance(reason, str) and bool(reason))
+                    preference = display(sid, preference, preserve=preserve or inflight or blocker or recovery)
         account_status = self._account_status(session)
         if account == "verified" and account_status != "已登录":
             verification = "历史状态：当前账号已核验（页面待核验）"
@@ -893,17 +930,32 @@ class ReceptionShopManagerUI(QFrame):
                 self.status_label.setText(notice[1])
             else:
                 self._login_navigation_notice = None
+        if self._superseded_operation_notice and not self._read_failed and not self._directory_error:
+            self.status_label.setText(self._superseded_operation_notice)
         self._update_controls()
 
     def _target(self):
         if (not self._available() or self._read_failed
                 or getattr(self, "_selecting_shop_navigation", False)):
             return None
+        generation = getattr(self, "_shop_action_generation", 0)
         sid = self._selected_sid()
+        if generation != getattr(self, "_shop_action_generation", 0):
+            return None
         try:
             session = self.registry.get(sid) if sid else None
         except Exception:
             session = None
+        # Registry access can synchronously reenter selection.  Do not return
+        # the old shop or put its error on a newer selection, including an
+        # A -> B -> A round trip that leaves the same ID selected.
+        if (not self._available() or self._read_failed
+                or getattr(self, "_selecting_shop_navigation", False)):
+            return None
+        selected_sid = self._selected_sid()
+        if (generation != getattr(self, "_shop_action_generation", 0)
+                or selected_sid != sid):
+            return None
         if not session:
             self.status_label.setText("请先选择一个仍存在的店铺。")
         return session
@@ -922,17 +974,48 @@ class ReceptionShopManagerUI(QFrame):
             self.status_label.setText("添加店铺暂不可用，请在平台接待页重试。")
 
     def _open_target(self, login=False):
+        self._shop_action_generation += 1
+        self._superseded_operation_notice = ""
+        generation = self._shop_action_generation
         session = self._target()
         if session is None:
             return
         sid = session["session_id"]
         if login:
             self._login_navigation_notice = None
+
+        def intent_is_current():
+            try:
+                return (self._shop_action_generation == generation
+                        and self._available() and not self._read_failed
+                        and not getattr(self, "_selecting_shop_navigation", False)
+                        and self._selected_sid() == sid
+                        and self._shop_action_generation == generation)
+            except Exception:
+                return False
+
+        def report_superseded():
+            if not self._available() or self._read_failed or self._directory_error:
+                return
+            # The previous store may already have been paused or sent a page
+            # request. Do not imply that a reentrant change cancelled it.
+            self._superseded_operation_notice = (
+                "上一项操作的目标已变化；原店的暂停或登录请求可能已执行，"
+                "无法确认已撤回，请核对原店状态。"
+            )
+            self.status_label.setText(self._superseded_operation_notice)
+
         try:
+            if not intent_is_current():
+                report_superseded()
+                return
             binding_keys = ("session_id", "platform", "browser_engine", "profile_dir", "cache_dir",
                             "created_at", "identity_verified", "verified_at", "shop_id", "user_id",
                             "legacy_account")
             binding = deepcopy({key: session.get(key) for key in binding_keys})
+            if not intent_is_current():
+                report_superseded()
+                return
             self.native_reception.open_session(sid)
             browser = self.native_reception.browsers.get(sid)
             pages = getattr(self.native_reception, "pages", None)
@@ -940,7 +1023,7 @@ class ReceptionShopManagerUI(QFrame):
             def target_is_current():
                 try:
                     record = self.registry.get(sid)
-                    return (self._available() and not self._read_failed
+                    return (intent_is_current()
                             and not getattr(self.native_reception, "_shop_switch_faulted", False)
                             and sid not in getattr(self.native_reception, "_deleting_sessions", set())
                             and self.native_reception.current_session_id == sid
@@ -948,14 +1031,22 @@ class ReceptionShopManagerUI(QFrame):
                             and browser is not None and callable(current_page)
                             and current_page() is browser and isinstance(record, dict)
                             and record.get("session_id") == sid
-                            and {key: record.get(key) for key in binding_keys} == binding)
+                            and {key: record.get(key) for key in binding_keys} == binding
+                            and intent_is_current())
                 except Exception:
                     return False
             if not target_is_current():
+                if not intent_is_current():
+                    report_superseded()
+                    return
                 raise RuntimeError("target_not_opened")
             if login:
                 navigate = getattr(self.native_reception, "_navigate_platform", None)
-                result = navigate("login") if callable(navigate) else "NOT_REQUESTED"
+                result = (navigate("login", context_guard=intent_is_current)
+                          if callable(navigate) else "NOT_REQUESTED")
+                if not intent_is_current():
+                    report_superseded()
+                    return
                 if result not in {"REQUESTED", "AUTHORIZATION_UNVERIFIED"}:
                     self._set_login_navigation_notice(sid, "上次登录请求未能确认完成；请核对当前接待和平台页面状态后重试。")
                     return
@@ -969,7 +1060,9 @@ class ReceptionShopManagerUI(QFrame):
             self.activate_reception.emit()
             self.refresh_sessions()
         except Exception:
-            if login:
+            if not intent_is_current():
+                report_superseded()
+            elif login:
                 self._set_login_navigation_notice(sid, "上次未能确认打开所选店铺页面；请在平台接待页核对后重试。")
             else:
                 self.status_label.setText("所选店铺页面未能打开，请在平台接待页核对后重试。")

@@ -63,7 +63,9 @@ class FakeNativeHost:
     def refresh_sessions(self):
         self.refresh_calls += 1
 
-    def _navigate_platform(self, action):
+    def _navigate_platform(self, action, context_guard=None):
+        if context_guard is not None and context_guard() is not True:
+            return "NOT_REQUESTED"
         self.navigation_calls.append((self.current_session_id, action))
         if action == "login":
             self.browsers[self.current_session_id].login()

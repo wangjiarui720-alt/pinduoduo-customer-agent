@@ -1648,6 +1648,8 @@ class NativeReceptionUI(QFrame):
     def _preserve_delivery_status(state):
         return (NativeReceptionUI._fleet_terminal_unknown(state)
                 or state.get("dispatch_pending") is True
+                or (state.get("phase") in {"BLOCKED", "PAUSED", "OFF"}
+                    and state.get("recovery_phase") == "BLOCKED")
                 or state.get("reason") in {"STORE_DELIVERY_UNVERIFIED", "STORE_GUARD_UNAVAILABLE", "RECORD_LIMIT"})
 
     @staticmethod
@@ -1697,6 +1699,9 @@ class NativeReceptionUI(QFrame):
                       "BLOCKED": "恢复条件未通过，请核对店铺状态"}.get(
                           state.get("recovery_phase"), "正在核对连接状态")
             return "本店正在重连 · " + detail + "；可关闭本店接待停止重连"
+        if phase in {"OFF", "PAUSED", "BLOCKED"} and state.get("recovery_phase") == "BLOCKED":
+            # A previous preflight cannot clear a later recovery blocker.
+            phase = "BLOCKED"
         # A stored preflight belongs to an earlier check and must not mask a
         # newer fleet blocker. An explicitly paused store may be checked again.
         use_preflight = ((phase == "OFF" and reason == "NOT_ENABLED")
@@ -3088,10 +3093,16 @@ class NativeReceptionUI(QFrame):
                         elif fleet_state.get("reconnecting") is True:
                             reception_state = "重连中"
                             status_text = self._fleet_store_text(fleet_state)
+                        elif (fleet_state.get("phase") == "OFF"
+                              and fleet_state.get("recovery_phase") == "BLOCKED"):
+                            reception_state = "接待受阻"
+                            blocker_text = self._fleet_store_text(fleet_state)
+                            status_text = blocker_text
                         else:
                             if fleet_state.get("phase") == "PAUSED":
                                 reception_state = "接待已暂停"
-                                if fleet_state.get("reason") not in (None, "", "EXPLICIT_PAUSE"):
+                                if (fleet_state.get("reason") not in (None, "", "EXPLICIT_PAUSE")
+                                        or fleet_state.get("recovery_phase") == "BLOCKED"):
                                     blocker_text = self._fleet_store_text(fleet_state)
                                     status_text = blocker_text
                             elif pilot and fleet_state.get("phase") in {"BLOCKED", "FAILED"}:
@@ -3812,7 +3823,15 @@ class NativeReceptionUI(QFrame):
             return
         self._navigate_platform("login")
 
-    def _navigate_platform(self, action):
+    def _navigate_platform(self, action, context_guard=None):
+        def guard_valid():
+            try:
+                return context_guard is None or (callable(context_guard) and context_guard() is True)
+            except Exception:
+                return False
+
+        if not guard_valid():
+            return "NOT_REQUESTED"
         if self._shop_context_blocked():
             return "NOT_REQUESTED"
         if self.current_session_id in self._deleting_sessions:
@@ -3821,7 +3840,8 @@ class NativeReceptionUI(QFrame):
         sid = self.current_session_id
         browser = self.browsers.get(sid)
         if browser is None:
-            self.status.setText("当前店铺页面不可用，未请求打开平台页面；请先重新选择店铺。")
+            if guard_valid() and self.current_session_id == sid and self.browsers.get(sid) is None:
+                self.status.setText("当前店铺页面不可用，未请求打开平台页面；请先重新选择店铺。")
             return "NOT_REQUESTED"
 
         def record_binding(record):
@@ -3840,15 +3860,25 @@ class NativeReceptionUI(QFrame):
         except Exception:
             binding = None
         if binding is None:
-            self.status.setText("当前店铺记录不可核对，未继续打开平台页面；请重新选择店铺。")
+            if (guard_valid() and not self._disposed and self.current_session_id == sid
+                    and self.browsers.get(sid) is browser and guard_valid()):
+                self.status.setText("当前店铺记录不可核对，未继续打开平台页面；请重新选择店铺。")
             return "NOT_REQUESTED"
 
         def current_context():
             try:
-                return (not self._disposed and not getattr(self, "_shop_switch_faulted", False)
+                if (not guard_valid() or self._disposed or getattr(self, "_shop_switch_faulted", False)
+                        or self.current_session_id != sid or self.browsers.get(sid) is not browser
+                        or self.pages.currentWidget() is not browser or sid in self._deleting_sessions):
+                    return False
+                current_binding = record_binding(self.registry.get(sid))
+                # Registry/page access can synchronously reenter the manager,
+                # including an A -> B -> A selection round trip.
+                return (guard_valid() and not self._disposed
+                        and not getattr(self, "_shop_switch_faulted", False)
                         and self.current_session_id == sid and self.browsers.get(sid) is browser
                         and self.pages.currentWidget() is browser and sid not in self._deleting_sessions
-                        and record_binding(self.registry.get(sid)) == binding)
+                        and current_binding == binding and guard_valid())
             except Exception:
                 return False
 
@@ -3860,8 +3890,8 @@ class NativeReceptionUI(QFrame):
             # Do not overwrite another shop's status after a reentrant switch.
             # If the same selected shop now has a mismatched page, explain why
             # the request was not continued and require a fresh selection.
-            if (not self._disposed and not getattr(self, "_shop_switch_faulted", False)
-                    and self.current_session_id == sid and self.browsers.get(sid) is browser):
+            if (guard_valid() and not self._disposed and not getattr(self, "_shop_switch_faulted", False)
+                    and self.current_session_id == sid and self.browsers.get(sid) is browser and guard_valid()):
                 self.status.setText("店铺页面或操作条件已变化，未继续打开平台页面；请重新选择店铺并核对接待状态。")
             return "NOT_REQUESTED"
 
