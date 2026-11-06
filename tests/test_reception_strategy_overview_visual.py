@@ -170,15 +170,15 @@ class StrategyOverviewVisualTests(unittest.TestCase):
                 cell = self.view.table.cellWidget(0, 4)
                 buttons = {button.text(): button for button in cell.findChildren(QPushButton)}
                 edit, delete = buttons['编辑'], buttons['删除']
-                self.assertEqual(edit.accessibleName(), '编辑策略 同名')
-                self.assertEqual(delete.accessibleName(), '删除策略 同名')
+                self.assertEqual(edit.accessibleName(), '编辑策略 同名（当前列表第 1 条）')
+                self.assertEqual(delete.accessibleName(), '删除策略 同名（当前列表第 1 条）')
                 self.assertEqual(cell.layout().spacing(), 8)
                 for button in (edit, delete):
                     self.assertTrue(cell.rect().contains(button.geometry()))
                 self.assertIn('#EAF3FF', edit.styleSheet())
 
                 checkbox = self.view.table.cellWidget(0, 1).findChild(CheckBox)
-                self.assertEqual(checkbox.accessibleName(), '启用策略 同名')
+                self.assertEqual(checkbox.accessibleName(), '启用策略 同名（当前列表第 1 条）')
                 checkbox.clearFocus()
                 self.app.processEvents()
                 normal = checkbox.grab().toImage()

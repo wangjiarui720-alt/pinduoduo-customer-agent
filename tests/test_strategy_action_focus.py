@@ -44,7 +44,7 @@ class StrategyActionFocusTests(unittest.TestCase):
                     button = buttons[label]
                     self.assertEqual(button.height(), 32)
                     self.assertTrue(cell.rect().contains(button.geometry()))
-                    self.assertEqual(button.accessibleName(), label + '策略 同名')
+                    self.assertEqual(button.accessibleName(), label + '策略 同名（当前列表第 2 条）')
                     button.clearFocus()
                     self.app.processEvents()
                     normal = button.grab().toImage()

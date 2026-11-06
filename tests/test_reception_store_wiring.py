@@ -140,7 +140,7 @@ class ReceptionStoreWiringTests(unittest.TestCase):
 
     def test_saved_true_stays_off_and_unknown_source_disables_whole_store_start(self):
         self.assertEqual(self.calls, [("preflight",)])
-        self.assertEqual(self.ui.auto_reply_button.text(), "全店自动接待")
+        self.assertEqual(self.ui.auto_reply_button.text(), "本店自动接待")
         self.assertFalse(self.ui.auto_reply_button.isEnabled())
         self.assertFalse(self.ui.auto_reply_button.isChecked())
         self.ui._auto_reply_toggled(True)
@@ -222,8 +222,11 @@ class ReceptionStoreWiringTests(unittest.TestCase):
         self.bundle.runtime.status_changed.emit(self.sid, state)
         self.assertIn("正在核对客户会话", self.ui.auto_status_label.text())
         state["focus_pending"] = False
+        state["in_flight"] = True
         self.bundle.controller.status_changed.emit(self.sid, "GENERATING", "合成生成状态")
-        self.assertIn("AI 正在生成", self.ui.auto_status_label.text())
+        self.assertIn("消息处理中", self.ui.auto_status_label.text())
+        self.assertNotIn("AI 正在生成", self.ui.auto_status_label.text())
+        state["in_flight"] = False
         self.bundle.controller.status_changed.emit(self.sid, "DRAFT_REVIEW", "JVE 门禁未通过，本轮未自动发送")
         self.assertIn("JVE 门禁未通过", self.ui.auto_status_label.text())
         self.assertNotIn("最近一次回复已获平台确认", self.ui.auto_status_label.text())

@@ -131,6 +131,9 @@ class ReceptionStrategyOverview(QWidget):
         self.empty.setVisible(not rules)
         for row, rule in enumerate(rules):
             rule_id = rule['id']
+            # Rule names are not unique; describe the visible position to
+            # assistive technology without exposing internal identifiers.
+            spoken_identity = f"{rule['name']}（当前列表第 {row + 1} 条）"
             name = QTableWidgetItem(rule['name'])
             name.setData(Qt.ItemDataRole.UserRole, rule_id)
             scope = rule.get('shop_id') or '全部店铺'
@@ -138,7 +141,7 @@ class ReceptionStrategyOverview(QWidget):
             self.table.setItem(row, 0, name)
             enabled = _StrategyCheckBox()
             enabled.setFixedSize(22, 22)
-            enabled.setAccessibleName(f"{'停用' if rule['enabled'] else '启用'}策略 {rule['name']}")
+            enabled.setAccessibleName(f"{'停用' if rule['enabled'] else '启用'}策略 {spoken_identity}")
             enabled.setChecked(rule['enabled'])
             enabled.clicked.connect(lambda _checked=False, rid=rule_id: self.toggle_requested.emit(rid))
             cell = QWidget()
@@ -170,7 +173,7 @@ class ReceptionStrategyOverview(QWidget):
             action_layout.setContentsMargins(4, 4, 4, 4)
             action_layout.setSpacing(8)
             edit = QPushButton('编辑')
-            edit.setAccessibleName('编辑策略 ' + rule['name'])
+            edit.setAccessibleName('编辑策略 ' + spoken_identity)
             edit.setFixedHeight(32)
             edit.setStyleSheet('''QPushButton {color:#27466B;background:#EAF3FF;
                                                border:1px solid transparent;border-radius:4px;padding:0 6px;}
@@ -179,7 +182,7 @@ class ReceptionStrategyOverview(QWidget):
                                    QPushButton:disabled {color:#9AA6B4;background:#F3F5F8;border-color:transparent;}''')
             edit.clicked.connect(lambda _checked=False, rid=rule_id: self.edit_requested.emit(rid))
             delete = QPushButton('删除')
-            delete.setAccessibleName('删除策略 ' + rule['name'])
+            delete.setAccessibleName('删除策略 ' + spoken_identity)
             delete.setFixedHeight(32)
             delete.setStyleSheet('''QPushButton {color:#D93025;background:#FFF2F2;
                                                  border:1px solid transparent;border-radius:4px;padding:0 6px;}
