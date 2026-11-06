@@ -314,11 +314,15 @@ class BusinessHoursCard(CardWidget):
 
         layout.addLayout(form_layout)
 
-        description_label = CaptionLabel(
-            "设置AI客服的工作时间。在非工作时间，系统不会自动回复。"
+        self.scope_note = CaptionLabel(
+            "此处仅保存营业时间；当前平台接待尚未按此时间自动暂停回复，请以店铺接待开关为准。"
         )
-        description_label.setStyleSheet("color: #666; padding: 8px 0;")
-        layout.addWidget(description_label)
+        self.scope_note.setObjectName("business-hours-scope-note")
+        self.scope_note.setWordWrap(True)
+        self.scope_note.setToolTip(self.scope_note.text())
+        self.scope_note.setAccessibleName(self.scope_note.text())
+        self.scope_note.setStyleSheet("color: #666; padding: 8px 0;")
+        layout.addWidget(self.scope_note)
 
     def getConfig(self) -> dict:
         return {
