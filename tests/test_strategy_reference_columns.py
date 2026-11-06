@@ -43,12 +43,13 @@ class StrategyReferenceColumnTests(unittest.TestCase):
         self.assertEqual(table.item(0, 3).data(Qt.ItemDataRole.UserRole), '尺码参考。\n请告知您的身高体重。')
         self.assertIn('尺码参考。\n请告知您的身高体重。', table.item(0, 3).toolTip())
 
-    def test_narrow_horizontal_scroll_exposes_actions_and_preserves_selection_on_resize(self):
+    def test_narrow_combines_identity_and_actions_and_preserves_selection_on_resize(self):
         table = self.view.table
         self.view.resize(500, 320)
         self.app.processEvents()
-        self.assertGreater(table.horizontalScrollBar().maximum(), 0)
-        self.assertGreaterEqual(table.columnWidth(3), 300)
+        self.assertEqual(table.horizontalScrollBar().maximum(), 0)
+        self.assertTrue(table.isColumnHidden(2))
+        self.assertTrue(table.isColumnHidden(3))
         table.setCurrentCell(1, 0)
         table.selectRow(1)
         selected_id = table.item(table.currentRow(), 0).data(Qt.ItemDataRole.UserRole)
@@ -76,7 +77,11 @@ class StrategyReferenceColumnTests(unittest.TestCase):
             self.view.resize(width, 250)
             self.app.processEvents()
             self.assertGreater(table.verticalScrollBar().maximum(), 0)
-            self.assertGreaterEqual(table.columnWidth(3), 300)
+            if table.compact:
+                self.assertTrue(table.isColumnHidden(3))
+                self.assertEqual(table.horizontalScrollBar().maximum(), 0)
+            else:
+                self.assertGreaterEqual(table.columnWidth(3), 300)
             bar = table.horizontalScrollBar()
             bar.setValue(bar.maximum())
             self.app.processEvents()
