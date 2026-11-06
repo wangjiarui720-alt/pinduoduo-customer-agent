@@ -159,6 +159,7 @@ class MainNavigationTests(unittest.TestCase):
     def test_native_default_and_supported_business_pages_remain_reachable(self):
         window = self.window
         self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
+        self.assertIs(window.reception_pacing_view.options['reception_host'], window.native_reception_view)
         self.assertIs(window.monitor_view.options["automatic_restore"], False)
         self.assertIs(window.native_reception_view.options["enable_cache_observer"], True)
         self.assertIs(window.native_reception_view.options["import_legacy"], False)

@@ -5,7 +5,7 @@ Two independent groups live here:
 * high-risk signals (global): native reception can send an eligible reply and
   then attempt to record it for review. Interactions with other rules require
   verification; this setting does not perform a platform transfer.
-* pacing (per knowledge-source shop): how long an automatic reply waits, and the shop's
+* pacing (per shop scope): how long an automatic reply waits, and the shop's
   own sentence for a message that stayed unanswered past its timeout.
 
 Both are fail-closed. A group that cannot be read keeps its conservative
@@ -66,11 +66,13 @@ class WrappedCheckBox(CheckBox):
 
 
 class ReceptionPacingUI(QFrame):
-    def __init__(self, parent=None, *, config_store=None, timing_store=None, shop_lister=None):
+    def __init__(self, parent=None, *, config_store=None, timing_store=None, shop_lister=None,
+                 reception_host=None):
         super().__init__(parent)
         self.config_store = config_store
         self.store = timing_store if timing_store is not None else ReceptionReplyTimingStore()
         self.shop_lister = shop_lister
+        self.reception_host = reception_host
         self._handoff_load_failed = False
         self._handoff_conflict = False
         self._handoff_baseline = None
@@ -85,6 +87,9 @@ class ReceptionPacingUI(QFrame):
         self._shop_source_epoch = 0
         self._shop_selection_epoch = 0
         self._shop_sources = set()
+        self._shop_source_bindings = {}
+        self._timing_binding_baselines = {}
+        self._timing_binding_conflicts = set()
         self._shop_source_labels = {}
         self._shop_source_failed = False
         self._shop_refresh_active = False
@@ -141,7 +146,8 @@ class ReceptionPacingUI(QFrame):
         pacing_title = SubtitleLabel("回复节奏")
         pacing_title.setObjectName("pacing-section-title")
         root.addWidget(pacing_title)
-        pacing_note = CaptionLabel("店铺列表来自知识库，登录状态请在接待页核对。默认关闭，关闭时保持当前的即时回复行为。")
+        pacing_note = CaptionLabel("店铺来源包括知识库和接待历史绑定；历史绑定不代表当前登录，请在接待页核对。默认关闭，关闭时保持当前的即时回复行为。" if reception_host is not None else
+                                   "店铺列表来自知识库，登录状态请在接待页核对。默认关闭，关闭时保持当前的即时回复行为。")
         pacing_note.setWordWrap(True)
         root.addWidget(pacing_note)
         form = QFormLayout()
@@ -154,7 +160,7 @@ class ReceptionPacingUI(QFrame):
         shop_row.setContentsMargins(0, 0, 0, 0)
         shop_row.addWidget(self.shop_combo, 1)
         self.refresh_shops_button = QPushButton("刷新店铺")
-        self.refresh_shops_button.setToolTip("重新读取知识库店铺来源，不保存当前修改。")
+        self.refresh_shops_button.setToolTip("重新读取店铺来源，不保存当前修改。")
         self.refresh_shops_button.clicked.connect(lambda: self._load_shops())
         shop_row.addWidget(self.refresh_shops_button)
         form.addRow("店铺", shop_controls)
@@ -272,6 +278,90 @@ class ReceptionPacingUI(QFrame):
         self.shop_source_status.setText(message)
         self.shop_source_status.setVisible(bool(message))
 
+    @staticmethod
+    def _valid_shop_id(value):
+        return (isinstance(value, str) and 0 < len(value) <= 256 and value == value.strip()
+                and value.casefold() not in {'0', '-1', 'unknown', 'none', 'null', 'unverified'}
+                and not any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value))
+
+    def _read_reception_bindings(self):
+        """Read historical account bindings; never infer present login state."""
+        host = self.reception_host
+        if host is None:
+            return {}, {}, {}
+        if ((isinstance(host, QWidget) and sip.isdeleted(host))
+                or getattr(host, '_disposed', False) is True
+                or getattr(host, '_host_lock_failed', False) is True):
+            raise RuntimeError('reception_host_unavailable')
+        registry = getattr(host, 'registry', None)
+        epochs = getattr(host, '_identity_epochs', None)
+        if epochs is not None and not isinstance(epochs, dict):
+            raise RuntimeError('invalid_identity_epochs')
+        epochs_before = dict(epochs or {})
+        rows = list(registry.list_sessions())
+        if ((isinstance(host, QWidget) and sip.isdeleted(host))
+                or getattr(host, '_disposed', False) is True
+                or getattr(host, '_host_lock_failed', False) is True
+                or getattr(host, 'registry', None) is not registry
+                or getattr(host, '_identity_epochs', None) is not epochs):
+            raise RuntimeError('reception_host_changed')
+        bindings, names, generations, seen_sessions = {}, {}, {}, set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError('invalid_reception_source')
+            if row.get('identity_verified') is not True:
+                continue
+            platform = row.get('platform')
+            if platform not in {'douyin', 'pinduoduo'}:
+                continue
+            shop_id, sid, user_id = row.get('shop_id'), row.get('session_id'), row.get('user_id')
+            if (not self._valid_shop_id(shop_id) or shop_id.startswith('shop_')
+                    or not all(isinstance(value, str) and value and value == value.strip()
+                               for value in (sid, user_id)) or not self._valid_shop_id(user_id)
+                    or user_id.startswith('shop_') or sid in seen_sessions):
+                raise ValueError('invalid_reception_binding')
+            seen_sessions.add(sid)
+            scope = (platform, shop_id)
+            identity_epoch = (epochs or {}).get(sid, 0)
+            if (type(identity_epoch) is not int or identity_epoch < 0
+                    or identity_epoch != epochs_before.get(sid, 0)):
+                raise RuntimeError('reception_identity_changed')
+            bindings.setdefault(scope, set()).add((sid, user_id))
+            generations.setdefault(scope, set()).add((sid, identity_epoch))
+            names.setdefault(scope, str(row.get('display_name') or shop_id))
+        return ({scope: tuple(sorted(accounts)) for scope, accounts in bindings.items()}, names,
+                {scope: tuple(sorted(values)) for scope, values in generations.items()})
+
+    def _source_binding_for_save(self, shop, expected, selection_epoch, source_epoch, expected_epochs=None):
+        """Recheck binding and transient identity generations during one save."""
+        if self.reception_host is None:
+            return ()
+        try:
+            bindings, _names, generations = self._read_reception_bindings()
+        except Exception:
+            if not sip.isdeleted(self):
+                self._shop_source_failed = True
+                self._set_shop_source_status('接待店铺来源读取失败，原列表和草稿仍保留；仅可保存高风险设置，请刷新后核对。')
+                self._update_save_availability()
+            return None
+        if (sip.isdeleted(self) or self._current_shop() != shop
+                or self._shop_selection_epoch != selection_epoch or self._shop_source_epoch != source_epoch):
+            return None
+        if bindings.get(shop, ()) != expected:
+            self._timing_binding_conflicts.add(shop)
+            self._shop_source_failed = True
+            self._set_shop_source_status('店铺账号绑定已变化；草稿仍保留，请先刷新店铺来源并核对。')
+            self.status.setText('店铺账号绑定已变化；草稿仍保留，请先刷新店铺来源并核对。')
+            self._update_save_availability()
+            return None
+        current_epochs = generations.get(shop, ())
+        if expected_epochs is not None and current_epochs != expected_epochs:
+            self._shop_source_failed = True
+            self._set_shop_source_status('保存期间店铺身份状态已变化；草稿仍保留，请刷新店铺来源后核对。')
+            self._update_save_availability()
+            return None
+        return current_epochs
+
     def _load_shops(self, *, initial=False):
         if self._shop_refresh_active:
             return False
@@ -287,6 +377,7 @@ class ReceptionPacingUI(QFrame):
                 from core.reception_reply_engine import list_shared_knowledge_sources
                 lister = list_shared_knowledge_sources
             shops = list(lister())
+            reception_bindings, reception_names, _generations = self._read_reception_bindings()
         except Exception:
             if not sip.isdeleted(self) and epoch == self._shop_source_epoch:
                 self._shop_source_failed = True
@@ -300,7 +391,7 @@ class ReceptionPacingUI(QFrame):
                 return False
             # Treat an invalid row as an incomplete read rather than silently
             # presenting the remainder as the complete shop list.
-            entries, seen = [], set()
+            source_names, seen = {}, set()
             for shop in shops:
                 if not isinstance(shop, dict):
                     raise ValueError("invalid_shop_source")
@@ -308,21 +399,42 @@ class ReceptionPacingUI(QFrame):
                 shop_id = str(shop.get("shop_id") or "")
                 if platform not in {"pinduoduo", "douyin"}:
                     continue
-                if not shop_id or shop_id != shop_id.strip():
+                if not self._valid_shop_id(shop_id):
                     raise ValueError("invalid_shop_source")
                 scope = (platform, shop_id)
-                if scope in seen:
-                    continue
-                seen.add(scope)
-                name = str(shop.get("display_name") or shop_id)
-                entries.append((f"{name}（{platform}）", scope))
+                if scope not in seen:
+                    seen.add(scope)
+                    source_names[scope] = str(shop.get("display_name") or shop_id)
+            knowledge_scopes = set(seen)
+            # Legacy knowledge rows may contain local placeholder identifiers.
+            # Keep them visible, but when the host is connected do not treat
+            # them as official scopes for a new pacing write.
+            unverified_legacy = ({scope for scope in knowledge_scopes if scope[1].startswith('shop_')}
+                                 if self.reception_host is not None else set())
+            seen.update(reception_bindings)
+            entries = []
+            # Preserve knowledge-source order and append registry-only scopes.
+            for scope in list(source_names) + [s for s in reception_bindings if s not in knowledge_scopes]:
+                name = source_names.get(scope, reception_names.get(scope, scope[1]))
+                if self.reception_host is None:
+                    label = f"{name}（{scope[0]}）"
+                else:
+                    origins = ('知识库旧标识，待核对' if scope in unverified_legacy else
+                               '知识库、接待历史绑定' if scope in knowledge_scopes and scope in reception_bindings else
+                               '知识库' if scope in knowledge_scopes else '接待历史绑定')
+                    label = f"{name}（{scope[0]} · {origins}）"
+                entries.append((label, scope))
             if epoch != self._shop_source_epoch or selection_epoch != self._shop_selection_epoch:
                 if epoch == self._shop_source_epoch:
                     self._shop_source_failed = True
                     self._set_shop_source_status("读取期间店铺选择已变化，请刷新店铺来源后核对；草稿仍保留。")
                 return False
-            self._shop_sources = seen
+            self._shop_sources = seen - unverified_legacy
+            self._shop_source_bindings = reception_bindings
             self._shop_source_failed = False
+            for scope, baseline in self._timing_binding_baselines.items():
+                if scope in seen and reception_bindings.get(scope, ()) != baseline:
+                    self._timing_binding_conflicts.add(scope)
             missing = selected is not None and selected not in seen
             missing_label = self._shop_source_labels.get(selected, old_label)
             self._shop_source_labels.update((scope, label) for label, scope in entries)
@@ -337,6 +449,10 @@ class ReceptionPacingUI(QFrame):
                     self.shop_combo.addItem(label, scope)
                     self.shop_combo.setItemData(self.shop_combo.count() - 1,
                                                 f"{label}\n店铺 ID：{scope[1]}", Qt.ItemDataRole.ToolTipRole)
+                    if scope in unverified_legacy:
+                        item = self.shop_combo.model().item(self.shop_combo.count() - 1)
+                        if item is not None:
+                            item.setEnabled(False)
                 # Qt's QVariant lookup does not reliably compare Python tuple
                 # values; use the same explicit scope comparison as the UI.
                 index = next((i for i in range(self.shop_combo.count())
@@ -344,14 +460,19 @@ class ReceptionPacingUI(QFrame):
                 if index >= 0:
                     self.shop_combo.setCurrentIndex(index)
                 elif selected is None and entries:
-                    self.shop_combo.setCurrentIndex(0)
+                    self.shop_combo.setCurrentIndex(next((i for i in range(self.shop_combo.count())
+                                                         if self.shop_combo.itemData(i) in self._shop_sources), -1))
                 else:
                     self.shop_combo.setCurrentIndex(-1)
             self.shop_combo.setToolTip(self.shop_combo.currentText())
             if missing:
-                self._set_shop_source_status("当前店铺不在知识库来源中，草稿仍保留；仅可保存高风险设置。")
+                self._set_shop_source_status("当前店铺不在可用来源中，草稿仍保留；仅可保存高风险设置。")
+            elif selected in unverified_legacy:
+                self._set_shop_source_status("当前知识库旧标识尚未核对，草稿仍保留；仅可保存高风险设置。")
             elif not entries:
-                self._set_shop_source_status("知识库暂无可用店铺来源；可保存高风险设置。")
+                self._set_shop_source_status("暂无可用店铺来源；可保存高风险设置。")
+            elif selected in self._timing_binding_conflicts:
+                self._set_shop_source_status("当前店铺账号绑定已变化；草稿仍保留，请核对后重读。")
             else:
                 self._set_shop_source_status("")
             new_scope = self._current_shop()
@@ -465,6 +586,13 @@ class ReceptionPacingUI(QFrame):
                 self._timing_drafts.pop(shop, None)
                 self._timing_baselines.pop(shop, None)
                 self._timing_editor_baselines.pop(shop, None)
+                if not self._shop_source_failed and shop in self._shop_sources:
+                    self._timing_binding_baselines[shop] = self._shop_source_bindings.get(shop, ())
+                    self._timing_binding_conflicts.discard(shop)
+                    if self.shop_source_status.text() == "当前店铺账号绑定已变化；草稿仍保留，请核对后重读。":
+                        self._set_shop_source_status("")
+            elif shop not in self._timing_binding_baselines and not self._shop_source_failed:
+                self._timing_binding_baselines[shop] = self._shop_source_bindings.get(shop, ())
             draft = self._timing_drafts.get(shop)
             if draft is not None:
                 self._timing_conflict = (self._timing_baselines.get(shop) != values)
@@ -485,6 +613,8 @@ class ReceptionPacingUI(QFrame):
             self._timing_editor_baselines[shop] = self._timing_values()
         if self._timing_load_failed:
             self.status.setText("店铺节奏设置读取失败，暂不能保存；请检查后重新读取。")
+        elif shop in self._timing_binding_conflicts:
+            self.status.setText("店铺账号绑定已变化；草稿仍保留，请核对后重读。")
         elif self._timing_conflict:
             self.status.setText("店铺节奏设置已在外部变化；草稿仍保留，请先复制草稿，再重读放弃修改。")
         elif self._handoff_load_failed:
@@ -492,7 +622,7 @@ class ReceptionPacingUI(QFrame):
         elif self._handoff_conflict:
             self.status.setText("高风险设置已在外部变化；草稿仍保留，请先复制草稿，再重读放弃修改。")
         elif shop is None:
-            self.status.setText("未选择知识库店铺；节奏设置需要先选择店铺。")
+            self.status.setText("未选择店铺；节奏设置需要先选择店铺。")
         else:
             self.status.clear()
         self._update_save_availability()
@@ -501,7 +631,8 @@ class ReceptionPacingUI(QFrame):
     def _update_save_availability(self):
         timing_available = (not self._shop_source_failed and self._current_shop() in self._shop_sources)
         failed = (self._handoff_load_failed or self._handoff_conflict
-                  or (timing_available and (self._timing_load_failed or self._timing_conflict)))
+                  or (timing_available and (self._timing_load_failed or self._timing_conflict
+                                             or self._current_shop() in self._timing_binding_conflicts)))
         self.save_button.setEnabled(not failed and not self._shop_refresh_active)
         self.save_button.setText("保存设置" if timing_available else "仅保存高风险设置")
         # With no loaded shop these fields would be unscoped; allowing edits
@@ -520,18 +651,25 @@ class ReceptionPacingUI(QFrame):
             return False
         timing_available = not self._shop_source_failed and self._current_shop() in self._shop_sources
         if (self._handoff_load_failed or self._handoff_conflict
-                or (timing_available and (self._timing_load_failed or self._timing_conflict))):
+                or (timing_available and (self._timing_load_failed or self._timing_conflict
+                                           or self._current_shop() in self._timing_binding_conflicts))):
             self.status.setText("配置读取失败或已发生变化，暂不能保存；请核对草稿后重新读取。")
             return False
         shop = self._current_shop()
         origin_label = self.shop_combo.currentText()
         epoch = self._timing_load_epoch
         source_epoch = self._shop_source_epoch
+        selection_epoch = self._shop_selection_epoch
+        expected_binding = self._timing_binding_baselines.get(shop, ())
         handoff_epoch = self._handoff_epoch
         payload = self._timing_values()
         risk_enabled = self.risk_check.isChecked()
         risk_words_raw = self.risk_words.toPlainText()
+        source_epochs = ()
         if shop is not None and timing_available:
+            source_epochs = self._source_binding_for_save(shop, expected_binding, selection_epoch, source_epoch)
+            if source_epochs is None:
+                return False
             self._capture_timing_draft()
             try:
                 latest = self.store.get(shop[0], shop[1])
@@ -542,7 +680,7 @@ class ReceptionPacingUI(QFrame):
                 self.status.setText("店铺节奏设置读取失败，草稿已保留；请检查后重新读取。")
                 self._update_save_availability()
                 return False
-            if (self._current_shop() != shop or self._timing_load_epoch != epoch
+            if (self._current_shop() != shop or self._shop_selection_epoch != selection_epoch or self._timing_load_epoch != epoch
                     or self._shop_source_epoch != source_epoch):
                 self.status.setText("店铺已变化，草稿已保留；请确认店铺后重试。")
                 return False
@@ -560,7 +698,7 @@ class ReceptionPacingUI(QFrame):
             self.status.setText("高风险设置读取失败，草稿已保留；请检查后重新读取。")
             self._update_save_availability()
             return False
-        if (self._handoff_epoch != handoff_epoch or self._current_shop() != shop
+        if (self._handoff_epoch != handoff_epoch or self._current_shop() != shop or self._shop_selection_epoch != selection_epoch
                 or self._timing_load_epoch != epoch or self._shop_source_epoch != source_epoch):
             return False
         if latest_handoff != self._handoff_baseline:
@@ -593,14 +731,18 @@ class ReceptionPacingUI(QFrame):
         if risk_enabled != self.risk_check.isChecked() or risk_words_raw != self.risk_words.toPlainText():
             self.status.setText("高风险设置已保存提交时的内容；新修改尚未保存，店铺节奏未改动。")
             return False
-        if (self._current_shop() != shop or self._timing_load_epoch != epoch
+        if (self._current_shop() != shop or self._shop_selection_epoch != selection_epoch or self._timing_load_epoch != epoch
                 or self._shop_source_epoch != source_epoch):
             self.status.setText("高风险识别设置已保存；店铺已变化，节奏设置未改动。")
             return False
         if shop is None or not timing_available:
             self.status.setText("高风险识别设置已保存；店铺来源不可用或未选择，节奏设置未改动。")
-            InfoBar.warning("部分保存", "高风险识别设置已保存；请先核对知识库店铺来源再保存节奏设置。",
+            InfoBar.warning("部分保存", "高风险识别设置已保存；请先核对店铺来源再保存节奏设置。",
                             position=InfoBarPosition.TOP, parent=self)
+            return False
+        if self._source_binding_for_save(shop, expected_binding, selection_epoch, source_epoch, source_epochs) is None:
+            if not sip.isdeleted(self):
+                self.status.setText("高风险设置已保存；店铺绑定待核验，节奏设置未改动。")
             return False
         try:
             saved_values = self.store.save(shop[0], shop[1], payload)

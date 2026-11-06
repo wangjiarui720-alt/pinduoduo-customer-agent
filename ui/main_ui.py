@@ -625,7 +625,7 @@ class MainWindow(FluentWindow):
         self.compensation_policy_view = CompensationPolicyUI(self)
         self.auto_reply_policy_view = AutoReplyPolicyUI(self)
         from ui.reception_pacing_ui import ReceptionPacingUI
-        self.reception_pacing_view = ReceptionPacingUI(self)
+        self.reception_pacing_view = ReceptionPacingUI(self, reception_host=self.native_reception_view)
         self.logger.info(f"  KnowledgeUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
         self.settingInterface = SettingUI(self)

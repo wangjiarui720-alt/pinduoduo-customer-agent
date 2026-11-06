@@ -325,11 +325,14 @@ class ReceptionStrategyEditorUI(QFrame):
             self.scope_combo.addItem(f"{_PLATFORM_NAMES[platform]} · {session.get('display_name') or '已核验店铺'} · {shop}", (platform, shop))
         self.scope_combo.blockSignals(False)
 
-    def refresh_rules(self, checked=False, *, select_id=None):
+    def refresh_rules(self, checked=False, *, select_id=None, _expected_scope=None):
         self._stash_draft()
         try:
             rules = self.store.list_rules()
         except ReceptionReplyStrategyError as exc:
+            if _expected_scope is not None and not self._editor_scope_is_current(_expected_scope):
+                self._require_refresh_after_write("规则已导入；列表读取失败且编辑内容或选择已变化。")
+                return False
             self._read_error = True
             self._rules = []
             self.rule_list.clear()
@@ -340,6 +343,16 @@ class ReceptionStrategyEditorUI(QFrame):
                 button.setEnabled(False)
             self.local_shop_id_edit.setEnabled(False)
             self.status.setText(str(exc) + "；未自动覆盖，可修复文件后点击刷新。")
+            return False
+        except Exception:
+            if _expected_scope is None:
+                raise
+            self._require_refresh_after_write("规则已导入，但列表重新读取失败。")
+            return False
+        if _expected_scope is not None and not self._editor_scope_is_current(_expected_scope):
+            # A synchronous list_rules callback can change the selected rule or
+            # edit its form. Do not replace that newer UI with the old refresh.
+            self._require_refresh_after_write("规则已导入；读取列表期间编辑内容或选择已变化。")
             return False
         self._read_error = False
         self._rules = sorted(rules, key=lambda rule: (-rule["priority"], rule["id"]))
@@ -372,23 +385,59 @@ class ReceptionStrategyEditorUI(QFrame):
         return True
 
     def import_rules(self, checked=False, *, path=None):
-        if self._read_error:
+        if self._read_error or self._mutation_in_flight:
             return False
+        self._mutation_in_flight = True
+        try:
+            return self._import_rules(path=path)
+        finally:
+            self._mutation_in_flight = False
+
+    def _import_rules(self, *, path=None):
+        self._stash_draft()
+        submitted = self._editor_scope()
         if path is None:
             path, _ = QFileDialog.getOpenFileName(self, "导入接待回复规则", "", "回复规则 JSON (*.json)")
         if not path:
             return False
+        if not self._editor_scope_is_current(submitted):
+            self._stash_draft()
+            self.status.setText("选择导入文件期间编辑内容或选择已变化，未导入；草稿仍保留。")
+            return False
         try:
             imported = self.store.import_rules(path)
         except ReceptionReplyStrategyError as exc:
-            self.status.setText("导入失败：" + str(exc))
+            if "未确认" in str(exc):
+                self._require_refresh_after_write("导入结果未确认，请勿重复导入；接待状态请另行核对。")
+            else:
+                self.status.setText("导入失败：" + str(exc))
             return False
+        except Exception:
+            self._require_refresh_after_write("导入结果未确认，请勿重复导入；接待状态请另行核对。")
+            return False
+        # The established notification requests a pause; it is not evidence
+        # that the reception process has actually stopped.
         self.rules_changed.emit()
+        if not self._editor_scope_is_current(submitted):
+            self._require_refresh_after_write("规则已导入；操作或通知期间编辑内容或选择已变化，接待状态请另行核对。")
+            return True
+        before_clear = self._editor_scope()
         self.search.clear()
-        if not self.refresh_rules(select_id=imported[0]["id"]):
+        refresh_scope = self._editor_scope()
+        # Clearing a nonempty search causes one local filter rebuild. Any
+        # additional epoch or form change means another callback intervened.
+        if (refresh_scope[0] != before_clear[0] + int(bool(before_clear[4]))
+                or refresh_scope[1:4] != before_clear[1:4]
+                or refresh_scope[4] != '' or refresh_scope[5] != before_clear[5]):
+            self._require_refresh_after_write("规则已导入；清除筛选期间编辑内容或选择已变化。")
+            return True
+        if not self.refresh_rules(select_id=imported[0]["id"], _expected_scope=refresh_scope):
+            if self.status.text().startswith(("规则已导入；读取列表期间", "规则已导入；列表读取失败且",
+                                              "规则已导入，但列表重新读取失败。")):
+                return False
             self.status.setText("规则已导入，但列表重新读取失败；请修复后刷新核对。" + self.status.text())
             return False
-        self.status.setText(f"已导入 {len(imported)} 条规则，全部停用；原规则未覆盖。自动回复已通知暂停，请核对后按需启用。")
+        self.status.setText(f"已导入 {len(imported)} 条规则，全部停用；原规则未覆盖。已发出规则变更通知，请核对接待状态后按需启用。")
         return True
 
     def export_rules(self, checked=False, *, path=None):
