@@ -245,8 +245,9 @@ class ScenePromptConfigCard(CardWidget):
         layout.addWidget(self.aftersale_edit)
 
         description_label = CaptionLabel(
-            "这里直接编辑三场景Prompt文件，保存后写入 runtime/scene_prompts_review。"
+            "保存后写入场景 Prompt 文件，供旧版客服链路使用；当前原生全店接待不读取这些文件。"
         )
+        description_label.setWordWrap(True)
         description_label.setStyleSheet("color: #666; padding: 8px 0;")
         layout.addWidget(description_label)
 
@@ -377,8 +378,9 @@ class NightModeCard(CardWidget):
         layout.addLayout(form_layout)
 
         description_label = CaptionLabel(
-            "设置夜间不转人工时间。该时间段内系统仍会回复客户，但不会真实转接人工。"
+            "此时间供旧版客服链路使用；当前原生全店接待不读取此设置，不能据此确认是否回复或转人工。"
         )
+        description_label.setWordWrap(True)
         description_label.setStyleSheet("color: #666; padding: 8px 0;")
         layout.addWidget(description_label)
 
@@ -417,7 +419,11 @@ class ShippingPolicyCard(CardWidget):
         self.presale_rule_edit = LineEdit(); form.addRow("预售发货规则:", self.presale_rule_edit)
         self.carrier_edit = LineEdit(); form.addRow("默认快递:", self.carrier_edit)
         layout.addLayout(form)
-        layout.addWidget(CaptionLabel("客户问发货地、发出时间或快递时，客服会直接使用这里的规则。"))
+        description_label = CaptionLabel(
+            "发货或物流相关咨询时，这里作为默认参考；商品页专门标注和实际订单物流优先。"
+        )
+        description_label.setWordWrap(True)
+        layout.addWidget(description_label)
 
     def getConfig(self) -> dict:
         try:

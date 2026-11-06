@@ -460,8 +460,12 @@ class ReceptionShopManagerUI(QFrame):
             verification = "已有绑定 · 待页面核验" if session.get("identity_verified") is True else "尚未核验"
         preference = "开启（偏好）" if session.get("ai_enabled") is True else "关闭（偏好）"
         fleet = getattr(host, "fleet", None)
+        desired = False
         if fleet is not None:
             status = fleet.store_metadata(sid)
+            # The switch represents the requested state, which may change
+            # without changing the displayed blocking/status message.
+            desired = status.get("desired", status.get("enabled")) is True
             preference = host._fleet_store_text(status)
             display = getattr(host, "_receive_display_text", None)
             if callable(display):
@@ -478,7 +482,7 @@ class ReceptionShopManagerUI(QFrame):
         return (sid, str(session.get("platform_name") or session.get("platform") or ""),
                 str(session.get("display_name") or "") + (f"\n本地ID：{self._local_ids[sid]}" if sid in self._local_ids else ""), str(session.get("user_id") or "尚未核验"),
                 preference if fleet is not None else "未运行", "查看回复策略", ai,
-                page + " · " + verification + " · " + account_status, "双击进入接待")
+                page + " · " + verification + " · " + account_status, "双击进入接待", desired)
 
     def _account_status(self, session):
         """Show login evidence separately from automatic reception readiness."""
@@ -743,7 +747,9 @@ class ReceptionShopManagerUI(QFrame):
                     self.table.clearSelection()
                     self.table.setCurrentCell(-1, -1)
                     for row_index, row in enumerate(rows):
-                        for column, value in enumerate(row[1:]):
+                        # The last field belongs to the snapshot, not a
+                        # visible column: it tracks the reception switch.
+                        for column, value in enumerate(row[1:-1]):
                             item = QTableWidgetItem(value)
                             item.setToolTip(value)
                             if column == 0:
@@ -803,7 +809,11 @@ class ReceptionShopManagerUI(QFrame):
                 self.status_label.setText("店铺列表已保留。本地编号暂不可用，请保留编号文件并检查；现有接待和官方店铺关联不受影响。")
         except Exception:
             self._read_failed = True
-            self.status_label.setText("店铺列表读取失败，已保留当前列表，请刷新重试。")
+            # A failure can occur after some rows were already replaced. The
+            # old snapshot no longer describes the table; force a complete
+            # rebuild when the data source recovers.
+            self._row_snapshot = None
+            self.status_label.setText("店铺列表读取失败，显示可能不完整，操作已禁用，请刷新重试。")
         self._update_controls()
 
     def _target(self):

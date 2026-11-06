@@ -2583,7 +2583,18 @@ class NativeReceptionUI(QFrame):
         import hashlib
         from pathlib import Path as _Path
         digest = hashlib.sha1(str(url).encode("utf-8", "ignore")).hexdigest()
-        return _Path(__file__).resolve().parents[1] / "runtime" / "avatars" / (digest + ".img")
+        directory = _Path(__file__).resolve().parents[1] / "runtime" / "avatars"
+        old_path = directory / (digest + ".img")
+        # The old downloader cut responses at exactly 400,000 bytes. Even a
+        # truncated JPEG can decode, so bypass that particular legacy cache.
+        # Do not delete it: a separate versioned path allows an equally sized
+        # *complete* new image to be reused without repeated invalidation.
+        try:
+            if old_path.is_file() and old_path.stat().st_size == 400_000:
+                return directory / (digest + ".v2.img")
+        except OSError:
+            pass
+        return old_path
 
     def _avatar_pixmap_for(self, url, *, pdd=False, douyin=False, session=None):
         """头像由磁盘/内存缓存提供；缺失时后台拉取一次，不阻塞界面。"""
@@ -2652,7 +2663,35 @@ class NativeReceptionUI(QFrame):
             request = urllib.request.Request(str(url), headers={"User-Agent": "Mozilla/5.0"})
             opener = urllib.request.build_opener(_NoRedirect()) if (pdd or douyin) else None
             with (opener.open(request, timeout=6) if opener else urllib.request.urlopen(request, timeout=6)) as response:
-                data = response.read(400_000)
+                # Keep a strict per-download memory bound, but never cache the
+                # first 400 kB of an otherwise valid larger image as if it were
+                # complete. The extra byte distinguishes an exact-limit image
+                # from an oversized one even when Content-Length is absent.
+                max_avatar_bytes = 2 * 1024 * 1024
+                chunks = []
+                total = 0
+                while total <= max_avatar_bytes:
+                    chunk = response.read(min(64 * 1024, max_avatar_bytes + 1 - total))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                data = b"".join(chunks)
+                if len(data) > max_avatar_bytes:
+                    data = b""
+                    try:
+                        from loguru import logger
+                        logger.info("SHOP_AVATAR image_size_exceeded")
+                    except Exception:
+                        pass
+                else:
+                    # A truncated response with a declared length must not be
+                    # cached; chunked/lengthless responses are bounded above.
+                    header = getattr(response, "getheader", None)
+                    declared = header("Content-Length") if callable(header) else None
+                    if isinstance(declared, str) and declared.isascii() and declared.isdigit():
+                        if len(declared) > 20 or int(declared) != len(data):
+                            data = b""
         except Exception:
             data = b""
         if pdd:
