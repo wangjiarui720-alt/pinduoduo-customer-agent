@@ -1535,6 +1535,7 @@ class NativeReceptionUI(QFrame):
             if type(fleet_state) is dict and (fleet_state.get("reconnecting") is True
                     or fleet_state.get("phase") == "RECONNECTING"
                     or fleet_state.get("dispatch_pending") is True
+                    or fleet_state.get("in_flight") is True
                     or fleet_state.get("enabled") is not True
                     or fleet_state.get("ready") is not True
                     or fleet_state.get("recovery_phase") == "BLOCKED"):
@@ -1556,6 +1557,17 @@ class NativeReceptionUI(QFrame):
             if os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
                 self.auto_reply_button.setEnabled(False)
             preserve = (type(fleet_state) is dict and self._preserve_delivery_status(fleet_state))
+            if type(fleet_state) is dict:
+                # Keep an independently observed, actionable blocker or
+                # processing state alongside the receive warning. Do not add
+                # an old preflight "ready" result for an explicit pause.
+                phase, reason = fleet_state.get("phase"), fleet_state.get("reason")
+                blocked = (phase in {"PAUSED", "BLOCKED"}
+                           and type(reason) is str and bool(reason)
+                           and reason != "EXPLICIT_PAUSE"
+                           and (fleet_state.get("enabled") is not True
+                                or fleet_state.get("ready") is not True))
+                preserve = preserve or blocked or fleet_state.get("in_flight") is True
             if self.store_runtime is not None:
                 preserve = preserve or uncertain(self.current_session_id) is True
             text = self._receive_display_text(self.current_session_id, text, preserve=preserve)
@@ -3507,8 +3519,8 @@ class NativeReceptionUI(QFrame):
         reload_browser = self.browsers.get(sid)
         token = {"used": False}
 
-        def reload_context_valid():
-            """A reload applies only to the current, still-owned platform page."""
+        def page_context_valid():
+            """Page actions apply only to the current, still-owned platform page."""
             try:
                 if (self._disposed or getattr(self, "_shop_switch_faulted", False)
                         or self._shop_card_menu is not menu or self._shop_card_menu_epoch != epoch
@@ -3516,8 +3528,7 @@ class NativeReceptionUI(QFrame):
                         or self._identity_epochs.get(sid, 0) != identity_epoch
                         or sid in self._deleting_sessions or reload_browser is None
                         or getattr(reload_browser, "_disposed", False)
-                        or self.browsers.get(sid) is not reload_browser
-                        or not callable(getattr(reload_browser, "reload", None))):
+                        or self.browsers.get(sid) is not reload_browser):
                     return False
                 record = self.registry.get(sid)
                 owned_page = self.pages.currentWidget()
@@ -3561,18 +3572,34 @@ class NativeReceptionUI(QFrame):
                 self.status.setText("店铺状态已变化，请重新打开该店菜单。")
                 return
             if tool == "reload":
-                if not reload_context_valid():
+                if not page_context_valid() or not callable(getattr(reload_browser, "reload", None)):
                     if self.current_session_id == sid:
                         self.status.setText("店铺页面状态已变化，未请求重新加载；请重新选择店铺。")
                     return
                 try:
                     reload_browser.reload()
                 except Exception:
-                    if reload_context_valid():
+                    if page_context_valid():
                         self.status.setText("重新加载请求结果未确认，请核对页面与接待状态。")
                 else:
-                    if reload_context_valid():
+                    if page_context_valid():
                         self.status.setText("已请求重新加载；页面和接待状态请核对。")
+                return
+            if tool == "login":
+                if not page_context_valid() or not callable(getattr(reload_browser, "login", None)):
+                    if not self._disposed and self.current_session_id == sid:
+                        self.status.setText("店铺页面状态已变化，未请求登录；请重新选择店铺。")
+                    return
+                try:
+                    self._navigate_platform("login", context_guard=page_context_valid)
+                except Exception:
+                    if not self._disposed:
+                        self.status.setText("上一项登录操作结果待核验，请核对原店接待及登录状态。")
+                    return
+                # Pausing or authorizing can already have taken effect even if
+                # the context changes before the platform page is opened.
+                if not self._disposed and not page_context_valid():
+                    self.status.setText("上一项登录操作可能已暂停原店或请求登录，请核对原店状态。")
                 return
             if tool == "shop_manager":
                 self.management_session_id = sid
@@ -3589,9 +3616,14 @@ class NativeReceptionUI(QFrame):
             action.triggered.connect(lambda _checked=False, key=tool: execute(key))
         reload_action = menu.addAction("重新加载当前接待页")
         reload_action.setObjectName("shopCardMenu_reload")
-        reload_action.setEnabled(reload_context_valid())
+        reload_action.setEnabled(page_context_valid() and callable(getattr(reload_browser, "reload", None)))
         reload_action.setToolTip("重新加载平台页面后请核对接待状态；非当前店铺请先选店。")
         reload_action.triggered.connect(lambda _checked=False: execute("reload"))
+        login_action = menu.addAction("暂停接待并打开登录页")
+        login_action.setObjectName("shopCardMenu_login")
+        login_action.setEnabled(page_context_valid() and callable(getattr(reload_browser, "login", None)))
+        login_action.setToolTip("将请求暂停本店接待并打开平台登录页，是否退出或需要扫码以平台页面为准；非当前店铺请先选店。")
+        login_action.triggered.connect(lambda _checked=False: execute("login"))
         menu.popup(global_pos)
 
     def _activate_shop_item(self, item, sid):
