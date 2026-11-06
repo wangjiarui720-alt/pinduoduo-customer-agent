@@ -522,6 +522,8 @@ class NativeReceptionUI(QFrame):
         self.shop_list = _ShopList()
         self._shop_card_menu_epoch = 0
         self._shop_card_menu = None
+        self._shop_list_read_failed = False
+        self._shop_list_failed_scroll = None
         self.shop_list.context_requested.connect(self._shop_list_context_menu)
         self.shop_list.setIconSize(QSize(20, 20))
         self.shop_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -531,6 +533,25 @@ class NativeReceptionUI(QFrame):
         self.shop_list.currentItemChanged.connect(self._selection_changed)
         self.shop_list.itemClicked.connect(self._request_reception_item)
         self.shop_list.itemActivated.connect(self._request_reception_item)
+        self.shop_list_error = QFrame(self.shop_sidebar_list)
+        self.shop_list_error.setObjectName("receptionShopListError")
+        self.shop_list_error.setStyleSheet(
+            "QFrame#receptionShopListError { background:#FFF4E8; border:1px solid #F4CC8F; border-radius:6px; }"
+            "QLabel { color:#75450C; font-size:12px; }"
+            "QPushButton { min-height:26px; padding:0 7px; }"
+        )
+        error_layout = QHBoxLayout(self.shop_list_error)
+        error_layout.setContentsMargins(8, 5, 8, 5)
+        self.shop_list_error_label = QLabel("店铺列表读取失败，列表和数量可能不完整。", self.shop_list_error)
+        self.shop_list_error_label.setWordWrap(True)
+        self.shop_list_error_label.setAccessibleName("店铺列表读取失败，列表和数量可能不完整")
+        error_layout.addWidget(self.shop_list_error_label, 1)
+        self.shop_list_error_retry = QPushButton("重试", self.shop_list_error)
+        self.shop_list_error_retry.setAccessibleName("重试读取店铺列表")
+        self.shop_list_error_retry.clicked.connect(self.refresh_sessions)
+        error_layout.addWidget(self.shop_list_error_retry)
+        self.shop_list_error.hide()
+        shop_layout.addWidget(self.shop_list_error)
         shop_layout.addWidget(self.shop_list, 1)
         rename = QPushButton("修改店铺备注")
         self.rename_shop_button = rename
@@ -2482,16 +2503,24 @@ class NativeReceptionUI(QFrame):
             and self.account_states.get(sid) == "verified"
             and state == "ready" and route == "chat_url")
         if self.fleet is not None and session.get("platform") == "pinduoduo":
+            status_read_failed = False
             try:
                 state = self.fleet.store_metadata(sid)
                 if not isinstance(state, dict):
                     state = {}
+                    status_read_failed = True
             except Exception:
                 state = {}
+                status_read_failed = True
             try:
                 proof = self.fleet.pdd.backend_session_binding(sid)
             except Exception:
                 proof = None
+                # A legacy account depends on this proof when there is no
+                # separately verified browser. Failure is unknown, not an
+                # affirmative unverified/login state.
+                if isinstance(session.get("legacy_account"), dict) and not browser_verified:
+                    status_read_failed = True
             reference = session.get("legacy_account")
             backend_verified = (isinstance(proof, dict) and isinstance(reference, dict)
                 and proof.get("identity_verified") is True
@@ -2506,9 +2535,11 @@ class NativeReceptionUI(QFrame):
             verified = (backend_verified or browser_verified) and self.account_states.get(sid) != "mismatch"
             return {"all": True, "verified": verified, "pending": not verified,
                     "duty": verified and state.get("enabled") is True and state.get("ready") is True,
-                    "observing": False, "login_required": not verified and route == "login"}
+                    "observing": False, "login_required": not verified and route == "login",
+                    "_status_read_failed": status_read_failed}
         verified = browser_verified
         duty = observing = False
+        status_read_failed = False
         if verified and self.auto_controller:
             try:
                 capability = self.auto_controller.capability(sid)
@@ -2520,11 +2551,12 @@ class NativeReceptionUI(QFrame):
                 observing = capability.get("mode") == "read_only" and active
             except Exception:
                 duty = observing = False
+                status_read_failed = True
         return {"all": True, "verified": verified, "pending": not verified,
                 "duty": duty, "observing": observing,
                 # The page itself is sitting on a login screen: this is not
                 # "still loading", so the card must say the shop needs a login.
-                "login_required": route == "login"}
+                "login_required": route == "login", "_status_read_failed": status_read_failed}
 
     def _shop_icon(self, platform):
         if platform not in self._platform_icons:
@@ -3134,9 +3166,19 @@ class NativeReceptionUI(QFrame):
     def refresh_sessions(self, *_):
         # Background page events must not move the operator's shop list.
         scroll = self.shop_list.verticalScrollBar().value()
+        scope = None
         try:
+            scope = (self.platform_filter.currentData(), self.search.text(),
+                     self.session_filter.tabData(self.session_filter.currentIndex()))
+            if (self._shop_list_read_failed and self._shop_list_failed_scroll is not None
+                    and self._shop_list_failed_scroll[0] == scope):
+                scroll = self._shop_list_failed_scroll[1]
             sessions = self.registry.list_sessions(platform=self.platform_filter.currentData() or None, query=self.search.text())
             flags = {session["session_id"]: self._session_flags(session) for session in sessions}
+            # A failed status read is unknown, not evidence that zero shops
+            # are on duty. Keep the partial list visibly unavailable instead.
+            if any(row.get("_status_read_failed") is True for row in flags.values()):
+                raise RuntimeError("shop_status_read_failed")
             for index, (key, label) in enumerate(self._session_filters):
                 count = sum(row[key] for row in flags.values())
                 self.session_filter.setTabText(index, f"{label} {count}")
@@ -3348,9 +3390,35 @@ class NativeReceptionUI(QFrame):
             self.shop_list.blockSignals(False)
             self.shop_list.doItemsLayout()
             self.shop_list.verticalScrollBar().setValue(scroll)
+            self._shop_list_failed_scroll = None
+            self._set_shop_list_read_failed(False)
         except Exception:
             self.shop_list.blockSignals(False)
+            if (not self._shop_list_read_failed or self._shop_list_failed_scroll is None
+                    or self._shop_list_failed_scroll[0] != scope):
+                self._shop_list_failed_scroll = (scope, scroll)
+            self._set_shop_list_read_failed(True)
             self.status.setText("店铺列表暂不可用，当前平台页面保持打开")
+
+    def _set_shop_list_read_failed(self, failed):
+        """A partially rebuilt sidebar must not look complete or be actionable."""
+        self._shop_list_read_failed = failed
+        if failed:
+            self._shop_card_menu_epoch += 1
+            menu = self._shop_card_menu
+            if menu is not None:
+                menu.close()
+        self.shop_list.setEnabled(not failed)
+        self.shop_list_error.setVisible(failed)
+        restore = getattr(self, "shops_restore_button", None)
+        if restore is not None:
+            restore.setAccessibleName("展开店铺，列表读取失败" if failed else "展开店铺")
+            restore.setToolTip("店铺列表读取失败，请展开后重试" if failed else "展开店铺")
+            restore.setStyleSheet(
+                "QPushButton#receptionShopRestore { border:1px solid #C35616; background:#FFF4E8; }"
+                if failed else "")
+        if not failed and self.status.text() == "店铺列表暂不可用，当前平台页面保持打开":
+            self.status.setText("店铺列表已恢复；各店接待状态请分别核对。")
 
     def _cancel_pilot_once(self):
         once = getattr(self, "_pilot_once", None)
@@ -3432,6 +3500,8 @@ class NativeReceptionUI(QFrame):
         # A menu action belongs to the context in which the menu was opened,
         # even if the selection subsequently returns to the same shop.
         self._shop_card_menu_epoch += 1
+        if self._shop_list_read_failed:
+            return
         sid = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
         if isinstance(sid, str) and sid.startswith("group:"):
             return
@@ -3440,6 +3510,8 @@ class NativeReceptionUI(QFrame):
             self.open_session(sid)
 
     def _request_reception_item(self, item):
+        if self._shop_list_read_failed:
+            return
         sid = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if isinstance(sid, str) and sid.startswith("group:"):
             self._toggle_platform_group(sid.split(":", 1)[1])
@@ -3482,6 +3554,8 @@ class NativeReceptionUI(QFrame):
     def _shop_card_is_visible(self, sid):
         # Status refreshes rebuild card widgets. A still-visible row with the
         # same session may keep its menu; filtered or removed rows may not.
+        if self._shop_list_read_failed:
+            return False
         for row in range(self.shop_list.count()):
             item = self.shop_list.item(row)
             if item is not None and item.data(Qt.ItemDataRole.UserRole) == sid:
@@ -3653,7 +3727,7 @@ class NativeReceptionUI(QFrame):
 
     def _activate_shop_item(self, item, sid):
         """点店铺卡片 = 选中该店铺并打开它的接待页。"""
-        if self._disposed or not sid:
+        if self._disposed or self._shop_list_read_failed or not sid:
             return
         if self.shop_list.currentItem() is not item:
             self.shop_list.setCurrentItem(item)
@@ -3663,7 +3737,9 @@ class NativeReceptionUI(QFrame):
         self.open_session(sid)
 
     def _open_shop_management(self, sid):
-        if self._disposed or not self.registry.get(sid):
+        if self._disposed or self._shop_list_read_failed:
+            return
+        if not self.registry.get(sid) or self._disposed or self._shop_list_read_failed:
             return
         self.management_session_id = sid
         self.tool_requested.emit("shop_manager")
