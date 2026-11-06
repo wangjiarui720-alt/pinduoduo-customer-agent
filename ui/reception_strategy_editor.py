@@ -3,6 +3,7 @@ import copy
 import json
 import re
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (QFrame, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
@@ -441,19 +442,49 @@ class ReceptionStrategyEditorUI(QFrame):
         return True
 
     def export_rules(self, checked=False, *, path=None):
-        if self._read_error:
+        if sip.isdeleted(self) or self._read_error or self._mutation_in_flight:
             return False
-        if path is None:
-            path, _ = QFileDialog.getSaveFileName(self, "导出全部已保存接待规则", "接待回复规则.json", "回复规则 JSON (*.json)")
-        if not path:
-            return False
+        # Hold the existing mutation lock before opening the modal chooser:
+        # nested Qt events must not start another export or rule mutation.
+        self._mutation_in_flight = True
         try:
-            count = self.store.export_rules(path)
-        except ReceptionReplyStrategyError as exc:
-            self.status.setText("导出失败：" + str(exc))
-            return False
-        self.status.setText(f"已导出 {count} 条已保存规则及范围；不含启用状态，未改变规则或自动回复开关。")
-        return True
+            submitted = self._editor_scope()
+            if path is None:
+                try:
+                    path, _ = QFileDialog.getSaveFileName(self, "导出全部已保存接待规则", "接待回复规则.json", "回复规则 JSON (*.json)")
+                except Exception:
+                    if not sip.isdeleted(self):
+                        self.status.setText("无法打开导出文件选择，请重试。")
+                    return False
+            if sip.isdeleted(self) or not path:
+                return False
+            if not self._editor_scope_is_current(submitted):
+                self._stash_draft()
+                self.status.setText("选择文件期间规则列表或编辑内容已变化，未导出；草稿仍保留。")
+                return False
+            try:
+                count = self.store.export_rules(path)
+            except ReceptionReplyStrategyError as exc:
+                if not sip.isdeleted(self):
+                    if "未确认" in str(exc):
+                        self.status.setText("导出结果未确认，目标文件可能已写入或替换；请先检查所选文件，避免直接重试。")
+                    else:
+                        self.status.setText("导出失败：" + str(exc))
+                return False
+            except Exception:
+                if not sip.isdeleted(self):
+                    self.status.setText("导出结果未确认，目标文件可能已写入或替换；请先检查所选文件，避免直接重试。")
+                return False
+            if sip.isdeleted(self):
+                return True
+            if not self._editor_scope_is_current(submitted):
+                self._stash_draft()
+                self.status.setText(f"已导出 {count} 条已保存规则；导出期间列表或编辑内容已变化，请核对所选文件，当前草稿仍保留。")
+                return True
+            self.status.setText(f"已导出 {count} 条已保存规则及范围；不含启用状态，未改变规则或自动回复开关。")
+            return True
+        finally:
+            self._mutation_in_flight = False
 
     def show_shop_rules(self, sid):
         """Read-only list context. Never rewrite the scope of an open draft."""

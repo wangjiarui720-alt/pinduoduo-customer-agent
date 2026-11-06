@@ -1,4 +1,5 @@
 """Explicit multi-shop selection and overwrite review for six-step settings."""
+from PyQt6 import sip
 from PyQt6.QtCore import Qt, QSignalBlocker, QRect, QTimer, QEvent
 from PyQt6.QtGui import QColor, QPalette, QShortcut, QKeySequence
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
@@ -30,6 +31,9 @@ class ReceptionShopCopyDialog(QDialog):
         super().__init__(parent)
         self.copy_callback = copy_callback
         self._completed = False
+        self._copy_in_flight = False
+        self._copy_result_unknown = False
+        self._copy_attempted_targets = ()
         self.setWindowTitle("复制基础配置")
         self.setObjectName("shopCopyDialog")
         available = self._available_screen_rect()
@@ -101,7 +105,8 @@ class ReceptionShopCopyDialog(QDialog):
         self.targets = QListWidget()
         self.targets.setAccessibleName("选择需要覆盖基础配置的店铺")
         for target in targets:
-            suffix = "\n有未保存草稿，请先处理" if target.get("blocked") else ""
+            reason = target.get("blocked_reason") or "有未保存草稿，请先处理"
+            suffix = "\n" + str(reason) if target.get("blocked") else ""
             item = QListWidgetItem(target["label"] + suffix)
             item.setData(Qt.ItemDataRole.UserRole, target["scope"])
             item.setToolTip(target["label"] + suffix)
@@ -183,6 +188,8 @@ class ReceptionShopCopyDialog(QDialog):
                 and self.targets.item(i).checkState() == Qt.CheckState.Checked]
 
     def _select_all(self, checked):
+        if self._copy_in_flight or self._copy_result_unknown:
+            return
         with QSignalBlocker(self.targets):
             for i in range(self.targets.count()):
                 item = self.targets.item(i)
@@ -191,30 +198,76 @@ class ReceptionShopCopyDialog(QDialog):
         self._update()
 
     def _update(self, *_):
+        if self._copy_result_unknown:
+            # A late programmatic item change must not obscure which targets
+            # were actually submitted before the uncertain result.
+            self._restore_attempted_selection()
         selected = len(self.selected_scopes())
         count = sum(bool(self.targets.item(i).flags() & Qt.ItemFlag.ItemIsEnabled) for i in range(self.targets.count()))
         with QSignalBlocker(self.select_all):
             self.select_all.setCheckState(Qt.CheckState.Checked if count and selected == count else
                                          Qt.CheckState.PartiallyChecked if selected else Qt.CheckState.Unchecked)
-        self.select_all.setEnabled(count > 0)
-        self.confirm.setEnabled(selected > 0)
+        available = not self._copy_in_flight and not self._copy_result_unknown
+        self.select_all.setEnabled(count > 0 and available)
+        self.targets.setEnabled(available)
+        self.confirm.setEnabled(selected > 0 and available)
         self.confirm.setText(f"确认覆盖并复制（{selected}）" if selected else "确认覆盖并复制")
         self._footer_layout_timer.start(0)
-        self.status.setText(f"已选择 {selected} 家目标店铺。" if count else "暂无可复制的目标店铺；请先核验其他店铺并处理未保存草稿。")
+        if self._copy_result_unknown:
+            self.status.setText("复制结果未确认，所选目标可能已修改；请关闭窗口逐店核对配置与接待状态，确认前不要重复复制。")
+        elif self._copy_in_flight:
+            self.status.setText("正在提交复制，请等待结果；不要重复操作。")
+        else:
+            self.status.setText(f"已选择 {selected} 家目标店铺。" if count else "暂无可复制的目标店铺；请先核验其他店铺并处理未保存草稿。")
+
+    def reject(self):
+        # A modal close during a synchronous, reentrant callback cannot
+        # cancel the underlying write; keep the review visible until it ends.
+        if self._copy_in_flight:
+            self.status.setText("正在提交复制，请等待结果；不要重复操作。")
+            return
+        super().reject()
+
+    def _restore_attempted_selection(self):
+        # User input is disabled during a commit, but a nested callback may
+        # still change check states programmatically. Keep the original target
+        # selection visible when the result needs review.
+        with QSignalBlocker(self.targets):
+            for i in range(self.targets.count()):
+                item = self.targets.item(i)
+                selected = item.data(Qt.ItemDataRole.UserRole) in self._copy_attempted_targets
+                item.setCheckState(Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
 
     def copy(self):
-        if self._completed:
+        if self._completed or self._copy_in_flight or self._copy_result_unknown:
             return False
         targets = self.selected_scopes()
         if not targets:
             return False
-        self.confirm.setEnabled(False)
+        self._copy_attempted_targets = tuple(targets)
+        self._copy_in_flight = True
+        self.cancel_button.setEnabled(False)
+        self._update()
         try:
             result = self.copy_callback(targets)
         except Exception:
-            result = False
+            # The callback may have completed the write before raising. Do
+            # not claim failure or permit another overwrite in this dialog.
+            if not sip.isdeleted(self):
+                self._copy_result_unknown = True
+            result = None
+        finally:
+            self._copy_in_flight = False
+        if sip.isdeleted(self):
+            return result is True
+        self.cancel_button.setEnabled(True)
+        if self._copy_result_unknown:
+            self._restore_attempted_selection()
+            self._update()
+            return False
         if result is not True:
-            self.confirm.setEnabled(True)
+            self._restore_attempted_selection()
+            self._update()
             self.status.setText("未完成复制。请核对店铺是否仍已核验、是否有未保存草稿或配置变化，再重新打开此窗口。当前选择保留。")
             return False
         self._completed = True
