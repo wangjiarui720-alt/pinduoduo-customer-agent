@@ -134,7 +134,8 @@ class NativeReceptionUI(QFrame):
         self._restored = False
         # 平台分组折叠状态（内存内保持；刷新列表不清空）
         self._collapsed_platforms = set()
-        # 首次拿到真实状态后自动落到「值班中」，只做一次，之后尊重用户手动选择
+        # Only choose an initial non-empty filter until a user or explicit
+        # navigation has selected one. An empty startup is not a decision.
         self._auto_filter_done = False
         # 店铺头像：URL -> QPixmap 内存缓存 / 失败集合 / 拉取中的 URL
         self._avatar_pixmaps = {}
@@ -341,7 +342,11 @@ class NativeReceptionUI(QFrame):
         self.session_filter.setTabToolTip(1, "当前已打开接待页，并通过独立账号核验")
         self.session_filter.setTabToolTip(2, "尚未打开、需要扫码或当前账号待核验的店铺")
         self.session_filter.setCurrentIndex(2)
-        self.session_filter.currentChanged.connect(self.refresh_sessions)
+        self.session_filter.installEventFilter(self)
+        # Clicking the already-selected tab does not emit currentChanged, but
+        # is still an explicit choice that later refreshes must respect.
+        self.session_filter.tabBarClicked.connect(self._session_filter_clicked)
+        self.session_filter.currentChanged.connect(self._session_filter_changed)
         shop_layout.addWidget(self.session_filter)
         automation = QHBoxLayout()
         automation.setSpacing(6)
@@ -2744,6 +2749,22 @@ class NativeReceptionUI(QFrame):
             if callable(query):
                 self._render_fleet_summary(query())
 
+    def eventFilter(self, watched, event):
+        if (watched is getattr(self, "session_filter", None)
+                and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            # Activating the current tab via keyboard also expresses a choice,
+            # even though QTabBar does not emit either change or click signals.
+            self._auto_filter_done = True
+        return super().eventFilter(watched, event)
+
+    def _session_filter_clicked(self, _index):
+        self._auto_filter_done = True
+
+    def _session_filter_changed(self, _index):
+        self._auto_filter_done = True
+        self.refresh_sessions()
+
     def refresh_sessions(self, *_):
         # Background page events must not move the operator's shop list.
         scroll = self.shop_list.verticalScrollBar().value()
@@ -2752,16 +2773,19 @@ class NativeReceptionUI(QFrame):
             flags = {session["session_id"]: self._session_flags(session) for session in sessions}
             for index, (key, label) in enumerate(self._session_filters):
                 self.session_filter.setTabText(index, f"{label} {sum(row[key] for row in flags.values())}")
-            # 重启后默认停在「未登录 0」会让列表整块空白，看着像店铺没同步。
-            # 首次拿到真实状态时，没有待登录店但有值班店就自动落到「值班中」。
+            # Avoid a blank initial list when all shops have finished login.
+            # Once the operator has chosen a tab, background changes never
+            # replace that choice (even if it currently has no rows).
             if not self._auto_filter_done:
                 counts = {key: sum(row[key] for row in flags.values())
                           for key, _ in self._session_filters}
-                if counts.get("pending", 0) == 0 and counts.get("duty", 0) > 0:
-                    duty_index = next(i for i, (key, _) in enumerate(self._session_filters)
-                                      if key == "duty")
+                target = ("duty" if counts.get("duty", 0) > 0 else
+                          "verified" if counts.get("verified", 0) > 0 else None)
+                if counts.get("pending", 0) == 0 and target is not None:
+                    target_index = next(i for i, (key, _) in enumerate(self._session_filters)
+                                        if key == target)
                     with QSignalBlocker(self.session_filter):
-                        self.session_filter.setCurrentIndex(duty_index)
+                        self.session_filter.setCurrentIndex(target_index)
                     self._auto_filter_done = True
             active_filter = self.session_filter.tabData(self.session_filter.currentIndex()) or "all"
             self.shop_list.blockSignals(True)
@@ -3487,6 +3511,7 @@ class NativeReceptionUI(QFrame):
             self.shop_login.authorize(sid)
         # A user-created shop must not disappear behind an old query or duty
         # filter. This is only the explicit add flow, never a background refresh.
+        self._auto_filter_done = True
         with QSignalBlocker(self.search), QSignalBlocker(self.platform_filter), QSignalBlocker(self.session_filter):
             self.search.clear()
             self.platform_filter.setCurrentIndex(max(0, self.platform_filter.findData(platform)))

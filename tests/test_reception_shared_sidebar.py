@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 from PyQt6.QtTest import QTest
 from core.embedded_sessions import EmbeddedSessionRegistry
 from scripts.preview_integrated_workbench import PreviewWindow
+from ui.native_reception import _ShopCard
 
 
 class SharedShopSidebarTests(unittest.TestCase):
@@ -100,6 +101,7 @@ class SharedShopSidebarTests(unittest.TestCase):
         self.registry.rename(self.a['session_id'], '很长的店铺名称用于验证省略后不会盖住右侧状态按钮')
         self.native.refresh_sessions()
         self.app.processEvents()
+        checked_shop_cards = 0
         for index in range(self.native.shop_list.count()):
             card = self.native.shop_list.itemWidget(self.native.shop_list.item(index))
             if card is None:
@@ -112,7 +114,10 @@ class SharedShopSidebarTests(unittest.TestCase):
                 for previous in rectangles:
                     self.assertFalse(rect.intersects(previous), (rect, previous))
                 rectangles.append(rect)
-            self.assertEqual(card.toggle.height(), 20)
+            if isinstance(card, _ShopCard):
+                checked_shop_cards += 1
+                self.assertEqual(card.toggle.height(), 20)
+        self.assertGreater(checked_shop_cards, 0)
 
 
 if __name__ == "__main__":
