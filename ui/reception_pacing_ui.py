@@ -14,7 +14,7 @@ behaviour and tells the operator instead of silently switching protection off.
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QEvent, QSignalBlocker
 from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QComboBox,
-                             QSpinBox, QPlainTextEdit, QScrollArea, QWidget, QLayout, QPushButton, QLabel, QSizePolicy)
+                             QSpinBox, QPlainTextEdit, QScrollArea, QWidget, QLayout, QPushButton, QLabel, QSizePolicy, QMessageBox)
 from qfluentwidgets import (SubtitleLabel, CaptionLabel, CheckBox, PrimaryPushButton,
                             InfoBar, InfoBarPosition)
 
@@ -23,6 +23,32 @@ from core.reception_reply_timing import (DEFAULT_TIMING, MAX_DELAY_SECONDS, MAX_
                                          MAX_HUMAN_WAIT_SECONDS, MAX_TIMEOUT_SECONDS,
                                          MIN_HUMAN_WAIT_SECONDS, MIN_TIMEOUT_SECONDS,
                                          ReceptionReplyTimingStore, ReceptionReplyTimingError)
+
+
+def _known_handoff_before_write(exc):
+    # Current service uses one exception type for validation, reading and
+    # writing. Only its explicit pre-write messages can prove no write occurred.
+    return str(exc) in {
+        "高风险转人工开关必须为布尔值",
+        "风险词最多200个，每个不超过50字",
+        "高风险转人工配置不可读取或格式无效，已按转人工处理",
+    }
+
+
+def _known_timing_before_write(exc):
+    message = str(exc)
+    return (message in {
+        "平台不受支持", "请提供已核验的官方店铺 ID", "回复节奏配置字段无效",
+        "回复节奏开关必须是布尔值", "启用未答超时兜底时必须填写兜底回复",
+        "回复节奏配置包含重复字段", "回复节奏配置读取失败，请保留原文件后检查",
+        "回复节奏配置版本或格式无效", "回复节奏配置范围无效",
+        f"兜底回复为空或超过{MAX_FALLBACK_CHARS}字",
+    } or message in {
+        f"人工优先等待必须是{MIN_HUMAN_WAIT_SECONDS}到{MAX_HUMAN_WAIT_SECONDS}的整数秒",
+        f"首问延时必须是0到{MAX_DELAY_SECONDS}的整数秒",
+        f"追问延时必须是0到{MAX_DELAY_SECONDS}的整数秒",
+        f"未答超时必须是{MIN_TIMEOUT_SECONDS}到{MAX_TIMEOUT_SECONDS}的整数秒",
+    })
 
 
 class WrappedCheckBox(CheckBox):
@@ -76,6 +102,9 @@ class ReceptionPacingUI(QFrame):
         self._handoff_load_failed = False
         self._handoff_conflict = False
         self._handoff_baseline = None
+        self._handoff_unverified = False
+        self._timing_unverified = set()
+        self._save_in_flight = False
         self._handoff_epoch = 0
         self._timing_load_failed = False
         self._timing_conflict = False
@@ -510,11 +539,48 @@ class ReceptionPacingUI(QFrame):
         self.load_timing()
 
     def _discard_and_reload(self):
-        self._capture_timing_draft()
-        if not self.load_handoff():
-            self.status.setText("高风险设置读取失败，草稿仍保留；请检查后重新读取。")
+        if self._save_in_flight:
             return
-        self.load_timing(discard=True)
+        shop = self._current_shop()
+        pending_handoff = self._handoff_unverified
+        pending_timing = shop in self._timing_unverified
+        if pending_handoff or pending_timing:
+            # get() may return defaults on a corrupt timing file: only the
+            # operator's explicit external review permits releasing this UI
+            # lock, never the returned value alone.
+            context = (shop, self._shop_selection_epoch, self._shop_source_epoch,
+                       self._handoff_epoch, self._timing_load_epoch,
+                       self.risk_check.isChecked(), self.risk_words.toPlainText(), self._timing_values())
+            answer = QMessageBox.question(
+                self, "核对未确认结果",
+                "上次配置写入结果未确认。请先核对对应配置文件及接待状态。"
+                "节奏配置读取可能回退默认值，重读本身不能证明文件可读。\n\n"
+                "确认已核对，并放弃本页全局设置及当前店铺的草稿后重读？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)
+            if sip.isdeleted(self):
+                return
+            current = (self._current_shop(), self._shop_selection_epoch, self._shop_source_epoch,
+                       self._handoff_epoch, self._timing_load_epoch,
+                       self.risk_check.isChecked(), self.risk_words.toPlainText(), self._timing_values())
+            if (answer != QMessageBox.StandardButton.Yes or current != context
+                    or self._handoff_unverified != pending_handoff
+                    or (shop in self._timing_unverified) != pending_timing):
+                self.status.setText("未完成核对或页面已变化；原有草稿和待核验状态仍保留。")
+                return
+        self._capture_timing_draft()
+        if not self.load_handoff(discard_unverified=pending_handoff or pending_timing):
+            if not sip.isdeleted(self):
+                self.status.setText("高风险设置读取失败，草稿仍保留；请检查后重新读取。")
+            return
+        if pending_handoff:
+            self._handoff_unverified = False
+        loaded = self.load_timing(discard=True)
+        if sip.isdeleted(self):
+            return
+        if loaded and pending_timing and self._current_shop() == shop:
+            self._timing_unverified.discard(shop)
+        self._update_save_availability()
 
     def _timing_values(self):
         return {
@@ -532,17 +598,26 @@ class ReceptionPacingUI(QFrame):
         if scope is None:
             return
         values = self._timing_values()
-        if values != self._timing_editor_baselines.get(scope):
+        if scope in self._timing_unverified or values != self._timing_editor_baselines.get(scope):
             self._timing_drafts[scope] = values
         else:
             self._timing_drafts.pop(scope, None)
 
-    def load_handoff(self):
+    def load_handoff(self, *, discard_unverified=False):
+        if self._handoff_unverified and not discard_unverified:
+            self.status.setText("高风险设置写入结果待核验；草稿仍保留，请先核对配置和接待状态。")
+            self._update_save_availability()
+            return False
         self._handoff_epoch += 1
         epoch = self._handoff_epoch
+        context = (self._current_shop(), self._shop_selection_epoch, self._shop_source_epoch,
+                   self._timing_load_epoch, self.risk_check.isChecked(), self.risk_words.toPlainText(),
+                   self._timing_values()) if discard_unverified else None
         try:
             policy = load_handoff_policy(config_store=self.config_store)
         except AutoReplyPolicyError as exc:
+            if sip.isdeleted(self):
+                return False
             if epoch != self._handoff_epoch:
                 return False
             self._handoff_load_failed = True
@@ -552,7 +627,11 @@ class ReceptionPacingUI(QFrame):
             self.status.setText(str(exc))
             self._update_save_availability()
             return False
-        if epoch != self._handoff_epoch:
+        if sip.isdeleted(self) or epoch != self._handoff_epoch:
+            return False
+        if context is not None and context != (self._current_shop(), self._shop_selection_epoch,
+                self._shop_source_epoch, self._timing_load_epoch, self.risk_check.isChecked(),
+                self.risk_words.toPlainText(), self._timing_values()):
             return False
         self._handoff_load_failed = False
         self._handoff_conflict = False
@@ -565,6 +644,8 @@ class ReceptionPacingUI(QFrame):
 
     def load_timing(self, discard=False):
         shop = self._current_shop()
+        context = (self._shop_selection_epoch, self._shop_source_epoch, self._loaded_scope,
+                   self.risk_check.isChecked(), self.risk_words.toPlainText(), self._timing_values()) if discard else None
         if not discard and shop == self._loaded_scope:
             self._capture_timing_draft()
         self._timing_load_epoch += 1
@@ -577,7 +658,11 @@ class ReceptionPacingUI(QFrame):
             except ReceptionReplyTimingError:
                 values = dict(DEFAULT_TIMING)
                 load_failed = True
-        if self._timing_load_epoch != epoch or self._current_shop() != shop:
+        if sip.isdeleted(self) or self._timing_load_epoch != epoch or self._current_shop() != shop:
+            return False
+        if context is not None and context != (self._shop_selection_epoch, self._shop_source_epoch,
+                self._loaded_scope, self.risk_check.isChecked(), self.risk_words.toPlainText(),
+                self._timing_values()):
             return False
         self._timing_load_failed = load_failed
         self._timing_conflict = False
@@ -611,7 +696,11 @@ class ReceptionPacingUI(QFrame):
         self._loaded_scope = shop
         if shop is not None and shop not in self._timing_drafts:
             self._timing_editor_baselines[shop] = self._timing_values()
-        if self._timing_load_failed:
+        if self._handoff_unverified:
+            self.status.setText("高风险设置写入结果待核验；草稿仍保留，请先核对配置和接待状态。")
+        elif shop in self._timing_unverified:
+            self.status.setText("本店节奏设置写入结果待核验；草稿仍保留，请先核对配置和接待状态。")
+        elif self._timing_load_failed:
             self.status.setText("店铺节奏设置读取失败，暂不能保存；请检查后重新读取。")
         elif shop in self._timing_binding_conflicts:
             self.status.setText("店铺账号绑定已变化；草稿仍保留，请核对后重读。")
@@ -630,10 +719,12 @@ class ReceptionPacingUI(QFrame):
 
     def _update_save_availability(self):
         timing_available = (not self._shop_source_failed and self._current_shop() in self._shop_sources)
-        failed = (self._handoff_load_failed or self._handoff_conflict
+        failed = (self._handoff_load_failed or self._handoff_conflict or self._handoff_unverified
+                  or self._current_shop() in self._timing_unverified
                   or (timing_available and (self._timing_load_failed or self._timing_conflict
-                                             or self._current_shop() in self._timing_binding_conflicts)))
-        self.save_button.setEnabled(not failed and not self._shop_refresh_active)
+                                             or self._current_shop() in self._timing_binding_conflicts
+                                             or self._current_shop() in self._timing_unverified)))
+        self.save_button.setEnabled(not failed and not self._shop_refresh_active and not self._save_in_flight)
         self.save_button.setText("保存设置" if timing_available else "仅保存高风险设置")
         # With no loaded shop these fields would be unscoped; allowing edits
         # would silently discard them when the first source is selected.
@@ -646,13 +737,27 @@ class ReceptionPacingUI(QFrame):
 
     # ---- saving ----------------------------------------------------------
     def save(self):
+        if self._save_in_flight:
+            return False
+        self._save_in_flight = True
+        try:
+            self._update_save_availability()
+            return self._save()
+        finally:
+            self._save_in_flight = False
+            if not sip.isdeleted(self):
+                self._update_save_availability()
+
+    def _save(self):
         if self._shop_refresh_active:
             self.status.setText("店铺来源正在刷新，请稍后再保存。")
             return False
         timing_available = not self._shop_source_failed and self._current_shop() in self._shop_sources
-        if (self._handoff_load_failed or self._handoff_conflict
+        if (self._handoff_load_failed or self._handoff_conflict or self._handoff_unverified
+                or self._current_shop() in self._timing_unverified
                 or (timing_available and (self._timing_load_failed or self._timing_conflict
-                                           or self._current_shop() in self._timing_binding_conflicts))):
+                                           or self._current_shop() in self._timing_binding_conflicts
+                                           or self._current_shop() in self._timing_unverified))):
             self.status.setText("配置读取失败或已发生变化，暂不能保存；请核对草稿后重新读取。")
             return False
         shop = self._current_shop()
@@ -674,15 +779,16 @@ class ReceptionPacingUI(QFrame):
             try:
                 latest = self.store.get(shop[0], shop[1])
             except ReceptionReplyTimingError:
-                if self._current_shop() != shop or self._timing_load_epoch != epoch:
+                if sip.isdeleted(self) or self._current_shop() != shop or self._timing_load_epoch != epoch:
                     return False
                 self._timing_load_failed = True
                 self.status.setText("店铺节奏设置读取失败，草稿已保留；请检查后重新读取。")
                 self._update_save_availability()
                 return False
-            if (self._current_shop() != shop or self._shop_selection_epoch != selection_epoch or self._timing_load_epoch != epoch
+            if (sip.isdeleted(self) or self._current_shop() != shop or self._shop_selection_epoch != selection_epoch or self._timing_load_epoch != epoch
                     or self._shop_source_epoch != source_epoch):
-                self.status.setText("店铺已变化，草稿已保留；请确认店铺后重试。")
+                if not sip.isdeleted(self):
+                    self.status.setText("店铺已变化，草稿已保留；请确认店铺后重试。")
                 return False
             if latest != self._timing_baselines.get(shop):
                 self._timing_conflict = True
@@ -692,13 +798,13 @@ class ReceptionPacingUI(QFrame):
         try:
             latest_handoff = load_handoff_policy(config_store=self.config_store)
         except AutoReplyPolicyError:
-            if self._handoff_epoch != handoff_epoch:
+            if sip.isdeleted(self) or self._handoff_epoch != handoff_epoch:
                 return False
             self._handoff_load_failed = True
             self.status.setText("高风险设置读取失败，草稿已保留；请检查后重新读取。")
             self._update_save_availability()
             return False
-        if (self._handoff_epoch != handoff_epoch or self._current_shop() != shop or self._shop_selection_epoch != selection_epoch
+        if (sip.isdeleted(self) or self._handoff_epoch != handoff_epoch or self._current_shop() != shop or self._shop_selection_epoch != selection_epoch
                 or self._timing_load_epoch != epoch or self._shop_source_epoch != source_epoch):
             return False
         if latest_handoff != self._handoff_baseline:
@@ -715,9 +821,19 @@ class ReceptionPacingUI(QFrame):
                                             risk_words_raw.splitlines() if line.strip()],
                                 config_store=self.config_store)
         except AutoReplyPolicyError as exc:
-            self.status.setText(str(exc))
-            InfoBar.error("保存失败", "高风险识别设置未确认写入，请检查后重试。",
-                          position=InfoBarPosition.TOP, parent=self)
+            if not _known_handoff_before_write(exc):
+                self._handoff_unverified = True
+                if not sip.isdeleted(self):
+                    self.status.setText("高风险设置写入结果待核验；店铺节奏未提交，请核对配置和接待状态，避免重复操作。")
+            elif not sip.isdeleted(self):
+                self.status.setText(str(exc))
+            return False
+        except Exception:
+            self._handoff_unverified = True
+            if not sip.isdeleted(self):
+                self.status.setText("高风险设置写入结果待核验；店铺节奏未提交，请核对配置和接待状态，避免重复操作。")
+            return False
+        if sip.isdeleted(self):
             return False
         if self._handoff_epoch == handoff_epoch:
             if isinstance(saved_handoff, dict):
@@ -747,9 +863,25 @@ class ReceptionPacingUI(QFrame):
         try:
             saved_values = self.store.save(shop[0], shop[1], payload)
         except ReceptionReplyTimingError as exc:
-            self.status.setText(f"高风险识别设置已保存；店铺 «{origin_label}» 节奏设置未确认：{exc}")
-            InfoBar.error("保存失败", "回复节奏未确认写入，请检查后重试。",
-                          position=InfoBarPosition.TOP, parent=self)
+            if not _known_timing_before_write(exc):
+                self._timing_unverified.add(shop)
+                self._timing_drafts.setdefault(shop, dict(payload))
+                if not sip.isdeleted(self):
+                    if self._current_shop() == shop and self._loaded_scope == shop:
+                        self._capture_timing_draft()
+                    self.status.setText(f"高风险设置已保存；店铺 «{origin_label}» 节奏写入结果未确认、待核验，草稿保留。请核对配置和接待状态，避免重复操作。{exc}")
+            elif not sip.isdeleted(self):
+                self.status.setText(f"高风险识别设置已保存；店铺 «{origin_label}» 节奏设置未保存：{exc}")
+            return False
+        except Exception:
+            self._timing_unverified.add(shop)
+            if not sip.isdeleted(self):
+                if self._current_shop() == shop and self._loaded_scope == shop:
+                    self._capture_timing_draft()
+                self._timing_drafts.setdefault(shop, dict(payload))
+                self.status.setText(f"高风险设置已保存；店铺 «{origin_label}» 节奏写入结果待核验，草稿保留。请核对配置和接待状态，避免重复操作。")
+            return False
+        if sip.isdeleted(self):
             return False
         current_is_origin = self._current_shop() == shop and self._loaded_scope == shop
         current_values = self._timing_values() if current_is_origin else None

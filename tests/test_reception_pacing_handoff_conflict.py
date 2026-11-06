@@ -72,7 +72,7 @@ class HandoffConflictTests(fixture.PacingDraftTests):
             pacing.load_handoff_policy.return_value = copy.deepcopy(result)
             return result
         self.global_save.side_effect = save_policy
-        self.store.save.side_effect = ReceptionReplyTimingError('失败')
+        self.store.save.side_effect = ReceptionReplyTimingError('启用未答超时兜底时必须填写兜底回复')
         self.assertFalse(self.page.save())
         self.store.save.side_effect = None
         self.assertTrue(self.page.save())

@@ -98,17 +98,17 @@ class PacingDraftTests(unittest.TestCase):
 
     def test_global_and_shop_save_failures_retain_draft_and_partial_semantics(self):
         self.page.fallback_text.setPlainText('A 草稿')
-        self.global_save.side_effect = AutoReplyPolicyError('global failure')
+        self.global_save.side_effect = AutoReplyPolicyError('风险词最多200个，每个不超过50字')
         self.assertFalse(self.page.save())
         self.store.save.assert_not_called()
         self.assertEqual(self.page.fallback_text.toPlainText(), 'A 草稿')
         self.global_save.side_effect = None
         self.global_save.reset_mock()
-        self.store.save.side_effect = ReceptionReplyTimingError('shop failure')
+        self.store.save.side_effect = ReceptionReplyTimingError('启用未答超时兜底时必须填写兜底回复')
         self.assertFalse(self.page.save())
         self.global_save.assert_called_once()
         self.store.save.assert_called_once()
-        self.assertIn('shop failure', self.page.status.text())
+        self.assertIn('必须填写兜底回复', self.page.status.text())
         self.assertEqual(self.page.fallback_text.toPlainText(), 'A 草稿')
         self.page.shop_combo.setCurrentIndex(1)
         self.page.shop_combo.setCurrentIndex(0)
