@@ -74,6 +74,35 @@ class _ShopSearchEdit(QLineEdit):
         painter.end()
 
 
+class _AddShopPlatformButton(QPushButton):
+    """Let keyboard users select a platform with Enter as well as Space."""
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            if (event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
+                    and not event.isAutoRepeat() and self.isEnabled()):
+                self.click()
+            return
+        if (event.key() == Qt.Key.Key_Space
+                and (event.modifiers() != Qt.KeyboardModifier.NoModifier or event.isAutoRepeat())):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if (event.key() == Qt.Key.Key_Space
+                and (event.modifiers() != Qt.KeyboardModifier.NoModifier or event.isAutoRepeat())):
+            # An operator may press a modifier while holding Space. Cancel the
+            # partially pressed button on the real release, without turning a
+            # repeated release into a click.
+            if not event.isAutoRepeat():
+                self.setDown(False)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+
 class _SessionFilterTabs(QTabBar):
     """Paint compact counts without changing tab text or selection behavior."""
 
@@ -3464,6 +3493,7 @@ class NativeReceptionUI(QFrame):
             previous.deleteLater()
         menu = QMenu(self)
         menu.setObjectName("receptionShopCardMenu")
+        menu.setToolTipsVisible(True)
         menu.setStyleSheet("""
             QMenu#receptionShopCardMenu { background:#FFFFFF; color:#263A57;
                 border:1px solid #DCE4EF; border-radius:6px; padding:4px; }
@@ -3474,7 +3504,41 @@ class NativeReceptionUI(QFrame):
         epoch = self._shop_card_menu_epoch
         identity_epoch = self._identity_epochs.get(sid, 0)
         current_sid = self.current_session_id
+        reload_browser = self.browsers.get(sid)
         token = {"used": False}
+
+        def reload_context_valid():
+            """A reload applies only to the current, still-owned platform page."""
+            try:
+                if (self._disposed or getattr(self, "_shop_switch_faulted", False)
+                        or self._shop_card_menu is not menu or self._shop_card_menu_epoch != epoch
+                        or current_sid != sid or self.current_session_id != sid
+                        or self._identity_epochs.get(sid, 0) != identity_epoch
+                        or sid in self._deleting_sessions or reload_browser is None
+                        or getattr(reload_browser, "_disposed", False)
+                        or self.browsers.get(sid) is not reload_browser
+                        or not callable(getattr(reload_browser, "reload", None))):
+                    return False
+                record = self.registry.get(sid)
+                owned_page = self.pages.currentWidget()
+                browser_session = getattr(reload_browser, "session", None)
+                if (not isinstance(record, dict) or not isinstance(browser_session, dict)
+                        or any(record.get(k) != browser_session.get(k)
+                               for k in ("session_id", "platform", "shop_id", "user_id"))):
+                    return False
+                # Registry and page lookups can synchronously change filters,
+                # even if the selected session and identity stay unchanged.
+                visible = self._shop_card_is_visible(sid)
+                # Recheck identity and selection after the visibility lookup,
+                # which can itself reenter Qt selection or identity handling.
+                return (visible and self._shop_card_binding(record) == binding and owned_page is reload_browser
+                        and not self._disposed and not getattr(self, "_shop_switch_faulted", False)
+                        and self._shop_card_menu is menu and self._shop_card_menu_epoch == epoch
+                        and self.current_session_id == sid and self.browsers.get(sid) is reload_browser
+                        and self._identity_epochs.get(sid, 0) == identity_epoch
+                        and sid not in self._deleting_sessions)
+            except Exception:
+                return False
 
         def execute(tool):
             if token["used"]:
@@ -3496,6 +3560,20 @@ class NativeReceptionUI(QFrame):
             if not valid:
                 self.status.setText("店铺状态已变化，请重新打开该店菜单。")
                 return
+            if tool == "reload":
+                if not reload_context_valid():
+                    if self.current_session_id == sid:
+                        self.status.setText("店铺页面状态已变化，未请求重新加载；请重新选择店铺。")
+                    return
+                try:
+                    reload_browser.reload()
+                except Exception:
+                    if reload_context_valid():
+                        self.status.setText("重新加载请求结果未确认，请核对页面与接待状态。")
+                else:
+                    if reload_context_valid():
+                        self.status.setText("已请求重新加载；页面和接待状态请核对。")
+                return
             if tool == "shop_manager":
                 self.management_session_id = sid
             elif tool == "shop_settings":
@@ -3509,6 +3587,11 @@ class NativeReceptionUI(QFrame):
             action = menu.addAction(title)
             action.setObjectName("shopCardMenu_" + tool)
             action.triggered.connect(lambda _checked=False, key=tool: execute(key))
+        reload_action = menu.addAction("重新加载当前接待页")
+        reload_action.setObjectName("shopCardMenu_reload")
+        reload_action.setEnabled(reload_context_valid())
+        reload_action.setToolTip("重新加载平台页面后请核对接待状态；非当前店铺请先选店。")
+        reload_action.triggered.connect(lambda _checked=False: execute("reload"))
         menu.popup(global_pos)
 
     def _activate_shop_item(self, item, sid):
@@ -4520,7 +4603,7 @@ class NativeReceptionUI(QFrame):
                 continue
             name = str(spec.get("name") or key)
             automatic = key in auto_reply_platforms()
-            button = QPushButton(name if automatic else name + " · 人工接待", self.add_shop_sidebar)
+            button = _AddShopPlatformButton(name if automatic else name + " · 人工接待", self.add_shop_sidebar)
             button.setObjectName("addShopSidebarPlatform")
             button.setAccessibleName(f"添加{name}店铺" + ("" if automatic else "，暂只支持人工接待"))
             button.setIcon(self._shop_icon(key))
