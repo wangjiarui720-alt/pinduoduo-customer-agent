@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QMessageBox, QDialog, QDialogButtonBox,
     QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout,
     QApplication, QListWidget, QBoxLayout, QSizePolicy, QStyledItemDelegate,
-    QStyleOptionViewItem, QStyle, QStyleOptionButton, QStylePainter
+    QStyleOptionViewItem, QStyle, QStyleOptionButton, QStylePainter, QScrollArea
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize
 from PyQt6.QtGui import QColor, QBrush, QIcon, QPainter, QPen
@@ -42,6 +42,46 @@ logger = get_logger("KnowledgeUI")
 
 # 单店案例可达 500+ 条，一次性铺满表格会明显卡顿；超出的靠搜索定位。
 CS_TABLE_ROW_LIMIT = 500
+
+
+class KnowledgeTabScrollArea(QScrollArea):
+    """Keep the existing segmented navigation reachable at narrow widths."""
+
+    def __init__(self, pivot, parent=None):
+        super().__init__(parent)
+        self.pivot = pivot
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setMaximumWidth(520)
+        self.setMinimumWidth(0)
+        self.setWidget(pivot)
+        self._layout_timer = QTimer(self)
+        self._layout_timer.setSingleShot(True)
+        self._layout_timer.timeout.connect(self._sync_layout)
+        self.pivot.currentItemChanged.connect(self._schedule_layout)
+
+    def _schedule_layout(self, *_args):
+        self._layout_timer.start(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._schedule_layout()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._schedule_layout()
+
+    def _sync_layout(self):
+        hint = self.pivot.minimumSizeHint()
+        scrollbar_height = self.horizontalScrollBar().sizeHint().height()
+        height = hint.height() + (scrollbar_height if self.viewport().width() < hint.width() else 0)
+        if height != self.height():
+            self.setFixedHeight(height)
+        current = self.pivot.currentItem()
+        if current is not None:
+            self.ensureWidgetVisible(current, 0, 0)
 
 
 class ProductKnowledgeTable(TableWidget):
@@ -869,9 +909,11 @@ class KnowledgeUI(QWidget):
         )
         self.pivot.setCurrentItem("product")
 
-        # 与参考配置页对齐：标签靠左，窄窗口允许收缩。
+        # Preserve all four labels at narrow widths; the scrollbar is shown
+        # only when the existing segmented control cannot fit in the viewport.
+        self.pivot_scroll = KnowledgeTabScrollArea(self.pivot, self)
         pivot_layout = QHBoxLayout()
-        pivot_layout.addWidget(self.pivot, 1)
+        pivot_layout.addWidget(self.pivot_scroll, 1)
         pivot_layout.addStretch()
         main_layout.addLayout(pivot_layout)
 
