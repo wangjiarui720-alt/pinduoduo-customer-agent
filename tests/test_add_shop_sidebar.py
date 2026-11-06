@@ -1,0 +1,202 @@
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QPushButton, QScrollArea, QStackedWidget
+
+from core.embedded_sessions import EmbeddedSessionRegistry
+from ui.native_reception import NativeReceptionUI
+from ui.reception_shop_manager import ReceptionShopManagerUI
+from tests.test_native_reception import FakeBrowser
+
+
+class AddShopSidebarTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
+        self.old = self.registry.create("pinduoduo", "已有店")
+        self.ui = NativeReceptionUI(registry=self.registry, browser_factory=FakeBrowser, import_legacy=False)
+        self.ui.resize(1100, 720)
+        self.ui.show()
+        self.ui.open_session(self.old["session_id"])
+        self.ui.source_text.setPlainText("人工问题草稿")
+        self.ui.draft_text.setPlainText("尚未发送的回复")
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.ui.close()
+        self.ui.deleteLater()
+        self.app.processEvents()
+        self.folder.cleanup()
+
+    def platform_button(self, name):
+        return next(button for button in self.ui.add_shop_sidebar.findChildren(QPushButton)
+                    if button.objectName() == "addShopSidebarPlatform" and button.text() == name)
+
+    def test_open_and_cancel_preserve_page_drafts_and_registry(self):
+        page = self.ui.pages.currentWidget()
+        before = self.registry.path.read_bytes()
+        with patch.object(self.ui, "create_shop") as create:
+            QTest.mouseClick(self.ui.add_shop_button, Qt.MouseButton.LeftButton)
+            self.app.processEvents()
+            self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.add_shop_sidebar)
+            self.assertIs(self.ui.pages.currentWidget(), page)
+            self.assertEqual(self.ui.current_session_id, self.old["session_id"])
+            self.ui.add_shop_sidebar_note.setText("临时备注")
+            self.ui.add_shop_sidebar_close.click()
+            self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.shop_sidebar_list)
+            create.assert_not_called()
+        self.assertEqual(self.registry.path.read_bytes(), before)
+        self.assertEqual(self.ui.source_text.toPlainText(), "人工问题草稿")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
+
+    def test_select_platform_creates_once_and_keeps_old_draft(self):
+        self.ui._show_add_shop_sidebar()
+        self.ui.add_shop_sidebar_note.setText("  新店备注  ")
+        with patch.object(self.ui, "_remember_added_platform") as remember:
+            self.platform_button("抖音").click()
+        remember.assert_called_once_with("douyin")
+        sessions = self.registry.list_sessions()
+        self.assertEqual(len(sessions), 2)
+        created = next(s for s in sessions if s["session_id"] != self.old["session_id"])
+        self.assertEqual(created["platform"], "douyin")
+        self.assertEqual(created["display_name"], "新店备注")
+        self.assertEqual(self.ui.current_session_id, created["session_id"])
+        self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.shop_sidebar_list)
+        self.ui.open_session(self.old["session_id"])
+        self.assertEqual(self.ui.source_text.toPlainText(), "人工问题草稿")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
+
+    def test_partial_failure_is_not_retried_by_repeated_click(self):
+        self.ui._show_add_shop_sidebar()
+        button = self.platform_button("抖音")
+        self.ui.add_shop_sidebar_note.setText("保留备注")
+        with patch.object(self.ui, "create_shop", side_effect=RuntimeError("unknown outcome")) as create:
+            button.click()
+            button.click()
+            create.assert_called_once_with("douyin", "保留备注")
+        self.assertFalse(button.isEnabled())
+        self.assertIn("未确认", self.ui.add_shop_sidebar_status.text())
+        self.assertEqual(self.ui.add_shop_sidebar_note.text(), "保留备注")
+        self.assertTrue(self.ui.add_shop_sidebar_close.isEnabled())
+
+    def test_reentrant_platform_click_does_not_create_twice(self):
+        self.ui._show_add_shop_sidebar()
+        button = self.platform_button("抖音")
+        def create_once(platform, note):
+            button.click()
+            return {"session_id": "test-session", "platform": platform, "platform_name": "抖音"}
+        with patch.object(self.ui, "create_shop", side_effect=create_once) as create, \
+                patch.object(self.ui, "_remember_added_platform"):
+            button.click()
+        create.assert_called_once_with("douyin", "")
+
+    def test_remember_failure_does_not_repeat_successful_creation(self):
+        self.ui._show_add_shop_sidebar()
+        result = {"session_id": "created", "platform": "douyin", "platform_name": "抖音"}
+        with patch.object(self.ui, "create_shop", return_value=result) as create, \
+                patch.object(self.ui, "_remember_added_platform", side_effect=RuntimeError("settings failed")):
+            self.ui._add_shop_sidebar_select("douyin")
+            self.ui._add_shop_sidebar_select("douyin")
+        create.assert_called_once_with("douyin", "")
+        self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.shop_sidebar_list)
+
+    def test_post_creation_presentation_failure_locks_same_attempt(self):
+        self.ui._show_add_shop_sidebar()
+        result = {"session_id": "created", "platform": "douyin", "platform_name": "抖音"}
+        with patch.object(self.ui, "create_shop", return_value=result) as create, \
+                patch.object(self.ui, "_remember_added_platform"), \
+                patch.object(self.ui.shop_sidebar_stack, "setCurrentWidget", side_effect=RuntimeError("view failed")):
+            self.ui._add_shop_sidebar_select("douyin")
+            self.ui._add_shop_sidebar_select("douyin")
+        create.assert_called_once_with("douyin", "")
+        self.assertIn("已创建", self.ui.add_shop_sidebar_status.text())
+        self.assertFalse(self.platform_button("抖音").isEnabled())
+
+    def test_created_record_without_open_page_is_reported_unverified(self):
+        self.ui._show_add_shop_sidebar()
+        old_page = self.ui.pages.currentWidget()
+        def create_record_only(platform, note):
+            return self.registry.create(platform, note)
+        with patch.object(self.ui, "create_shop", side_effect=create_record_only) as create, \
+                patch.object(self.ui, "_remember_added_platform"):
+            self.ui._add_shop_sidebar_select("douyin")
+            self.ui._add_shop_sidebar_select("douyin")
+        create.assert_called_once_with("douyin", "")
+        self.assertIs(self.ui.pages.currentWidget(), old_page)
+        self.assertIn("接待页面未确认", self.ui.status.text())
+        self.assertNotIn("已请求打开", self.ui.status.text())
+
+    def test_open_when_shops_collapsed_restores_sidebar(self):
+        self.ui.shops_button.setChecked(False)
+        self.assertTrue(self.ui.shops_panel.isHidden())
+        self.ui._show_add_shop_sidebar()
+        self.assertFalse(self.ui.shops_panel.isHidden())
+        self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.add_shop_sidebar)
+        self.assertEqual(self.ui.current_session_id, self.old["session_id"])
+        self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
+
+    def test_narrow_window_keeps_platforms_and_manual_scope_reachable(self):
+        self.ui.resize(650, 420)
+        self.ui._show_add_shop_sidebar()
+        self.app.processEvents()
+        scroll = self.ui.add_shop_sidebar.findChild(QScrollArea)
+        button = self.platform_button("淘宝 · 人工接待")
+        self.assertIn("暂只支持人工接待", button.accessibleName())
+        scroll.ensureWidgetVisible(button)
+        self.app.processEvents()
+        self.assertTrue(button.isVisible())
+        self.assertGreaterEqual(button.height(), 62)
+        self.assertTrue(self.ui.add_shop_sidebar_close.isVisible())
+        self.assertEqual(self.ui.current_session_id, self.old["session_id"])
+        self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
+
+    def test_manager_add_routes_same_host_to_sidebar_without_creating(self):
+        manager = ReceptionShopManagerUI(self.ui)
+        stack = QStackedWidget()
+        stack.addWidget(self.ui)
+        stack.addWidget(manager)
+        stack.setCurrentWidget(manager)
+        manager.activate_reception.connect(lambda: stack.setCurrentWidget(self.ui))
+        try:
+            with patch.object(self.ui, "create_shop") as create:
+                manager._add_shop()
+                self.assertIs(stack.currentWidget(), self.ui)
+                self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.add_shop_sidebar)
+                self.assertEqual(self.ui.current_session_id, self.old["session_id"])
+                self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
+                create.assert_not_called()
+        finally:
+            stack.removeWidget(self.ui)
+            self.ui.setParent(None)
+            stack.close()
+            manager.deleteLater()
+
+    def test_manager_add_does_not_navigate_when_sidebar_unavailable(self):
+        manager = ReceptionShopManagerUI(self.ui)
+        requests = []
+        manager.activate_reception.connect(lambda: requests.append(True))
+        try:
+            with patch.object(self.ui, "_show_add_shop_sidebar", return_value=False), \
+                    patch.object(self.ui, "create_shop") as create:
+                manager._add_shop()
+                self.assertFalse(requests)
+                create.assert_not_called()
+                self.assertIn("暂不可用", manager.status_label.text())
+        finally:
+            manager.close()
+            manager.deleteLater()
+
+
+if __name__ == "__main__":
+    unittest.main()

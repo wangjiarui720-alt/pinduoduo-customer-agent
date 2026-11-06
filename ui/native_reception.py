@@ -388,7 +388,13 @@ class NativeReceptionUI(QFrame):
         shops.setObjectName("reception-shops")
         # MainWindow.baml: SessionPaneHost.Width = 280 logical pixels.
         shops.setFixedWidth(280)
-        shop_layout = QVBoxLayout(shops)
+        self.shop_sidebar_stack = QStackedWidget(shops)
+        sidebar_layout = QVBoxLayout(shops)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        sidebar_layout.addWidget(self.shop_sidebar_stack)
+        self.shop_sidebar_list = QWidget(self.shop_sidebar_stack)
+        self.shop_sidebar_stack.addWidget(self.shop_sidebar_list)
+        shop_layout = QVBoxLayout(self.shop_sidebar_list)
         shop_layout.setContentsMargins(8, 10, 8, 10)
         shop_layout.setSpacing(6)
         search_row = QHBoxLayout()
@@ -417,7 +423,7 @@ class NativeReceptionUI(QFrame):
         add.setAccessibleName("添加店铺 / 扫码登录")
         add.setToolTip("添加店铺 / 扫码登录")
         add.setFixedSize(35, 34)
-        add.clicked.connect(self.open_add_shop)
+        add.clicked.connect(self._show_add_shop_sidebar)
         self.add_shop_button = add
         # Keep the existing right-click shortcut, and expose the same tools
         # menu as a visible button for mouse, touch and keyboard users.
@@ -596,6 +602,7 @@ class NativeReceptionUI(QFrame):
         # 试运行开关与提示并入店铺工具菜单，侧栏底部保持留白。
         tools_layout.addWidget(self.pilot_button)
         tools_layout.addWidget(self.pilot_notice)
+        self._build_add_shop_sidebar()
         splitter.addWidget(shops)
         self.pages = ReceptionPageStack()
         self.shop_context_warning = QLabel(
@@ -617,7 +624,7 @@ class NativeReceptionUI(QFrame):
         self.pages.setMinimumWidth(0)
         self.pages.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         from ui.reception_empty import ReceptionEmptyPage
-        self.empty = ReceptionEmptyPage(self.open_add_shop)
+        self.empty = ReceptionEmptyPage(self._show_add_shop_sidebar)
         self.pages.addWidget(self.empty)
         splitter.addWidget(self.pages)
         self.ai_panel = self._build_ai_panel()
@@ -4312,6 +4319,178 @@ class NativeReceptionUI(QFrame):
             self._add_shop_settings().setValue("last_platform", platform)
         except Exception:
             pass
+
+    def _build_add_shop_sidebar(self):
+        """Keep the platform chooser in the shop sidebar without touching the active chat."""
+        panel = QWidget(self.shop_sidebar_stack)
+        panel.setObjectName("receptionAddShopSidebar")
+        panel.setStyleSheet("""
+            QWidget#receptionAddShopSidebar { background:#FFFFFF; }
+            QPushButton#addShopSidebarPlatform { text-align:left; padding:0 14px;
+                background:#F5F7FA; border:1px solid #E6EAF2; border-radius:8px;
+                color:#243B58; font-size:14px; min-height:62px; max-height:62px; }
+            QPushButton#addShopSidebarPlatform:hover { background:#EDF3FF; border-color:#A6BAFF; }
+            QPushButton#addShopSidebarPlatform:focus { border:1px solid #3B6CFF; }
+            QPushButton#addShopSidebarPlatform:disabled { color:#9CA6B4; background:#F5F7FA; }
+        """)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+        title_row = QHBoxLayout()
+        title = QLabel("添加店铺", panel)
+        title.setStyleSheet("font-size:15px;font-weight:600;color:#1F3048;")
+        title_row.addWidget(title, 1)
+        self.add_shop_sidebar_close = QPushButton("返回", panel)
+        self.add_shop_sidebar_close.setAccessibleName("返回店铺列表")
+        self.add_shop_sidebar_close.setToolTip("返回店铺列表，不创建店铺")
+        self.add_shop_sidebar_close.clicked.connect(self._close_add_shop_sidebar)
+        title_row.addWidget(self.add_shop_sidebar_close)
+        layout.addLayout(title_row)
+        subtitle = QLabel("选择平台类型", panel)
+        subtitle.setStyleSheet("font-size:13px;color:#52647D;")
+        layout.addWidget(subtitle)
+        self.add_shop_sidebar_note = QLineEdit(panel)
+        self.add_shop_sidebar_note.setAccessibleName("新店铺备注，可留空")
+        self.add_shop_sidebar_note.setPlaceholderText("店铺备注（可留空）")
+        self.add_shop_sidebar_note.setMaxLength(80)
+        self.add_shop_sidebar_note.setFixedHeight(34)
+        layout.addWidget(self.add_shop_sidebar_note)
+        scroll = QScrollArea(panel)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget(scroll)
+        content.setObjectName("addShopSidebarList")
+        content.setStyleSheet("QWidget#addShopSidebarList { background:#FFFFFF; }")
+        scroll.viewport().setAutoFillBackground(False)
+        self.add_shop_sidebar_platforms = QVBoxLayout(content)
+        self.add_shop_sidebar_platforms.setContentsMargins(0, 0, 0, 0)
+        self.add_shop_sidebar_platforms.setSpacing(8)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        self.add_shop_sidebar_status = QLabel("选择平台后请求打开官方接待页，登录由平台完成。", panel)
+        self.add_shop_sidebar_status.setWordWrap(True)
+        self.add_shop_sidebar_status.setStyleSheet("color:#52647D;font-size:12px;")
+        layout.addWidget(self.add_shop_sidebar_status)
+        self.add_shop_sidebar = panel
+        self._add_shop_sidebar_busy = False
+        self._add_shop_sidebar_uncertain = False
+        self.shop_sidebar_stack.addWidget(panel)
+
+    def _show_add_shop_sidebar(self, *_):
+        if self._disposed or self._add_shop_sidebar_busy:
+            return False
+        if self.shop_sidebar_stack.currentWidget() is self.add_shop_sidebar:
+            return True
+        try:
+            definitions = self.registry.platforms()
+        except Exception:
+            self.status.setText("平台列表暂不可用，请稍后重试。")
+            return False
+        if not isinstance(definitions, dict):
+            self.status.setText("平台列表暂不可用，请稍后重试。")
+            return False
+        box = self.add_shop_sidebar_platforms
+        while box.count():
+            item = box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._add_shop_sidebar_uncertain = False
+        self.add_shop_sidebar_note.clear()
+        self.add_shop_sidebar_status.setText("选择平台后请求打开官方接待页，登录由平台完成。")
+        # The two primary supported channels appear first, as in the reference.
+        keys = [key for key in ("douyin", "pinduoduo") if key in definitions]
+        keys.extend(key for key in definitions if key not in keys)
+        for key in keys:
+            spec = definitions[key]
+            if not isinstance(key, str) or not isinstance(spec, dict):
+                continue
+            name = str(spec.get("name") or key)
+            automatic = key in auto_reply_platforms()
+            button = QPushButton(name if automatic else name + " · 人工接待", self.add_shop_sidebar)
+            button.setObjectName("addShopSidebarPlatform")
+            button.setAccessibleName(f"添加{name}店铺" + ("" if automatic else "，暂只支持人工接待"))
+            button.setIcon(self._shop_icon(key))
+            button.setIconSize(QSize(32, 32))
+            button.setFixedHeight(64)
+            button.setToolTip("选择后请求打开平台官方接待页；登录状态以平台页面为准。"
+                              + ("" if automatic else "该平台暂只支持人工接待。"))
+            button.clicked.connect(lambda _checked=False, platform=key: self._add_shop_sidebar_select(platform))
+            box.addWidget(button)
+        box.addStretch(1)
+        if not self.shops_button.isChecked():
+            self.shops_button.setChecked(True)
+        self.shop_sidebar_stack.setCurrentWidget(self.add_shop_sidebar)
+        self.add_shop_sidebar_close.setFocus()
+        return True
+
+    def _close_add_shop_sidebar(self, *_):
+        if not self._add_shop_sidebar_busy:
+            self.shop_sidebar_stack.setCurrentWidget(self.shop_sidebar_list)
+            self.add_shop_button.setFocus()
+
+    def _add_shop_sidebar_select(self, platform):
+        if self._disposed or self._add_shop_sidebar_busy or self._add_shop_sidebar_uncertain:
+            return
+        try:
+            if platform not in self.registry.platforms():
+                self.add_shop_sidebar_status.setText("平台已不可用，请返回后重新选择。")
+                return
+        except Exception:
+            self.add_shop_sidebar_status.setText("平台列表暂不可用，请返回后重试。")
+            return
+        note = self.add_shop_sidebar_note.text().strip()
+        self._add_shop_sidebar_busy = True
+        self.add_shop_sidebar_close.setEnabled(False)
+        created = False
+
+        def lock_platforms():
+            self._add_shop_sidebar_uncertain = True
+            try:
+                for button in self.add_shop_sidebar.findChildren(QPushButton, "addShopSidebarPlatform"):
+                    button.setEnabled(False)
+            except RuntimeError:
+                # The attempt remains consumed even if Qt has destroyed the view.
+                pass
+
+        try:
+            session = self.create_shop(platform, note)
+            if (not isinstance(session, dict) or not session.get("session_id")
+                    or session.get("platform") != platform):
+                raise ValueError("shop_result_unverified")
+            created = True
+            # Once creation returns, this click is consumed even if a later
+            # presentation or navigation step fails or synchronously reenters.
+            lock_platforms()
+            try:
+                self._remember_added_platform(platform)
+            except Exception:
+                pass
+            self.shop_sidebar_stack.setCurrentWidget(self.shop_sidebar_list)
+            self.tool_requested.emit("reception")
+            label = session.get("platform_name") or ""
+            suffix = "" if platform in auto_reply_platforms() else "（该平台暂只支持人工接待）"
+            sid = session["session_id"]
+            browser = self.browsers.get(sid)
+            page_matches = (browser is not None and self.current_session_id == sid
+                            and self.pages.currentWidget() is browser)
+            if page_matches:
+                self.status.setText(f"{label}店铺已添加，请在平台页面核对登录状态{suffix}")
+            else:
+                self.status.setText("店铺记录已创建，接待页面未确认；请从店铺列表重新打开并核对。")
+        except Exception:
+            # Creation may have taken effect before a later step failed. Do
+            # not silently retry and create a second profile for the same click.
+            lock_platforms()
+            warning = ("店铺已创建，页面打开状态未确认，请返回店铺列表核对。" if created
+                       else "店铺创建结果未确认，请返回店铺列表核对后再试。")
+            self.add_shop_sidebar_status.setText(warning)
+            self.status.setText(warning)
+            return
+        finally:
+            self._add_shop_sidebar_busy = False
+            self.add_shop_sidebar_close.setEnabled(True)
 
     def open_add_shop(self, checked=False, platform=None):
         """添加店铺：平台图片卡片选择 + 备注，随后打开平台真实接待页。"""

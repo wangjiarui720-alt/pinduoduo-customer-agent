@@ -291,7 +291,9 @@ class NativeReceptionTests(unittest.TestCase):
                 self.assertFalse(control.isVisible())  # menu remains closed
             self.assertEqual([w for w in self.app.topLevelWidgets()
                               if w not in before and w.isVisible()], [host])
-            self.assertIs(host.platform_filter.parentWidget(), host.shops_panel)
+            self.assertIs(host.platform_filter.parentWidget(), host.shop_sidebar_list)
+            self.assertTrue(host.shops_panel.isAncestorOf(host.platform_filter))
+            self.assertIs(host.shop_sidebar_stack.currentWidget(), host.shop_sidebar_list)
             # 平台多于两个时放出平台筛选；少平台时它只是噪声。
             self.assertEqual(host.platform_filter.isHidden(),
                              len(host.registry.platforms()) <= 2)

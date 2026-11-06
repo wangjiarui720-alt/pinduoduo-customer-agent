@@ -78,7 +78,11 @@ class ShopToolsEntryTests(unittest.TestCase):
         with patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Rejected) as dialog, \
              patch.object(self.ui, "create_shop") as create:
             QTest.mouseClick(self.ui.add_shop_button, Qt.MouseButton.LeftButton)
-            self.assertEqual(dialog.call_count, 1)
+            self.assertEqual(dialog.call_count, 0)
+            self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.add_shop_sidebar)
+            create.assert_not_called()
+            self.ui.add_shop_sidebar_close.click()
+            self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.shop_sidebar_list)
             create.assert_not_called()
         with patch.object(self.ui.shop_tools_menu, "popup") as popup:
             position = QPoint(3, 4)

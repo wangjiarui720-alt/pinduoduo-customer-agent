@@ -51,13 +51,21 @@ class ReceptionEmptyVisualTests(unittest.TestCase):
             registry = EmbeddedSessionRegistry(Path(folder) / "sessions.json")
             ui = NativeReceptionUI(registry=registry, browser_factory=FakeBrowser, import_legacy=False)
             try:
+                ui.source_text.setPlainText("保留的问题")
+                ui.draft_text.setPlainText("保留的草稿")
                 with patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Rejected) as dialog, \
                         patch.object(ui, "create_shop") as create:
                     ui.empty.add_button.click()
-                dialog.assert_called_once()
-                create.assert_not_called()
+                    dialog.assert_not_called()
+                    self.assertIs(ui.shop_sidebar_stack.currentWidget(), ui.add_shop_sidebar)
+                    self.assertIs(ui.pages.currentWidget(), ui.empty)
+                    ui.add_shop_sidebar_close.click()
+                    self.assertIs(ui.shop_sidebar_stack.currentWidget(), ui.shop_sidebar_list)
+                    create.assert_not_called()
                 self.assertEqual(registry.list_sessions(), [])
                 self.assertIs(ui.pages.currentWidget(), ui.empty)
+                self.assertEqual(ui.source_text.toPlainText(), "保留的问题")
+                self.assertEqual(ui.draft_text.toPlainText(), "保留的草稿")
             finally:
                 ui.close(); ui.deleteLater(); self.app.processEvents()
 

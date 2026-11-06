@@ -110,6 +110,7 @@ class ReceptionShopManagerUI(QFrame):
         self._shop_action_generation = 0
         self._row_action_scopes = []
         self._login_navigation_notice = None
+        self._policy_operation_notice = None
         self._superseded_operation_notice = ""
         self._row_snapshot = None
         self._checked_sessions = set()
@@ -276,6 +277,7 @@ class ReceptionShopManagerUI(QFrame):
         actions.addStretch(1)
         root.addWidget(self.actions_scroll)
         self.status_label = QLabel("AI 偏好仅为已保存设置，不代表自动回复已启用。")
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
         self.refresh_timer = QTimer(self)
@@ -355,6 +357,9 @@ class ReceptionShopManagerUI(QFrame):
         notice = self._login_navigation_notice
         if notice is not None and notice[0] != target:
             self._login_navigation_notice = None
+        notice = self._policy_operation_notice
+        if notice is not None and notice[0] != target:
+            self._policy_operation_notice = None
         if getattr(self, "_selecting_shop_navigation", False):
             # Coalesce nested requests; the latest distinct target wins.
             if (target != self._active_shop_navigation_target
@@ -440,6 +445,9 @@ class ReceptionShopManagerUI(QFrame):
         notice = self._login_navigation_notice
         if notice is not None and sid != notice[0]:
             self._login_navigation_notice = None
+        notice = self._policy_operation_notice
+        if notice is not None and sid and sid != notice[0]:
+            self._policy_operation_notice = None
         if sid:
             self._selected_session_id = sid
         self._update_controls()
@@ -682,7 +690,17 @@ class ReceptionShopManagerUI(QFrame):
 
     def _change_policy(self, sid, policy, enabled):
         if (not self._available() or self._read_failed
-                or getattr(self, "_selecting_shop_navigation", False) or not self.registry.get(sid)):
+                or getattr(self, "_selecting_shop_navigation", False)):
+            return
+        self._policy_operation_notice = None
+        try:
+            session = self.registry.get(sid)
+        except Exception:
+            session = None
+        if not session:
+            self._set_policy_operation_notice(sid, "店铺记录暂无法核对；请检查店铺状态后重试。")
+            self._row_snapshot = None
+            self.refresh_sessions()
             return
         host = self.native_reception
         if sid in getattr(host, "_deleting_sessions", set()):
@@ -697,10 +715,22 @@ class ReceptionShopManagerUI(QFrame):
                 fleet.pause([sid])
             setter(sid, bool(enabled))
         except Exception:
-            self.status_label.setText("设置未完成，请检查该店接待状态后重试。")
+            self._set_policy_operation_notice(sid, "店铺开关操作结果未确认；请核对该店接待状态后重试。")
         finally:
             self._row_snapshot = None
             self.refresh_sessions()
+
+    def _set_policy_operation_notice(self, sid, text):
+        self._policy_operation_notice = (sid, text)
+        if not self._read_failed and not self._directory_error:
+            self.status_label.setText(self._policy_notice_text(sid, text))
+
+    def _policy_notice_text(self, sid, text):
+        # Resolve the number from the current successful directory read. An
+        # old number must not be presented as verified while the sidecar fails.
+        local_id = self._local_ids.get(sid) if not self._directory_error else None
+        prefix = f"本地店铺 ID {local_id}：" if local_id is not None else "原店："
+        return prefix + text
 
     def _select_and_act(self, sid, action):
         if (self._row_action_scopes or not self._available() or self._read_failed
@@ -974,6 +1004,13 @@ class ReceptionShopManagerUI(QFrame):
                 self._login_navigation_notice = None
         if self._superseded_operation_notice and not self._read_failed and not self._directory_error:
             self.status_label.setText(self._superseded_operation_notice)
+        if self._policy_operation_notice and not self._read_failed:
+            text = self._policy_notice_text(*self._policy_operation_notice)
+            if self._directory_error:
+                text = self.status_label.text() + "\n" + text
+            elif self._superseded_operation_notice:
+                text = self._superseded_operation_notice + "\n" + text
+            self.status_label.setText(text)
         self._update_controls()
 
     def _target(self):
@@ -1005,12 +1042,23 @@ class ReceptionShopManagerUI(QFrame):
     def _add_shop(self, *_):
         if not self._available() or self._read_failed:
             return
-        previous = getattr(self.native_reception, "current_session_id", "")
+        host = self.native_reception
+        previous = getattr(host, "current_session_id", "")
         try:
-            self.native_reception.open_add_shop()
+            sidebar = getattr(host, "_show_add_shop_sidebar", None)
+            if callable(sidebar):
+                shown = sidebar()
+                if (shown is not True or self.native_reception is not host
+                        or not self._available() or self._read_failed):
+                    self.status_label.setText("添加店铺暂不可用，请在平台接待页重试。")
+                    return
+                self.activate_reception.emit()
+                return
+            # Older injected hosts may still provide the original modal path.
+            host.open_add_shop()
             self.refresh_sessions()
-            current = getattr(self.native_reception, "current_session_id", "")
-            if current and current != previous and current in self.native_reception.browsers:
+            current = getattr(host, "current_session_id", "")
+            if current and current != previous and current in host.browsers:
                 self.activate_reception.emit()
         except Exception:
             self.status_label.setText("添加店铺暂不可用，请在平台接待页重试。")
