@@ -36,6 +36,20 @@ _SECONDARY_ACTION_STYLE = """
     QPushButton:focus { border:1px solid #315FCE; }
     QPushButton:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
 """
+_ROW_ACTION_STYLE = """
+    QPushButton { padding:0; border:1px solid transparent; border-radius:4px;
+                  background:transparent; color:#52647D; }
+    QPushButton:hover { background:#ECF5FF; color:#2864E8; }
+    QPushButton:focus { border:1px solid #315FCE; }
+    QPushButton:disabled { background:transparent; color:#B0B8C1; border-color:transparent; }
+"""
+_ROW_DELETE_ACTION_STYLE = """
+    QPushButton { padding:0; border:1px solid transparent; border-radius:4px;
+                  background:transparent; color:#F5222D; }
+    QPushButton:hover { background:#FFF1F0; }
+    QPushButton:focus { border:1px solid #B42318; }
+    QPushButton:disabled { background:transparent; color:#B0B8C1; border-color:transparent; }
+"""
 
 
 class _HorizontalToolBar(QScrollArea):
@@ -675,9 +689,13 @@ class ReceptionShopManagerUI(QFrame):
         for title, key in (("设置", "settings"), ("删除", "delete")):
             button = QPushButton(title)
             button.setFixedSize(52, 28)
-            button.setStyleSheet("padding:0;")
+            button.setStyleSheet(_ROW_DELETE_ACTION_STYLE if key == "delete" else _ROW_ACTION_STYLE)
+            local_id = self._local_ids.get(sid)
+            identity = str(session.get("display_name") or "店铺")
+            if local_id is not None:
+                identity += f"（本地店铺 ID：{local_id}）"
+            button.setAccessibleName(f"{title}店铺：{identity}")
             if key == "delete":
-                button.setStyleSheet("QPushButton { padding:0; border:0; background:transparent; color:#F5222D; } QPushButton:disabled { color:#B0B8C1; }")
                 button.setEnabled(callable(getattr(self.native_reception, "delete_session", None)))
             button.clicked.connect(lambda _=False, sid=sid, key=key: self._select_and_act(sid, key))
             layout.addWidget(button)

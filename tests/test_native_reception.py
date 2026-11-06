@@ -557,6 +557,7 @@ class NativeReceptionTests(unittest.TestCase):
                    "pending_replies": {"candidate_count": 0}, "queued": 0}
         with patch.object(self.ui, "fleet", SimpleNamespace(store_metadata=lambda _: state)), \
                 patch.object(self.ui, "store_runtime", SimpleNamespace(metadata=lambda _: runtime)), \
+                patch.object(self.ui, "store_source", SimpleNamespace(metadata=lambda _: {"receive_result_unverified": False})), \
                 patch.object(self.ui, "_auto_capability", return_value={"mode": "send", "can_observe": True, "can_send": True}):
             self.ui._restore_auto_controls()
             self.assertIn("本店未运行", self.ui.auto_status_label.text())
@@ -598,6 +599,7 @@ class NativeReceptionTests(unittest.TestCase):
         self.ui.open_session(self.b["session_id"])
         runtime = {"enabled": False, "ready": True, "phase": "OFF"}
         with patch.object(self.ui, "store_runtime", SimpleNamespace(metadata=lambda _: runtime)), \
+                patch.object(self.ui, "store_source", SimpleNamespace(metadata=lambda _: {"receive_result_unverified": False})), \
                 patch.object(self.ui, "_auto_capability", return_value={"mode": "send", "can_observe": True, "can_send": True}):
             self.ui._restore_auto_controls()
             self.assertIn("未开启", self.ui.auto_status_label.text())
@@ -619,6 +621,7 @@ class NativeReceptionTests(unittest.TestCase):
                 patch.object(self.ui, "fleet", SimpleNamespace(store_metadata=lambda _: state,
                     pdd=SimpleNamespace(metadata=legacy))), \
                 patch.object(self.ui, "store_runtime", SimpleNamespace(metadata=lambda _: runtime)), \
+                patch.object(self.ui, "store_source", SimpleNamespace(metadata=lambda _: {"receive_result_unverified": False})), \
                 patch.object(self.ui, "auto_controller", controller), \
                 patch.object(self.ui, "_auto_capability", return_value={"mode": "send", "can_observe": True, "can_send": True}):
             self.ui._restore_auto_controls()
