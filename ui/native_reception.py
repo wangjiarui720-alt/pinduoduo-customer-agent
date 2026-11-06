@@ -3803,9 +3803,27 @@ class NativeReceptionUI(QFrame):
 
     def _set_shop_list_read_failed(self, failed):
         """A partially rebuilt sidebar must not look complete or be actionable."""
+        was_failed = self._shop_list_read_failed
+        if failed and not was_failed:
+            sid = self.current_session_id
+            context = self._workspace_context
+            page = self.pages.currentWidget()
+            if (sid and context is not None and context[0] == sid
+                    and context[1] == self._shop_card_menu_epoch
+                    and self.browsers.get(sid) is page):
+                self._workspace_list_failure_snapshot = (context, sid, page, self._embedded_page_epoch,
+                                                         self._identity_epochs.get(sid, 0),
+                                                         self._shop_card_menu_epoch)
+            else:
+                self._workspace_list_failure_snapshot = None
         self._shop_list_read_failed = failed
         if failed:
+            snapshot = getattr(self, '_workspace_list_failure_snapshot', None)
+            if snapshot is not None and snapshot[5] != self._shop_card_menu_epoch:
+                snapshot = None
             self._shop_card_menu_epoch += 1
+            self._workspace_list_failure_snapshot = ((*snapshot[:5], self._shop_card_menu_epoch)
+                                                     if snapshot is not None else None)
             menu = self._shop_card_menu
             if menu is not None:
                 menu.close()
@@ -3820,6 +3838,11 @@ class NativeReceptionUI(QFrame):
                 if failed else "")
         if not failed and self.status.text() == "店铺列表暂不可用，当前平台页面保持打开":
             self.status.setText("店铺列表已恢复；各店接待状态请分别核对。")
+        if not failed and was_failed:
+            snapshot, self._workspace_list_failure_snapshot = getattr(self, '_workspace_list_failure_snapshot', None), None
+            if snapshot is not None and snapshot[5] == self._shop_card_menu_epoch:
+                context, sid, page, page_epoch, identity_epoch, _ = snapshot
+                self._revalidate_unchanged_workspace(context, context[1], sid, page, page_epoch, identity_epoch)
 
     def _cancel_pilot_once(self):
         once = getattr(self, "_pilot_once", None)
@@ -3900,15 +3923,88 @@ class NativeReceptionUI(QFrame):
     def _selection_changed(self, current, previous):
         # A menu action belongs to the context in which the menu was opened,
         # even if the selection subsequently returns to the same shop.
+        old_epoch = self._shop_card_menu_epoch
+        context = self._workspace_context
+        sid_before = self.current_session_id
+        page_before = self.browsers.get(sid_before)
+        page_epoch = self._embedded_page_epoch
+        identity_epoch = self._identity_epochs.get(sid_before, 0)
         self._shop_card_menu_epoch += 1
         if self._shop_list_read_failed:
+            self._workspace_context = None
+            self._sync_reception_status_summary()
             return
         sid = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
-        if isinstance(sid, str) and sid.startswith("group:"):
-            return
-        if sid:
+        group = isinstance(sid, str) and sid.startswith("group:")
+        if sid and not group and sid != sid_before:
             self.delete_shop_button.setEnabled(not getattr(self, "_shop_switch_faulted", False))
             self.open_session(sid)
+            return
+        # A page or registry read can synchronously change the selection. A
+        # nested no-op selection still invalidates old action epochs, but must
+        # not recursively enter the same page lookup again.
+        if getattr(self, "_workspace_selection_revalidating", False):
+            return
+        self._workspace_selection_revalidating = True
+        try:
+            if sid and not group:
+                self.delete_shop_button.setEnabled(not getattr(self, "_shop_switch_faulted", False))
+                self.open_session(sid)
+            if self._shop_card_menu_epoch == old_epoch + 1:
+                self._revalidate_unchanged_workspace(context, old_epoch, sid_before, page_before,
+                                                     page_epoch, identity_epoch)
+        finally:
+            if (not self._disposed and sid_before == self.current_session_id
+                    and context is not None and self._workspace_context is context
+                    and context[1] != self._shop_card_menu_epoch):
+                # A nested selection invalidated the old scope without
+                # installing a newer one. Fail closed rather than leaving an
+                # apparently usable heading and zoom bound to an old epoch.
+                self._workspace_context = None
+                self._sync_workspace_title()
+                if hasattr(self, 'reception_status_detail'):
+                    self._visible_auto_status_context = None
+                    self.reception_status_detail.setText('接待状态待核验，请检查平台待回复')
+                    self.reception_status_toggle.setToolTip('接待状态待核验，请检查平台待回复')
+            self._workspace_selection_revalidating = False
+
+    def _revalidate_unchanged_workspace(self, context, old_epoch, sid, page, page_epoch, identity_epoch):
+        """Renew only the current page scope after a selection that did not switch it."""
+        epoch = self._shop_card_menu_epoch
+        def current():
+            return (not self._disposed and not self._shop_list_read_failed
+                    and not getattr(self, "_shop_switch_faulted", False)
+                    and sid and sid == self.current_session_id
+                    and self._shop_card_menu_epoch == epoch
+                    and self._embedded_page_epoch == page_epoch
+                    and self._identity_epochs.get(sid, 0) == identity_epoch
+                    and self._workspace_context is context
+                    and self.browsers.get(sid) is page and self.pages.currentWidget() is page)
+        def retire_if_owned():
+            # A nested refresh or selection owns any newer context. Only
+            # downgrade the still-unclaimed old one after a page/identity
+            # change during our read, never overwrite a newer shop's state.
+            if (not self._disposed and sid == self.current_session_id
+                    and self._shop_card_menu_epoch == epoch and self._workspace_context is context):
+                self._workspace_context = None
+                self._sync_reception_status_summary()
+                self._restore_page_zoom()
+        if not current():
+            retire_if_owned()
+            return
+        valid = (context is not None and context[0] == sid and context[1] == old_epoch)
+        if valid:
+            first = self._reception_status_binding(sid)
+            valid = current() and first is not None and first == context[2]
+        if valid:
+            second = self._reception_status_binding(sid)
+            valid = current() and second == context[2]
+        if not current():
+            retire_if_owned()
+            return
+        self._workspace_context = (sid, epoch, context[2]) if valid else None
+        self._sync_reception_status_summary()
+        self._restore_page_zoom()
 
     def _request_reception_item(self, item):
         if self._shop_list_read_failed:
