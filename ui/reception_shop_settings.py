@@ -12,6 +12,15 @@ from core.reception_shop_settings import (DEFAULT_SETTINGS, REPLY_STYLES, LEGACY
     ReceptionShopSettingsError, ReceptionShopSettingsStore, _scope)
 
 
+def _context_allowed(guard):
+    if guard is None:
+        return True
+    try:
+        return callable(guard) and guard() is True
+    except Exception:
+        return False
+
+
 class ReceptionShopSettingsUI(QFrame):
     changed = pyqtSignal(str, str)  # platform, official shop ID (never session UUID)
 
@@ -406,12 +415,13 @@ class ReceptionShopSettingsUI(QFrame):
         self._stash()
         return self._save_values(self._fields())
 
-    def _save_values(self, values):
+    def _save_values(self, values, *, context_guard=None):
         scope = self._selected_scope
         epoch = self._selection_epoch
         initial_fields = self._fields()
         try:
-            if self._load_failed or scope in self._conflicts or scope not in self._verified_scopes():
+            if (self._load_failed or scope in self._conflicts or scope not in self._verified_scopes()
+                    or not _context_allowed(context_guard)):
                 raise ReceptionShopSettingsError("未选择已核验官方店铺")
             source = self.knowledge_source_combo.currentData()
             if source is not None and (self._knowledge_sources_failed or source not in self._knowledge_sources):
@@ -423,6 +433,10 @@ class ReceptionShopSettingsUI(QFrame):
                 self._conflicts.add(scope)
                 self.status_label.setText("本店配置已在外部变化，草稿保留；请复制所需内容后选择放弃并重读。")
                 self._update_enabled()
+                return False
+            if (not _context_allowed(context_guard) or epoch != self._selection_epoch
+                    or scope != self._selected_scope):
+                self.status_label.setText("店铺状态已变化，当前草稿仍保留；请重新选择店铺。")
                 return False
             saved = self.store.save(*scope, values)
         except Exception:
@@ -455,9 +469,10 @@ class ReceptionShopSettingsUI(QFrame):
         self.changed.emit(*scope)
         return True
 
-    def build_setup_wizard(self):
+    def build_setup_wizard(self, *, context_guard=None):
         from ui.reception_shop_setup import ReceptionShopSetupDialog
-        if self._load_failed or self._selected_scope in self._conflicts or self._selected_scope not in self._verified_scopes():
+        if (self._load_failed or self._selected_scope in self._conflicts
+                or self._selected_scope not in self._verified_scopes() or not _context_allowed(context_guard)):
             raise ReceptionShopSettingsError("请先选择已核验店铺")
         scope = self._selected_scope
         original_saved = copy.deepcopy(self._saved.get(scope))
@@ -465,7 +480,7 @@ class ReceptionShopSettingsUI(QFrame):
         conflict_detail = "本店配置已在外部变化；当前填写内容仍保留，请先复制所需内容，关闭向导后选择“放弃本店草稿并重读”再重新打开。"
 
         def wizard_is_current():
-            if (self._load_failed or self._selected_scope != scope or scope in self._conflicts
+            if (not _context_allowed(context_guard) or self._load_failed or self._selected_scope != scope or scope in self._conflicts
                     or self._saved.get(scope) != original_saved or self._fields() != original_fields):
                 message = (conflict_detail if scope in self._conflicts else
                            "店铺配置或选择已变化，请保留当前填写内容，关闭后重新打开并核对。")
@@ -479,7 +494,8 @@ class ReceptionShopSettingsUI(QFrame):
                 return False
             values = self._fields()
             values.update(service_profile=profile, reply_style=style)
-            saved = self._save_values(values)
+            saved = (self._save_values(values) if context_guard is None
+                     else self._save_values(values, context_guard=context_guard))
             if not saved and scope in self._conflicts:
                 dialog.failure_detail = conflict_detail
             return saved
@@ -487,28 +503,39 @@ class ReceptionShopSettingsUI(QFrame):
         def copy_basic():
             if not wizard_is_current():
                 return False
-            return self.open_basic_copy_dialog()
+            if context_guard is None:
+                return self.open_basic_copy_dialog()
+            return self.open_basic_copy_dialog(context_guard=context_guard)
 
         dialog = ReceptionShopSetupDialog(self.shop_combo.currentText(), original_fields, save, self,
                                            copy_callback=copy_basic)
         return dialog
 
-    def open_setup_wizard(self):
+    def open_setup_wizard(self, *, context_guard=None):
         try:
-            dialog = self.build_setup_wizard()
+            dialog = (self.build_setup_wizard() if context_guard is None
+                      else self.build_setup_wizard(context_guard=context_guard))
         except Exception:
             self.status_label.setText("店铺信息助手暂不可用，请核对当前店铺身份与配置。")
-            return
-        dialog.exec()
-        dialog.deleteLater()
+            return False
+        if not _context_allowed(context_guard):
+            dialog.deleteLater()
+            self.status_label.setText("店铺状态已变化，基础设置未打开；请重新选择店铺。")
+            return False
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+        return True
 
-    def build_basic_copy_dialog(self):
+    def build_basic_copy_dialog(self, *, context_guard=None):
         from ui.reception_shop_copy import ReceptionShopCopyDialog
         self._stash()
         source = self._selected_scope
         sessions = self._verified_sessions()
         scopes = {(s["platform"], s["shop_id"]) for s in sessions}
-        if self._load_failed or source in self._conflicts or source not in scopes or self._dirty(source):
+        if (self._load_failed or source in self._conflicts or source not in scopes or self._dirty(source)
+                or not _context_allowed(context_guard)):
             raise ReceptionShopSettingsError("请先保存源店铺配置并核对官方身份")
         saved_source = self.store.get(*source)
         if saved_source != self._saved.get(source, {}):
@@ -528,7 +555,7 @@ class ReceptionShopSettingsUI(QFrame):
         def commit(selected):
             self._stash()
             current_scopes = self._verified_scopes()
-            if (self._load_failed or self._selected_scope != source or source not in current_scopes
+            if (not _context_allowed(context_guard) or self._load_failed or self._selected_scope != source or source not in current_scopes
                     or self._dirty(source) or not selected
                     or any(target not in expected or target not in current_scopes or self._dirty(target) for target in selected)):
                 return False
@@ -554,9 +581,10 @@ class ReceptionShopSettingsUI(QFrame):
 
         return ReceptionShopCopyDialog(self.shop_combo.currentText(), targets, commit, self)
 
-    def open_basic_copy_dialog(self):
+    def open_basic_copy_dialog(self, *, context_guard=None):
         try:
-            dialog = self.build_basic_copy_dialog()
+            dialog = (self.build_basic_copy_dialog() if context_guard is None
+                      else self.build_basic_copy_dialog(context_guard=context_guard))
         except ReceptionShopSettingsError as exc:
             self.status_label.setText(str(exc))
             return False

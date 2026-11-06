@@ -814,13 +814,64 @@ class MainWindow(FluentWindow):
                 return
         return super().switchTo(interface)
 
+    def _open_shop_setup_request(self, reception, request):
+        """Open the existing setup wizard only for the requested verified shop."""
+        view = self.reception_shop_settings_view
+
+        def failed():
+            # Do not write an old target's error into a subsequently opened page.
+            if self.stackedWidget.currentWidget() is view:
+                view.status_label.setText("指定店铺状态未能核对，基础设置未打开；请重新选择店铺。")
+            return False
+
+        try:
+            sid, binding, guard = request
+            if (not isinstance(sid, str) or not sid or not isinstance(binding, tuple)
+                    or len(binding) != 11 or binding[0] != sid or binding[6] is not True
+                    or not isinstance(binding[1], str) or not binding[1]
+                    or not isinstance(binding[8], str) or not binding[8]
+                    or not isinstance(binding[9], str) or not binding[9]
+                    or not callable(guard) or guard() is not True):
+                return failed()
+            expected_scope = (binding[1], binding[8])
+            if reception._shop_card_binding(reception.registry.get(sid)) != binding or guard() is not True:
+                return failed()
+            expected_sequence = getattr(self, "_navigation_sequence", 0) + 1
+            self.switchTo(view)
+            if (getattr(self, "_navigation_sequence", 0) != expected_sequence
+                    or self.stackedWidget.currentWidget() is not view or guard() is not True):
+                return failed()
+            if view.select_current_shop(sid) is not True:
+                return failed()
+            if (view._load_failed or view._selected_scope != expected_scope
+                    or view.shop_combo.currentData() != expected_scope
+                    or expected_scope in view._conflicts
+                    or reception._shop_card_binding(reception.registry.get(sid)) != binding
+                    or guard() is not True
+                    or getattr(self, "_navigation_sequence", 0) != expected_sequence
+                    or self.stackedWidget.currentWidget() is not view
+                    or getattr(self, "_navigation_sequence", 0) != expected_sequence):
+                return failed()
+        except Exception:
+            return failed()
+        try:
+            return view.open_setup_wizard(context_guard=guard) is True
+        except Exception:
+            if self.stackedWidget.currentWidget() is view:
+                view.status_label.setText("基础设置操作结果未确认；请核对店铺配置。")
+            return False
+
     def open_tool(self, tool: str):
         """Shared entry for header shortcuts and the native JVE tool panel."""
         reception = getattr(self, "native_reception_view", None)
         explicit_manager_sid = getattr(reception, "management_session_id", "")
+        setup_request = getattr(reception, "_pending_shop_setup_request", None)
         if reception is not None:
             # Consume even if routing fails or a different shortcut is used.
             reception.management_session_id = ""
+            reception._pending_shop_setup_request = None
+        if tool == "shop_setup":
+            return self._open_shop_setup_request(reception, setup_request)
         if tool == "contact":
             self.showQRCode()
             return True

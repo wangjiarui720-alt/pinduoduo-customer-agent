@@ -1551,7 +1551,7 @@ class NativeReceptionUI(QFrame):
                     self.auto_reply_button.setEnabled(bool(desired))
                     if not desired:
                         self.auto_reply_button.setText("本店待核验")
-                        self.auto_reply_button.setToolTip("本店上一条发送结果尚未确认，暂不能重新开启；其他店铺可通过“全部店铺接待”正常启动。不会重发这条消息。")
+                        self.auto_reply_button.setToolTip("本店上一条发送结果尚未确认，暂不能重新开启；其他店铺的接待状态请分别核对。不会重发这条消息。")
             if pilot:
                 text = "抖音实时试运行（可能重投旧消息或重复回复；不处理历史待回复） · " + text
             if os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
@@ -3519,6 +3519,19 @@ class NativeReceptionUI(QFrame):
         reload_browser = self.browsers.get(sid)
         token = {"used": False}
 
+        def setup_context_valid():
+            """The menu target must remain the same across navigation."""
+            try:
+                current_binding = self._shop_card_binding(self.registry.get(sid))
+                visible = self._shop_card_is_visible(sid)
+                return (visible and current_binding == binding and not self._disposed
+                        and self._shop_card_menu is menu and self._shop_card_menu_epoch == epoch
+                        and self.current_session_id == current_sid
+                        and self._identity_epochs.get(sid, 0) == identity_epoch
+                        and sid not in self._deleting_sessions)
+            except Exception:
+                return False
+
         def page_context_valid():
             """Page actions apply only to the current, still-owned platform page."""
             try:
@@ -3601,6 +3614,17 @@ class NativeReceptionUI(QFrame):
                 if not self._disposed and not page_context_valid():
                     self.status.setText("上一项登录操作可能已暂停原店或请求登录，请核对原店状态。")
                 return
+            if tool == "shop_setup":
+                # One-shot request retains the exact card identity across the
+                # synchronous tool signal. Never fall back to the active shop.
+                request = (sid, binding, setup_context_valid)
+                self._pending_shop_setup_request = request
+                try:
+                    self.tool_requested.emit(tool)
+                finally:
+                    if getattr(self, "_pending_shop_setup_request", None) is request:
+                        self._pending_shop_setup_request = None
+                return
             if tool == "shop_manager":
                 self.management_session_id = sid
             elif tool == "shop_settings":
@@ -3609,7 +3633,8 @@ class NativeReceptionUI(QFrame):
                 self.strategy_session_id = sid
             self.tool_requested.emit(tool)
 
-        for title, tool in (("店铺管理", "shop_manager"), ("本店 AI 配置", "shop_settings"),
+        for title, tool in (("店铺管理", "shop_manager"), ("本店基础设置", "shop_setup"),
+                            ("本店 AI 配置", "shop_settings"),
                             ("本店回复策略", "shop_strategy")):
             action = menu.addAction(title)
             action.setObjectName("shopCardMenu_" + tool)
@@ -3828,6 +3853,10 @@ class NativeReceptionUI(QFrame):
                 and not getattr(self, "_shop_switch_faulted", False)):
             return
         old = self.current_session_id
+        if old != session_id:
+            # Programmatic page switches may block QListWidget signals. Retire
+            # any card-scoped action even if selection later returns to old.
+            self._shop_card_menu_epoch += 1
         if old and old != session_id and old == getattr(self, "_pilot_guard_sid", ""):
             try:
                 self._stop_douyin_pilot(old)
