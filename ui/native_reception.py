@@ -2603,7 +2603,7 @@ class NativeReceptionUI(QFrame):
         store = RiskReviewStore()
         dialog = QDialog(self)
         dialog.setObjectName("riskReviewDialog")
-        dialog.setWindowTitle("风险复核（已发出的高风险回复）")
+        dialog.setWindowTitle("风险复核")
         dialog.resize(780, 560)
         dialog.setMinimumSize(520, 420)
         dialog.setStyleSheet(f"""
@@ -2626,7 +2626,7 @@ class NativeReceptionUI(QFrame):
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(8)
-        layout.addWidget(QLabel("待复核消息（发出时间倒序）"))
+        layout.addWidget(QLabel("待复核消息（记录时间倒序）"))
         listing = QListWidget()
         listing.setAccessibleName("待复核消息")
         layout.addWidget(listing, 3)
@@ -2635,7 +2635,7 @@ class NativeReceptionUI(QFrame):
         source_view.setReadOnly(True)
         source_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         layout.addWidget(source_view, 2)
-        layout.addWidget(QLabel("已自动发出的回复"))
+        layout.addWidget(QLabel("回复内容（请结合下方发送状态核对）"))
         reply_view = QPlainTextEdit()
         reply_view.setReadOnly(True)
         reply_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
@@ -2649,108 +2649,110 @@ class NativeReceptionUI(QFrame):
         stats_label = QLabel("")
         layout.addWidget(stats_label)
         status_label = QLabel("")
+        status_label.setObjectName("riskReviewStatus")
+        status_label.setWordWrap(True)
         layout.addWidget(status_label)
 
         def reload_stats():
-            try:
-                from core.reception_compensation import ReceptionCompensationEngine
-                stats = ReceptionCompensationEngine().daily_stats()
-                stats_label.setText(
-                    f"今日赔付承诺：{stats['count']} 笔 / {stats['total_cents'] / 100:g} 元 · "
-                    f"日限额剩余 {stats['remaining_cents'] / 100:g} 元 · "
-                    f"近7天 {stats['week_total_cents'] / 100:g} 元 · 待打款 {stats['pending_execute']} 笔")
-            except Exception:
-                stats_label.setText("")
+            stats_label.setText("赔付统计待核验，请以平台及原始账本为准。")
 
-        def reload():
-            items = sorted(store.list_items("pending"),
-                           key=lambda item: item.get("sent_at") or 0, reverse=True)
-            listing.clear()
-            for item in items:
-                when = _time.strftime("%m-%d %H:%M", _time.localtime(item.get("sent_at") or 0))
-                preview = (item.get("source_text") or "")[:24]
-                listing.addItem(QListWidgetItem(f"[{item.get('platform') or '?'}] {when}  {preview}"))
-            listing.setEnabled(bool(items))
-            if not items:
-                source_view.setPlainText("")
-                reply_view.setPlainText("")
-                status_label.setText("暂无待复核消息。命中投诉/差评/维权等风险词的回复发出后会出现在这里。")
-            else:
-                listing.setCurrentRow(0)
-            self._refresh_risk_review_badge()
-            reload_stats()
-            return items
-
-        pending = {"items": reload()}
-
-        def show_selection():
-            row = listing.currentRow()
-            items = pending["items"]
-            if 0 <= row < len(items):
-                source_view.setPlainText(items[row].get("source_text") or "")
-                reply_view.setPlainText(items[row].get("reply_text") or "")
-                note = str(items[row].get("note") or "")
-                note_label.setText(note)
-                note_label.setVisible(bool(note))
-                payout_button.setEnabled("赔付" in note)
-
-        listing.currentRowChanged.connect(show_selection)
+        pending = {"items": {}, "conflicts": set()}
+        send_status_label = QLabel("")
+        send_status_label.setObjectName("riskReviewSendStatus")
+        send_status_label.setWordWrap(True)
+        layout.insertWidget(layout.indexOf(note_label), send_status_label)
 
         def current_item():
-            row = listing.currentRow()
-            items = pending["items"]
-            return items[row] if 0 <= row < len(items) else None
+            selected = listing.currentItem()
+            key = selected.data(Qt.ItemDataRole.UserRole) if selected else None
+            return pending["items"].get(key)
 
-        def mark_done():
+        def show_selection():
             item = current_item()
-            if item is None:
-                return
-            store.mark_done(item.get("key"))
-            pending["items"] = reload()
-            status_label.setText("已标记处理。")
+            key = item.get("key") if item else None
+            source_view.setPlainText(item.get("source_text") or "" if item else "")
+            reply_view.setPlainText(item.get("reply_text") or "" if item else "")
+            note = str(item.get("note") or "") if item else ""
+            note_label.setText(note)
+            note_label.setVisible(bool(note))
+            send_status = str(item.get("send_status") or "") if item else ""
+            send_status_label.setText({
+                "SENT": "发送状态：系统记录为已发送；请结合平台记录核对。",
+                "SENT_UNVERIFIED": "发送状态：结果待核验，请查看平台会话。",
+                "ANSWER_PRESENT": "发送状态：平台已有回复，请核对回复来源及内容。",
+            }.get(send_status, "发送状态未知，请查看平台会话核对。") if item else "")
+            listing.setEnabled(bool(pending["items"]))
+            refresh_button.setEnabled(True)
+            # The compensation store may replace an unreadable ledger with an
+            # empty one. Keep this entry disabled until the service is fixed.
+            payout_button.setEnabled(False)
+            done_button.setEnabled(False)
+            rule_button.setEnabled(False)
+            status_label.setText(("记录标识重复，操作已停用；请核对原始复核记录。"
+                                  if key in pending["conflicts"] else
+                                  "复核与赔付记录服务待核验，操作暂不可用；请核对原始记录和平台到账。")
+                                 if item else "没有可显示的待复核记录；记录服务待核验，请核对数据来源。")
 
-        def save_rule():
-            item = current_item()
-            if item is None:
-                return
-            if self._open_review_rule_form(item, store):
-                store.mark_done(item.get("key"))
-                pending["items"] = reload()
-                status_label.setText("已存为回复规则，同类问题之后由规则直接命中。")
-
-        def mark_payout_done():
-            item = current_item()
-            if item is None or "赔付" not in str(item.get("note") or ""):
-                return
+        def reload():
+            old = current_item()
+            old_key = old.get("key") if old else None
             try:
-                from core.reception_compensation import ReceptionCompensationEngine
-                ReceptionCompensationEngine().mark_executed(item.get("key"))
+                items = sorted(store.list_items("pending"),
+                               key=lambda item: item.get("sent_at") or 0, reverse=True)
             except Exception:
-                pass
-            store.mark_done(item.get("key"))
-            pending["items"] = reload()
-            status_label.setText("已记为打款完成，可在飞鸽小额打款记录里核对到账。")
+                status_label.setText("读取待复核记录失败，请稍后核对。")
+                return
+            # Replace the data before changing the selection; row-change signals must
+            # never pair an old detail with the next record's action target.
+            blocker = QSignalBlocker(listing)
+            listing.clear()
+            pending["items"] = {}
+            keys = [item.get("key") for item in items if isinstance(item.get("key"), str)]
+            pending["conflicts"] = {key for key in keys if keys.count(key) > 1}
+            selected_row = 0
+            for item in items:
+                key = item.get("key")
+                if not isinstance(key, str) or not key.strip() or key in pending["items"]:
+                    continue
+                pending["items"][key] = item
+                when = _time.strftime("%m-%d %H:%M", _time.localtime(item.get("sent_at") or 0))
+                preview = (item.get("source_text") or "")[:24]
+                row = QListWidgetItem(f"[{item.get('platform') or '?'}] {when}  {preview}")
+                row.setData(Qt.ItemDataRole.UserRole, key)
+                listing.addItem(row)
+                if key == old_key:
+                    selected_row = listing.count() - 1
+            if listing.count():
+                listing.setCurrentRow(selected_row)
+            del blocker
+            show_selection()
+            self._refresh_risk_review_badge()
+            reload_stats()
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
         payout_button = QPushButton("已打款")
         payout_button.setObjectName("riskReviewPayout")
-        payout_button.setToolTip("在飞鸽会话/抖店后台完成小额打款后点这里销账")
+        payout_button.setToolTip("赔付记录服务待核验，暂不可操作；请在平台核对到账")
         payout_button.setEnabled(False)
-        payout_button.clicked.connect(mark_payout_done)
         actions.addWidget(payout_button, 1)
         done_button = QPushButton("标记已处理")
         done_button.setObjectName("riskReviewDone")
-        done_button.clicked.connect(mark_done)
+        done_button.setToolTip("复核记录服务待核验，暂不可操作")
+        done_button.setEnabled(False)
         actions.addWidget(done_button, 1)
         rule_button = QPushButton("存为回复规则（学习）")
-        rule_button.clicked.connect(save_rule)
+        rule_button.setObjectName("riskReviewRule")
+        rule_button.setToolTip("复核记录服务待核验，暂不可操作")
+        rule_button.setEnabled(False)
         actions.addWidget(rule_button, 1)
         refresh_button = QPushButton("刷新")
-        refresh_button.clicked.connect(lambda: (pending.__setitem__("items", reload()),))
+        refresh_button.setObjectName("riskReviewRefresh")
+        refresh_button.clicked.connect(reload)
         actions.addWidget(refresh_button)
         layout.addLayout(actions)
-        show_selection()
+        listing.currentRowChanged.connect(show_selection)
+        reload()
         return dialog
 
     def _open_review_rule_form(self, item, review_store):
@@ -2759,8 +2761,7 @@ class NativeReceptionUI(QFrame):
         import time as _time
         import uuid as _uuid
         from ui.theme import TOKENS
-        from core.reception_reply_strategies import (ReceptionReplyStrategyStore,
-                                                     ReceptionReplyStrategyError)
+        from core.reception_reply_strategies import ReceptionReplyStrategyStore
 
         form = QDialog(self)
         form.setObjectName("riskReviewRuleForm")
@@ -2795,7 +2796,7 @@ class NativeReceptionUI(QFrame):
         layout.addWidget(direct)
         status_label = QLabel("规则对本平台所有店铺生效；勾选直接发送后，命中即原样发出。")
         layout.addWidget(status_label)
-        result = {"saved": False}
+        result = {"saved": False, "uncertain": False}
 
         def save():
             keywords = [word for word in _re.split(r"[,，\s]+", keywords_edit.text()) if word]
@@ -2812,8 +2813,10 @@ class NativeReceptionUI(QFrame):
                     "match_mode": "contains", "turn_scope": "any", "handoff": False}
             try:
                 ReceptionReplyStrategyStore().save_rule(rule)
-            except ReceptionReplyStrategyError as exc:
-                status_label.setText(f"保存失败：{exc}")
+            except Exception:
+                result["uncertain"] = True
+                save_button.setEnabled(False)
+                status_label.setText("规则保存未确认，请关闭后核对规则列表，避免重复创建。")
                 return
             result["saved"] = True
             form.accept()
@@ -2828,7 +2831,7 @@ class NativeReceptionUI(QFrame):
         buttons.addWidget(cancel_button)
         layout.addLayout(buttons)
         form.exec()
-        return result["saved"]
+        return None if result["uncertain"] else result["saved"]
 
     def _pause_for_manual_edit(self):
         sid = self.current_session_id

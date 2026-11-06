@@ -59,6 +59,47 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.page._show_message.assert_called_with('warning', '案例状态已变化，请核对后重新操作。')
         self.assertEqual(self.page.cs_table.item(0, 3).text(), '禁用')
 
+    def test_edit_conflicts_preserve_raw_draft_without_overwriting_same_named_case(self):
+        for field, new_value in [('enabled', False), ('content', '另一人更新'), ('tags', '新标签')]:
+            with self.subTest(field=field):
+                self.cases[10] = case(10)
+                self.cases[11] = case(11)
+                self.service.update_customer_service.reset_mock()
+                with patch('ui.Knowledge_ui.CsAddEditDialog') as dialog:
+                    def accept():
+                        setattr(self.cases[10], field, new_value)
+                        return QDialog.DialogCode.Accepted
+                    dialog.return_value.exec.side_effect = accept
+                    dialog.return_value.get_data.return_value = dict(title='同名案例', content='我的编辑', tags='', enabled=True)
+                    raw = dict(title='  同名案例  ', content='  我的编辑  ', tags=[], custom_tags='', enabled=True)
+                    dialog.return_value.get_raw_snapshot.return_value = raw
+                    self.page._edit_cs_identity(1, 10)
+                self.service.update_customer_service.assert_not_called()
+                self.assertEqual(self.page._cs_drafts[-1]['case_id'], 10)
+                self.assertEqual(self.page._cs_drafts[-1]['snapshot'], raw)
+                self.assertEqual(getattr(self.cases[10], field), new_value)
+                self.assertEqual(self.cases[11].content, '模拟内容')
+
+    def test_edit_partial_record_and_reentrant_shop_change_abort(self):
+        for outcome in ('partial', 'reentry'):
+            with self.subTest(outcome=outcome):
+                self.page.current_shop_id = 1
+                self.service.update_customer_service.reset_mock()
+                self.cases[10] = case(10)
+                def accept():
+                    if outcome == 'partial':
+                        del self.cases[10].enabled
+                    else:
+                        self.page._shop_view_epoch += 1
+                    return QDialog.DialogCode.Accepted
+                with patch('ui.Knowledge_ui.CsAddEditDialog') as dialog:
+                    dialog.return_value.exec.side_effect = accept
+                    dialog.return_value.get_data.return_value = dict(title='修改', content='内容', tags='', enabled=True)
+                    dialog.return_value.get_raw_snapshot.return_value = dict(title=' 修改 ', content=' 内容 ', tags=[], custom_tags='', enabled=True)
+                    self.page._edit_cs_identity(1, 10)
+                self.service.update_customer_service.assert_not_called()
+                self.assertEqual(self.page._cs_drafts[-1]['snapshot']['content'], ' 内容 ')
+
     def test_debounced_search_reorders_rows_while_edit_is_open(self):
         self.cases[10].title = '甲案例'
         self.cases[11].title = '乙案例'
@@ -204,7 +245,7 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
             self.page._edit_cs_identity(1, 10)
         self.service.update_customer_service.assert_not_called()
         self.page._show_message.assert_any_call('error', '案例读取失败，请重试；本次未修改。')
-        self.page._show_message.assert_called_with('warning', '店铺或案例身份无法确认，草稿已保留。')
+        self.page._show_message.assert_called_with('warning', '店铺、案例内容或状态已变化，或读取失败；草稿已保留，请重新核对。')
 
     def test_add_error_after_possible_commit_requires_read_before_retry(self):
         calls = []

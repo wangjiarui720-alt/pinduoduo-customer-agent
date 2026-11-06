@@ -46,6 +46,21 @@ logger = get_logger("KnowledgeUI")
 CS_TABLE_ROW_LIMIT = 500
 
 
+def _edit_fields(record, fields):
+    """Copy exactly the fields an editor writes; incomplete reads fail closed."""
+    try:
+        if isinstance(record, dict):
+            return tuple(record[key] for key in fields)
+        return tuple(getattr(record, key) for key in fields)
+    except Exception:
+        return None
+
+
+_SCENE_EDIT_FIELDS = ('section_title', 'sub_intent', 'aliases', 'answer', 'priority', 'enabled')
+_CASE_EDIT_FIELDS = ('title', 'content', 'tags', 'enabled')
+_PRODUCT_EDIT_FIELDS = ('goods_name', 'extracted_content')
+
+
 class KnowledgeTabScrollArea(QScrollArea):
     """Keep the existing segmented navigation reachable at narrow widths."""
 
@@ -875,10 +890,11 @@ class SceneKnowledgeListDialog(QDialog):
     def _edit_entry(self, row: int):
         if row < 0 or row >= len(self.entries):
             return
-        entry = self.entries[row]
+        entry = dict(self.entries[row])
         if not self.identity_guard() or not self.entry_guard(entry):
             QMessageBox.warning(self, "无法编辑", "店铺、商品或知识身份无法确认，请重新打开。")
             return
+        original = _edit_fields(entry, _SCENE_EDIT_FIELDS)
         dialog = SceneKnowledgeEditDialog(entry, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -891,6 +907,18 @@ class SceneKnowledgeListDialog(QDialog):
         if not self.identity_guard() or not self.entry_guard(entry) or not self.identity_guard():
             self.save_draft(entry, snapshot, '未提交')
             QMessageBox.warning(self, "保存失败", "店铺、商品或知识已变化，草稿已保留。")
+            return
+        try:
+            rows = self.knowledge_service.list_scene_knowledge_by_goods(
+                self.scene_key, self.shop_id, self.goods_id)
+            matches = [item for item in rows if item.get('id') == entry['id']]
+            current = _edit_fields(matches[0], _SCENE_EDIT_FIELDS) if len(matches) == 1 else None
+        except Exception:
+            current = None
+        if (original is None or current is None or current != original
+                or not self.identity_guard() or not self.entry_guard(entry) or not self.identity_guard()):
+            self.save_draft(entry, snapshot, '未提交')
+            QMessageBox.warning(self, "保存失败", "知识内容或状态已变化，或读取失败；草稿已保留，请重新核对。")
             return
         try:
             ok = self.knowledge_service.update_scene_knowledge(
@@ -2335,7 +2363,10 @@ class KnowledgeUI(QWidget):
 
     def _open_scene_identity(self, shop_id, goods_id, product_id, scene_key):
         identity = self._verified_shop_identity(shop_id)
-        guard = lambda: self._scene_scope_valid(shop_id, identity, goods_id, product_id)
+        epoch = self._shop_view_epoch
+        guard = lambda: (self._shop_view_epoch == epoch
+                         and self._scene_scope_valid(shop_id, identity, goods_id, product_id)
+                         and self._shop_view_epoch == epoch)
         if not guard():
             self._show_message('warning', '店铺或商品身份无法确认，请刷新后重试。')
             return
@@ -2563,25 +2594,30 @@ class KnowledgeUI(QWidget):
                 QMessageBox.warning(self, "错误", "产品不存在或店铺身份已变化")
             return
 
+        original = _edit_fields(product, _PRODUCT_EDIT_FIELDS)
         dialog = ProductDetailDialog(product, self)
         dialog.set_product_thumbnail(self._product_detail_thumbnail(product, shop_id, identity, epoch, generation))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.get_data()
             # 更新
-            if product.extracted_content != data["extracted_content"] or product.goods_name != data["goods_name"]:
+            if original is None or original != (data["goods_name"], data["extracted_content"]):
                 snapshot = dialog.get_raw_snapshot()
                 current = self._product_for_identity(shop_id, goods_id, product_id, identity)
-                if not current:
+                if (not current or original is None or _edit_fields(current, _PRODUCT_EDIT_FIELDS) != original
+                        or self._shop_view_epoch != epoch):
                     self._save_product_scene_draft(shop_id, identity, product_id, goods_id, '商品编辑', snapshot, '未提交')
-                    self._show_message("warning", "店铺或商品已变化，草稿已保留。")
+                    self._show_message("warning", "店铺或商品内容已变化，或读取失败；草稿已保留，请重新核对。")
                     return
                 try:
                     with self.knowledge_service.get_session() as session:
                         prod = session.get(ProductKnowledge, product.id)
                         if (not prod or prod.shop_id != shop_id or prod.goods_id != goods_id
-                                or self._verified_shop_identity(shop_id) != identity):
+                                or _edit_fields(prod, _PRODUCT_EDIT_FIELDS) != original
+                                or self._shop_view_epoch != epoch
+                                or self._verified_shop_identity(shop_id) != identity
+                                or self._shop_view_epoch != epoch):
                             self._save_product_scene_draft(shop_id, identity, product_id, goods_id, '商品编辑', snapshot, '未提交')
-                            self._show_message("warning", "店铺或商品已变化，草稿已保留。")
+                            self._show_message("warning", "店铺或商品内容已变化，或读取失败；草稿已保留，请重新核对。")
                             return
                         prod.goods_name = data["goods_name"]
                         prod.extracted_content = data["extracted_content"]
@@ -3099,6 +3135,7 @@ class KnowledgeUI(QWidget):
         return cs
 
     def _edit_cs_identity(self, shop_id, cs_id):
+        epoch = self._shop_view_epoch
         shop_identity = self._verified_shop_identity(shop_id)
         if shop_identity is None:
             self._show_message('warning', '店铺身份无法确认，请刷新店铺后重试。')
@@ -3109,15 +3146,17 @@ class KnowledgeUI(QWidget):
         if self._verified_shop_identity(shop_id) != shop_identity:
             self._show_message('warning', '店铺身份已变化，请刷新后重试。')
             return
+        original = _edit_fields(cs, _CASE_EDIT_FIELDS)
         dialog = CsAddEditDialog(cs.shop_id, cs, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.get_data()
             snapshot = dialog.get_raw_snapshot()
-            if (self._verified_shop_identity(shop_id) != shop_identity
-                    or self._case_for_identity(shop_id, cs_id) is None
-                    or self._verified_shop_identity(shop_id) != shop_identity):
+            current = self._case_for_identity(shop_id, cs_id)
+            if (self._shop_view_epoch != epoch or self._verified_shop_identity(shop_id) != shop_identity
+                    or current is None or original is None or _edit_fields(current, _CASE_EDIT_FIELDS) != original
+                    or self._verified_shop_identity(shop_id) != shop_identity or self._shop_view_epoch != epoch):
                 self._save_cs_draft(shop_id, cs_id, "未提交", snapshot, shop_identity)
-                self._show_message('warning', '店铺或案例身份无法确认，草稿已保留。')
+                self._show_message('warning', '店铺、案例内容或状态已变化，或读取失败；草稿已保留，请重新核对。')
                 return
             try:
                 updated = self.knowledge_service.update_customer_service(

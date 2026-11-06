@@ -72,6 +72,53 @@ class ProductSceneIdentityTests(unittest.TestCase):
         self.session.commit.assert_not_called()
         self.assertEqual(self.page._cs_drafts[-1]['state'], '未提交')
 
+    def test_product_edit_conflicts_and_partial_session_read_preserve_draft(self):
+        for outcome in ('changed', 'partial', 'reentry'):
+            with self.subTest(outcome=outcome):
+                self.product.goods_name = 'name'
+                self.product.extracted_content = 'old'
+                self.session.commit.reset_mock()
+                target = Row(id=7, shop_id=1, goods_id=123, goods_name='name', extracted_content='old')
+                self.session.get.return_value = target
+                def accept(dialog):
+                    dialog.name_edit.setText('  我的名称  ')
+                    if outcome == 'changed':
+                        self.product.extracted_content = '其他编辑'
+                    elif outcome == 'partial':
+                        del target.extracted_content
+                    else:
+                        self.page._shop_view_epoch += 1
+                    return QDialog.DialogCode.Accepted
+                with patch.object(ProductDetailDialog, 'exec', accept):
+                    self.page._view_product_identity(1, 123, 7)
+                self.session.commit.assert_not_called()
+                self.assertEqual(self.page._cs_drafts[-1]['editor_snapshot']['goods_name'], '  我的名称  ')
+
+    def test_scene_edit_conflicts_partial_read_and_reentrant_switch_preserve_draft(self):
+        for outcome in ('disabled', 'changed', 'partial', 'reentry'):
+            with self.subTest(outcome=outcome):
+                entry = dict(id=33, goods_id=123, section_title='s', sub_intent='i', priority=1, aliases='a', answer='b', enabled=True)
+                self.service.list_scene_knowledge_by_goods.return_value = [entry]
+                self.service.update_scene_knowledge.reset_mock()
+                self.session.get.return_value = Row(id=33, shop_id=1, goods_id=123)
+                def edit(dialog):
+                    dialog.answer_edit.setPlainText('  我的答案  ')
+                    if outcome == 'disabled':
+                        entry['enabled'] = False
+                    elif outcome == 'changed':
+                        entry['answer'] = '其他编辑'
+                    elif outcome == 'partial':
+                        del entry['enabled']
+                    else:
+                        self.page._shop_view_epoch += 1
+                    return QDialog.DialogCode.Accepted
+                with patch.object(SceneKnowledgeListDialog, 'exec', lambda dialog: dialog._edit_entry(0)), \
+                     patch.object(SceneKnowledgeEditDialog, 'exec', edit), \
+                     patch('ui.Knowledge_ui.QMessageBox.warning'):
+                    self.page._open_scene_identity(1, 123, 7, 'presale')
+                self.service.update_scene_knowledge.assert_not_called()
+                self.assertEqual(self.page._cs_drafts[-1]['editor_snapshot']['answer'], '  我的答案  ')
+
     def test_clear_and_delete_recheck_identity_after_confirmation(self):
         def confirm(*_):
             self.service.get_all_shops.return_value = self.new
@@ -135,7 +182,7 @@ class ProductSceneIdentityTests(unittest.TestCase):
     def test_scene_success_then_read_failure_clears_stale_content(self):
         entry = dict(id=33, goods_id=123, section_title='s', sub_intent='i', priority=1,
                      aliases='a', answer='old answer', enabled=True)
-        self.service.list_scene_knowledge_by_goods.side_effect = [[entry], RuntimeError('read failed')]
+        self.service.list_scene_knowledge_by_goods.side_effect = [[entry], [entry], RuntimeError('read failed')]
         self.service.update_scene_knowledge.return_value = True
         self.session.get.return_value = Row(id=33, shop_id=1, goods_id=123)
         def run_dialog(dialog):
