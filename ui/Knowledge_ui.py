@@ -822,6 +822,8 @@ class SceneKnowledgeListDialog(QDialog):
 class KnowledgeUI(QWidget):
     """知识库管理主界面"""
 
+    PRODUCT_PAGE_SIZE = 50
+
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName('KnowledgeUI')
@@ -849,6 +851,9 @@ class KnowledgeUI(QWidget):
         self._scene_products: List[ProductKnowledge] = []
         self._product_cache: List[ProductKnowledge] = []
         self._product_cache_shop_id: Optional[int] = None
+        self._product_page_index = 0
+        self._product_page_count = 0
+        self._product_page_key = None
         self._shop_view_epoch = 0
         self._thumbnail_generation = 0
         self._thumbnail_rows = {}
@@ -1009,6 +1014,9 @@ class KnowledgeUI(QWidget):
         self._cs_search_timer.stop()
         self._product_cache = []
         self._product_cache_shop_id = None
+        self._product_page_index = 0
+        self._product_page_key = None
+        self._reset_product_pagination()
         self._scene_products = []
         for table in (self.product_table, self.cs_table, self.scene_product_table):
             table.setRowCount(0)
@@ -1196,8 +1204,8 @@ class KnowledgeUI(QWidget):
         self._product_search_timer.setSingleShot(True)
         self._product_search_timer.setInterval(300)
         self._product_search_timer.timeout.connect(self._render_product_table)
-        self.product_id_search.textChanged.connect(lambda _text: self._product_search_timer.start())
-        self.product_name_search.textChanged.connect(lambda _text: self._product_search_timer.start())
+        self.product_id_search.textChanged.connect(self._product_search_changed)
+        self.product_name_search.textChanged.connect(self._product_search_changed)
         self.product_content_filter.currentIndexChanged.connect(self._render_product_table)
 
         # 顶部工具栏
@@ -1263,6 +1271,22 @@ class KnowledgeUI(QWidget):
         self.product_table.setColumnWidth(5, 112)  # 两个紧凑操作入口
         self.product_table.verticalHeader().setDefaultSectionSize(50)  # 设置默认行高
         layout.addWidget(self.product_table)
+
+        pagination = QGridLayout()
+        pagination.setContentsMargins(0, 0, 0, 0)
+        pagination.setHorizontalSpacing(8)
+        self.product_page_label = QLabel()
+        self.product_page_label.setWordWrap(True)
+        self.product_page_label.setToolTip('仅对当前店铺已加载的商品缓存筛选和分页；不代表平台商品总数。')
+        self.product_previous_page_button = PushButton('上一页')
+        self.product_next_page_button = PushButton('下一页')
+        self.product_previous_page_button.clicked.connect(lambda: self._change_product_page(-1))
+        self.product_next_page_button.clicked.connect(lambda: self._change_product_page(1))
+        self._product_pagination = pagination
+        self._product_pagination_narrow = None
+        layout.addLayout(pagination)
+        self._arrange_product_pagination()
+        self._reset_product_pagination()
 
     def _init_scene_tab(self):
         """初始化场景知识库标签页。"""
@@ -1634,6 +1658,11 @@ class KnowledgeUI(QWidget):
             self._product_read_failed = True
             self._product_cache = []
             self._product_cache_shop_id = None
+            self._thumbnail_generation += 1
+            self._thumbnail_rows.clear()
+            self._thumbnail_requested.clear()
+            self._thumbnail_timer.stop()
+            self._reset_product_pagination(error=True)
             self.product_table.setRowCount(0)
             self.product_table.empty_hint.setText('产品知识读取失败或店铺身份无法确认\n请点击重试读取')
             self.product_hint_label.setText('读取失败，请重试')
@@ -1703,7 +1732,7 @@ class KnowledgeUI(QWidget):
         self._render_product_table()
 
     def _render_product_table(self, *_args):
-        """仅筛选本页已读取的商品；不影响回复知识检索。"""
+        """筛选当前店铺已加载的缓存，然后只渲染当前页。"""
         if self._product_read_failed:
             return
         from ui.product_thumbnails import valid_product_thumbnail_url
@@ -1722,11 +1751,26 @@ class KnowledgeUI(QWidget):
             if (state == 'present' and not has_content) or (state == 'empty' and has_content):
                 continue
             products.append(product)
-        self.product_hint_label.setText(f"显示 {len(products)} / {len(source)} 条")
+        key = (self.current_shop_id, self._current_shop_identity, id_query, name_query, state)
+        if key != self._product_page_key:
+            self._product_page_index = 0
+            self._product_page_key = key
+        total = len(products)
+        self._product_page_count = (total + self.PRODUCT_PAGE_SIZE - 1) // self.PRODUCT_PAGE_SIZE
+        self._product_page_index = min(self._product_page_index, max(0, self._product_page_count - 1))
+        first = self._product_page_index * self.PRODUCT_PAGE_SIZE
+        page_products = products[first:first + self.PRODUCT_PAGE_SIZE]
+        verb = '匹配' if total > self.PRODUCT_PAGE_SIZE else '显示'
+        self.product_hint_label.setText(f"{verb} {total} / {len(source)} 条")
+        page_number = self._product_page_index + 1 if total else 0
+        self.product_page_label.setText(f'第 {page_number} / {self._product_page_count} 页 · 共 {total} 条')
+        pending_search = self._product_search_timer.isActive()
+        self.product_previous_page_button.setEnabled(not pending_search and self._product_page_index > 0)
+        self.product_next_page_button.setEnabled(not pending_search and page_number < self._product_page_count)
         self._thumbnail_generation += 1
         self._thumbnail_rows.clear()
         self._thumbnail_requested.clear()
-        self.product_table.setRowCount(len(products))
+        self.product_table.setRowCount(len(page_products))
         from pathlib import Path
         view_icon = FluentIcon.VIEW.icon()
         delete_asset = Path(__file__).resolve().parents[1] / 'icon' / 'onedesk_icons' / 'delete-danger.png'
@@ -1734,7 +1778,7 @@ class KnowledgeUI(QWidget):
         if self._thumbnail_placeholder_icon is None:
             self._thumbnail_placeholder_icon = self._product_thumbnail_placeholder()
 
-        for row, product in enumerate(products):
+        for row, product in enumerate(page_products):
             # 商品ID
             item = QTableWidgetItem(str(product.goods_id))
             item.setData(Qt.ItemDataRole.UserRole, product.id)
@@ -1783,18 +1827,55 @@ class KnowledgeUI(QWidget):
 
             detail_btn = ProductActionIconButton("详情", view_icon,
                                                  f"查看商品详情：{product.goods_name}（商品 ID：{product.goods_id}）")
-            detail_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id:
-                                       self._view_product_identity(sid, gid, pid))
+            detail_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id,
+                                       generation=self._thumbnail_generation:
+                                       self._product_page_action('detail', sid, gid, pid, generation))
             delete_btn = ProductActionIconButton("删除", delete_icon,
                                                  f"删除商品知识：{product.goods_name}（商品 ID：{product.goods_id}）")
-            delete_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id:
-                                       self._delete_product_identity(sid, gid, pid))
+            delete_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id,
+                                       generation=self._thumbnail_generation:
+                                       self._product_page_action('delete', sid, gid, pid, generation))
 
             btn_layout.addWidget(detail_btn)
             btn_layout.addWidget(delete_btn)
             cell_widget.setLayout(btn_layout)
             self.product_table.setCellWidget(row, 5, cell_widget)
         self._schedule_product_thumbnails()
+
+    def _product_search_changed(self, _text):
+        self._product_search_timer.start()
+        # 搜索防抖期间不能对旧筛选结果翻页或执行旧行操作。
+        self._thumbnail_generation += 1
+        if hasattr(self, 'product_previous_page_button'):
+            self.product_previous_page_button.setEnabled(False)
+            self.product_next_page_button.setEnabled(False)
+
+    def _reset_product_pagination(self, error=False):
+        self._product_page_count = 0
+        if hasattr(self, 'product_page_label'):
+            self.product_page_label.setText('商品数量待核验' if error else '第 0 / 0 页 · 共 0 条')
+            self.product_previous_page_button.setEnabled(False)
+            self.product_next_page_button.setEnabled(False)
+
+    def _change_product_page(self, delta):
+        if self._product_read_failed or self._product_search_timer.isActive():
+            return
+        target = self._product_page_index + delta
+        if not 0 <= target < self._product_page_count:
+            return
+        self._product_page_index = target
+        self.product_table.clearSelection()
+        self._render_product_table()
+        self.product_table.verticalScrollBar().setValue(0)
+
+    def _product_page_action(self, action, shop_id, goods_id, product_id, generation):
+        if generation != self._thumbnail_generation or self._product_search_timer.isActive():
+            self._show_message('warning', '商品列表已更新，请重新选择商品。')
+            return
+        if action == 'detail':
+            self._view_product_identity(shop_id, goods_id, product_id)
+        elif action == 'delete':
+            self._delete_product_identity(shop_id, goods_id, product_id)
 
     @staticmethod
     def _product_thumbnail_placeholder():
@@ -2595,6 +2676,26 @@ class KnowledgeUI(QWidget):
             filters.addWidget(self.product_content_filter, 1, 1)
             filters.addWidget(self.product_hint_label, 1, 2, 1, 2)
 
+    def _arrange_product_pagination(self):
+        if not hasattr(self, '_product_pagination'):
+            return
+        narrow = self.width() < 420
+        if narrow == self._product_pagination_narrow:
+            return
+        self._product_pagination_narrow = narrow
+        layout = self._product_pagination
+        for widget in (self.product_page_label, self.product_previous_page_button, self.product_next_page_button):
+            layout.removeWidget(widget)
+        if narrow:
+            layout.addWidget(self.product_page_label, 0, 0, 1, 2)
+            layout.addWidget(self.product_previous_page_button, 1, 0)
+            layout.addWidget(self.product_next_page_button, 1, 1)
+        else:
+            layout.addWidget(self.product_page_label, 0, 0)
+            layout.addWidget(self.product_previous_page_button, 0, 1)
+            layout.addWidget(self.product_next_page_button, 0, 2)
+        layout.setColumnStretch(0, 1)
+
     def _arrange_product_toolbar(self):
         if not hasattr(self, '_product_toolbar'):
             return
@@ -2915,6 +3016,7 @@ class KnowledgeUI(QWidget):
                                                   else QBoxLayout.Direction.LeftToRight)
             self._base_rules_toolbar.setStretch(0, 0 if narrow else 1)
         self._arrange_product_filters()
+        self._arrange_product_pagination()
         if hasattr(self, 'product_table'):
             compact = self.width() < 650
             # 紧凑窗口保留身份、内容状态和操作；价格与时间仍可在商品名称提示中查看。

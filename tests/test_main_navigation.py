@@ -88,6 +88,7 @@ _FAKES = {
     "ui.reception_shop_manager": ("ReceptionShopManagerUI", _ShopManager),
     "ui.reception_strategy_editor": ("ReceptionStrategyEditorUI", _StrategyEditor),
     "ui.reception_shop_settings": ("ReceptionShopSettingsUI", _ShopSettings),
+    "ui.reception_pacing_ui": ("ReceptionPacingUI", None),
     "ui.review_recovery_ui": ("ReviewRecoveryUI", None),
     "ui.compensation_policy_ui": ("CompensationPolicyUI", None),
     "ui.auto_reply_policy_ui": ("AutoReplyPolicyUI", None),
@@ -114,6 +115,11 @@ class MainNavigationTests(unittest.TestCase):
             module = types.ModuleType(module_name)
             setattr(module, class_name, cls or type(class_name, (_View,), {}))
             modules[module_name] = module
+        # Keep this shell test independent of live store/config initialization.
+        factory_module = types.ModuleType("ui.reception_store_factory")
+        self.store_factory = Mock(side_effect=AssertionError("unexpected store runtime creation"))
+        factory_module.create_store_reception_bundle = self.store_factory
+        modules["ui.reception_store_factory"] = factory_module
         self.module_patch = patch.dict(sys.modules, modules)
         self.module_patch.start()
         # Prevent the delayed production imports; lazy_load_views is invoked
@@ -123,6 +129,8 @@ class MainNavigationTests(unittest.TestCase):
         self.assertTrue(all(not button.isEnabled() for button in self.window.titleBar.shortcut_buttons.values()))
         self.assertFalse(self.window.titleBar.more_button.isEnabled())
         self.window.lazy_load_views()
+        self.assertIs(self.window.native_reception_view.options["store_runtime_factory"], self.store_factory)
+        self.store_factory.assert_not_called()
         self.window.show()
         self.app.processEvents()
 
