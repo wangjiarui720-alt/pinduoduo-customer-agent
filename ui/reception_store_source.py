@@ -349,6 +349,11 @@ class OwnedNativeStoreSource:
         first = sid not in self._receive_unverified_sessions
         self._receive_unverified_sessions.add(sid)
         self._receive_unverified_shops.add((ctx.owned[7], ctx.owned[4]))
+        # Field diagnosis: this guard is the exact moment a shop stops
+        # receiving, yet it never left a trace line. Log first-mark only.
+        if first:
+            store_trace("_source_trace.log", "sid=%s reason=RECEIVE_MARK_UNVERIFIED platform=%s shop=%s" % (
+                sid, ctx.owned[7], ctx.owned[4]))
         # A reentrant stop can publish its cleanup before the callback sees
         # that it could not deliver the remainder of a consumed batch.
         if first and not self._disposed:
