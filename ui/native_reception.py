@@ -3600,19 +3600,33 @@ class NativeReceptionUI(QFrame):
         current_sid = self.current_session_id
         reload_browser = self.browsers.get(sid)
         token = {"used": False}
+        setup_scope = {"embedded": False}
 
         def setup_context_valid():
             """The menu target must remain the same across navigation."""
             try:
                 current_binding = self._shop_card_binding(self.registry.get(sid))
                 visible = self._shop_card_is_visible(sid)
+                # Before the form is embedded, a replaced menu retires the
+                # one-shot request. Once embedded, the form can safely outlive
+                # that menu while all store and identity checks remain active.
                 return (visible and current_binding == binding and not self._disposed
-                        and self._shop_card_menu is menu and self._shop_card_menu_epoch == epoch
+                        and not getattr(self, "_shop_switch_faulted", False)
+                        and (setup_scope["embedded"] or self._shop_card_menu is menu)
+                        and self._shop_card_menu_epoch == epoch
                         and self.current_session_id == current_sid
                         and self._identity_epochs.get(sid, 0) == identity_epoch
                         and sid not in self._deleting_sessions)
             except Exception:
                 return False
+
+        def promote_setup_context():
+            # Promotion must be synchronous and only after the still-current
+            # menu's exact store has successfully been embedded.
+            if setup_context_valid() is not True:
+                return False
+            setup_scope["embedded"] = True
+            return True
 
         def page_context_valid():
             """Page actions apply only to the current, still-owned platform page."""
@@ -3699,7 +3713,7 @@ class NativeReceptionUI(QFrame):
             if tool == "shop_setup":
                 # One-shot request retains the exact card identity across the
                 # synchronous tool signal. Never fall back to the active shop.
-                request = (sid, binding, setup_context_valid)
+                request = (sid, binding, setup_context_valid, promote_setup_context)
                 self._pending_shop_setup_request = request
                 try:
                     self.tool_requested.emit(tool)

@@ -831,13 +831,13 @@ class MainWindow(FluentWindow):
             return False
 
         try:
-            sid, binding, guard = request
+            sid, binding, guard, promote = request
             if (not isinstance(sid, str) or not sid or not isinstance(binding, tuple)
                     or len(binding) != 11 or binding[0] != sid or binding[6] is not True
                     or not isinstance(binding[1], str) or not binding[1]
                     or not isinstance(binding[8], str) or not binding[8]
                     or not isinstance(binding[9], str) or not binding[9]
-                    or not callable(guard) or guard() is not True):
+                    or not callable(guard) or not callable(promote) or guard() is not True):
                 return failed()
             existing = getattr(reception, "_embedded_shop_setup", None)
             if existing:
@@ -922,6 +922,9 @@ class MainWindow(FluentWindow):
             if not reception._show_embedded_shop_setup(
                     sid, dialog, active_context, rearm_context,
                     lambda: getattr(self, "_navigation_sequence", 0)):
+                return failed()
+            if active_context() is not True or promote() is not True:
+                reception._discard_embedded_shop_setup(force=True)
                 return failed()
             lifecycle["page_epoch"] = reception._embedded_page_epoch
             lifecycle["armed"] = True

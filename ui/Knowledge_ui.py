@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 import os
+import time
+from collections import OrderedDict
 from weakref import WeakSet
 from typing import TYPE_CHECKING, Any, Optional, List, Dict
 from PyQt6.QtWidgets import (
@@ -20,8 +22,8 @@ from PyQt6.QtWidgets import (
     QApplication, QListWidget, QBoxLayout, QSizePolicy, QStyledItemDelegate,
     QStyleOptionViewItem, QStyle, QStyleOptionButton, QStylePainter, QScrollArea
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize
-from PyQt6.QtGui import QColor, QBrush, QIcon, QPainter, QPen
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize, QBuffer, QIODevice
+from PyQt6.QtGui import QColor, QBrush, QIcon, QPainter, QPen, QImageReader, QPixmap
 from qfluentwidgets import (
     PrimaryPushButton, PushButton,
     InfoBar, InfoBarPosition, TableWidget, SegmentedWidget,
@@ -89,6 +91,20 @@ class KnowledgeTabScrollArea(QScrollArea):
 
 class ProductKnowledgeTable(TableWidget):
     """Draw subtle horizontal separators without replacing the item delegates."""
+
+    viewportChanged = pyqtSignal()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.viewportChanged.emit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.viewportChanged.emit()
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy)
+        self.viewportChanged.emit()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -834,6 +850,20 @@ class KnowledgeUI(QWidget):
         self._product_cache: List[ProductKnowledge] = []
         self._product_cache_shop_id: Optional[int] = None
         self._shop_view_epoch = 0
+        self._thumbnail_generation = 0
+        self._thumbnail_rows = {}
+        self._thumbnail_requested = set()
+        self._thumbnail_pixmaps = OrderedDict()
+        self._thumbnail_bad = OrderedDict()
+        self._thumbnail_placeholder_icon = None
+        self._thumbnail_loader = None
+        self._thumbnail_closed = False
+        self._thumbnail_timer = QTimer(self)
+        self._thumbnail_timer.setSingleShot(True)
+        self._thumbnail_timer.timeout.connect(self._request_visible_product_thumbnails)
+        self._thumbnail_retry_timer = QTimer(self)
+        self._thumbnail_retry_timer.setSingleShot(True)
+        self._thumbnail_retry_timer.timeout.connect(self._schedule_product_thumbnails)
         self._product_read_failed = False
         self._scene_read_failed = False
         # 标签缓存，避免重复重建下拉框
@@ -971,6 +1001,10 @@ class KnowledgeUI(QWidget):
     def _clear_shop_view(self):
         self._close_case_read_notice()
         self._shop_view_epoch += 1
+        self._thumbnail_generation += 1
+        self._thumbnail_rows.clear()
+        self._thumbnail_requested.clear()
+        self._thumbnail_timer.stop()
         self._product_search_timer.stop()
         self._cs_search_timer.stop()
         self._product_cache = []
@@ -1212,6 +1246,8 @@ class KnowledgeUI(QWidget):
 
         # 产品表格
         self.product_table = ProductKnowledgeTable()
+        self.product_table.setIconSize(QSize(38, 38))
+        self.product_table.viewportChanged.connect(self._schedule_product_thumbnails)
         self.product_table.setColumnCount(6)
         self.product_table.setHorizontalHeaderLabels(["商品ID", "商品名称", "价格", "同步时间", "内容状态", "操作"])
         self.product_table.setItemDelegateForColumn(4, ProductContentBadgeDelegate(self.product_table))
@@ -1670,6 +1706,7 @@ class KnowledgeUI(QWidget):
         """仅筛选本页已读取的商品；不影响回复知识检索。"""
         if self._product_read_failed:
             return
+        from ui.product_thumbnails import valid_product_thumbnail_url
         id_query = self.product_id_search.text().strip().casefold()
         name_query = self.product_name_search.text().strip().casefold()
         state = self.product_content_filter.currentData()
@@ -1686,11 +1723,16 @@ class KnowledgeUI(QWidget):
                 continue
             products.append(product)
         self.product_hint_label.setText(f"显示 {len(products)} / {len(source)} 条")
+        self._thumbnail_generation += 1
+        self._thumbnail_rows.clear()
+        self._thumbnail_requested.clear()
         self.product_table.setRowCount(len(products))
         from pathlib import Path
         view_icon = FluentIcon.VIEW.icon()
         delete_asset = Path(__file__).resolve().parents[1] / 'icon' / 'onedesk_icons' / 'delete-danger.png'
         delete_icon = QIcon(str(delete_asset)) if delete_asset.is_file() else FluentIcon.DELETE.icon()
+        if self._thumbnail_placeholder_icon is None:
+            self._thumbnail_placeholder_icon = self._product_thumbnail_placeholder()
 
         for row, product in enumerate(products):
             # 商品ID
@@ -1701,6 +1743,13 @@ class KnowledgeUI(QWidget):
 
             # 商品名称
             item = QTableWidgetItem(product.goods_name)
+            url = getattr(product, 'thumb_url', None)
+            identity = (self.current_shop_id, self._current_shop_identity, product.id,
+                        product.goods_id, url, self._shop_view_epoch, self._thumbnail_generation)
+            self._thumbnail_rows[row] = identity
+            item.setIcon(self._thumbnail_placeholder_icon)
+            item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,
+                         '商品图片等待加载' if valid_product_thumbnail_url(url) else '商品图片不可用或来源未验证')
             sync_time = product.last_extracted_at.strftime("%Y-%m-%d %H:%M") if product.last_extracted_at else "未记录"
             item.setToolTip(f"商品 ID：{product.goods_id}\n价格：{product.price or '未记录'}\n同步时间：{sync_time}")
             self.product_table.setItem(row, 1, item)
@@ -1745,6 +1794,156 @@ class KnowledgeUI(QWidget):
             btn_layout.addWidget(delete_btn)
             cell_widget.setLayout(btn_layout)
             self.product_table.setCellWidget(row, 5, cell_widget)
+        self._schedule_product_thumbnails()
+
+    @staticmethod
+    def _product_thumbnail_placeholder():
+        pixmap = QPixmap(38, 38)
+        pixmap.fill(QColor('#F1F4F8'))
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor('#A8B5C5'), 1.2))
+        painter.drawRoundedRect(8, 9, 22, 19, 2, 2)
+        painter.drawEllipse(12, 13, 4, 4)
+        painter.drawLine(10, 24, 16, 18)
+        painter.drawLine(16, 18, 22, 24)
+        painter.drawLine(22, 24, 26, 20)
+        painter.end()
+        return QIcon(pixmap)
+
+    @staticmethod
+    def _decode_product_thumbnail(data):
+        try:
+            buffer = QBuffer()
+            buffer.setData(data)
+            if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
+                return None
+            reader = QImageReader(buffer)
+            size = reader.size()
+            if (not size.isValid() or size.width() > 4096 or size.height() > 4096
+                    or size.width() * size.height() > 8_000_000):
+                return None
+            reader.setScaledSize(size.scaled(QSize(76, 76), Qt.AspectRatioMode.KeepAspectRatio))
+            image = reader.read()
+            if image.isNull():
+                return None
+            return QIcon(QPixmap.fromImage(image))
+        except Exception:
+            return None
+
+    def _ensure_product_thumbnail_loader(self):
+        if self._thumbnail_loader is None:
+            from ui.product_thumbnails import ProductThumbnailLoader
+            self._thumbnail_loader = ProductThumbnailLoader(self)
+            self._thumbnail_loader.loaded.connect(self._product_thumbnail_loaded)
+            self._thumbnail_loader.available.connect(self._schedule_product_thumbnails)
+            self._thumbnail_loader.failed.connect(self._defer_product_thumbnails)
+            self._thumbnail_loader.deferred.connect(self._defer_busy_product_thumbnails)
+        return self._thumbnail_loader
+
+    def _defer_product_thumbnails(self):
+        if not self._thumbnail_closed and not self._thumbnail_retry_timer.isActive():
+            self._thumbnail_retry_timer.start(30_000)
+
+    def _defer_busy_product_thumbnails(self):
+        if (not self._thumbnail_closed and (not self._thumbnail_retry_timer.isActive()
+                or self._thumbnail_retry_timer.remainingTime() > 5_000)):
+            self._thumbnail_retry_timer.start(5_000)
+
+    def _schedule_product_thumbnails(self, *_args):
+        if not self._thumbnail_closed:
+            self._thumbnail_timer.start(0)
+
+    def _request_visible_product_thumbnails(self):
+        if (self._thumbnail_closed or not self.isVisible() or not self.product_table.isVisible()
+                or self._product_read_failed or self._product_cache_shop_id != self.current_shop_id):
+            return
+        from ui.product_thumbnails import valid_product_thumbnail_url
+        loader = self._ensure_product_thumbnail_loader()
+        viewport = self.product_table.viewport().rect()
+        first = self.product_table.rowAt(0)
+        last = self.product_table.rowAt(max(0, viewport.height() - 1))
+        first = max(0, first)
+        last = self.product_table.rowCount() - 1 if last < 0 else last
+        for row in range(first, last + 1):
+            identity = self._thumbnail_rows.get(row)
+            if identity is None:
+                continue
+            item = self.product_table.item(row, 1)
+            if item is None or not self.product_table.visualItemRect(item).intersects(viewport):
+                continue
+            url = identity[4]
+            if not valid_product_thumbnail_url(url):
+                continue
+            retry_at = self._thumbnail_bad.get(url, 0)
+            if time.monotonic() < retry_at:
+                continue
+            self._thumbnail_bad.pop(url, None)
+            self._thumbnail_requested.add(identity)
+            icon = self._thumbnail_pixmaps.get(url)
+            if icon is not None:
+                self._thumbnail_pixmaps.move_to_end(url)
+                self._apply_product_thumbnail(row, identity, icon)
+                continue
+            data = loader.request(url)
+            if data:
+                self._product_thumbnail_loaded(url, data)
+
+    def _apply_product_thumbnail(self, row, identity, icon):
+        if (self._thumbnail_closed or not self.isVisible() or not self.product_table.isVisible()
+                or self._product_read_failed
+                or self.current_shop_id != identity[0] or self._current_shop_identity != identity[1]
+                or self._shop_view_epoch != identity[5] or self._thumbnail_generation != identity[6]
+                or self._thumbnail_rows.get(row) != identity or identity not in self._thumbnail_requested):
+            return
+        key_item = self.product_table.item(row, 0)
+        name_item = self.product_table.item(row, 1)
+        if (key_item is None or name_item is None
+                or key_item.data(Qt.ItemDataRole.UserRole) != identity[2]
+                or key_item.text() != str(identity[3])):
+            return
+        name_item.setIcon(icon)
+        name_item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, '商品图片已显示')
+
+    def _product_thumbnail_loaded(self, url, data):
+        if self._thumbnail_closed:
+            return
+        icon = self._decode_product_thumbnail(data)
+        if icon is None:
+            self._thumbnail_bad[url] = time.monotonic() + 30
+            self._thumbnail_bad.move_to_end(url)
+            while len(self._thumbnail_bad) > 128:
+                self._thumbnail_bad.popitem(last=False)
+            reject = getattr(self._thumbnail_loader, 'reject_data', None)
+            if callable(reject):
+                reject(url)
+            for row, identity in tuple(self._thumbnail_rows.items()):
+                if identity[4] == url and identity in self._thumbnail_requested:
+                    item = self.product_table.item(row, 1)
+                    if item is not None:
+                        item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, '商品图片暂不可用')
+            self._defer_product_thumbnails()
+            return
+        self._thumbnail_pixmaps[url] = icon
+        self._thumbnail_pixmaps.move_to_end(url)
+        while len(self._thumbnail_pixmaps) > 64:
+            self._thumbnail_pixmaps.popitem(last=False)
+        for row, identity in tuple(self._thumbnail_rows.items()):
+            if identity[4] == url:
+                self._apply_product_thumbnail(row, identity, icon)
+
+    def closeEvent(self, event):
+        self._thumbnail_closed = True
+        self._thumbnail_requested.clear()
+        self._thumbnail_timer.stop()
+        self._thumbnail_retry_timer.stop()
+        if self._thumbnail_loader is not None:
+            self._thumbnail_loader.dispose()
+            self._thumbnail_loader.deleteLater()
+            self._thumbnail_loader = None
+        self._thumbnail_pixmaps.clear()
+        self._thumbnail_bad.clear()
+        super().closeEvent(event)
 
     def _refresh_scene_products(self):
         """刷新场景知识商品列表，只加载商品摘要。"""
@@ -2737,5 +2936,7 @@ class KnowledgeUI(QWidget):
     def showEvent(self, event):
         """显示时刷新"""
         super().showEvent(event)
+        self._thumbnail_closed = False
         # 刷新店铺列表，可能有新增
         self._load_shops()
+        self._schedule_product_thumbnails()
