@@ -1,0 +1,137 @@
+"""Run fallback UI tests in a process whose config is confined to a temp cwd."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+CHILD_TESTS = r'''
+import unittest
+from unittest.mock import patch
+from PyQt6.QtWidgets import QApplication, QMessageBox
+from qfluentwidgets import InfoBar
+from ui.setting_ui import SettingUI
+
+
+class FallbackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.load = patch.object(SettingUI, "loadConfig")
+        self.load.start()
+        self.widget = SettingUI()
+        self.widget.llm_config_card.setConfig({"api_key": "primary-test-key", "model_name": "primary-model"})
+        self.widget.shipping_policy_card.setConfig({"shipping_policy": {
+            "origin": "test", "dispatch_hours": 24, "presale_rule": "test", "carrier": "test"}})
+        self.card = self.widget.llm_fallback_config_card
+        self.widget.resize(480, 500)
+        self.widget.show()
+        self.app.processEvents()
+
+    def tearDown(self):
+        self.widget.close()
+        self.widget.deleteLater()
+        self.app.processEvents()
+        self.load.stop()
+
+    def configure(self, enabled, key, model):
+        self.card.setConfig({"fallback": {"enabled": enabled, "api_key": key,
+                                          "model_name": model, "api_base": ""}})
+        self.app.processEvents()
+
+    def save(self):
+        with patch("ui.setting_ui.config.update") as update, \
+             patch("ui.setting_ui.config.get", return_value=""), \
+             patch.object(self.widget.scene_prompt_config_card, "savePrompts") as scenes, \
+             patch.object(QMessageBox, "warning") as warning, \
+             patch.object(InfoBar, "success") as success:
+            self.widget.onSaveConfig()
+        return update, scenes, warning, success
+
+    def test_existing_incomplete_allows_unrelated_changes_and_warns(self):
+        self.configure(True, "", "")
+        self.assertFalse(self.card.fallback_warning.isHidden())
+        self.widget.prompt_config_card.instructions_edit.setPlainText("unrelated")
+        update, scenes, warning, success = self.save()
+        update.assert_called_once()
+        scenes.assert_called_once()
+        warning.assert_not_called()
+        saved = update.call_args.args[0]["llm"]["fallback"]
+        self.assertEqual((saved["enabled"], saved["api_key"], saved["model_name"]), (True, "", ""))
+        self.assertIn("兜底模型配置未完成", success.call_args.kwargs["content"])
+        self.assertFalse(self.card.fallback_warning.isHidden())
+
+    def test_newly_enabled_incomplete_is_blocked_then_complete_can_save(self):
+        self.configure(False, "", "")
+        self.card.fallback_enabled_combo.setCurrentIndex(1)
+        update, scenes, warning, success = self.save()
+        update.assert_not_called()
+        scenes.assert_not_called()
+        success.assert_not_called()
+        self.assertIn("API Key", warning.call_args.args[2])
+        self.assertIn("模型名称", warning.call_args.args[2])
+        self.assertTrue(self.card.fallback_api_key_edit.hasFocus())
+        self.card.fallback_api_key_edit.setText("test-secret-never-display")
+        update, _, warning, _ = self.save()
+        update.assert_not_called()
+        self.assertIn("模型名称", warning.call_args.args[2])
+        self.assertNotIn("test-secret-never-display", warning.call_args.args[2])
+        self.card.fallback_model_name_edit.setText("fallback-model")
+        self.assertTrue(self.card.fallback_warning.isHidden())
+        update, _, warning, success = self.save()
+        update.assert_called_once()
+        warning.assert_not_called()
+        self.assertEqual(success.call_args.kwargs["content"], "配置已保存")
+        self.assertEqual(update.call_args.args[0]["llm"]["fallback"]["api_base"], "")
+
+    def test_cleared_key_requires_fix_or_disable_and_revert_restores_baseline(self):
+        self.configure(True, "test-old-key", "model")
+        self.card.fallback_api_key_edit.clear()
+        update, _, warning, _ = self.save()
+        update.assert_not_called()
+        self.assertNotIn("test-old-key", warning.call_args.args[2])
+        self.card.fallback_api_key_edit.setText("test-old-key")
+        self.assertFalse(self.card.fallback_changed())
+        self.card.fallback_api_key_edit.clear()
+        self.card.fallback_enabled_combo.setCurrentIndex(0)
+        update, _, warning, _ = self.save()
+        update.assert_called_once()
+        warning.assert_not_called()
+        saved = update.call_args.args[0]["llm"]["fallback"]
+        self.assertFalse(saved["enabled"])
+        self.assertEqual(saved["api_key"], "")
+
+    def test_restoring_historical_incomplete_values_is_not_a_new_change(self):
+        self.configure(True, "", "")
+        self.card.fallback_model_name_edit.setText("temporary")
+        self.assertTrue(self.card.fallback_changed())
+        self.card.fallback_model_name_edit.clear()
+        self.assertFalse(self.card.fallback_changed())
+        update, _, warning, _ = self.save()
+        update.assert_called_once()
+        warning.assert_not_called()
+
+
+unittest.main(verbosity=2)
+'''
+
+
+class IsolatedFallbackTests(unittest.TestCase):
+    def test_fallback_ui_in_isolated_working_directory(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as cwd:
+            env = os.environ.copy()
+            env["QT_QPA_PLATFORM"] = "offscreen"
+            env["PYTHONPATH"] = str(root)
+            result = subprocess.run([sys.executable, "-X", "utf8", "-c", CHILD_TESTS],
+                                    cwd=cwd, env=env, capture_output=True,
+                                    text=True, encoding="utf-8", timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,3 +1,5 @@
+import hashlib
+
 from PyQt6.QtCore import Qt, QTime
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
@@ -132,10 +134,47 @@ class LLMFallbackConfigCard(CardWidget):
         layout.addLayout(form_layout)
 
         description_label = CaptionLabel(
-            "主模型超时、报错或返回空内容时，会自动切换到兜底模型。"
+            "兜底配置完整并成功初始化后，主模型超时、报错或返回空内容时可尝试使用兜底模型。"
         )
+        description_label.setWordWrap(True)
         description_label.setStyleSheet("color: #666; padding: 8px 0;")
         layout.addWidget(description_label)
+
+        self.fallback_warning = CaptionLabel(
+            "兜底配置未完成，当前不可用：请补全兜底 API Key 和模型名称，或关闭兜底。"
+        )
+        self.fallback_warning.setWordWrap(True)
+        self.fallback_warning.setStyleSheet("color: #b45309; padding: 4px 0;")
+        layout.addWidget(self.fallback_warning)
+        self.fallback_enabled_combo.currentIndexChanged.connect(self._refresh_fallback_warning)
+        self.fallback_api_key_edit.textChanged.connect(self._refresh_fallback_warning)
+        self.fallback_model_name_edit.textChanged.connect(self._refresh_fallback_warning)
+        self._fallback_baseline = None
+        self._refresh_fallback_warning()
+
+    def _refresh_fallback_warning(self, *_):
+        self.fallback_warning.setVisible(bool(self.missing_fallback_fields()))
+
+    def missing_fallback_fields(self):
+        fallback = self.getConfig()["fallback"]
+        if not fallback["enabled"]:
+            return ()
+        return tuple(name for name, value in (("API Key", fallback["api_key"]),
+                                               ("模型名称", fallback["model_name"])) if not value)
+
+    def _fallback_fingerprint(self):
+        # Keep change detection independent of the masked field's presentation;
+        # do not retain or expose a second copy of the configured secret.
+        fallback = self.getConfig()["fallback"]
+        key_digest = hashlib.sha256(fallback["api_key"].encode("utf-8")).digest()
+        return (fallback["enabled"], fallback["api_base"], key_digest,
+                fallback["model_name"], fallback["timeout_seconds"])
+
+    def fallback_changed(self):
+        return self._fallback_baseline != self._fallback_fingerprint()
+
+    def mark_fallback_saved(self):
+        self._fallback_baseline = self._fallback_fingerprint()
 
     @staticmethod
     def _parse_timeout(value: str, default: int = 20) -> int:
@@ -167,6 +206,8 @@ class LLMFallbackConfigCard(CardWidget):
         self.fallback_api_key_edit.setText(fallback_config.get("api_key", ""))
         self.fallback_model_name_edit.setText(fallback_config.get("model_name", ""))
         self.fallback_timeout_edit.setText(str(fallback_config.get("timeout_seconds", 20)))
+        self.mark_fallback_saved()
+        self._refresh_fallback_warning()
 
 
 class PromptConfigCard(CardWidget):
@@ -645,6 +686,18 @@ class SettingUI(QFrame):
             if not llm_config.get("model_name"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM模型名称")
                 return
+            fallback_card = self.llm_fallback_config_card
+            missing_fallback = fallback_card.missing_fallback_fields()
+            if missing_fallback and fallback_card.fallback_changed():
+                field = (fallback_card.fallback_api_key_edit if "API Key" in missing_fallback
+                         else fallback_card.fallback_model_name_edit)
+                scroll = self.findChild(ScrollArea)
+                if scroll is not None:
+                    scroll.ensureWidgetVisible(field)
+                QMessageBox.warning(self, "兜底模型配置未完成",
+                                    "请补全兜底 " + "、".join(missing_fallback) + "，或关闭兜底后保存。")
+                field.setFocus()
+                return
             if not self.shipping_policy_card.isComplete():
                 QMessageBox.warning(self, "发货规则未完成", "请完整填写发货地、现货发出时限、预售规则和默认快递。")
                 return
@@ -671,11 +724,13 @@ class SettingUI(QFrame):
             }
             config.update(new_config, save=True)
             self.scene_prompt_config_card.savePrompts()
+            fallback_card.mark_fallback_saved()
             self.logger.info("配置保存成功")
 
             InfoBar.success(
                 title="保存成功",
-                content="配置已保存",
+                content=("配置已保存；兜底模型配置未完成，当前不可用。"
+                         if missing_fallback else "配置已保存"),
                 orient=Qt.Orientation.Horizontal,
                 isClosable=True,
                 position=InfoBarPosition.TOP,

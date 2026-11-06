@@ -51,7 +51,6 @@ class BusinessHoursScopeTests(unittest.TestCase):
         card.end_time_picker.setTime(QTime(22, 15))
         with patch.object(self.widget.llm_config_card, "getConfig", return_value={
                 "api_key": "test-placeholder", "model_name": "test-model"}), \
-             patch.object(self.widget.llm_fallback_config_card, "getConfig", return_value={}), \
              patch.object(self.widget.prompt_config_card, "getConfig", return_value={"instructions": []}), \
              patch.object(self.widget.shipping_policy_card, "isComplete", return_value=True), \
              patch.object(self.widget.shipping_policy_card, "getConfig", return_value={"shipping_policy": {}}), \
@@ -59,8 +58,10 @@ class BusinessHoursScopeTests(unittest.TestCase):
              patch("ui.setting_ui.config.get", return_value=""), \
              patch("ui.setting_ui.config.update") as update, \
              patch("ui.setting_ui.InfoBar.success"), \
-             patch("ui.setting_ui.QMessageBox.warning") as warning:
+             patch("ui.setting_ui.QMessageBox.warning") as warning, \
+             patch("ui.setting_ui.QMessageBox.critical") as critical:
             self.widget.onSaveConfig()
+            critical.assert_not_called()
             self.assertEqual(update.call_count, 1)
             saved = update.call_args.args[0]
             self.assertEqual(saved["business_hours"], {"start": "08:30", "end": "22:15"})
@@ -72,6 +73,7 @@ class BusinessHoursScopeTests(unittest.TestCase):
             card.start_time_picker.setTime(QTime(23, 0))
             card.end_time_picker.setTime(QTime(8, 0))
             self.widget.onSaveConfig()
+            critical.assert_not_called()
             update.assert_not_called()
             save_prompts.assert_not_called()
             self.assertEqual(warning.call_args.args[1], "时间设置错误")
