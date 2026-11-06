@@ -146,24 +146,30 @@ class VutideTitleBar(FluentTitleBar):
         self.hBoxLayout.setContentsMargins(20, 0, 0, 0)
         self.hBoxLayout.setSpacing(20)
         brand = QWidget(self)
+        self._brand_widget = brand
         brand.setObjectName("main-shell-brand")
         brand_layout = QHBoxLayout(brand)
         brand_layout.setContentsMargins(0, 0, 0, 0)
         brand_layout.setSpacing(8)
         logo = QLabel(brand)
+        self._brand_logo = logo
         logo.setFixedHeight(36)
         pm = QPixmap(str(Path(__file__).resolve().parents[1] / "icon" / "onedesk_logo.png"))
-        logo.setPixmap(pm.scaledToHeight(36, Qt.TransformationMode.SmoothTransformation))
+        self._brand_logo_pixmaps = {height: pm.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation)
+                                    for height in (24, 36)}
+        logo.setPixmap(self._brand_logo_pixmaps[36])
         brand_layout.addWidget(logo)
         # Qt on Windows may report the Python executable's version here;
         # no authoritative application version has been wired into this UI.
         version_label = QLabel("版本未设置", brand)
+        self._version_label = version_label
         version_label.setObjectName("shell-version-label")
         version_label.setStyleSheet("color: #98A2B3; font-size: 12px; background: transparent;")
         brand_layout.addWidget(version_label)
         # The reference screenshot contains a percentage, but this product
         # has no verified source or defined meaning for that value yet.
         status_badge = QLabel("—", brand)
+        self._status_badge = status_badge
         status_badge.setObjectName("shell-status-badge")
         status_badge.setToolTip("暂无状态数据")
         status_badge.setAccessibleName("暂无状态数据")
@@ -177,10 +183,18 @@ class VutideTitleBar(FluentTitleBar):
         self.hBoxLayout.insertWidget(0, brand, 0, Qt.AlignmentFlag.AlignVCenter)
 
         shortcuts = QWidget(self)
+        self._shortcuts_widget = shortcuts
         shortcut_layout = QHBoxLayout(shortcuts)
         shortcut_layout.setContentsMargins(0, 0, 0, 0)
         shortcut_layout.setSpacing(8)
         self.shortcut_buttons = {}
+        self._shortcut_labels = {}
+        self._overflow_actions = {}
+        self._menu_aliases = {}
+        self._alias_enabled = {}
+        self._pending_menu_entries = None
+        self._tools_ready = False
+        self._active_section = None
         button_style = """
             QPushButton {
                 background-color: transparent;
@@ -222,8 +236,10 @@ class VutideTitleBar(FluentTitleBar):
             button.setFlat(True)
             button.setEnabled(False)
             button.clicked.connect(lambda checked=False, route=key: parent.open_tool(route))
+            button.installEventFilter(self)
             shortcut_layout.addWidget(button)
             self.shortcut_buttons[key] = button
+            self._shortcut_labels[key] = text
         self.more_button = DropDownPushButton("更多功能", shortcuts)
         self.more_button.setObjectName("shell-more-tools")
         self.more_button.setAccessibleName("更多功能")
@@ -233,6 +249,9 @@ class VutideTitleBar(FluentTitleBar):
         self.more_button.setFlat(True)
         self.more_button.setEnabled(False)
         self.more_menu = RoundMenu(parent=self.more_button)
+        self.more_menu.aboutToHide.connect(self._menu_closing)
+        self.more_menu.installEventFilter(self)
+        self.more_menu.view.installEventFilter(self)
         self.more_button.setMenu(self.more_menu)
         self.more_actions = {}
         shortcut_layout.addWidget(self.more_button)
@@ -240,7 +259,10 @@ class VutideTitleBar(FluentTitleBar):
 
         # Right side: user profile (OneDesk style)
         user_widget = QWidget(self)
+        self._user_widget = user_widget
         user_widget.setObjectName("main-shell-user")
+        user_widget.setAccessibleName("本地工作台，账户信息未接入")
+        user_widget.setToolTip("当前未接入工作台账户信息")
         user_layout = QHBoxLayout(user_widget)
         user_layout.setContentsMargins(0, 0, 16, 0)
         user_layout.setSpacing(8)
@@ -252,7 +274,10 @@ class VutideTitleBar(FluentTitleBar):
             qproperty-alignment: AlignCenter;
         """)
         user_avatar.setText("客")
-        user_name = QLabel("运营团队", user_widget)
+        user_avatar.setAccessibleName("账户头像占位")
+        user_name = QLabel("本地工作台", user_widget)
+        self._user_name = user_name
+        user_name.setObjectName("shell-user-label")
         user_name.setStyleSheet("color: #333333; font-size: 14px; background: transparent;")
         user_layout.addWidget(user_avatar)
         user_layout.addWidget(user_name)
@@ -266,21 +291,160 @@ class VutideTitleBar(FluentTitleBar):
         """)
 
     def set_menu_entries(self, entries):
+        if self.more_menu.isVisible():
+            self._pending_menu_entries = list(entries)
+            return
         self.more_menu.clear()
         self.more_actions = {}
-        for key, label, callback in entries:
+        self._overflow_actions = {}
+        self._menu_aliases = {}
+        self._alias_enabled = {}
+        for entry in entries:
+            key, label, callback = entry[:3]
+            alias = entry[3] if len(entry) > 3 else None
             action = Action(label, self.more_menu)
             action.triggered.connect(lambda checked=False, callback=callback: callback())
             self.more_menu.addAction(action)
             self.more_actions[key] = action
+            if alias in self.shortcut_buttons:
+                self._menu_aliases[alias] = action
+        self._sync_overflow_actions()
 
     def set_tools_ready(self):
+        self._tools_ready = True
         for button in self.shortcut_buttons.values():
             button.setEnabled(True)
-        self.more_button.setEnabled(bool(self.more_actions))
+        self._sync_overflow_actions()
+
+    def _menu_closing(self):
+        # RoundMenu is still visible during aboutToHide; mutate its backing
+        # QListWidget only after the popup has actually closed.
+        QTimer.singleShot(0, self._sync_overflow_actions)
+
+    def _sync_overflow_actions(self):
+        if self.more_menu.isVisible():
+            return
+        if self._pending_menu_entries is not None:
+            entries, self._pending_menu_entries = self._pending_menu_entries, None
+            self.set_menu_entries(entries)
+            return
+        hidden = {key for key, button in self.shortcut_buttons.items() if button.isHidden()}
+        needed = hidden - set(self._menu_aliases)
+        for key, action in self._menu_aliases.items():
+            if key in hidden:
+                if key not in self._alias_enabled:
+                    self._alias_enabled[key] = action.isEnabled()
+                action.setEnabled(self._alias_enabled[key] and self.shortcut_buttons[key].isEnabled())
+            elif key in self._alias_enabled:
+                action.setEnabled(self._alias_enabled.pop(key))
+        for key in tuple(self._overflow_actions):
+            if key not in needed:
+                action = self._overflow_actions.pop(key)
+                self.more_menu.removeAction(action)
+                action.deleteLater()
+        for key in self.shortcut_buttons:
+            if key in needed and key not in self._overflow_actions:
+                label = self._shortcut_labels[key]
+                if key == "ai_management" and self.more_actions:
+                    label = "AI配置（定位当前店铺）"
+                action = Action(label, self.more_menu)
+                action.setEnabled(self.shortcut_buttons[key].isEnabled())
+                action.triggered.connect(lambda checked=False, route=key: self.shortcut_buttons[route].click())
+                self.more_menu.addAction(action)
+                self._overflow_actions[key] = action
+            elif key in self._overflow_actions:
+                self._overflow_actions[key].setEnabled(self.shortcut_buttons[key].isEnabled())
+        self.more_button.setEnabled(self._tools_ready and bool(self.more_actions or self._overflow_actions))
+        self._sync_active_overflow()
+
+    def _sync_active_overflow(self):
+        section = self._active_section
+        button = self.shortcut_buttons.get(section)
+        if button is not None and button.isHidden():
+            description = "更多功能，当前页面：" + self._shortcut_labels[section]
+        else:
+            description = "更多功能"
+        self.more_button.setToolTip(description)
+        self.more_button.setAccessibleName(description)
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "more_menu", None) and event.type() == QEvent.Type.Hide:
+            QTimer.singleShot(0, self._sync_overflow_actions)
+        if (watched is getattr(getattr(self, "more_menu", None), "view", None)
+                and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)):
+            item = watched.currentItem()
+            for action in (*self.more_actions.values(), *self._overflow_actions.values()):
+                if action.property("item") is item and item is not None and action.isEnabled():
+                    self.more_menu.close()
+                    action.trigger()
+                    return True
+        if event.type() == QEvent.Type.EnabledChange:
+            for key, button in getattr(self, "shortcut_buttons", {}).items():
+                if watched is button and key in getattr(self, "_overflow_actions", {}):
+                    self._overflow_actions[key].setEnabled(button.isEnabled())
+                    break
+                if watched is button and key in getattr(self, "_alias_enabled", {}):
+                    self._menu_aliases[key].setEnabled(self._alias_enabled[key] and button.isEnabled())
+                    break
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "more_button") or not hasattr(self, "_user_widget"):
+            return
+        # Keep window controls and the real product identity visible. Reduce
+        # spacing only when the menu itself would not fit, then move the
+        # rightmost shortcuts into the existing menu as width shrinks.
+        controls = self.hBoxLayout.itemAt(self.hBoxLayout.count() - 1)
+        controls_width = controls.minimumSize().width() if controls is not None else 138
+        # At exceptionally narrow window sizes preserve the logo, window
+        # controls and navigation before the decorative metadata labels.
+        self._version_label.setVisible(event.size().width() >= 700)
+        self._status_badge.setVisible(event.size().width() >= 700)
+        self._user_name.setVisible(event.size().width() >= 580)
+        self._user_widget.setVisible(event.size().width() >= 500)
+        logo_height = 24 if event.size().width() < 480 else 36
+        if self._brand_logo.height() != logo_height:
+            self._brand_logo.setFixedHeight(logo_height)
+            self._brand_logo.setPixmap(self._brand_logo_pixmaps[logo_height])
+        self._brand_widget.layout().invalidate()
+        self._user_widget.layout().invalidate()
+        brand_width = self._brand_widget.minimumSizeHint().width()
+        user_width = self._user_widget.minimumSizeHint().width() if not self._user_widget.isHidden() else 0
+        more_width = max(self.more_button.minimumWidth(), self.more_button.sizeHint().width())
+        wide_fixed = 20 + 20 * 4 + brand_width + user_width + controls_width
+        compact = event.size().width() < wide_fixed + more_width
+        margin, spacing = (12, 8) if compact else (20, 20)
+        self.hBoxLayout.setContentsMargins(margin, 0, 0, 0)
+        self.hBoxLayout.setSpacing(spacing)
+        fixed = margin + spacing * 4 + brand_width + user_width + controls_width
+        budget = event.size().width() - fixed - more_width
+        visible = set()
+        for key, button in self.shortcut_buttons.items():
+            required = max(button.minimumWidth(), button.sizeHint().width()) + 8
+            if budget < required:
+                break
+            visible.add(key)
+            budget -= required
+        if self.more_menu.isVisible() and any(
+            (key in visible) == button.isHidden()
+            for key, button in self.shortcut_buttons.items()
+        ):
+            # RoundMenu owns a QListWidget; editing its rows while open can
+            # leave stale items. Close it before moving shortcut entries.
+            self.more_menu.close()
+            self.more_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        for key, button in self.shortcut_buttons.items():
+            show = key in visible
+            if not show and not button.isHidden() and button.hasFocus():
+                self.more_button.setFocus(Qt.FocusReason.OtherFocusReason)
+            button.setVisible(show)
+        self._sync_overflow_actions()
 
     def set_active_section(self, section):
         """Reflect the selected page without emitting clicks or changing routes."""
+        self._active_section = section
         for key, button in self.shortcut_buttons.items():
             active = key == section
             if button.property("shellActive") != active:
@@ -288,6 +452,7 @@ class VutideTitleBar(FluentTitleBar):
                 button.style().unpolish(button)
                 button.style().polish(button)
                 button.update()
+        self._sync_active_overflow()
 
 
 class MainWindow(FluentWindow):
@@ -546,7 +711,9 @@ class MainWindow(FluentWindow):
             if view is not None:
                 item = self.addSubInterface(view, solid_nav_icon(icon), label, NavigationItemPosition.SCROLL)
                 item.setToolTip(tooltip)
-                menu_entries.append((view.objectName(), label, lambda page=view: self.switchTo(page)))
+                alias = "help" if view is self.reception_help_view else None
+                callback = (lambda: self.open_tool("help")) if alias else (lambda page=view: self.switchTo(page))
+                menu_entries.append((view.objectName(), label, callback, alias))
         # Register these after reception so they cannot become the startup page.
         # Internal callers can still open them without exposing old menu items.
         for page in (self.customer_workspace_view, self.review_recovery_view,
@@ -559,8 +726,8 @@ class MainWindow(FluentWindow):
         )
 
         menu_entries.extend([
-            (self.settingInterface.objectName(), "设置", lambda: self.open_tool("settings")),
-            ("contact_us", "联系我们", lambda: self.showQRCode()),
+            (self.settingInterface.objectName(), "设置", lambda: self.open_tool("settings"), "settings"),
+            ("contact_us", "联系我们", lambda: self.open_tool("contact"), "contact"),
         ])
         self.titleBar.set_menu_entries(menu_entries)
         mount_sidebar = getattr(reception, "mount_shared_shop_sidebar", None)
