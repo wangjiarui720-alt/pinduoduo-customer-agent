@@ -797,6 +797,7 @@ class KnowledgeUI(QWidget):
         self._last_cs_tags: tuple = ()
         self._cs_drafts = []
         self._cs_draft_viewers = WeakSet()
+        self._case_read_notice = None
 
         self._init_ui()
         self._load_shops()
@@ -916,6 +917,7 @@ class KnowledgeUI(QWidget):
         return identity
 
     def _clear_shop_view(self):
+        self._close_case_read_notice()
         self._shop_view_epoch += 1
         self._product_search_timer.stop()
         self._cs_search_timer.stop()
@@ -956,6 +958,7 @@ class KnowledgeUI(QWidget):
         self.shop_combo.clear()
         self._shop_cache.clear()
         if not shops:
+            self._close_case_read_notice()
             self._shop_view_epoch += 1
             self.shop_combo.addItem("请先在账号管理添加店铺")
             self.shop_combo.setItemData(0, None)
@@ -1826,6 +1829,7 @@ class KnowledgeUI(QWidget):
             return
         if not current():
             return
+        self._close_case_read_notice()
         self.cs_table.empty_hint.setText(self._cs_empty_default)
         self.cs_retry_btn.hide()
 
@@ -2606,16 +2610,41 @@ class KnowledgeUI(QWidget):
         """标签筛选变化"""
         self._refresh_cs_table()
 
+    def _forget_case_read_notice(self, token):
+        notice = self._case_read_notice
+        if notice is not None and notice[1] is token:
+            self._case_read_notice = None
+
+    def _close_case_read_notice(self):
+        notice, self._case_read_notice = self._case_read_notice, None
+        if notice is not None:
+            try:
+                notice[2].close()
+            except RuntimeError:
+                # A Qt-owned notification may already have been destroyed.
+                pass
+
     def _show_message(self, level: str, content: str):
         """显示消息条"""
+        is_case_read_error = level == 'error' and content == '案例读取失败，请刷新后重试'
+        if is_case_read_error:
+            key = (self.current_shop_id, self._current_shop_identity)
+            if self._case_read_notice is not None and self._case_read_notice[0] == key:
+                return
+            self._close_case_read_notice()
         method = getattr(InfoBar, level)
-        method(
+        notice = method(
             title="",
             content=content,
             orient=Qt.Orientation.Horizontal,
             position=InfoBarPosition.TOP,
             parent=self,
         )
+        if is_case_read_error and isinstance(notice, InfoBar):
+            token = object()
+            self._case_read_notice = (key, token, notice)
+            notice.closedSignal.connect(lambda: self._forget_case_read_notice(token))
+            notice.destroyed.connect(lambda _obj=None: self._forget_case_read_notice(token))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
