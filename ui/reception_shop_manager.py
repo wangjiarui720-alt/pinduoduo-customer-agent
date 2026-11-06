@@ -634,32 +634,18 @@ class ReceptionShopManagerUI(QFrame):
             switch_layout.setContentsMargins(8, 0, 8, 0)
             switch_layout.addWidget(check, 0, Qt.AlignmentFlag.AlignCenter)
             self.table.setCellWidget(row, col, box)
-        # Strategy tag: OneDesk shows blue "兜底" or gray "未选择" tags
-        has_strategy = bool(state.get("strategy_bound"))
-        strategy = QPushButton("兜底" if has_strategy else "未选择")
+        # This is a navigation entry, not evidence of a saved strategy.
+        strategy = QPushButton("查看策略")
         strategy.setCursor(Qt.CursorShape.PointingHandCursor)
-        if has_strategy:
-            strategy.setStyleSheet("""
-                QPushButton {
-                    background: #E6F4FF; color: #1677FF;
-                    border: 1px solid #91D5FF; border-radius: 4px;
-                    font-size: 12px; padding: 2px 10px;
-                }
-                QPushButton:hover { background: #BAE7FF; }
-            """)
-        else:
-            strategy.setStyleSheet("""
-                QPushButton {
-                    background: #F5F5F5; color: #8C8C8C;
-                    border: 1px solid #D9D9D9; border-radius: 4px;
-                    font-size: 12px; padding: 2px 10px;
-                }
-                QPushButton:hover { background: #E8E8E8; }
-            """)
+        strategy.setStyleSheet(_ROW_ACTION_STYLE + "\nQPushButton { font-size:12px; }")
         strategy.setMaximumWidth(80)
         strategy.setMinimumHeight(28)
         strategy.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        strategy.setToolTip("查看适用于该店铺的已保存规则；点击进入策略设置。")
+        strategy.setToolTip("进入策略设置查看；此入口不表示店铺已配置或未配置策略。")
+        identity = str(session.get("display_name") or "店铺")
+        if local_id is not None:
+            identity += f"（本地店铺 ID：{local_id}）"
+        strategy.setAccessibleName(f"查看策略：{identity}；配置状态未核验")
         strategy.clicked.connect(lambda _=False, sid=sid: self._select_and_act(sid, "strategy"))
         strategy_box = QWidget()
         strategy_layout = QHBoxLayout(strategy_box)
