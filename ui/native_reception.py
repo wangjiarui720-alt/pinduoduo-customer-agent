@@ -5410,16 +5410,34 @@ class NativeReceptionUI(QFrame):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(10)
         title_row = QHBoxLayout()
+        title_row.setSpacing(0)
+        # Equal-sized side slots keep the heading centered within the panel.
+        title_row.addSpacing(30)
         title = QLabel("添加店铺", panel)
+        title.setObjectName("addShopSidebarTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setMinimumWidth(0)
         title.setStyleSheet("font-size:15px;font-weight:600;color:#1F3048;")
         title_row.addWidget(title, 1)
-        self.add_shop_sidebar_close = QPushButton("返回", panel)
+        self.add_shop_sidebar_close = QPushButton("×", panel)
+        self.add_shop_sidebar_close.setObjectName("addShopSidebarClose")
+        self.add_shop_sidebar_close.setFixedSize(30, 30)
+        self.add_shop_sidebar_close.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.add_shop_sidebar_close.setStyleSheet("""
+            QPushButton#addShopSidebarClose { background:transparent; border:1px solid transparent;
+                border-radius:5px; color:#8999AF; font-size:19px; padding:0; }
+            QPushButton#addShopSidebarClose:hover { background:#F2F5FA; color:#405678; }
+            QPushButton#addShopSidebarClose:focus { border:1px solid #3B6CFF; }
+            QPushButton#addShopSidebarClose:disabled { color:#C6CED9; }
+        """)
         self.add_shop_sidebar_close.setAccessibleName("返回店铺列表")
         self.add_shop_sidebar_close.setToolTip("返回店铺列表，不创建店铺")
         self.add_shop_sidebar_close.clicked.connect(self._close_add_shop_sidebar)
         title_row.addWidget(self.add_shop_sidebar_close)
         layout.addLayout(title_row)
         subtitle = QLabel("选择平台类型", panel)
+        subtitle.setObjectName("addShopSidebarSubtitle")
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         subtitle.setStyleSheet("font-size:13px;color:#52647D;")
         layout.addWidget(subtitle)
         self.add_shop_sidebar_note = QLineEdit(panel)

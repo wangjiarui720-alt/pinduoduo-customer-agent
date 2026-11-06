@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QPushButton, QScrollArea, QStackedWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea, QStackedWidget
 
 from core.embedded_sessions import EmbeddedSessionRegistry
 from ui.native_reception import NativeReceptionUI
@@ -57,6 +57,64 @@ class AddShopSidebarTests(unittest.TestCase):
             self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.shop_sidebar_list)
             create.assert_not_called()
         self.assertEqual(self.registry.path.read_bytes(), before)
+        self.assertEqual(self.ui.source_text.toPlainText(), "人工问题草稿")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
+
+    def test_add_heading_and_close_stay_centered_and_accessible(self):
+        for width, height in ((1100, 720), (650, 420)):
+            self.ui.resize(width, height)
+            self.ui._show_add_shop_sidebar()
+            self.app.processEvents()
+            panel = self.ui.add_shop_sidebar
+            title = panel.findChild(QLabel, "addShopSidebarTitle")
+            subtitle = panel.findChild(QLabel, "addShopSidebarSubtitle")
+            close = self.ui.add_shop_sidebar_close
+            self.assertIsNotNone(title)
+            self.assertIsNotNone(subtitle)
+            self.assertTrue(title.isVisible())
+            self.assertTrue(close.isVisible())
+            self.assertEqual(close.text(), "×")
+            self.assertEqual(close.accessibleName(), "返回店铺列表")
+            self.assertIn("不创建", close.toolTip())
+            self.assertTrue(title.alignment() & Qt.AlignmentFlag.AlignHCenter)
+            self.assertTrue(subtitle.alignment() & Qt.AlignmentFlag.AlignHCenter)
+            self.assertLessEqual(abs(title.geometry().center().x() - panel.rect().center().x()), 1)
+            self.assertLess(title.geometry().right(), close.geometry().left())
+            self.assertTrue(panel.rect().contains(close.geometry()))
+            self.ui._close_add_shop_sidebar()
+
+    def test_close_keyboard_returns_without_creating(self):
+        self.ui._show_add_shop_sidebar()
+        self.ui.add_shop_sidebar_note.setText("临时备注")
+        close = self.ui.add_shop_sidebar_close
+        close.setFocus()
+        self.app.processEvents()
+        self.assertTrue(close.hasFocus())
+        with patch.object(self.ui, "create_shop") as create:
+            QTest.keyClick(close, Qt.Key.Key_Space)
+            self.app.processEvents()
+            create.assert_not_called()
+        self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.shop_sidebar_list)
+        self.assertEqual(self.ui.current_session_id, self.old["session_id"])
+        self.assertEqual(self.ui.source_text.toPlainText(), "人工问题草稿")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
+
+    def test_close_is_disabled_and_cannot_reenter_during_creation(self):
+        self.ui._show_add_shop_sidebar()
+        close = self.ui.add_shop_sidebar_close
+        button = self.platform_button("抖音")
+        def create_once(platform, note):
+            self.assertFalse(close.isEnabled())
+            close.click()
+            self.ui._close_add_shop_sidebar()
+            self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.add_shop_sidebar)
+            button.click()
+            return {"session_id": "test-session", "platform": platform, "platform_name": "抖音"}
+        with patch.object(self.ui, "create_shop", side_effect=create_once) as create, \
+                patch.object(self.ui, "_remember_added_platform"):
+            button.click()
+        create.assert_called_once_with("douyin", "")
+        self.assertTrue(close.isEnabled())
         self.assertEqual(self.ui.source_text.toPlainText(), "人工问题草稿")
         self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
 
