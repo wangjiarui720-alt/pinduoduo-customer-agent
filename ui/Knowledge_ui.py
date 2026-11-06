@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QStyleOptionViewItem, QStyle, QStyleOptionButton, QStylePainter
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize
-from PyQt6.QtGui import QColor, QBrush, QIcon
+from PyQt6.QtGui import QColor, QBrush, QIcon, QPainter, QPen
 from qfluentwidgets import (
     PrimaryPushButton, PushButton,
     InfoBar, InfoBarPosition, TableWidget, SegmentedWidget,
@@ -42,6 +42,30 @@ logger = get_logger("KnowledgeUI")
 
 # 单店案例可达 500+ 条，一次性铺满表格会明显卡顿；超出的靠搜索定位。
 CS_TABLE_ROW_LIMIT = 500
+
+
+class ProductKnowledgeTable(TableWidget):
+    """Draw subtle horizontal separators without replacing the item delegates."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        row = self.rowAt(0)
+        if row < 0:
+            return
+
+        painter = QPainter(self.viewport())
+        painter.setPen(QPen(QColor("#E5EAF1"), 1))
+        viewport_height = self.viewport().height()
+        while row < self.rowCount():
+            if not self.isRowHidden(row):
+                top = self.rowViewportPosition(row)
+                if top >= viewport_height:
+                    break
+                bottom = top + self.rowHeight(row) - 1
+                if bottom >= 0:
+                    painter.drawLine(0, bottom, self.viewport().width() - 1, bottom)
+            row += 1
+        painter.end()
 
 
 class ProductActionIconButton(PushButton):
@@ -1122,7 +1146,7 @@ class KnowledgeUI(QWidget):
         layout.addLayout(progress_layout)
 
         # 产品表格
-        self.product_table = TableWidget()
+        self.product_table = ProductKnowledgeTable()
         self.product_table.setColumnCount(6)
         self.product_table.setHorizontalHeaderLabels(["商品ID", "商品名称", "价格", "同步时间", "内容状态", "操作"])
         self.product_table.setItemDelegateForColumn(4, ProductContentBadgeDelegate(self.product_table))
