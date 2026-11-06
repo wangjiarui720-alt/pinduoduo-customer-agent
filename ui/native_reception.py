@@ -1,9 +1,9 @@
 """Multi-shop shell around actual platform reception pages."""
 import time
 import os
-from PyQt6.QtCore import (QEvent, Qt, QTimer, QLockFile, QSize, QPoint, QSettings,
+from PyQt6.QtCore import (QEvent, Qt, QTimer, QLockFile, QSize, QPoint, QPointF, QRectF, QSettings,
     QSignalBlocker, pyqtSignal)
-from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont
+from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QPen
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget,
     QSplitter, QStackedWidget, QListWidget, QListWidgetItem, QLineEdit, QPushButton,
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QPlainTextEdit, QInputDialog, QTabBar, QSizePolicy,
@@ -53,6 +53,25 @@ class ReceptionDraftWorker(CancellableReceptionThread):
         except Exception:
             if not self.stop_requested:
                 self.failed.emit(self.session["session_id"], self.revision, "草稿生成失败，请检查 AI 配置后重试")
+
+
+class _ShopSearchEdit(QLineEdit):
+    """Store search with a DPI-independent, non-interactive search glyph."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setTextMargins(19, 0, 0, 0)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#999999"), 1.3, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        top = (self.height() - 14) / 2
+        painter.drawEllipse(QRectF(8, top + 1, 8, 8))
+        painter.drawLine(QPointF(15, top + 8), QPointF(18, top + 11))
+        painter.end()
 
 
 class _ReceptionStatusLabel(QLabel):
@@ -307,7 +326,13 @@ class NativeReceptionUI(QFrame):
         shop_layout.setSpacing(6)
         search_row = QHBoxLayout()
         search_row.setSpacing(6)
-        self.search = QLineEdit()
+        self.search = _ShopSearchEdit()
+        self.search.setObjectName("receptionShopSearch")
+        self.search.setStyleSheet(
+            "QLineEdit#receptionShopSearch { background:#F0F0F0; color:#213B58; "
+            "border:1px solid transparent; border-radius:6px; padding:0 6px; }"
+            "QLineEdit#receptionShopSearch:focus { border:1px solid #4E6EF2; }"
+        )
         self.search.setPlaceholderText("搜索店铺名称")
         self.search.setAccessibleName("搜索店铺")
         self.search.setMinimumWidth(0)

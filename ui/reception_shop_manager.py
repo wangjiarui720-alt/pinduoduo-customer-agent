@@ -125,6 +125,9 @@ class ReceptionShopManagerUI(QFrame):
         root = QVBoxLayout(self)
         from ui.reception_visual import apply_reception_palette
         apply_reception_palette(self)
+        # The reference shop-management canvas is white; the shared palette
+        # appends a gray frame rule, so override only this page after it.
+        self.setStyleSheet(self.styleSheet() + "\nQFrame#原生店铺管理 { background:#FFFFFF; }")
         # ShopManageControl BAML: filter margin 24,20,24,12; card padding 16,
         # radius 8; controls 13 logical pixels and minimum height 32.
         root.setContentsMargins(24, 20, 24, 20)
@@ -227,8 +230,8 @@ class ReceptionShopManagerUI(QFrame):
         # OneDesk-style light blue header
         self.table.horizontalHeader().setStyleSheet("""
             QHeaderView::section {
-                background-color: #F0F5FF;
-                color: #4E6EF2;
+                background-color: #EFF6FE;
+                color: #52647D;
                 padding: 8px 12px;
                 border: none;
                 border-bottom: 1px solid #E4ECFF;
