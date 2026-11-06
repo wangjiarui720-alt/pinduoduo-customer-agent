@@ -206,6 +206,19 @@ class _SetupHorizontalStrip(QScrollArea):
 class ReceptionShopSetupDialog(QDialog):
     STEPS = ("引导界面", "客服风格", "物流设置", "发货政策", "售后政策", "完成设置")
 
+    def reject(self):
+        # In the embedded workbench, "稍后再说" and Escape return to chat
+        # without destroying the unsaved form. The ordinary modal keeps the
+        # original reject behavior.
+        defer = getattr(self, "_embedded_defer_callback", None)
+        if callable(defer):
+            try:
+                defer()
+            except Exception:
+                self.status.setText("暂时无法返回聊天；当前填写内容仍保留。")
+            return
+        super().reject()
+
     def _available_screen_rect(self):
         screen = self.screen()
         return screen.availableGeometry() if screen else QRect()

@@ -553,11 +553,23 @@ class ReceptionShopSettingsUI(QFrame):
                             "label": f"{session.get('platform_name', session['platform'])} · {session['display_name']}\n官方店铺 ID：{session['shop_id']}"})
 
         def commit(selected):
+            epoch = self._selection_epoch
             self._stash()
             current_scopes = self._verified_scopes()
             if (not _context_allowed(context_guard) or self._load_failed or self._selected_scope != source or source not in current_scopes
                     or self._dirty(source) or not selected
                     or any(target not in expected or target not in current_scopes or self._dirty(target) for target in selected)):
+                return False
+            # The target checks above may synchronously reenter navigation or
+            # identity handling. Recheck the original context immediately
+            # before the existing service operation.
+            try:
+                latest_scopes = self._verified_scopes()
+            except Exception:
+                return False
+            if (not _context_allowed(context_guard) or self._load_failed
+                    or self._selected_scope != source or self._selection_epoch != epoch
+                    or source not in latest_scopes or any(target not in latest_scopes for target in selected)):
                 return False
             result = self.store.copy_basic_configuration(*source, selected, expected_source=saved_source,
                 expected_targets={target: expected[target] for target in selected})

@@ -812,7 +812,13 @@ class MainWindow(FluentWindow):
             # older request must not pull the user back to this page.
             if self._navigation_sequence != sequence:
                 return
-        return super().switchTo(interface)
+        result = super().switchTo(interface)
+        reception = getattr(self, "native_reception_view", None)
+        if interface is reception and reception is not None:
+            notify = getattr(reception, "_notify_embedded_shop_setup_context", None)
+            if callable(notify):
+                notify()
+        return result
 
     def _open_shop_setup_request(self, reception, request):
         """Open the existing setup wizard only for the requested verified shop."""
@@ -833,6 +839,13 @@ class MainWindow(FluentWindow):
                     or not isinstance(binding[9], str) or not binding[9]
                     or not callable(guard) or guard() is not True):
                 return failed()
+            existing = getattr(reception, "_embedded_shop_setup", None)
+            if existing:
+                if existing.get("sid") == sid:
+                    self.switchTo(reception)
+                    return reception._resume_embedded_shop_setup()
+                reception.status.setText("已有未完成的店铺基础设置，请先继续或取消。")
+                return False
             expected_scope = (binding[1], binding[8])
             if reception._shop_card_binding(reception.registry.get(sid)) != binding or guard() is not True:
                 return failed()
@@ -854,9 +867,71 @@ class MainWindow(FluentWindow):
                 return failed()
         except Exception:
             return failed()
+        lifecycle = {"armed": False, "dialog": None, "sequence": None, "page_epoch": None}
+
+        def active_context():
+            try:
+                if guard() is not True:
+                    return False
+                if not lifecycle["armed"]:
+                    return True
+                window_page = self.stackedWidget.currentWidget()
+                setup_page = reception.pages.currentWidget()
+                return (guard() is True
+                        and getattr(self, "_navigation_sequence", 0) == lifecycle["sequence"]
+                        and reception._embedded_page_epoch == lifecycle["page_epoch"]
+                        and window_page is reception and setup_page is lifecycle["dialog"])
+            except Exception:
+                return False
+
+        def rearm_context(sequence):
+            # An explicit return to the same unfinished form may resume it
+            # only if the original menu/shop and main-window scope survived.
+            try:
+                window_page = self.stackedWidget.currentWidget()
+                setup_page = reception.pages.currentWidget()
+                if (guard() is not True or window_page is not reception
+                        or setup_page is not lifecycle["dialog"]
+                        or getattr(self, "_navigation_sequence", 0) != sequence):
+                    return False
+                epoch = reception._embedded_page_epoch
+                if (guard() is not True or epoch != reception._embedded_page_epoch
+                        or getattr(self, "_navigation_sequence", 0) != sequence):
+                    return False
+                lifecycle["sequence"] = sequence
+                lifecycle["page_epoch"] = epoch
+                return True
+            except Exception:
+                return False
+
+        dialog = None
         try:
-            return view.open_setup_wizard(context_guard=guard) is True
+            dialog = view.build_setup_wizard(context_guard=active_context)
+            if active_context() is not True:
+                dialog.deleteLater()
+                return failed()
+            next_sequence = getattr(self, "_navigation_sequence", 0) + 1
+            self.switchTo(reception)
+            if (getattr(self, "_navigation_sequence", 0) != next_sequence
+                    or self.stackedWidget.currentWidget() is not reception
+                    or active_context() is not True):
+                dialog.deleteLater()
+                return failed()
+            lifecycle["dialog"] = dialog
+            lifecycle["sequence"] = next_sequence
+            if not reception._show_embedded_shop_setup(
+                    sid, dialog, active_context, rearm_context,
+                    lambda: getattr(self, "_navigation_sequence", 0)):
+                return failed()
+            lifecycle["page_epoch"] = reception._embedded_page_epoch
+            lifecycle["armed"] = True
+            if active_context() is not True:
+                reception._discard_embedded_shop_setup(force=True)
+                return failed()
+            return True
         except Exception:
+            if dialog is not None and getattr(reception, "_embedded_shop_setup", None) is None:
+                dialog.deleteLater()
             if self.stackedWidget.currentWidget() is view:
                 view.status_label.setText("基础设置操作结果未确认；请核对店铺配置。")
             return False
@@ -973,9 +1048,13 @@ class MainWindow(FluentWindow):
 
     def closeEvent(self, a0):
         """停止后台回复线程后再关闭主窗口，避免 QThread 残留导致闪退。"""
+        reception = getattr(self, "native_reception_view", None)
+        confirm_setup = getattr(reception, "_confirm_embedded_setup_close", None)
+        if callable(confirm_setup) and not confirm_setup():
+            a0.ignore()
+            return
         self._closing = True
         self._startup_timer.stop()
-        reception = getattr(self, "native_reception_view", None)
         if reception is not None:
             reception.pause_native_auto()
         if reception is not None and any(worker.isRunning() for worker in reception.workers):

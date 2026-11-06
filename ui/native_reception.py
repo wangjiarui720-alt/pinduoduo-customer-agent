@@ -7,7 +7,7 @@ from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QPen, QContextM
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget,
     QSplitter, QStackedWidget, QListWidget, QListWidgetItem, QLineEdit, QPushButton,
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QPlainTextEdit, QInputDialog, QTabBar, QSizePolicy,
-    QMenu, QStyle, QStyleOptionTab, QStylePainter, QWidgetAction, QScrollArea, QCheckBox, QGridLayout, QToolButton)
+    QMenu, QStyle, QStyleOptionTab, QStylePainter, QWidgetAction, QScrollArea, QCheckBox, QGridLayout, QToolButton, QMessageBox)
 from core.embedded_sessions import EmbeddedSessionRegistry, DEFAULT_PATH as EMBEDDED_SESSION_PATH
 from core.platform_catalog import PlatformCatalog
 from ui.reception_workers import CancellableReceptionThread
@@ -514,6 +514,12 @@ class NativeReceptionUI(QFrame):
         self.session_filter.tabBarClicked.connect(self._session_filter_clicked)
         self.session_filter.currentChanged.connect(self._session_filter_changed)
         shop_layout.addWidget(self.session_filter)
+        self._embedded_shop_setup = None
+        self.embedded_setup_resume = QPushButton("继续店铺基础设置", self.shop_sidebar_list)
+        self.embedded_setup_resume.setToolTip("继续查看未完成的店铺基础设置；切店后需重新核对身份。")
+        self.embedded_setup_resume.clicked.connect(self._resume_embedded_shop_setup)
+        self.embedded_setup_resume.hide()
+        shop_layout.addWidget(self.embedded_setup_resume)
         automation = QHBoxLayout()
         automation.setSpacing(6)
         automation.addWidget(self.auto_reply_button, 3)
@@ -668,6 +674,8 @@ class NativeReceptionUI(QFrame):
         self._build_add_shop_sidebar()
         splitter.addWidget(shops)
         self.pages = ReceptionPageStack()
+        self._embedded_page_epoch = 0
+        self.pages.currentChanged.connect(self._embedded_page_changed)
         self.shop_context_warning = QLabel(
             "店铺页面切换未完成，页面与草稿操作已暂停。请重新选择店铺；仍可通过店铺工具停止接待。", self)
         self.shop_context_warning.setObjectName("shopContextWarning")
@@ -3910,6 +3918,165 @@ class NativeReceptionUI(QFrame):
             pass
         return restored
 
+    def _embedded_page_changed(self, *_):
+        self._embedded_page_epoch += 1
+        self._sync_embedded_shop_setup()
+
+    def _show_embedded_shop_setup(self, sid, dialog, context_guard, rearm, resume_sequence):
+        """Host the existing wizard without replacing or reopening the chat page."""
+        if self._disposed or self._embedded_shop_setup is not None:
+            return False
+        previous = self.pages.currentWidget()
+        state = {"sid": sid, "dialog": dialog, "previous": previous, "guard": context_guard,
+                 "rearm": rearm, "resume_sequence": resume_sequence}
+        self._embedded_shop_setup = state
+        try:
+            dialog.setParent(self.pages, Qt.WindowType.Widget)
+            dialog.setMinimumSize(0, 0)
+            dialog.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+            dialog._embedded_defer_callback = lambda entry=state: self._defer_embedded_shop_setup(entry)
+            dialog.cancel_button.setToolTip("返回聊天并保留本次填写，可从侧栏继续。")
+            discard = QPushButton("放弃本次设置", dialog)
+            discard.setToolTip("放弃本次未保存的设置；已有修改时会先确认。")
+            discard.setMinimumHeight(40)
+            discard.clicked.connect(self._discard_embedded_shop_setup)
+            dialog.cancel_button.parentWidget().layout().insertWidget(1, discard)
+            state["discard_button"] = discard
+            dialog.finished.connect(lambda _result, entry=state: self._finish_embedded_shop_setup(entry))
+            self.pages.addWidget(dialog)
+            self.pages.setCurrentWidget(dialog)
+            dialog.show()
+            self._sync_embedded_shop_setup()
+            if self.pages.currentWidget() is not dialog:
+                raise RuntimeError("setup_page_changed")
+            return True
+        except Exception:
+            if self._embedded_shop_setup is state:
+                self._embedded_shop_setup = None
+            restore_previous = self.pages.currentWidget() is dialog
+            if self.pages.indexOf(dialog) >= 0:
+                self.pages.removeWidget(dialog)
+            if restore_previous and previous is not None and self.pages.indexOf(previous) >= 0:
+                self.pages.setCurrentWidget(previous)
+            dialog.deleteLater()
+            self._sync_embedded_shop_setup()
+            return False
+
+    def _defer_embedded_shop_setup(self, state):
+        if self._embedded_shop_setup is not state:
+            return
+        if self.pages.currentWidget() is state["dialog"]:
+            current = self.browsers.get(self.current_session_id)
+            fallback = current if current is not None and self.pages.indexOf(current) >= 0 else state["previous"]
+            self.pages.setCurrentWidget(fallback if fallback is not None and self.pages.indexOf(fallback) >= 0 else self.empty)
+        self._sync_embedded_shop_setup()
+
+    def _discard_embedded_shop_setup(self, *_args, force=False):
+        state = self._embedded_shop_setup
+        if not state:
+            return False
+        dialog = state["dialog"]
+        try:
+            dirty = dialog.values() != dialog.profile or dialog.style_combo.currentText() != dialog.initial_style
+        except Exception:
+            dirty = True
+        if (not force and dirty and QMessageBox.question(self, "放弃店铺设置",
+                "本次填写尚未保存，确定放弃吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes):
+            return False
+        dialog._embedded_defer_callback = None
+        dialog.reject()
+        return True
+
+    def _sync_embedded_shop_setup(self, *_):
+        state = getattr(self, "_embedded_shop_setup", None)
+        button = getattr(self, "embedded_setup_resume", None)
+        if button is None:
+            return
+        try:
+            visible = bool(state and self.pages.currentWidget() is not state["dialog"])
+            if state and not visible:
+                visible = state["guard"]() is not True
+            button.setText("继续店铺基础设置" if not state or self.pages.currentWidget() is not state["dialog"]
+                           else "重新核对并继续设置")
+            button.setVisible(visible)
+        except RuntimeError:
+            button.hide()
+
+    def _resume_embedded_shop_setup(self, *_):
+        state = self._embedded_shop_setup
+        if not state or self._disposed:
+            return False
+        dialog = state["dialog"]
+        try:
+            if self.pages.indexOf(dialog) < 0:
+                return False
+            sequence = state["resume_sequence"]()
+            self.pages.setCurrentWidget(dialog)
+            dialog.show()
+            state["rearm"](sequence)
+            if state["guard"]() is not True:
+                dialog.status.setText("店铺或页面状态已变化；填写内容仍保留，请复制所需内容后取消并重新打开。")
+            self._sync_embedded_shop_setup()
+            return True
+        except Exception:
+            return False
+
+    def _notify_embedded_shop_setup_context(self):
+        state = self._embedded_shop_setup
+        if not state:
+            return
+        try:
+            if self.pages.currentWidget() is state["dialog"] and state["guard"]() is not True:
+                state["dialog"].status.setText("店铺或页面状态已变化；填写内容仍保留，请先重新核对。")
+                self.embedded_setup_resume.setText("重新核对并继续设置")
+                self.embedded_setup_resume.show()
+        except Exception:
+            pass
+
+    def _finish_embedded_shop_setup(self, state):
+        if self._embedded_shop_setup is not state:
+            return
+        dialog = state["dialog"]
+        self._embedded_shop_setup = None
+        try:
+            if self.pages.currentWidget() is dialog:
+                current = self.browsers.get(self.current_session_id)
+                fallback = current if current is not None and self.pages.indexOf(current) >= 0 else state["previous"]
+                if fallback is not None and self.pages.indexOf(fallback) >= 0:
+                    self.pages.setCurrentWidget(fallback)
+                else:
+                    self.pages.setCurrentWidget(self.empty)
+            if self.pages.indexOf(dialog) >= 0:
+                self.pages.removeWidget(dialog)
+            dialog.deleteLater()
+        finally:
+            self._sync_embedded_shop_setup()
+
+    def _confirm_embedded_setup_close(self):
+        state = self._embedded_shop_setup
+        if not state:
+            return True
+        dialog = state["dialog"]
+        try:
+            signature = (dialog.values(), dialog.style_combo.currentText())
+            dirty = signature[0] != dialog.profile or signature[1] != dialog.initial_style
+        except Exception:
+            signature = None
+            dirty = True
+        if not dirty:
+            return True
+        if signature is not None and state.get("close_signature") == signature:
+            return True
+        approved = QMessageBox.question(self, "未保存的店铺设置",
+            "店铺基础设置还有未保存的内容，关闭软件会丢失这些内容。确定关闭吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes
+        if approved and signature is not None:
+            state["close_signature"] = signature
+        return approved
+
     def open_session(self, session_id):
         once = getattr(self, "_pilot_once", None)
         if once is not None and not (once._selecting and session_id == once.sid):
@@ -3927,6 +4094,9 @@ class NativeReceptionUI(QFrame):
             return
         if (session_id == self.current_session_id and session_id in self.browsers
                 and not getattr(self, "_shop_switch_faulted", False)):
+            state = self._embedded_shop_setup
+            if state and self.pages.currentWidget() is state["dialog"]:
+                self.pages.setCurrentWidget(self.browsers[session_id])
             return
         old = self.current_session_id
         if old != session_id:
@@ -5382,6 +5552,9 @@ class NativeReceptionUI(QFrame):
         return True
 
     def closeEvent(self, event):
+        if not self._confirm_embedded_setup_close():
+            event.ignore()
+            return
         self.pause_native_auto()
         if any(worker.isRunning() for worker in self.workers):
             event.ignore()

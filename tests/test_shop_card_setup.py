@@ -102,13 +102,24 @@ class ShopCardSetupTests(unittest.TestCase):
 
     def test_other_shop_opens_existing_wizard_and_cancel_preserves_drafts(self):
         menu = self.menu(self.b["session_id"])
-        with patch.object(ReceptionShopSetupDialog, "exec", autospec=True, return_value=0) as execute:
+        page = self.host.pages.currentWidget()
+        with patch.object(ReceptionShopSetupDialog, "exec", autospec=True) as execute:
             self.trigger(menu)
             self.trigger(menu)
-        self.assertEqual(execute.call_count, 1)
+        execute.assert_not_called()
+        state = self.host._embedded_shop_setup
+        self.assertIsInstance(state, dict)
+        self.assertEqual(state["sid"], self.b["session_id"])
+        dialog = state["dialog"]
+        self.assertIs(self.host.pages.currentWidget(), dialog)
         self.assertEqual(self.view._selected_scope, ("pinduoduo", "shop-B"))
         self.assertEqual(self.view._drafts[("douyin", "shop-A")]["instructions"], "A 店未保存配置")
         self.assertIsNone(getattr(self.host, "_pending_shop_setup_request", None))
+        dialog.reject()
+        self.app.processEvents()
+        self.assertIs(self.host.pages.currentWidget(), page)
+        self.assertIs(self.host._embedded_shop_setup["dialog"], dialog)
+        self.assertTrue(self.host._discard_embedded_shop_setup(force=True))
         self.assert_untouched()
 
     def test_original_settings_button_still_opens_wizard(self):
@@ -127,6 +138,7 @@ class ShopCardSetupTests(unittest.TestCase):
                 patch.object(ReceptionShopSetupDialog, "exec", autospec=True) as execute:
             self.trigger(menu)
         execute.assert_not_called()
+        self.assertIsNone(getattr(self.host, "_embedded_shop_setup", None))
         self.assert_untouched()
 
     def test_account_replacement_during_wizard_cannot_save_or_copy(self):
@@ -144,37 +156,30 @@ class ShopCardSetupTests(unittest.TestCase):
             except Exception as exc:
                 results.append(f"{type(exc).__name__}: {exc}")
             return 0
-        wizard = []
-        original_build = self.view.build_setup_wizard
-        def build(**kwargs):
-            dialog = original_build(**kwargs)
-            wizard.append(dialog)
-            return dialog
-        with patch.object(self.view, "build_setup_wizard", side_effect=build), \
-                patch.object(ReceptionShopSetupDialog, "exec", side_effect=lambda: run(wizard[0])):
-            self.trigger(menu)
+        self.trigger(menu)
+        dialog = self.host._embedded_shop_setup["dialog"]
+        run(dialog)
+        self.host._discard_embedded_shop_setup(force=True)
+        self.app.processEvents()
         self.assertEqual(results, [False, False], self.view.status_label.text())
         self.assert_untouched()
 
     def test_programmatic_shop_round_trip_during_wizard_cannot_save_or_copy(self):
         menu = self.menu(self.b["session_id"])
-        wizard, results = [], []
-        original_build = self.view.build_setup_wizard
-        def build(**kwargs):
-            dialog = original_build(**kwargs)
-            wizard.append(dialog)
-            return dialog
+        results = []
+        self.trigger(menu)
+        dialog = self.host._embedded_shop_setup["dialog"]
         def run():
             self.host.open_session(self.b["session_id"])
             self.host.open_session(self.a["session_id"])
             # open_session legitimately updates temporary last-opened metadata.
             self.before = self.registry.path.read_bytes()
-            results.append(wizard[0].save_callback(wizard[0].profile, wizard[0].initial_style))
-            results.append(wizard[0].copy_callback())
+            results.append(dialog.save_callback(dialog.profile, dialog.initial_style))
+            results.append(dialog.copy_callback())
             return 0
-        with patch.object(self.view, "build_setup_wizard", side_effect=build), \
-                patch.object(ReceptionShopSetupDialog, "exec", side_effect=run):
-            self.trigger(menu)
+        run()
+        self.host._discard_embedded_shop_setup(force=True)
+        self.app.processEvents()
         self.assertEqual(results, [False, False], self.view.status_label.text())
         self.assert_untouched()
 
@@ -194,15 +199,11 @@ class ShopCardSetupTests(unittest.TestCase):
                 results.append(dialog.save_callback(dialog.profile, dialog.initial_style))
             self.before = self.registry.path.read_bytes()
             return 0
-        wizard = []
-        original_build = self.view.build_setup_wizard
-        def build(**kwargs):
-            dialog = original_build(**kwargs)
-            wizard.append(dialog)
-            return dialog
-        with patch.object(self.view, "build_setup_wizard", side_effect=build), \
-                patch.object(ReceptionShopSetupDialog, "exec", side_effect=lambda: run(wizard[0])):
-            self.trigger(menu)
+        self.trigger(menu)
+        dialog = self.host._embedded_shop_setup["dialog"]
+        run(dialog)
+        self.host._discard_embedded_shop_setup(force=True)
+        self.app.processEvents()
         self.assertEqual(results, [False], self.view.status_label.text())
         self.assert_untouched()
 
@@ -216,13 +217,8 @@ class ShopCardSetupTests(unittest.TestCase):
         self.before = self.registry.path.read_bytes()
         before_store = self.store.path.read_bytes()
         menu = self.menu(self.b["session_id"])
-        wizard, copy_dialog, results = [], [], []
-        original_wizard = self.view.build_setup_wizard
+        copy_dialog, results = [], []
         original_copy = self.view.build_basic_copy_dialog
-        def build_wizard(**kwargs):
-            dialog = original_wizard(**kwargs)
-            wizard.append(dialog)
-            return dialog
         def build_copy(**kwargs):
             dialog = original_copy(**kwargs)
             copy_dialog.append(dialog)
@@ -238,11 +234,13 @@ class ShopCardSetupTests(unittest.TestCase):
                 self.host.open_session(self.a["session_id"])
             results.append(copy_dialog[0].copy_callback([("douyin", "shop-C")]))
             return 0
-        with patch.object(self.view, "build_setup_wizard", side_effect=build_wizard), \
-                patch.object(self.view, "build_basic_copy_dialog", side_effect=build_copy), \
-                patch.object(ReceptionShopSetupDialog, "exec", side_effect=lambda: wizard[0].copy_callback()), \
+        self.trigger(menu)
+        dialog = self.host._embedded_shop_setup["dialog"]
+        with patch.object(self.view, "build_basic_copy_dialog", side_effect=build_copy), \
                 patch.object(ReceptionShopCopyDialog, "exec", side_effect=run_copy):
-            self.trigger(menu)
+            dialog.copy_callback()
+        self.host._discard_embedded_shop_setup(force=True)
+        self.app.processEvents()
         self.assertEqual(results, [False], self.view.status_label.text())
         self.assertEqual(self.store.path.read_bytes(), before_store)
         self.assertEqual(self.host.current_session_id, self.a["session_id"])
@@ -260,6 +258,7 @@ class ShopCardSetupTests(unittest.TestCase):
                 patch.object(ReceptionShopSetupDialog, "exec", autospec=True) as execute:
             self.trigger(menu)
         execute.assert_not_called()
+        self.assertIsNone(getattr(self.host, "_embedded_shop_setup", None))
         self.assertEqual(self.view._selected_scope, ("douyin", "shop-A"))
         self.assert_untouched()
 
@@ -274,6 +273,7 @@ class ShopCardSetupTests(unittest.TestCase):
                 patch.object(ReceptionShopSetupDialog, "exec", autospec=True) as execute:
             self.trigger(menu)
         execute.assert_not_called()
+        self.assertIsNone(getattr(self.host, "_embedded_shop_setup", None))
         self.assert_untouched()
 
     def test_nested_navigation_during_selection_does_not_open(self):
@@ -287,6 +287,7 @@ class ShopCardSetupTests(unittest.TestCase):
                 patch.object(ReceptionShopSetupDialog, "exec", autospec=True) as execute:
             self.trigger(menu)
         execute.assert_not_called()
+        self.assertIsNone(getattr(self.host, "_embedded_shop_setup", None))
         self.assertIs(self.window.stackedWidget.currentWidget(), self.host)
         self.assert_untouched()
 
