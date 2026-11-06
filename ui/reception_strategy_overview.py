@@ -38,6 +38,18 @@ class _StrategyTable(QTableWidget):
         self.setAccessibleDescription('使用方向键或 Tab 移动到启用列，按空格切换当前策略。')
         self.currentCellChanged.connect(self._current_cell_changed)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Keep short labels compact and devote the remaining space to replies,
+        # matching the reference layout. Narrow views scroll horizontally
+        # instead of compressing the message and operation columns.
+        extra = max(0, self.viewport().width() - 860)
+        name_extra = extra // 10
+        condition_extra = extra // 10
+        self.setColumnWidth(0, 160 + name_extra)
+        self.setColumnWidth(2, 200 + condition_extra)
+        self.setColumnWidth(3, 300 + extra - name_extra - condition_extra)
+
     def _mark_enabled_cell(self, row, active):
         cell = self.cellWidget(row, 1) if row >= 0 else None
         checkbox = cell.findChild(_StrategyCheckBox) if cell else None
@@ -97,10 +109,10 @@ class ReceptionStrategyOverview(QWidget):
         header = self.table.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setMinimumSectionSize(66)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(1, 68)
         self.table.setColumnWidth(4, 132)

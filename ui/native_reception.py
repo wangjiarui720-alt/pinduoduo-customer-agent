@@ -1,13 +1,13 @@
 """Multi-shop shell around actual platform reception pages."""
 import time
 import os
-from PyQt6.QtCore import (QEvent, Qt, QTimer, QLockFile, QSize, QPoint, QPointF, QRectF, QSettings,
+from PyQt6.QtCore import (QEvent, Qt, QTimer, QLockFile, QSize, QPoint, QPointF, QRect, QRectF, QSettings,
     QSignalBlocker, pyqtSignal)
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QPen
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget,
     QSplitter, QStackedWidget, QListWidget, QListWidgetItem, QLineEdit, QPushButton,
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QPlainTextEdit, QInputDialog, QTabBar, QSizePolicy,
-    QMenu, QStyle, QWidgetAction, QScrollArea, QCheckBox, QGridLayout, QToolButton)
+    QMenu, QStyle, QStyleOptionTab, QStylePainter, QWidgetAction, QScrollArea, QCheckBox, QGridLayout, QToolButton)
 from core.embedded_sessions import EmbeddedSessionRegistry, DEFAULT_PATH as EMBEDDED_SESSION_PATH
 from core.platform_catalog import PlatformCatalog
 from ui.reception_workers import CancellableReceptionThread
@@ -72,6 +72,73 @@ class _ShopSearchEdit(QLineEdit):
         painter.drawEllipse(QRectF(8, top + 1, 8, 8))
         painter.drawLine(QPointF(15, top + 8), QPointF(18, top + 11))
         painter.end()
+
+
+class _SessionFilterTabs(QTabBar):
+    """Paint compact counts without changing tab text or selection behavior."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._counts = {}
+
+    def set_count(self, index, count):
+        self._counts[index] = count
+        # Even when zero is hidden visually or a large count is shortened,
+        # assistive technology must receive the unabridged tab text.
+        self.setAccessibleTabName(index, self.tabText(index))
+        self.update(self.tabRect(index))
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        for index in range(self.count()):
+            option = QStyleOptionTab()
+            self.initStyleOption(option, index)
+            painter.drawControl(QStyle.ControlElement.CE_TabBarTabShape, option)
+            text = option.text.rsplit(" ", 1)[0]
+            count = self._counts.get(index, 0)
+            badge = ("99+" if count > 99 else str(count)) if count > 0 else ""
+            badge_font = QFont(self.font())
+            badge_font.setPixelSize(10)
+            badge_font.setBold(True)
+            badge_width = max(14, self.fontMetrics().horizontalAdvance(badge) + 4) if badge else 0
+            text_width = self.fontMetrics().horizontalAdvance(text)
+            # The tab's stylesheet can render its label with a different
+            # font from QTabBar.fontMetrics(); keep enough visual separation
+            # for that difference rather than touching the final glyph.
+            spacing = 10 if badge else 0
+            content_width = text_width + spacing + badge_width
+            left = option.rect.center().x() - content_width // 2
+            # QStyleSheetStyle can ignore a modified tab-label rect and paint
+            # the original centered label over the badge. Draw only the label
+            # in the measured text rect; the native style still paints the
+            # full selected/hover shape above.
+            painter.save()
+            painter.setFont(self.font())
+            label_color = ("#B0B8C1" if not self.isEnabled() else
+                           "#4E6EF2" if index == self.currentIndex() else "#7F8C8D")
+            painter.setPen(QColor(label_color))
+            painter.drawText(QRect(left, option.rect.top(), text_width, option.rect.height()),
+                             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+            painter.restore()
+            if badge:
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#8493A4" if self.tabData(index) == "pending" else "#35BC78"))
+                rect = QRectF(left + text_width + spacing, option.rect.center().y() - 11, badge_width, 14)
+                painter.drawRoundedRect(rect, 7, 7)
+                painter.setPen(QColor("#FFFFFF"))
+                painter.setFont(badge_font)
+                painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), badge)
+                painter.restore()
+            if self.hasFocus() and index == self.currentIndex():
+                # The stylesheet-selected underline conveys selection, not
+                # keyboard focus. Keep a separate focus outline above it.
+                painter.save()
+                painter.setPen(QPen(QColor("#315FCE"), 1, Qt.PenStyle.DotLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(option.rect.adjusted(3, 2, -3, -4))
+                painter.restore()
 
 
 class _ReceptionStatusLabel(QLabel):
@@ -384,7 +451,7 @@ class NativeReceptionUI(QFrame):
         # 平台少的时候这行是纯噪声，多于两个平台才出现。
         self.platform_filter.setVisible(len(self.registry.platforms()) > 2)
         shop_layout.addWidget(self.platform_filter)
-        self.session_filter = QTabBar()
+        self.session_filter = _SessionFilterTabs()
         self.session_filter.setExpanding(True)
         self.session_filter.setDrawBase(False)
         self._session_filters = (("duty", "值班中"),
@@ -3010,7 +3077,9 @@ class NativeReceptionUI(QFrame):
             sessions = self.registry.list_sessions(platform=self.platform_filter.currentData() or None, query=self.search.text())
             flags = {session["session_id"]: self._session_flags(session) for session in sessions}
             for index, (key, label) in enumerate(self._session_filters):
-                self.session_filter.setTabText(index, f"{label} {sum(row[key] for row in flags.values())}")
+                count = sum(row[key] for row in flags.values())
+                self.session_filter.setTabText(index, f"{label} {count}")
+                self.session_filter.set_count(index, count)
             # Avoid a blank initial list when all shops have finished login.
             # Once the operator has chosen a tab, background changes never
             # replace that choice (even if it currently has no rows).
@@ -3176,13 +3245,24 @@ class NativeReceptionUI(QFrame):
                                           ai_preference, reception_state) if part)
                     item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
                     item.setToolTip(accessible_text)
+                    # Keep the actionable step visible in the narrow sidebar;
+                    # status_text itself remains unchanged for accessibility
+                    # and hover, including any unverified-send warning.
+                    compact_status = status_text.removeprefix("本店未运行 · ")
+                    if warning:
+                        if state == "ready" and route == "login":
+                            compact_status = ("接待页待登录" if is_verified
+                                              and session["platform"] == "pinduoduo"
+                                              else "待扫码登录")
+                        else:
+                            compact_status = "请检查平台待回复"
                     card = _ShopCard(
                         self._shop_icon(session["platform"]),
                         session["display_name"],
                         is_verified,
                         status_text,
                         is_duty,
-                        status_display_text=status_text.removeprefix("本店未运行 · "),
+                        status_display_text=compact_status,
                         observing=observing,
                         ai_enabled=bool(session.get("ai_enabled")),
                         reception_state=reception_state,
