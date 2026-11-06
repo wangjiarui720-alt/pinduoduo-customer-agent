@@ -61,6 +61,9 @@ class KnowledgeTabScrollArea(QScrollArea):
         self._layout_timer.setSingleShot(True)
         self._layout_timer.timeout.connect(self._sync_layout)
         self.pivot.currentItemChanged.connect(self._schedule_layout)
+        # Prevent the layout from stretching the strip before the deferred
+        # width-dependent scrollbar calculation runs on first show.
+        self.setFixedHeight(self.pivot.minimumSizeHint().height())
 
     def _schedule_layout(self, *_args):
         self._layout_timer.start(0)
