@@ -1,22 +1,51 @@
 """Explicit multi-shop selection and overwrite review for six-step settings."""
-from PyQt6.QtCore import Qt, QSignalBlocker
+from PyQt6.QtCore import Qt, QSignalBlocker, QRect, QTimer, QEvent
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
-                            QListWidget, QListWidgetItem, QPushButton, QScrollArea, QFrame, QSizePolicy)
+                            QListWidget, QListWidgetItem, QPushButton, QScrollArea, QFrame, QSizePolicy, QWidget)
 
 from ui.reception_visual import apply_reception_palette
-from ui.reception_shop_setup import _PlainWrapLabel
+from ui.reception_shop_setup import _PlainWrapLabel, _SetupHorizontalStrip
+
+
+class _CopyReadableLabel(_PlainWrapLabel):
+    """Leave a small glyph overhang margin for wrapped shop identity and warnings."""
+
+    def __init__(self, text, parent=None):
+        super().__init__(text, parent)
+        self.setContentsMargins(0, 0, 8, 0)
+
+    def heightForWidth(self, width):
+        margins = self.contentsMargins()
+        text_width = max(1, width - margins.left() - margins.right())
+        return super().heightForWidth(text_width) + margins.top() + margins.bottom()
 
 
 class ReceptionShopCopyDialog(QDialog):
+    def _available_screen_rect(self):
+        screen = self.screen()
+        return screen.availableGeometry() if screen else QRect()
+
     def __init__(self, source_label, targets, copy_callback, parent=None):
         super().__init__(parent)
         self.copy_callback = copy_callback
         self._completed = False
         self.setWindowTitle("复制基础配置")
         self.setObjectName("shopCopyDialog")
-        self.resize(640, 560)
-        self.setMinimumSize(500, 420)
+        available = self._available_screen_rect()
+        if available.isValid():
+            # Leave room for native window decorations while retaining the
+            # existing desktop dimensions whenever the screen can fit them.
+            width = max(1, available.width() - 32)
+            height = max(1, available.height() - 48)
+            self.setMinimumSize(min(500, width), min(420, height))
+            self.resize(min(640, width), min(560, height))
+            if width < 640 or height < 560:
+                self.move(available.x() + (available.width() - self.width()) // 2,
+                          available.y() + (available.height() - self.height()) // 2)
+        else:
+            self.setMinimumSize(500, 420)
+            self.resize(640, 560)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         palette = self.palette()
@@ -26,16 +55,31 @@ class ReceptionShopCopyDialog(QDialog):
         apply_reception_palette(self)
         self.setStyleSheet(self.styleSheet() + """
             QDialog#shopCopyDialog {background:#F5F7FA;}
+            QScrollArea#copy-body-scroll, QWidget#copy-body-content {background:#F5F7FA;border:0;}
+            QScrollArea#copy-footer-scroll, QWidget#copy-footer-content {background:transparent;border:0;}
             QLabel {color:#2C3E50;background:transparent;font-size:14px;}
             QListWidget::item {padding:12px;}
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
+        self.body_scroll = QScrollArea(self)
+        self.body_scroll.setObjectName('copy-body-scroll')
+        self.body_scroll.setAccessibleName('复制配置审阅内容，可滚动')
+        self.body_scroll.setWidgetResizable(True)
+        self.body_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.body_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        body = QWidget()
+        body.setObjectName('copy-body-content')
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(12)
+        self.body_scroll.setWidget(body)
+        layout.addWidget(self.body_scroll, 1)
         heading = QLabel("复制基础配置")
         heading.setStyleSheet("font-size:20px;font-weight:600;color:#2C3E50")
-        layout.addWidget(heading)
-        source = _PlainWrapLabel("复制来源：" + source_label)
+        body_layout.addWidget(heading)
+        source = _CopyReadableLabel("复制来源：" + source_label)
         source.setObjectName("copy-source-label")
         source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         source.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -47,13 +91,13 @@ class ReceptionShopCopyDialog(QDialog):
         source_scroll.setMinimumHeight(40)
         source_scroll.setMaximumHeight(80)
         source_scroll.setWidget(source)
-        layout.addWidget(source_scroll)
-        notice = QLabel("将覆盖所选店铺的客服风格、物流、发货与售后政策，源配置中的“未配置”项也会覆盖。\n保留目标店的商品知识、知识来源、商家指令和回复前缀；不复制账号或登录资料。受影响店铺按原配置更新流程暂停接待，请核对后重新启用。")
-        notice.setWordWrap(True)
-        layout.addWidget(notice)
+        body_layout.addWidget(source_scroll)
+        notice = _CopyReadableLabel("将覆盖所选店铺的客服风格、物流、发货与售后政策，源配置中的“未配置”项也会覆盖。\n保留目标店的商品知识、知识来源、商家指令和回复前缀；不复制账号或登录资料。受影响店铺按原配置更新流程暂停接待，请核对后重新启用。")
+        notice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        body_layout.addWidget(notice)
         self.select_all = QCheckBox("全选 / 取消全选")
         self.select_all.clicked.connect(self._select_all)
-        layout.addWidget(self.select_all)
+        body_layout.addWidget(self.select_all)
         self.targets = QListWidget()
         self.targets.setAccessibleName("选择需要覆盖基础配置的店铺")
         for target in targets:
@@ -67,21 +111,58 @@ class ReceptionShopCopyDialog(QDialog):
             if target.get("blocked"):
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
             self.targets.addItem(item)
-        layout.addWidget(self.targets, 1)
+        self.targets.setMinimumHeight(80)
+        body_layout.addWidget(self.targets, 1)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        buttons = QHBoxLayout()
+        footer_content = QWidget()
+        footer_content.setObjectName('copy-footer-content')
+        buttons = QHBoxLayout(footer_content)
+        buttons.setContentsMargins(0, 0, 0, 0)
         buttons.addStretch(1)
-        cancel = QPushButton("取消")
-        cancel.clicked.connect(self.reject)
+        self.cancel_button = QPushButton("取消")
+        self.cancel_button.setMinimumHeight(32)
+        self.cancel_button.clicked.connect(self.reject)
         self.confirm = QPushButton("确认覆盖并复制")
+        self.confirm.setMinimumHeight(32)
         self.confirm.clicked.connect(self.copy)
-        buttons.addWidget(cancel)
+        buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.confirm)
-        layout.addLayout(buttons)
+        self.footer_scroll = _SetupHorizontalStrip(footer_content, 40, 'copy-footer-scroll', self)
+        self.footer_scroll.setAccessibleName('复制操作，可水平滚动')
+        self.footer_scroll.horizontalScrollBar().rangeChanged.connect(self._ensure_focused_action_visible)
+        layout.addWidget(self.footer_scroll)
+        self._footer_layout_timer = QTimer(self)
+        self._footer_layout_timer.setSingleShot(True)
+        self._footer_layout_timer.timeout.connect(self._sync_footer_width)
+        for button in (self.cancel_button, self.confirm):
+            button.installEventFilter(self)
         self.targets.itemChanged.connect(self._update)
         self._update()
+
+    def eventFilter(self, watched, event):
+        if (watched in (getattr(self, 'cancel_button', None), getattr(self, 'confirm', None))
+                and event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange)):
+            self._footer_layout_timer.start(0)
+        return super().eventFilter(watched, event)
+
+    def _sync_footer_width(self):
+        content = self.footer_scroll.widget()
+        row = content.layout()
+        content.setMinimumWidth(0)
+        row.invalidate()
+        content.setMinimumWidth(row.minimumSize().width())
+        self._ensure_focused_action_visible()
+
+    def _ensure_focused_action_visible(self, *_):
+        # The selected-count suffix can widen the confirmation button after
+        # focus arrives. Keep that focused action reachable once Qt updates
+        # the scroll range, without changing selection or invoking a callback.
+        for button in (self.cancel_button, self.confirm):
+            if button.hasFocus():
+                self.footer_scroll.ensureWidgetVisible(button, 0, 0)
+                break
 
     def selected_scopes(self):
         return [self.targets.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.targets.count())
@@ -105,6 +186,7 @@ class ReceptionShopCopyDialog(QDialog):
         self.select_all.setEnabled(count > 0)
         self.confirm.setEnabled(selected > 0)
         self.confirm.setText(f"确认覆盖并复制（{selected}）" if selected else "确认覆盖并复制")
+        self._footer_layout_timer.start(0)
         self.status.setText(f"已选择 {selected} 家目标店铺。" if count else "暂无可复制的目标店铺；请先核验其他店铺并处理未保存草稿。")
 
     def copy(self):
