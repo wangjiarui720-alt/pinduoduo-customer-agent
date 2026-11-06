@@ -208,6 +208,20 @@ class AssetPageSafetyTests(unittest.TestCase):
             with patch("ui.chat_learning_ui.QMessageBox.warning") as notice:
                 widget.learn_from_records()
                 notice.assert_called_once()
+                self.assertIn("无法确认聊天记录对应的唯一店铺", notice.call_args.args[2])
+                self.assertIn("暂未写入知识库", notice.call_args.args[2])
+                self.assertNotIn("账号管理", notice.call_args.args[2])
+        knowledge.batch_import_customer_service.assert_not_called()
+        records.mark_learned.assert_not_called()
+
+    def test_manual_shop_lookup_failure_warns_without_writing(self):
+        widget, records, knowledge = self.learning()
+        knowledge.get_session.side_effect = RuntimeError("synthetic database error")
+        with patch("ui.chat_learning_ui.QMessageBox.warning") as notice:
+            widget.learn_from_records()
+            notice.assert_called_once()
+            self.assertIn("无法确认聊天记录对应的唯一店铺", notice.call_args.args[2])
+            self.assertIn("暂未写入知识库", notice.call_args.args[2])
         knowledge.batch_import_customer_service.assert_not_called()
         records.mark_learned.assert_not_called()
 

@@ -869,6 +869,13 @@ class KnowledgeUI(QWidget):
 
         main_layout.addLayout(shop_bar)
 
+        self.shop_empty_hint = QLabel("请检查店铺接入；如尚未添加，可通过左侧＋扫码登录", self)
+        self.shop_empty_hint.setObjectName("knowledge-shop-empty-hint")
+        self.shop_empty_hint.setWordWrap(True)
+        self.shop_empty_hint.setStyleSheet("color: #586B89; font-size: 12px;")
+        self.shop_empty_hint.hide()
+        main_layout.addWidget(self.shop_empty_hint)
+
         # SegmentedWidget 标签切换
         self.pivot = SegmentedWidget(self)
         self.pivot.setMaximumWidth(520)
@@ -985,6 +992,14 @@ class KnowledgeUI(QWidget):
             shops = self.knowledge_service.get_all_shops()
             identities = self._identity_map(shops)
         except Exception:
+            self.shop_empty_hint.hide()
+            if self.shop_combo.count() == 0:
+                with QSignalBlocker(self.shop_combo):
+                    self.shop_combo.addItem("店铺读取失败")
+                    self.shop_combo.setItemData(0, None)
+            elif (self.shop_combo.count() == 1 and self.shop_combo.itemData(0) is None
+                    and self.shop_combo.itemText(0) == "暂无可用店铺"):
+                self.shop_combo.setItemText(0, "店铺读取失败")
             self._shop_identities = {}
             self._current_shop_identity = None
             self._invalidate_cs_draft_viewers()
@@ -1002,8 +1017,9 @@ class KnowledgeUI(QWidget):
         if not shops:
             self._close_case_read_notice()
             self._shop_view_epoch += 1
-            self.shop_combo.addItem("请先在账号管理添加店铺")
+            self.shop_combo.addItem("暂无可用店铺")
             self.shop_combo.setItemData(0, None)
+            self.shop_empty_hint.show()
             del blocker
             self.current_shop_id = None
             self._current_shop_identity = None
@@ -1031,6 +1047,7 @@ class KnowledgeUI(QWidget):
             self._sync_cs_draft_button()
             return
 
+        self.shop_empty_hint.hide()
         selected_index = 0
         for i, shop in enumerate(shops):
             self.shop_combo.addItem(shop.shop_name)

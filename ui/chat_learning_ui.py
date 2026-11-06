@@ -303,7 +303,7 @@ class ChatLearningUI(QFrame):
                 return
             shop = self._find_shop_by_platform_id(self.current_shop_key)
             if not shop:
-                QMessageBox.warning(self, "提示", "未找到唯一对应的店铺，请先核对账号管理中的店铺关联。")
+                QMessageBox.warning(self, "提示", "无法确认聊天记录对应的唯一店铺，暂未写入知识库。请核对店铺信息；问题持续请联系客服。")
                 return
             rows = []
             for pair in pairs:
