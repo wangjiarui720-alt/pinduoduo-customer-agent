@@ -74,6 +74,71 @@ class _ShopSearchEdit(QLineEdit):
         painter.end()
 
 
+class _WorkspaceTitleLabel(QLabel):
+    """Keep a readable compact heading while exposing its complete text."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._full_text = ''
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def set_heading(self, text):
+        from html import escape
+        self._full_text = str(text)
+        self.setToolTip('<qt>' + escape(self._full_text) + '</qt>')
+        self.setAccessibleName(self._full_text)
+        self._fit_heading()
+
+    def _fit_heading(self):
+        self.setText(self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideRight,
+                                                   max(0, self.width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_heading()
+
+
+class _WorkspaceZoomComboBox(QComboBox):
+    """Bind each user interaction to the shop whose page was visible."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self._workspace_owner = owner
+        self.interaction_scope = None
+
+    def _capture_scope(self):
+        self.interaction_scope = self._workspace_owner._workspace_zoom_scope() or (None,)
+
+    def ensure_text_width(self):
+        # Reserve the drop-down arrow and style padding in addition to the
+        # longest possible automatic-scale caption.
+        metrics = self.fontMetrics()
+        width = max(metrics.horizontalAdvance('适应宽度 (125%)'),
+                    metrics.horizontalAdvance(self.currentText())) + 48
+        if self.minimumWidth() != width:
+            self.setMinimumWidth(width)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self.ensure_text_width()
+
+    def showPopup(self):
+        self._capture_scope()
+        super().showPopup()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp,
+                           Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End):
+            self._capture_scope()
+        super().keyPressEvent(event)
+
+    def wheelEvent(self, event):
+        self._capture_scope()
+        super().wheelEvent(event)
+
 class _AddShopPlatformButton(QPushButton):
     """Let keyboard users select a platform with Enter as well as Space."""
 
@@ -363,14 +428,15 @@ class NativeReceptionUI(QFrame):
         self.status.setMinimumWidth(0)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.status.setWordWrap(True)
-        self.page_zoom = QComboBox()
+        self.page_zoom = _WorkspaceZoomComboBox(self)
         self.page_zoom.setObjectName("receptionPageZoom")
         self.page_zoom.setAccessibleName("客服页面缩放")
-        self.page_zoom.setToolTip("适应宽度会缩放原平台页面，完整显示右侧订单；也可选择固定比例")
+        self.page_zoom.setToolTip("适应宽度会尽量缩放平台页面；如内容仍被截断，可手动调节比例。")
         self.page_zoom.addItem("适应宽度", None)
         for percent in (75, 80, 90, 100, 110, 125):
             self.page_zoom.addItem(f"{percent}%", percent / 100)
         self.page_zoom.setMinimumContentsLength(10)
+        self.page_zoom.ensure_text_width()
         self.page_zoom.setEnabled(False)
         self.page_zoom.currentIndexChanged.connect(self._page_zoom_selected)
         self.login_button = QPushButton("重新登录")
@@ -524,6 +590,7 @@ class NativeReceptionUI(QFrame):
         # the list usable by allowing the summary to be collapsed; never use
         # it as evidence of the platform's complete pending-message count.
         self._visible_auto_status_context = None
+        self._workspace_context = None
         self._visible_status_refresh_serial = 0
         self._reception_status_overflows = False
         self.reception_status_summary = QFrame(self.shop_sidebar_list)
@@ -644,10 +711,6 @@ class NativeReceptionUI(QFrame):
                                         self.workbench_button, self.refresh_button)):
             navigation.addWidget(button, index // 2, index % 2)
         tools_layout.addLayout(navigation)
-        zoom_row = QHBoxLayout()
-        zoom_row.addWidget(QLabel("客服页面缩放"))
-        zoom_row.addWidget(self.page_zoom, 1)
-        tools_layout.addLayout(zoom_row)
         tools_layout.addWidget(other)
         tools_layout.addWidget(self.status)
         tools_layout.addWidget(self.reply_flow_label)
@@ -719,6 +782,26 @@ class NativeReceptionUI(QFrame):
         tools_layout.addWidget(self.pilot_notice)
         self._build_add_shop_sidebar()
         splitter.addWidget(shops)
+        self.workspace_panel = QFrame()
+        self.workspace_panel.setMinimumWidth(0)
+        self.workspace_panel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        workspace_layout = QVBoxLayout(self.workspace_panel)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
+        self.workspace_header = QFrame()
+        self.workspace_header.setObjectName('receptionWorkspaceHeader')
+        self.workspace_header.setStyleSheet(
+            'QFrame#receptionWorkspaceHeader {background:#EAF3FE; border:0;}'
+            'QLabel#receptionWorkspaceTitle {color:#142B4A; font-size:15px; font-weight:600;}')
+        header_layout = QHBoxLayout(self.workspace_header)
+        header_layout.setContentsMargins(16, 6, 12, 6)
+        header_layout.setSpacing(8)
+        self.workspace_title = _WorkspaceTitleLabel(self.workspace_header)
+        self.workspace_title.setObjectName('receptionWorkspaceTitle')
+        self.workspace_title.set_heading('请选择店铺 · 客服工作台')
+        header_layout.addWidget(self.workspace_title, 1)
+        header_layout.addWidget(self.page_zoom)
+        workspace_layout.addWidget(self.workspace_header)
         self.pages = ReceptionPageStack()
         self._embedded_page_epoch = 0
         self.pages.currentChanged.connect(self._embedded_page_changed)
@@ -743,7 +826,8 @@ class NativeReceptionUI(QFrame):
         from ui.reception_empty import ReceptionEmptyPage
         self.empty = ReceptionEmptyPage(self._show_add_shop_sidebar)
         self.pages.addWidget(self.empty)
-        splitter.addWidget(self.pages)
+        workspace_layout.addWidget(self.pages, 1)
+        splitter.addWidget(self.workspace_panel)
         self.ai_panel = self._build_ai_panel()
         self.ai_panel.hide()
         splitter.addWidget(self.ai_panel)
@@ -1492,6 +1576,8 @@ class NativeReceptionUI(QFrame):
                 current_binding = self._reception_status_binding(sid) if sid else None
                 if (serial == self._visible_status_refresh_serial and sid == self.current_session_id
                         and epoch == getattr(self, "_shop_card_menu_epoch", None)):
+                    self._workspace_context = ((sid, epoch, binding)
+                                               if binding is not None and current_binding == binding else None)
                     self._visible_auto_status_context = ((sid, epoch, binding, self.auto_status_label.text())
                                                          if completed and binding is not None and current_binding == binding else None)
             self._sync_reception_status_summary()
@@ -1509,9 +1595,82 @@ class NativeReceptionUI(QFrame):
         self.reception_status_overflow.setVisible(bool(expanded) and self._reception_status_overflows)
         self.reception_status_toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
 
+    def _workspace_bound_record(self):
+        """Return only the page and record bound to the current status epoch."""
+        sid = self.current_session_id
+        epoch = getattr(self, '_shop_card_menu_epoch', None)
+        context = self._workspace_context
+        if (not sid or self._disposed or getattr(self, '_shop_switch_faulted', False)
+                or context is None or context[0] != sid or context[1] != epoch):
+            return None
+        try:
+            page = self.browsers.get(sid)
+            if page is None or self.pages.currentWidget() is not page:
+                return None
+            record = self.registry.get(sid)
+            binding = self._shop_card_binding(record)
+            browser_record = getattr(page, 'session', None)
+            if (type(browser_record) is dict and browser_record.get('identity_verified') is True
+                    and type(record) is dict and record.get('identity_verified') is True
+                    and any(browser_record.get(key) != record.get(key)
+                            for key in ('session_id', 'platform', 'shop_id', 'user_id'))):
+                return None
+            if (binding is None or binding != context[2]
+                    or sid != self.current_session_id or epoch != self._shop_card_menu_epoch
+                    or self._workspace_context is not context
+                    or self.browsers.get(sid) is not page or self.pages.currentWidget() is not page
+                    or self._disposed or getattr(self, '_shop_switch_faulted', False)):
+                return None
+            return sid, epoch, page, record
+        except Exception:
+            return None
+
+    def _sync_workspace_title(self):
+        if not hasattr(self, 'workspace_title'):
+            return
+        sid = self.current_session_id
+        epoch = getattr(self, '_shop_card_menu_epoch', None)
+        record = self._workspace_bound_record() if sid else None
+        # A registry read can synchronously switch shops. The newer refresh is
+        # responsible for its own heading; don't overwrite it on return.
+        if sid != self.current_session_id or epoch != getattr(self, '_shop_card_menu_epoch', None):
+            return
+        if not sid:
+            title = '请选择店铺 · 客服工作台'
+        elif (getattr(self, '_embedded_shop_setup', None)
+              and self.pages.currentWidget() is self._embedded_shop_setup.get('dialog')):
+            title = '店铺基础设置'
+        elif record is None:
+            title = '店铺状态待核验 · 客服工作台'
+        else:
+            browser_record = getattr(record[2], 'session', None)
+            browser_verified = (type(browser_record) is dict and browser_record.get('identity_verified') is True
+                                and record[3].get('identity_verified') is True
+                                and self.account_states.get(sid) == 'verified'
+                                and self.page_states.get(sid, ('', ''))[0] == 'ready'
+                                and getattr(record[2], 'current_route_kind', '') == 'chat_url'
+                                and all(browser_record.get(key) == record[3].get(key)
+                                        for key in ('session_id', 'platform', 'shop_id', 'user_id')))
+            name = str(record[3].get('display_name') or '').strip()
+            if browser_verified:
+                title = (name if name else '店铺名称待核验') + ' · 客服工作台'
+            else:
+                title = ('店铺备注：' + name + ' · 身份待核验') if name else '店铺状态待核验 · 客服工作台'
+        self.workspace_title.set_heading(title)
+        supported = bool(record and all(callable(getattr(record[2], name, None)) for name in
+                                       ('set_page_zoom', 'page_zoom_mode', 'page_zoom_factor')))
+        self.page_zoom.setEnabled(supported)
+
+    def _workspace_zoom_scope(self):
+        record = self._workspace_bound_record()
+        if record is None:
+            return None
+        return record[0], record[1], record[2], self._workspace_context[2]
+
     def _sync_reception_status_summary(self):
         if not hasattr(self, "reception_status_summary"):
             return
+        self._sync_workspace_title()
         sid = self.current_session_id
         epoch = getattr(self, "_shop_card_menu_epoch", None)
         self.reception_status_summary.setVisible(bool(sid))
@@ -3530,6 +3689,7 @@ class NativeReceptionUI(QFrame):
                 self._shop_list_failed_scroll = (scope, scroll)
             self._set_shop_list_read_failed(True)
             self.status.setText("店铺列表暂不可用，当前平台页面保持打开")
+        self._sync_workspace_title()
 
     def _set_shop_list_read_failed(self, failed):
         """A partially rebuilt sidebar must not look complete or be actionable."""
@@ -4057,6 +4217,10 @@ class NativeReceptionUI(QFrame):
         return restored
 
     def _embedded_page_changed(self, *_):
+        if hasattr(self, 'page_zoom') and self.page_zoom.view().isVisible():
+            # Keep the interaction scope from the old popup; a queued choice
+            # must not adjust the newly selected store.
+            self.page_zoom.hidePopup()
         self._embedded_page_epoch += 1
         self._sync_embedded_shop_setup()
         self._sync_reception_status_summary()
@@ -5439,7 +5603,7 @@ class NativeReceptionUI(QFrame):
         self._shared_shop_sidebar = sidebar
         self.shops_panel.setVisible(self.shops_button.isChecked())
         self.shops_restore_panel.setVisible(not self.shops_button.isChecked())
-        self._splitter.setStretchFactor(self._splitter.indexOf(self.pages), 1)
+        self._splitter.setStretchFactor(self._splitter.indexOf(self.workspace_panel), 1)
         self._splitter.setStretchFactor(self._splitter.indexOf(self.ai_panel), 0)
         self._resize_side_panels()
         return sidebar
@@ -5489,17 +5653,27 @@ class NativeReceptionUI(QFrame):
         self._resize_side_panels(ai_visible=visible)
 
     def _restore_page_zoom(self):
-        browser = self.browsers.get(self.current_session_id)
+        sid = self.current_session_id
+        epoch = getattr(self, '_shop_card_menu_epoch', None)
+        record = self._workspace_bound_record()
+        if sid != self.current_session_id or epoch != getattr(self, '_shop_card_menu_epoch', None):
+            return
+        browser = record[2] if record else None
+        scope = (record[0], record[1], record[2], self._workspace_context[2]) if record else None
         supported = all(callable(getattr(browser, name, None)) for name in
                         ("set_page_zoom", "page_zoom_mode", "page_zoom_factor"))
+        mode = browser.page_zoom_mode() if supported else None
+        factor = browser.page_zoom_factor() if supported else 1.0
+        if (sid != self.current_session_id or epoch != getattr(self, '_shop_card_menu_epoch', None)
+                or (supported and self._workspace_zoom_scope() != scope)):
+            return
         self.page_zoom.setEnabled(supported and not self._disposed
                                   and not getattr(self, "_shop_switch_faulted", False))
         with QSignalBlocker(self.page_zoom):
-            mode = browser.page_zoom_mode() if supported else None
-            factor = browser.page_zoom_factor() if supported else 1.0
             self.page_zoom.setItemText(0, f"适应宽度 ({factor:.0%})" if supported and mode is None else "适应宽度")
             index = self.page_zoom.findData(mode)
             self.page_zoom.setCurrentIndex(max(0, index))
+        self.page_zoom.ensure_text_width()
 
     def _page_zoom_changed(self, session_id):
         if not self._disposed and session_id == self.current_session_id:
@@ -5508,9 +5682,16 @@ class NativeReceptionUI(QFrame):
     def _page_zoom_selected(self, index):
         if self._disposed or self._shop_context_blocked():
             return
-        browser = self.browsers.get(self.current_session_id)
+        scope = self._workspace_zoom_scope()
+        if scope is None:
+            self._sync_workspace_title()
+            return
+        if self.page_zoom.interaction_scope is not None and self.page_zoom.interaction_scope != scope:
+            self._restore_page_zoom()
+            return
+        browser = scope[2]
         setter = getattr(browser, "set_page_zoom", None)
-        if callable(setter):
+        if callable(setter) and self._workspace_zoom_scope() == scope:
             setter(self.page_zoom.itemData(index))
             self._restore_page_zoom()
 

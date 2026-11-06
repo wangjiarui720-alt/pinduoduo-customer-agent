@@ -777,3 +777,10 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 切店、页面不一致、账号重绑、注册表读取失败及嵌套刷新时，摘要不能把旧绑定状态作为当前店状态；假店铺和假浏览器 1×/1.5× 组合各 25 项通过，独立检查双重接收/发送待核验和长文本。480 逻辑像素高离屏截图中列表视口为 257 逻辑像素，可收起摘要；真实浏览器图层及客户端未验收。
 - `run_regression.py --changed ui.native_reception`：79 模块、877 项、1 模块失败，仍为已交接的 `tests.test_douyin_pilot_ui_controls.PilotUiTests.test_real_coordinator_failed_probe_revokes_only_when_idle` 中顶层 `OFF` / `BLOCKED` 状态契约。未更改该测试或业务保护。新增摘要测试不在脚本自动收集范围，已包含在上述 25 项独立组合；源码及测试回归前后哈希一致。知识库假服务冒烟通过；交付自检 FAIL 0 / WARN 2。
 - 未重启客户端或操作真实店铺，未改消息接收/发送、DeepSeek/JEV、数据库及业务服务。全店自动回复和 OneDesk 全功能对齐尚未验收。
+
+## 第九十四轮：工作区标题与页面缩放入口
+
+- 对照 `resources/onedesk_ref/images_guide_current_menu.png`，在接待页面上方增加当前店铺工作区标题，将原有唯一页面缩放控件从折叠工具区移至标题右侧；不重建浏览器或会话。适应宽度文案改为尽量适应，平台内部裁切、最低缩放限制及真实页面效果仍需验收，不能保证完整显示。
+- 标题以当前店铺、浏览器账号、页面路由及运行状态核验；登录页、异常、重绑或未核验时显示本地备注和待核验。拼多多仅有后台独立认证时不把它冒充当前页面身份。缩放不依赖自动接待状态，旧店铺弹窗的延迟选择不作用于新店；嵌入设置页禁用隐藏聊天页的缩放。假店铺 1×/1.5× 新专项各 9 项通过，覆盖切店、首登、嵌入设置及草稿；截图检查并修正 1.5× 比例文字截断。原接待测试仅调整标题占高和缩放位置的布局断言，保留页面/草稿检查。
+- `run_regression.py --changed ui.native_reception`：79 模块、877 项、1 模块失败，仍为已交接的 `tests.test_douyin_pilot_ui_controls.PilotUiTests.test_real_coordinator_failed_probe_revokes_only_when_idle` 顶层 `OFF` / `BLOCKED` 状态契约；未改变该测试或业务保护。新增标题专项未被脚本自动收集，结果见上述独立运行；源码及测试回归前后哈希一致。知识库假服务冒烟通过；交付自检 FAIL 0 / WARN 2。
+- 未重启客户端、操作真实店铺或验证平台收发；未改变消息处理、DeepSeek/JEV、数据库及业务服务。真实平台界面、全店自动回复与完整 OneDesk 1:1 尚未验收。

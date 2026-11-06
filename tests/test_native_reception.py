@@ -238,18 +238,22 @@ class NativeReceptionTests(unittest.TestCase):
         self.ui.show()
         self.app.processEvents()
         browser = self.ui.pages.currentWidget()
-        self.assertEqual(self.ui.pages.y(), 0)
-        self.assertEqual(self.ui.pages.height(), self.ui.height())
-        self.assertEqual(self.ui.pages.y(), self.ui.shops_panel.y())
+        self.assertEqual(self.ui.pages.y(), self.ui.workspace_header.height())
+        self.assertEqual(self.ui.pages.height() + self.ui.workspace_header.height(),
+                         self.ui.workspace_panel.height())
+        self.assertEqual(self.ui.workspace_panel.height(), self.ui.height())
+        self.assertLessEqual(self.ui.workspace_header.height(), 50)
         self.assertAlmostEqual(self.ui.shops_panel.width(), 280, delta=2)
         self.assertGreater(self.ui.shop_list.height(), 150)
         for control in (self.ui.auto_reply_button, self.ui.ai_generation_button,
                         self.ui.ai_button, self.ui.auto_review_button,
                         self.ui.auto_status_label,
                         self.ui.login_button, self.ui.workbench_button,
-                        self.ui.refresh_button, self.ui.page_zoom,
+                        self.ui.refresh_button,
                         self.ui.status, self.ui.reply_flow_label):
             self.assertTrue(self.ui._shop_tools_action.defaultWidget().isAncestorOf(control))
+        self.assertTrue(self.ui.workspace_header.isAncestorOf(self.ui.page_zoom))
+        self.assertTrue(self.ui.page_zoom.isVisible())
         self.ui.auto_status_label.setText("完整的接待状态，用于核对当前处理结果。" * 10)
         self.app.processEvents()
         self.assertEqual(self.ui.auto_status_label.toolTip(), self.ui.auto_status_label.text())
@@ -347,7 +351,7 @@ class NativeReceptionTests(unittest.TestCase):
             for control in (self.ui.auto_reply_button, self.ui.ai_generation_button,
                             self.ui.ai_button, self.ui.auto_status_label, self.ui.auto_review_button,
                             self.ui.delete_shop_button, self.ui.login_button, self.ui.workbench_button,
-                            self.ui.refresh_button, self.ui.page_zoom,
+                            self.ui.refresh_button,
                             self.ui.status, self.ui.reply_flow_label):
                 tools.ensureWidgetVisible(control, 0, 4)
                 self.app.processEvents()
@@ -355,6 +359,10 @@ class NativeReceptionTests(unittest.TestCase):
                 visible_rect.moveTopLeft(control.mapTo(tools.viewport(), QPoint()))
                 self.assertTrue(control.isVisible())
                 self.assertTrue(tools.viewport().rect().contains(visible_rect))
+            self.assertTrue(self.ui.page_zoom.isVisible())
+            zoom_rect = self.ui.page_zoom.rect()
+            zoom_rect.moveTopLeft(self.ui.page_zoom.mapTo(self.ui, QPoint()))
+            self.assertTrue(self.ui.rect().contains(zoom_rect))
             self.assertIs(self.ui.pages.currentWidget(), browser)
             self.assertEqual(browser.loads, 1)
             self.assertEqual(self.ui.source_text.toPlainText(), "保留本轮客户问题")
