@@ -94,12 +94,12 @@ class DouyinImageRetryTests(unittest.TestCase):
         self.assertNotIn(KEY, self.host._avatar_failed)
         self.assertFalse(self.host._avatar_pixmaps[KEY].isNull())
 
-    def test_corrupt_file_removed_before_retry(self):
+    def test_corrupt_file_preserved_until_retry(self):
         self.render()
         image = self.host._avatar_disk_path(KEY)
         image.write_bytes(b'not an image')
         self.fail(); self.now += 30; self.render()
-        self.assertFalse(image.exists())
+        self.assertEqual(image.read_bytes(), b'not an image')
         self.assertEqual(self.threads.call_count, 2)
 
     def test_timer_does_not_refresh_disposed_widget(self):

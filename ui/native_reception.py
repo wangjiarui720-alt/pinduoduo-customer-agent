@@ -2585,16 +2585,43 @@ class NativeReceptionUI(QFrame):
         digest = hashlib.sha1(str(url).encode("utf-8", "ignore")).hexdigest()
         directory = _Path(__file__).resolve().parents[1] / "runtime" / "avatars"
         old_path = directory / (digest + ".img")
+        versioned_path = directory / (digest + ".v2.img")
         # The old downloader cut responses at exactly 400,000 bytes. Even a
         # truncated JPEG can decode, so bypass that particular legacy cache.
         # Do not delete it: a separate versioned path allows an equally sized
         # *complete* new image to be reused without repeated invalidation.
         try:
+            # A new, verified download takes precedence over a legacy cache.
+            if versioned_path.is_file():
+                return versioned_path
             if old_path.is_file() and old_path.stat().st_size == 400_000:
-                return directory / (digest + ".v2.img")
+                return versioned_path
         except OSError:
             pass
         return old_path
+
+    @staticmethod
+    def _avatar_cached_pixmap(path):
+        """Load a cache image; retain an eligible legacy fallback if v2 is bad."""
+        candidates = [path]
+        is_versioned = path.name.endswith(".v2.img")
+        if is_versioned:
+            legacy = path.with_name(path.name[:-7] + ".img")
+            try:
+                if legacy.is_file() and legacy.stat().st_size != 400_000:
+                    candidates.append(legacy)
+            except OSError:
+                pass
+        for candidate in candidates:
+            try:
+                if not candidate.is_file():
+                    continue
+                pixmap = QPixmap(str(candidate))
+                if not pixmap.isNull():
+                    return pixmap
+            except OSError:
+                continue
+        return None
 
     def _avatar_pixmap_for(self, url, *, pdd=False, douyin=False, session=None):
         """头像由磁盘/内存缓存提供；缺失时后台拉取一次，不阻塞界面。"""
@@ -2628,17 +2655,15 @@ class NativeReceptionUI(QFrame):
             retries[key] = (2, retry[1])
         try:
             path = self._avatar_disk_path(key)
-            if path.exists():
-                pixmap = QPixmap(str(path))
-                if not pixmap.isNull():
-                    self._avatar_pixmaps[key] = pixmap
-                    if pdd:
-                        getattr(self, "_pdd_avatar_retries", {}).pop(key, None)
-                        _pdd_avatar_event("image_decoded")
-                    elif douyin:
-                        getattr(self, '_douyin_avatar_retries', {}).pop(key, None)
-                    return pixmap
-                path.unlink(missing_ok=True)
+            pixmap = NativeReceptionUI._avatar_cached_pixmap(path)
+            if pixmap is not None:
+                self._avatar_pixmaps[key] = pixmap
+                if pdd:
+                    getattr(self, "_pdd_avatar_retries", {}).pop(key, None)
+                    _pdd_avatar_event("image_decoded")
+                elif douyin:
+                    getattr(self, '_douyin_avatar_retries', {}).pop(key, None)
+                return pixmap
         except OSError:
             pass
         if key not in self._avatar_fetching:
@@ -2699,12 +2724,32 @@ class NativeReceptionUI(QFrame):
         if douyin:
             _douyin_avatar_event('image_received' if data else 'image_fetch_failed')
         if data:
+            temp_path = None
             try:
+                import os
+                import tempfile
                 path = self._avatar_disk_path(key)
+                # All new downloads publish to the same versioned path,
+                # independent of length; legacy images remain available for
+                # reading and concurrent fetches cannot split across paths.
+                if path.name.endswith(".img") and not path.name.endswith(".v2.img"):
+                    path = path.with_name(path.name[:-4] + ".v2.img")
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
+                # Readers must only observe complete images, even if another
+                # process is loading the same URL while this one downloads it.
+                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".avatar-", suffix=".tmp", delete=False) as temp:
+                    temp_path = temp.name
+                    temp.write(data)
+                os.replace(temp_path, path)
+                temp_path = None
             except OSError:
                 pass
+            finally:
+                if temp_path:
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
         try:
             self.avatar_loaded.emit(str(key))
         except RuntimeError:
@@ -2717,11 +2762,10 @@ class NativeReceptionUI(QFrame):
         loaded = False
         try:
             path = self._avatar_disk_path(url)
-            if path.exists():
-                pixmap = QPixmap(str(path))
-                if not pixmap.isNull():
-                    self._avatar_pixmaps[url] = pixmap
-                    loaded = True
+            pixmap = NativeReceptionUI._avatar_cached_pixmap(path)
+            if pixmap is not None:
+                self._avatar_pixmaps[url] = pixmap
+                loaded = True
         except Exception:
             loaded = False
         if not loaded:

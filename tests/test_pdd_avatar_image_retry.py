@@ -99,14 +99,14 @@ class AvatarImageRetryTests(unittest.TestCase):
         self.assertNotIn(KEY, self.host._pdd_avatar_retries)
         self.assertFalse(self.host._avatar_pixmaps[KEY].isNull())
 
-    def test_corrupt_download_is_removed_before_delayed_retry(self):
+    def test_corrupt_download_is_preserved_until_delayed_retry(self):
         self.render()
         image = self.host._avatar_disk_path(KEY)
         image.write_bytes(b'not an image')
         self.fail()
         self.now += 30
         self.render()
-        self.assertFalse(image.exists())
+        self.assertEqual(image.read_bytes(), b'not an image')
         self.assertEqual(self.threads.call_count, 2)
 
     def test_early_timer_is_rescheduled_until_full_delay(self):

@@ -254,6 +254,10 @@ class PromptConfigCard(CardWidget):
         self.instructions_edit.setPlainText("\n".join(str(item).strip() for item in instructions if str(item).strip()))
 
 
+class ScenePromptSaveError(Exception):
+    """A scene prompt write failed after zero or more earlier writes."""
+
+
 class ScenePromptConfigCard(CardWidget):
     PROMPT_FILES = {
         "presale": "runtime/scene_prompts_review/presale_prompt.txt",
@@ -263,6 +267,7 @@ class ScenePromptConfigCard(CardWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._failed_scenes = set()
         self.setupUI()
 
     def setupUI(self):
@@ -292,6 +297,15 @@ class ScenePromptConfigCard(CardWidget):
         description_label.setStyleSheet("color: #666; padding: 8px 0;")
         layout.addWidget(description_label)
 
+        self.read_warning = CaptionLabel()
+        self.read_warning.setWordWrap(True)
+        self.read_warning.setStyleSheet("color: #b45309; padding: 4px 0;")
+        layout.addWidget(self.read_warning)
+        self.retry_read_btn = PushButton("重试读取失败的场景")
+        self.retry_read_btn.clicked.connect(self.retryFailedPrompts)
+        layout.addWidget(self.retry_read_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._refresh_read_warning()
+
     @staticmethod
     def _create_prompt_editor(placeholder: str) -> QTextEdit:
         editor = QTextEdit()
@@ -303,27 +317,120 @@ class ScenePromptConfigCard(CardWidget):
 
     @staticmethod
     def _read_prompt(relative_path: str) -> str:
-        path = get_resource_path(relative_path)
         try:
+            path = get_resource_path(relative_path)
             return path.read_text(encoding="utf-8")
-        except Exception:
+        except FileNotFoundError:
             return ""
 
     @staticmethod
     def _write_prompt(relative_path: str, content: str) -> None:
+        from pathlib import Path
+        import tempfile
+
         path = get_resource_path(relative_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(str(content or "").strip() + "\n", encoding="utf-8")
+        # Avoid truncating the existing prompt when a write is interrupted.
+        # Do not replace a symlink itself, which would change its meaning.
+        if path.is_symlink():
+            raise OSError("场景 Prompt 路径是符号链接，不能安全替换")
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=f".{path.name}.", suffix=".tmp", delete=False,
+            ) as output:
+                temporary = Path(output.name)
+                output.write(str(content or "").strip() + "\n")
+            temporary.replace(path)
+            temporary = None
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _scene_editors(self):
+        return {"presale": ("售前", self.presale_edit),
+                "insale": ("售中", self.insale_edit),
+                "aftersale": ("售后", self.aftersale_edit)}
+
+    def _refresh_read_warning(self):
+        names = [name for key, (name, _) in self._scene_editors().items()
+                 if key in self._failed_scenes]
+        self.read_warning.setText(
+            ("场景 Prompt 读取失败：" + "、".join(names) +
+             "。已保留当前输入；请检查文件权限或编码后重试，读取成功前不能保存。")
+            if names else "")
+        self.read_warning.setVisible(bool(names))
+        self.retry_read_btn.setVisible(bool(names))
 
     def loadPrompts(self):
-        self.presale_edit.setPlainText(self._read_prompt(self.PROMPT_FILES["presale"]))
-        self.insale_edit.setPlainText(self._read_prompt(self.PROMPT_FILES["insale"]))
-        self.aftersale_edit.setPlainText(self._read_prompt(self.PROMPT_FILES["aftersale"]))
+        """Load each scene independently; an unreadable file is not an empty file."""
+        for key, (_, editor) in self._scene_editors().items():
+            try:
+                content = self._read_prompt(self.PROMPT_FILES[key])
+            except Exception:
+                self._failed_scenes.add(key)
+                continue
+            editor.setPlainText(content)
+            self._failed_scenes.discard(key)
+        self._refresh_read_warning()
+
+    def retryFailedPrompts(self):
+        """Retry only failed scenes; never silently replace a user's draft."""
+        for key, (name, editor) in self._scene_editors().items():
+            if key not in self._failed_scenes:
+                continue
+            try:
+                content = self._read_prompt(self.PROMPT_FILES[key])
+            except Exception:
+                continue
+            if editor.document().isModified() or editor.toPlainText():
+                choice = self._choose_failed_scene_resolution(name)
+                if choice == "later":
+                    continue
+                if choice == "disk":
+                    editor.setPlainText(content)
+            else:
+                editor.setPlainText(content)
+            self._failed_scenes.discard(key)
+        self._refresh_read_warning()
+
+    def _choose_failed_scene_resolution(self, name):
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setWindowTitle("处理未保存的场景输入")
+        dialog.setText(
+            f"{name}场景已有未保存输入。保留草稿后，下次保存将覆盖文件；"
+            "载入原文件会放弃该场景草稿；暂不处理将继续暂停保存。"
+            "其他场景的输入不会改变。"
+        )
+        keep = dialog.addButton("保留草稿", QMessageBox.ButtonRole.AcceptRole)
+        load = dialog.addButton("载入原文件", QMessageBox.ButtonRole.DestructiveRole)
+        later = dialog.addButton("暂不处理", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(later)
+        dialog.exec()
+        if dialog.clickedButton() is keep:
+            return "draft"
+        if dialog.clickedButton() is load:
+            return "disk"
+        return "later"
+
+    def hasReadErrors(self):
+        return bool(self._failed_scenes)
 
     def savePrompts(self):
-        self._write_prompt(self.PROMPT_FILES["presale"], self.presale_edit.toPlainText())
-        self._write_prompt(self.PROMPT_FILES["insale"], self.insale_edit.toPlainText())
-        self._write_prompt(self.PROMPT_FILES["aftersale"], self.aftersale_edit.toPlainText())
+        if self.hasReadErrors():
+            raise ScenePromptSaveError("场景 Prompt 尚未读取成功，未写入文件。")
+        for key, (name, editor) in self._scene_editors().items():
+            try:
+                self._write_prompt(self.PROMPT_FILES[key], editor.toPlainText())
+            except Exception as exc:
+                raise ScenePromptSaveError(
+                    f"{name}场景写入失败，之前的场景可能已保存；请检查后重试。"
+                ) from exc
 
 
 class BusinessHoursCard(CardWidget):
@@ -673,6 +780,15 @@ class SettingUI(QFrame):
 
     def onSaveConfig(self):
         try:
+            scene_card = self.scene_prompt_config_card
+            if scene_card.hasReadErrors():
+                scroll = self.findChild(ScrollArea)
+                if scroll is not None:
+                    scroll.ensureWidgetVisible(scene_card)
+                QMessageBox.warning(self, "场景 Prompt 未读取成功",
+                                    "为避免覆盖原文件，请检查读取失败提示并重试后再保存。")
+                scene_card.retry_read_btn.setFocus()
+                return
             llm_config = self.llm_config_card.getConfig()
             llm_config.update(self.llm_fallback_config_card.getConfig())
             prompt_config = self.prompt_config_card.getConfig()
@@ -723,7 +839,14 @@ class SettingUI(QFrame):
                 "db_path": config.get("db_path", ""),
             }
             config.update(new_config, save=True)
-            self.scene_prompt_config_card.savePrompts()
+            try:
+                scene_card.savePrompts()
+            except ScenePromptSaveError as exc:
+                QMessageBox.critical(
+                    self, "场景 Prompt 保存未完成",
+                    "配置保存请求已执行；" + str(exc),
+                )
+                return
             fallback_card.mark_fallback_saved()
             self.logger.info("配置保存成功")
 
@@ -754,11 +877,14 @@ class SettingUI(QFrame):
             try:
                 config.reload()
                 self.loadConfig()
-                self.logger.info("配置已重置")
+                scene_failed = self.scene_prompt_config_card.hasReadErrors()
+                self.logger.info("配置重置完成，场景读取失败: {}", scene_failed)
 
-                InfoBar.success(
-                    title="重置成功",
-                    content="配置已重置为配置文件中的设置",
+                notice = InfoBar.warning if scene_failed else InfoBar.success
+                notice(
+                    title="部分场景未重置" if scene_failed else "重置成功",
+                    content=("部分场景读取失败，已保留当前输入；请检查后重试。"
+                             if scene_failed else "配置已重置为配置文件中的设置"),
                     orient=Qt.Orientation.Horizontal,
                     isClosable=True,
                     position=InfoBarPosition.TOP,
