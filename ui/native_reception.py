@@ -4,10 +4,10 @@ import os
 from PyQt6.QtCore import (QEvent, Qt, QTimer, QLockFile, QSize, QPoint, QPointF, QRect, QRectF, QSettings,
     QSignalBlocker, pyqtSignal)
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QPen, QContextMenuEvent
-from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget,
+from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QVBoxLayout, QBoxLayout, QLabel, QWidget,
     QSplitter, QStackedWidget, QListWidget, QListWidgetItem, QLineEdit, QPushButton,
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QPlainTextEdit, QInputDialog, QTabBar, QSizePolicy,
-    QMenu, QStyle, QStyleOptionTab, QStylePainter, QWidgetAction, QScrollArea, QCheckBox, QGridLayout, QToolButton, QMessageBox)
+    QMenu, QStyle, QStyleOptionTab, QStyleOptionComboBox, QStylePainter, QWidgetAction, QScrollArea, QCheckBox, QGridLayout, QToolButton, QMessageBox)
 from core.embedded_sessions import EmbeddedSessionRegistry, DEFAULT_PATH as EMBEDDED_SESSION_PATH
 from core.platform_catalog import PlatformCatalog
 from ui.reception_workers import CancellableReceptionThread
@@ -107,6 +107,8 @@ class _WorkspaceZoomComboBox(QComboBox):
         super().__init__(owner)
         self._workspace_owner = owner
         self.interaction_scope = None
+        self._compact_header = False
+        self._normal_size_policy = self.sizePolicy()
 
     def _capture_scope(self):
         self.interaction_scope = self._workspace_owner._workspace_zoom_scope() or (None,)
@@ -117,8 +119,35 @@ class _WorkspaceZoomComboBox(QComboBox):
         metrics = self.fontMetrics()
         width = max(metrics.horizontalAdvance('适应宽度 (125%)'),
                     metrics.horizontalAdvance(self.currentText())) + 48
-        if self.minimumWidth() != width:
-            self.setMinimumWidth(width)
+        minimum = 0 if self._compact_header else width
+        if self.minimumWidth() != minimum:
+            self.setMinimumWidth(minimum)
+        self.setToolTip('当前缩放：' + self.currentText() + '。适应宽度会尽量缩放平台页面；如内容仍被截断，可手动调节比例。')
+        self.setAccessibleName('客服页面缩放：' + self.currentText())
+
+    def set_compact_header(self, compact):
+        compact = bool(compact)
+        if compact == self._compact_header:
+            return
+        self._compact_header = compact
+        if compact:
+            self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        else:
+            self.setSizePolicy(self._normal_size_policy)
+        self.ensure_text_width()
+
+    def paintEvent(self, event):
+        if not self._compact_header:
+            return super().paintEvent(event)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        text_rect = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                                QStyle.SubControl.SC_ComboBoxEditField, self)
+        option.currentText = self.fontMetrics().elidedText(option.currentText, Qt.TextElideMode.ElideRight,
+                                                           max(0, text_rect.width()))
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -138,6 +167,40 @@ class _WorkspaceZoomComboBox(QComboBox):
     def wheelEvent(self, event):
         self._capture_scope()
         super().wheelEvent(event)
+
+
+class _WorkspaceHeader(QFrame):
+    """Keep the original title and zoom control reachable in a narrow pane."""
+
+    def __init__(self):
+        super().__init__()
+        self._compact = None
+        self._zoom = None
+        self.header_layout = QHBoxLayout(self)
+        self.header_layout.setContentsMargins(16, 6, 12, 6)
+        self.header_layout.setSpacing(8)
+
+    def set_contents(self, title, zoom):
+        self._zoom = zoom
+        self.header_layout.addWidget(title, 1)
+        self.header_layout.addWidget(zoom)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._zoom is None:
+            return
+        compact = event.size().width() < 340
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self.header_layout.setDirection(QBoxLayout.Direction.TopToBottom if compact
+                                        else QBoxLayout.Direction.LeftToRight)
+        if compact:
+            self.header_layout.setContentsMargins(4, 3, 4, 3)
+        else:
+            self.header_layout.setContentsMargins(16, 6, 12, 6)
+        self.header_layout.setSpacing(2 if compact else 8)
+        self._zoom.set_compact_header(compact)
 
 
 class _ScopedReceptionButton(QPushButton):
@@ -837,19 +900,15 @@ class NativeReceptionUI(QFrame):
         workspace_layout = QVBoxLayout(self.workspace_panel)
         workspace_layout.setContentsMargins(0, 0, 0, 0)
         workspace_layout.setSpacing(0)
-        self.workspace_header = QFrame()
+        self.workspace_header = _WorkspaceHeader()
         self.workspace_header.setObjectName('receptionWorkspaceHeader')
         self.workspace_header.setStyleSheet(
             'QFrame#receptionWorkspaceHeader {background:#EAF3FE; border:0;}'
             'QLabel#receptionWorkspaceTitle {color:#142B4A; font-size:15px; font-weight:600;}')
-        header_layout = QHBoxLayout(self.workspace_header)
-        header_layout.setContentsMargins(16, 6, 12, 6)
-        header_layout.setSpacing(8)
         self.workspace_title = _WorkspaceTitleLabel(self.workspace_header)
         self.workspace_title.setObjectName('receptionWorkspaceTitle')
         self.workspace_title.set_heading('请选择店铺 · 客服工作台')
-        header_layout.addWidget(self.workspace_title, 1)
-        header_layout.addWidget(self.page_zoom)
+        self.workspace_header.set_contents(self.workspace_title, self.page_zoom)
         workspace_layout.addWidget(self.workspace_header)
         self.pages = ReceptionPageStack()
         self._embedded_page_epoch = 0
