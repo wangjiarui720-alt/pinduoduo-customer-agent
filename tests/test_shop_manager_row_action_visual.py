@@ -50,12 +50,17 @@ class ShopManagerRowActionVisualTests(unittest.TestCase):
                 self.ui.resize(width, 650)
                 self.ui.table.selectRow(self.row(self.a['session_id']))
                 row = self.row(self.b['session_id'])
-                self.ui.table.scrollToItem(self.ui.table.item(row, 7))
+                self.ui.table.scrollToItem(self.ui.table.item(row, 1 if width < 850 else 7))
                 self.app.processEvents()
-                cell = self.ui.table.cellWidget(row, 7)
-                actions = {button.text(): button for button in cell.findChildren(QPushButton)}
+                cell = (self.ui.table.cellWidget(row, 1)._compact_panel if width < 850
+                        else self.ui.table.cellWidget(row, 7))
+                actions = {button.text(): button for button in cell.findChildren(QPushButton)
+                           if button.text() in ('设置', '删除')}
+                self.assertEqual(set(actions), {'设置', '删除'})
                 for title, button in actions.items():
-                    self.assertEqual((button.width(), button.height()), (52, 28))
+                    if width >= 850:
+                        self.assertEqual((button.width(), button.height()), (52, 28))
+                    self.assertTrue(button.isVisible())
                     self.assertIn('同名模拟店', button.accessibleName())
                     self.assertIn(str(self.ui._local_ids[self.b['session_id']]), button.accessibleName())
                     button.clearFocus()
@@ -76,7 +81,12 @@ class ShopManagerRowActionVisualTests(unittest.TestCase):
                     actions['删除'].setFocus()
                     QTest.keyClick(actions['删除'], Qt.Key.Key_Space)
                     question.assert_called_once()
-                    target.assert_called_once_with([self.b['session_id']])
+                    self.assertEqual(target.call_count, 1)
+                    self.assertEqual(target.call_args.args, ([self.b['session_id']],))
+                    if width < 850:
+                        self.assertTrue(callable(target.call_args.kwargs['guard']))
+                    else:
+                        self.assertEqual(target.call_args.kwargs, {})
                 self.host.delete_session.assert_not_called()
                 actions['删除'].setEnabled(False)
                 actions['删除'].click()

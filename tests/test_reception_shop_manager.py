@@ -132,8 +132,20 @@ class ReceptionShopManagerTests(unittest.TestCase):
             scroll = self.ui.table.horizontalScrollBar()
             scroll.setValue(scroll.maximum())
             self.app.processEvents()
-            self.assertLessEqual(self.ui.table.columnViewportPosition(7) + self.ui.table.columnWidth(7),
-                                 self.ui.table.viewport().width())
+            if width < 850:
+                self.assertTrue(self.ui.table.isColumnHidden(7))
+                self.assertEqual(scroll.maximum(), 0)
+                compact = box._compact_panel
+                self.ui.table.scrollToItem(self.ui.table.item(self.row(self.a['session_id']), 1))
+                self.app.processEvents()
+                for name in ('compact-shop-strategy', 'compact-shop-settings', 'compact-shop-delete'):
+                    button = compact.findChild(QPushButton, name)
+                    self.assertTrue(button.isVisible())
+                    self.assertTrue(self.ui.table.viewport().rect().contains(
+                        button.rect().translated(button.mapTo(self.ui.table.viewport(), QPoint()))))
+            else:
+                self.assertLessEqual(self.ui.table.columnViewportPosition(7) + self.ui.table.columnWidth(7),
+                                     self.ui.table.viewport().width())
             self.assertEqual(self.ui._selected_sid(), self.a["session_id"])
             self.assertEqual(self.host.open_calls, [])
         self.assertEqual(self.registry.path.read_bytes(), self.before)

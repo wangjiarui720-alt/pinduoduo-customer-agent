@@ -6,7 +6,8 @@ from pathlib import Path
 from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QPoint
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel
 
 from core.embedded_sessions import EmbeddedSessionRegistry
@@ -100,14 +101,25 @@ class ShopManagerLoginStatusTests(unittest.TestCase):
         for width in (480, 1350):
             with self.subTest(width=width):
                 self.ui.resize(width, 450)
-                self.app.processEvents()
+                QTest.qWait(100)
                 label = self.ui.table.cellWidget(0, 6).findChildren(QLabel)[-1]
                 self.assertEqual(label.text(), "账号不匹配")
                 self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
                 self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole), self.sid)
                 self.assertTrue(self.ui.table.item(0, 0).flags() & Qt.ItemFlag.ItemIsUserCheckable)
                 if width == 480:
-                    self.assertGreater(self.ui.table.horizontalScrollBar().maximum(), 0)
+                    self.assertEqual(self.ui.table.horizontalScrollBar().maximum(), 0)
+                    self.assertTrue(self.ui.table.isColumnHidden(6))
+                    label = self.ui.table.cellWidget(0, 1)._compact_panel.findChild(QLabel, 'compact-shop-account')
+                    self.assertEqual(label.text(), "账号：账号不匹配")
+                    self.assertIn("账号：账号不匹配", label.toolTip())
+                    self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
+                else:
+                    self.assertFalse(self.ui.table.isColumnHidden(6))
+                self.assertTrue(label.isVisible())
+                viewport = self.ui.table.viewport()
+                rect = label.rect().translated(label.mapTo(viewport, QPoint()))
+                self.assertTrue(viewport.rect().contains(rect))
 
     def test_failed_identity_probe_is_unknown_not_logged_out(self):
         self.host.browsers[self.sid].current_route_kind = "login"

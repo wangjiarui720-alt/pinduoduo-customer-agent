@@ -2,7 +2,7 @@
 from __future__ import annotations
 from copy import deepcopy
 
-from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal, QSize
+from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal, QSize, QItemSelectionModel
 from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLayout, QScrollArea,
@@ -51,6 +51,26 @@ _ROW_DELETE_ACTION_STYLE = """
     QPushButton:focus { border:1px solid #B42318; }
     QPushButton:disabled { background:transparent; color:#B0B8C1; border-color:transparent; }
 """
+
+
+class _ElidingLabel(QLabel):
+    """Show clipping explicitly while retaining the complete status in the tooltip."""
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self._full_text = str(text)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setToolTip(self._full_text)
+        self.setAccessibleName(self._full_text)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._update_text()
+
+    def _update_text(self):
+        self.setText(self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideRight, max(0, self.width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_text()
 
 
 class _HorizontalToolBar(QScrollArea):
@@ -116,6 +136,8 @@ class ReceptionShopManagerUI(QFrame):
         self._checked_sessions = set()
         self._local_ids = {}
         self._directory_error = False
+        self._compact_mode = False
+        self._updating_table_layout = False
         self.setObjectName("原生店铺管理")
         self.setStyleSheet("""
             QFrame#原生店铺管理 { background:#F7F9FC; color:#263A57; }
@@ -304,13 +326,47 @@ class ReceptionShopManagerUI(QFrame):
         return super().eventFilter(watched, event)
 
     def _fit_name_column(self, column=-1, *_):
-        if column == 1 or self._disposed:
+        if column == 1 or self._disposed or self._updating_table_layout:
             return
-        other_width = sum(self.table.columnWidth(index) for index in range(self.table.columnCount())
-                          if index != 1 and not self.table.isColumnHidden(index))
-        width = max(200, self.table.viewport().width() - other_width)
-        if self.table.columnWidth(1) != width:
-            self.table.setColumnWidth(1, width)
+        self._updating_table_layout = True
+        try:
+            table = self.table
+            compact = self.width() < 850
+            changing = compact != self._compact_mode
+            anchor = table.rowAt(0) if changing else -1
+            offset = -table.rowViewportPosition(anchor) if anchor >= 0 else 0
+            self._compact_mode = compact
+            current = table.currentIndex()
+            if compact and current.isValid() and current.column() in (2, 3, 4, 5, 6, 7):
+                table.selectionModel().setCurrentIndex(table.model().index(current.row(), 1),
+                                                       QItemSelectionModel.SelectionFlag.NoUpdate)
+            for index in (2, 3, 4, 5, 6, 7):
+                table.setColumnHidden(index, compact)
+            table.setColumnWidth(0, 110 if compact else 140)
+            table.verticalHeader().setDefaultSectionSize(160 if compact else 68)
+            table.horizontalHeaderItem(1).setText('店铺信息与操作' if compact else '店铺名称')
+            for row in range(table.rowCount()):
+                box = table.cellWidget(row, 1)
+                panel = getattr(box, '_compact_panel', None)
+                if panel is not None:
+                    panel.setVisible(compact)
+            if compact:
+                # The original operation widgets remain bound in their hidden
+                # column; the compact row provides the visible actions.
+                width = max(200, table.viewport().width() - table.columnWidth(0))
+            else:
+                other_width = sum(table.columnWidth(index) for index in range(table.columnCount())
+                                  if index != 1 and not table.isColumnHidden(index))
+                width = max(200, table.viewport().width() - other_width)
+            if table.columnWidth(1) != width:
+                table.setColumnWidth(1, width)
+            table.doItemsLayout()
+            if 0 <= anchor < table.rowCount():
+                scroll = table.verticalScrollBar()
+                offset = min(offset, max(0, table.rowHeight(anchor) - 1))
+                scroll.setValue(scroll.value() + table.rowViewportPosition(anchor) + offset)
+        finally:
+            self._updating_table_layout = False
 
     @property
     def registry(self):
@@ -519,7 +575,7 @@ class ReceptionShopManagerUI(QFrame):
         # Hidden selections are never included in a destructive operation.
         self._delete_sessions(self._visible_sessions() & self._checked_sessions)
 
-    def _delete_sessions(self, session_ids):
+    def _delete_sessions(self, session_ids, guard=None):
         delete = getattr(self.native_reception, "delete_session", None)
         if (not self._available() or self._read_failed or not callable(delete)
                 or getattr(self, "_selecting_shop_navigation", False)):
@@ -535,7 +591,8 @@ class ReceptionShopManagerUI(QFrame):
         names = "\n".join(f"• {s.get('platform_name') or s['platform']} · {s['display_name']}\n  记录 {s['session_id']}" for s in targets)
         answer = QMessageBox.question(self, "删除店铺", f"确定删除以下 {len(targets)} 个店铺？\n\n{names}\n\n将停止这些店铺的接待并清理本机登录绑定。知识库和 AI 配置保留。发送结果未确认时会等待处理完成。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
-        if answer != QMessageBox.StandardButton.Yes or not self._available() or self._read_failed:
+        if (answer != QMessageBox.StandardButton.Yes or not self._available() or self._read_failed
+                or (guard is not None and not guard())):
             return
         requested = 0
         try:
@@ -543,7 +600,7 @@ class ReceptionShopManagerUI(QFrame):
                 sid = session["session_id"]
                 # Do not redirect to a new selection if the list changes while
                 # the dialog is open. The host rechecks the lifecycle as well.
-                if self.registry.get(sid) is not None:
+                if self.registry.get(sid) is not None and (guard is None or guard()):
                     delete(sid)
                     requested += 1
         except Exception:
@@ -661,16 +718,16 @@ class ReceptionShopManagerUI(QFrame):
             return "未登录"
         return "待核验"
 
-    def settings_selected(self):
+    def settings_selected(self, *, _scope_guard=None):
         session = self._target()
-        if session is None:
+        if session is None or (_scope_guard is not None and not _scope_guard()):
             return
         self.native_reception.settings_session_id = session["session_id"]
         self.native_reception.tool_requested.emit("shop_settings")
 
-    def strategy_selected(self):
+    def strategy_selected(self, *, _scope_guard=None):
         session = self._target()
-        if session is None:
+        if session is None or (_scope_guard is not None and not _scope_guard()):
             return
         self.native_reception.strategy_session_id = session["session_id"]
         self.native_reception.tool_requested.emit("shop_strategy")
@@ -688,7 +745,7 @@ class ReceptionShopManagerUI(QFrame):
         except Exception:
             self.status_label.setText("本地 ID 未复制：店铺已移除或编号异常，请刷新后检查。")
 
-    def _change_policy(self, sid, policy, enabled):
+    def _change_policy(self, sid, policy, enabled, guard=None):
         if (not self._available() or self._read_failed
                 or getattr(self, "_selecting_shop_navigation", False)):
             return
@@ -699,6 +756,10 @@ class ReceptionShopManagerUI(QFrame):
             session = None
         if not session:
             self._set_policy_operation_notice(sid, "店铺记录暂无法核对；请检查店铺状态后重试。")
+            self._row_snapshot = None
+            self.refresh_sessions()
+            return
+        if guard is not None and not guard():
             self._row_snapshot = None
             self.refresh_sessions()
             return
@@ -713,6 +774,9 @@ class ReceptionShopManagerUI(QFrame):
         try:
             if policy == "ai" and not enabled:
                 fleet.pause([sid])
+                if guard is not None and not guard():
+                    self._set_policy_operation_notice(sid, "接待暂停请求已提交，AI 偏好结果待核验。")
+                    return
             setter(sid, bool(enabled))
         except Exception:
             self._set_policy_operation_notice(sid, "店铺开关操作结果未确认；请核对该店接待状态后重试。")
@@ -732,7 +796,7 @@ class ReceptionShopManagerUI(QFrame):
         prefix = f"本地店铺 ID {local_id}：" if local_id is not None else "原店："
         return prefix + text
 
-    def _select_and_act(self, sid, action):
+    def _select_and_act(self, sid, action, guard=None):
         if (self._row_action_scopes or not self._available() or self._read_failed
                 or getattr(self, "_selecting_shop_navigation", False)):
             return
@@ -748,14 +812,23 @@ class ReceptionShopManagerUI(QFrame):
                     self.table.selectRow(row)
                     if (not scope["valid"] or not self._available() or self._read_failed
                             or getattr(self, "_selecting_shop_navigation", False)
-                            or self._row_action_selected_sid() != sid):
+                            or self._row_action_selected_sid() != sid or (guard is not None and not guard())):
                         return
                     if action == "settings":
-                        self.settings_selected()
+                        if guard is None:
+                            self.settings_selected()
+                        else:
+                            self.settings_selected(_scope_guard=guard)
                     elif action == "delete":
-                        self._delete_sessions([sid])
+                        if guard is None:
+                            self._delete_sessions([sid])
+                        else:
+                            self._delete_sessions([sid], guard=guard)
                     elif action == "strategy":
-                        self.strategy_selected()
+                        if guard is None:
+                            self.strategy_selected()
+                        else:
+                            self.strategy_selected(_scope_guard=guard)
                     else:
                         self.open_selected()
                 finally:
@@ -880,6 +953,114 @@ class ReceptionShopManagerUI(QFrame):
             button.clicked.connect(lambda _=False, sid=sid, key=key: self._select_and_act(sid, key))
             layout.addWidget(button)
         self.table.setCellWidget(row, 7, actions)
+        self._build_compact_row(row, name_box, name_layout, session, state, account_status)
+
+    @staticmethod
+    def _compact_binding(session):
+        return tuple(session.get(key) for key in ("session_id", "platform", "shop_id", "user_id"))
+
+    def _compact_scope_valid(self, sid, binding, box):
+        def row_is_current():
+            if (not self._compact_mode or not self._available() or self._read_failed
+                    or getattr(self, "_selecting_shop_navigation", False)):
+                return False
+            if (self._row_action_scopes and
+                    (self._row_action_selected_sid() != sid or
+                     any(not scope['valid'] or scope['sid'] != sid for scope in self._row_action_scopes))):
+                return False
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if (item is not None and item.data(Qt.ItemDataRole.UserRole) == sid
+                        and self.table.cellWidget(row, 1) is box):
+                    return True
+            return False
+        if not row_is_current():
+            return False
+        try:
+            session = self.registry.get(sid)
+        except Exception:
+            return False
+        return bool(session and self._compact_binding(session) == binding and row_is_current())
+
+    def _compact_action(self, sid, binding, box, action):
+        guard = lambda: self._compact_scope_valid(sid, binding, box)
+        if not guard():
+            self.status_label.setText("店铺记录或列表已变化，请刷新后重新选择。")
+            return
+        self._select_and_act(sid, action, guard=guard)
+
+    def _compact_policy(self, sid, binding, box, policy, checked, switch):
+        guard = lambda: self._compact_scope_valid(sid, binding, box)
+        if not guard():
+            with QSignalBlocker(switch):
+                switch.setChecked(not checked)
+            self.status_label.setText("店铺记录或列表已变化，请刷新后重新选择。")
+            return
+        self._change_policy(sid, policy, checked, guard=guard)
+
+    def _build_compact_row(self, row, name_box, name_layout, session, state, account_status):
+        """Mirror existing row controls while keeping the original table model."""
+        from ui.reception_visual import ReceptionSwitch
+        sid = session['session_id']
+        binding = self._compact_binding(session)
+        panel = QWidget()
+        panel.setObjectName('compact-shop-actions')
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.setSpacing(1)
+        # Use the existing snapshot's display text, never derive reception
+        # readiness from the saved AI preference.
+        state_text = self.table.item(row, 3).text()
+        details = f"接待：{state_text or '状态待核验'} · 账号：{account_status}"
+        status = _ElidingLabel(f"接待：{state_text or '状态待核验'}")
+        status.setObjectName('compact-shop-status')
+        status.setToolTip(details)
+        status.setStyleSheet('font-size:12px; color:#52647D;')
+        panel_layout.addWidget(status)
+        account = _ElidingLabel(f"账号：{account_status}")
+        account.setObjectName('compact-shop-account')
+        account.setToolTip(details)
+        account.setStyleSheet('font-size:12px; color:#52647D;')
+        panel_layout.addWidget(account)
+        switches = QHBoxLayout()
+        switches.setSpacing(5)
+        fleet = getattr(self.native_reception, 'fleet', None)
+        for label, policy, checked in (("接待", "auto", state.get('desired', state.get('enabled')) is True),
+                                       ("AI 偏好", "ai", session.get('ai_enabled') is True)):
+            switches.addWidget(QLabel(label))
+            switch = ReceptionSwitch(label, size=(36, 20))
+            switch.setObjectName(f'compact-shop-{policy}')
+            switch.setChecked(checked)
+            switch.setToolTip('开关表示接待请求，实际状态请查看本行状态。' if policy == 'auto'
+                              else '仅为已保存的 AI 偏好，不表示自动回复已运行。')
+            switch.setEnabled(callable(getattr(fleet, 'set_ai_enabled' if policy == 'ai' else 'set_enabled', None)))
+            switch.toggled.connect(lambda value, sid=sid, binding=binding, box=name_box, policy=policy, switch=switch:
+                                   self._compact_policy(sid, binding, box, policy, value, switch))
+            switches.addWidget(switch)
+        switches.addStretch(1)
+        panel_layout.addLayout(switches)
+        actions = QHBoxLayout()
+        actions.setSpacing(2)
+        identity = str(session.get('display_name') or '店铺')
+        local_id = self._local_ids.get(sid)
+        if local_id is not None:
+            identity += f'（本地店铺 ID：{local_id}）'
+        for text, key in (("查看策略", "strategy"), ("设置", "settings"), ("删除", "delete")):
+            button = QPushButton(text)
+            button.setObjectName(f'compact-shop-{key}')
+            button.setFixedHeight(26)
+            button.setStyleSheet(_ROW_DELETE_ACTION_STYLE if key == 'delete' else _ROW_ACTION_STYLE)
+            button.setAccessibleName(f'{text}店铺：{identity}')
+            if key == 'delete':
+                button.setEnabled(callable(getattr(self.native_reception, 'delete_session', None)))
+            button.clicked.connect(lambda _=False, sid=sid, binding=binding, box=name_box, key=key:
+                                   self._compact_action(sid, binding, box, key))
+            actions.addWidget(button)
+        actions.addStretch(1)
+        panel_layout.addLayout(actions)
+        name_box._compact_panel = panel
+        name_layout.addWidget(panel)
+        panel.setVisible(self._compact_mode)
 
     def _start_all(self):
         fleet = getattr(self.native_reception, "fleet", None)
