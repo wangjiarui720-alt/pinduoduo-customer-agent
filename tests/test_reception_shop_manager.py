@@ -172,7 +172,8 @@ class ReceptionShopManagerTests(unittest.TestCase):
                 rect = control.rect().translated(control.mapTo(scroll.viewport(), QPoint()))
                 self.assertTrue(scroll.viewport().rect().contains(rect), control.text() if hasattr(control, "text") else type(control).__name__)
             self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
-        self.assertGreater(self.ui.filter_scroll.horizontalScrollBar().maximum(), 0)
+        # The narrow filter now wraps to show the same controls without scrolling.
+        self.assertEqual(self.ui.filter_scroll.horizontalScrollBar().maximum(), 0)
         self.assertEqual(self.ui._selected_sid(), self.a["session_id"])
         self.assert_read_only()
 

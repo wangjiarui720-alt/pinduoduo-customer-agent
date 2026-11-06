@@ -1,6 +1,7 @@
 """Shop management for the one existing native reception host."""
 from __future__ import annotations
 from copy import deepcopy
+from weakref import ref
 
 from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal, QSize, QItemSelectionModel
 from PyQt6.QtGui import QColor, QIcon
@@ -85,10 +86,16 @@ class _HorizontalToolBar(QScrollArea):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setStyleSheet("QScrollArea {border:0; background:transparent;}")
         content = QWidget()
-        self.row = QHBoxLayout(content)
-        self.row.setContentsMargins(0, 0, 0, 0)
-        self.row.setSpacing(8)
-        self.row.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        stack = QVBoxLayout(content)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.setSpacing(8)
+        self.row = QHBoxLayout()
+        self.second_row = QHBoxLayout()
+        for row in (self.row, self.second_row):
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(8)
+            stack.addLayout(row)
+        stack.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.setWidget(content)
         # QScrollArea enables a system-colored fill on setWidget(). Keep the
         # reference card/page background visible through each tool row.
@@ -97,6 +104,9 @@ class _HorizontalToolBar(QScrollArea):
         content.setAutoFillBackground(False)
         self.viewport().setAutoFillBackground(False)
         content.installEventFilter(self)
+        self._focus_reveal_generation = 0
+        self.viewport().installEventFilter(self)
+        self.horizontalScrollBar().installEventFilter(self)
         self.horizontalScrollBar().rangeChanged.connect(self._fit_height)
 
     def _fit_height(self, *_):
@@ -107,9 +117,53 @@ class _HorizontalToolBar(QScrollArea):
             self.setFixedHeight(height)
 
     def eventFilter(self, watched, event):
+        if (watched in (self.viewport(), self.horizontalScrollBar()) and
+                event.type() in (QEvent.Type.Wheel, QEvent.Type.MouseButtonPress)):
+            # A later correction must not undo an explicit user scroll.
+            self._focus_reveal_generation += 1
         if watched is self.widget() and event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.Show):
             self._fit_height()
+        elif isinstance(watched, QWidget) and event.type() == QEvent.Type.FocusIn:
+            # Qt's own FocusIn handling may scroll again after this filter.
+            # Apply the final correction only if the same control still has
+            # focus; weak refs avoid retaining a closed panel through the timer.
+            self._focus_reveal_generation += 1
+            generation = self._focus_reveal_generation
+            toolbar_ref, control_ref = ref(self), ref(watched)
+            def reveal():
+                toolbar, control = toolbar_ref(), control_ref()
+                if toolbar is None or control is None:
+                    return
+                try:
+                    if not control.hasFocus() or toolbar._focus_reveal_generation != generation:
+                        return
+                    visible = toolbar.viewport().rect()
+                    area = control.rect().translated(control.mapTo(toolbar.viewport(),
+                                                                  control.rect().topLeft()))
+                    bar = toolbar.horizontalScrollBar()
+                    if area.left() < visible.left():
+                        bar.setValue(bar.value() + area.left() - visible.left())
+                    elif area.right() > visible.right():
+                        bar.setValue(bar.value() + area.right() - visible.right())
+                except RuntimeError:  # Qt may have already destroyed either widget.
+                    pass
+            QTimer.singleShot(0, reveal)
         return super().eventFilter(watched, event)
+
+    def arrange(self, rows):
+        """Move the existing widgets between rows without reparenting them."""
+        for row in (self.row, self.second_row):
+            while row.count():
+                row.takeAt(0)
+        for layout, widgets in zip((self.row, self.second_row), rows):
+            for widget, stretch in widgets:
+                layout.addWidget(widget, stretch)
+                widget.installEventFilter(self)
+            if widgets:
+                layout.addStretch(1)
+        self.widget().layout().invalidate()
+        self.widget().updateGeometry()
+        self._fit_height()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -168,7 +222,8 @@ class ReceptionShopManagerUI(QFrame):
         filter_layout.setSpacing(0)
         self.filter_scroll = _HorizontalToolBar()
         toolbar = self.filter_scroll.row
-        toolbar.addWidget(QLabel("平台"))
+        self._platform_label = QLabel("平台")
+        toolbar.addWidget(self._platform_label)
         self.platform_filter = QComboBox()
         self.platform_filter.setFixedWidth(120)
         self.platform_filter.setMinimumHeight(32)
@@ -177,7 +232,8 @@ class ReceptionShopManagerUI(QFrame):
             self.platform_filter.addItem(spec["name"], key)
         toolbar.addWidget(self.platform_filter)
         toolbar.addSpacing(8)
-        toolbar.addWidget(QLabel("店铺名称"))
+        self._shop_name_label = QLabel("店铺名称")
+        toolbar.addWidget(self._shop_name_label)
         self.search_edit = QLineEdit()
         self.search_edit.setMinimumSize(120, 32)
         self.search_edit.setPlaceholderText("搜索店铺名称、平台或本地 ID")
@@ -185,7 +241,8 @@ class ReceptionShopManagerUI(QFrame):
         self.search_edit.textChanged.connect(self.refresh_sessions)
         toolbar.addWidget(self.search_edit, 1)
         toolbar.addSpacing(8)
-        toolbar.addWidget(QLabel("状态"))
+        self._status_filter_label = QLabel("状态")
+        toolbar.addWidget(self._status_filter_label)
         self.status_filter = QComboBox()
         self.status_filter.setFixedWidth(110)
         self.status_filter.setMinimumHeight(32)
@@ -315,6 +372,53 @@ class ReceptionShopManagerUI(QFrame):
         signal = getattr(source, "capability_changed", None)
         if callable(getattr(signal, "connect", None)):
             signal.connect(self._source_changed)
+        self._toolbar_layout_state = None
+        self._arrange_toolbars()
+
+    def _arrange_toolbars(self):
+        if not hasattr(self, '_toolbar_layout_state'):
+            return
+        compact_filter = self.width() < 850
+        wrap_actions = self.width() < 460 and self.height() >= 650
+        state = (compact_filter, wrap_actions)
+        if state == getattr(self, '_toolbar_layout_state', None):
+            return
+        self._toolbar_layout_state = state
+        if compact_filter:
+            filter_rows = (
+                [(self._platform_label, 0), (self.platform_filter, 0),
+                 (self._status_filter_label, 0), (self.status_filter, 0)],
+                [(self._shop_name_label, 0), (self.search_edit, 1),
+                 (self.refresh_button, 0), (self.reset_button, 0)],
+            )
+            tab_order = (self.platform_filter, self.status_filter, self.search_edit,
+                         self.refresh_button, self.reset_button)
+        else:
+            filter_rows = ([(self._platform_label, 0), (self.platform_filter, 0),
+                            (self._shop_name_label, 0), (self.search_edit, 1),
+                            (self._status_filter_label, 0), (self.status_filter, 0),
+                            (self.refresh_button, 0), (self.reset_button, 0)], [])
+            tab_order = (self.platform_filter, self.search_edit, self.status_filter,
+                         self.refresh_button, self.reset_button)
+        self.filter_scroll.arrange(filter_rows)
+        for first, second in zip(tab_order, tab_order[1:]):
+            QWidget.setTabOrder(first, second)
+        if wrap_actions:
+            batch_rows = ([(self.select_all_check, 0), (self.add_button, 0), (self.delete_button, 0)],
+                          [(self.start_all_button, 0), (self.pause_all_button, 0)])
+            action_rows = ([(self.open_button, 0), (self.login_button, 0), (self.rename_button, 0)],
+                           [(self.settings_button, 0), (self.strategy_button, 0)])
+        else:
+            batch_rows = ([(self.select_all_check, 0), (self.add_button, 0), (self.delete_button, 0),
+                           (self.start_all_button, 0), (self.pause_all_button, 0)], [])
+            action_rows = ([(self.open_button, 0), (self.login_button, 0), (self.rename_button, 0),
+                            (self.settings_button, 0), (self.strategy_button, 0)], [])
+        self.batch_scroll.arrange(batch_rows)
+        self.actions_scroll.arrange(action_rows)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange_toolbars()
 
     def _source_changed(self, _sid):
         if not self._disposed and not self.source_refresh_timer.isActive():
