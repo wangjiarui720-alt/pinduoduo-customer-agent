@@ -171,8 +171,44 @@ class _SetupStepButton(QPushButton):
             painter.drawRoundedRect(QRectF(2, 2, self.width() - 4, self.height() - 4), 4, 4)
 
 
+class _SetupHorizontalStrip(QScrollArea):
+    """Retain the existing controls while exposing overflow on small screens."""
+
+    def __init__(self, content, height, name, parent=None):
+        super().__init__(parent)
+        self._content_height = height
+        self.setObjectName(name)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setMinimumWidth(0)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWidget(content)
+        self.setFixedHeight(height)
+        self.horizontalScrollBar().rangeChanged.connect(self._update_height)
+        for control in content.findChildren(QPushButton):
+            control.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.FocusIn
+                and event.reason() != Qt.FocusReason.MouseFocusReason):
+            self.ensureWidgetVisible(watched, 0, 0)
+        return super().eventFilter(watched, event)
+
+    def _update_height(self, _minimum, maximum):
+        height = self._content_height
+        if maximum > 0:
+            height += self.horizontalScrollBar().sizeHint().height()
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+
 class ReceptionShopSetupDialog(QDialog):
     STEPS = ("引导界面", "客服风格", "物流设置", "发货政策", "售后政策", "完成设置")
+
+    def _available_screen_rect(self):
+        screen = self.screen()
+        return screen.availableGeometry() if screen else QRect()
 
     def __init__(self, shop_label, settings, save_callback, parent=None, *, copy_callback=None):
         super().__init__(parent)
@@ -189,12 +225,26 @@ class ReceptionShopSetupDialog(QDialog):
         palette.setColor(QPalette.ColorRole.Window, QColor("#F5F7FA"))
         self.setPalette(palette)
         self.setAutoFillBackground(True)
-        self.resize(960, 680)
-        self.setMinimumSize(720, 480)
+        available = self._available_screen_rect()
+        if available.isValid():
+            # Leave space for the native window frame on each side. Preserve
+            # the existing desktop size when it already fits the screen.
+            width = max(1, available.width() - 32)
+            height = max(1, available.height() - 48)
+            self.setMinimumSize(min(720, width), min(480, height))
+            self.resize(min(960, width), min(680, height))
+            if width < 960 or height < 680:
+                self.move(available.x() + (available.width() - self.width()) // 2,
+                          available.y() + (available.height() - self.height()) // 2)
+        else:
+            self.setMinimumSize(720, 480)
+            self.resize(960, 680)
         apply_reception_palette(self)
         self.setStyleSheet(self.styleSheet() + """
             QDialog#shopSetupWizard {background:#F5F7FA;color:#2C3E50;}
             QFrame#setup-heading-bar {background:#EDF3FC;border:0;border-radius:4px;}
+            QScrollArea#setup-step-scroll, QScrollArea#setup-footer-scroll,
+            QWidget#setup-step-content, QWidget#setup-footer-content {background:transparent;border:0;}
             QLabel {color:#2C3E50;font-size:14px;background:transparent;}
             QScrollArea, QWidget#setupPage {background:#FFFFFF;}
             QLineEdit,QPlainTextEdit,QComboBox {font-size:14px;}
@@ -224,7 +274,10 @@ class ReceptionShopSetupDialog(QDialog):
         shop.setObjectName("setup-shop-label")
         heading_layout.addWidget(shop)
         outer.addWidget(heading_bar)
-        rail = QHBoxLayout()
+        rail_content = QWidget()
+        rail_content.setObjectName('setup-step-content')
+        rail = QHBoxLayout(rail_content)
+        rail.setContentsMargins(0, 0, 0, 0)
         rail.setSpacing(0)
         self.step_buttons = []
         for index, text in enumerate(self.STEPS):
@@ -232,7 +285,9 @@ class ReceptionShopSetupDialog(QDialog):
             button.clicked.connect(lambda _=False, page=index: self.set_step(page))
             self.step_buttons.append(button)
             rail.addWidget(button)
-        outer.addLayout(rail)
+        self.step_scroll = _SetupHorizontalStrip(rail_content, 68, 'setup-step-scroll', self)
+        self.step_scroll.setAccessibleName('配置步骤，可水平滚动')
+        outer.addWidget(self.step_scroll)
         self.pages = QStackedWidget()
         outer.addWidget(self.pages, 1)
         forms = []
@@ -319,7 +374,10 @@ class ReceptionShopSetupDialog(QDialog):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
-        buttons = QHBoxLayout()
+        footer_content = QWidget()
+        footer_content.setObjectName('setup-footer-content')
+        buttons = QHBoxLayout(footer_content)
+        buttons.setContentsMargins(0, 0, 0, 0)
         self.cancel_button = QPushButton("稍后再说")
         self.cancel_button.clicked.connect(self.reject)
         buttons.addWidget(self.cancel_button)
@@ -339,7 +397,9 @@ class ReceptionShopSetupDialog(QDialog):
         self.next_button.setMinimumWidth(120)
         for button in (self.previous_button, self.next_button, self.save_button):
             buttons.addWidget(button)
-        outer.addLayout(buttons)
+        self.footer_scroll = _SetupHorizontalStrip(footer_content, 40, 'setup-footer-scroll', self)
+        self.footer_scroll.setAccessibleName('配置操作，可水平滚动')
+        outer.addWidget(self.footer_scroll)
         for key in ("custom_courier", "insurance", "exchange", "refund", "review_gift", "compensation"):
             self.controls[key].currentIndexChanged.connect(self._update_dependencies)
         self._update_dependencies()
@@ -588,6 +648,7 @@ class ReceptionShopSetupDialog(QDialog):
         self.pages.setCurrentIndex(index)
         for i, button in enumerate(self.step_buttons):
             button.set_progress(index)
+        self.step_scroll.ensureWidgetVisible(self.step_buttons[index], 0, 0)
         self.previous_button.setEnabled(index > 0)
         self.next_button.setVisible(index < 5)
         self.save_button.setVisible(index == 5)
