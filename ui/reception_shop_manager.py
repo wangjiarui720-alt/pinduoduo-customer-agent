@@ -108,6 +108,7 @@ class ReceptionShopManagerUI(QFrame):
         self._read_failed = False
         self._selected_session_id = ""
         self._shop_action_generation = 0
+        self._row_action_scopes = []
         self._login_navigation_notice = None
         self._superseded_operation_notice = ""
         self._row_snapshot = None
@@ -320,6 +321,18 @@ class ReceptionShopManagerUI(QFrame):
         item = self.table.item(self.table.currentRow(), 0)
         return item.data(Qt.ItemDataRole.UserRole) if item is not None else ""
 
+    def _row_action_selected_sid(self):
+        # QTableWidget can retain its current row after clearSelection().
+        # A row action requires both a current row and an actual selection.
+        try:
+            row = self.table.currentRow()
+            selection = self.table.selectionModel()
+            if row < 0 or selection is None or not any(index.row() == row for index in selection.selectedRows(0)):
+                return ""
+            return self._selected_sid()
+        except (AttributeError, RuntimeError):
+            return ""
+
     def reset_filters(self):
         with QSignalBlocker(self.platform_filter), QSignalBlocker(self.status_filter), QSignalBlocker(self.search_edit):
             self.platform_filter.setCurrentIndex(0)
@@ -330,6 +343,8 @@ class ReceptionShopManagerUI(QFrame):
     def select_current_shop(self, session_id=None):
         """Select only the requested shop; never retain an unrelated old row."""
         self._shop_action_generation += 1
+        for scope in self._row_action_scopes:
+            scope["valid"] = False
         self._superseded_operation_notice = ""
         target = (getattr(self.native_reception, "current_session_id", "")
                   if session_id is None else session_id)
@@ -410,6 +425,15 @@ class ReceptionShopManagerUI(QFrame):
         self._shop_action_generation += 1
         self._superseded_operation_notice = ""
         sid = self._selected_sid()
+        # This is the manager's original signal slot, connected before row
+        # actions and external slots. Observe nested selections here rather
+        # than in a late listener that can miss A -> B -> A reentrancy.
+        row_action_sid = self._row_action_selected_sid() if self._row_action_scopes else ""
+        for scope in self._row_action_scopes:
+            if row_action_sid == scope["sid"]:
+                scope["target_seen"] = True
+            elif row_action_sid or scope["target_seen"]:
+                scope["valid"] = False
         notice = self._login_navigation_notice
         if notice is not None and sid != notice[0]:
             self._login_navigation_notice = None
@@ -676,19 +700,34 @@ class ReceptionShopManagerUI(QFrame):
             self.refresh_sessions()
 
     def _select_and_act(self, sid, action):
-        if getattr(self, "_selecting_shop_navigation", False):
+        if (self._row_action_scopes or not self._available() or self._read_failed
+                or getattr(self, "_selecting_shop_navigation", False)):
             return
         for row in range(self.table.rowCount()):
-            if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole) == sid:
-                self.table.selectRow(row)
-                if action == "settings":
-                    self.settings_selected()
-                elif action == "delete":
-                    self._delete_sessions([sid])
-                elif action == "strategy":
-                    self.strategy_selected()
-                else:
-                    self.open_selected()
+            item = self.table.item(row, 0)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == sid:
+                # Selecting a row can synchronously invoke slots that change
+                # the selection before this action continues. Track it in
+                # the original selection handler, including nested changes.
+                scope = {"sid": sid, "valid": True, "target_seen": self._row_action_selected_sid() == sid}
+                self._row_action_scopes.append(scope)
+                try:
+                    self.table.selectRow(row)
+                    if (not scope["valid"] or not self._available() or self._read_failed
+                            or getattr(self, "_selecting_shop_navigation", False)
+                            or self._row_action_selected_sid() != sid):
+                        return
+                    if action == "settings":
+                        self.settings_selected()
+                    elif action == "delete":
+                        self._delete_sessions([sid])
+                    elif action == "strategy":
+                        self.strategy_selected()
+                    else:
+                        self.open_selected()
+                finally:
+                    self._row_action_scopes[:] = [active for active in self._row_action_scopes
+                                                  if active is not scope]
                 return
 
     def _row_controls(self, row, sid):
