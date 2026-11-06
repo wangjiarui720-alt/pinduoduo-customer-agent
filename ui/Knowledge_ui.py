@@ -127,6 +127,25 @@ class ProductKnowledgeTable(TableWidget):
         painter.end()
 
 
+class ProductIdDelegate(QStyledItemDelegate):
+    """Paint selection and focus while the cell widget draws the ID text."""
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ''
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+
+
+class ProductIdCell(QWidget):
+    """Reserve space for the table style's inset when sizing the ID column."""
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        return QSize(hint.width() + 12, hint.height())
+
+
 class ProductActionIconButton(PushButton):
     """Compact icon action that retains its text for accessibility and callers."""
 
@@ -1258,6 +1277,7 @@ class KnowledgeUI(QWidget):
         self.product_table.viewportChanged.connect(self._schedule_product_thumbnails)
         self.product_table.setColumnCount(6)
         self.product_table.setHorizontalHeaderLabels(["商品ID", "商品名称", "价格", "同步时间", "内容状态", "操作"])
+        self.product_table.setItemDelegateForColumn(0, ProductIdDelegate(self.product_table))
         self.product_table.setItemDelegateForColumn(4, ProductContentBadgeDelegate(self.product_table))
         self.product_table.setAlternatingRowColors(True)  # 交替行颜色
         self.product_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)  # 选择整行
@@ -1773,6 +1793,7 @@ class KnowledgeUI(QWidget):
         self.product_table.setRowCount(len(page_products))
         from pathlib import Path
         view_icon = FluentIcon.VIEW.icon()
+        copy_icon = FluentIcon.COPY.icon()
         delete_asset = Path(__file__).resolve().parents[1] / 'icon' / 'onedesk_icons' / 'delete-danger.png'
         delete_icon = QIcon(str(delete_asset)) if delete_asset.is_file() else FluentIcon.DELETE.icon()
         if self._thumbnail_placeholder_icon is None:
@@ -1784,6 +1805,28 @@ class KnowledgeUI(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, product.id)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.product_table.setItem(row, 0, item)
+
+            # 保留原表格项与 UserRole，复制入口仅作为显示层的补充。
+            id_cell = ProductIdCell()
+            id_layout = QHBoxLayout(id_cell)
+            id_layout.setContentsMargins(6, 0, 6, 0)
+            id_layout.setSpacing(4)
+            id_label = QLabel(str(product.goods_id) if product.goods_id is not None else '')
+            id_label.setObjectName('product-id-label')
+            id_label.setStyleSheet('background: transparent;')
+            id_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            copy_btn = ProductActionIconButton('复制', copy_icon, f'复制商品 ID：{product.goods_id}')
+            copy_btn.setFixedSize(26, 28)
+            copy_btn.setEnabled(product.goods_id is not None and bool(str(product.goods_id).strip()))
+            copy_btn.clicked.connect(lambda _, sid=self.current_shop_id, shop_identity=self._current_shop_identity,
+                                     gid=product.goods_id, pid=product.id, epoch=self._shop_view_epoch,
+                                     generation=self._thumbnail_generation:
+                                     self._copy_product_id(sid, shop_identity, gid, pid, epoch, generation))
+            id_layout.addStretch(1)
+            id_layout.addWidget(id_label)
+            id_layout.addWidget(copy_btn)
+            id_layout.addStretch(1)
+            self.product_table.setCellWidget(row, 0, id_cell)
 
             # 商品名称
             item = QTableWidgetItem(product.goods_name)
@@ -1876,6 +1919,37 @@ class KnowledgeUI(QWidget):
             self._view_product_identity(shop_id, goods_id, product_id)
         elif action == 'delete':
             self._delete_product_identity(shop_id, goods_id, product_id)
+
+    def _copy_product_id(self, shop_id, identity, goods_id, product_id, epoch, generation):
+        def current():
+            return (identity is not None and self.current_shop_id == shop_id
+                    and self._current_shop_identity == identity and self._shop_view_epoch == epoch
+                    and self._thumbnail_generation == generation and not self._product_read_failed
+                    and self._product_cache_shop_id == shop_id and not self._product_search_timer.isActive())
+
+        if goods_id is None or not str(goods_id).strip() or not current():
+            self._show_message('warning', '商品列表已更新或商品 ID 不可用，请重新选择商品。')
+            return
+        product = self._product_for_identity(shop_id, goods_id, product_id, identity)
+        if not product or not current():
+            self._show_message('warning', '店铺或商品身份无法确认，请刷新后重试。')
+            return
+        try:
+            clipboard = QApplication.clipboard()
+            if clipboard is None:
+                raise RuntimeError('clipboard_unavailable')
+            if not current():
+                self._show_message('warning', '商品列表已更新，请重新选择商品。')
+                return
+            text = str(goods_id)
+            clipboard.setText(text)
+            if clipboard.text() != text:
+                self._show_message('warning', '复制结果未确认，请手动选择商品 ID 复制。')
+                return
+        except Exception:
+            self._show_message('warning', '复制失败，请手动选择商品 ID 复制。')
+            return
+        self._show_message('success', '商品 ID 已复制。')
 
     @staticmethod
     def _product_thumbnail_placeholder():
