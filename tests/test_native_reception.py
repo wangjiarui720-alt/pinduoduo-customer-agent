@@ -732,6 +732,8 @@ class NativeReceptionTests(unittest.TestCase):
         import copy
         from core.reception_dom import DEFAULT_PROFILES
         sid = self.b["session_id"]
+        self.registry.bind_verified_identity(sid, {"success": True, "platform": "douyin",
+            "shop_id": "synthetic-shop", "user_id": "synthetic-operator"})
         self.ui.open_session(sid)
         self.ui.browsers[sid].current_route_kind = "chat_url"
         self.ui.account_states[sid] = "verified"
@@ -743,7 +745,7 @@ class NativeReceptionTests(unittest.TestCase):
         self.ui.session_filter.setCurrentIndex(1)
         self.ui.refresh_sessions()
         self.assertEqual(self.ui.session_filter.tabText(0), "值班中 1")
-        self.assertIn("AI 关 · 值班中", self.ui.shop_list.currentItem().data(Qt.ItemDataRole.AccessibleTextRole))
+        self.assertIn("AI 生成偏好关 · 值班中", self.ui.shop_list.currentItem().data(Qt.ItemDataRole.AccessibleTextRole))
         self.ui.auto_controller.set_enabled(sid, False)
         self.ui.refresh_sessions()
         self.assertEqual(self.ui.session_filter.tabText(0), "值班中 0")

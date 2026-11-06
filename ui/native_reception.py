@@ -2882,8 +2882,10 @@ class NativeReceptionUI(QFrame):
                     if not auto_supported:
                         # 未接入自动回复的平台：如实标注能力，别显示"自动回复未开"误导
                         reception_state = "仅人工接待"
+                    ai_preference = "AI 生成偏好开" if session.get("ai_enabled") is True else "AI 生成偏好关"
                     accessible_text = " · ".join(
-                        part for part in (session["display_name"], identity_status, status_text, reception_state) if part)
+                        part for part in (session["display_name"], identity_status, status_text,
+                                          ai_preference, reception_state) if part)
                     item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
                     item.setToolTip(accessible_text)
                     card = _ShopCard(

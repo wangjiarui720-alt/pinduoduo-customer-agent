@@ -59,6 +59,31 @@ class CombinedShopCardStatusTests(unittest.TestCase):
             self.assertEqual(label.toolTip(), label.accessibleName())
             self.assertFalse(self.ui._session_flags(self.registry.get(self.sid))['duty'])
 
+    def test_accessibility_includes_ai_preference_without_hiding_unverified_send(self):
+        self.ui.source_text.setPlainText('模拟客户问题')
+        self.ui.draft_text.setPlainText('模拟未发送草稿')
+        original_page = self.ui.pages.currentWidget()
+        warning = '消息接收状态暂不可读取，请检查平台待回复'
+        fleet = SimpleNamespace(store_metadata=Mock(return_value={'phase': 'SEND_UNVERIFIED'}))
+        with patch.object(self.ui, 'fleet', fleet), \
+             patch.object(self.ui, '_receive_display_warning', return_value=warning):
+            for enabled, expected in ((False, 'AI 生成偏好关'), (True, 'AI 生成偏好开')):
+                with self.subTest(enabled=enabled):
+                    self.registry.set_reply_policy(self.sid, ai_enabled=enabled)
+                    self.ui.refresh_sessions()
+                    item, _ = self.current_card()
+                    text = item.data(Qt.ItemDataRole.AccessibleTextRole)
+                    self.assertIn(expected, text)
+                    self.assertIn('账号不匹配', text)
+                    self.assertIn(warning, text)
+                    self.assertIn('已提交结果或停止状态待核验', text)
+                    self.assertIn('不重复发送', text)
+                    self.assertEqual(item.toolTip(), text)
+                    self.assertEqual(self.ui.current_session_id, self.sid)
+                    self.assertIs(self.ui.pages.currentWidget(), original_page)
+                    self.assertEqual(self.ui.source_text.toPlainText(), '模拟客户问题')
+                    self.assertEqual(self.ui.draft_text.toPlainText(), '模拟未发送草稿')
+
     def test_pilot_ready_does_not_hide_a_current_identity_mismatch(self):
         fleet = SimpleNamespace(store_metadata=Mock(return_value={
             'enabled': True, 'ready': True, 'phase': 'RUNNING'}))
