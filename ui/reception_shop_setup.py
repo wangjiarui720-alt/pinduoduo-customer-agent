@@ -2,11 +2,11 @@
 import copy
 import re
 
-from PyQt6.QtCore import Qt, QRect, QRectF, QEvent
+from PyQt6.QtCore import Qt, QRect, QRectF, QEvent, QTimer
 from PyQt6.QtGui import QColor, QPalette, QPainter, QPen, QFont, QPixmap
 from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
-    QSlider, QStackedWidget, QVBoxLayout, QWidget)
+    QSlider, QStackedWidget, QVBoxLayout, QWidget, QApplication)
 
 from core.reception_service_profile import DEFAULT_PROFILE, TEXT_FIELDS, normalize_service_profile, service_profile_context
 from core.reception_shop_settings import REPLY_STYLES, LEGACY_REPLY_STYLES
@@ -385,7 +385,7 @@ class ReceptionShopSetupDialog(QDialog):
         self.previous_button = QPushButton("上一步")
         self.previous_button.clicked.connect(lambda: self.set_step(self.pages.currentIndex() - 1))
         self.next_button = QPushButton("下一步")
-        self.next_button.clicked.connect(lambda: self.set_step(self.pages.currentIndex() + 1))
+        self.next_button.clicked.connect(self._next_step)
         self.save_button = QPushButton("保存并完成")
         self.save_button.setObjectName("setup-save")
         self.save_button.clicked.connect(self.save)
@@ -400,6 +400,10 @@ class ReceptionShopSetupDialog(QDialog):
         self.footer_scroll = _SetupHorizontalStrip(footer_content, 40, 'setup-footer-scroll', self)
         self.footer_scroll.setAccessibleName('配置操作，可水平滚动')
         outer.addWidget(self.footer_scroll)
+        self._pending_footer_scroll = None
+        self._footer_reveal_timer = QTimer(self)
+        self._footer_reveal_timer.setSingleShot(True)
+        self._footer_reveal_timer.timeout.connect(self._reveal_final_action)
         for key in ("custom_courier", "insurance", "exchange", "refund", "review_gift", "compensation"):
             self.controls[key].currentIndexChanged.connect(self._update_dependencies)
         self._update_dependencies()
@@ -633,7 +637,33 @@ class ReceptionShopSetupDialog(QDialog):
                 result[key] = control.text()
         return normalize_service_profile(result)
 
+    def _next_step(self):
+        previous_step = self.pages.currentIndex()
+        scrollbar = self.footer_scroll.horizontalScrollBar()
+        previous_scroll = scrollbar.value()
+        was_at_end = previous_scroll == scrollbar.maximum()
+        self.set_step(previous_step + 1)
+        if previous_step == 4 and self.pages.currentIndex() == 5 and was_at_end:
+            # The newly visible save button is wider than Next; its geometry
+            # and the scrollbar range settle on the next Qt event-loop turn.
+            self._pending_footer_scroll = previous_scroll
+            self._footer_reveal_timer.start(0)
+
+    def _reveal_final_action(self):
+        previous_scroll, self._pending_footer_scroll = self._pending_footer_scroll, None
+        if (previous_scroll is None or not self.isVisible() or self.pages.currentIndex() != 5
+                or not self.save_button.isVisible()):
+            return
+        if self.footer_scroll.horizontalScrollBar().value() != previous_scroll:
+            return  # Do not override a scroll made while the update was pending.
+        focus = QApplication.focusWidget()
+        if focus is not None and focus is not self.save_button and self.footer_scroll.isAncestorOf(focus):
+            return  # Keep a newly focused footer action visible.
+        self.footer_scroll.ensureWidgetVisible(self.save_button, 0, 0)
+
     def set_step(self, index):
+        self._footer_reveal_timer.stop()
+        self._pending_footer_scroll = None
         index = max(0, min(index, len(self.STEPS) - 1))
         self.status.clear()
         if index == 5:
