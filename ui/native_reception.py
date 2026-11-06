@@ -2752,9 +2752,12 @@ class NativeReceptionUI(QFrame):
     def eventFilter(self, watched, event):
         if (watched is getattr(self, "session_filter", None)
                 and event.type() == QEvent.Type.KeyPress
-                and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+                and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)):
             # Activating the current tab via keyboard also expresses a choice,
             # even though QTabBar does not emit either change or click signals.
+            # Modified shortcuts (for example Ctrl+Space for an input method)
+            # are not tab choices; keypad Enter remains a normal activation.
             self._auto_filter_done = True
         return super().eventFilter(watched, event)
 
