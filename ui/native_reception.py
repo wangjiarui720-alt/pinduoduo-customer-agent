@@ -139,6 +139,47 @@ class _WorkspaceZoomComboBox(QComboBox):
         self._capture_scope()
         super().wheelEvent(event)
 
+
+class _ScopedReceptionButton(QPushButton):
+    """Keep a physical press bound to the shop visible when it began."""
+
+    def __init__(self, text, owner):
+        super().__init__(text, owner)
+        self._reception_owner = owner
+        self._press_scope = None
+        self.pressed.connect(self._capture_scope)
+        self.released.connect(self._clear_scope)
+
+    def _capture_scope(self):
+        self._press_scope = self._reception_owner._capture_reception_press()
+
+    def _clear_scope(self):
+        self._press_scope = None
+
+    def nextCheckState(self):
+        scope, self._press_scope = self._press_scope, None
+        if scope is None or not self._reception_owner._reception_press_is_current(scope):
+            self._reception_owner._reject_stale_reception_press()
+            return
+        super().nextCheckState()
+
+    def keyPressEvent(self, event):
+        if (event.key() == Qt.Key.Key_Space
+                and (event.modifiers() != Qt.KeyboardModifier.NoModifier or event.isAutoRepeat())):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if (event.key() == Qt.Key.Key_Space
+                and (event.modifiers() != Qt.KeyboardModifier.NoModifier or event.isAutoRepeat())):
+            if not event.isAutoRepeat():
+                self.setDown(False)
+                self._clear_scope()
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
 class _AddShopPlatformButton(QPushButton):
     """Let keyboard users select a platform with Enter as well as Space."""
 
@@ -456,9 +497,10 @@ class NativeReceptionUI(QFrame):
         self.ai_button = QPushButton("JVE 辅助")
         self.ai_button.setCheckable(True)
         self.ai_button.toggled.connect(self._toggle_ai)
-        self.auto_reply_button = QPushButton("本店自动回复")
+        self.auto_reply_button = _ScopedReceptionButton("本店自动回复", self)
         self.auto_reply_button.setCheckable(True)
         self.auto_reply_button.setEnabled(False)
+        self.auto_reply_button.setAccessibleName("本店接待启停")
         self.auto_reply_button.toggled.connect(self._auto_reply_toggled)
         self.ai_generation_button = QPushButton("AI 生成")
         self.ai_generation_button.setCheckable(True)
@@ -611,6 +653,14 @@ class NativeReceptionUI(QFrame):
         self.reception_status_toggle.setArrowType(Qt.ArrowType.DownArrow)
         self.reception_status_toggle.setAccessibleName("展开或收起本店接待状态")
         summary_layout.addWidget(self.reception_status_toggle)
+        # Keep the original control visible even when the detail is folded.
+        # The switch requests reception; the status below reports its result.
+        summary_layout.addWidget(self.auto_reply_button)
+        self.reception_press_warning = QLabel("", self.reception_status_summary)
+        self.reception_press_warning.setWordWrap(True)
+        self.reception_press_warning.setStyleSheet("color:#A34809; font-size:12px;")
+        self.reception_press_warning.hide()
+        summary_layout.addWidget(self.reception_press_warning)
         self.reception_status_scroll = QScrollArea(self.reception_status_summary)
         self.reception_status_scroll.setWidgetResizable(True)
         self.reception_status_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -635,7 +685,6 @@ class NativeReceptionUI(QFrame):
         shop_layout.addWidget(self.reception_status_summary)
         automation = QHBoxLayout()
         automation.setSpacing(6)
-        automation.addWidget(self.auto_reply_button, 3)
         automation.addWidget(self.ai_generation_button, 2)
         automation.addWidget(self.ai_button, 2)
         self.shop_list = _ShopList()
@@ -1889,6 +1938,67 @@ class NativeReceptionUI(QFrame):
             self.auto_reply_button.setEnabled(False)
             self.ai_generation_button.setEnabled(False)
             self.auto_status_label.setText("本店自动回复设置暂不可用，平台页面保持打开")
+
+    def _capture_reception_press(self):
+        """Capture only UI ownership; this never starts or stops reception."""
+        sid = self.current_session_id
+        epoch = getattr(self, "_shop_card_menu_epoch", None)
+        page_epoch = getattr(self, "_embedded_page_epoch", None)
+        checked = self.auto_reply_button.isChecked()
+        try:
+            page = self.pages.currentWidget()
+        except Exception:
+            return (None, None, None, None, None, checked)
+        try:
+            binding = self._shop_card_binding(self.registry.get(sid)) if sid else None
+        except Exception:
+            binding = None
+        if hasattr(self, "reception_press_warning"):
+            self.reception_press_warning.hide()
+        try:
+            same_page = self.pages.currentWidget() is page
+        except Exception:
+            same_page = False
+        if (sid != self.current_session_id or epoch != getattr(self, "_shop_card_menu_epoch", None)
+                or page_epoch != getattr(self, "_embedded_page_epoch", None) or not same_page):
+            return (None, None, None, None, None, checked)
+        return (sid, epoch, page_epoch, page, binding, checked)
+
+    def _reception_press_is_current(self, scope):
+        sid, epoch, page_epoch, page, binding, checked = scope
+        if (not sid or self._disposed or sid != self.current_session_id
+                or epoch != getattr(self, "_shop_card_menu_epoch", None)
+                or page_epoch != getattr(self, "_embedded_page_epoch", None)
+                or checked != self.auto_reply_button.isChecked()):
+            return False
+        try:
+            current_page = self.pages.currentWidget()
+        except Exception:
+            return False
+        try:
+            current_binding = self._shop_card_binding(self.registry.get(sid))
+        except Exception:
+            current_binding = None
+        try:
+            final_page = self.pages.currentWidget()
+        except Exception:
+            return False
+        if (sid != self.current_session_id or epoch != getattr(self, "_shop_card_menu_epoch", None)
+                or page_epoch != getattr(self, "_embedded_page_epoch", None)
+                or self._disposed or current_page is not page or final_page is not page
+                or checked != self.auto_reply_button.isChecked()):
+            return False
+        # A known binding must remain identical. When it cannot be read,
+        # preserve the existing stop-only path for the same sid/page/epoch;
+        # it remains a request, not confirmation that reception stopped.
+        if binding is None:
+            return checked and current_binding is None
+        return current_binding == binding
+
+    def _reject_stale_reception_press(self):
+        if hasattr(self, "reception_press_warning"):
+            self.reception_press_warning.setText("店铺或接待状态已变化，请重新确认后操作。")
+            self.reception_press_warning.show()
 
     def _auto_reply_toggled(self, enabled):
         if enabled and getattr(self, "_shop_switch_faulted", False):

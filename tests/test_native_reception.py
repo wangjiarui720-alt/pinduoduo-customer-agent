@@ -245,7 +245,9 @@ class NativeReceptionTests(unittest.TestCase):
         self.assertLessEqual(self.ui.workspace_header.height(), 50)
         self.assertAlmostEqual(self.ui.shops_panel.width(), 280, delta=2)
         self.assertGreater(self.ui.shop_list.height(), 150)
-        for control in (self.ui.auto_reply_button, self.ui.ai_generation_button,
+        self.assertTrue(self.ui.reception_status_summary.isAncestorOf(self.ui.auto_reply_button))
+        self.assertTrue(self.ui.auto_reply_button.isVisible())
+        for control in (self.ui.ai_generation_button,
                         self.ui.ai_button, self.ui.auto_review_button,
                         self.ui.auto_status_label,
                         self.ui.login_button, self.ui.workbench_button,
@@ -348,7 +350,7 @@ class NativeReceptionTests(unittest.TestCase):
         self.app.processEvents()
         try:
             tools = self.ui._shop_tools_action.defaultWidget()
-            for control in (self.ui.auto_reply_button, self.ui.ai_generation_button,
+            for control in (self.ui.ai_generation_button,
                             self.ui.ai_button, self.ui.auto_status_label, self.ui.auto_review_button,
                             self.ui.delete_shop_button, self.ui.login_button, self.ui.workbench_button,
                             self.ui.refresh_button,
