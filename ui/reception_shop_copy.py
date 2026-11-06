@@ -1,6 +1,6 @@
 """Explicit multi-shop selection and overwrite review for six-step settings."""
 from PyQt6.QtCore import Qt, QSignalBlocker, QRect, QTimer, QEvent
-from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtGui import QColor, QPalette, QShortcut, QKeySequence
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
                             QListWidget, QListWidgetItem, QPushButton, QScrollArea, QFrame, QSizePolicy, QWidget)
 
@@ -127,6 +127,19 @@ class ReceptionShopCopyDialog(QDialog):
         self.confirm = QPushButton("确认覆盖并复制")
         self.confirm.setMinimumHeight(32)
         self.confirm.clicked.connect(self.copy)
+        # A QDialog otherwise makes its first button the implicit default:
+        # Enter in the target list could silently cancel and discard selection.
+        # Do not make the overwrite action a dialog-wide default either.
+        # Return/Enter only activate the action that explicitly has focus;
+        # native Space activation is left to QPushButton.
+        for button in (self.cancel_button, self.confirm):
+            button.setAutoDefault(False)
+            button.setDefault(False)
+            for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                shortcut = QShortcut(QKeySequence(key), button)
+                shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+                shortcut.setAutoRepeat(False)
+                shortcut.activated.connect(button.click)
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.confirm)
         self.footer_scroll = _SetupHorizontalStrip(footer_content, 40, 'copy-footer-scroll', self)
