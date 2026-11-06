@@ -80,8 +80,12 @@ class ReceptionPacingVisualTests(unittest.TestCase):
         ]
         self.page._load_shops()
         self.assertEqual(self.page.shop_combo.toolTip(), self.page.shop_combo.itemText(0))
-        self.page.shop_combo.setCurrentIndex(1)
-        self.assertEqual(self.page.shop_combo.toolTip(), self.page.shop_combo.itemText(1))
+        # A previously selected shop removed by refresh remains as a disabled
+        # sentinel, so choose the requested shop by scope, not row number.
+        index = next(i for i in range(self.page.shop_combo.count())
+                     if self.page.shop_combo.itemData(i) == ('pinduoduo', 'two'))
+        self.page.shop_combo.setCurrentIndex(index)
+        self.assertEqual(self.page.shop_combo.toolTip(), self.page.shop_combo.itemText(index))
         self.assertEqual(self.page.shop_combo.currentData(), ('pinduoduo', 'two'))
         self.store.save.assert_not_called()
         self.save_handoff.assert_not_called()

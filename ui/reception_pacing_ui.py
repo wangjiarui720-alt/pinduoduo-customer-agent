@@ -5,13 +5,14 @@ Two independent groups live here:
 * high-risk signals (global): native reception can send an eligible reply and
   then attempt to record it for review. Interactions with other rules require
   verification; this setting does not perform a platform transfer.
-* pacing (per verified shop): how long an automatic reply waits, and the shop's
+* pacing (per knowledge-source shop): how long an automatic reply waits, and the shop's
   own sentence for a message that stayed unanswered past its timeout.
 
 Both are fail-closed. A group that cannot be read keeps its conservative
 behaviour and tells the operator instead of silently switching protection off.
 """
-from PyQt6.QtCore import Qt, QEvent
+from PyQt6 import sip
+from PyQt6.QtCore import Qt, QEvent, QSignalBlocker
 from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QComboBox,
                              QSpinBox, QPlainTextEdit, QScrollArea, QWidget, QLayout, QPushButton, QLabel, QSizePolicy)
 from qfluentwidgets import (SubtitleLabel, CaptionLabel, CheckBox, PrimaryPushButton,
@@ -81,6 +82,12 @@ class ReceptionPacingUI(QFrame):
         self._timing_baselines = {}
         self._timing_editor_baselines = {}
         self._timing_load_epoch = 0
+        self._shop_source_epoch = 0
+        self._shop_selection_epoch = 0
+        self._shop_sources = set()
+        self._shop_source_labels = {}
+        self._shop_source_failed = False
+        self._shop_refresh_active = False
         self.setObjectName("回复节奏")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -134,7 +141,7 @@ class ReceptionPacingUI(QFrame):
         pacing_title = SubtitleLabel("回复节奏")
         pacing_title.setObjectName("pacing-section-title")
         root.addWidget(pacing_title)
-        pacing_note = CaptionLabel("按已核验店铺配置。默认关闭，关闭时保持当前的即时回复行为。")
+        pacing_note = CaptionLabel("店铺列表来自知识库，登录状态请在接待页核对。默认关闭，关闭时保持当前的即时回复行为。")
         pacing_note.setWordWrap(True)
         root.addWidget(pacing_note)
         form = QFormLayout()
@@ -142,7 +149,19 @@ class ReceptionPacingUI(QFrame):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.shop_combo = QComboBox()
         self.shop_combo.setMaximumWidth(340)
-        form.addRow("店铺", self.shop_combo)
+        shop_controls = QWidget()
+        shop_row = QHBoxLayout(shop_controls)
+        shop_row.setContentsMargins(0, 0, 0, 0)
+        shop_row.addWidget(self.shop_combo, 1)
+        self.refresh_shops_button = QPushButton("刷新店铺")
+        self.refresh_shops_button.setToolTip("重新读取知识库店铺来源，不保存当前修改。")
+        self.refresh_shops_button.clicked.connect(lambda: self._load_shops())
+        shop_row.addWidget(self.refresh_shops_button)
+        form.addRow("店铺", shop_controls)
+        self.shop_source_status = CaptionLabel("")
+        self.shop_source_status.setWordWrap(True)
+        self.shop_source_status.hide()
+        form.addRow("", self.shop_source_status)
         self.enabled_check = WrappedCheckBox("启用节奏控制（人工优先等待 + 拟人延时）")
         form.addRow("节奏控制", self.enabled_check)
         self.human_wait = QSpinBox()
@@ -203,7 +222,7 @@ class ReceptionPacingUI(QFrame):
         outer.addLayout(footer)
         self.shop_combo.currentIndexChanged.connect(self._shop_changed)
         root.addStretch(1)
-        self._load_shops()
+        self._load_shops(initial=True)
         self.load_settings()
 
     def _arrange_delays(self):
@@ -242,36 +261,126 @@ class ReceptionPacingUI(QFrame):
         self._arrange_delays()
         self._arrange_footer()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # The main window constructs this page at startup; a shop can be
+        # added before the first visit, so every visit needs a fresh read.
+        self._load_shops()
+
     # ---- shops -----------------------------------------------------------
-    def _load_shops(self):
-        lister = self.shop_lister
-        if lister is None:
-            from core.reception_reply_engine import list_shared_knowledge_sources
-            lister = list_shared_knowledge_sources
-        self.shop_combo.blockSignals(True)
-        self.shop_combo.clear()
+    def _set_shop_source_status(self, message):
+        self.shop_source_status.setText(message)
+        self.shop_source_status.setVisible(bool(message))
+
+    def _load_shops(self, *, initial=False):
+        if self._shop_refresh_active:
+            return False
+        self._shop_refresh_active = True
+        self._shop_source_epoch += 1
+        epoch = self._shop_source_epoch
+        selected = self._current_shop()
+        selection_epoch = self._shop_selection_epoch
+        old_label = self.shop_combo.currentText()
         try:
+            lister = self.shop_lister
+            if lister is None:
+                from core.reception_reply_engine import list_shared_knowledge_sources
+                lister = list_shared_knowledge_sources
             shops = list(lister())
         except Exception:
-            shops = []
-        for shop in shops:
-            platform = str(shop.get("platform") or "")
-            shop_id = str(shop.get("shop_id") or "")
-            if platform not in {"pinduoduo", "douyin"} or not shop_id:
-                continue
-            name = str(shop.get("display_name") or shop_id)
-            self.shop_combo.addItem(f"{name}（{platform}）", (platform, shop_id))
-            self.shop_combo.setItemData(self.shop_combo.count() - 1, f"{name}（{platform}）", Qt.ItemDataRole.ToolTipRole)
-        self.shop_combo.blockSignals(False)
-        self.shop_combo.setToolTip(self.shop_combo.currentText())
+            if not sip.isdeleted(self) and epoch == self._shop_source_epoch:
+                self._shop_source_failed = True
+                self._set_shop_source_status("店铺来源读取失败，原列表和草稿仍保留；仅可保存高风险设置，请刷新后核对。")
+            self._shop_refresh_active = False
+            if not sip.isdeleted(self):
+                self._update_save_availability()
+            return False
+        try:
+            if sip.isdeleted(self):
+                return False
+            # Treat an invalid row as an incomplete read rather than silently
+            # presenting the remainder as the complete shop list.
+            entries, seen = [], set()
+            for shop in shops:
+                if not isinstance(shop, dict):
+                    raise ValueError("invalid_shop_source")
+                platform = str(shop.get("platform") or "")
+                shop_id = str(shop.get("shop_id") or "")
+                if platform not in {"pinduoduo", "douyin"}:
+                    continue
+                if not shop_id or shop_id != shop_id.strip():
+                    raise ValueError("invalid_shop_source")
+                scope = (platform, shop_id)
+                if scope in seen:
+                    continue
+                seen.add(scope)
+                name = str(shop.get("display_name") or shop_id)
+                entries.append((f"{name}（{platform}）", scope))
+            if epoch != self._shop_source_epoch or selection_epoch != self._shop_selection_epoch:
+                if epoch == self._shop_source_epoch:
+                    self._shop_source_failed = True
+                    self._set_shop_source_status("读取期间店铺选择已变化，请刷新店铺来源后核对；草稿仍保留。")
+                return False
+            self._shop_sources = seen
+            self._shop_source_failed = False
+            missing = selected is not None and selected not in seen
+            missing_label = self._shop_source_labels.get(selected, old_label)
+            self._shop_source_labels.update((scope, label) for label, scope in entries)
+            with QSignalBlocker(self.shop_combo):
+                self.shop_combo.clear()
+                if missing:
+                    self.shop_combo.addItem(f"{missing_label}（来源已移除）", selected)
+                    item = self.shop_combo.model().item(0)
+                    if item is not None:
+                        item.setEnabled(False)
+                for label, scope in entries:
+                    self.shop_combo.addItem(label, scope)
+                    self.shop_combo.setItemData(self.shop_combo.count() - 1,
+                                                f"{label}\n店铺 ID：{scope[1]}", Qt.ItemDataRole.ToolTipRole)
+                # Qt's QVariant lookup does not reliably compare Python tuple
+                # values; use the same explicit scope comparison as the UI.
+                index = next((i for i in range(self.shop_combo.count())
+                              if self.shop_combo.itemData(i) == selected), -1) if selected is not None else -1
+                if index >= 0:
+                    self.shop_combo.setCurrentIndex(index)
+                elif selected is None and entries:
+                    self.shop_combo.setCurrentIndex(0)
+                else:
+                    self.shop_combo.setCurrentIndex(-1)
+            self.shop_combo.setToolTip(self.shop_combo.currentText())
+            if missing:
+                self._set_shop_source_status("当前店铺不在知识库来源中，草稿仍保留；仅可保存高风险设置。")
+            elif not entries:
+                self._set_shop_source_status("知识库暂无可用店铺来源；可保存高风险设置。")
+            else:
+                self._set_shop_source_status("")
+            new_scope = self._current_shop()
+            if new_scope != selected:
+                self._shop_selection_epoch += 1
+                self._capture_timing_draft()
+                if not initial:
+                    self.load_timing()
+            return True
+        except Exception:
+            if not sip.isdeleted(self):
+                self._shop_source_failed = True
+                self._set_shop_source_status("店铺来源读取失败，原列表和草稿仍保留；仅可保存高风险设置，请刷新后核对。")
+            return False
+        finally:
+            self._shop_refresh_active = False
+            if not sip.isdeleted(self):
+                self._update_save_availability()
 
     def _current_shop(self):
         data = self.shop_combo.currentData()
         return data if isinstance(data, tuple) and len(data) == 2 else None
 
     def _shop_changed(self):
+        self._shop_selection_epoch += 1
         self._capture_timing_draft()
         self.shop_combo.setToolTip(self.shop_combo.currentText())
+        if not self._shop_source_failed:
+            self._set_shop_source_status("")
         self.load_timing()
 
     # ---- loading ---------------------------------------------------------
@@ -383,31 +492,46 @@ class ReceptionPacingUI(QFrame):
         elif self._handoff_conflict:
             self.status.setText("高风险设置已在外部变化；草稿仍保留，请先复制草稿，再重读放弃修改。")
         elif shop is None:
-            self.status.setText("未选择已核验店铺；节奏设置需要先选择店铺。")
+            self.status.setText("未选择知识库店铺；节奏设置需要先选择店铺。")
         else:
             self.status.clear()
         self._update_save_availability()
         return not self._timing_load_failed
 
     def _update_save_availability(self):
+        timing_available = (not self._shop_source_failed and self._current_shop() in self._shop_sources)
         failed = (self._handoff_load_failed or self._handoff_conflict
-                  or self._timing_load_failed or self._timing_conflict)
-        self.save_button.setEnabled(not failed)
+                  or (timing_available and (self._timing_load_failed or self._timing_conflict)))
+        self.save_button.setEnabled(not failed and not self._shop_refresh_active)
+        self.save_button.setText("保存设置" if timing_available else "仅保存高风险设置")
+        # With no loaded shop these fields would be unscoped; allowing edits
+        # would silently discard them when the first source is selected.
+        editing_scope = self._current_shop()
+        timing_editable = editing_scope is not None and editing_scope == self._loaded_scope
+        for control in (self.enabled_check, self.human_wait, self.first_delay, self.followup_delay,
+                        self.fallback_check, self.fallback_seconds, self.fallback_text):
+            control.setEnabled(timing_editable)
         self.reload_button.setVisible(failed)
 
     # ---- saving ----------------------------------------------------------
     def save(self):
-        if self._handoff_load_failed or self._handoff_conflict or self._timing_load_failed or self._timing_conflict:
+        if self._shop_refresh_active:
+            self.status.setText("店铺来源正在刷新，请稍后再保存。")
+            return False
+        timing_available = not self._shop_source_failed and self._current_shop() in self._shop_sources
+        if (self._handoff_load_failed or self._handoff_conflict
+                or (timing_available and (self._timing_load_failed or self._timing_conflict))):
             self.status.setText("配置读取失败或已发生变化，暂不能保存；请核对草稿后重新读取。")
             return False
         shop = self._current_shop()
         origin_label = self.shop_combo.currentText()
         epoch = self._timing_load_epoch
+        source_epoch = self._shop_source_epoch
         handoff_epoch = self._handoff_epoch
         payload = self._timing_values()
         risk_enabled = self.risk_check.isChecked()
         risk_words_raw = self.risk_words.toPlainText()
-        if shop is not None:
+        if shop is not None and timing_available:
             self._capture_timing_draft()
             try:
                 latest = self.store.get(shop[0], shop[1])
@@ -418,7 +542,8 @@ class ReceptionPacingUI(QFrame):
                 self.status.setText("店铺节奏设置读取失败，草稿已保留；请检查后重新读取。")
                 self._update_save_availability()
                 return False
-            if self._current_shop() != shop or self._timing_load_epoch != epoch:
+            if (self._current_shop() != shop or self._timing_load_epoch != epoch
+                    or self._shop_source_epoch != source_epoch):
                 self.status.setText("店铺已变化，草稿已保留；请确认店铺后重试。")
                 return False
             if latest != self._timing_baselines.get(shop):
@@ -436,7 +561,7 @@ class ReceptionPacingUI(QFrame):
             self._update_save_availability()
             return False
         if (self._handoff_epoch != handoff_epoch or self._current_shop() != shop
-                or self._timing_load_epoch != epoch):
+                or self._timing_load_epoch != epoch or self._shop_source_epoch != source_epoch):
             return False
         if latest_handoff != self._handoff_baseline:
             self._handoff_conflict = True
@@ -468,12 +593,13 @@ class ReceptionPacingUI(QFrame):
         if risk_enabled != self.risk_check.isChecked() or risk_words_raw != self.risk_words.toPlainText():
             self.status.setText("高风险设置已保存提交时的内容；新修改尚未保存，店铺节奏未改动。")
             return False
-        if self._current_shop() != shop or self._timing_load_epoch != epoch:
+        if (self._current_shop() != shop or self._timing_load_epoch != epoch
+                or self._shop_source_epoch != source_epoch):
             self.status.setText("高风险识别设置已保存；店铺已变化，节奏设置未改动。")
             return False
-        if shop is None:
-            self.status.setText("高风险识别设置已保存；未选择店铺，节奏设置未改动。")
-            InfoBar.warning("部分保存", "高风险识别设置已保存；请先在上方选择店铺再保存节奏设置。",
+        if shop is None or not timing_available:
+            self.status.setText("高风险识别设置已保存；店铺来源不可用或未选择，节奏设置未改动。")
+            InfoBar.warning("部分保存", "高风险识别设置已保存；请先核对知识库店铺来源再保存节奏设置。",
                             position=InfoBarPosition.TOP, parent=self)
             return False
         try:

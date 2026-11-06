@@ -199,8 +199,9 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
     def test_delete_write_then_read_failure_reports_deletion(self):
         rule = self.store.save_rule({'name': '待删除', 'keywords': ['咨询'], 'reply': '回复'})
         self.ui.refresh_rules(select_id=rule['id'])
+        before_delete = self.store.list_rules()
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
-                patch.object(self.store, 'list_rules', side_effect=ReceptionReplyStrategyError('模拟读取失败')):
+                patch.object(self.store, 'list_rules', side_effect=[before_delete, ReceptionReplyStrategyError('模拟读取失败')]):
             self.assertFalse(self.ui.delete_rule())
             self.assertIn('规则已删除', self.ui.status.text())
             self.assertIn('读取失败', self.ui.overview.empty.text())

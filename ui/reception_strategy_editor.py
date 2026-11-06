@@ -1,11 +1,13 @@
 """Real local reply-rule editing for verified native-reception shops."""
+import copy
+import json
 import re
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (QFrame, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
     QLineEdit, QPlainTextEdit, QCheckBox, QComboBox, QSpinBox, QPushButton, QListWidget,
-    QListWidgetItem, QSplitter, QScrollArea, QMessageBox, QFileDialog, QToolButton, QStackedWidget)
+    QListWidgetItem, QSplitter, QScrollArea, QMessageBox, QFileDialog, QToolButton, QStackedWidget, QDialog)
 from qfluentwidgets import SubtitleLabel
 
 from core.reception_reply_strategies import (ReceptionReplyStrategyStore,
@@ -29,8 +31,11 @@ class ReceptionStrategyEditorUI(QFrame):
         self._rules = []
         self._current_id = None
         self._drafts = {}
+        self._orphaned_drafts = set()
         self._base_forms = {}
         self._editor_loaded = False
+        self._editor_epoch = 0
+        self._mutation_in_flight = False
         self._read_error = False
         self._verified_scopes = set()
         self._list_shop_scope = None
@@ -107,10 +112,15 @@ class ReceptionStrategyEditorUI(QFrame):
         self.import_button = QPushButton("导入 JSON")
         self.export_button = QPushButton("导出 JSON")
         self.refresh_button = QPushButton("刷新")
+        self.orphan_drafts_button = QPushButton("查看已移除规则草稿")
+        self.orphan_drafts_button.setToolTip("仅查看和复制本页面内存中的草稿，不会写入规则库。")
+        self.orphan_drafts_button.clicked.connect(self._show_orphaned_drafts)
+        self.orphan_drafts_button.hide()
         tools.addWidget(self.new_button)
         tools.addWidget(self.import_button)
         tools.addWidget(self.export_button)
         tools.addWidget(self.refresh_button)
+        tools.addWidget(self.orphan_drafts_button)
         tools.addStretch(1)
         self.toolbar_layout.addWidget(tools_widget)
         root.addWidget(self.toolbar)
@@ -333,6 +343,10 @@ class ReceptionStrategyEditorUI(QFrame):
             return False
         self._read_error = False
         self._rules = sorted(rules, key=lambda rule: (-rule["priority"], rule["id"]))
+        present = {rule["id"] for rule in self._rules}
+        self._orphaned_drafts = {rule_id for rule_id in self._drafts
+                                 if rule_id is not None and rule_id not in present}
+        self.orphan_drafts_button.setVisible(bool(self._orphaned_drafts))
         # The preceding stash captured the intact form. Rebuilding scope choices
         # must not later replace that draft with the combo's temporary default.
         self._editor_loaded = False
@@ -434,6 +448,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self._filter_rules()
 
     def _filter_rules(self):
+        self._editor_epoch += 1
         if self._read_error:
             self.overview.set_rules([])
             self.overview.empty.setText('策略读取失败，请修复文件后点击刷新。')
@@ -523,6 +538,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self._editor_loaded = True
 
     def new_rule(self, checked=False):
+        self._editor_epoch += 1
         self._stash_draft()
         self.rule_list.blockSignals(True)
         self.rule_list.setCurrentRow(-1)
@@ -542,6 +558,7 @@ class ReceptionStrategyEditorUI(QFrame):
         return next((rule for rule in self._rules if rule["id"] == self._current_id), None)
 
     def _load_selected(self, item, previous=None):
+        self._editor_epoch += 1
         self._stash_draft()
         if item is None:
             return
@@ -569,9 +586,66 @@ class ReceptionStrategyEditorUI(QFrame):
     def _split_terms(field):
         return [word.strip() for word in re.split(r"[\r\n,，]+", field.toPlainText()) if word.strip()]
 
+    def _editor_scope(self):
+        return (self._editor_epoch, self._current_id, self._editor_loaded,
+                copy.deepcopy(self._list_shop_scope), self.search.text(), self._form())
+
+    def _editor_scope_is_current(self, scope):
+        return not self._read_error and self._editor_scope() == scope
+
+    def _require_refresh_after_write(self, message):
+        # A synchronous service/signal callback can select another rule and
+        # edit it. Capture that form before invalidating the stale rule list;
+        # refreshing is explicit so we never replace the new editor content.
+        self._stash_draft()
+        self._read_error = True
+        for button in (self.new_button, self.save_button, self.toggle_button, self.delete_button,
+                       self.import_button, self.export_button, self.locate_shop_button):
+            button.setEnabled(False)
+        self.local_shop_id_edit.setEnabled(False)
+        self.status.setText(message + " 当前编辑内容及草稿已保留，请刷新规则后核对。")
+
+    def _show_orphaned_drafts(self):
+        """Allow recovery of local drafts whose saved rules no longer exist."""
+        snapshots = [{"原规则ID": rule_id, "未保存字段": copy.deepcopy(self._drafts[rule_id])}
+                     for rule_id in sorted(self._orphaned_drafts) if rule_id in self._drafts]
+        if not snapshots:
+            self.orphan_drafts_button.hide()
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("已移除规则的未保存草稿")
+        dialog.resize(650, 450)
+        layout = QVBoxLayout(dialog)
+        notice = QLabel("以下草稿仅保存在当前页面内存。请复制需要的内容后新建规则；关闭页面或退出软件会丢失。")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        preview = QPlainTextEdit()
+        preview.setReadOnly(True)
+        preview.setPlainText(json.dumps(snapshots, ensure_ascii=False, indent=2))
+        layout.addWidget(preview)
+        close = QPushButton("关闭")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.exec()
+        dialog.deleteLater()
+
     def save_rule(self, checked=False):
+        if self._mutation_in_flight:
+            self.status.setText("上一项规则操作仍在处理，请稍后核对。")
+            return False
+        self._mutation_in_flight = True
+        try:
+            return self._save_rule(checked)
+        finally:
+            self._mutation_in_flight = False
+
+    def _save_rule(self, checked=False):
         if self._read_error:
             return False
+        self._stash_draft()
+        submitted = self._editor_scope()
+        submitted_id = self._current_id
+        submitted_form = copy.deepcopy(submitted[-1])
         scope = self.scope_combo.currentData()
         if scope is not None and scope not in self._verified_scopes and self.enabled_check.isChecked():
             self.status.setText("该店铺当前没有已核验身份，不能启用；请回接待页核验后刷新，或先停用保存。")
@@ -591,12 +665,34 @@ class ReceptionStrategyEditorUI(QFrame):
         try:
             saved = self.store.save_rule(rule)
         except ReceptionReplyStrategyError as exc:
-            self.status.setText("保存失败：" + str(exc))
+            if "未确认" in str(exc):
+                self._require_refresh_after_write("保存结果未确认，请勿重复提交。")
+            else:
+                self.status.setText("保存失败：" + str(exc))
             return False
-        self._drafts.pop(self._current_id, None)
+        except Exception:
+            self._require_refresh_after_write("保存结果未确认，请勿重复提交。")
+            return False
+        if not self._editor_scope_is_current(submitted):
+            self._stash_draft()
+            if (self._current_id != submitted_id and self._drafts.get(submitted_id) == submitted_form):
+                self._drafts.pop(submitted_id, None)
+            self.rules_changed.emit()
+            self._require_refresh_after_write("原规则已写入；操作期间编辑内容或选择已变化。")
+            return True
+        self._drafts.pop(submitted_id, None)
         self._current_id = saved["id"]
-        self._editor_loaded = False
+        # Keep the submitted raw form as baseline during notifications so a
+        # callback editing this very same rule is captured as a new draft.
+        self._base_forms[saved["id"]] = copy.deepcopy(submitted_form)
+        self._editor_loaded = True
+        # Establish the submitted form as the new baseline before a signal
+        # can synchronously select or edit another rule.
+        post_submit = self._editor_scope()
         self.rules_changed.emit()
+        if not self._editor_scope_is_current(post_submit):
+            self._require_refresh_after_write("原规则已写入；通知期间编辑内容或选择已变化。")
+            return True
         if not self.refresh_rules(select_id=saved["id"]):
             self.status.setText("规则已写入，但列表重新读取失败；请修复后刷新核对。" + self.status.text())
             return False
@@ -604,10 +700,21 @@ class ReceptionStrategyEditorUI(QFrame):
         return True
 
     def toggle_rule(self, checked=False):
+        if self._mutation_in_flight:
+            self.status.setText("上一项规则操作仍在处理，请稍后核对。")
+            return False
+        self._mutation_in_flight = True
+        try:
+            return self._toggle_rule(checked)
+        finally:
+            self._mutation_in_flight = False
+
+    def _toggle_rule(self, checked=False):
         rule = self._selected_rule()
         if not rule or self._read_error:
             return False
         self._stash_draft()
+        submitted = self._editor_scope()
         scope = (rule["platform"], rule["shop_id"])
         if not rule["enabled"] and rule["shop_id"] and scope not in self._verified_scopes:
             self.status.setText("指定店铺当前未核验，不能启用；请回接待页核验后刷新。")
@@ -615,13 +722,31 @@ class ReceptionStrategyEditorUI(QFrame):
         try:
             saved = self.store.set_enabled(rule["id"], not rule["enabled"])
         except ReceptionReplyStrategyError as exc:
-            self.status.setText("启停失败：" + str(exc))
+            if "未确认" in str(exc):
+                self._require_refresh_after_write("启停结果未确认，请勿重复提交。")
+            else:
+                self.status.setText("启停失败：" + str(exc))
             return False
+        except Exception:
+            self._require_refresh_after_write("启停结果未确认，请勿重复提交。")
+            return False
+        if not self._editor_scope_is_current(submitted):
+            self._stash_draft()
+            if saved["id"] in self._drafts and self._current_id != saved["id"]:
+                self._drafts[saved["id"]]["enabled"] = saved["enabled"]
+            self._base_forms[saved["id"]] = self._rule_form(saved)
+            self.rules_changed.emit()
+            self._require_refresh_after_write("原规则启停状态已写入；操作期间编辑内容或选择已变化。")
+            return True
         if saved["id"] in self._drafts:
             self._drafts[saved["id"]]["enabled"] = saved["enabled"]
         self._base_forms[saved["id"]] = self._rule_form(saved)
         self.enabled_check.setChecked(saved["enabled"])
+        post_submit = self._editor_scope()
         self.rules_changed.emit()
+        if not self._editor_scope_is_current(post_submit):
+            self._require_refresh_after_write("原规则启停状态已写入；通知期间编辑内容或选择已变化。")
+            return True
         if not self.refresh_rules(select_id=saved["id"]):
             self.status.setText("规则启停状态已写入，但列表重新读取失败；请修复后刷新核对。" + self.status.text())
             return False
@@ -630,22 +755,68 @@ class ReceptionStrategyEditorUI(QFrame):
         return True
 
     def delete_rule(self, checked=False):
+        if self._mutation_in_flight:
+            self.status.setText("上一项规则操作仍在处理，请稍后核对。")
+            return False
+        self._mutation_in_flight = True
+        try:
+            return self._delete_rule(checked)
+        finally:
+            self._mutation_in_flight = False
+
+    def _delete_rule(self, checked=False):
         rule = self._selected_rule()
         if not rule or self._read_error:
             return False
-        answer = QMessageBox.question(self, "删除回复规则", f"确定删除规则“{rule['name']}”？此操作仅删除本地规则。",
+        if sum(1 for item in self._rules if item.get("id") == rule.get("id")) != 1:
+            self.status.setText("规则标识重复，无法确定删除目标；请刷新后核对。")
+            return False
+        self._stash_draft()
+        target = copy.deepcopy(rule)
+        submitted = self._editor_scope()
+        answer = QMessageBox.question(self, "删除回复规则", f"确定删除规则“{target['name']}”？此操作仅删除本地规则，同时放弃该规则的未保存草稿。",
                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                       QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return False
-        try:
-            self.store.delete_rule(rule["id"])
-        except ReceptionReplyStrategyError as exc:
-            self.status.setText("删除失败：" + str(exc))
+        if not self._editor_scope_is_current(submitted):
+            self._stash_draft()
+            self.status.setText("规则或编辑内容已变化，未删除；当前草稿仍保留。")
             return False
+        try:
+            current = [item for item in self.store.list_rules() if item.get("id") == target["id"]]
+        except Exception:
+            self.status.setText("无法重新核对规则，未删除；当前草稿仍保留。")
+            return False
+        if not self._editor_scope_is_current(submitted) or len(current) != 1 or current[0] != target:
+            self._stash_draft()
+            self.status.setText("规则或编辑内容已变化，未删除；请刷新核对，当前草稿仍保留。")
+            return False
+        try:
+            self.store.delete_rule(target["id"])
+        except ReceptionReplyStrategyError as exc:
+            if "未确认" in str(exc):
+                self._require_refresh_after_write("删除结果未确认，请勿重复提交。")
+            else:
+                self.status.setText("删除失败：" + str(exc))
+            return False
+        except Exception:
+            self._require_refresh_after_write("删除结果未确认，请勿重复提交。")
+            return False
+        if not self._editor_scope_is_current(submitted):
+            self._stash_draft()
+            if (self._current_id != target["id"]
+                    and self._drafts.get(target["id"]) == submitted[-1]):
+                self._drafts.pop(target["id"], None)
+            self.rules_changed.emit()
+            self._require_refresh_after_write("原规则已删除；操作期间编辑内容或选择已变化。")
+            return True
         self.rules_changed.emit()
-        self._drafts.pop(rule["id"], None)
-        self._base_forms.pop(rule["id"], None)
+        if not self._editor_scope_is_current(submitted):
+            self._require_refresh_after_write("原规则已删除；通知期间编辑内容或选择已变化。")
+            return True
+        self._drafts.pop(target["id"], None)
+        self._base_forms.pop(target["id"], None)
         self._editor_loaded = False
         self._current_id = None
         if not self.refresh_rules():
