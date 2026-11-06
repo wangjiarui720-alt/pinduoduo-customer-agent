@@ -324,6 +324,21 @@ class SyncWorker(QThread):
             self.sync_finished.emit(0, 1, False)
 
 
+def _product_thumbnail_placeholder_icon():
+    pixmap = QPixmap(38, 38)
+    pixmap.fill(QColor('#F1F4F8'))
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor('#A8B5C5'), 1.2))
+    painter.drawRoundedRect(8, 9, 22, 19, 2, 2)
+    painter.drawEllipse(12, 13, 4, 4)
+    painter.drawLine(10, 24, 16, 18)
+    painter.drawLine(16, 18, 22, 24)
+    painter.drawLine(22, 24, 26, 20)
+    painter.end()
+    return QIcon(pixmap)
+
+
 class ProductDetailDialog(QDialog):
     """产品知识详情对话框，支持编辑"""
 
@@ -343,23 +358,31 @@ class ProductDetailDialog(QDialog):
     def _init_ui(self):
         layout = QVBoxLayout(self)
 
-        # The summary uses local product facts only; no remote image is loaded.
+        # The summary uses a snapshot from the list; it never loads images itself.
         summary = QFrame()
         summary.setObjectName("product-summary")
-        summary_layout = QVBoxLayout(summary)
+        summary_layout = QHBoxLayout(summary)
         summary_layout.setContentsMargins(14, 10, 14, 10)
-        summary_layout.setSpacing(6)
+        summary_layout.setSpacing(12)
+        self.product_image = QLabel()
+        self.product_image.setFixedSize(64, 64)
+        self.product_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.set_product_thumbnail(None)
+        summary_layout.addWidget(self.product_image)
+        product_facts = QVBoxLayout()
+        product_facts.setSpacing(6)
         self.name_label = QLabel("商品名称")
         self.name_edit = QLineEdit(self.product.goods_name)
         self.name_edit.setAccessibleName("商品名称")
-        summary_layout.addWidget(self.name_label)
-        summary_layout.addWidget(self.name_edit)
+        product_facts.addWidget(self.name_label)
+        product_facts.addWidget(self.name_edit)
         goods_id = getattr(self.product, "goods_id", None)
         if goods_id is not None:
             self.product_id_label = QLabel(f"商品 ID：{goods_id}")
             self.product_id_label.setObjectName("product-summary-caption")
             self.product_id_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            summary_layout.addWidget(self.product_id_label)
+            product_facts.addWidget(self.product_id_label)
+        summary_layout.addLayout(product_facts, 1)
         layout.addWidget(summary)
 
         # 提取内容
@@ -389,6 +412,14 @@ class ProductDetailDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def set_product_thumbnail(self, icon):
+        available = isinstance(icon, QIcon) and not icon.isNull()
+        displayed = icon if available else _product_thumbnail_placeholder_icon()
+        self.product_image.setPixmap(displayed.pixmap(QSize(64, 64)))
+        description = '商品图片' if available else '商品图片不可用，显示占位图'
+        self.product_image.setAccessibleName(description)
+        self.product_image.setToolTip(description)
 
     def _copy_content(self):
         text = self.content_edit.toPlainText()
@@ -1953,18 +1984,7 @@ class KnowledgeUI(QWidget):
 
     @staticmethod
     def _product_thumbnail_placeholder():
-        pixmap = QPixmap(38, 38)
-        pixmap.fill(QColor('#F1F4F8'))
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor('#A8B5C5'), 1.2))
-        painter.drawRoundedRect(8, 9, 22, 19, 2, 2)
-        painter.drawEllipse(12, 13, 4, 4)
-        painter.drawLine(10, 24, 16, 18)
-        painter.drawLine(16, 18, 22, 24)
-        painter.drawLine(22, 24, 26, 20)
-        painter.end()
-        return QIcon(pixmap)
+        return _product_thumbnail_placeholder_icon()
 
     @staticmethod
     def _decode_product_thumbnail(data):
@@ -2361,7 +2381,31 @@ class KnowledgeUI(QWidget):
             return None
         return product
 
+    def _product_detail_thumbnail(self, product, shop_id, identity, epoch, generation):
+        if (identity is None or self._thumbnail_closed or self._product_read_failed
+                or self.current_shop_id != shop_id or self._current_shop_identity != identity
+                or self._shop_view_epoch != epoch or self._thumbnail_generation != generation
+                or self._product_cache_shop_id != shop_id or self._product_search_timer.isActive()):
+            return None
+        url = getattr(product, 'thumb_url', None)
+        if not url:
+            return None
+        target = (shop_id, identity, product.id, product.goods_id, url, epoch, generation)
+        for row, row_identity in self._thumbnail_rows.items():
+            if row_identity != target or target not in self._thumbnail_requested:
+                continue
+            key_item = self.product_table.item(row, 0)
+            image_item = self.product_table.item(row, 1)
+            if (key_item is None or image_item is None
+                    or key_item.data(Qt.ItemDataRole.UserRole) != product.id
+                    or key_item.text() != str(product.goods_id)
+                    or image_item.data(Qt.ItemDataRole.AccessibleDescriptionRole) != '商品图片已显示'):
+                return None
+            return QIcon(image_item.icon())
+        return None
+
     def _view_product_identity(self, shop_id, goods_id, product_id):
+        epoch, generation = self._shop_view_epoch, self._thumbnail_generation
         identity = self._verified_shop_identity(shop_id)
         product = self._product_for_identity(shop_id, goods_id, product_id, identity)
         if not product:
@@ -2372,6 +2416,7 @@ class KnowledgeUI(QWidget):
             return
 
         dialog = ProductDetailDialog(product, self)
+        dialog.set_product_thumbnail(self._product_detail_thumbnail(product, shop_id, identity, epoch, generation))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             data = dialog.get_data()
             # 更新
