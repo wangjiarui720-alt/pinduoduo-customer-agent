@@ -248,12 +248,13 @@ class NativeReceptionUI(QFrame):
         self.page_zoom.setMinimumContentsLength(10)
         self.page_zoom.setEnabled(False)
         self.page_zoom.currentIndexChanged.connect(self._page_zoom_selected)
-        self.login_button = QPushButton("重新扫码登录")
+        self.login_button = QPushButton("重新登录")
         self.login_button.setEnabled(False)
+        self.login_button.setToolTip("请求暂停本店接待并打开平台登录页；是否需要扫码以平台页面为准。")
         self.login_button.clicked.connect(lambda: self._navigate_platform("login"))
-        self.logout_button = QPushButton("退出登录")
+        self.logout_button = QPushButton("暂停接待并打开登录页")
         self.logout_button.setEnabled(False)
-        self.logout_button.setToolTip("清除本店平台登录状态并回到扫码页；店铺、资料和话术都不会删除")
+        self.logout_button.setToolTip("请求暂停本店接待并打开平台登录页；这不代表已退出平台或清除登录状态。")
         self.logout_button.clicked.connect(self._logout_current)
         self.workbench_button = QPushButton("进入客服聊天")
         self.workbench_button.setEnabled(False)
@@ -425,10 +426,10 @@ class NativeReceptionUI(QFrame):
         tools_layout.addWidget(self.auto_review_button)
         tools_layout.addWidget(self.risk_review_button)
         tools_layout.addLayout(management)
-        navigation = QHBoxLayout()
-        for button in (self.login_button, self.logout_button, self.workbench_button,
-                       self.refresh_button):
-            navigation.addWidget(button)
+        navigation = QGridLayout()
+        for index, button in enumerate((self.login_button, self.logout_button,
+                                        self.workbench_button, self.refresh_button)):
+            navigation.addWidget(button, index // 2, index % 2)
         tools_layout.addLayout(navigation)
         zoom_row = QHBoxLayout()
         zoom_row.addWidget(QLabel("客服页面缩放"))
@@ -467,10 +468,10 @@ class NativeReceptionUI(QFrame):
         fleet_row.addWidget(self.fleet_check_button)
         fleet_row.addWidget(self.fleet_start_button)
         fleet_row.addWidget(self.fleet_pause_button)
-        # Fleet initialization shows these controls. Mount their layout before
-        # that happens so they stay inside the menu, never three desktop windows.
-        tools_layout.addLayout(fleet_row)
-        tools_layout.addWidget(self.fleet_summary)
+        # Keep fleet controls near the top, within the menu's initial viewport.
+        # Fleet initialization later shows the already-mounted widgets.
+        tools_layout.insertLayout(5, fleet_row)
+        tools_layout.insertWidget(6, self.fleet_summary)
         for widget in (self.fleet_check_button, self.fleet_start_button, self.fleet_pause_button, self.fleet_summary):
             widget.hide()
         self._shop_tools_action = QWidgetAction(self.shop_tools_menu)
@@ -3800,42 +3801,111 @@ class NativeReceptionUI(QFrame):
             browser.reload()
 
     def _logout_current(self):
-        """Drop only this shop's platform login and send it back to the scan page.
-
-        Reuses the explicit relogin path, which pauses reception and clears the
-        stored cookies (see ReceptionShopLogin.authorize). The shop, its
-        knowledge and its drafts are deliberately kept -- "退出登录" must never
-        destroy anything the operator still needs.
-        """
+        """Request the existing pause and login navigation, not cookie removal."""
         if self._shop_context_blocked():
             return
         if not self.current_session_id:
-            self.status.setText("请先选择要退出登录的店铺")
+            self.status.setText("请先选择要重新登录的店铺")
             return
         if self.current_session_id in self._deleting_sessions:
-            self.status.setText("本店正在删除，暂不能退出登录")
+            self.status.setText("本店正在删除，暂不能打开登录页")
             return
         self._navigate_platform("login")
-        self.status.setText("已清除本店登录状态，请在页面内重新扫码登录")
 
     def _navigate_platform(self, action):
         if self._shop_context_blocked():
-            return
+            return "NOT_REQUESTED"
         if self.current_session_id in self._deleting_sessions:
             self.status.setText("本店正在删除，暂不能重新登录或导航")
-            return
-        browser = self.browsers.get(self.current_session_id)
-        if browser:
+            return "NOT_REQUESTED"
+        sid = self.current_session_id
+        browser = self.browsers.get(sid)
+        if browser is None:
+            self.status.setText("当前店铺页面不可用，未请求打开平台页面；请先重新选择店铺。")
+            return "NOT_REQUESTED"
+
+        def record_binding(record):
+            # Retain only ownership/identity fields. Display names, timestamps
+            # and reply preferences can change without changing this binding.
+            if (type(record) is not dict or record.get("session_id") != sid
+                    or type(record.get("platform")) is not str or not record["platform"]):
+                return None
+            from copy import deepcopy
+            return deepcopy({key: record.get(key) for key in (
+                "session_id", "platform", "browser_engine", "profile_dir", "cache_dir",
+                "created_at", "identity_verified", "verified_at", "shop_id", "user_id", "legacy_account")})
+
+        try:
+            binding = record_binding(self.registry.get(sid))
+        except Exception:
+            binding = None
+        if binding is None:
+            self.status.setText("当前店铺记录不可核对，未继续打开平台页面；请重新选择店铺。")
+            return "NOT_REQUESTED"
+
+        def current_context():
+            try:
+                return (not self._disposed and not getattr(self, "_shop_switch_faulted", False)
+                        and self.current_session_id == sid and self.browsers.get(sid) is browser
+                        and self.pages.currentWidget() is browser and sid not in self._deleting_sessions
+                        and record_binding(self.registry.get(sid)) == binding)
+            except Exception:
+                return False
+
+        def report(text):
+            if current_context():
+                self.status.setText(text)
+
+        def reject_changed_context():
+            # Do not overwrite another shop's status after a reentrant switch.
+            # If the same selected shop now has a mismatched page, explain why
+            # the request was not continued and require a fresh selection.
+            if (not self._disposed and not getattr(self, "_shop_switch_faulted", False)
+                    and self.current_session_id == sid and self.browsers.get(sid) is browser):
+                self.status.setText("店铺页面或操作条件已变化，未继续打开平台页面；请重新选择店铺并核对接待状态。")
+            return "NOT_REQUESTED"
+
+        try:
+            if not current_context():
+                return reject_changed_context()
+            pdd_auth_failed = False
             if action == "login":
-                sid = self.current_session_id
                 if self.fleet is not None:
                     self.fleet.pause([sid])
+                    if not current_context():
+                        return reject_changed_context()
                 self._set_auto_enabled(sid, False)
+                if not current_context():
+                    return reject_changed_context()
                 self.registry.set_reply_policy(sid, auto_reply_enabled=False)
+                if not current_context():
+                    return reject_changed_context()
                 self.account_states.pop(sid, None)
+                authorized = None
                 if self.shop_login:
-                    self.shop_login.authorize(sid)
-            getattr(browser, action)()
+                    authorized = self.shop_login.authorize(sid)
+                session = self.registry.get(sid)
+                pdd_auth_failed = (type(session) is dict and session.get("platform") == "pinduoduo"
+                                   and authorized is not True)
+            # Pause or authorization can synchronously change the selected
+            # shop or its owned browser. Never navigate an outdated context.
+            if not current_context():
+                return reject_changed_context()
+            result = getattr(browser, action)()
+            if result is False:
+                report("平台页面请求未完成；请核对本店接待及登录状态后重试。")
+                return "NOT_REQUESTED"
+            elif action == "login":
+                report(
+                    "已请求打开平台登录页，但拼多多账号核验准备未完成；请检查登录状态。"
+                    if pdd_auth_failed else
+                    "已请求暂停本店接待并打开平台登录页；是否退出或需要扫码，请以平台页面为准。"
+                )
+                return "AUTHORIZATION_UNVERIFIED" if pdd_auth_failed else "REQUESTED"
+            return "REQUESTED"
+        except Exception:
+            report("平台页面请求未完成；本店接待和登录状态请核对后重试。")
+            return "NOT_REQUESTED"
 
     def remember_reception_page(self):
         """把当前页记为该店铺的接待页，解决"打开就落在商家后台"的问题。"""
@@ -3869,8 +3939,53 @@ class NativeReceptionUI(QFrame):
             self.status.setText("已记住当前页 · 下次打开这个店铺会直接进这一页（再点一次可撤销）")
         self.refresh_sessions()
 
+    def _discard_page_probe(self, request=None):
+        """Retire one pending probe and detach its temporary invalidators."""
+        current = getattr(self, "_page_probe_request", None)
+        if current is None or (request is not None and current is not request):
+            return
+        self._page_probe_request = None
+        for signal in current["signals"]:
+            try:
+                signal.disconnect(current["invalidate"])
+            except (TypeError, RuntimeError):
+                pass
+
+    def _page_probe_snapshot(self, sid, browser):
+        """Read page ownership without exposing the URL or account binding."""
+        try:
+            if (self._disposed or self._host_lock_failed
+                    or getattr(self, "_shop_switch_faulted", False)
+                    or self.current_session_id != sid or sid in self._deleting_sessions
+                    or self.browsers.get(sid) is not browser
+                    or self.pages.currentWidget() is not browser
+                    or getattr(browser, "_disposed", True)
+                    or getattr(browser, "_page_loading", True)):
+                return None
+            session = self.registry.get(sid)
+            if type(session) is not dict:
+                return None
+            page = browser.view.page()
+            url = page.url().toString()
+            generation = getattr(browser, "_zoom_generation", None)
+            route = getattr(browser, "current_route_kind", None)
+            if not page or type(url) is not str or not url or type(generation) is not int or type(route) is not str:
+                return None
+            binding = tuple(session.get(key) for key in
+                            ("platform", "identity_verified", "shop_id", "user_id", "profile_dir"))
+            live_account_state = self.account_states.get(sid)
+            if live_account_state is not None and type(live_account_state) is not str:
+                return None
+            return (page, url, generation, self._identity_epochs.get(sid, 0), route, binding,
+                    live_account_state)
+        except Exception:
+            return None
+
     def probe_page_structure(self):
         """只读探测当前店铺页面结构，判断这个平台能否接入自动回复。"""
+        # A new attempt supersedes the old one even if this attempt cannot be
+        # started; never let an older result update the page after an error.
+        self._discard_page_probe()
         if self._shop_context_blocked():
             return
         sid = self.current_session_id
@@ -3879,10 +3994,14 @@ class NativeReceptionUI(QFrame):
         if session is None or browser is None:
             self.status.setText("请先打开一个店铺，再检测页面结构")
             return
+        snapshot = self._page_probe_snapshot(sid, browser)
+        if snapshot is None:
+            self.status.setText("当前页面状态无法核验，未执行结构检测；请重新打开店铺页面")
+            return
         from core.reception_page_adapters import build_probe_script
         from core.reception_qianniu import build_qn_probe_script, supports as qn_supported
-        platform = session["platform"]
-        verified = self.account_states.get(sid) == "verified"
+        platform = snapshot[5][0]
+        verified = snapshot[6] == "verified"
         try:
             script = build_probe_script(platform, session_verified=verified)
             if qn_supported(platform):
@@ -3893,16 +4012,77 @@ class NativeReceptionUI(QFrame):
         except ValueError:
             self.status.setText("该平台暂不支持页面结构检测")
             return
-        route_kind = getattr(browser, "current_route_kind", "") or "other"
-        if not browser.run_page_script(
-                script, lambda raw, p=platform, k=route_kind: self._page_probe_done(p, raw, k)):
-            self.status.setText("页面还没就绪，等店铺页面加载完成后再检测")
+        signals = (getattr(self.shop_list, "currentItemChanged", None),
+                   getattr(self.pages, "currentChanged", None),
+                   getattr(browser, "page_state", None), getattr(browser, "location_observed", None))
+        if any(not callable(getattr(signal, "connect", None))
+               or not callable(getattr(signal, "disconnect", None)) for signal in signals):
+            self.status.setText("当前页面状态无法核验，未执行结构检测；请重新打开店铺页面")
             return
-        self.status.setText("正在检测页面结构…")
+        request = {"signals": [], "invalidate": None}
+
+        def report_if_current(message):
+            try:
+                if (not self._disposed and self.current_session_id == sid
+                        and not getattr(self, "_shop_switch_faulted", False)):
+                    self.status.setText(message)
+            except RuntimeError:
+                # A queued signal may arrive after Qt has destroyed the view.
+                pass
+
+        def invalidate(*_args):
+            if getattr(self, "_page_probe_request", None) is not request:
+                return
+            self._discard_page_probe(request)
+            report_if_current("店铺或页面已变化，本次检测已取消；请重新检测")
+
+        request["invalidate"] = invalidate
+        self._page_probe_request = request
+        try:
+            for signal in signals:
+                signal.connect(invalidate)
+                request["signals"].append(signal)
+        except Exception:
+            self._discard_page_probe(request)
+            self.status.setText("当前页面状态无法核验，未执行结构检测；请重新打开店铺页面")
+            return
+
+        def done(raw):
+            if getattr(self, "_page_probe_request", None) is not request:
+                return
+            current = self._page_probe_snapshot(sid, browser)
+            self._discard_page_probe(request)
+            if current is None or current[0] is not snapshot[0] or current[1:] != snapshot[1:]:
+                return
+            self._page_probe_done(platform, raw, snapshot[4] or "other")
+
+        try:
+            scheduled = browser.run_page_script(script, done)
+        except Exception:
+            current_request = getattr(self, "_page_probe_request", None) is request
+            self._discard_page_probe(request)
+            if current_request and self.current_session_id == sid:
+                self.status.setText("页面结构检测未能启动，请稍后重试")
+            return
+        if not scheduled:
+            current_request = getattr(self, "_page_probe_request", None) is request
+            self._discard_page_probe(request)
+            if current_request and self.current_session_id == sid:
+                self.status.setText("页面还没就绪，等店铺页面加载完成后再检测")
+            return
+        if getattr(self, "_page_probe_request", None) is request:
+            self.status.setText("正在检测页面结构…")
+            # Do not retain signal connections forever if the page never calls back.
+            def expire():
+                if getattr(self, "_page_probe_request", None) is request:
+                    self._discard_page_probe(request)
+                    report_if_current("页面结构检测超时，请重新检测")
+            QTimer.singleShot(15000, expire)
 
     def _page_probe_done(self, platform, raw, route_kind="chat_url"):
         if self._shop_context_blocked():
             return
+        import json
         from pathlib import Path as _Path
         from core.reception_page_adapters import (diagnose, parse_probe, save_probe,
                                                   suggest_profile)
@@ -3943,7 +4123,7 @@ class NativeReceptionUI(QFrame):
                 profile["notes"].append("千牛下一步：" + next_step_text(qn_data))
         name = (self.registry.platforms().get(platform) or {}).get("name", platform)
         ready = result["ok"] and qn_ok and route_kind == "chat_url"
-        head = f"{name}：" + ("页面结构可适配自动回复" if ready else (
+        head = f"{name}：" + ("已检测到页面结构；消息接收和发送仍需平台验收" if ready else (
             "当前不在客服聊天页" if route_kind != "chat_url" else "页面暂不能自动读取"))
         try:
             target = save_probe(_Path(__file__).resolve().parents[1], platform, probe)

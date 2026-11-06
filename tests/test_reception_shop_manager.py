@@ -4,6 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PyQt6.QtCore import Qt, QPoint
@@ -31,6 +32,10 @@ class FakeNativeHost:
         self.page_states = {}
         self.account_states = {}
         self.current_session_id = ""
+        self.pages = SimpleNamespace(currentWidget=lambda: self.browsers.get(self.current_session_id))
+        self._deleting_sessions = set()
+        self._shop_switch_faulted = False
+        self.navigation_calls = []
         self.open_calls = []
         self.add_calls = 0
         self.refresh_calls = 0
@@ -57,6 +62,12 @@ class FakeNativeHost:
 
     def refresh_sessions(self):
         self.refresh_calls += 1
+
+    def _navigate_platform(self, action):
+        self.navigation_calls.append((self.current_session_id, action))
+        if action == "login":
+            self.browsers[self.current_session_id].login()
+        return "REQUESTED"
 
 
 class ReceptionShopManagerTests(unittest.TestCase):
@@ -271,7 +282,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.choose(self.a["session_id"])
         self.host.management_session_id = self.b["session_id"]
         self.ui.search_edit.setText("Store A")
-        self.ui.select_current_shop()
+        self.ui.select_current_shop(self.host.management_session_id)
         self.assertEqual(self.ui._selected_sid(), self.b["session_id"])
         self.assert_read_only()
 
@@ -374,6 +385,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.assertEqual(self.host.open_calls, [self.b["session_id"]])
         self.assertEqual(self.host.browsers[self.a["session_id"]].login_calls, 0)
         self.assertEqual(self.host.browsers[self.b["session_id"]].login_calls, 1)
+        self.assertEqual(self.host.navigation_calls, [(self.b["session_id"], "login")])
         self.assertEqual(self.activated, [True])
         self.assertEqual(self.registry.path.read_bytes(), self.before)
 

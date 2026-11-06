@@ -1,5 +1,6 @@
 """Shop management for the one existing native reception host."""
 from __future__ import annotations
+from copy import deepcopy
 
 from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal, QSize
 from PyQt6.QtGui import QColor, QIcon
@@ -106,6 +107,7 @@ class ReceptionShopManagerUI(QFrame):
         self._disposed = False
         self._read_failed = False
         self._selected_session_id = ""
+        self._login_navigation_notice = None
         self._row_snapshot = None
         self._checked_sessions = set()
         self._local_ids = {}
@@ -323,15 +325,70 @@ class ReceptionShopManagerUI(QFrame):
             self.search_edit.clear()
         self.refresh_sessions()
 
-    def select_current_shop(self):
-        self._selected_session_id = (getattr(self.native_reception, "management_session_id", "")
-                                     or getattr(self.native_reception, "current_session_id", ""))
-        self.reset_filters()
-        for row in range(self.table.rowCount()):
-            if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole) == self._selected_session_id:
-                self.table.selectRow(row)
-                self.table.scrollToItem(self.table.item(row, 0))
-                break
+    def select_current_shop(self, session_id=None):
+        """Select only the requested shop; never retain an unrelated old row."""
+        target = (getattr(self.native_reception, "current_session_id", "")
+                  if session_id is None else session_id)
+        target = target if isinstance(target, str) else ""
+        notice = self._login_navigation_notice
+        if notice is not None and notice[0] != target:
+            self._login_navigation_notice = None
+        if getattr(self, "_selecting_shop_navigation", False):
+            # Coalesce nested requests; the latest distinct target wins.
+            if (target != self._active_shop_navigation_target
+                    or self._pending_shop_navigation is not None):
+                self._pending_shop_navigation = (target,)
+            return False
+        self._pending_shop_navigation = (target,)
+        self._selecting_shop_navigation = True
+        try:
+            self._update_controls()
+            # Bound pathological mutually reentrant navigation. A failure
+            # leaves no shop selected instead of freezing or choosing one.
+            for _ in range(4):
+                target = self._pending_shop_navigation[0]
+                self._pending_shop_navigation = None
+                self._active_shop_navigation_target = target
+                # Refresh normally preserves the current row. Clear it before
+                # refresh so a missing target cannot leave another actionable.
+                self._selected_session_id = ""
+                with QSignalBlocker(self.table):
+                    self.table.clearSelection()
+                    self.table.setCurrentCell(-1, -1)
+                self.reset_filters()
+                if self._pending_shop_navigation is not None:
+                    continue
+                if self._read_failed:
+                    return False
+                found = False
+                for row in range(self.table.rowCount()):
+                    item = self.table.item(row, 0)
+                    if target and item is not None and item.data(Qt.ItemDataRole.UserRole) == target:
+                        self.table.selectRow(row)
+                        self._selected_session_id = target
+                        self.table.scrollToItem(item)
+                        found = True
+                        break
+                if self._pending_shop_navigation is not None:
+                    continue
+                if found:
+                    return True
+                self._selected_session_id = ""
+                self.status_label.setText("目标店铺已移除或暂不可用，请从列表重新选择。" if target
+                                          else "尚未选择当前店铺，请从列表选择。")
+                return False
+            self._pending_shop_navigation = None
+            self._selected_session_id = ""
+            with QSignalBlocker(self.table):
+                self.table.clearSelection()
+                self.table.setCurrentCell(-1, -1)
+            self.status_label.setText("店铺选择变化过快，请重新选择。")
+            return False
+        finally:
+            self._pending_shop_navigation = None
+            self._active_shop_navigation_target = None
+            self._selecting_shop_navigation = False
+            self._update_controls()
 
     def _matches_status(self, session):
         key = self.status_filter.currentData()
@@ -345,16 +402,28 @@ class ReceptionShopManagerUI(QFrame):
 
     def _selection_changed(self):
         sid = self._selected_sid()
+        notice = self._login_navigation_notice
+        if notice is not None and sid != notice[0]:
+            self._login_navigation_notice = None
         if sid:
             self._selected_session_id = sid
         self._update_controls()
 
+    def _set_login_navigation_notice(self, sid, text):
+        if self._selected_sid() != sid:
+            self._login_navigation_notice = None
+            return
+        self._login_navigation_notice = (sid, text)
+        if not self._read_failed and not self._directory_error:
+            self.status_label.setText(text)
+
     def _update_controls(self):
-        available = self._available() and not self._read_failed
+        base_available = self._available() and not self._read_failed
+        available = base_available and not getattr(self, "_selecting_shop_navigation", False)
         self.add_button.setEnabled(available)
         coordinated = available and getattr(self.native_reception, "fleet", None) is not None
         self.start_all_button.setEnabled(coordinated)
-        self.pause_all_button.setEnabled(coordinated)
+        self.pause_all_button.setEnabled(base_available and getattr(self.native_reception, "fleet", None) is not None)
         visible = self._visible_sessions()
         checked = visible & self._checked_sessions
         with QSignalBlocker(self.select_all_check):
@@ -409,7 +478,8 @@ class ReceptionShopManagerUI(QFrame):
 
     def _delete_sessions(self, session_ids):
         delete = getattr(self.native_reception, "delete_session", None)
-        if not self._available() or self._read_failed or not callable(delete):
+        if (not self._available() or self._read_failed or not callable(delete)
+                or getattr(self, "_selecting_shop_navigation", False)):
             return
         try:
             targets = [session for sid in sorted(set(session_ids))
@@ -547,7 +617,8 @@ class ReceptionShopManagerUI(QFrame):
             self.status_label.setText("本地 ID 未复制：店铺已移除或编号异常，请刷新后检查。")
 
     def _change_policy(self, sid, policy, enabled):
-        if not self._available() or self._read_failed or not self.registry.get(sid):
+        if (not self._available() or self._read_failed
+                or getattr(self, "_selecting_shop_navigation", False) or not self.registry.get(sid)):
             return
         host = self.native_reception
         if sid in getattr(host, "_deleting_sessions", set()):
@@ -568,6 +639,8 @@ class ReceptionShopManagerUI(QFrame):
             self.refresh_sessions()
 
     def _select_and_act(self, sid, action):
+        if getattr(self, "_selecting_shop_navigation", False):
+            return
         for row in range(self.table.rowCount()):
             if self.table.item(row, 0).data(Qt.ItemDataRole.UserRole) == sid:
                 self.table.selectRow(row)
@@ -814,10 +887,17 @@ class ReceptionShopManagerUI(QFrame):
             # rebuild when the data source recovers.
             self._row_snapshot = None
             self.status_label.setText("店铺列表读取失败，显示可能不完整，操作已禁用，请刷新重试。")
+        notice = self._login_navigation_notice
+        if notice is not None and not self._read_failed and not self._directory_error:
+            if self._selected_sid() == notice[0]:
+                self.status_label.setText(notice[1])
+            else:
+                self._login_navigation_notice = None
         self._update_controls()
 
     def _target(self):
-        if not self._available() or self._read_failed:
+        if (not self._available() or self._read_failed
+                or getattr(self, "_selecting_shop_navigation", False)):
             return None
         sid = self._selected_sid()
         try:
@@ -846,17 +926,53 @@ class ReceptionShopManagerUI(QFrame):
         if session is None:
             return
         sid = session["session_id"]
+        if login:
+            self._login_navigation_notice = None
         try:
+            binding_keys = ("session_id", "platform", "browser_engine", "profile_dir", "cache_dir",
+                            "created_at", "identity_verified", "verified_at", "shop_id", "user_id",
+                            "legacy_account")
+            binding = deepcopy({key: session.get(key) for key in binding_keys})
             self.native_reception.open_session(sid)
             browser = self.native_reception.browsers.get(sid)
-            if self.native_reception.current_session_id != sid or browser is None:
+            pages = getattr(self.native_reception, "pages", None)
+            current_page = getattr(pages, "currentWidget", None)
+            def target_is_current():
+                try:
+                    record = self.registry.get(sid)
+                    return (self._available() and not self._read_failed
+                            and not getattr(self.native_reception, "_shop_switch_faulted", False)
+                            and sid not in getattr(self.native_reception, "_deleting_sessions", set())
+                            and self.native_reception.current_session_id == sid
+                            and self.native_reception.browsers.get(sid) is browser
+                            and browser is not None and callable(current_page)
+                            and current_page() is browser and isinstance(record, dict)
+                            and record.get("session_id") == sid
+                            and {key: record.get(key) for key in binding_keys} == binding)
+                except Exception:
+                    return False
+            if not target_is_current():
                 raise RuntimeError("target_not_opened")
             if login:
-                browser.login()
+                navigate = getattr(self.native_reception, "_navigate_platform", None)
+                result = navigate("login") if callable(navigate) else "NOT_REQUESTED"
+                if result not in {"REQUESTED", "AUTHORIZATION_UNVERIFIED"}:
+                    self._set_login_navigation_notice(sid, "上次登录请求未能确认完成；请核对当前接待和平台页面状态后重试。")
+                    return
+                if not target_is_current():
+                    self._set_login_navigation_notice(sid, "上次已请求登录，但店铺或页面状态无法确认；请重新核对目标店铺。")
+                    return
+                if result == "AUTHORIZATION_UNVERIFIED":
+                    self.refresh_sessions()
+                    self._set_login_navigation_notice(sid, "上次已请求打开登录页，但当时平台账号核验准备未完成；请进入接待查看当前登录状态。")
+                    return
             self.activate_reception.emit()
             self.refresh_sessions()
         except Exception:
-            self.status_label.setText("所选店铺页面未能打开，请在平台接待页核对后重试。")
+            if login:
+                self._set_login_navigation_notice(sid, "上次未能确认打开所选店铺页面；请在平台接待页核对后重试。")
+            else:
+                self.status_label.setText("所选店铺页面未能打开，请在平台接待页核对后重试。")
 
     def open_selected(self, *_):
         self._open_target()

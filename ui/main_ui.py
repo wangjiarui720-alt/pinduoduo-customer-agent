@@ -795,8 +795,32 @@ class MainWindow(FluentWindow):
             if item.isSelected:
                 item.setTextColor(QColor("#4E6EF2"), QColor("#4E6EF2"))
 
+    def switchTo(self, interface):
+        # All ordinary management navigation, including the side navigation
+        # and title-bar menu, follows the currently selected reception shop.
+        # A card can supply one explicit target for this navigation only.
+        sequence = getattr(self, "_navigation_sequence", 0) + 1
+        self._navigation_sequence = sequence
+        manager = getattr(self, "reception_shop_manager_view", None)
+        if manager is not None and interface is manager:
+            target = getattr(self, "_shop_manager_navigation_target", None)
+            self._shop_manager_navigation_target = None
+            reception = getattr(self, "native_reception_view", None)
+            sid = target[0] if target is not None else getattr(reception, "current_session_id", "")
+            manager.select_current_shop(sid)
+            # A callback during selection may have navigated elsewhere. The
+            # older request must not pull the user back to this page.
+            if self._navigation_sequence != sequence:
+                return
+        return super().switchTo(interface)
+
     def open_tool(self, tool: str):
         """Shared entry for header shortcuts and the native JVE tool panel."""
+        reception = getattr(self, "native_reception_view", None)
+        explicit_manager_sid = getattr(reception, "management_session_id", "")
+        if reception is not None:
+            # Consume even if routing fails or a different shortcut is used.
+            reception.management_session_id = ""
         if tool == "contact":
             self.showQRCode()
             return True
@@ -825,15 +849,22 @@ class MainWindow(FluentWindow):
         }.get(tool)
         if view is None:
             return False
-        self.switchTo(view)
+        if tool in {"shop_manager", "ai_management"}:
+            current_sid = getattr(reception, "current_session_id", "")
+            sid = explicit_manager_sid if tool == "shop_manager" and explicit_manager_sid else current_sid
+            self._shop_manager_navigation_target = (sid,)
+            try:
+                self.switchTo(view)
+            finally:
+                self._shop_manager_navigation_target = None
+        else:
+            self.switchTo(view)
         if tool == "ai_settings":
             view.select_current_shop()
         if tool == "shop_settings":
             view.select_current_shop(getattr(self.native_reception_view, "settings_session_id", ""))
         if tool == "shop_strategy":
             view.show_shop_rules(getattr(self.native_reception_view, "strategy_session_id", ""))
-        if tool in {"shop_manager", "ai_management"}:
-            view.select_current_shop()
         if tool == "model_settings":
             # AI configuration already lives in SettingUI. Reveal its actual
             # model card instead of introducing a second configuration page.

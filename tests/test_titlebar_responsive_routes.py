@@ -2,14 +2,13 @@
 import os
 import unittest
 from unittest.mock import Mock
-from types import SimpleNamespace
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QWidget
 
-from ui.main_ui import MainWindow, VutideTitleBar
+from ui.main_ui import VutideTitleBar
 
 
 class TitlebarResponsiveRoutesTests(unittest.TestCase):
@@ -144,18 +143,27 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
         self.assertEqual('更多功能', self.bar.more_button.accessibleName())
 
     def test_hidden_ai_entry_uses_real_current_shop_route(self):
-        host = SimpleNamespace(
-            native_reception_view=Mock(), settingInterface=Mock(),
-            reception_shop_settings_view=Mock(), knowledge_view=Mock(),
-            chat_learning_view=Mock(), reception_strategy_editor_view=Mock(),
-            reception_shop_manager_view=Mock(), reception_help_view=Mock(),
-            auto_reply_policy_view=Mock(), switchTo=Mock(),
-        )
-        self.parent.open_tool.side_effect = lambda route: MainWindow.open_tool(host, route)
-        self.resize(720)
-        self.bar._overflow_actions['ai_management'].trigger()
-        host.switchTo.assert_called_once_with(host.reception_shop_manager_view)
-        host.reception_shop_manager_view.select_current_shop.assert_called_once_with()
+        # Exercise the real MainWindow.switchTo override as well as open_tool;
+        # replacing switchTo with a Mock skips the actual selection logic.
+        from tests.test_main_navigation import MainNavigationTests
+
+        fixture = MainNavigationTests('runTest')
+        fixture.app = self.app
+        fixture.setUp()
+        try:
+            window = fixture.window
+            reception = window.native_reception_view
+            manager = window.reception_shop_manager_view
+            reception.current_session_id = 'current-shop'
+            reception.management_session_id = 'old-card-target'
+            self.parent.open_tool.side_effect = window.open_tool
+            self.resize(720)
+            self.bar._overflow_actions['ai_management'].trigger()
+            manager.select_current_shop.assert_called_once_with('current-shop')
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            self.assertEqual(reception.management_session_id, '')
+        finally:
+            fixture.tearDown()
 
     def test_keyboard_can_activate_hidden_shortcut(self):
         self.resize(720)

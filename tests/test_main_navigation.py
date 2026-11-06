@@ -263,6 +263,78 @@ class MainNavigationTests(unittest.TestCase):
         window.reception_shop_settings_view.changed.emit("douyin", "official-shop-a")
         window.native_reception_view.pause_native_scope.assert_called_once_with("douyin", "official-shop-a")
 
+    def test_store_manager_card_intent_is_one_shot_and_general_routes_follow_current(self):
+        window = self.window
+        reception = window.native_reception_view
+        manager = window.reception_shop_manager_view
+        reception.current_session_id = "same-name-B"
+        reception.management_session_id = "same-name-A"
+        manager.select_current_shop.reset_mock()
+
+        reception.tool_requested.emit("shop_manager")
+        manager.select_current_shop.assert_called_once_with("same-name-A")
+        self.assertEqual(reception.management_session_id, "")
+
+        manager.select_current_shop.reset_mock()
+        window.open_tool("ai_management")
+        manager.select_current_shop.assert_called_once_with("same-name-B")
+
+        # The left navigation and title-bar menu call switchTo directly.
+        manager.select_current_shop.reset_mock()
+        window.switchTo(manager)
+        manager.select_current_shop.assert_called_once_with("same-name-B")
+        reception.current_session_id = ""
+        manager.select_current_shop.reset_mock()
+        window.switchTo(manager)
+        manager.select_current_shop.assert_called_once_with("")
+
+    def test_manager_intent_is_consumed_on_failure_and_is_reentry_safe(self):
+        window = self.window
+        reception = window.native_reception_view
+        manager = window.reception_shop_manager_view
+        reception.current_session_id = "shop-B"
+        reception.management_session_id = "shop-A"
+        with patch.object(window, "switchTo", side_effect=RuntimeError("injected")):
+            with self.assertRaises(RuntimeError):
+                window.open_tool("shop_manager")
+        self.assertEqual(reception.management_session_id, "")
+        self.assertIsNone(window._shop_manager_navigation_target)
+
+        reception.management_session_id = "shop-A"
+        window.reception_shop_manager_view = None
+        self.assertFalse(window.open_tool("shop_manager"))
+        self.assertEqual(reception.management_session_id, "")
+        window.reception_shop_manager_view = manager
+
+        reception.management_session_id = "shop-A"
+        calls = []
+        def nested(sid):
+            calls.append(sid)
+            if len(calls) == 1:
+                window.open_tool("ai_management")
+        manager.select_current_shop.side_effect = nested
+        window.open_tool("shop_manager")
+        self.assertEqual(calls, ["shop-A", "shop-B"])
+        self.assertEqual(reception.management_session_id, "")
+        self.assertIsNone(window._shop_manager_navigation_target)
+
+    def test_newer_cross_page_navigation_is_not_overwritten_by_manager_selection(self):
+        window = self.window
+        reception = window.native_reception_view
+        manager = window.reception_shop_manager_view
+        reception.current_session_id = "shop-B"
+        reception.management_session_id = "shop-A"
+        calls = []
+        def navigate_during_selection(sid):
+            calls.append(sid)
+            window.open_tool("help")
+        manager.select_current_shop.side_effect = navigate_during_selection
+        window.open_tool("shop_manager")
+        self.assertEqual(calls, ["shop-A"])
+        self.assertIs(window.stackedWidget.currentWidget(), window.reception_help_view)
+        self.assertEqual(reception.management_session_id, "")
+        self.assertIsNone(window._shop_manager_navigation_target)
+
     def test_header_section_tracks_routes_without_triggering_business_actions(self):
         window = self.window
         for page, key in ((window.knowledge_view, "ai_management"),
