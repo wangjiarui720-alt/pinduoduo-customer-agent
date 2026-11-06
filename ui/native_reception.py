@@ -1,7 +1,7 @@
 """Multi-shop shell around actual platform reception pages."""
 import time
 import os
-from PyQt6.QtCore import (QEvent, Qt, QTimer, QLockFile, QSize, QSettings,
+from PyQt6.QtCore import (QEvent, Qt, QTimer, QLockFile, QSize, QPoint, QSettings,
     QSignalBlocker, pyqtSignal)
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget,
@@ -61,6 +61,33 @@ class _ReceptionStatusLabel(QLabel):
     def setText(self, text):
         super().setText(text)
         self.setToolTip(text)
+
+
+class _PlatformGroupChevron(QWidget):
+    """Font-independent disclosure indicator for a platform group."""
+
+    def __init__(self, collapsed, parent=None):
+        super().__init__(parent)
+        self.collapsed = bool(collapsed)
+        self.setObjectName("receptionGroupChevron")
+        self.setFixedSize(10, 14)
+        self.setAccessibleName("已折叠" if self.collapsed else "已展开")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event):
+        from PyQt6.QtCore import QPointF
+        from PyQt6.QtGui import QPen, QPolygonF
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor("#9AA0A6"), 1.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        points = ([(3.0, 3.0), (7.0, 7.0), (3.0, 11.0)] if self.collapsed else
+                  [(1.5, 5.0), (5.0, 9.0), (8.5, 5.0)])
+        painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
+        painter.end()
 
 
 class NativeReceptionUI(QFrame):
@@ -160,7 +187,7 @@ class NativeReceptionUI(QFrame):
             QListWidget { background:transparent; border:0; color:#20374F; outline:none; }
             QListWidget::item { padding:0; border-bottom:1px solid #EEF0F3; border-radius:0; }
             QWidget#receptionPlatformGroup { background:#F5F7FA; border-radius:9px; }
-            QLabel#receptionGroupChevron { color:#9AA0A6; font-size:13px; background:transparent; }
+            QWidget#receptionGroupChevron { background:transparent; }
             QLabel#receptionGroupName { color:#1F2329; font-size:14px; font-weight:600; background:transparent; }
             QLabel#receptionGroupCount { background:#EEF2FF; color:#4F5BF7; border-radius:12px; font-size:12px; font-weight:600; }
             QListWidget::item:selected { background:#EDF3FF; color:#175BB2; }
@@ -299,17 +326,18 @@ class NativeReceptionUI(QFrame):
         add.setFixedSize(35, 34)
         add.clicked.connect(self.open_add_shop)
         self.add_shop_button = add
-        # 「⋯」和右侧工具条重复，从搜索行去掉；店铺工具改为「+」的右键菜单。
+        # Keep the existing right-click shortcut, and expose the same tools
+        # menu as a visible button for mouse, touch and keyboard users.
         add.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         add.customContextMenuRequested.connect(self._show_shop_tools_menu)
         add.setToolTip("添加店铺 / 扫码登录（右键打开店铺工具）")
         search_row.addWidget(add)
-        self.shop_tools_button = QPushButton("⋯", self)
+        self.shop_tools_button = QPushButton("...", self)
         self.shop_tools_button.setObjectName("receptionShopTools")
         self.shop_tools_button.setAccessibleName("店铺工具")
         self.shop_tools_button.setToolTip("店铺工具：登录、自动回复、检查店铺等")
-        self.shop_tools_button.setFixedSize(35, 34)
-        self.shop_tools_button.hide()
+        self.shop_tools_button.setFixedSize(30, 34)
+        search_row.addWidget(self.shop_tools_button)
         search_row.addWidget(self.shops_button)
         shop_layout.addLayout(search_row)
         other = QPushButton("接入其他平台")
@@ -364,6 +392,7 @@ class NativeReceptionUI(QFrame):
         self.shop_list.itemActivated.connect(self._request_reception_item)
         shop_layout.addWidget(self.shop_list, 1)
         rename = QPushButton("修改店铺备注")
+        self.rename_shop_button = rename
         rename.clicked.connect(self.rename_shop)
         self.delete_shop_button = QPushButton("删除店铺")
         self.delete_shop_button.setEnabled(False)
@@ -463,6 +492,7 @@ class NativeReceptionUI(QFrame):
         self.pilot_button = QPushButton("抖音实时试运行", shops)
         self.pilot_button.setObjectName("receptionDouyinPilot")
         self.pilot_button.setToolTip("仅本店抖音实时入站；平台可能重投旧消息，同一客户不同消息可能重复回复。历史待回复和拼多多不开放。")
+        self._pilot_default_tooltip = self.pilot_button.toolTip()
         self.pilot_button.setEnabled(False)
         self.pilot_button.clicked.connect(self._toggle_douyin_pilot)
         self.pilot_notice = QLabel("抖音试运行：可能重投旧消息或重复回复；历史待回复和拼多多未开放。", shops)
@@ -475,6 +505,19 @@ class NativeReceptionUI(QFrame):
         tools_layout.addWidget(self.pilot_notice)
         splitter.addWidget(shops)
         self.pages = ReceptionPageStack()
+        self.shop_context_warning = QLabel(
+            "店铺页面切换未完成，页面与草稿操作已暂停。请重新选择店铺；仍可通过店铺工具停止接待。", self)
+        self.shop_context_warning.setObjectName("shopContextWarning")
+        self.shop_context_warning.setTextFormat(Qt.TextFormat.PlainText)
+        self.shop_context_warning.setWordWrap(True)
+        self.shop_context_warning.setAccessibleName(self.shop_context_warning.text())
+        self.shop_context_warning.setToolTip(self.shop_context_warning.text())
+        self.shop_context_warning.setStyleSheet(
+            "QLabel#shopContextWarning{background:#FFF2E4;color:#8C3B06;"
+            "border:1px solid #F3B379;border-radius:5px;padding:8px;font-size:13px;}")
+        self.shop_context_warning.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.shop_context_warning.hide()
+        self.pages.installEventFilter(self)
         # Background stores need real viewport layout and Chromium frames for
         # virtualized conversations. Keep their widgets shown below the current
         # page; this changes neither the selected shop nor any conversation.
@@ -1217,6 +1260,8 @@ class NativeReceptionUI(QFrame):
                 if not self.auto_reply_button.isChecked():
                     self.auto_reply_button.setEnabled(False)
                 self.ai_generation_button.setEnabled(False)
+                self._disable_inconsistent_shop_actions()
+                self._update_shop_context_warning()
 
     def _restore_auto_controls_for_shop(self):
         self._refresh_pilot_controls()
@@ -1800,10 +1845,12 @@ class NativeReceptionUI(QFrame):
         if self._disposed:
             return
         self.auto_candidates[session_id] = (str(source)[:12000], str(candidate)[:2000], str(summary)[:1000])
-        if session_id == self.current_session_id:
+        if session_id == self.current_session_id and not getattr(self, "_shop_switch_faulted", False):
             self.auto_review_button.setEnabled(True)
 
     def _show_auto_candidate(self):
+        if self._shop_context_blocked():
+            return
         candidate = self.auto_candidates.get(self.current_session_id)
         if not candidate:
             return
@@ -2864,9 +2911,7 @@ class NativeReceptionUI(QFrame):
         row = QHBoxLayout(card)
         row.setContentsMargins(12, 0, 12, 0)
         row.setSpacing(8)
-        chevron = QLabel("›" if collapsed else "⌄")
-        chevron.setObjectName("receptionGroupChevron")
-        chevron.setFixedWidth(10)
+        chevron = _PlatformGroupChevron(collapsed)
         icon = QLabel()
         icon.setFixedSize(28, 28)
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2906,6 +2951,9 @@ class NativeReceptionUI(QFrame):
                 self._render_fleet_summary(query())
 
     def eventFilter(self, watched, event):
+        if (watched is getattr(self, "pages", None)
+                and event.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show)):
+            self._position_shop_context_warning()
         if (watched is getattr(self, "session_filter", None)
                 and event.type() == QEvent.Type.KeyPress
                 and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)
@@ -2972,6 +3020,9 @@ class NativeReceptionUI(QFrame):
                 collapsed = plat in self._collapsed_platforms
                 gitem = QListWidgetItem()
                 gitem.setData(Qt.ItemDataRole.UserRole, f"group:{plat}")
+                gitem.setData(Qt.ItemDataRole.AccessibleTextRole,
+                              f"{platform_names.get(plat, plat)}，{len(group)} 家店铺，"
+                              + ("已折叠" if collapsed else "已展开"))
                 gitem.setSizeHint(QSize(0, 52))
                 gitem.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 gitem.setToolTip("点击折叠或展开该平台店铺")
@@ -3008,6 +3059,7 @@ class NativeReceptionUI(QFrame):
                     identity_status = ("账号不匹配" if self.account_states.get(session["session_id"]) == "mismatch"
                         else "已登录" if is_verified else "未登录" if login_required else "待核验")
                     reception_state = "值班中" if is_duty else ("只读观察中" if observing else "自动回复未开")
+                    blocker_text = ""
                     if self.fleet is not None:
                         fleet_state = self.fleet.store_metadata(session["session_id"])
                         # Pilot state is process-local, not the saved preference.
@@ -3019,6 +3071,9 @@ class NativeReceptionUI(QFrame):
                         except Exception:
                             pilot = False
                         if self._fleet_terminal_unknown(fleet_state):
+                            reception_state = "结果待核验"
+                            status_text = self._fleet_store_text(fleet_state)
+                        elif fleet_state.get("reason") == "STORE_DELIVERY_UNVERIFIED":
                             reception_state = "结果待核验"
                             status_text = self._fleet_store_text(fleet_state)
                         elif fleet_state.get("dispatch_pending") is True:
@@ -3035,8 +3090,18 @@ class NativeReceptionUI(QFrame):
                         else:
                             if fleet_state.get("phase") == "PAUSED":
                                 reception_state = "接待已暂停"
+                                if fleet_state.get("reason") not in (None, "", "EXPLICIT_PAUSE"):
+                                    blocker_text = self._fleet_store_text(fleet_state)
+                                    status_text = blocker_text
                             elif pilot and fleet_state.get("phase") in {"BLOCKED", "FAILED"}:
                                 reception_state = "试运行未启动"
+                                if fleet_state.get("phase") == "BLOCKED":
+                                    blocker_text = self._fleet_store_text(fleet_state)
+                                    status_text = blocker_text
+                            elif fleet_state.get("phase") == "BLOCKED":
+                                reception_state = "接待受阻"
+                                blocker_text = self._fleet_store_text(fleet_state)
+                                status_text = blocker_text
                             elif pilot:
                                 ready = (fleet_state.get("enabled") is True
                                          and fleet_state.get("ready") is True)
@@ -3048,6 +3113,9 @@ class NativeReceptionUI(QFrame):
                             status_text = warning + "；" + self._fleet_store_text(fleet_state)
                         elif self.fleet is not None and fleet_state.get("in_flight") is True:
                             status_text = warning + "；" + status_text
+                        elif blocker_text:
+                            reception_state = "接收待核验" if "待核验" in warning else "接收状态未知"
+                            status_text = warning + "；" + blocker_text
                         else:
                             reception_state = "接收待核验" if "待核验" in warning else "接收状态未知"
                             status_text = warning
@@ -3077,6 +3145,7 @@ class NativeReceptionUI(QFrame):
                         is_verified,
                         status_text,
                         is_duty,
+                        status_display_text=status_text.removeprefix("本店未运行 · "),
                         observing=observing,
                         ai_enabled=bool(session.get("ai_enabled")),
                         reception_state=reception_state,
@@ -3183,7 +3252,7 @@ class NativeReceptionUI(QFrame):
         if isinstance(sid, str) and sid.startswith("group:"):
             return
         if sid:
-            self.delete_shop_button.setEnabled(True)
+            self.delete_shop_button.setEnabled(not getattr(self, "_shop_switch_faulted", False))
             self.open_session(sid)
 
     def _request_reception_item(self, item):
@@ -3223,6 +3292,84 @@ class NativeReceptionUI(QFrame):
             return
         self.management_session_id = sid
         self.tool_requested.emit("shop_manager")
+
+    def _shop_context_blocked(self):
+        """A visible page of uncertain ownership must not drive shop actions."""
+        if not getattr(self, "_shop_switch_faulted", False):
+            return False
+        self.status.setText("店铺页面状态未恢复，请重新选择店铺后操作；仍可停止接待。")
+        return True
+
+    def _update_shop_context_warning(self):
+        """Identify stop scope without trusting the currently visible page."""
+        from html import escape
+
+        def tooltip(text):
+            # Qt tooltips auto-detect rich text. Wrap and escape the entire
+            # message so a store name such as "<b>店名</b>" remains literal.
+            return "<qt>" + escape(text, quote=True) + "</qt>"
+
+        name = ""
+        try:
+            session = self.registry.get(self.current_session_id) if self.current_session_id else None
+            if isinstance(session, dict) and isinstance(session.get("display_name"), str):
+                name = " ".join(session["display_name"].split())
+        except Exception:
+            pass
+        if name:
+            short = name if len(name) <= 20 else name[:20] + "…"
+            short_target, full_target = "“" + short + "”", "“" + name + "”"
+        else:
+            short_target = full_target = "上一家店（名称待核验）"
+        prefix = "店铺页面切换未完成，请重新选择店铺。页面与草稿操作已暂停；单店停止作用于"
+        suffix = "；全部暂停作用于所有店铺。"
+        self.shop_context_warning.setText(prefix + short_target + suffix)
+        self.shop_context_warning.setAccessibleName(prefix + full_target + suffix)
+        self.shop_context_warning.setToolTip(tooltip(prefix + full_target + suffix))
+        self.auto_reply_button.setToolTip(tooltip("当前页面未恢复；单店停止作用于" + full_target + "，不会停止其他店铺。"))
+        self.pilot_button.setToolTip(tooltip("当前页面未恢复；试运行停止作用于" + full_target + "。"))
+        self.fleet_pause_button.setToolTip("全部暂停作用于所有店铺。")
+        self._position_shop_context_warning()
+
+    def _position_shop_context_warning(self):
+        warning = getattr(self, "shop_context_warning", None)
+        pages = getattr(self, "pages", None)
+        if warning is None or pages is None or warning.isHidden():
+            return
+        origin = pages.mapTo(self, QPoint(0, 0))
+        width = max(1, pages.width() - 16)
+        height = max(40, warning.heightForWidth(width) + 4)
+        warning.setGeometry(origin.x() + 8, origin.y() + 8, width, height)
+        warning.raise_()
+
+    def _disable_inconsistent_shop_actions(self):
+        for name in ("refresh_button", "login_button", "logout_button", "workbench_button",
+                     "delete_shop_button", "rename_shop_button", "page_zoom",
+                     "page_probe_button", "remember_page_button", "auto_review_button"):
+            control = getattr(self, name, None)
+            if control is not None:
+                control.setEnabled(False)
+
+    def _recovered_shop_action_capabilities(self, session_id):
+        """Resolve actions only after the restored page and store agree."""
+        session = self.registry.get(session_id)
+        browser = self.browsers.get(session_id)
+        if (not session or session_id in self._deleting_sessions or browser is None
+                or self.pages.currentWidget() is not browser):
+            raise RuntimeError("shop_context_not_recovered")
+        view = getattr(browser, "view", None)
+        return {
+            "refresh_button": callable(getattr(browser, "reload", None)),
+            "login_button": callable(getattr(browser, "login", None)),
+            "logout_button": callable(getattr(browser, "login", None)),
+            "workbench_button": callable(getattr(browser, "open_workbench", None)),
+            "delete_shop_button": True,
+            "rename_shop_button": callable(getattr(self.registry, "rename", None)),
+            "page_probe_button": callable(getattr(browser, "run_page_script", None)),
+            "remember_page_button": (callable(getattr(view, "url", None))
+                                     and callable(getattr(browser, "adopt_chat_url", None))
+                                     and callable(getattr(self.registry, "set_custom_chat_url", None))),
+        }
 
     def _restore_failed_shop_selection(self, session_id):
         """Keep the list selection consistent without triggering another open."""
@@ -3281,6 +3428,10 @@ class NativeReceptionUI(QFrame):
             self.pages.setEnabled(False)
             self.ai_panel.setEnabled(False)
             self._shop_switch_faulted = True
+            self._disable_inconsistent_shop_actions()
+            self._update_shop_context_warning()
+            self.shop_context_warning.show()
+            self._position_shop_context_warning()
         if restored and previous_editors[5] is not None:
             try:
                 previous_editors[5].setFocus(Qt.FocusReason.OtherFocusReason)
@@ -3312,9 +3463,12 @@ class NativeReceptionUI(QFrame):
         once = getattr(self, "_pilot_once", None)
         if once is not None and not (once._selecting and session_id == once.sid):
             once.cancel()
-        if self._disposed or (session_id in self._deleting_sessions and session_id not in self.browsers):
+        if (self._disposed or (session_id in self._deleting_sessions
+                and (getattr(self, "_shop_switch_faulted", False) or session_id not in self.browsers))):
             if not self._disposed:
                 self._restore_failed_shop_selection(self.current_session_id)
+                if session_id in self._deleting_sessions:
+                    self.status.setText("该店铺正在删除，请选择其他店铺恢复页面。")
             return
         if self._host_lock_failed:
             self._restore_failed_shop_selection(self.current_session_id)
@@ -3362,25 +3516,33 @@ class NativeReceptionUI(QFrame):
                 # MRU bookkeeping must never prevent the new shop's draft
                 # from replacing the old shop's editor contents.
                 pass
-            self.refresh_button.setEnabled(True)
-            self.login_button.setEnabled(True)
-            self.logout_button.setEnabled(True)
-            self.workbench_button.setEnabled(True)
-            self.delete_shop_button.setEnabled(True)
+            actions_available = not getattr(self, "_shop_switch_faulted", False)
+            self.refresh_button.setEnabled(actions_available)
+            self.login_button.setEnabled(actions_available)
+            self.logout_button.setEnabled(actions_available)
+            self.workbench_button.setEnabled(actions_available)
+            self.delete_shop_button.setEnabled(actions_available)
             self.status.setText(session["platform_name"] + " · " + session["display_name"] + " · 登录状态以平台页面为准")
             self.browsers[session_id].open()
             self.refresh_sessions()
             if getattr(self, "_shop_switch_faulted", False):
-                self.pages.setEnabled(True)
-                self.ai_panel.setEnabled(True)
-                self._shop_switch_faulted = False
+                capabilities = self._recovered_shop_action_capabilities(session_id)
                 try:
+                    for name, supported in capabilities.items():
+                        getattr(self, name).setEnabled(supported)
+                    self.pages.setEnabled(True)
+                    self.ai_panel.setEnabled(True)
+                    self._shop_switch_faulted = False
                     self._restore_auto_controls()
+                    self._restore_page_zoom()
                 except Exception:
-                    if not self.auto_reply_button.isChecked():
-                        self.auto_reply_button.setEnabled(False)
-                    self.ai_generation_button.setEnabled(False)
-                    self.auto_status_label.setText("接待状态暂不可用，请稍后核验。")
+                    self._shop_switch_faulted = True
+                    self.pages.setEnabled(False)
+                    self.ai_panel.setEnabled(False)
+                    self._disable_inconsistent_shop_actions()
+                    raise
+                self.shop_context_warning.hide()
+                self.pilot_button.setToolTip(self._pilot_default_tooltip)
         except ImportError:
             restored = self._rollback_failed_shop_open(old, previous_page, previous_editors, previous_stop)
             restored = restored and not getattr(self, "_shop_switch_faulted", False)
@@ -3631,6 +3793,8 @@ class NativeReceptionUI(QFrame):
             self.status.setToolTip(title)
 
     def reload_page(self):
+        if self._shop_context_blocked():
+            return
         browser = self.browsers.get(self.current_session_id)
         if browser:
             browser.reload()
@@ -3643,6 +3807,8 @@ class NativeReceptionUI(QFrame):
         knowledge and its drafts are deliberately kept -- "退出登录" must never
         destroy anything the operator still needs.
         """
+        if self._shop_context_blocked():
+            return
         if not self.current_session_id:
             self.status.setText("请先选择要退出登录的店铺")
             return
@@ -3653,6 +3819,8 @@ class NativeReceptionUI(QFrame):
         self.status.setText("已清除本店登录状态，请在页面内重新扫码登录")
 
     def _navigate_platform(self, action):
+        if self._shop_context_blocked():
+            return
         if self.current_session_id in self._deleting_sessions:
             self.status.setText("本店正在删除，暂不能重新登录或导航")
             return
@@ -3671,6 +3839,8 @@ class NativeReceptionUI(QFrame):
 
     def remember_reception_page(self):
         """把当前页记为该店铺的接待页，解决"打开就落在商家后台"的问题。"""
+        if self._shop_context_blocked():
+            return
         sid = self.current_session_id
         session = self.registry.get(sid) if sid else None
         browser = self.browsers.get(sid) if sid else None
@@ -3701,6 +3871,8 @@ class NativeReceptionUI(QFrame):
 
     def probe_page_structure(self):
         """只读探测当前店铺页面结构，判断这个平台能否接入自动回复。"""
+        if self._shop_context_blocked():
+            return
         sid = self.current_session_id
         session = self.registry.get(sid) if sid else None
         browser = self.browsers.get(sid) if sid else None
@@ -3729,6 +3901,8 @@ class NativeReceptionUI(QFrame):
         self.status.setText("正在检测页面结构…")
 
     def _page_probe_done(self, platform, raw, route_kind="chat_url"):
+        if self._shop_context_blocked():
+            return
         from pathlib import Path as _Path
         from core.reception_page_adapters import (diagnose, parse_probe, save_probe,
                                                   suggest_profile)
@@ -4014,6 +4188,8 @@ class NativeReceptionUI(QFrame):
         self.refresh_sessions()
 
     def delete_shop(self, checked=False):
+        if self._shop_context_blocked():
+            return
         selected = self.shop_list.currentItem()
         sid = selected.data(Qt.ItemDataRole.UserRole) if selected is not None else self.current_session_id
         return self.delete_session(sid)
@@ -4040,7 +4216,12 @@ class NativeReceptionUI(QFrame):
         return self._shop_actions.delete(sid)
 
     def rename_shop(self):
+        if self._shop_context_blocked():
+            return
         if not self.current_session_id:
+            return
+        if self.current_session_id in self._deleting_sessions:
+            self.status.setText("本店正在删除，暂不能修改备注。")
             return
         try:
             session = self.registry.get(self.current_session_id)
@@ -4172,7 +4353,8 @@ class NativeReceptionUI(QFrame):
         browser = self.browsers.get(self.current_session_id)
         supported = all(callable(getattr(browser, name, None)) for name in
                         ("set_page_zoom", "page_zoom_mode", "page_zoom_factor"))
-        self.page_zoom.setEnabled(supported and not self._disposed)
+        self.page_zoom.setEnabled(supported and not self._disposed
+                                  and not getattr(self, "_shop_switch_faulted", False))
         with QSignalBlocker(self.page_zoom):
             mode = browser.page_zoom_mode() if supported else None
             factor = browser.page_zoom_factor() if supported else 1.0
@@ -4185,7 +4367,7 @@ class NativeReceptionUI(QFrame):
             self._restore_page_zoom()
 
     def _page_zoom_selected(self, index):
-        if self._disposed:
+        if self._disposed or self._shop_context_blocked():
             return
         browser = self.browsers.get(self.current_session_id)
         setter = getattr(browser, "set_page_zoom", None)
@@ -4200,17 +4382,19 @@ class NativeReceptionUI(QFrame):
 
     def _restore_ai_state(self):
         state = self.draft_states.setdefault(self.current_session_id, {"revision": 0})
-        self.source_text.blockSignals(True)
-        self.source_text.setPlainText(state.get("source", ""))
-        self.source_text.blockSignals(False)
-        self.draft_text.blockSignals(True)
-        self.draft_text.setPlainText(state.get("draft", ""))
-        self.draft_text.blockSignals(False)
+        # Keep the original signal state even if an editor restoration fails.
+        # Otherwise a failed shop switch can leave edits permanently silent.
+        with QSignalBlocker(self.source_text):
+            self.source_text.setPlainText(state.get("source", ""))
+        with QSignalBlocker(self.draft_text):
+            self.draft_text.setPlainText(state.get("draft", ""))
         self.draft_status.setText(state.get("status", "仅辅助，不自动操作平台"))
         self.generate_button.setEnabled(bool(self.current_session_id and self.source_text.toPlainText().strip()))
         self.copy_button.setEnabled(bool(state.get("draft", "").strip() and not state.get("draft_stale", False)))
 
     def _source_changed(self):
+        if getattr(self, "_shop_switch_faulted", False):
+            return
         self._pause_for_manual_edit()
         if self.current_session_id:
             state = self.draft_states.setdefault(self.current_session_id, {"revision": 0})
@@ -4223,6 +4407,8 @@ class NativeReceptionUI(QFrame):
         self.generate_button.setEnabled(bool(self.current_session_id and self.source_text.toPlainText().strip()))
 
     def read_selected_text(self):
+        if self._shop_context_blocked():
+            return
         browser = self.browsers.get(self.current_session_id)
         text = browser.selected_text() if browser else ""
         if text.strip():
@@ -4231,6 +4417,8 @@ class NativeReceptionUI(QFrame):
             self.draft_status.setText("请先在平台页面中选中需要回复的消息，或手工粘贴上下文")
 
     def _draft_edited(self):
+        if getattr(self, "_shop_switch_faulted", False):
+            return
         self._pause_for_manual_edit()
         if self.current_session_id:
             state = self.draft_states.setdefault(self.current_session_id, {"revision": 0})
@@ -4242,11 +4430,15 @@ class NativeReceptionUI(QFrame):
             self.copy_button.setEnabled(bool(state["draft"].strip()))
 
     def copy_draft(self):
+        if self._shop_context_blocked():
+            return
         state = self.draft_states.get(self.current_session_id, {})
         if not self._disposed and not state.get("draft_stale", False):
             QApplication.clipboard().setText(self.draft_text.toPlainText())
 
     def generate_draft(self):
+        if self._shop_context_blocked():
+            return
         if self.current_session_id in self._deleting_sessions:
             self.status.setText("本店正在删除，暂不能启动新的草稿任务")
             return
@@ -4371,19 +4563,20 @@ class NativeReceptionUI(QFrame):
 
 class _ShopElidedLabel(QLabel):
     """Single-line card text with full accessible and hover content."""
-    def __init__(self, text, parent=None):
+    def __init__(self, text, parent=None, *, display_text=None):
         super().__init__(parent)
         self.full_text = str(text)
+        self.display_text = self.full_text if display_text is None else str(display_text)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setToolTip(self.full_text)
         self.setAccessibleName(self.full_text)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.setText(self.full_text)
+        self.setText(self.display_text)
 
     def _refresh_elided_text(self):
         self.setText(self.fontMetrics().elidedText(
-            self.full_text, Qt.TextElideMode.ElideRight, max(0, self.contentsRect().width())))
+            self.display_text, Qt.TextElideMode.ElideRight, max(0, self.contentsRect().width())))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -4657,7 +4850,7 @@ class _ShopCard(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mousePressEvent(event)
-    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None):
+    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None, status_display_text=None):
         super().__init__(parent)
         root = QHBoxLayout(self)
         root.setContentsMargins(12, 8, 8, 8)
@@ -4716,7 +4909,10 @@ class _ShopCard(QWidget):
         dot.setFixedWidth(8)
         dot.setStyleSheet(f"color:{dot_color};font-size:10px;")
         state_row.addWidget(dot)
-        state_lbl = _ShopElidedLabel(state_text + (" · " + status_text if status_text else ""))
+        visible_status = status_text if status_display_text is None else status_display_text
+        state_lbl = _ShopElidedLabel(
+            state_text + (" · " + status_text if status_text else ""),
+            display_text=state_text + (" · " + visible_status if visible_status else ""))
         state_lbl.setStyleSheet("font-size:12px;color:#5a6b80;padding:0;")
         state_lbl.setFixedHeight(18)
         if login_required:
