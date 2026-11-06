@@ -1034,7 +1034,10 @@ class NativeReceptionUI(QFrame):
         button, notice = getattr(self, "pilot_button", None), getattr(self, "pilot_notice", None)
         if button is None or notice is None:
             return
-        self._release_pilot_guard_if_idle()
+        # A failed shop transition leaves the visible page association
+        # uncertain. Retain the guard until explicit stop or recovery.
+        if not getattr(self, "_shop_switch_faulted", False):
+            self._release_pilot_guard_if_idle()
         try:
             sid = self.current_session_id
             core = self._pilot_core()
@@ -1077,7 +1080,8 @@ class NativeReceptionUI(QFrame):
                 and callable(getattr(core, "enable_douyin_pilot", None))
                 and callable(getattr(core, "disable_douyin_pilot", None))
                 and callable(getattr(self.auto_controller, "prepare_douyin_pilot_authority", None)))
-            button.setEnabled(bool(running or available and not held and not receive_unverified))
+            button.setEnabled(bool(running or (not getattr(self, "_shop_switch_faulted", False)
+                                              and available and not held and not receive_unverified)))
         except Exception:
             button.setEnabled(False)
             notice.setVisible(getattr(self, "_pilot_guard_token", None) is not None)
@@ -1098,6 +1102,21 @@ class NativeReceptionUI(QFrame):
             self._release_pilot_guard_if_idle()
 
     def _toggle_douyin_pilot(self):
+        if getattr(self, "_shop_switch_faulted", False):
+            # This path can also be called by the one-shot controller. Only
+            # stop an already active pilot; do not cancel/release its guard
+            # merely because a start was requested while the page is locked.
+            sid = self.current_session_id
+            try:
+                active = getattr(self._pilot_core(), "pilot_active", None)
+                if sid and callable(active) and active(sid) is True:
+                    self._stop_douyin_pilot(sid)
+                    self.status.setText("已请求停止本店试运行，请核验停止及发送状态。")
+                else:
+                    self.status.setText("店铺页面状态未恢复，试运行暂不能启动。")
+            except Exception:
+                self.status.setText("试运行停止状态待核验，请先核对。")
+            return
         once = getattr(self, "_pilot_once", None)
         controlled = once is not None and once._toggling and not once._toggle_entered
         if controlled:
@@ -1189,6 +1208,17 @@ class NativeReceptionUI(QFrame):
             self._refresh_pilot_controls()
 
     def _restore_auto_controls(self):
+        try:
+            return self._restore_auto_controls_for_shop()
+        finally:
+            # Periodic refreshes must not re-enable starts while the visible
+            # page and the selected shop cannot be shown consistently.
+            if getattr(self, "_shop_switch_faulted", False):
+                if not self.auto_reply_button.isChecked():
+                    self.auto_reply_button.setEnabled(False)
+                self.ai_generation_button.setEnabled(False)
+
+    def _restore_auto_controls_for_shop(self):
         self._refresh_pilot_controls()
         if self.fleet is not None:
             session = self.registry.get(self.current_session_id) if self.current_session_id else None
@@ -1264,8 +1294,7 @@ class NativeReceptionUI(QFrame):
                 if store is not None:
                     pending_replies = store.get("pending_replies")
                     pending_supported = type(pending_replies) is dict and not pilot
-                    text = (("全店接待运行中 · 新咨询与已加载会话待回复逐条核验，JVE 仅提供建议" if pending_supported and (session or {}).get("platform") == "douyin" else
-                             "全店接待运行中 · 新咨询和待回复自动处理，JVE 仅提供建议" if pending_supported else
+                    text = (("全店接待运行中 · 待回复覆盖范围待核验，JVE 仅提供建议" if pending_supported else
                              "全店接待运行中 · 新投递消息自动处理，JVE 仅提供建议")
                             if store.get("enabled") is True and store.get("ready") is True else "全店接待启动中 · 正在建立消息监听"
                             if store.get("enabled") is True else
@@ -1293,19 +1322,21 @@ class NativeReceptionUI(QFrame):
                             text = "全店接待运行中 · 最近一轮：" + detail
                         if pending_supported:
                             count, queued = pending_replies.get("candidate_count"), store.get("queued")
-                            if pending_replies.get("phase") == "SOURCE_MANAGED":
-                                text += " · 平台页面待回复由消息源逐条核验"
-                            elif pending_replies.get("phase") in {"UNVERIFIED", "READ_TIMEOUT"}:
+                            pending_phase = pending_replies.get("phase")
+                            if pending_phase == "SOURCE_MANAGED":
+                                text += " · 平台页面待回复由消息源逐条核验（仅已加载部分）"
+                            elif isinstance(pending_phase, str) and pending_phase in {"UNVERIFIED", "READ_TIMEOUT"}:
                                 text += " · 待回复状态暂未核实"
-                            elif pending_replies.get("phase") == "PARTIAL":
+                            elif pending_phase == "PARTIAL":
                                 text += " · 已加载会话部分待回复状态未核实"
-                            elif (type(count) is int and count >= 0
+                            elif (pending_phase == "READY" and type(count) is int and count >= 0
                                     and type(queued) is int and queued >= 0):
-                                prefix = "已加载会话待回复候选" if (session or {}).get("platform") == "douyin" else "待回复候选"
-                                text += f" · {prefix} {count}，排队 {queued}"
+                                text += f" · 已加载会话待回复候选 {count}，排队 {queued}"
+                            else:
+                                text += " · 已加载会话待回复状态暂未核实"
                             blocked = pending_replies.get("last_blocked_count")
-                            if (type(pending_replies.get("phase")) is str
-                                    and pending_replies.get("phase") in {"READY", "PARTIAL"}
+                            if (isinstance(pending_phase, str)
+                                    and pending_phase in {"READY", "PARTIAL"}
                                     and type(blocked) is int and 0 < blocked <= 32):
                                 text += f" · 上次扫描 {blocked} 条候选未进入处理队列，状态可能已变化，请核对"
                 else:
@@ -1350,6 +1381,12 @@ class NativeReceptionUI(QFrame):
             self.auto_status_label.setText("本店自动回复设置暂不可用，平台页面保持打开")
 
     def _auto_reply_toggled(self, enabled):
+        if enabled and getattr(self, "_shop_switch_faulted", False):
+            with QSignalBlocker(self.auto_reply_button):
+                self.auto_reply_button.setChecked(False)
+            self.auto_reply_button.setEnabled(False)
+            self.status.setText("店铺页面状态未恢复，请重新选择店铺后启动接待。")
+            return
         self._cancel_pilot_once()
         if enabled and os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
             self.status.setText("当前仅允许所选抖音店实时试运行；历史待回复和拼多多未开放")
@@ -1386,6 +1423,17 @@ class NativeReceptionUI(QFrame):
         self.refresh_sessions()
 
     def _ai_generation_toggled(self, enabled):
+        if getattr(self, "_shop_switch_faulted", False):
+            try:
+                session = self.registry.get(self.current_session_id)
+                if isinstance(session, dict) and type(session.get("ai_enabled")) is bool:
+                    with QSignalBlocker(self.ai_generation_button):
+                        self.ai_generation_button.setChecked(session["ai_enabled"])
+            except Exception:
+                pass
+            self.ai_generation_button.setEnabled(False)
+            self.status.setText("店铺页面状态未恢复，请重新选择店铺后修改 AI 设置。")
+            return
         self._cancel_pilot_once()
         if self.current_session_id in self._deleting_sessions:
             self.status.setText("本店正在删除，请等待清理完成")
@@ -3144,6 +3192,10 @@ class NativeReceptionUI(QFrame):
             self._toggle_platform_group(sid.split(":", 1)[1])
             return
         if not self._disposed and sid and sid == self.current_session_id and sid in self.browsers:
+            if getattr(self, "_shop_switch_faulted", False):
+                self.open_session(sid)
+                if getattr(self, "_shop_switch_faulted", False) or self.current_session_id != sid:
+                    return
             self.tool_requested.emit("reception")
 
     def _show_shop_tools_menu(self, pos):
@@ -3161,6 +3213,9 @@ class NativeReceptionUI(QFrame):
             return
         if self.shop_list.currentItem() is not item:
             self.shop_list.setCurrentItem(item)
+            # The selection signal already attempts the switch. A failed
+            # switch restores the previous selection; do not attempt it twice.
+            return
         self.open_session(sid)
 
     def _open_shop_management(self, sid):
@@ -3169,26 +3224,128 @@ class NativeReceptionUI(QFrame):
         self.management_session_id = sid
         self.tool_requested.emit("shop_manager")
 
+    def _restore_failed_shop_selection(self, session_id):
+        """Keep the list selection consistent without triggering another open."""
+        scroll = self.shop_list.verticalScrollBar().value()
+        with QSignalBlocker(self.shop_list):
+            found = None
+            for index in range(self.shop_list.count()):
+                item = self.shop_list.item(index)
+                if session_id and item.data(Qt.ItemDataRole.UserRole) == session_id:
+                    found = item
+                    break
+            self.shop_list.setCurrentItem(found)
+            if found is None:
+                self.shop_list.clearSelection()
+        self.shop_list.verticalScrollBar().setValue(scroll)
+
+    @staticmethod
+    def _shop_editor_view(editor):
+        cursor = editor.textCursor()
+        return (editor.toPlainText(), cursor.anchor(), cursor.position(),
+                editor.verticalScrollBar().value(), editor.horizontalScrollBar().value())
+
+    @staticmethod
+    def _restore_shop_editor_view(editor, view):
+        text, anchor, position, vertical, horizontal = view
+        with QSignalBlocker(editor):
+            if editor.toPlainText() != text:
+                editor.setPlainText(text)
+            cursor = editor.textCursor()
+            cursor.setPosition(anchor)
+            cursor.setPosition(position, cursor.MoveMode.KeepAnchor)
+            editor.setTextCursor(cursor)
+            editor.verticalScrollBar().setValue(vertical)
+            editor.horizontalScrollBar().setValue(horizontal)
+
+    def _rollback_failed_shop_open(self, previous_id, previous_page, previous_editors, previous_stop):
+        """Restore the old visible context, or lock unsafe editing until retry."""
+        self.current_session_id = previous_id
+        restored = False
+        try:
+            if previous_page is not None:
+                self.pages.setCurrentWidget(previous_page)
+                if self.pages.currentWidget() is not previous_page:
+                    raise RuntimeError("previous_shop_page_unavailable")
+            elif self.pages.currentWidget() is not None:
+                raise RuntimeError("previous_empty_page_unavailable")
+            self._restore_shop_editor_view(self.source_text, previous_editors[0])
+            self._restore_shop_editor_view(self.draft_text, previous_editors[1])
+            self.draft_status.setText(previous_editors[2])
+            self.generate_button.setEnabled(previous_editors[3])
+            self.copy_button.setEnabled(previous_editors[4])
+            restored = True
+        except Exception:
+            # Keep the previous store identity for its stop controls, but do
+            # not allow actions in a page/editor whose association is unknown.
+            self.pages.setEnabled(False)
+            self.ai_panel.setEnabled(False)
+            self._shop_switch_faulted = True
+        if restored and previous_editors[5] is not None:
+            try:
+                previous_editors[5].setFocus(Qt.FocusReason.OtherFocusReason)
+            except RuntimeError:
+                # A list rebuild may have destroyed the prior focused widget.
+                # Its loss does not invalidate the restored shop and draft.
+                pass
+        try:
+            self._restore_auto_controls()
+            self._restore_cache_status()
+            self._restore_page_zoom()
+        except Exception:
+            # The global pause button remains available. Never enable a
+            # per-store start on the strength of an unreadable status; an
+            # already enabled stop for the previous store remains available.
+            with QSignalBlocker(self.auto_reply_button):
+                self.auto_reply_button.setChecked(previous_stop[0])
+            self.auto_reply_button.blockSignals(previous_stop[3])
+            self.auto_reply_button.setText(previous_stop[2])
+            self.auto_reply_button.setEnabled(previous_stop[0] and previous_stop[1])
+            self.ai_generation_button.setEnabled(False)
+        try:
+            self._restore_failed_shop_selection(previous_id)
+        except Exception:
+            pass
+        return restored
+
     def open_session(self, session_id):
         once = getattr(self, "_pilot_once", None)
         if once is not None and not (once._selecting and session_id == once.sid):
             once.cancel()
         if self._disposed or (session_id in self._deleting_sessions and session_id not in self.browsers):
+            if not self._disposed:
+                self._restore_failed_shop_selection(self.current_session_id)
             return
         if self._host_lock_failed:
+            self._restore_failed_shop_selection(self.current_session_id)
             self.status.setText("平台接待已在另一个窗口运行，请先关闭该窗口")
             return
-        if session_id == self.current_session_id and session_id in self.browsers:
+        if (session_id == self.current_session_id and session_id in self.browsers
+                and not getattr(self, "_shop_switch_faulted", False)):
             return
         old = self.current_session_id
         if old and old != session_id and old == getattr(self, "_pilot_guard_sid", ""):
             try:
                 self._stop_douyin_pilot(old)
             except Exception:
+                self._restore_failed_shop_selection(old)
                 self.status.setText("试运行停止状态待核验，请先核对")
                 return
-        self._save_ai_state()
+        previous_page = self.pages.currentWidget()
+        focus = QApplication.focusWidget()
+        if focus is not None and not self.isAncestorOf(focus):
+            focus = None
+        previous_editors = (self._shop_editor_view(self.source_text), self._shop_editor_view(self.draft_text),
+                            self.draft_status.text(), self.generate_button.isEnabled(),
+                            self.copy_button.isEnabled(), focus)
+        previous_stop = (self.auto_reply_button.isChecked(), self.auto_reply_button.isEnabled(),
+                         self.auto_reply_button.text(), self.auto_reply_button.signalsBlocked())
         try:
+            # While the page/editor is locked after a failed rollback, its
+            # contents have unknown ownership. The prior per-shop draft was
+            # already saved before that failure and must not be overwritten.
+            if not getattr(self, "_shop_switch_faulted", False):
+                self._save_ai_state()
             session = self.registry.get(session_id)
             if not session:
                 raise ValueError("session_missing")
@@ -3213,10 +3370,27 @@ class NativeReceptionUI(QFrame):
             self.status.setText(session["platform_name"] + " · " + session["display_name"] + " · 登录状态以平台页面为准")
             self.browsers[session_id].open()
             self.refresh_sessions()
+            if getattr(self, "_shop_switch_faulted", False):
+                self.pages.setEnabled(True)
+                self.ai_panel.setEnabled(True)
+                self._shop_switch_faulted = False
+                try:
+                    self._restore_auto_controls()
+                except Exception:
+                    if not self.auto_reply_button.isChecked():
+                        self.auto_reply_button.setEnabled(False)
+                    self.ai_generation_button.setEnabled(False)
+                    self.auto_status_label.setText("接待状态暂不可用，请稍后核验。")
         except ImportError:
-            self.status.setText("平台接待内核不可用，请联系维护人员安装接待内核")
+            restored = self._rollback_failed_shop_open(old, previous_page, previous_editors, previous_stop)
+            restored = restored and not getattr(self, "_shop_switch_faulted", False)
+            self.status.setText("平台接待内核不可用，请联系维护人员安装接待内核" if restored else
+                                "平台接待内核不可用；页面与草稿操作已暂停，请联系维护人员。")
         except Exception:
-            self.status.setText("店铺页面暂无法打开，请重试；原登录资料已保留")
+            restored = self._rollback_failed_shop_open(old, previous_page, previous_editors, previous_stop)
+            restored = restored and not getattr(self, "_shop_switch_faulted", False)
+            self.status.setText("店铺页面暂无法打开，请重试；原登录资料已保留" if restored else
+                                "店铺页面切换失败，页面与草稿操作已暂停；请重新选择店铺。")
 
     def ensure_session_browser(self, session_id):
         """Create an owned background page without moving selection or drafts."""

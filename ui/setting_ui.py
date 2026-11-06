@@ -1,4 +1,5 @@
 import hashlib
+import os
 
 from PyQt6.QtCore import Qt, QTime
 from PyQt6.QtGui import QFont
@@ -268,6 +269,11 @@ class ScenePromptConfigCard(CardWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._failed_scenes = set()
+        self._conflict_scenes = set()
+        # Disk baselines include None for a missing file, distinct from an
+        # existing empty file. Editor baselines reflect Qt's text normalization.
+        self._prompt_baselines = {}
+        self._editor_baselines = {key: "" for key in self.PROMPT_FILES}
         self.setupUI()
 
     def setupUI(self):
@@ -316,12 +322,12 @@ class ScenePromptConfigCard(CardWidget):
         return editor
 
     @staticmethod
-    def _read_prompt(relative_path: str) -> str:
+    def _read_prompt(relative_path: str) -> str | None:
         try:
             path = get_resource_path(relative_path)
-            return path.read_text(encoding="utf-8")
+            return path.read_bytes().decode("utf-8")
         except FileNotFoundError:
-            return ""
+            return None
 
     @staticmethod
     def _write_prompt(relative_path: str, content: str) -> None:
@@ -356,15 +362,35 @@ class ScenePromptConfigCard(CardWidget):
                 "insale": ("售中", self.insale_edit),
                 "aftersale": ("售后", self.aftersale_edit)}
 
+    @staticmethod
+    def _written_prompt_text(content):
+        # Match TextIOWrapper's default platform newline conversion without
+        # rereading and accidentally accepting a concurrent external update.
+        return (str(content or "").strip() + "\n").replace("\n", os.linesep)
+
     def _refresh_read_warning(self):
         names = [name for key, (name, _) in self._scene_editors().items()
                  if key in self._failed_scenes]
-        self.read_warning.setText(
-            ("场景 Prompt 读取失败：" + "、".join(names) +
-             "。已保留当前输入；请检查文件权限或编码后重试，读取成功前不能保存。")
-            if names else "")
-        self.read_warning.setVisible(bool(names))
-        self.retry_read_btn.setVisible(bool(names))
+        conflicts = [name for key, (name, _) in self._scene_editors().items()
+                     if key in self._conflict_scenes]
+        messages = []
+        if names:
+            messages.append("场景 Prompt 读取失败：" + "、".join(names) +
+                            "。已保留当前输入；请检查文件权限或编码后重试。")
+        if conflicts:
+            messages.append("场景 Prompt 文件已被其他程序修改：" + "、".join(conflicts) +
+                            "。已保留草稿，请处理后再保存。")
+        self.read_warning.setText("\n".join(messages))
+        self.read_warning.setVisible(bool(messages))
+        self.retry_read_btn.setVisible(bool(messages))
+        self.retry_read_btn.setText("处理读取失败或文件变更" if conflicts else "重试读取失败的场景")
+
+    @staticmethod
+    def _editor_text(content):
+        from PyQt6.QtGui import QTextDocument
+        document = QTextDocument()
+        document.setPlainText(content or "")
+        return document.toPlainText()
 
     def loadPrompts(self):
         """Load each scene independently; an unreadable file is not an empty file."""
@@ -374,14 +400,17 @@ class ScenePromptConfigCard(CardWidget):
             except Exception:
                 self._failed_scenes.add(key)
                 continue
-            editor.setPlainText(content)
+            editor.setPlainText(content or "")
+            self._prompt_baselines[key] = content
+            self._editor_baselines[key] = editor.toPlainText()
             self._failed_scenes.discard(key)
+            self._conflict_scenes.discard(key)
         self._refresh_read_warning()
 
     def retryFailedPrompts(self):
         """Retry only failed scenes; never silently replace a user's draft."""
         for key, (name, editor) in self._scene_editors().items():
-            if key not in self._failed_scenes:
+            if key not in self._failed_scenes and key not in self._conflict_scenes:
                 continue
             try:
                 content = self._read_prompt(self.PROMPT_FILES[key])
@@ -392,10 +421,13 @@ class ScenePromptConfigCard(CardWidget):
                 if choice == "later":
                     continue
                 if choice == "disk":
-                    editor.setPlainText(content)
+                    editor.setPlainText(content or "")
             else:
-                editor.setPlainText(content)
+                editor.setPlainText(content or "")
+            self._prompt_baselines[key] = content
+            self._editor_baselines[key] = self._editor_text(content)
             self._failed_scenes.discard(key)
+            self._conflict_scenes.discard(key)
         self._refresh_read_warning()
 
     def _choose_failed_scene_resolution(self, name):
@@ -421,12 +453,49 @@ class ScenePromptConfigCard(CardWidget):
     def hasReadErrors(self):
         return bool(self._failed_scenes)
 
-    def savePrompts(self):
-        if self.hasReadErrors():
-            raise ScenePromptSaveError("场景 Prompt 尚未读取成功，未写入文件。")
-        for key, (name, editor) in self._scene_editors().items():
+    def validatePrompts(self):
+        """Check edited scenes against their last explicitly accepted disk state."""
+        for key, (_, editor) in self._scene_editors().items():
+            if editor.toPlainText() == self._editor_baselines[key]:
+                self._conflict_scenes.discard(key)
+                continue
+            if key in self._failed_scenes:
+                continue
+            if key not in self._prompt_baselines:
+                self._failed_scenes.add(key)
+                continue
             try:
-                self._write_prompt(self.PROMPT_FILES[key], editor.toPlainText())
+                current = self._read_prompt(self.PROMPT_FILES[key])
+            except Exception:
+                self._failed_scenes.add(key)
+                continue
+            if current != self._prompt_baselines[key]:
+                self._conflict_scenes.add(key)
+            else:
+                self._conflict_scenes.discard(key)
+        self._refresh_read_warning()
+        return not self._failed_scenes and not self._conflict_scenes
+
+    def savePrompts(self):
+        if not self.validatePrompts():
+            raise ScenePromptSaveError("场景 Prompt 读取失败或文件已更改，未写入文件。")
+        for key, (name, editor) in self._scene_editors().items():
+            content = editor.toPlainText()
+            if content == self._editor_baselines[key]:
+                continue
+            try:
+                # Recheck immediately before each replacement. This detects
+                # intervening changes but is not an interprocess atomic CAS.
+                current = self._read_prompt(self.PROMPT_FILES[key])
+                if current != self._prompt_baselines[key]:
+                    self._conflict_scenes.add(key)
+                    self._refresh_read_warning()
+                    raise ScenePromptSaveError(f"{name}场景文件已更改，之前的场景可能已保存；请处理后重试。")
+                self._write_prompt(self.PROMPT_FILES[key], content)
+                self._prompt_baselines[key] = self._written_prompt_text(content)
+                self._editor_baselines[key] = content
+            except ScenePromptSaveError:
+                raise
             except Exception as exc:
                 raise ScenePromptSaveError(
                     f"{name}场景写入失败，之前的场景可能已保存；请检查后重试。"
@@ -781,12 +850,12 @@ class SettingUI(QFrame):
     def onSaveConfig(self):
         try:
             scene_card = self.scene_prompt_config_card
-            if scene_card.hasReadErrors():
+            if not scene_card.validatePrompts():
                 scroll = self.findChild(ScrollArea)
                 if scroll is not None:
                     scroll.ensureWidgetVisible(scene_card)
-                QMessageBox.warning(self, "场景 Prompt 未读取成功",
-                                    "为避免覆盖原文件，请检查读取失败提示并重试后再保存。")
+                QMessageBox.warning(self, "场景 Prompt 需要处理",
+                                    "为避免覆盖原文件，请检查读取失败或文件变更提示后再保存。")
                 scene_card.retry_read_btn.setFocus()
                 return
             llm_config = self.llm_config_card.getConfig()

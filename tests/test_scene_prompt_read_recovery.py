@@ -69,9 +69,9 @@ class SceneReadRecoveryTests(unittest.TestCase):
         self.assertEqual(self.card.insale_edit.toPlainText(), '')
         self.card.insale_edit.setPlainText('新售中')
         self.card.savePrompts()
-        self.assertEqual(self.text('presale'), '原售前\n')
+        self.assertEqual(self.text('presale'), '原售前')
         self.assertEqual(self.text('insale'), '新售中\n')
-        self.assertEqual(self.text('aftersale'), '原售后\n')
+        self.assertEqual(self.text('aftersale'), '原售后')
 
     def test_failed_read_blocks_all_writes_then_retry_only_that_scene(self):
         for key in ('presale', 'insale', 'aftersale'):
@@ -154,6 +154,9 @@ class SceneReadRecoveryTests(unittest.TestCase):
 
     def test_partial_write_failure_reports_partial_and_no_success(self):
         self.card.loadPrompts()
+        self.card.presale_edit.setPlainText('修改售前')
+        self.card.insale_edit.setPlainText('修改售中')
+        self.card.aftersale_edit.setPlainText('修改售后')
         def write(path, content):
             if path == self.card.PROMPT_FILES['insale']:
                 raise PermissionError('simulated')

@@ -58,10 +58,12 @@ class SettingScopeNotesTests(unittest.TestCase):
 
     def test_scene_prompt_save_targets_are_unchanged(self):
         card = ScenePromptConfigCard()
-        card.presale_edit.setPlainText("售前示例")
-        card.insale_edit.setPlainText("售中示例")
-        card.aftersale_edit.setPlainText("售后示例")
-        with patch.object(card, "_write_prompt") as write:
+        with patch.object(card, "_read_prompt", return_value=None), \
+             patch.object(card, "_write_prompt") as write:
+            card.loadPrompts()
+            card.presale_edit.setPlainText("售前示例")
+            card.insale_edit.setPlainText("售中示例")
+            card.aftersale_edit.setPlainText("售后示例")
             card.savePrompts()
         self.assertEqual(write.call_args_list[0].args, (card.PROMPT_FILES["presale"], "售前示例"))
         self.assertEqual(write.call_args_list[1].args, (card.PROMPT_FILES["insale"], "售中示例"))
