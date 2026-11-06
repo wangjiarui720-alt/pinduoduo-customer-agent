@@ -6204,28 +6204,34 @@ class ToggleSwitch(QPushButton):
         painter.end()
 
 
-def _rounded_pixmap(source, size, radius=10):
+def _rounded_pixmap(source, size, radius=10, *, device_pixel_ratio=1.0):
     """1:1 with OneDesk: 店铺头像是圆角方形（44×44，圆角约 10）。"""
     if source is None or source.isNull():
         return None
     try:
         from PyQt6.QtGui import QPainterPath
         from PyQt6.QtCore import QRectF
+        ratio = float(device_pixel_ratio)
+        if not 0 < ratio <= 8:
+            ratio = 1.0
+        physical_size = max(1, round(size * ratio))
         # Treat source dimensions as image pixels even when the input has a
         # device pixel ratio, then crop the expanded image about its centre.
         pixels = source.copy()
         pixels.setDevicePixelRatio(1.0)
-        scaled = pixels.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+        scaled = pixels.scaled(physical_size, physical_size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                                Qt.TransformationMode.SmoothTransformation)
-        target = QPixmap(size, size)
+        target = QPixmap(physical_size, physical_size)
         target.fill(Qt.GlobalColor.transparent)
         painter = QPainter(target)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         path = QPainterPath()
-        path.addRoundedRect(QRectF(0, 0, size, size), radius, radius)
+        path.addRoundedRect(QRectF(0, 0, physical_size, physical_size), radius * ratio, radius * ratio)
         painter.setClipPath(path)
-        painter.drawPixmap((size - scaled.width()) // 2, (size - scaled.height()) // 2, scaled)
+        painter.drawPixmap((physical_size - scaled.width()) // 2,
+                           (physical_size - scaled.height()) // 2, scaled)
         painter.end()
+        target.setDevicePixelRatio(ratio)
         return target
     except Exception:
         return None
@@ -6402,13 +6408,18 @@ class _PlatformPicker(QWidget):
         return self._current
 
 
-def _text_avatar_pixmap(text, size=44, radius=10, bg="#EAF0FF", fg="#3B6CFF"):
+def _text_avatar_pixmap(text, size=44, radius=10, bg="#EAF0FF", fg="#3B6CFF", *, device_pixel_ratio=1.0):
     """店铺没上传 logo 时按平台自己的做法生成文字头像（取前两个字）。"""
     label = "".join(ch for ch in str(text).strip() if not ch.isspace())[:2]
     if not label:
         return None
     try:
-        target = QPixmap(size, size)
+        ratio = float(device_pixel_ratio)
+        if not 0 < ratio <= 8:
+            ratio = 1.0
+        physical_size = max(1, round(size * ratio))
+        target = QPixmap(physical_size, physical_size)
+        target.setDevicePixelRatio(ratio)
         target.fill(Qt.GlobalColor.transparent)
         painter = QPainter(target)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -6423,11 +6434,54 @@ def _text_avatar_pixmap(text, size=44, radius=10, bg="#EAF0FF", fg="#3B6CFF"):
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(fg))
-        painter.drawText(target.rect(), Qt.AlignmentFlag.AlignCenter, label)
+        painter.drawText(QRect(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, label)
         painter.end()
         return target
     except Exception:
         return None
+
+
+class _ShopAvatarLabel(QLabel):
+    """Render the same identity-bound image at the screen's pixel density."""
+
+    def __init__(self, icon, name, avatar_pixmap, parent=None):
+        super().__init__(parent)
+        self.setObjectName("shop-card-avatar")
+        self.setFixedSize(44, 44)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._avatar_source = avatar_pixmap
+        self._avatar_name = name
+        self._avatar_icon = icon
+        self._rendered_ratio = None
+        self._render_avatar()
+
+    def _render_avatar(self):
+        ratio = self.devicePixelRatioF()
+        if ratio == self._rendered_ratio:
+            return
+        avatar = _rounded_pixmap(self._avatar_source, 44, device_pixel_ratio=ratio)
+        self.setAccessibleName("店铺头像" if avatar is not None else "店铺头像占位")
+        if avatar is None:
+            avatar = _text_avatar_pixmap(self._avatar_name, 44, device_pixel_ratio=ratio)
+        if avatar is None:
+            # Request a physically detailed icon before clipping it.
+            avatar = _rounded_pixmap(self._avatar_icon.pixmap(QSize(44, 44), ratio), 44,
+                                     device_pixel_ratio=ratio)
+        if avatar is not None:
+            self.setPixmap(avatar)
+        else:
+            self.clear()
+        self._rendered_ratio = ratio
+
+    def event(self, event):
+        result = super().event(event)
+        # The initial card can be created before it is attached to a window.
+        # Re-render when shown or moved to a screen with a different DPR.
+        if (event.type() in (QEvent.Type.Show, QEvent.Type.ParentChange,
+                             QEvent.Type.DevicePixelRatioChange)
+                and hasattr(self, "_rendered_ratio")):
+            self._render_avatar()
+        return result
 
 
 class _ShopCard(QWidget):
@@ -6452,21 +6506,7 @@ class _ShopCard(QWidget):
         root.setContentsMargins(12, 8, 8, 8)
         root.setSpacing(10)
         # 左图标：原账号头像优先，缺失时回退平台图标（均为 44×44 圆角方形）
-        icon_lbl = QLabel()
-        icon_lbl.setObjectName("shop-card-avatar")
-        icon_lbl.setFixedSize(44, 44)
-        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        avatar = _rounded_pixmap(avatar_pixmap, 44)
-        icon_lbl.setAccessibleName("店铺头像" if avatar is not None else "店铺头像占位")
-        if avatar is None:
-            # 店铺没上传 logo（拼多多常见）：按平台自己的做法用店名前两字生成头像
-            avatar = _text_avatar_pixmap(name, 44)
-        if avatar is None:
-            avatar = _rounded_pixmap(icon.pixmap(44, 44), 44)
-        if avatar is not None:
-            icon_lbl.setPixmap(avatar)
-        else:
-            icon_lbl.setPixmap(icon.pixmap(32, 32))
+        icon_lbl = _ShopAvatarLabel(icon, name, avatar_pixmap, self)
         root.addWidget(icon_lbl, 0)
         # 中列
         col = QVBoxLayout()
