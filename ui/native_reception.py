@@ -520,6 +520,52 @@ class NativeReceptionUI(QFrame):
         self.embedded_setup_resume.clicked.connect(self._resume_embedded_shop_setup)
         self.embedded_setup_resume.hide()
         shop_layout.addWidget(self.embedded_setup_resume)
+        # This is a read-only mirror of the existing per-store status. Keep
+        # the list usable by allowing the summary to be collapsed; never use
+        # it as evidence of the platform's complete pending-message count.
+        self._visible_auto_status_context = None
+        self._visible_status_refresh_serial = 0
+        self._reception_status_overflows = False
+        self.reception_status_summary = QFrame(self.shop_sidebar_list)
+        self.reception_status_summary.setObjectName("receptionVisibleStatus")
+        self.reception_status_summary.setStyleSheet(
+            "QFrame#receptionVisibleStatus {background:#F2F6FC; border:1px solid #E3EBF6; border-radius:5px;}"
+            "QLabel {color:#52647D; font-size:12px;}"
+            "QToolButton {color:#263A57; border:0; background:transparent; text-align:left; font-size:12px;}"
+        )
+        summary_layout = QVBoxLayout(self.reception_status_summary)
+        summary_layout.setContentsMargins(7, 4, 7, 4)
+        summary_layout.setSpacing(2)
+        self.reception_status_toggle = QToolButton(self.reception_status_summary)
+        self.reception_status_toggle.setText("本店接待状态 · 待回复请核对平台")
+        self.reception_status_toggle.setCheckable(True)
+        self.reception_status_toggle.setChecked(True)
+        self.reception_status_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.reception_status_toggle.setArrowType(Qt.ArrowType.DownArrow)
+        self.reception_status_toggle.setAccessibleName("展开或收起本店接待状态")
+        summary_layout.addWidget(self.reception_status_toggle)
+        self.reception_status_scroll = QScrollArea(self.reception_status_summary)
+        self.reception_status_scroll.setWidgetResizable(True)
+        self.reception_status_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.reception_status_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.reception_status_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.reception_status_scroll.setStyleSheet("QScrollArea {border:0; background:transparent;}")
+        self.reception_status_detail = _ReceptionStatusLabel("接待状态待核验，请检查平台待回复")
+        self.reception_status_detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.reception_status_detail.setWordWrap(True)
+        self.reception_status_detail.setMinimumWidth(0)
+        self.reception_status_detail.setStyleSheet("background:transparent;")
+        self.reception_status_overflow = QLabel("状态较长，向下滚动查看全部", self.reception_status_summary)
+        self.reception_status_overflow.setStyleSheet("color:#6C7F91; font-size:11px;")
+        self.reception_status_overflow.hide()
+        summary_layout.addWidget(self.reception_status_overflow)
+        self.reception_status_scroll.setWidget(self.reception_status_detail)
+        self.reception_status_scroll.viewport().setAutoFillBackground(False)
+        self.reception_status_detail.setAutoFillBackground(False)
+        summary_layout.addWidget(self.reception_status_scroll)
+        self.reception_status_toggle.toggled.connect(self._toggle_reception_status_summary)
+        self.reception_status_summary.hide()
+        shop_layout.addWidget(self.reception_status_summary)
         automation = QHBoxLayout()
         automation.setSpacing(6)
         automation.addWidget(self.auto_reply_button, 3)
@@ -1422,8 +1468,16 @@ class NativeReceptionUI(QFrame):
             self._refresh_pilot_controls()
 
     def _restore_auto_controls(self):
+        self._visible_status_refresh_serial = getattr(self, "_visible_status_refresh_serial", 0) + 1
+        serial = self._visible_status_refresh_serial
+        sid = self.current_session_id
+        epoch = getattr(self, "_shop_card_menu_epoch", None)
+        binding = self._reception_status_binding(sid) if sid else None
+        completed = False
         try:
-            return self._restore_auto_controls_for_shop()
+            result = self._restore_auto_controls_for_shop()
+            completed = True
+            return result
         finally:
             # Periodic refreshes must not re-enable starts while the visible
             # page and the selected shop cannot be shown consistently.
@@ -1433,6 +1487,75 @@ class NativeReceptionUI(QFrame):
                 self.ai_generation_button.setEnabled(False)
                 self._disable_inconsistent_shop_actions()
                 self._update_shop_context_warning()
+            if (serial == self._visible_status_refresh_serial and sid == self.current_session_id
+                    and epoch == getattr(self, "_shop_card_menu_epoch", None)):
+                current_binding = self._reception_status_binding(sid) if sid else None
+                if (serial == self._visible_status_refresh_serial and sid == self.current_session_id
+                        and epoch == getattr(self, "_shop_card_menu_epoch", None)):
+                    self._visible_auto_status_context = ((sid, epoch, binding, self.auto_status_label.text())
+                                                         if completed and binding is not None and current_binding == binding else None)
+            self._sync_reception_status_summary()
+
+    def _reception_status_binding(self, sid):
+        try:
+            from copy import deepcopy
+            binding = deepcopy(self._shop_card_binding(self.registry.get(sid)))
+            return binding if binding is not None and binding[0] == sid else None
+        except Exception:
+            return None
+
+    def _toggle_reception_status_summary(self, expanded):
+        self.reception_status_scroll.setVisible(bool(expanded))
+        self.reception_status_overflow.setVisible(bool(expanded) and self._reception_status_overflows)
+        self.reception_status_toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+
+    def _sync_reception_status_summary(self):
+        if not hasattr(self, "reception_status_summary"):
+            return
+        sid = self.current_session_id
+        epoch = getattr(self, "_shop_card_menu_epoch", None)
+        self.reception_status_summary.setVisible(bool(sid))
+        if not sid:
+            return
+        text = "接待状态待核验，请检查平台待回复"
+        if getattr(self, "_shop_switch_faulted", False):
+            text = "店铺页面状态待核验，请检查平台待回复"
+        else:
+            try:
+                page = self.browsers.get(sid)
+                context = self._visible_auto_status_context
+                if page is None or self.pages.currentWidget() is not page:
+                    text = "店铺页面未确认，请检查平台待回复"
+                elif (context is not None and context[0] == sid
+                      and context[1] == epoch):
+                    binding = self._reception_status_binding(sid)
+                    # Registry reads may synchronously switch shops; never
+                    # overwrite a newer shop's summary on return.
+                    if (sid != self.current_session_id or epoch != getattr(self, "_shop_card_menu_epoch", None)
+                            or self._visible_auto_status_context is not context):
+                        return
+                    if (binding is not None and binding == context[2]
+                            and self.browsers.get(sid) is page and self.pages.currentWidget() is page):
+                        text = context[3]
+            except (AttributeError, RuntimeError):
+                pass
+        old_text = self.reception_status_detail.text()
+        self.reception_status_detail.setText(text)
+        # Keep the complete status available in the panel itself, including
+        # multiple independent blockers. Bound its height to retain space for
+        # the shop list and clearly disclose when scrolling is needed.
+        width = max(80, self.shops_panel.width() - 52)
+        metrics = self.reception_status_detail.fontMetrics()
+        needed = metrics.boundingRect(QRect(0, 0, width, 10000), int(Qt.TextFlag.TextWordWrap), text).height() + 6
+        limit = metrics.lineSpacing() * 4 + 8
+        self.reception_status_detail.setMinimumHeight(needed)
+        self.reception_status_scroll.setFixedHeight(min(needed, limit))
+        if old_text != text:
+            self.reception_status_scroll.verticalScrollBar().setValue(0)
+        self._reception_status_overflows = needed > limit
+        self.reception_status_overflow.setVisible(self._reception_status_overflows
+                                                   and self.reception_status_toggle.isChecked())
+        self.reception_status_toggle.setToolTip(text + "\n待回复以平台页面为准；显示内容不代表全店覆盖或送达。")
 
     def _restore_auto_controls_for_shop(self):
         self._refresh_pilot_controls()
@@ -3881,6 +4004,7 @@ class NativeReceptionUI(QFrame):
     def _rollback_failed_shop_open(self, previous_id, previous_page, previous_editors, previous_stop):
         """Restore the old visible context, or lock unsafe editing until retry."""
         self.current_session_id = previous_id
+        self._sync_reception_status_summary()
         restored = False
         try:
             if previous_page is not None:
@@ -3935,6 +4059,7 @@ class NativeReceptionUI(QFrame):
     def _embedded_page_changed(self, *_):
         self._embedded_page_epoch += 1
         self._sync_embedded_shop_setup()
+        self._sync_reception_status_summary()
 
     def _show_embedded_shop_setup(self, sid, dialog, context_guard, rearm, resume_sequence):
         """Host the existing wizard without replacing or reopening the chat page."""
@@ -4144,6 +4269,7 @@ class NativeReceptionUI(QFrame):
                 raise ValueError("session_missing")
             self.ensure_session_browser(session_id)
             self.current_session_id = session_id
+            self._sync_reception_status_summary()
             self._restore_ai_state()
             self._restore_auto_controls()
             self._restore_cache_status()
