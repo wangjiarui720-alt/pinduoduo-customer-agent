@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QApplication, QListWidget, QBoxLayout, QSizePolicy, QStyledItemDelegate,
     QStyleOptionViewItem, QStyle, QStyleOptionButton, QStylePainter, QScrollArea
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize, QBuffer, QIODevice
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize, QBuffer, QIODevice, QItemSelectionModel
 from PyQt6.QtGui import QColor, QBrush, QIcon, QPainter, QPen, QImageReader, QPixmap
 from qfluentwidgets import (
     PrimaryPushButton, PushButton,
@@ -144,6 +144,46 @@ class ProductIdCell(QWidget):
     def sizeHint(self):
         hint = super().sizeHint()
         return QSize(hint.width() + 12, hint.height())
+
+
+class ProductNameDelegate(QStyledItemDelegate):
+    """Keep the underlying name item while the compact cell draws its text."""
+
+    def paint(self, painter, option, index):
+        if not getattr(self.parent(), '_compact_products', False):
+            return super().paint(painter, option, index)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ''
+        opt.icon = QIcon()
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+
+    def updateEditorGeometry(self, editor, option, index):
+        if getattr(self.parent(), '_compact_products', False):
+            editor.setGeometry(option.rect)
+        else:
+            super().updateEditorGeometry(editor, option, index)
+
+
+class ProductElidedLabel(QLabel):
+    """Show a bounded label while retaining its full value for assistive tools."""
+
+    def __init__(self, text, parent=None):
+        super().__init__(parent)
+        self._full_text = str(text)
+        self.setToolTip(self._full_text)
+        self.setAccessibleName(self._full_text)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._update_text()
+
+    def _update_text(self):
+        self.setText(self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideRight, max(0, self.width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_text()
 
 
 class ProductActionIconButton(PushButton):
@@ -1309,6 +1349,8 @@ class KnowledgeUI(QWidget):
         self.product_table.setColumnCount(6)
         self.product_table.setHorizontalHeaderLabels(["商品ID", "商品名称", "价格", "同步时间", "内容状态", "操作"])
         self.product_table.setItemDelegateForColumn(0, ProductIdDelegate(self.product_table))
+        self.product_table.setItemDelegateForColumn(1, ProductNameDelegate(self.product_table))
+        self.product_table._compact_products = False
         self.product_table.setItemDelegateForColumn(4, ProductContentBadgeDelegate(self.product_table))
         self.product_table.setAlternatingRowColors(True)  # 交替行颜色
         self.product_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)  # 选择整行
@@ -1914,7 +1956,102 @@ class KnowledgeUI(QWidget):
             btn_layout.addWidget(delete_btn)
             cell_widget.setLayout(btn_layout)
             self.product_table.setCellWidget(row, 5, cell_widget)
+            compact_cell = self._product_compact_cell(product, identity, view_icon, delete_icon, copy_icon,
+                                                      item_description='商品图片等待加载' if valid_product_thumbnail_url(url)
+                                                      else '商品图片不可用或来源未验证')
+            self.product_table.setCellWidget(row, 1, compact_cell)
+        self._arrange_product_table()
         self._schedule_product_thumbnails()
+
+    def _product_compact_cell(self, product, identity, view_icon, delete_icon, copy_icon, item_description):
+        container = QWidget()
+        wrapper = QHBoxLayout(container)
+        wrapper.setContentsMargins(0, 0, 0, 0)
+        content = QWidget()
+        container._compact_content = content
+        wrapper.addWidget(content)
+        cell = content
+        cell.setObjectName('compact-product-cell')
+        cell.setStyleSheet('QWidget#compact-product-cell { background: transparent; }')
+        outer = QHBoxLayout(cell)
+        outer.setContentsMargins(4, 3, 4, 3)
+        outer.setSpacing(5)
+        image = QLabel()
+        image.setObjectName('compact-product-image')
+        image.setFixedSize(38, 38)
+        image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        image.setPixmap(self._thumbnail_placeholder_icon.pixmap(QSize(38, 38)))
+        image.setAccessibleName(item_description)
+        image.setToolTip(item_description)
+        outer.addWidget(image)
+        facts = QVBoxLayout()
+        facts.setSpacing(0)
+        name = ProductElidedLabel(product.goods_name or '')
+        name.setObjectName('compact-product-name')
+        facts.addWidget(name)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(2)
+        goods_text = '' if product.goods_id is None else str(product.goods_id)
+        identifier = ProductElidedLabel(goods_text)
+        identifier.setObjectName('compact-product-id')
+        bottom.addWidget(identifier, 1)
+        copy = ProductActionIconButton('复制', copy_icon, f'复制商品 ID：{goods_text}')
+        copy.setFixedSize(24, 24)
+        copy.setEnabled(bool(goods_text.strip()))
+        copy.clicked.connect(lambda _, sid=identity[0], shop_identity=identity[1], gid=identity[3],
+                             pid=identity[2], epoch=identity[5], generation=identity[6]:
+                             self._copy_product_id(sid, shop_identity, gid, pid, epoch, generation))
+        bottom.addWidget(copy)
+        has_content = bool((product.extracted_content or '').strip())
+        status = QLabel('有内容' if has_content else '无内容')
+        status.setObjectName('compact-product-status')
+        status.setToolTip('表示是否保存了产品知识内容，并非平台学习状态。')
+        status.setAccessibleName('已有内容' if has_content else '暂无内容')
+        status.setStyleSheet('color:#13835A;' if has_content else 'color:#66758A;')
+        bottom.addWidget(status)
+        facts.addLayout(bottom)
+        outer.addLayout(facts, 1)
+        actions = QVBoxLayout()
+        actions.setSpacing(0)
+        for text, icon, action in (('详情', view_icon, 'detail'), ('删除', delete_icon, 'delete')):
+            button = ProductActionIconButton(text, icon, f'{text}商品：{product.goods_name}（商品 ID：{goods_text}）')
+            button.setFixedSize(28, 26)
+            button.clicked.connect(lambda _, act=action, sid=identity[0], gid=identity[3], pid=identity[2],
+                                   generation=identity[6]: self._product_page_action(act, sid, gid, pid, generation))
+            actions.addWidget(button)
+        outer.addLayout(actions)
+        return container
+
+    def _arrange_product_table(self):
+        if not hasattr(self, 'product_table'):
+            return
+        compact = self.width() < 850
+        table = self.product_table
+        changing = compact != table._compact_products
+        anchor_row = table.rowAt(0) if changing else -1
+        anchor_offset = -table.rowViewportPosition(anchor_row) if anchor_row >= 0 else 0
+        table._compact_products = compact
+        current = table.currentIndex()
+        if compact and current.isValid() and current.column() != 1:
+            # Keep the current row navigable when its original column is hidden.
+            # NoUpdate preserves the existing selection and does not reload data.
+            table.selectionModel().setCurrentIndex(table.model().index(current.row(), 1),
+                                                    QItemSelectionModel.SelectionFlag.NoUpdate)
+        for column in (0, 2, 3, 4, 5):
+            table.setColumnHidden(column, compact)
+        table.horizontalHeaderItem(1).setText('商品信息' if compact else '商品名称')
+        table.verticalHeader().setDefaultSectionSize(62 if compact else 50)
+        for row in range(table.rowCount()):
+            widget = table.cellWidget(row, 1)
+            if widget is not None:
+                widget._compact_content.setVisible(compact)
+                widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not compact)
+        table.doItemsLayout()
+        if 0 <= anchor_row < table.rowCount():
+            bar = table.verticalScrollBar()
+            offset = min(anchor_offset, max(0, table.rowHeight(anchor_row) - 1))
+            bar.setValue(bar.value() + table.rowViewportPosition(anchor_row) + offset)
+        table.viewport().update()
 
     def _product_search_changed(self, _text):
         self._product_search_timer.start()
@@ -2079,6 +2216,12 @@ class KnowledgeUI(QWidget):
             return
         name_item.setIcon(icon)
         name_item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, '商品图片已显示')
+        cell = self.product_table.cellWidget(row, 1)
+        image = cell.findChild(QLabel, 'compact-product-image') if cell is not None else None
+        if image is not None:
+            image.setPixmap(icon.pixmap(QSize(38, 38)))
+            image.setAccessibleName('商品图片已显示')
+            image.setToolTip('商品图片已显示')
 
     def _product_thumbnail_loaded(self, url, data):
         if self._thumbnail_closed:
@@ -2097,6 +2240,11 @@ class KnowledgeUI(QWidget):
                     item = self.product_table.item(row, 1)
                     if item is not None:
                         item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, '商品图片暂不可用')
+                        cell = self.product_table.cellWidget(row, 1)
+                        image = cell.findChild(QLabel, 'compact-product-image') if cell is not None else None
+                        if image is not None:
+                            image.setAccessibleName('商品图片暂不可用')
+                            image.setToolTip('商品图片暂不可用')
             self._defer_product_thumbnails()
             return
         self._thumbnail_pixmaps[url] = icon
@@ -3136,11 +3284,7 @@ class KnowledgeUI(QWidget):
             self._base_rules_toolbar.setStretch(0, 0 if narrow else 1)
         self._arrange_product_filters()
         self._arrange_product_pagination()
-        if hasattr(self, 'product_table'):
-            compact = self.width() < 650
-            # 紧凑窗口保留身份、内容状态和操作；价格与时间仍可在商品名称提示中查看。
-            self.product_table.setColumnHidden(2, compact)
-            self.product_table.setColumnHidden(3, compact)
+        self._arrange_product_table()
         self._arrange_product_toolbar()
         if hasattr(self, '_cs_filter_separate'):
             separate = event.size().width() < 400
