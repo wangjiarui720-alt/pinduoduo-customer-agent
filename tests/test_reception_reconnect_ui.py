@@ -313,7 +313,9 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         self.fleet.reconnect(self.sid)
         self.ui._fleet_changed({"ready": 0, "total": 2, "checked": 1, "preparing": 0,
             "checking": 0, "reconnecting": 1})
-        self.assertIn("接待中 0 / 2 店", self.ui.fleet_summary.text())
+        self.assertIn("接待状态就绪 0 / 2 店", self.ui.fleet_summary.text())
+        self.assertIn("消息源状态待核验", self.ui.fleet_summary.text())
+        self.assertNotIn("消息源就绪 1 店", self.ui.fleet_summary.text())
         self.assertIn("重连中 1 店", self.ui.fleet_summary.text())
         self.assert_surface_preserved()
 

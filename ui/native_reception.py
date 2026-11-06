@@ -1705,11 +1705,36 @@ class NativeReceptionUI(QFrame):
             return
 
     def _render_fleet_summary(self, metadata):
-        self.fleet_summary.setText(
-            f"接待中 {metadata['ready']} / {metadata['total']} 店 · 消息源就绪 {metadata.get('source_ready', metadata.get('checked', 0))} 店"
-            + (f" · 重连中 {metadata['reconnecting']} 店" if metadata.get("reconnecting", 0) else "")
-            + (f" · 检查中 {metadata.get('checking', 0) + metadata['preparing']} 店"
-               if metadata.get('checking', 0) + metadata['preparing'] else ""))
+        # These are runtime observations, not evidence of received or
+        # delivered messages. In particular, a preflight check count is not a
+        # substitute for the independent message-source observation.
+        report = metadata if type(metadata) is dict else {}
+        def count(name):
+            value = report.get(name)
+            return value if type(value) is int and value >= 0 else None
+
+        ready, total = count("ready"), count("total")
+        if total is None or ready is None or ready > total:
+            parts = ["接待状态待核验"]
+        else:
+            parts = [f"接待状态就绪 {ready} / {total} 店"]
+        source = count("source_ready")
+        if total is None or source is None or source > total:
+            parts.append("消息源状态待核验")
+        else:
+            parts.append(f"已确认消息源就绪 {source} 店（未核验不计入）")
+        # Checking and preparing may refer to the same store. Never add the
+        # two counters or represent an invalid count as a number of stores.
+        for key, text, unknown in (("reconnecting", "重连中", "重连状态待核验"),
+                                   ("checking", "检查中", "检查状态待核验"),
+                                   ("preparing", "准备中", "准备状态待核验")):
+            value = count(key)
+            if total is None or value is None or value > total:
+                parts.append(unknown)
+            elif value:
+                parts.append(f"{text} {value} 店")
+        parts.append("就绪不代表消息接收或回复送达")
+        self.fleet_summary.setText(" · ".join(parts))
 
     def _store_status_changed(self, session_id, _metadata):
         if not self._disposed:

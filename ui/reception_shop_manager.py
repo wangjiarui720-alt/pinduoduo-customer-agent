@@ -368,6 +368,14 @@ class ReceptionShopManagerUI(QFrame):
         selected = bool(available and self._selected_sid())
         for button in (self.open_button, self.login_button, self.rename_button, self.settings_button, self.strategy_button):
             button.setEnabled(selected)
+        # Row controls must follow the same read-failure guard as the toolbar.
+        # Disable their containing widgets so individually disabled switches
+        # and actions retain their original permissions when the guard clears.
+        for row in range(self.table.rowCount()):
+            for column in (1, 3, 4, 5, 7):
+                widget = self.table.cellWidget(row, column)
+                if widget is not None:
+                    widget.setEnabled(available)
 
     def _visible_sessions(self):
         return {self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
@@ -719,6 +727,8 @@ class ReceptionShopManagerUI(QFrame):
         selected = self._selected_sid() or self._selected_session_id
         vertical = self.table.verticalScrollBar().value()
         horizontal = self.table.horizontalScrollBar().value()
+        was_read_failed = self._read_failed
+        rebuilt = False
         try:
             sessions = self.registry.list_sessions()
             self._directory_error = False
@@ -762,16 +772,48 @@ class ReceptionShopManagerUI(QFrame):
                     self.table.doItemsLayout()
                     self.table.verticalScrollBar().setValue(vertical)
                     self.table.horizontalScrollBar().setValue(horizontal)
+                    rebuilt = True
                 finally:
                     self.table.blockSignals(False)
             self._read_failed = False
             self.status_label.setText(f"共 {len(sessions)} 个店铺，当前显示 {len(rows)} 个。AI 偏好不代表自动回复已启用。")
             fleet = getattr(self.native_reception, "fleet", None)
             if fleet is not None:
-                report = fleet.metadata()
-                self.status_label.setText(f"共 {len(sessions)} 个店铺 · 正在接待 {report['ready']} 店 · "
-                    f"核对中 {report['preparing']} 店。同店备用账号不会重复接待；各店状态见表格。")
-            if self._directory_error:
+                try:
+                    report = fleet.metadata()
+                    if type(report) is not dict:
+                        raise ValueError("invalid_fleet_metadata")
+                    ready, preparing = report.get("ready"), report.get("preparing")
+                    if (type(ready) is not int or ready < 0
+                            or type(preparing) is not int or preparing < 0):
+                        raise ValueError("invalid_fleet_counts")
+                    source, total = report.get("source_ready"), report.get("total")
+                    valid_total = type(total) is int and total >= 0
+                    if valid_total and (ready > total or preparing > total):
+                        raise ValueError("inconsistent_fleet_counts")
+                    source_valid = (valid_total and type(source) is int
+                                    and 0 <= source <= total)
+                    source_text = (f"已确认消息源就绪 {source} 店（未核验不计入）" if source_valid
+                                   else "消息源状态待核验")
+                    ready_text = f"接待状态就绪 {ready} 店" if valid_total else "接待状态待核验"
+                    preparing_text = f"准备中 {preparing} 店" if valid_total else "准备状态待核验"
+                    self.status_label.setText(f"共 {len(sessions)} 个店铺 · {ready_text} · "
+                        f"{source_text} · {preparing_text}。就绪不代表消息接收或回复送达。")
+                except Exception:
+                    # Preserve the existing conservative disable behavior;
+                    # distinguish summary failure from a failed store read.
+                    self._read_failed = True
+                    self.status_label.setText("接待状态读取失败，已保留店铺列表，请刷新重试。")
+            if was_read_failed and not self._read_failed and not rebuilt:
+                # The display-text snapshot may be unchanged even when a
+                # backend switch changed during the outage. Rebind controls
+                # from current state before re-enabling the preserved rows.
+                with QSignalBlocker(self.table):
+                    for row in range(self.table.rowCount()):
+                        item = self.table.item(row, 0)
+                        if item is not None:
+                            self._row_controls(row, item.data(Qt.ItemDataRole.UserRole))
+            if self._directory_error and not self._read_failed:
                 self.status_label.setText("店铺列表已保留。本地编号暂不可用，请保留编号文件并检查；现有接待和官方店铺关联不受影响。")
         except Exception:
             self._read_failed = True
