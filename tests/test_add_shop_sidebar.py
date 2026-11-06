@@ -161,6 +161,48 @@ class AddShopSidebarTests(unittest.TestCase):
         self.assertEqual(self.ui.current_session_id, self.old["session_id"])
         self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
 
+    def test_reopening_chooser_returns_to_primary_platforms_without_changing_drafts(self):
+        self.ui.resize(650, 420)
+        before = self.registry.path.read_bytes()
+        with patch.object(self.ui, "create_shop") as create:
+            self.ui._show_add_shop_sidebar()
+            self.app.processEvents()
+            scroll = self.ui.add_shop_sidebar_scroll
+            bar = scroll.verticalScrollBar()
+            self.assertGreater(bar.maximum(), 0)
+            bar.setValue(bar.maximum())
+            self.app.processEvents()
+            previous = bar.value()
+            self.assertGreater(previous, 0)
+
+            # Calling the entry again while it is already open does not erase
+            # the operator's place or their draft note.
+            self.ui.add_shop_sidebar_note.setText("暂存备注")
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            self.assertEqual(bar.value(), previous)
+            self.assertEqual(self.ui.add_shop_sidebar_note.text(), "暂存备注")
+
+            # Close and reopen using the keyboard, then allow pending Qt layout
+            # events to run before asserting that primary platforms are visible.
+            self.ui.add_shop_sidebar_close.setFocus()
+            QTest.keyClick(self.ui.add_shop_sidebar_close, Qt.Key.Key_Space)
+            self.app.processEvents()
+            self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.shop_sidebar_list)
+            self.ui.add_shop_button.setFocus()
+            QTest.keyClick(self.ui.add_shop_button, Qt.Key.Key_Space)
+            self.app.processEvents()
+            self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.add_shop_sidebar)
+            self.assertEqual(bar.value(), 0)
+            for label in ("抖音", "拼多多"):
+                button = self.platform_button(label)
+                rect = button.rect().translated(button.mapTo(scroll.viewport(), button.rect().topLeft()))
+                self.assertTrue(scroll.viewport().rect().contains(rect), label)
+            create.assert_not_called()
+        self.assertEqual(self.registry.path.read_bytes(), before)
+        self.assertEqual(self.ui.current_session_id, self.old["session_id"])
+        self.assertEqual(self.ui.source_text.toPlainText(), "人工问题草稿")
+        self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
+
     def test_manager_add_routes_same_host_to_sidebar_without_creating(self):
         manager = ReceptionShopManagerUI(self.ui)
         stack = QStackedWidget()

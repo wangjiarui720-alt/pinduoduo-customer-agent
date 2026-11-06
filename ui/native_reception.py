@@ -3,7 +3,7 @@ import time
 import os
 from PyQt6.QtCore import (QEvent, Qt, QTimer, QLockFile, QSize, QPoint, QPointF, QRect, QRectF, QSettings,
     QSignalBlocker, pyqtSignal)
-from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QPen
+from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QFont, QPen, QContextMenuEvent
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget,
     QSplitter, QStackedWidget, QListWidget, QListWidgetItem, QLineEdit, QPushButton,
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QPlainTextEdit, QInputDialog, QTabBar, QSizePolicy,
@@ -139,6 +139,16 @@ class _SessionFilterTabs(QTabBar):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(option.rect.adjusted(3, 2, -3, -4))
                 painter.restore()
+
+
+class _ShopList(QListWidget):
+    """Keep mouse coordinates separate from the keyboard's selected row."""
+
+    context_requested = pyqtSignal(QPoint, bool)
+
+    def contextMenuEvent(self, event):
+        self.context_requested.emit(event.pos(), event.reason() == QContextMenuEvent.Reason.Keyboard)
+        event.accept()
 
 
 class _ReceptionStatusLabel(QLabel):
@@ -480,7 +490,10 @@ class NativeReceptionUI(QFrame):
         automation.addWidget(self.auto_reply_button, 3)
         automation.addWidget(self.ai_generation_button, 2)
         automation.addWidget(self.ai_button, 2)
-        self.shop_list = QListWidget()
+        self.shop_list = _ShopList()
+        self._shop_card_menu_epoch = 0
+        self._shop_card_menu = None
+        self.shop_list.context_requested.connect(self._shop_list_context_menu)
         self.shop_list.setIconSize(QSize(20, 20))
         self.shop_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.shop_list.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -3282,6 +3295,9 @@ class NativeReceptionUI(QFrame):
                     )
                     card.manage_requested.connect(
                         lambda sid=session["session_id"]: self._open_shop_management(sid))
+                    card.context_requested.connect(
+                        lambda pos, sid=session["session_id"], it=item, widget=card:
+                        self._show_shop_card_menu(sid, it, widget, pos))
                     card.clicked.connect(
                         lambda sid=session["session_id"], it=item: self._activate_shop_item(it, sid))
                     self.shop_list.addItem(item)
@@ -3372,6 +3388,9 @@ class NativeReceptionUI(QFrame):
         self.refresh_sessions()
 
     def _selection_changed(self, current, previous):
+        # A menu action belongs to the context in which the menu was opened,
+        # even if the selection subsequently returns to the same shop.
+        self._shop_card_menu_epoch += 1
         sid = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
         if isinstance(sid, str) and sid.startswith("group:"):
             return
@@ -3399,6 +3418,98 @@ class NativeReceptionUI(QFrame):
         if menu is None or not menu.actions():
             return
         menu.popup(self.add_shop_button.mapToGlobal(pos))
+
+    @staticmethod
+    def _shop_card_binding(session):
+        if not isinstance(session, dict):
+            return None
+        keys = ("session_id", "platform", "browser_engine", "profile_dir", "cache_dir",
+                "created_at", "identity_verified", "verified_at", "shop_id", "user_id", "legacy_account")
+        return tuple(session.get(key) for key in keys)
+
+    def _shop_list_context_menu(self, pos, keyboard=False):
+        # Keyboard context-menu events are delivered to the focused list;
+        # mouse events on an embedded card are delivered to that card.
+        item = self.shop_list.currentItem() if keyboard else self.shop_list.itemAt(pos)
+        if item is None:
+            return
+        sid = item.data(Qt.ItemDataRole.UserRole)
+        card = self.shop_list.itemWidget(item)
+        anchor = self.shop_list.visualItemRect(item).center() if keyboard else pos
+        self._show_shop_card_menu(sid, item, card, self.shop_list.viewport().mapToGlobal(anchor))
+
+    def _shop_card_is_visible(self, sid):
+        # Status refreshes rebuild card widgets. A still-visible row with the
+        # same session may keep its menu; filtered or removed rows may not.
+        for row in range(self.shop_list.count()):
+            item = self.shop_list.item(row)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == sid:
+                return self.shop_list.itemWidget(item) is not None
+        return False
+
+    def _show_shop_card_menu(self, sid, item, card, global_pos):
+        if self._disposed or not isinstance(sid, str) or not sid or sid.startswith("group:"):
+            return
+        try:
+            if sid in self._deleting_sessions or self.shop_list.itemWidget(item) is not card or card is None:
+                return
+            binding = self._shop_card_binding(self.registry.get(sid))
+            if binding is None or binding[0] != sid:
+                return
+        except Exception:
+            return
+        previous = self._shop_card_menu
+        if previous is not None:
+            previous.close()
+            previous.deleteLater()
+        menu = QMenu(self)
+        menu.setObjectName("receptionShopCardMenu")
+        menu.setStyleSheet("""
+            QMenu#receptionShopCardMenu { background:#FFFFFF; color:#263A57;
+                border:1px solid #DCE4EF; border-radius:6px; padding:4px; }
+            QMenu#receptionShopCardMenu::item { padding:8px 18px; border-radius:4px; font-size:13px; }
+            QMenu#receptionShopCardMenu::item:selected { background:#ECF4FF; color:#315FDB; }
+        """)
+        self._shop_card_menu = menu
+        epoch = self._shop_card_menu_epoch
+        identity_epoch = self._identity_epochs.get(sid, 0)
+        current_sid = self.current_session_id
+        token = {"used": False}
+
+        def execute(tool):
+            if token["used"]:
+                return
+            token["used"] = True
+            try:
+                current_binding = self._shop_card_binding(self.registry.get(sid))
+                # Registry and Qt access may synchronously reenter selection.
+                # Check the context again after both reads.
+                visible = self._shop_card_is_visible(sid)
+                valid = (not self._disposed and self._shop_card_menu is menu
+                         and self._shop_card_menu_epoch == epoch
+                         and self.current_session_id == current_sid
+                         and self._identity_epochs.get(sid, 0) == identity_epoch
+                         and sid not in self._deleting_sessions
+                         and visible and current_binding == binding)
+            except Exception:
+                valid = False
+            if not valid:
+                self.status.setText("店铺状态已变化，请重新打开该店菜单。")
+                return
+            if tool == "shop_manager":
+                self.management_session_id = sid
+            elif tool == "shop_settings":
+                self.settings_session_id = sid
+            else:
+                self.strategy_session_id = sid
+            self.tool_requested.emit(tool)
+
+        for title, tool in (("店铺管理", "shop_manager"), ("本店 AI 配置", "shop_settings"),
+                            ("本店回复策略", "shop_strategy")):
+            action = menu.addAction(title)
+            action.setObjectName("shopCardMenu_" + tool)
+            action.triggered.connect(lambda _checked=False, key=tool: execute(key))
+        menu.popup(global_pos)
 
     def _activate_shop_item(self, item, sid):
         """点店铺卡片 = 选中该店铺并打开它的接待页。"""
@@ -4356,6 +4467,7 @@ class NativeReceptionUI(QFrame):
         self.add_shop_sidebar_note.setFixedHeight(34)
         layout.addWidget(self.add_shop_sidebar_note)
         scroll = QScrollArea(panel)
+        self.add_shop_sidebar_scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -4422,6 +4534,9 @@ class NativeReceptionUI(QFrame):
         if not self.shops_button.isChecked():
             self.shops_button.setChecked(True)
         self.shop_sidebar_stack.setCurrentWidget(self.add_shop_sidebar)
+        # A new visit starts with the primary platforms at the top. Reopening
+        # the already visible chooser returns above and leaves its position.
+        self.add_shop_sidebar_scroll.verticalScrollBar().setValue(0)
         self.add_shop_sidebar_close.setFocus()
         return True
 
@@ -5339,6 +5454,11 @@ class _ShopCard(QWidget):
     # 卡片是用 setItemWidget 铺满列表项的，鼠标事件落在卡片上，
     # QListWidget.itemClicked 收不到；这里自己把点击转发出去。
     clicked = pyqtSignal()
+    context_requested = pyqtSignal(QPoint)
+
+    def contextMenuEvent(self, event):
+        self.context_requested.emit(event.globalPos())
+        event.accept()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
