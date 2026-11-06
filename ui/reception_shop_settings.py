@@ -4,7 +4,8 @@ from __future__ import annotations
 import copy
 
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import (QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PyQt6 import sip
+from PyQt6.QtWidgets import (QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                             QPlainTextEdit, QPushButton, QVBoxLayout, QScrollArea, QWidget,
                             QLayout, QGridLayout)
 
@@ -35,6 +36,11 @@ class ReceptionShopSettingsUI(QFrame):
         self._drafts, self._saved = {}, {}
         self._conflicts = set()
         self._selection_epoch = 0
+        # Ordinary modal wizards retain their widgets, including invalid or
+        # unfinished input, until saved or explicitly discarded. Embedded
+        # wizards have their own lifetime and are intentionally separate.
+        self._modal_wizard_drafts = {}
+        self._modal_wizard_active = None
         self._loading = False
         self._load_failed = False
         self._service_profile = None
@@ -68,7 +74,7 @@ class ReceptionShopSettingsUI(QFrame):
         title = QLabel("店铺 AI 配置")
         title.setStyleSheet("font-size:16px;font-weight:600;color:#2C3E50")
         root.addWidget(title)
-        note = QLabel("仅编辑已核验官方店铺的本地配置；保存不会启用自动回复。未保存草稿按店铺保留在此页，退出软件前请保存。")
+        note = QLabel("仅编辑已核验官方店铺的本地配置；保存不会启用自动回复。未保存草稿按店铺暂存在此页，关闭本页或退出软件前请保存或复制。")
         note.setWordWrap(True)
         root.addWidget(note)
         row = QHBoxLayout()
@@ -129,6 +135,10 @@ class ReceptionShopSettingsUI(QFrame):
         self.discard_button.clicked.connect(self._discard_current_draft)
         self.discard_button.setVisible(False)
         actions.addWidget(self.discard_button, 2, 0, 1, 2)
+        self.discard_setup_button = QPushButton("放弃本店六步设置草稿")
+        self.discard_setup_button.clicked.connect(self._discard_modal_wizard_draft)
+        self.discard_setup_button.hide()
+        actions.addWidget(self.discard_setup_button, 3, 0, 1, 2)
         root.addLayout(actions)
         copy_note = QLabel("下方“复制偏好”仅复制已保存的商家指令、风格和前缀，保留目标店铺的知识及物流售后政策。上方“复制基础配置”用于覆盖六步设置。")
         copy_note.setWordWrap(True)
@@ -279,6 +289,13 @@ class ReceptionShopSettingsUI(QFrame):
         conflicted = self._selected_scope in self._conflicts
         for widget in (self.save_button, self.setup_button, self.copy_basic_button):
             widget.setEnabled(valid and not conflicted)
+        # A conflicting wizard may still be opened for reviewing/copying the
+        # original draft; its existing save guard refuses the stale write.
+        has_wizard_draft = self._selected_scope in self._modal_wizard_drafts
+        self.setup_button.setEnabled(valid and (not conflicted or has_wizard_draft)
+                                     and self._modal_wizard_active is None)
+        self.discard_setup_button.setVisible(has_wizard_draft)
+        self.discard_setup_button.setEnabled(has_wizard_draft and self._modal_wizard_active is None)
         self.discard_button.setVisible(conflicted or self._load_failed)
         self.discard_button.setEnabled(self._selected_scope in scopes)
         self.copy_button.setEnabled(valid and not conflicted and self.target_combo.currentData() in scopes
@@ -483,7 +500,7 @@ class ReceptionShopSettingsUI(QFrame):
             if (not _context_allowed(context_guard) or self._load_failed or self._selected_scope != scope or scope in self._conflicts
                     or self._saved.get(scope) != original_saved or self._fields() != original_fields):
                 message = (conflict_detail if scope in self._conflicts else
-                           "店铺配置或选择已变化，请保留当前填写内容，关闭后重新打开并核对。")
+                           "店铺配置或选择已变化，请保留当前填写内容并核对后再处理。")
                 self.status_label.setText(message)
                 dialog.failure_detail = message
                 return False
@@ -512,6 +529,11 @@ class ReceptionShopSettingsUI(QFrame):
         return dialog
 
     def open_setup_wizard(self, *, context_guard=None):
+        if context_guard is None:
+            return self._open_retained_modal_wizard()
+        if self._modal_wizard_active is not None or self._selected_scope in self._modal_wizard_drafts:
+            self.status_label.setText("本店已有六步设置草稿，请先处理原草稿。")
+            return False
         try:
             dialog = (self.build_setup_wizard() if context_guard is None
                       else self.build_setup_wizard(context_guard=context_guard))
@@ -527,6 +549,161 @@ class ReceptionShopSettingsUI(QFrame):
         finally:
             dialog.deleteLater()
         return True
+
+    def _modal_wizard_binding(self, scope):
+        """Snapshot verified accounts for this official shop without rebinding."""
+        epoch = self._selection_epoch
+        if sip.isdeleted(self) or self._selected_scope != scope or self._load_failed:
+            return None
+        try:
+            sessions = self._verified_sessions()
+            bindings = []
+            for session in sessions:
+                if (session.get('platform'), session.get('shop_id')) != scope:
+                    continue
+                sid, user_id = session.get('session_id'), session.get('user_id')
+                if not isinstance(sid, str) or not sid or not isinstance(user_id, str) or not user_id:
+                    return None
+                bindings.append((sid, user_id))
+            if not bindings:
+                return None
+            snapshot = tuple(sorted(bindings))
+        except Exception:
+            return None
+        if sip.isdeleted(self) or epoch != self._selection_epoch or self._selected_scope != scope or self._load_failed:
+            return None
+        return snapshot
+
+    def _modal_wizard_current(self, scope, entry):
+        epoch = self._selection_epoch
+        if sip.isdeleted(self) or self._selected_scope != scope or scope in self._conflicts:
+            return False
+        try:
+            if not entry['guard']():
+                return False
+            persisted = self.store.get(*scope) or dict(DEFAULT_SETTINGS)
+            return (not sip.isdeleted(self) and epoch == self._selection_epoch and self._selected_scope == scope
+                    and persisted == entry['saved'] and self._saved.get(scope, DEFAULT_SETTINGS) == entry['saved']
+                    and self._fields() == entry['fields'] and entry['guard']()
+                    and not sip.isdeleted(self) and epoch == self._selection_epoch and self._selected_scope == scope)
+        except Exception:
+            return False
+
+    def _open_retained_modal_wizard(self):
+        if self._modal_wizard_active is not None:
+            self.status_label.setText("店铺信息助手正在打开；当前填写内容仍保留。")
+            return False
+        scope = self._selected_scope
+        epoch = self._selection_epoch
+        entry = self._modal_wizard_drafts.get(scope)
+        if entry is not None and sip.isdeleted(entry['dialog']):
+            self._modal_wizard_drafts.pop(scope, None)
+            self.status_label.setText("六步设置草稿窗口已关闭，未保存内容无法恢复；请重新填写。")
+            self._update_enabled()
+            return False
+        if entry is None:
+            binding = self._modal_wizard_binding(scope)
+            if sip.isdeleted(self):
+                return False
+            if binding is None or scope in self._conflicts:
+                self.status_label.setText("店铺信息助手暂不可用，请核对当前店铺身份与配置。")
+                return False
+            def guard():
+                return self._modal_wizard_binding(scope) == binding
+            try:
+                dialog = self.build_setup_wizard(context_guard=guard)
+            except Exception:
+                if not sip.isdeleted(self):
+                    self.status_label.setText("店铺信息助手暂不可用，请核对当前店铺身份与配置。")
+                return False
+            if sip.isdeleted(self):
+                if not sip.isdeleted(dialog):
+                    dialog.deleteLater()
+                return False
+            if (epoch != self._selection_epoch or scope != self._selected_scope or not guard()):
+                if not sip.isdeleted(dialog):
+                    dialog.deleteLater()
+                if not sip.isdeleted(self):
+                    self.status_label.setText("店铺状态已变化，基础设置未打开；请重新选择店铺。")
+                return False
+            entry = {'dialog': dialog, 'binding': binding, 'guard': guard,
+                     'saved': copy.deepcopy(self._saved.get(scope, DEFAULT_SETTINGS)),
+                     'fields': copy.deepcopy(self._fields())}
+            self._modal_wizard_drafts[scope] = entry
+        dialog = entry['dialog']
+        # Reading accounts may reenter selection; never display the old
+        # shop's draft in a newly selected shop's context.
+        self._modal_wizard_active = entry
+        result = None
+        try:
+            self._update_enabled()
+            if epoch != self._selection_epoch or scope != self._selected_scope:
+                self.status_label.setText("店铺状态已变化，原店六步草稿仍保留。")
+                return False
+            valid = self._modal_wizard_current(scope, entry)
+            if sip.isdeleted(self) or sip.isdeleted(dialog):
+                return False
+            if epoch != self._selection_epoch or scope != self._selected_scope:
+                self.status_label.setText("店铺状态已变化，原店六步草稿仍保留。")
+                return False
+            note = ("六步草稿仅保留在当前页面；关闭本页或退出软件前请保存或复制。" if valid else
+                    "店铺身份或配置已变化；草稿仅供核对和复制，保存前请先处理冲突。")
+            dialog.set_draft_guard_note(note)
+            dialog.status.setText(note)
+            dialog.save_button.setEnabled(valid)
+            dialog._restore_draft_focus_on_show()
+            result = dialog.exec()
+        except Exception:
+            if not sip.isdeleted(self):
+                self.status_label.setText("店铺信息助手暂时无法显示；本店草稿仍保留。")
+        finally:
+            self._modal_wizard_active = None
+            if not sip.isdeleted(self):
+                if (not sip.isdeleted(dialog) and result == QDialog.DialogCode.Accepted
+                        and getattr(dialog, '_save_succeeded', False)
+                        and self._modal_wizard_drafts.get(scope) is entry):
+                    self._modal_wizard_drafts.pop(scope, None)
+                    dialog.deleteLater()
+                elif not sip.isdeleted(dialog) and self._modal_wizard_drafts.get(scope) is entry:
+                    self.status_label.setText("本店六步设置草稿已保留在当前页面；关闭本页或退出软件前请保存或复制。")
+                self._update_enabled()
+        return result is not None
+
+    def _discard_modal_wizard_draft(self):
+        scope, epoch = self._selected_scope, self._selection_epoch
+        entry = self._modal_wizard_drafts.get(scope)
+        if entry is None or self._modal_wizard_active is not None:
+            return
+        binding = self._modal_wizard_binding(scope)
+        if sip.isdeleted(self):
+            return
+        if binding is None:
+            self.status_label.setText("店铺身份无法确认，六步草稿仍保留；请先核对原店账号。")
+            return
+        warning = ("\n当前账号与草稿来源不同；此操作只放弃该原店本地草稿，不保存到当前账号。"
+                   if binding != entry['binding'] else "")
+        answer = QMessageBox.question(self, "放弃六步设置草稿",
+                                      f"确定放弃 {scope[0]} / 官方店铺 {scope[1]} 的未保存六步设置草稿？此操作不会修改已保存配置。{warning}",
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                      QMessageBox.StandardButton.Cancel)
+        if sip.isdeleted(self):
+            return
+        current_binding = self._modal_wizard_binding(scope)
+        if sip.isdeleted(self):
+            return
+        if (answer != QMessageBox.StandardButton.Yes or self._selected_scope != scope
+                or self._selection_epoch != epoch or self._modal_wizard_active is not None
+                or self._modal_wizard_drafts.get(scope) is not entry
+                or current_binding != binding
+                or self._selected_scope != scope or self._selection_epoch != epoch
+                or self._modal_wizard_drafts.get(scope) is not entry):
+            self.status_label.setText("店铺状态已变化或未确认放弃，六步草稿仍保留。")
+            return
+        self._modal_wizard_drafts.pop(scope, None)
+        if not sip.isdeleted(entry['dialog']):
+            entry['dialog'].deleteLater()
+        self.status_label.setText("本店六步设置草稿已放弃；已保存配置未修改。")
+        self._update_enabled()
 
     def build_basic_copy_dialog(self, *, context_guard=None):
         from ui.reception_shop_copy import ReceptionShopCopyDialog

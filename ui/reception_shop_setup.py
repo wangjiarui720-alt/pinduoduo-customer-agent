@@ -2,6 +2,7 @@
 import copy
 import re
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt, QRect, QRectF, QEvent, QTimer
 from PyQt6.QtGui import QColor, QPalette, QPainter, QPen, QFont, QPixmap
 from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
@@ -230,6 +231,10 @@ class ReceptionShopSetupDialog(QDialog):
         self.initial_style = settings["reply_style"]
         self.profile = copy.deepcopy(settings.get("service_profile", DEFAULT_PROFILE))
         self.controls = {}
+        self._save_succeeded = False
+        self._draft_focus = None
+        self._draft_selection = None
+        self._draft_user_focus_serial = 0
         self.setWindowTitle("店铺信息助手")
         self.setObjectName("shopSetupWizard")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
@@ -384,6 +389,11 @@ class ReceptionShopSetupDialog(QDialog):
         self.copy_button.setEnabled(callable(copy_callback))
         self.copy_button.clicked.connect(self.copy_settings)
         forms[5].addRow(self.copy_button)
+        self.draft_guard_note = QLabel("")
+        self.draft_guard_note.setWordWrap(True)
+        self.draft_guard_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.draft_guard_note.hide()
+        outer.addWidget(self.draft_guard_note)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
@@ -421,6 +431,70 @@ class ReceptionShopSetupDialog(QDialog):
             self.controls[key].currentIndexChanged.connect(self._update_dependencies)
         self._update_dependencies()
         self.set_step(0)
+        for widget in self.findChildren(QWidget):
+            widget.installEventFilter(self)
+
+    def set_draft_guard_note(self, text):
+        self.draft_guard_note.setText(text)
+        self.draft_guard_note.setVisible(bool(text))
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
+            self._draft_user_focus_serial += 1
+        if isinstance(watched, (QLineEdit, QPlainTextEdit)):
+            if event.type() == QEvent.Type.FocusIn and not watched.isReadOnly():
+                self._draft_focus = watched
+                self._draft_selection = None
+            elif event.type() == QEvent.Type.FocusOut and self._draft_focus is watched:
+                if isinstance(watched, QLineEdit):
+                    self._draft_selection = (watched.cursorPosition(), watched.selectionStart(),
+                                             len(watched.selectedText()))
+                else:
+                    cursor = watched.textCursor()
+                    self._draft_selection = (cursor.position(), cursor.anchor())
+        return super().eventFilter(watched, event)
+
+    def _restore_draft_focus_on_show(self):
+        editor, selection = self._draft_focus, self._draft_selection
+        serial = self._draft_user_focus_serial
+        if editor is None or sip.isdeleted(editor):
+            return
+        def restore():
+            if (sip.isdeleted(self) or sip.isdeleted(editor) or serial != self._draft_user_focus_serial
+                    or not self.isVisible()
+                    or not editor.isVisibleTo(self) or not editor.isEnabled()):
+                return
+            editor.setFocus(Qt.FocusReason.OtherFocusReason)
+            if selection is None:
+                return
+            if isinstance(editor, QLineEdit):
+                cursor, start, length = selection
+                if start >= 0 and length:
+                    editor.setSelection(start, length)
+                else:
+                    editor.setCursorPosition(cursor)
+            else:
+                position, anchor = selection
+                cursor = editor.textCursor()
+                cursor.setPosition(anchor)
+                cursor.setPosition(position, cursor.MoveMode.KeepAnchor)
+                editor.setTextCursor(cursor)
+        QTimer.singleShot(0, restore)
+
+    def _raw_draft_state(self):
+        """Capture unvalidated control contents, not normalized service values."""
+        result = []
+        for key, control in self.controls.items():
+            if isinstance(control, ReceptionMultiSelect):
+                value = (tuple(control.selected_values()), control.search.text())
+            elif isinstance(control, QPlainTextEdit):
+                value = control.toPlainText()
+            elif isinstance(control, QComboBox):
+                value = (control.currentIndex(), control.currentText())
+            else:
+                value = control.text()
+            result.append((key, value))
+        return (tuple(result), self.style_combo.currentText(), self.length_slider.value())
 
     def _build_style_step(self, form, settings):
         self.style_step = _StyleStep()
@@ -699,15 +773,30 @@ class ReceptionShopSetupDialog(QDialog):
     def save(self):
         if self.pages.currentIndex() != 5:
             return False
+        self._save_succeeded = False
         self.failure_detail = ""
         try:
+            before = self._raw_draft_state()
             profile = self.values()
             saved = self.save_callback(profile, self.style_combo.currentText())
         except Exception:
             saved = False
+        if sip.isdeleted(self):
+            # The callback may destroy the containing UI after the service
+            # returns. Do not touch deleted Qt children or retry the write.
+            return bool(saved)
         if not saved:
             self.status.setText(self.failure_detail or "保存未完成，请核对店铺身份和字段。当前填写内容仍保留。")
             return False
+        try:
+            changed_after_submit = self._raw_draft_state() != before
+        except RuntimeError:
+            self.status.setText("保存结果已提交，但页面状态无法确认；请核对配置后再操作。")
+            return False
+        if changed_after_submit:
+            self.status.setText("提交时的配置已保存；之后的新修改仍未保存。请复制并核对后重新设置。")
+            return False
+        self._save_succeeded = True
         self.accept()
         return True
 
