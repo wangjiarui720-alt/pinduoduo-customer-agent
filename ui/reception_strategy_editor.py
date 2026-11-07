@@ -1,10 +1,13 @@
 """Real local reply-rule editing for verified native-reception shops."""
 import copy
 import json
+import os
 import re
+import uuid
+from pathlib import Path
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QEvent, QSize, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (QFrame, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
     QLineEdit, QPlainTextEdit, QCheckBox, QComboBox, QSpinBox, QPushButton, QListWidget,
@@ -12,13 +15,26 @@ from PyQt6.QtWidgets import (QFrame, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayo
 from qfluentwidgets import SubtitleLabel
 
 from core.reception_reply_strategies import (ReceptionReplyStrategyStore,
-    ReceptionReplyStrategyError, official_id_present)
+    ReceptionReplyStrategyError, official_id_present, validate_rule,
+    EXCHANGE_FORMAT)
 from ui.reception_strategy_overview import ReceptionStrategyOverview
 
 
 _PLATFORM_NAMES = {"all": "全部平台", "pinduoduo": "拼多多", "douyin": "抖音"}
 _MATCH_MODE_NAMES = {"contains": "包含", "whole": "整句", "regex": "正则"}
 _TURN_SCOPE_NAMES = {"any": "不限轮次", "first": "仅买家首问", "followup": "仅追问（需已看到前一条买家消息）"}
+
+
+class _StrategyToolsScroll(QScrollArea):
+    """Prefer enough width for the actions without limiting window shrinking."""
+
+    def sizeHint(self):
+        content = self.widget()
+        width = content.minimumSizeHint().width() if content is not None else 450
+        return QSize(max(450, width), 50)
+
+    def minimumSizeHint(self):
+        return QSize(0, 50)
 
 
 class ReceptionStrategyEditorUI(QFrame):
@@ -37,6 +53,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self._editor_loaded = False
         self._editor_epoch = 0
         self._mutation_in_flight = False
+        self._template_write_uncertain = False
         self._read_error = False
         self._verified_scopes = set()
         self._list_shop_scope = None
@@ -112,19 +129,38 @@ class ReceptionStrategyEditorUI(QFrame):
         self.new_button.setObjectName("new-reception-rule")
         self.import_button = QPushButton("导入 JSON")
         self.export_button = QPushButton("导出 JSON")
+        self.template_button = QPushButton("下载模板")
+        self.template_button.setToolTip("新建本软件的 JSON 示例模板，不覆盖已有文件；导入后规则默认停用，重复导入请使用新的规则 ID。")
         self.refresh_button = QPushButton("刷新")
         self.orphan_drafts_button = QPushButton("查看已移除规则草稿")
         self.orphan_drafts_button.setToolTip("仅查看和复制本页面内存中的草稿，不会写入规则库。")
         self.orphan_drafts_button.clicked.connect(self._show_orphaned_drafts)
         self.orphan_drafts_button.hide()
         tools.addWidget(self.new_button)
+        tools.addWidget(self.template_button)
         tools.addWidget(self.import_button)
         tools.addWidget(self.export_button)
         tools.addWidget(self.refresh_button)
         tools.addWidget(self.orphan_drafts_button)
         tools.addStretch(1)
-        self.toolbar_layout.addWidget(tools_widget)
+        self.tools_scroll = _StrategyToolsScroll()
+        self.tools_scroll.setObjectName('strategy-tools-scroll')
+        self.tools_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.tools_scroll.setWidgetResizable(True)
+        self.tools_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.tools_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tools_scroll.setFixedHeight(50)
+        self.tools_scroll.setWidget(tools_widget)
+        for button in (self.new_button, self.template_button, self.import_button,
+                       self.export_button, self.refresh_button, self.orphan_drafts_button):
+            button.installEventFilter(self)
+        self.toolbar_layout.addWidget(self.tools_scroll)
         root.addWidget(self.toolbar)
+        self.template_warning = QLabel("模板写入结果待核验，所选文件可能不完整；请先检查文件。当前页面暂不重复写入。")
+        self.template_warning.setWordWrap(True)
+        self.template_warning.setStyleSheet("color:#A34809;")
+        self.template_warning.hide()
+        root.addWidget(self.template_warning)
         context = QHBoxLayout()
         self.shop_filter_note = QLabel("规则列表：全部店铺")
         self.shop_filter_note.setWordWrap(True)
@@ -252,6 +288,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.refresh_button.clicked.connect(self.refresh_rules)
         self.import_button.clicked.connect(self.import_rules)
         self.export_button.clicked.connect(self.export_rules)
+        self.template_button.clicked.connect(self.download_template)
         self.save_button.clicked.connect(self.save_rule)
         self.toggle_button.clicked.connect(self.toggle_rule)
         self.delete_button.clicked.connect(self.delete_rule)
@@ -308,6 +345,13 @@ class ReceptionStrategyEditorUI(QFrame):
             else:
                 self.rule_splitter.setSizes([220, 660])
 
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.FocusIn and hasattr(self, 'tools_scroll')
+                and watched in (self.new_button, self.template_button, self.import_button,
+                                self.export_button, self.refresh_button, self.orphan_drafts_button)):
+            self.tools_scroll.ensureWidgetVisible(watched, 4, 0)
+        return super().eventFilter(watched, event)
+
     def _reload_scopes(self):
         self.scope_combo.blockSignals(True)
         self.scope_combo.clear()
@@ -340,7 +384,7 @@ class ReceptionStrategyEditorUI(QFrame):
             self.overview.set_rules([])
             self.overview.empty.setText('策略读取失败，请修复文件后点击刷新。')
             for button in (self.new_button, self.save_button, self.toggle_button, self.delete_button,
-                           self.import_button, self.export_button, self.locate_shop_button):
+                           self.import_button, self.export_button, self.template_button, self.locate_shop_button):
                 button.setEnabled(False)
             self.local_shop_id_edit.setEnabled(False)
             self.status.setText(str(exc) + "；未自动覆盖，可修复文件后点击刷新。")
@@ -369,6 +413,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.save_button.setEnabled(True)
         self.import_button.setEnabled(True)
         self.export_button.setEnabled(True)
+        self.template_button.setEnabled(not self._template_write_uncertain)
         self.locate_shop_button.setEnabled(True)
         self.local_shop_id_edit.setEnabled(True)
         self._filter_rules()
@@ -482,6 +527,101 @@ class ReceptionStrategyEditorUI(QFrame):
                 self.status.setText(f"已导出 {count} 条已保存规则；导出期间列表或编辑内容已变化，请核对所选文件，当前草稿仍保留。")
                 return True
             self.status.setText(f"已导出 {count} 条已保存规则及范围；不含启用状态，未改变规则或自动回复开关。")
+            return True
+        finally:
+            self._mutation_in_flight = False
+
+    def download_template(self, checked=False, *, path=None):
+        """Write a valid local exchange example without modifying any rule."""
+        if (sip.isdeleted(self) or self._read_error or self._mutation_in_flight
+                or self._template_write_uncertain):
+            return False
+        self._mutation_in_flight = True
+        try:
+            submitted = self._editor_scope()
+            if path is None:
+                try:
+                    path, _ = QFileDialog.getSaveFileName(
+                        self, "下载回复规则 JSON 模板", "回复规则模板.json", "回复规则 JSON (*.json)",
+                        options=QFileDialog.Option.DontConfirmOverwrite)
+                except Exception:
+                    if not sip.isdeleted(self):
+                        self.status.setText("无法打开模板文件选择，请重试。")
+                    return False
+            if sip.isdeleted(self) or not path:
+                return False
+            if not self._editor_scope_is_current(submitted):
+                self._stash_draft()
+                self.status.setText("选择模板文件期间编辑内容或选择已变化，未写入；草稿仍保留。")
+                return False
+            # The live store must never be a template destination, including
+            # symlink or hard-link aliases. Unknown path identity fails closed.
+            try:
+                target = Path(path)
+                rule_path = Path(self.store.path)
+                same = target.resolve() == rule_path.resolve()
+                if not same and target.exists() and rule_path.exists():
+                    same = target.samefile(rule_path)
+                if same or target.is_dir():
+                    if not sip.isdeleted(self):
+                        self.status.setText("模板不能覆盖本地规则库或写入文件夹，请另选 JSON 文件。")
+                    return False
+            except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
+                if not sip.isdeleted(self):
+                    self.status.setText("无法核对模板目标与本地规则库，请另选文件后重试。")
+                return False
+            if sip.isdeleted(self):
+                return False
+            try:
+                rule = validate_rule({
+                    "id": uuid.uuid4().hex, "name": "示例规则（导入后请修改）",
+                    "enabled": False, "platform": "all", "shop_id": "",
+                    "keywords": ["示例咨询"], "excluded_keywords": [], "priority": 0,
+                    "reply": "请填写符合店铺实际情况的回复内容。", "direct_reply": False,
+                    "goods_ids": [], "match_mode": "contains", "turn_scope": "any", "handoff": False,
+                }, stored=True)
+            except Exception:
+                if not sip.isdeleted(self):
+                    self.status.setText("模板生成失败，未写入文件；请检查后重试。")
+                return False
+            if sip.isdeleted(self):
+                return False
+            rule.pop("enabled")  # exchange format deliberately omits activation
+            payload = {"format": EXCHANGE_FORMAT, "schema_version": 1, "rules": [rule]}
+            created = False
+            try:
+                # Exclusive creation prevents replacing any existing file,
+                # including one created after the path checks above.
+                with target.open("x", encoding="utf-8") as handle:
+                    created = True
+                    json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except FileExistsError:
+                if not created:
+                    if not sip.isdeleted(self):
+                        self.status.setText("模板目标文件已存在，未覆盖；请选择新的文件名。")
+                    return False
+                self._template_write_uncertain = True
+                if not sip.isdeleted(self):
+                    self.template_button.setEnabled(False)
+                    self.template_warning.show()
+                    self.status.setText("模板写入结果待核验，目标文件可能已创建或不完整；请先检查所选文件，当前页面不再重复写入。")
+                return False
+            except Exception:
+                self._template_write_uncertain = True
+                if not sip.isdeleted(self):
+                    self.template_button.setEnabled(False)
+                    self.template_warning.show()
+                    self.status.setText("模板写入结果待核验，目标文件可能已创建或不完整；请先检查所选文件，当前页面不再重复写入。")
+                return False
+            if sip.isdeleted(self):
+                return True
+            if not self._editor_scope_is_current(submitted):
+                self._stash_draft()
+                self.status.setText("模板已生成；生成期间编辑内容或选择已变化，当前草稿仍保留。")
+                return True
+            self.status.setText("JSON 模板已生成；导入后默认停用，请先修改示例。重复导入请重新下载模板或更换规则 ID。")
             return True
         finally:
             self._mutation_in_flight = False
@@ -680,7 +820,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self._stash_draft()
         self._read_error = True
         for button in (self.new_button, self.save_button, self.toggle_button, self.delete_button,
-                       self.import_button, self.export_button, self.locate_shop_button):
+                       self.import_button, self.export_button, self.template_button, self.locate_shop_button):
             button.setEnabled(False)
         self.local_shop_id_edit.setEnabled(False)
         self.status.setText(message + " 当前编辑内容及草稿已保留，请刷新规则后核对。")
