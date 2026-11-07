@@ -14,6 +14,63 @@ from ui.reception_workers import CancellableReceptionThread
 from ui.reception_page_stack import ReceptionPageStack
 
 
+_PENDING_DETAIL_UNKNOWN = "扫描详情暂未核验，请检查平台待回复。"
+_PENDING_DETAIL_REASONS = {
+    "conversation_unverified": "会话信息未核实",
+    "latest_unverified": "最新消息未核实",
+    "unsupported_type": "消息类型暂不支持",
+    "message_unverified": "消息身份未核实",
+    "history_unverified": "历史消息未核实",
+    "history_limit": "历史读取范围受限",
+    "message_ambiguous": "消息关联不明确",
+    "system_tail_unverified": "系统提示后的消息状态未核实",
+}
+_PENDING_DETAIL_SKIP_KEYS = frozenset(_PENDING_DETAIL_REASONS) | {"inactive", "not_buyer"}
+_PENDING_DETAIL_CODES = frozenset({"PENDING_LATEST_UNVERIFIED", "PENDING_CONVERSATION_UNVERIFIED",
+    "PENDING_UNSUPPORTED_TYPE", "PENDING_MESSAGE_UNVERIFIED", "PENDING_HISTORY_UNVERIFIED",
+    "PENDING_HISTORY_LIMIT", "PENDING_MESSAGE_AMBIGUOUS", "PENDING_SYSTEM_TAIL_UNVERIFIED"})
+
+
+def _pending_scan_detail(store):
+    """Format a single validated loaded batch; never infer platform backlog."""
+    if type(store) is not dict or store.get("enabled") is not True or store.get("ready") is not True:
+        return _PENDING_DETAIL_UNKNOWN
+    pending = store.get("pending_replies")
+    if (type(pending) is not dict or type(pending.get("phase")) is not str
+            or pending.get("phase") not in {"READY", "PARTIAL"}):
+        return _PENDING_DETAIL_UNKNOWN
+    scanned = pending.get("scanned_count")
+    candidate = pending.get("candidate_count")
+    read_count = pending.get("read_count")
+    total = pending.get("total_count")
+    blocked = pending.get("last_blocked_count")
+    skipped = pending.get("skipped")
+    codes = pending.get("diagnostics")
+    if (type(scanned) is not int or not 0 <= scanned <= 32
+            or type(candidate) is not int or not 0 <= candidate <= scanned
+            or type(read_count) is not int or read_count < 1
+            or type(total) is not int or not scanned <= total <= 1000000
+            or type(blocked) is not int or not 0 <= blocked <= candidate
+            or type(skipped) is not dict or set(skipped) != _PENDING_DETAIL_SKIP_KEYS
+            or any(type(v) is not int or not 0 <= v <= 32 for v in skipped.values())
+            or sum(skipped.values()) + candidate > scanned
+            or type(codes) is not list or len(codes) > len(_PENDING_DETAIL_CODES)
+            or any(type(code) is not str or code not in _PENDING_DETAIL_CODES for code in codes)):
+        return _PENDING_DETAIL_UNKNOWN
+    incomplete = bool(codes or any(skipped[key] for key in _PENDING_DETAIL_REASONS))
+    if (pending["phase"] == "PARTIAL") != incomplete:
+        return _PENDING_DETAIL_UNKNOWN
+    lines = ["最近一次已加载批次，非平台全部；状态可能变化。",
+             f"本批扫描 {scanned} 个会话，候选 {candidate} 个。"]
+    lines.append(f"本批候选提交受阻：{blocked} 个（不含去重）。")
+    lines.extend(f"{label}：{skipped[key]}" for key, label in _PENDING_DETAIL_REASONS.items() if skipped[key])
+    if not any(skipped[key] for key in _PENDING_DETAIL_REASONS):
+        lines.append("本批未记录可显示的跳过原因，不代表没有待回复。")
+    if codes:
+        lines.append("本批另有扫描诊断，请结合平台会话核对。")
+    return "\n".join(lines)
+
+
 def _pdd_avatar_event(event):
     try:
         from ui.pdd_shop_avatar import pdd_avatar_diagnostic
@@ -805,6 +862,9 @@ class NativeReceptionUI(QFrame):
         self._visible_auto_status_context = None
         self._workspace_context = None
         self._visible_status_refresh_serial = 0
+        self._visible_pending_context = None
+        self._pending_status_candidate = None
+        self._pending_status_sync_serial = 0
         self._reception_status_overflows = False
         self.reception_status_summary = QFrame(self.shop_sidebar_list)
         self.reception_status_summary.setObjectName("receptionVisibleStatus")
@@ -851,6 +911,31 @@ class NativeReceptionUI(QFrame):
         self.reception_status_scroll.viewport().setAutoFillBackground(False)
         self.reception_status_detail.setAutoFillBackground(False)
         summary_layout.addWidget(self.reception_status_scroll)
+        self.reception_pending_toggle = QToolButton(self.reception_status_summary)
+        self.reception_pending_toggle.setText("待回复扫描详情")
+        self.reception_pending_toggle.setAccessibleName("展开或收起待回复扫描详情")
+        self.reception_pending_toggle.setToolTip("仅查看最近一次已加载批次；不能代表平台全部待回复。")
+        self.reception_pending_toggle.setCheckable(True)
+        self.reception_pending_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.reception_pending_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        summary_layout.addWidget(self.reception_pending_toggle)
+        self.reception_pending_scroll = QScrollArea(self.reception_status_summary)
+        self.reception_pending_scroll.setWidgetResizable(True)
+        self.reception_pending_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.reception_pending_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.reception_pending_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.reception_pending_scroll.setStyleSheet("QScrollArea {border:0; background:transparent;}")
+        self.reception_pending_detail = QLabel("扫描详情暂未核验，请检查平台待回复。")
+        self.reception_pending_detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.reception_pending_detail.setWordWrap(True)
+        self.reception_pending_detail.setMinimumWidth(0)
+        self.reception_pending_detail.setStyleSheet("background:transparent;")
+        self.reception_pending_scroll.setWidget(self.reception_pending_detail)
+        self.reception_pending_scroll.viewport().setAutoFillBackground(False)
+        self.reception_pending_scroll.setFixedHeight(55)
+        self.reception_pending_scroll.hide()
+        summary_layout.addWidget(self.reception_pending_scroll)
+        self.reception_pending_toggle.toggled.connect(self._toggle_pending_diagnostic)
         self.reception_status_toggle.toggled.connect(self._toggle_reception_status_summary)
         self.reception_status_summary.hide()
         shop_layout.addWidget(self.reception_status_summary)
@@ -1768,7 +1853,11 @@ class NativeReceptionUI(QFrame):
         serial = self._visible_status_refresh_serial
         sid = self.current_session_id
         epoch = getattr(self, "_shop_card_menu_epoch", None)
+        page_epoch = getattr(self, "_embedded_page_epoch", None)
+        identity_epoch = getattr(self, "_identity_epochs", {}).get(sid, 0)
+        page = getattr(self, "browsers", {}).get(sid)
         binding = self._reception_status_binding(sid) if sid else None
+        self._pending_status_candidate = None
         completed = False
         try:
             result = self._restore_auto_controls_for_shop()
@@ -1792,6 +1881,23 @@ class NativeReceptionUI(QFrame):
                                                if binding is not None and current_binding == binding else None)
                     self._visible_auto_status_context = ((sid, epoch, binding, self.auto_status_label.text())
                                                          if completed and binding is not None and current_binding == binding else None)
+                    candidate = self._pending_status_candidate
+                    try:
+                        valid_page = (page is not None and self.browsers.get(sid) is page
+                                      and self.pages.currentWidget() is page
+                                      and page_epoch == getattr(self, "_embedded_page_epoch", None)
+                                      and identity_epoch == getattr(self, "_identity_epochs", {}).get(sid, 0))
+                    except (AttributeError, RuntimeError):
+                        valid_page = False
+                    if (serial == self._visible_status_refresh_serial and sid == self.current_session_id
+                            and epoch == getattr(self, "_shop_card_menu_epoch", None)
+                            and page_epoch == getattr(self, "_embedded_page_epoch", None)
+                            and identity_epoch == getattr(self, "_identity_epochs", {}).get(sid, 0)):
+                        if (completed and binding is not None and current_binding == binding and valid_page
+                                and type(candidate) is tuple and candidate[:2] == (serial, sid)):
+                            self._visible_pending_context = (sid, epoch, page_epoch, identity_epoch, binding, page, candidate[2])
+                        else:
+                            self._visible_pending_context = None
             self._sync_reception_status_summary()
 
     def _reception_status_binding(self, sid):
@@ -1806,6 +1912,13 @@ class NativeReceptionUI(QFrame):
         self.reception_status_scroll.setVisible(bool(expanded))
         self.reception_status_overflow.setVisible(bool(expanded) and self._reception_status_overflows)
         self.reception_status_toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        if hasattr(self, "reception_pending_toggle"):
+            self.reception_pending_toggle.setVisible(bool(expanded))
+            self.reception_pending_scroll.setVisible(bool(expanded) and self.reception_pending_toggle.isChecked())
+
+    def _toggle_pending_diagnostic(self, expanded):
+        self.reception_pending_toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.reception_pending_scroll.setVisible(bool(expanded) and self.reception_status_toggle.isChecked())
 
     def _workspace_bound_record(self):
         """Return only the page and record bound to the current status epoch."""
@@ -1882,13 +1995,23 @@ class NativeReceptionUI(QFrame):
     def _sync_reception_status_summary(self):
         if not hasattr(self, "reception_status_summary"):
             return
+        self._pending_status_sync_serial = getattr(self, "_pending_status_sync_serial", 0) + 1
+        pending_serial = self._pending_status_sync_serial
         self._sync_workspace_title()
+        if pending_serial != self._pending_status_sync_serial:
+            return
         sid = self.current_session_id
         epoch = getattr(self, "_shop_card_menu_epoch", None)
         self.reception_status_summary.setVisible(bool(sid))
+        if (pending_serial != self._pending_status_sync_serial or sid != self.current_session_id
+                or epoch != getattr(self, "_shop_card_menu_epoch", None)):
+            return
         if not sid:
+            self._visible_pending_context = None
+            self.reception_pending_detail.setText(_PENDING_DETAIL_UNKNOWN)
             return
         text = "接待状态待核验，请检查平台待回复"
+        diagnostic = _PENDING_DETAIL_UNKNOWN
         if getattr(self, "_shop_switch_faulted", False):
             text = "店铺页面状态待核验，请检查平台待回复"
         else:
@@ -1902,14 +2025,40 @@ class NativeReceptionUI(QFrame):
                     binding = self._reception_status_binding(sid)
                     # Registry reads may synchronously switch shops; never
                     # overwrite a newer shop's summary on return.
-                    if (sid != self.current_session_id or epoch != getattr(self, "_shop_card_menu_epoch", None)
+                    if (pending_serial != self._pending_status_sync_serial
+                            or sid != self.current_session_id or epoch != getattr(self, "_shop_card_menu_epoch", None)
                             or self._visible_auto_status_context is not context):
                         return
                     if (binding is not None and binding == context[2]
                             and self.browsers.get(sid) is page and self.pages.currentWidget() is page):
                         text = context[3]
+                        pending = self._visible_pending_context
+                        if (type(pending) is tuple and len(pending) == 7
+                                and pending[:2] == (sid, epoch)
+                                and pending[2] == getattr(self, "_embedded_page_epoch", None)
+                                and pending[3] == getattr(self, "_identity_epochs", {}).get(sid, 0)
+                                and pending[4] == binding and pending[5] is page):
+                            diagnostic = pending[6]
             except (AttributeError, RuntimeError):
                 pass
+        if pending_serial != self._pending_status_sync_serial or sid != self.current_session_id:
+            return
+        if diagnostic == _PENDING_DETAIL_UNKNOWN:
+            self._visible_pending_context = None
+        self.reception_pending_detail.setText(diagnostic)
+        if (pending_serial != self._pending_status_sync_serial or sid != self.current_session_id
+                or epoch != getattr(self, "_shop_card_menu_epoch", None)):
+            return
+        detail_width = max(80, self.shops_panel.width() - 52)
+        detail_metrics = self.reception_pending_detail.fontMetrics()
+        detail_height = detail_metrics.boundingRect(QRect(0, 0, detail_width, 10000),
+                                                    int(Qt.TextFlag.TextWordWrap), diagnostic).height() + 6
+        self.reception_pending_detail.setMinimumHeight(detail_height)
+        self.reception_pending_scroll.setFixedHeight(min(detail_height, detail_metrics.lineSpacing() * 4 + 8))
+        if (pending_serial != self._pending_status_sync_serial or sid != self.current_session_id
+                or epoch != getattr(self, "_shop_card_menu_epoch", None)):
+            return
+        self.reception_pending_detail.setToolTip(diagnostic)
         old_text = self.reception_status_detail.text()
         self.reception_status_detail.setText(text)
         # Keep the complete status available in the panel itself, including
@@ -1943,7 +2092,9 @@ class NativeReceptionUI(QFrame):
             capability = self._auto_capability()
             mode = capability["mode"]
             platform_name = (session or {}).get("platform_name", "本平台")
-            store = self.store_runtime.metadata(self.current_session_id) if self.store_runtime else None
+            metadata_sid = self.current_session_id
+            metadata_serial = getattr(self, "_visible_status_refresh_serial", None)
+            store = self.store_runtime.metadata(metadata_sid) if self.store_runtime else None
             active_pilot = getattr(self._pilot_core(), "pilot_active", None)
             pilot = callable(active_pilot) and bool(self.current_session_id) and active_pilot(self.current_session_id) is True
             armed = bool(store.get("enabled")) if store is not None else (
@@ -2048,7 +2199,7 @@ class NativeReceptionUI(QFrame):
                             if (isinstance(pending_phase, str)
                                     and pending_phase in {"READY", "PARTIAL"}
                                     and type(blocked) is int and 0 < blocked <= 32):
-                                text += f" · 上次扫描 {blocked} 条候选未进入处理队列，状态可能已变化，请核对"
+                                text += f" · 上次扫描 {blocked} 条候选提交受阻（不含去重），状态可能已变化，请核对"
                 else:
                     text = runtime or "自动回复未开启 · 仅处理本店已打开会话的新消息，发送前仍需核验"
             if store is not None and store.get("phase") == "PAUSED":
@@ -2097,6 +2248,30 @@ class NativeReceptionUI(QFrame):
             self.auto_status_label.setText(text)
             self.auto_review_button.setEnabled(self.current_session_id in self.auto_candidates)
             self._refresh_risk_review_badge()
+            # This additional read is last: an injected source can re-enter
+            # and switch shops synchronously. Never update controls afterward.
+            if (metadata_sid == self.current_session_id
+                    and metadata_serial == getattr(self, "_visible_status_refresh_serial", None)):
+                try:
+                    source_state = self.store_source.metadata(metadata_sid) if self.store_source is not None else None
+                except Exception:
+                    source_state = None
+                healthy = (type(fleet_state) is dict and fleet_state.get("enabled") is True
+                           and fleet_state.get("ready") is True and type(fleet_state.get("phase")) is str
+                           and fleet_state.get("phase") in {"RUNNING", "READY", "ACTIVE"}
+                           and fleet_state.get("reconnecting") is not True
+                           and fleet_state.get("recovery_phase") != "BLOCKED"
+                           and fleet_state.get("in_flight") is not True
+                           and fleet_state.get("dispatch_pending") is not True
+                           and type(source_state) is dict and source_state.get("ready") is True
+                           and source_state.get("phase") == "ACTIVE"
+                           and source_state.get("receive_result_unverified", False) is False)
+                if (metadata_sid == self.current_session_id
+                        and metadata_serial == getattr(self, "_visible_status_refresh_serial", None)):
+                    diagnostic = (_pending_scan_detail(store)
+                                  if (session or {}).get("platform") == "douyin" and not pilot and healthy
+                                  else _PENDING_DETAIL_UNKNOWN)
+                    self._pending_status_candidate = (metadata_serial, metadata_sid, diagnostic)
         except Exception:
             self.auto_reply_button.setEnabled(False)
             self.ai_generation_button.setEnabled(False)

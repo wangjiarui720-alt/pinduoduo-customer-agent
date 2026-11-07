@@ -38,32 +38,32 @@ class BatchStateRegression(unittest.TestCase):
   state=self.scan(fixture.result('first'))
   self.assertEqual(state['blocked_count'],1)
   self.assertEqual(state['last_blocked_count'],1)
-  self.assertIn('上次扫描 1 条候选未进入处理队列',self.render(state))
+  self.assertIn('上次扫描 1 条候选提交受阻（不含去重）',self.render(state))
   return state
  def advance(self): self.r.now+=15
  def test_clean_next_batch_does_not_report_old_count(self):
   self.block();self.advance()
   self.r.submit_pending=lambda *_:StoreDispatchOutcome('QUEUED','VERIFIED_PENDING_REPLY')
   state=self.scan(fixture.result('second'));self.assertEqual(state['blocked_count'],1)
-  self.assertEqual(state['last_blocked_count'],0);self.assertNotIn('未进入处理队列',self.render(state))
+  self.assertEqual(state['last_blocked_count'],0);self.assertNotIn('候选提交受阻',self.render(state))
   self.assertNotIn('已获平台确认',self.render(state))
  def test_duplicate_not_classed_as_new_blocked(self):
   self.r.submit_pending=lambda *_:StoreDispatchOutcome('DUPLICATE','SYNTHETIC')
   state=self.scan(fixture.result('first'));self.assertEqual(state['last_blocked_count'],0)
-  self.assertEqual(state['blocked_count'],0);self.assertNotIn('未进入处理队列',self.render(state))
+  self.assertEqual(state['blocked_count'],0);self.assertNotIn('候选提交受阻',self.render(state))
  def test_partial_retains_both_evidence_and_unqueued_warning(self):
   self.r.submit_pending=lambda *_:StoreDispatchOutcome('REJECTED','SYNTHETIC')
   raw=fixture.result('first');raw['scanned_count']=raw['total_count']=2
   raw['diagnostics']=['PENDING_LATEST_UNVERIFIED'];raw['skipped']['latest_unverified']=1
   state=self.scan(raw);self.assertEqual(state['phase'],'PARTIAL')
-  text=self.render(state);self.assertIn('部分待回复状态未核实',text);self.assertIn('上次扫描 1 条候选未进入处理队列',text)
+  text=self.render(state);self.assertIn('部分待回复状态未核实',text);self.assertIn('上次扫描 1 条候选提交受阻（不含去重）',text)
  def test_nonfinal_state_clears_last_count(self):
   self.block()
   for phase in ('READ_TIMEOUT','OFF','WAIT','READING','UNVERIFIED'):
    with self.subTest(phase=phase):
     self.s._state(fixture.scope().session_id,phase)
     state=self.s.metadata(fixture.scope().session_id);self.assertIsNone(state['last_blocked_count'])
-    self.assertNotIn('未进入处理队列',self.render(state))
+    self.assertNotIn('候选提交受阻',self.render(state))
  def test_actual_timeout_clears_count_and_late_callback_cannot_revive(self):
   self.block();self.advance();self.s.tick();callback=self.r.callbacks[-1]
   self.assertIsNone(self.s.metadata(fixture.scope().session_id)['last_blocked_count'])
@@ -72,7 +72,7 @@ class BatchStateRegression(unittest.TestCase):
   # the 15s interval is now due before the read can ever expire.
   self.r.now+=21;self.s._next[fixture.scope().session_id]=self.r.now+60;self.s.tick();callback(fixture.result('stale'))
   state=self.s.metadata(fixture.scope().session_id);self.assertEqual(state['phase'],'READ_TIMEOUT')
-  self.assertIsNone(state['last_blocked_count']);self.assertNotIn('未进入处理队列',self.render(state))
+  self.assertIsNone(state['last_blocked_count']);self.assertNotIn('候选提交受阻',self.render(state))
  def test_context_change_off_and_invalid_source_clear_count(self):
   self.block();self.r.context=(self.r.context[0],2,object(),self.r.page);self.advance();self.s.tick()
   state=self.s.metadata(fixture.scope().session_id);self.assertEqual(state['phase'],'READING');self.assertIsNone(state['last_blocked_count'])
@@ -83,7 +83,7 @@ class BatchStateRegression(unittest.TestCase):
  def test_context_change_before_next_tick_marks_last_snapshot_as_stale_possible(self):
   self.block(); self.r.context=(self.r.context[0],2,object(),self.r.page)
   state=self.s.metadata(fixture.scope().session_id); text=self.render(state)
-  self.assertIn('上次扫描 1 条候选未进入处理队列',text)
+  self.assertIn('上次扫描 1 条候选提交受阻（不含去重）',text)
   self.assertIn('状态可能已变化',text)
   self.assertNotIn('本轮 1 条',text)
  def test_reporter_copies_only_valid_current_batch_integer(self):
