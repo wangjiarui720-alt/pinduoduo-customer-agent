@@ -300,9 +300,8 @@ class NativeReceptionTests(unittest.TestCase):
             self.assertIs(host.platform_filter.parentWidget(), host.shop_sidebar_list)
             self.assertTrue(host.shops_panel.isAncestorOf(host.platform_filter))
             self.assertIs(host.shop_sidebar_stack.currentWidget(), host.shop_sidebar_list)
-            # 平台多于两个时放出平台筛选；少平台时它只是噪声。
-            self.assertEqual(host.platform_filter.isHidden(),
-                             len(host.registry.platforms()) <= 2)
+            # The fixture has two shop platforms, despite a larger catalog.
+            self.assertTrue(host.platform_filter.isHidden())
             # Open the real menu without invoking its blocking exec loop.
             host.shop_tools_menu.popup(host.shop_tools_button.mapToGlobal(QPoint(0, 0)))
             self.app.processEvents()

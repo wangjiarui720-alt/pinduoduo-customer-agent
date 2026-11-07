@@ -841,6 +841,9 @@ class NativeReceptionUI(QFrame):
             "QComboBox{background:#F5F7FA;border:1px solid #E6EAF2;border-radius:6px;"
             "padding:0 8px;font-size:12px;color:#42536C;}"
             "QComboBox::drop-down{border:0;width:16px;}")
+        self.platform_filter.installEventFilter(self)
+        self._platform_filter_view = self.platform_filter.view()
+        self._platform_filter_view.installEventFilter(self)
         # 平台少的时候这行是纯噪声，多于两个平台才出现。
         self.platform_filter.setVisible(len(self.registry.platforms()) > 2)
         shop_layout.addWidget(self.platform_filter)
@@ -3898,6 +3901,13 @@ class NativeReceptionUI(QFrame):
         if (watched is getattr(self, "pages", None)
                 and event.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show)):
             self._position_shop_context_warning()
+        platform_filter = getattr(self, "platform_filter", None)
+        if (platform_filter is not None and hasattr(self, "_refresh_timer")
+                and ((watched is platform_filter and event.type() == QEvent.Type.FocusOut)
+                     or (watched is getattr(self, "_platform_filter_view", None)
+                         and event.type() == QEvent.Type.Hide))):
+            # Reconsider a deferred hide after the user leaves the control.
+            self._schedule_refresh()
         if (watched is getattr(self, "session_filter", None)
                 and event.type() == QEvent.Type.KeyPress
                 and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)
@@ -4240,9 +4250,15 @@ class NativeReceptionUI(QFrame):
                         self.shop_list.setCurrentItem(item)
             self.shop_list.blockSignals(False)
             self.shop_list.doItemsLayout()
-            self.shop_list.verticalScrollBar().setValue(scroll)
             self._shop_list_failed_scroll = None
             self._set_shop_list_read_failed(False)
+            self._update_platform_filter_visibility(sessions, focus_scope, revision)
+            if (revision != self._shop_focus_refresh_revision
+                    or focus_scope != (self.platform_filter.currentData(), self.search.text(),
+                                       self.session_filter.tabData(self.session_filter.currentIndex()))):
+                self._finish_shop_card_focus(focus_guard)
+                return
+            self.shop_list.verticalScrollBar().setValue(scroll)
         except Exception:
             self.shop_list.blockSignals(False)
             if (not self._shop_list_read_failed or self._shop_list_failed_scroll is None
@@ -4254,6 +4270,31 @@ class NativeReceptionUI(QFrame):
             self._sync_workspace_title()
         finally:
             self._finish_shop_card_focus(focus_guard)
+
+    def _update_platform_filter_visibility(self, sessions, scope, revision):
+        """Hide the extra filter for small fleets without hiding an active choice."""
+        try:
+            # The displayed rows may already be filtered; a search result is
+            # not evidence that the rest of the fleet has disappeared.
+            all_sessions = sessions if not scope[0] and not scope[1] else self.registry.list_sessions()
+            if not isinstance(all_sessions, (list, tuple)):
+                return
+            platforms = set()
+            for item in all_sessions:
+                platform = item.get("platform") if isinstance(item, dict) else None
+                if not isinstance(platform, str) or not platform.strip():
+                    return
+                platforms.add(platform)
+            if (self._disposed or revision != self._shop_focus_refresh_revision
+                    or scope != (self.platform_filter.currentData(), self.search.text(),
+                                 self.session_filter.tabData(self.session_filter.currentIndex()))):
+                return
+            keep_visible = bool(scope[0]) or self.platform_filter.hasFocus() or self.platform_filter.view().isVisible()
+            self.platform_filter.setVisible(len(platforms) > 2 or keep_visible)
+        except Exception:
+            # An optional aggregate must not hide the existing control or make
+            # the actual shop list appear to have failed.
+            return
 
     def _set_shop_list_read_failed(self, failed):
         """A partially rebuilt sidebar must not look complete or be actionable."""
