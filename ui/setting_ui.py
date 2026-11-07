@@ -1,14 +1,18 @@
 import hashlib
 import os
 
-from PyQt6.QtCore import Qt, QTime
+from PyQt6.QtCore import Qt, QEvent, QTime
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QFrame,
+    QBoxLayout,
+    QButtonGroup,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPushButton,
+    QScrollArea,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -681,12 +685,21 @@ class SettingUI(QFrame):
 
         header_widget = self.createHeaderWidget()
         content_widget = self.createContentWidget()
+        content_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        content_row.setContentsMargins(0, 0, 0, 0)
+        content_row.setSpacing(12)
+        self._settings_content_row = content_row
+        self._settings_navigation = self._create_section_navigation()
+        self._settings_navigation_narrow = None
+        content_row.addWidget(self._settings_navigation)
+        content_row.addWidget(content_widget, 1)
 
         self.save_btn.clicked.connect(self.onSaveConfig)
         self.reset_btn.clicked.connect(self.onResetConfig)
 
         main_layout.addWidget(header_widget)
-        main_layout.addWidget(content_widget, 1)
+        main_layout.addLayout(content_row, 1)
+        self._arrange_section_navigation()
 
     def createHeaderWidget(self):
         header_widget = QWidget()
@@ -771,7 +784,143 @@ class SettingUI(QFrame):
             }
         """)
         scroll_area.setWidget(content_container)
+        self._settings_scroll = scroll_area
         return scroll_area
+
+    def _create_section_navigation(self):
+        """Navigate the existing editors without rebuilding or saving them."""
+        nav = QScrollArea(self)
+        nav.setObjectName("settingsSectionNavigation")
+        nav.setWidgetResizable(True)
+        nav.setFrameShape(QFrame.Shape.NoFrame)
+        nav.setStyleSheet("QScrollArea#settingsSectionNavigation { background:#F4F7FC; border:0; }")
+        content = QWidget(nav)
+        content.setStyleSheet("background:transparent;")
+        row = QBoxLayout(QBoxLayout.Direction.TopToBottom, content)
+        row.setContentsMargins(4, 4, 4, 4)
+        row.setSpacing(3)
+        self._settings_navigation_row = row
+        self._settings_sections = (
+            ("模型配置", self.llm_config_card),
+            ("超时与备用模型", self.llm_fallback_config_card),
+            ("客服 Prompt", self.prompt_config_card),
+            ("场景 Prompt", self.scene_prompt_config_card),
+            ("工作时间", self.business_hours_card),
+            ("夜间设置", self.night_mode_card),
+            ("发货规则", self.shipping_policy_card),
+        )
+        self._settings_nav_group = QButtonGroup(self)
+        self._settings_nav_group.setExclusive(True)
+        self._settings_nav_buttons = []
+        for index, (name, card) in enumerate(self._settings_sections):
+            button = QPushButton(name, content)
+            button.setObjectName("settingsSectionButton")
+            button.setAccessibleName("定位到" + name)
+            button.setCheckable(True)
+            button.setMinimumHeight(36)
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            button.setStyleSheet("""
+                QPushButton#settingsSectionButton { text-align:left; padding:0 12px; color:#52647D;
+                    background:transparent; border:1px solid transparent; border-radius:4px; }
+                QPushButton#settingsSectionButton:hover { background:#EDF3FF; }
+                QPushButton#settingsSectionButton:checked { color:#205BFF; background:#E7F0FF; }
+                QPushButton#settingsSectionButton:focus { border:1px solid #205BFF; }
+            """)
+            self._settings_nav_group.addButton(button, index)
+            self._settings_nav_buttons.append(button)
+            button.installEventFilter(self)
+            row.addWidget(button)
+            button.clicked.connect(lambda _checked=False, i=index: self._show_settings_section(i))
+        row.addStretch(1)
+        nav.setWidget(content)
+        self._settings_nav_buttons[0].setChecked(True)
+        self._settings_scroll.verticalScrollBar().valueChanged.connect(self._sync_settings_section)
+        return nav
+
+    def _show_settings_section(self, index):
+        if not 0 <= index < len(self._settings_sections):
+            return
+        card = self._settings_sections[index][1]
+        content = self._settings_scroll.widget()
+        point = card.mapTo(content, card.rect().topLeft())
+        self._settings_scroll.verticalScrollBar().setValue(max(0, point.y() - 8))
+        # Last cards may not reach the top when the scrollbar is at its end.
+        self._settings_nav_buttons[index].setChecked(True)
+        self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[index], 4, 4)
+
+    def _sync_settings_section(self, _value):
+        viewport = self._settings_scroll.viewport()
+        bar = self._settings_scroll.verticalScrollBar()
+        if bar.maximum() > 0 and bar.value() == bar.maximum():
+            self._settings_nav_buttons[-1].setChecked(True)
+            self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[-1], 4, 4)
+            return
+        current = 0
+        for index, (_name, card) in enumerate(self._settings_sections):
+            if card.mapTo(viewport, card.rect().topLeft()).y() <= 24:
+                current = index
+            else:
+                break
+        self._settings_nav_buttons[current].setChecked(True)
+        self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[current], 4, 4)
+
+    def _focus_settings_field(self, index, field):
+        """Reveal a field after the existing validation message is dismissed."""
+        # Validation may reveal an error or retry button immediately before
+        # this call. Resolve its layout before calculating scroll geometry.
+        current = field.parentWidget()
+        while current is not None:
+            if current.layout() is not None:
+                current.layout().activate()
+            if current is self._settings_scroll.widget():
+                break
+            current = current.parentWidget()
+        content = self._settings_scroll.widget()
+        self._settings_scroll.verticalScrollBar().setValue(
+            max(0, field.mapTo(content, field.rect().topLeft()).y() - 20))
+        self._settings_scroll.ensureWidgetVisible(field, 0, 0)
+        self._settings_nav_buttons[index].setChecked(True)
+        self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[index], 4, 4)
+        field.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _arrange_section_navigation(self):
+        if not hasattr(self, "_settings_navigation"):
+            return
+        narrow = self.width() < 700
+        if narrow == self._settings_navigation_narrow:
+            return
+        self._settings_navigation_narrow = narrow
+        self._settings_content_row.setDirection(QBoxLayout.Direction.TopToBottom if narrow
+                                                else QBoxLayout.Direction.LeftToRight)
+        self._settings_navigation_row.setDirection(QBoxLayout.Direction.LeftToRight if narrow
+                                                   else QBoxLayout.Direction.TopToBottom)
+        self._settings_navigation.setMinimumSize(0, 0)
+        self._settings_navigation.setMaximumSize(16777215, 16777215)
+        if narrow:
+            self._settings_navigation.setFixedHeight(52)
+            self._settings_navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self._settings_navigation.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        else:
+            self._settings_navigation.setFixedWidth(164)
+            self._settings_navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self._settings_navigation.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # If a navigation button already owns focus, no new FocusIn event is
+        # generated when the layout changes direction. Activate the layout and
+        # expose that same button synchronously, without a delayed scroll.
+        self._settings_navigation_row.activate()
+        focused = self.focusWidget()
+        if focused in self._settings_nav_buttons:
+            self._settings_navigation.ensureWidgetVisible(focused, 4, 4)
+
+    def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.FocusIn and hasattr(self, "_settings_nav_buttons")
+                and watched in self._settings_nav_buttons):
+            self._settings_navigation.ensureWidgetVisible(watched, 4, 4)
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange_section_navigation()
 
     def loadConfig(self):
         try:
@@ -851,12 +1000,9 @@ class SettingUI(QFrame):
         try:
             scene_card = self.scene_prompt_config_card
             if not scene_card.validatePrompts():
-                scroll = self.findChild(ScrollArea)
-                if scroll is not None:
-                    scroll.ensureWidgetVisible(scene_card)
                 QMessageBox.warning(self, "场景 Prompt 需要处理",
                                     "为避免覆盖原文件，请检查读取失败或文件变更提示后再保存。")
-                scene_card.retry_read_btn.setFocus()
+                self._focus_settings_field(3, scene_card.retry_read_btn)
                 return
             llm_config = self.llm_config_card.getConfig()
             llm_config.update(self.llm_fallback_config_card.getConfig())
@@ -867,9 +1013,11 @@ class SettingUI(QFrame):
 
             if not llm_config.get("api_key"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM API Key")
+                self._focus_settings_field(0, self.llm_config_card.api_key_edit)
                 return
             if not llm_config.get("model_name"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM模型名称")
+                self._focus_settings_field(0, self.llm_config_card.model_name_edit)
                 return
             fallback_card = self.llm_fallback_config_card
             missing_fallback = fallback_card.missing_fallback_fields()
@@ -885,18 +1033,26 @@ class SettingUI(QFrame):
                 return
             if not self.shipping_policy_card.isComplete():
                 QMessageBox.warning(self, "发货规则未完成", "请完整填写发货地、现货发出时限、预售规则和默认快递。")
+                policy = shipping_config["shipping_policy"]
+                field = (self.shipping_policy_card.origin_edit if not policy["origin"] else
+                         self.shipping_policy_card.dispatch_hours_edit if not 1 <= policy["dispatch_hours"] <= 720 else
+                         self.shipping_policy_card.presale_rule_edit if not policy["presale_rule"] else
+                         self.shipping_policy_card.carrier_edit)
+                self._focus_settings_field(6, field)
                 return
 
             start_time = self.business_hours_card.start_time_picker.getTime()
             end_time = self.business_hours_card.end_time_picker.getTime()
             if start_time >= end_time:
                 QMessageBox.warning(self, "时间设置错误", "开始时间必须早于结束时间！")
+                self._focus_settings_field(4, self.business_hours_card.start_time_picker)
                 return
 
             night_start_time = self.night_mode_card.start_time_picker.getTime()
             night_end_time = self.night_mode_card.end_time_picker.getTime()
             if night_start_time == night_end_time:
                 QMessageBox.warning(self, "夜间模式时间错误", "夜间模式开始时间和结束时间不能相同！")
+                self._focus_settings_field(5, self.night_mode_card.start_time_picker)
                 return
 
             new_config = {
