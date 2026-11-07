@@ -691,6 +691,7 @@ class SettingUI(QFrame):
         self._settings_content_row = content_row
         self._settings_navigation = self._create_section_navigation()
         self._settings_navigation_narrow = None
+        self._settings_navigation_integrated = False
         content_row.addWidget(self._settings_navigation)
         content_row.addWidget(content_widget, 1)
 
@@ -836,6 +837,13 @@ class SettingUI(QFrame):
         self._settings_nav_buttons[0].setChecked(True)
         self._settings_scroll.verticalScrollBar().valueChanged.connect(self._sync_settings_section)
         return nav
+
+    def set_shell_integrated_navigation(self, integrated):
+        """Use the host's section rail while keeping standalone navigation."""
+        self._settings_navigation_integrated = bool(integrated)
+        self._settings_navigation.setVisible(not self._settings_navigation_integrated)
+        self._settings_content_row.invalidate()
+        self._settings_content_row.activate()
 
     def _show_settings_section(self, index):
         if not 0 <= index < len(self._settings_sections):

@@ -888,3 +888,10 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 参考 `resources/onedesk_ref/images_guide_current_ai.png` 的分区入口，为本软件已有模型、备用模型、Prompt、场景 Prompt、工作时间、夜间和发货配置增加直达导航：宽窗位于左侧，窄窗可横向滚动。导航复用原有七张卡片和内容滚动区，不重建编辑器或自动保存；命名及配置内容遵循本软件实际功能，不代表参考软件服务已接通。
 - 模型、发货和时间校验失败后定位到出错字段。隔离复现原场景 Prompt 读取失败时重试按钮仍处于视口外，现定位到该按钮；保留原校验条件、错误提示及写入顺序。假配置专项在 1×/1.5× 各 14 项通过，覆盖切分区保留草稿、手动滚动、键盘、宽窄变化、错误时不写入及重试按钮可见。中文离屏截图 `temp/settings_sections109_wide.png`、`temp/settings_sections109_narrow.png`；真实配置保存和 Windows 实窗未验收。
 - `run_regression.py --changed ui.setting_ui`：23 模块、291 项、失败模块 0，新专项已收集；源码/测试回归前后哈希一致。知识库假服务冒烟通过，交付自检 FAIL 0 / WARN 2；该范围未涵盖已交接的抖音试运行状态失败。未重启客户端或操作真实店铺，未修改业务服务、数据库或 DeepSeek/JEV；全店自动回复与 OneDesk 1:1 尚未真实验收。
+
+## 第一百一十轮：整合设置导航与业务契约交接
+
+- 上轮设置分区在完整主窗口中叠加原 200px 主导航，偏离 `resources/onedesk_ref/images_guide_current_ai.png` 的单列结构。现于设置页使用同一主导航位置显示分区；“其他功能”切回原导航但保留当前页面和草稿，“返回设置分区”恢复，返回聊天沿原路径。独立 `SettingUI` 仍可使用原页内导航；七张卡片及原配置保存路径未重建。
+- 假服务完整主窗在 1480×768、960×600 和 1×/1.5× 下检查，店铺栏使用等宽模拟占位；参考截图 `temp/parity110_shell_after_1480_150.png`、`temp/parity110_shell_after_960_150.png` 不代表真实客户端。导航组合双缩放各 26 项、最终设置专项各 11 项通过，覆盖重复点击、滚动高亮、切换、草稿和外部模型入口；独立子进程在焦点切换后销毁主窗未崩溃。
+- `run_regression.py --changed ui.main_ui,ui.setting_ui`：34 模块、342 项、失败模块 0；源码和测试前后哈希一致，知识库假服务冒烟通过，交付自检 FAIL 0 / WARN 2；此回归不覆盖此前抖音试运行状态失败。
+- 参考软件商品批量学习与进度尚缺本软件对应业务契约，见 `docs/parity/HANDOFF_PRODUCT_BATCH_20261107.md`。纯内存复现现有 AI 偏好 setter 在暂停期间同 sid 重绑可能写入新绑定；侧栏开关保持只读，见 `docs/parity/HANDOFF_AI_TOGGLE_IDENTITY_20261107.md`。这并未修复既有业务入口或证明真实误写。未重启客户端、操作真实店铺或修改业务服务、数据库和 DeepSeek/JEV；全店自动回复与完整 OneDesk 1:1 尚未验收。

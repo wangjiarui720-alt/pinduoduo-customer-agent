@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 from PyQt6.QtCore import Qt, QTimer, QEvent, QRectF
-from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget, QAbstractScrollArea, QPushButton
+from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget, QAbstractScrollArea, QPushButton, QScrollArea, QButtonGroup
 from PyQt6.QtGui import QFont, QIcon, QPixmap, QPainter, QLinearGradient, QColor
 from qfluentwidgets import FluentWindow, FluentTitleBar, qrouter, NavigationItemPosition, NavigationWidget, NavigationTreeWidget, Theme
 from qfluentwidgets import FluentIcon as FIF
@@ -455,6 +455,18 @@ class VutideTitleBar(FluentTitleBar):
         self._sync_active_overflow()
 
 
+class _SettingsShellButton(QPushButton):
+    """Keep keyboard-focused section buttons visible in a short rail."""
+
+    def __init__(self, text, scroll, parent=None):
+        super().__init__(text, parent)
+        self._section_scroll = scroll
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._section_scroll.ensureWidgetVisible(self, 4, 4)
+
+
 class MainWindow(FluentWindow):
     def __init__(self, *, store_runtime_factory=None):
         if store_runtime_factory is not None and not callable(store_runtime_factory):
@@ -670,6 +682,12 @@ class MainWindow(FluentWindow):
         self.configuration_heading.setObjectName("configuration-heading")
         self.configuration_heading.setStyleSheet("font-size:18px;font-weight:600;color:#2C3E50;padding:24px 0 20px 20px;")
         panel.topLayout.insertWidget(0, self.configuration_heading)
+        self.settings_sections_return = QPushButton("返回设置分区", panel)
+        self.settings_sections_return.setObjectName("settings-sections-return")
+        self.settings_sections_return.setToolTip("返回当前设置页面的分区导航，保留未保存的输入")
+        self.settings_sections_return.clicked.connect(lambda: self._show_settings_shell_navigation(True))
+        self.settings_sections_return.hide()
+        panel.topLayout.insertWidget(1, self.settings_sections_return)
         self.return_to_chat_button = PushButton("返回聊天", panel)
         self.return_to_chat_button.setObjectName("return-to-chat")
         self.return_to_chat_button.setIcon(QIcon(str(Path(__file__).resolve().parents[1] / "icon/onedesk_icons/back.png")))
@@ -735,6 +753,7 @@ class MainWindow(FluentWindow):
             self._shared_shop_sidebar = mount_sidebar(self)
             self.hBoxLayout.insertWidget(0, self._shared_shop_sidebar)
             self._shared_shop_sidebar.show()
+        self._install_settings_shell_navigation()
         self._sync_shell_navigation()
 
         # Local overrides remove the old dark artwork without changing the
@@ -755,12 +774,125 @@ class MainWindow(FluentWindow):
         self.stackedWidget.view.setStyleSheet("QStackedWidget#main-shell-page-view { background: #F5F7FA; border: none; }")
         self._tune_navigation_colors()
 
+    def _install_settings_shell_navigation(self):
+        """Place settings sections in the shell's existing navigation slot."""
+        view = getattr(self, "settingInterface", None)
+        setter = getattr(view, "set_shell_integrated_navigation", None)
+        sections = getattr(view, "_settings_sections", None)
+        group = getattr(view, "_settings_nav_group", None)
+        if not callable(setter) or not sections or group is None:
+            return
+        rail = QFrame(self)
+        rail.setObjectName("settings-shell-navigation")
+        rail.setFixedWidth(200)
+        rail.setStyleSheet("QFrame#settings-shell-navigation {background:#F4F7FC;border-right:1px solid #E1E7EF;}")
+        layout = QVBoxLayout(rail)
+        layout.setContentsMargins(12, 20, 12, 14)
+        layout.setSpacing(6)
+        heading = QLabel("通用设置", rail)
+        heading.setStyleSheet("font-size:18px;font-weight:600;color:#2C3E50;padding:4px 0 12px 8px;")
+        layout.addWidget(heading)
+        scroll = QScrollArea(rail)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea {background:transparent;border:0;}")
+        content = QWidget(scroll)
+        content.setStyleSheet("background:transparent;")
+        buttons_layout = QVBoxLayout(content)
+        buttons_layout.setContentsMargins(0, 0, 0, 0)
+        buttons_layout.setSpacing(3)
+        buttons = []
+        shell_group = QButtonGroup(rail)
+        shell_group.setExclusive(True)
+
+        def activate_section(index):
+            if (not self._closing and self.stackedWidget.currentWidget() is view
+                    and not self._settings_shell_override):
+                view._show_settings_section(index)
+
+        for index, (name, _card) in enumerate(sections):
+            button = _SettingsShellButton(name, scroll, content)
+            button.setObjectName("settings-shell-section")
+            button.setAccessibleName("定位到" + name)
+            button.setCheckable(True)
+            button.setMinimumHeight(36)
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            shell_group.addButton(button, index)
+            button.setStyleSheet("""QPushButton#settings-shell-section {text-align:left;padding:0 12px;
+                color:#52647D;background:transparent;border:1px solid transparent;border-radius:4px;}
+                QPushButton#settings-shell-section:hover {background:#EDF3FF;}
+                QPushButton#settings-shell-section:checked {color:#205BFF;background:#E7F0FF;}
+                QPushButton#settings-shell-section:focus {border:1px solid #205BFF;}""")
+            button.clicked.connect(lambda _checked=False, i=index: activate_section(i))
+            buttons_layout.addWidget(button)
+            buttons.append(button)
+        buttons_layout.addStretch(1)
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        other = QPushButton("其他功能", rail)
+        other.setObjectName("settings-shell-other")
+        other.setToolTip("显示其他功能导航，保留当前设置草稿")
+        other.clicked.connect(lambda: self._show_settings_shell_navigation(False))
+        layout.addWidget(other)
+        back = QPushButton("返回聊天", rail)
+        back.setObjectName("settings-shell-back")
+        back.clicked.connect(lambda: self.switchTo(self.native_reception_view))
+        layout.addWidget(back)
+
+        def sync_selection(button, checked):
+            if not checked:
+                return
+            index = group.id(button)
+            for pos, target in enumerate(buttons):
+                target.setChecked(pos == index)
+            if 0 <= index < len(buttons):
+                scroll.ensureWidgetVisible(buttons[index], 4, 4)
+
+        group.buttonToggled.connect(sync_selection)
+        checked = group.checkedButton()
+        if checked is not None:
+            sync_selection(checked, True)
+        self._settings_shell_navigation = rail
+        self._settings_shell_buttons = buttons
+        self._settings_shell_other = other
+        self._settings_shell_back = back
+        self._settings_shell_override = False
+        self._settings_shell_current = None
+        position = self.hBoxLayout.indexOf(self.navigationInterface)
+        self.hBoxLayout.insertWidget(max(0, position), rail)
+        rail.hide()
+        setter(True)
+
+    def _show_settings_shell_navigation(self, show_sections):
+        if self.stackedWidget.currentWidget() is not getattr(self, "settingInterface", None):
+            return
+        self._settings_shell_override = not bool(show_sections)
+        self._sync_shell_navigation()
+        if show_sections:
+            index = self.settingInterface._settings_nav_group.checkedId()
+            if 0 <= index < len(self._settings_shell_buttons):
+                self._settings_shell_buttons[index].setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self.settings_sections_return.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def _sync_shell_navigation(self, _index=None):
         """参考配置页显示 200px 导航，接待页将空间留给原生聊天。"""
         reception = getattr(self, "native_reception_view", None)
         reception_selected = reception is not None and self.stackedWidget.currentWidget() is reception
-        self.navigationInterface.setVisible(reception is not None and not reception_selected)
         current = self.stackedWidget.currentWidget()
+        settings_rail = getattr(self, "_settings_shell_navigation", None)
+        if settings_rail is not None and current is not getattr(self, "_settings_shell_current", None):
+            self._settings_shell_current = current
+            self._settings_shell_override = False
+        settings_selected = settings_rail is not None and current is self.settingInterface
+        show_sections = settings_selected and not self._settings_shell_override
+        self.navigationInterface.setVisible(reception is not None and not reception_selected and not show_sections)
+        if settings_rail is not None:
+            settings_rail.setVisible(show_sections)
+        return_button = getattr(self, "settings_sections_return", None)
+        if return_button is not None:
+            return_button.setVisible(settings_selected and self._settings_shell_override)
         section = None
         if reception is not None and not reception_selected and current is not getattr(self, "_startup_page", None):
             section = ("settings" if current is self.settingInterface else
