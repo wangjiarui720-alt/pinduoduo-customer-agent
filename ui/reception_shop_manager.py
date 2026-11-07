@@ -781,6 +781,17 @@ class ReceptionShopManagerUI(QFrame):
         # Hidden selections are never included in a destructive operation.
         self._delete_sessions(self._visible_sessions() & self._checked_sessions)
 
+    @staticmethod
+    def _delete_target_identity(session):
+        # These fields identify the record and the account shown to the user.
+        # Opening a page or changing a reply preference does not change this
+        # confirmation; binding a new account or renaming the shop does.
+        return tuple(session.get(key) for key in (
+            "session_id", "platform", "display_name", "created_at", "profile_dir",
+            "cache_dir", "identity_verified", "shop_id", "user_id", "verified_at",
+            "legacy_account",
+        ))
+
     def _delete_sessions(self, session_ids, guard=None):
         delete = getattr(self.native_reception, "delete_session", None)
         if (not self._available() or self._read_failed or not callable(delete)
@@ -800,23 +811,35 @@ class ReceptionShopManagerUI(QFrame):
         if (answer != QMessageBox.StandardButton.Yes or not self._available() or self._read_failed
                 or (guard is not None and not guard())):
             return
-        requested = 0
+        requested = []
+        skipped = 0
         try:
             for session in targets:
                 sid = session["session_id"]
-                # Do not redirect to a new selection if the list changes while
-                # the dialog is open. The host rechecks the lifecycle as well.
-                if self.registry.get(sid) is not None and (guard is None or guard()):
-                    delete(sid)
-                    requested += 1
+                # A login can bind an unverified session while the confirmation
+                # is open. Only submit the record whose identity was shown.
+                if guard is not None and not guard():
+                    skipped += 1
+                    continue
+                current = self.registry.get(sid)
+                if (not self._available() or self._read_failed or current is None
+                        or self._delete_target_identity(current) != self._delete_target_identity(session)):
+                    skipped += 1
+                    continue
+                delete(sid)
+                requested.append(sid)
         except Exception:
             self.status_label.setText("部分店铺未完成删除，请核对接待状态后重试。")
+            self._checked_sessions.difference_update(requested)
             self._row_snapshot = None
             return
-        self._checked_sessions.difference_update(s["session_id"] for s in targets)
+        self._checked_sessions.difference_update(requested)
         self._row_snapshot = None
         self.refresh_sessions()
-        self.status_label.setText(f"已提交 {requested} 个店铺的删除请求；仍在列表中的店铺尚未完成停止或发送结果核验。")
+        notice = f"已提交 {len(requested)} 个店铺的删除请求；仍在列表中的店铺尚未完成停止或发送结果核验。"
+        if skipped:
+            notice += f" {skipped} 个店铺身份或状态已变化，请重新核对后操作。"
+        self.status_label.setText(notice)
 
     def _row_reception_text(self, sid, status):
         """Use the existing reception and receive-warning formatting for a snapshot."""

@@ -261,6 +261,75 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.assertEqual(self.registry.path.read_bytes(), self.before)
         self.assertIn("尚未完成", self.ui.status_label.text())
 
+    def test_batch_delete_skips_account_bound_during_confirmation(self):
+        self.host.delete_session = Mock()
+        self.ui._check_visible(True)
+        original = self.b["session_id"]
+
+        def confirm(*_args):
+            self.registry.bind_verified_identity(original, {
+                "success": True, "platform": "douyin", "shop_id": "new-shop", "user_id": "new-operator",
+            })
+            return QMessageBox.StandardButton.Yes
+
+        with patch("ui.reception_shop_manager.QMessageBox.question", side_effect=confirm):
+            self.ui.delete_checked()
+        self.host.delete_session.assert_called_once_with(self.a["session_id"])
+        self.assertIn(original, self.ui._checked_sessions)
+        self.assertNotIn(self.a["session_id"], self.ui._checked_sessions)
+        self.assertIn("1 个店铺身份或状态已变化", self.ui.status_label.text())
+
+    def test_row_delete_skips_account_bound_during_confirmation(self):
+        self.host.delete_session = Mock()
+        sid = self.b["session_id"]
+        self.ui._row_snapshot = None
+        self.ui.refresh_sessions()
+        buttons = self.ui.table.cellWidget(self.row(sid), 7).findChildren(QPushButton)
+
+        def confirm(*_args):
+            self.registry.bind_verified_identity(sid, {
+                "success": True, "platform": "douyin", "shop_id": "new-shop", "user_id": "new-operator",
+            })
+            return QMessageBox.StandardButton.Yes
+
+        with patch("ui.reception_shop_manager.QMessageBox.question", side_effect=confirm):
+            next(b for b in buttons if b.text() == "删除").click()
+        self.host.delete_session.assert_not_called()
+        self.assertIn("身份或状态已变化", self.ui.status_label.text())
+
+    def test_delete_binding_read_failure_does_not_submit(self):
+        self.host.delete_session = Mock()
+        self.ui.table.item(self.row(self.a["session_id"]), 0).setCheckState(Qt.CheckState.Checked)
+
+        def confirm(*_args):
+            self.registry.get = Mock(side_effect=OSError("synthetic failure"))
+            return QMessageBox.StandardButton.Yes
+
+        with patch("ui.reception_shop_manager.QMessageBox.question", side_effect=confirm):
+            self.ui.delete_checked()
+        self.host.delete_session.assert_not_called()
+        self.assertIn(self.a["session_id"], self.ui._checked_sessions)
+        self.assertIn("未完成删除", self.ui.status_label.text())
+
+    def test_delete_rechecks_binding_after_reentrant_guard(self):
+        self.host.delete_session = Mock()
+        sid = self.b["session_id"]
+        checks = []
+
+        def guard():
+            checks.append(True)
+            if len(checks) == 2:
+                self.registry.bind_verified_identity(sid, {
+                    "success": True, "platform": "douyin", "shop_id": "new-shop", "user_id": "new-operator",
+                })
+            return True
+
+        with patch("ui.reception_shop_manager.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            self.ui._delete_sessions([sid], guard=guard)
+        self.assertEqual(len(checks), 2)
+        self.host.delete_session.assert_not_called()
+        self.assertIn("身份或状态已变化", self.ui.status_label.text())
+
     def test_row_delete_targets_clicked_row_even_when_another_row_checked(self):
         self.host.delete_session = Mock()
         self.ui._row_snapshot = None

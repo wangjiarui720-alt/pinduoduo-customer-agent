@@ -43,6 +43,48 @@ class AddShopSidebarTests(unittest.TestCase):
         return next(button for button in self.ui.add_shop_sidebar.findChildren(QPushButton)
                     if button.objectName() == "addShopSidebarPlatform" and button.text() == name)
 
+    def test_reference_order_keeps_names_capabilities_and_selection(self):
+        definitions = {
+            "extra_b": {"name": "额外 B"},
+            "tmall": {"name": "天猫"},
+            "taobao": {"name": "淘宝"},
+            "extra_a": {"name": "额外 A"},
+            "pinduoduo": {"name": "拼多多"},
+            "weixin_store": {"name": "视频号"},
+            "kuaishou": {"name": "快手"},
+            "xiaohongshu": {"name": "小红书"},
+            "douyin": {"name": "抖音"},
+        }
+        with patch.object(self.registry, "platforms", return_value=definitions), \
+             patch.object(self.ui, "_add_shop_sidebar_select") as select:
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            box = self.ui.add_shop_sidebar_platforms
+            buttons = [box.itemAt(i).widget() for i in range(box.count())
+                       if box.itemAt(i).widget() is not None]
+            self.assertEqual([button.text() for button in buttons], [
+                "抖音", "拼多多", "快手 · 人工接待", "视频号 · 人工接待",
+                "淘宝 · 人工接待", "天猫 · 人工接待", "小红书 · 人工接待",
+                "额外 B · 人工接待", "额外 A · 人工接待",
+            ])
+            self.assertIn("暂只支持人工接待", buttons[2].accessibleName())
+            buttons[2].click()
+            select.assert_called_once_with("kuaishou")
+
+    def test_reference_order_skips_missing_and_appends_extra_in_registry_order(self):
+        definitions = {
+            "extra_b": {"name": "额外 B"},
+            "xiaohongshu": {"name": "小红书"},
+            "extra_a": {"name": "额外 A"},
+            "taobao": {"name": "淘宝"},
+        }
+        with patch.object(self.registry, "platforms", return_value=definitions):
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            box = self.ui.add_shop_sidebar_platforms
+            labels = [box.itemAt(i).widget().text() for i in range(box.count())
+                      if box.itemAt(i).widget() is not None]
+            self.assertEqual(labels, ["淘宝 · 人工接待", "小红书 · 人工接待",
+                                      "额外 B · 人工接待", "额外 A · 人工接待"])
+
     def test_open_and_cancel_preserve_page_drafts_and_registry(self):
         page = self.ui.pages.currentWidget()
         before = self.registry.path.read_bytes()

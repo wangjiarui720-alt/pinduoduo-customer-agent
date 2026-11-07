@@ -5770,8 +5770,11 @@ class NativeReceptionUI(QFrame):
         self._add_shop_sidebar_uncertain = False
         self.add_shop_sidebar_note.clear()
         self.add_shop_sidebar_status.setText("选择平台后请求打开官方接待页，登录由平台完成。")
-        # The two primary supported channels appear first, as in the reference.
-        keys = [key for key in ("douyin", "pinduoduo") if key in definitions]
+        # Match the reference chooser's visible order without inventing platforms
+        # or changing the registered names and supported capabilities.
+        reference_order = ("douyin", "pinduoduo", "kuaishou", "weixin_store",
+                           "taobao", "tmall", "xiaohongshu")
+        keys = [key for key in reference_order if key in definitions]
         keys.extend(key for key in definitions if key not in keys)
         for key in keys:
             spec = definitions[key]
