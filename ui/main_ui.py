@@ -254,8 +254,14 @@ class VutideTitleBar(FluentTitleBar):
         self.more_menu.view.installEventFilter(self)
         self.more_button.setMenu(self.more_menu)
         self.more_actions = {}
-        shortcut_layout.addWidget(self.more_button)
+        # The overflow button is intentionally kept out of the layout: the
+        # product no longer shows "更多功能" on the title bar, but the menu,
+        # width math and QR anchoring still reference the hidden object.
+        self.more_button.hide()
         self.hBoxLayout.insertWidget(1, shortcuts, 0, Qt.AlignmentFlag.AlignVCenter)
+        # With the overflow button gone, push the shortcut row right so the
+        # header breathes instead of hugging the brand block.
+        self.hBoxLayout.insertSpacing(1, 32)
 
         # Right side: user profile (OneDesk style)
         user_widget = QWidget(self)
@@ -418,15 +424,10 @@ class VutideTitleBar(FluentTitleBar):
         margin, spacing = (12, 8) if compact else (20, 20)
         self.hBoxLayout.setContentsMargins(margin, 0, 0, 0)
         self.hBoxLayout.setSpacing(spacing)
-        fixed = margin + spacing * 4 + brand_width + user_width + controls_width
-        budget = event.size().width() - fixed - more_width
-        visible = set()
-        for key, button in self.shortcut_buttons.items():
-            required = max(button.minimumWidth(), button.sizeHint().width()) + 8
-            if budget < required:
-                break
-            visible.add(key)
-            budget -= required
+        # The overflow entry is hidden from the title bar, so there is no way
+        # back to a button moved into its menu: keep every shortcut visible
+        # instead of overflowing, accepting a denser narrow-width header.
+        visible = set(self.shortcut_buttons)
         if self.more_menu.isVisible() and any(
             (key in visible) == button.isHidden()
             for key, button in self.shortcut_buttons.items()
@@ -1188,7 +1189,7 @@ class MainWindow(FluentWindow):
         """显示二维码TeachingTip"""
         try:
             tip = TeachingTip.create(
-                target=(self.titleBar.more_button if self.navigationInterface.isHidden()
+                target=(self.titleBar if self.navigationInterface.isHidden()
                         else self.navigationInterface),
                 image="icon/Customer-Agent-qr.png",
                 icon=FIF.PEOPLE,

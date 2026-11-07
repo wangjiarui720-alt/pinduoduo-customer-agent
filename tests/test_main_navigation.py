@@ -434,8 +434,9 @@ class MainNavigationTests(unittest.TestCase):
         self.assertNotIn(window.monitor_view.objectName(), actions)
         self.assertNotIn("旧版账号", [action.text() for action in actions.values()])
         self.assertIn("店铺管理", [action.text() for action in actions.values()])
-        self.assertTrue(window.titleBar.more_button.isVisible())
-        self.assertTrue(window.titleBar.more_button.isEnabled())
+        # The overflow button is intentionally absent from the title bar; the
+        # menu actions remain wired for routing parity with the navigation.
+        self.assertFalse(window.titleBar.more_button.isVisibleTo(window.titleBar))
         for page in pages:
             actions[page.objectName()].trigger()
             self.app.processEvents()
@@ -449,7 +450,7 @@ class MainNavigationTests(unittest.TestCase):
         window = self.window
         with patch("ui.main_ui.TeachingTip.create") as create:
             window.titleBar.more_actions["contact_us"].trigger()
-        self.assertIs(create.call_args.kwargs["target"], window.titleBar.more_button)
+        self.assertIs(create.call_args.kwargs["target"], window.titleBar)
         self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
         window.switchTo(window.knowledge_view)
         with patch("ui.main_ui.TeachingTip.create") as create:
