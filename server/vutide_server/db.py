@@ -1,0 +1,84 @@
+"""SQLite schema and plan seeding. One connection per request keeps it simple;
+WAL mode plus short transactions is plenty for the first hundreds of users."""
+import sqlite3
+import time
+from pathlib import Path
+
+from . import config
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plans (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    daily_reply_limit INTEGER NOT NULL,
+    shop_limit INTEGER NOT NULL,
+    price_monthly REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    plan_id TEXT NOT NULL REFERENCES plans(id),
+    starts_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+);
+CREATE TABLE IF NOT EXISTS usage_daily (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    date TEXT NOT NULL,
+    ai_replies_used INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, date)
+);
+CREATE TABLE IF NOT EXISTS bound_shops (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    platform TEXT NOT NULL,
+    shop_id TEXT NOT NULL,
+    bound_at REAL NOT NULL,
+    PRIMARY KEY (user_id, platform, shop_id)
+);
+CREATE TABLE IF NOT EXISTS usage_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    client_msg_id TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    created_at REAL NOT NULL,
+    UNIQUE (user_id, client_msg_id)
+);
+CREATE TABLE IF NOT EXISTS verification_codes (
+    phone TEXT PRIMARY KEY,
+    code TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+_DEFAULT_PLANS = [
+    ("trial", "试用版", 50, 1, 0.0),
+    ("basic", "基础版", 300, 2, 99.0),
+    ("pro", "专业版", 1000, 5, 269.0),
+]
+
+
+def connect() -> sqlite3.Connection:
+    path = Path(config.db_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path), timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(_SCHEMA)
+    for plan in _DEFAULT_PLANS:
+        con.execute(
+            "INSERT OR REPLACE INTO plans(id,name,daily_reply_limit,shop_limit,price_monthly)"
+            " VALUES(?,?,?,?,?)", plan)
+    con.commit()
+    return con
+
+
+def today() -> str:
+    return time.strftime("%Y-%m-%d")
