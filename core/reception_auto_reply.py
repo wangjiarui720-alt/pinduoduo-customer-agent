@@ -694,6 +694,36 @@ class _Ledger:
                     "(SELECT message_key FROM douyin_single_retry_v1 WHERE state='CONSUMED') "
                     "AND NOT EXISTS (SELECT 1 FROM reception_store_unverified_v1 g WHERE g.message_key=reception_messages.message_key)", (time.time(),))
 
+    def settle_stale_unverified(self, ttl_seconds):
+        """Settle SENT_UNVERIFIED rows older than ttl as CANCELLED, lifting guards.
+
+        A settlement lost to a hard process kill left a durable guard row that
+        blocked the store's auto-reception forever, with the operator seeing
+        only a status string. After the TTL the ambiguity no longer warrants
+        blocking: the original send, if any, has long been visible to the
+        operator on the platform side, and a fresh reply cannot duplicate it.
+        Returns the number of settled messages.
+        """
+        if type(ttl_seconds) not in (int, float) or not ttl_seconds > 0:
+            return 0
+        cutoff = time.time() - ttl_seconds
+        with self.lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT message_key FROM reception_messages "
+                "WHERE status='SENT_UNVERIFIED' AND updated_at<?", (cutoff,)).fetchall()
+            if not rows:
+                return 0
+            keys = [row[0] for row in rows]
+            marks = ",".join("?" * len(keys))
+            changed = connection.execute(
+                "UPDATE reception_messages SET status='CANCELLED',updated_at=? "
+                f"WHERE message_key IN ({marks}) AND status='SENT_UNVERIFIED'",
+                (time.time(), *keys)).rowcount
+            connection.execute(
+                f"DELETE FROM reception_store_unverified_v1 WHERE message_key IN ({marks})", keys)
+            return changed
+
     def status(self, key):
         with self.lock, self._connect() as connection:
             row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
@@ -755,6 +785,19 @@ class ReceptionAutoReply:
             self._ledger.recover_in_flight()
         except Exception:
             pass
+        # A SENT_UNVERIFIED settlement lost to a hard kill used to block the
+        # shop's auto-reception forever via its durable guard row. Age it out
+        # at construction: after the TTL the operator has long been able to
+        # see the platform side. Env PDD_SENT_UNVERIFIED_TTL_HOURS, 0 disables.
+        try:
+            ttl_hours = float(os.environ.get("PDD_SENT_UNVERIFIED_TTL_HOURS", "6"))
+        except ValueError:
+            ttl_hours = 6.0
+        if ttl_hours > 0:
+            try:
+                self._ledger.settle_stale_unverified(ttl_hours * 3600.0)
+            except Exception:
+                pass
         self._states = {}
         self._latest = {}
         self.max_target_states = max_target_states
