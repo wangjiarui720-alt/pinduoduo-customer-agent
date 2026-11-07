@@ -63,6 +63,9 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
             patcher = patch.object(source_module, name, set())
             patcher.start()
             self.addCleanup(patcher.stop)
+        at_patcher = patch.object(source_module, "_PROCESS_RECEIVE_UNVERIFIED_AT", {})
+        at_patcher.start()
+        self.addCleanup(at_patcher.stop)
         self.folder = tempfile.TemporaryDirectory()
         self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
         record = self.registry.create("douyin", "Synthetic store")
@@ -324,6 +327,50 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         self.assertTrue(ctx.run.acknowledged)
         self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
         self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+
+    def test_receive_unverified_mark_ages_out_after_ttl(self):
+        # A plain page navigation (loadStarted) bumps the identity epoch and
+        # used to mark the shop for the rest of the process. After the TTL the
+        # next preflight proves the rebuilt identity and the guard lifts.
+        import time as _time
+        from ui import reception_store_source as source_module
+        env = patch.dict(os.environ, {"PDD_RECEIVE_UNVERIFIED_TTL_MINUTES": "10"})
+        env.start(); self.addCleanup(env.stop)
+        self.start()
+        ctx = self.source._contexts[self.sid]
+        self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
+        self.assertTrue(self.source._receive_result_unverified(self.sid))
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        source_module._PROCESS_RECEIVE_UNVERIFIED_AT[self.sid] = _time.time() - 11 * 60
+        self.assertFalse(self.source._receive_result_unverified(self.sid))
+        self.assertFalse(self.source._receive_result_unverified(self.sid))
+        self.assertNotIn(self.sid, source_module._PROCESS_RECEIVE_UNVERIFIED_SESSIONS)
+        self.assertNotIn(self.sid, source_module._PROCESS_RECEIVE_UNVERIFIED_AT)
+        self.assertNotIn(("douyin", self.record["shop_id"]),
+                          source_module._PROCESS_RECEIVE_UNVERIFIED_SHOPS)
+
+    def test_receive_unverified_ttl_disabled_keeps_process_guard(self):
+        import time as _time
+        from ui import reception_store_source as source_module
+        env = patch.dict(os.environ, {"PDD_RECEIVE_UNVERIFIED_TTL_MINUTES": "0"})
+        env.start(); self.addCleanup(env.stop)
+        self.start()
+        ctx = self.source._contexts[self.sid]
+        self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
+        source_module._PROCESS_RECEIVE_UNVERIFIED_AT[self.sid] = _time.time() - 999 * 60
+        self.assertTrue(self.source._receive_result_unverified(self.sid))
+        self.assertIn(self.sid, source_module._PROCESS_RECEIVE_UNVERIFIED_SESSIONS)
+
+    def test_fresh_receive_unverified_mark_within_ttl_stays_blocked(self):
+        import time as _time
+        from ui import reception_store_source as source_module
+        env = patch.dict(os.environ, {"PDD_RECEIVE_UNVERIFIED_TTL_MINUTES": "10"})
+        env.start(); self.addCleanup(env.stop)
+        self.start()
+        ctx = self.source._contexts[self.sid]
+        self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
+        source_module._PROCESS_RECEIVE_UNVERIFIED_AT[self.sid] = _time.time() - 60
+        self.assertTrue(self.source._receive_result_unverified(self.sid))
 
     def test_rejected_response_trace_exports_only_known_validation_codes(self):
         self.start()

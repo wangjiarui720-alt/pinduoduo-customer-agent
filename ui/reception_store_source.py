@@ -50,6 +50,12 @@ _CONTRACT = "owned_store_sdk_delivery_v3"
 # process. It is deliberately not presented as persisted across restart.
 _PROCESS_RECEIVE_UNVERIFIED_SESSIONS = set()
 _PROCESS_RECEIVE_UNVERIFIED_SHOPS = set()
+# First-mark wall-clock timestamps keyed by session id: the receive guard is
+# process-lifetime by design, but a plain page navigation (loadStarted bumps
+# the identity epoch) marks healthy shops for the rest of the process. After
+# the TTL the next preflight proves the rebuilt page identity and the guard
+# lifts itself; 0 keeps the old never-forget behaviour.
+_PROCESS_RECEIVE_UNVERIFIED_AT = {}
 _EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq"}
 _CLEANUP_REASONS = {"none", "not_started", "explicit_stop", "expired", "account_changed",
     "source_changed", "document_changed", "install_failed", "capacity", "invalid_state"}
@@ -327,9 +333,36 @@ class OwnedNativeStoreSource:
         if previous != self.states[sid]:
             self.capability_changed.emit(sid)
 
+    def _receive_unverified_ttl(self):
+        try:
+            return float(os.environ.get("PDD_RECEIVE_UNVERIFIED_TTL_MINUTES", "10")) * 60.0
+        except ValueError:
+            return 600.0
+
+    def _lift_receive_unverified(self, sid, cause):
+        # The next preflight proves the current page identity; the aged-out
+        # ambiguity no longer justifies blocking the shop for the rest of the
+        # process. Session and shop marks age out together.
+        self._receive_unverified_sessions.discard(sid)
+        _PROCESS_RECEIVE_UNVERIFIED_AT.pop(sid, None)
+        try:
+            record = self.host.registry.get(sid)
+            if type(record) is dict and _identifier(record.get("shop_id")):
+                self._receive_unverified_shops.discard((record.get("platform"), record.get("shop_id")))
+        except Exception:
+            pass
+        self._trace(sid, "RECEIVE_UNVERIFIED_LIFTED", " cause=%s" % cause)
+        if not self._disposed:
+            self.capability_changed.emit(sid)
+
     def _receive_result_unverified(self, sid):
         if sid in self._receive_unverified_sessions:
-            return True
+            marked_at = _PROCESS_RECEIVE_UNVERIFIED_AT.get(sid)
+            ttl = self._receive_unverified_ttl()
+            if (marked_at is None or ttl <= 0
+                    or time.time() - marked_at <= ttl):
+                return True
+            self._lift_receive_unverified(sid, "TTL_EXPIRED")
         if not self._receive_unverified_shops:
             return False
         try:
@@ -348,6 +381,8 @@ class OwnedNativeStoreSource:
             return
         first = sid not in self._receive_unverified_sessions
         self._receive_unverified_sessions.add(sid)
+        if first:
+            _PROCESS_RECEIVE_UNVERIFIED_AT[sid] = time.time()
         self._receive_unverified_shops.add((ctx.owned[7], ctx.owned[4]))
         # Field diagnosis: this guard is the exact moment a shop stops
         # receiving, yet it never left a trace line. Log first-mark only.
