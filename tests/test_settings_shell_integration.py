@@ -111,6 +111,145 @@ class SettingsShellIntegrationTests(unittest.TestCase):
                 page.llm_config_card.mapTo(page._settings_scroll.viewport(),
                                            page.llm_config_card.rect().topLeft()))))
 
+    def test_header_settings_reentry_restores_rail_and_preserves_draft(self):
+        w, page = self.window, self.window.settingInterface
+        page.llm_config_card.model_name_edit.setText("未保存的模型")
+        w._settings_shell_buttons[3].click()
+        self.app.processEvents()
+        offset = page._settings_scroll.verticalScrollBar().value()
+        selected = page._settings_nav_group.checkedId()
+        w._settings_shell_other.click()
+        w.titleBar.shortcut_buttons["settings"].click()
+        self.app.processEvents()
+        self.assertIs(w.stackedWidget.currentWidget(), page)
+        self.assertTrue(w._settings_shell_navigation.isVisible())
+        self.assertFalse(w.navigationInterface.isVisible())
+        self.assertEqual(page._settings_nav_group.checkedId(), selected)
+        self.assertEqual(page._settings_scroll.verticalScrollBar().value(), offset)
+        self.assertEqual(page.llm_config_card.model_name_edit.text(), "未保存的模型")
+
+    def test_model_reentry_restores_rail_and_reveals_model(self):
+        w, page = self.window, self.window.settingInterface
+        page.llm_config_card.model_name_edit.setText("未保存的模型")
+        w._settings_shell_buttons[-1].click()
+        w._settings_shell_other.click()
+        self.assertTrue(w.open_tool("model_settings"))
+        self.app.processEvents()
+        self.assertTrue(w._settings_shell_navigation.isVisible())
+        self.assertEqual(page._settings_nav_group.checkedId(), 0)
+        self.assertEqual(page.llm_config_card.model_name_edit.text(), "未保存的模型")
+
+    def test_newer_navigation_keeps_override_and_scroll_on_stale_reentry(self):
+        w, page = self.window, self.window.settingInterface
+        page.llm_config_card.model_name_edit.setText("未保存的模型")
+        w._settings_shell_buttons[-1].click()
+        w._settings_shell_other.click()
+        switch = w.switchTo
+        nested = {"offset": None}
+
+        def reenter(target):
+            switch(target)
+            switch(w.knowledge_view)
+            switch(page)
+            page._settings_scroll.verticalScrollBar().setValue(
+                page._settings_scroll.verticalScrollBar().maximum())
+            w._settings_shell_other.click()
+            nested["offset"] = page._settings_scroll.verticalScrollBar().value()
+
+        with patch.object(w, "switchTo", side_effect=reenter):
+            self.assertTrue(w.open_tool("model_settings"))
+        self.assertIs(w.stackedWidget.currentWidget(), page)
+        self.assertTrue(w.navigationInterface.isVisible())
+        self.assertFalse(w._settings_shell_navigation.isVisible())
+        self.assertEqual(page._settings_scroll.verticalScrollBar().value(), nested["offset"])
+        self.assertEqual(page.llm_config_card.model_name_edit.text(), "未保存的模型")
+
+    def test_newer_same_page_rail_intent_is_not_overwritten(self):
+        w, page = self.window, self.window.settingInterface
+        for final_sections in (False, True):
+            with self.subTest(final_sections=final_sections):
+                w._show_settings_shell_navigation(True)
+                w._settings_shell_buttons[-1].click()
+                w._settings_shell_other.click()
+                offset = page._settings_scroll.verticalScrollBar().value()
+                original_sync = w._sync_shell_navigation
+                entered = False
+
+                def reenter_sync(*args):
+                    nonlocal entered
+                    original_sync(*args)
+                    if not entered and not w._settings_shell_override:
+                        entered = True
+                        w._show_settings_shell_navigation(False)
+                        if final_sections:
+                            w._show_settings_shell_navigation(True)
+
+                with patch.object(w, "_sync_shell_navigation", side_effect=reenter_sync):
+                    self.assertTrue(w.open_tool("model_settings"))
+                self.assertTrue(entered)
+                self.assertEqual(w._settings_shell_navigation.isVisible(), final_sections)
+                self.assertEqual(w.navigationInterface.isVisible(), not final_sections)
+                self.assertEqual(page._settings_scroll.verticalScrollBar().value(), offset)
+
+    def test_section_restore_does_not_steal_focus_after_page_round_trip(self):
+        w, page = self.window, self.window.settingInterface
+        w._settings_shell_other.click()
+        original_sync = w._sync_shell_navigation
+        entered = False
+
+        def reenter_sync(*args):
+            nonlocal entered
+            original_sync(*args)
+            if not entered:
+                entered = True
+                w.switchTo(w.knowledge_view)
+                w.switchTo(page)
+                page.llm_config_card.model_name_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+
+        with patch.object(w, "_sync_shell_navigation", side_effect=reenter_sync), \
+                patch.object(w._settings_shell_buttons[0], "setFocus", wraps=w._settings_shell_buttons[0].setFocus) as focus:
+            w._show_settings_shell_navigation(True)
+        self.assertTrue(entered)
+        focus.assert_not_called()
+        self.assertIs(w.stackedWidget.currentWidget(), page)
+
+    def test_closing_during_restore_does_not_scroll_model(self):
+        w, page = self.window, self.window.settingInterface
+        w._settings_shell_buttons[-1].click()
+        w._settings_shell_other.click()
+        offset = page._settings_scroll.verticalScrollBar().value()
+        restore = w._show_settings_shell_navigation
+
+        def close_during_restore(show):
+            restore(show)
+            w._closing = True
+
+        try:
+            with patch.object(w, "_show_settings_shell_navigation", side_effect=close_during_restore):
+                self.assertTrue(w.open_tool("model_settings"))
+            self.assertEqual(page._settings_scroll.verticalScrollBar().value(), offset)
+        finally:
+            w._closing = False
+
+    def test_restoring_settings_rail_does_not_change_current_shop_or_reception(self):
+        w, page = self.window, self.window.settingInterface
+        reception = w.native_reception_view
+        reception.current_session_id = "shop-A"
+        page.llm_config_card.model_name_edit.setText("未保存的模型")
+        w._settings_shell_other.click()
+        original_sync = w._sync_shell_navigation
+
+        def shop_changes(*args):
+            original_sync(*args)
+            reception.current_session_id = "shop-B"
+
+        with patch.object(w, "_sync_shell_navigation", side_effect=shop_changes):
+            self.assertTrue(w.open_tool("settings"))
+        self.assertEqual(reception.current_session_id, "shop-B")
+        self.assertEqual(page.llm_config_card.model_name_edit.text(), "未保存的模型")
+        reception.pause_native_auto.assert_not_called()
+        reception.pause_native_scope.assert_not_called()
+
     def test_manual_content_scroll_updates_single_selected_section(self):
         w, page = self.window, self.window.settingInterface
         bar = page._settings_scroll.verticalScrollBar()

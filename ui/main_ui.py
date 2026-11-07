@@ -858,6 +858,7 @@ class MainWindow(FluentWindow):
         self._settings_shell_other = other
         self._settings_shell_back = back
         self._settings_shell_override = False
+        self._settings_shell_intent = 0
         self._settings_shell_current = None
         position = self.hBoxLayout.indexOf(self.navigationInterface)
         self.hBoxLayout.insertWidget(max(0, position), rail)
@@ -867,8 +868,15 @@ class MainWindow(FluentWindow):
     def _show_settings_shell_navigation(self, show_sections):
         if self.stackedWidget.currentWidget() is not getattr(self, "settingInterface", None):
             return
+        self._settings_shell_intent += 1
+        intent = self._settings_shell_intent
+        navigation_sequence = getattr(self, "_navigation_sequence", 0)
         self._settings_shell_override = not bool(show_sections)
         self._sync_shell_navigation()
+        if (self._closing or self._settings_shell_intent != intent
+                or getattr(self, "_navigation_sequence", 0) != navigation_sequence
+                or self.stackedWidget.currentWidget() is not self.settingInterface):
+            return
         if show_sections:
             index = self.settingInterface._settings_nav_group.checkedId()
             if 0 <= index < len(self._settings_shell_buttons):
@@ -1110,6 +1118,7 @@ class MainWindow(FluentWindow):
         }.get(tool)
         if view is None:
             return False
+        navigation_sequence = getattr(self, "_navigation_sequence", 0) + 1
         if tool in {"shop_manager", "ai_management"}:
             current_sid = getattr(reception, "current_session_id", "")
             sid = explicit_manager_sid if tool == "shop_manager" and explicit_manager_sid else current_sid
@@ -1120,6 +1129,23 @@ class MainWindow(FluentWindow):
                 self._shop_manager_navigation_target = None
         else:
             self.switchTo(view)
+        if tool in {"settings", "model_settings"}:
+            # Re-entering the same settings page does not emit currentChanged.
+            # Restore its section rail only for the still-current request;
+            # a synchronous callback may already have chosen another page.
+            if (getattr(self, "_closing", False)
+                    or self._navigation_sequence != navigation_sequence
+                    or self.stackedWidget.currentWidget() is not view):
+                return True
+            if (getattr(self, "_settings_shell_navigation", None) is not None
+                    and getattr(self, "_settings_shell_override", False)):
+                shell_intent = self._settings_shell_intent + 1
+                self._show_settings_shell_navigation(True)
+                if (getattr(self, "_closing", False)
+                        or self._navigation_sequence != navigation_sequence
+                        or self.stackedWidget.currentWidget() is not view
+                        or self._settings_shell_intent != shell_intent):
+                    return True
         if tool == "ai_settings":
             view.select_current_shop()
         if tool == "shop_settings":

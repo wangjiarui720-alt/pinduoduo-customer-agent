@@ -267,9 +267,12 @@ class ReceptionShopManagerUI(QFrame):
         root.addWidget(self.filter_card)
         self.batch_scroll = _HorizontalToolBar()
         batch = self.batch_scroll.row
-        self.select_all_check = QCheckBox("全选当前列表")
+        self.select_all_check = QCheckBox()
+        self.select_all_check.setObjectName("shop-header-select-all")
+        self.select_all_check.setAccessibleName("全选当前列表")
+        self.select_all_check.setToolTip("全选或取消当前筛选列表中的店铺")
+        self.select_all_check.setFixedSize(24, 24)
         self.select_all_check.clicked.connect(self._check_visible)
-        batch.addWidget(self.select_all_check)
         self.add_button = QPushButton("新增")
         self.add_button.setObjectName("shop-add")
         self.add_button.clicked.connect(self._add_shop)
@@ -319,6 +322,14 @@ class ReceptionShopManagerUI(QFrame):
             }
         """)
         self.table.horizontalHeader().setFixedHeight(40)
+        header = self.table.horizontalHeader()
+        self.select_all_check.setParent(header.viewport())
+        self.select_all_check.installEventFilter(self)
+        header.viewport().installEventFilter(self)
+        header.sectionResized.connect(self._position_select_all)
+        header.sectionMoved.connect(self._position_select_all)
+        header.geometriesChanged.connect(self._position_select_all)
+        self.table.horizontalScrollBar().valueChanged.connect(self._position_select_all)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         # Stretch can shrink the name/ID/copy cell to a few pixels on small
         # windows. Preserve its usable width and let the existing table scroll.
@@ -335,6 +346,9 @@ class ReceptionShopManagerUI(QFrame):
         self.table.itemChanged.connect(self._check_changed)
         self.table.cellDoubleClicked.connect(lambda *_: self.open_selected())
         root.addWidget(self.table, 1)
+        QWidget.setTabOrder(self.pause_all_button, self.select_all_check)
+        QWidget.setTabOrder(self.select_all_check, self.table)
+        self.table.installEventFilter(self)
         self.table.viewport().installEventFilter(self)
         self.table.horizontalHeader().sectionResized.connect(self._fit_name_column)
         self.actions_scroll = _HorizontalToolBar()
@@ -404,12 +418,12 @@ class ReceptionShopManagerUI(QFrame):
         for first, second in zip(tab_order, tab_order[1:]):
             QWidget.setTabOrder(first, second)
         if wrap_actions:
-            batch_rows = ([(self.select_all_check, 0), (self.add_button, 0), (self.delete_button, 0)],
+            batch_rows = ([(self.add_button, 0), (self.delete_button, 0)],
                           [(self.start_all_button, 0), (self.pause_all_button, 0)])
             action_rows = ([(self.open_button, 0), (self.login_button, 0), (self.rename_button, 0)],
                            [(self.settings_button, 0), (self.strategy_button, 0)])
         else:
-            batch_rows = ([(self.select_all_check, 0), (self.add_button, 0), (self.delete_button, 0),
+            batch_rows = ([(self.add_button, 0), (self.delete_button, 0),
                            (self.start_all_button, 0), (self.pause_all_button, 0)], [])
             action_rows = ([(self.open_button, 0), (self.login_button, 0), (self.rename_button, 0),
                             (self.settings_button, 0), (self.strategy_button, 0)], [])
@@ -427,7 +441,51 @@ class ReceptionShopManagerUI(QFrame):
     def eventFilter(self, watched, event):
         if watched is self.table.viewport() and event.type() == QEvent.Type.Resize:
             self._fit_name_column()
+        if watched is self.table.horizontalHeader().viewport() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Paint):
+            self._position_select_all()
+        if watched is self.select_all_check and event.type() == QEvent.Type.FocusIn:
+            header = self.table.horizontalHeader()
+            if not header.viewport().rect().contains(self.select_all_check.geometry()):
+                # Scroll only horizontally; selecting row 0 would also move
+                # the merchant's vertically scrolled shop list to the top.
+                bar = self.table.horizontalScrollBar()
+                if self.table.horizontalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerPixel:
+                    bar.setValue(header.sectionPosition(0))
+                else:
+                    target = header.visualIndex(0)
+                    bar.setValue(sum(not header.isSectionHidden(header.logicalIndex(i))
+                                     for i in range(max(0, target))))
+        if watched is self.select_all_check and event.type() == QEvent.Type.KeyPress:
+            # Header viewports can trap Tab inside their child widget. Keep
+            # this control in the same keyboard order as the surrounding UI.
+            if event.key() == Qt.Key.Key_Tab and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+                self.table.setFocus(Qt.FocusReason.TabFocusReason)
+                return True
+            if event.key() == Qt.Key.Key_Backtab and not (event.modifiers() &
+                    (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)):
+                for control in (self.pause_all_button, self.start_all_button, self.delete_button, self.add_button):
+                    if control.isEnabled() and control.isVisible():
+                        control.setFocus(Qt.FocusReason.BacktabFocusReason)
+                        return True
+        if (watched is self.table and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Backtab
+                and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier |
+                                              Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))):
+            index = self.table.currentIndex()
+            if (self.select_all_check.isEnabled() and not self.select_all_check.isHidden()
+                    and (not index.isValid() or (index.row() == 0 and index.column() == 0))):
+                self.select_all_check.setFocus(Qt.FocusReason.BacktabFocusReason)
+                return True
         return super().eventFilter(watched, event)
+
+    def _position_select_all(self, *_):
+        """Keep the single selection control in its scrolling header section."""
+        header = self.table.horizontalHeader()
+        visible = not header.isSectionHidden(0)
+        if self.select_all_check.isHidden() == visible:
+            self.select_all_check.setVisible(visible)
+        if visible:
+            self.select_all_check.move(header.sectionViewportPosition(0) + 8,
+                                       (header.viewport().height() - self.select_all_check.height()) // 2)
 
     def _fit_name_column(self, column=-1, *_):
         if column == 1 or self._disposed or self._updating_table_layout:

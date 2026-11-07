@@ -161,7 +161,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
         for scroll, controls in (
             (self.ui.filter_scroll, (self.ui.platform_filter, self.ui.search_edit,
                                     self.ui.status_filter, self.ui.refresh_button, self.ui.reset_button)),
-            (self.ui.batch_scroll, (self.ui.select_all_check, self.ui.add_button, self.ui.delete_button,
+            (self.ui.batch_scroll, (self.ui.add_button, self.ui.delete_button,
                                    self.ui.start_all_button, self.ui.pause_all_button)),
             (self.ui.actions_scroll, (self.ui.open_button, self.ui.login_button, self.ui.rename_button,
                                      self.ui.settings_button, self.ui.strategy_button)),
@@ -172,6 +172,9 @@ class ReceptionShopManagerTests(unittest.TestCase):
                 rect = control.rect().translated(control.mapTo(scroll.viewport(), QPoint()))
                 self.assertTrue(scroll.viewport().rect().contains(rect), control.text() if hasattr(control, "text") else type(control).__name__)
             self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+        header = self.ui.table.horizontalHeader().viewport()
+        self.assertIs(self.ui.select_all_check.parentWidget(), header)
+        self.assertTrue(header.rect().contains(self.ui.select_all_check.geometry()))
         # The narrow filter now wraps to show the same controls without scrolling.
         self.assertEqual(self.ui.filter_scroll.horizontalScrollBar().maximum(), 0)
         self.assertEqual(self.ui._selected_sid(), self.a["session_id"])

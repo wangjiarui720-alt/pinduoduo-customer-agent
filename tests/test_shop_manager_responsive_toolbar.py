@@ -88,16 +88,23 @@ class ShopManagerResponsiveToolbarTests(unittest.TestCase):
         ui = self.ui
         ui.resize(400, 700)
         QTest.qWait(100)
-        for scroll, controls in ((ui.batch_scroll, (ui.select_all_check, ui.add_button, ui.delete_button,
+        for scroll, controls in ((ui.batch_scroll, (ui.add_button, ui.delete_button,
                                                     ui.start_all_button, ui.pause_all_button)),
                                  (ui.actions_scroll, (ui.open_button, ui.login_button, ui.rename_button,
                                                       ui.settings_button, ui.strategy_button))):
             self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
             for widget in controls:
                 self.assert_visible_in(scroll, widget)
+        header = ui.table.horizontalHeader().viewport()
+        self.assertIs(ui.select_all_check.parentWidget(), header)
+        self.assertTrue(header.rect().contains(ui.select_all_check.geometry()))
         ui.resize(400, 525)
         QTest.qWait(100)
-        self.assertGreater(ui.batch_scroll.horizontalScrollBar().maximum(), 0)
+        # Moving select-all into the table header can make the remaining
+        # toolbar fit. If it does, each action must be visible without scroll.
+        if ui.batch_scroll.horizontalScrollBar().maximum() == 0:
+            for widget in (ui.add_button, ui.delete_button, ui.start_all_button, ui.pause_all_button):
+                self.assert_visible_in(ui.batch_scroll, widget)
         ui.batch_scroll.horizontalScrollBar().setValue(0)
         # The fake host has no fleet, so enable this visual control solely to
         # exercise the keyboard route without invoking its action.
