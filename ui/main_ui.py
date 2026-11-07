@@ -154,7 +154,7 @@ class VutideTitleBar(FluentTitleBar):
         logo = QLabel(brand)
         self._brand_logo = logo
         logo.setFixedHeight(36)
-        pm = QPixmap(str(Path(__file__).resolve().parents[1] / "icon" / "onedesk_logo.png"))
+        pm = QPixmap(str(Path(__file__).resolve().parents[1] / "icon" / "vutide_brand_long.png"))
         self._brand_logo_pixmaps = {height: pm.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation)
                                     for height in (24, 36)}
         logo.setPixmap(self._brand_logo_pixmaps[36])
@@ -480,7 +480,7 @@ class MainWindow(FluentWindow):
         self.widgetLayout.setContentsMargins(0, 0, 0, 0)
         t = time.perf_counter()
         self.setWindowTitle('Vutide Agent')
-        self.setWindowIcon(QIcon("icon/onedesk_icons/app_logo.png"))
+        self.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "icon" / "vutide_customer_service.ico")))
         # 定期给 Chromium 后台小窗口加 Tool 样式（暂时关闭，导致启动崩溃）
         # self._fix_tool_timer = QTimer(self)
         # self._fix_tool_timer.timeout.connect(self._hide_aux_windows)
