@@ -11,6 +11,7 @@
 from __future__ import annotations
 import os
 import time
+from PyQt6 import sip
 from collections import OrderedDict
 from weakref import WeakSet
 from typing import TYPE_CHECKING, Any, Optional, List, Dict
@@ -2701,17 +2702,70 @@ class KnowledgeUI(QWidget):
             self._show_message("warning", "请先选择店铺")
             return
 
-        shop_identity = self._verified_shop_identity(self.current_shop_id)
+        target_shop_id = self.current_shop_id
+        view_epoch = self._shop_view_epoch
+        try:
+            shop_identity = self._verified_shop_identity(target_shop_id)
+        except Exception:
+            shop_identity = None
+        if sip.isdeleted(self):
+            return
         if shop_identity is None:
             self._show_message("warning", "店铺身份无法确认，请刷新后重试。")
             return
 
         # 获取当前选中的店铺
-        shop_to_sync = self._get_shop_by_id(self.current_shop_id)
-        if (not shop_to_sync or (shop_to_sync.channel_id, shop_to_sync.shop_id) != shop_identity
-                or self._verified_shop_identity(self.current_shop_id) != shop_identity):
-            self._show_message("error", "无法获取店铺信息")
+        try:
+            shop_to_sync = self._get_shop_by_id(target_shop_id)
+        except Exception:
+            if not sip.isdeleted(self):
+                self._show_message("warning", "店铺或账号无法读取，本次未启动同步。")
             return
+        if sip.isdeleted(self):
+            return
+        try:
+            initial_valid = (shop_to_sync and self.current_shop_id == target_shop_id
+                             and self._shop_view_epoch == view_epoch
+                             and (shop_to_sync.channel_id, shop_to_sync.shop_id) == shop_identity
+                             and self._verified_shop_identity(target_shop_id) == shop_identity
+                             and not sip.isdeleted(self) and self.current_shop_id == target_shop_id
+                             and self._shop_view_epoch == view_epoch)
+        except Exception:
+            initial_valid = False
+        if not initial_valid:
+            if not sip.isdeleted(self):
+                self._show_message("error", "无法获取店铺信息，本次未启动同步。")
+            return
+        account_binding = self._sync_account_binding(shop_to_sync)
+        if sip.isdeleted(self):
+            return
+        if self.current_shop_id != target_shop_id or self._shop_view_epoch != view_epoch:
+            self._show_message("warning", "店铺已变化，本次未启动同步。")
+            return
+        if account_binding is None:
+            self._show_message("warning", "店铺账号无法核对，本次未启动同步。")
+            return
+
+        def choice_is_current():
+            if (sip.isdeleted(self) or self.current_shop_id != target_shop_id
+                    or self._shop_view_epoch != view_epoch):
+                return False
+            try:
+                if self._verified_shop_identity(target_shop_id) != shop_identity:
+                    return False
+                current = self._get_shop_by_id(target_shop_id)
+                if (current is None or getattr(current, 'id', None) != target_shop_id
+                        or (getattr(current, 'channel_id', None), getattr(current, 'shop_id', None)) != shop_identity
+                        or self._sync_account_binding(current) != account_binding
+                        or self._sync_account_binding(shop_to_sync) != account_binding
+                        or sip.isdeleted(self)):
+                    return False
+                return (self.current_shop_id == target_shop_id and self._shop_view_epoch == view_epoch
+                        and self._verified_shop_identity(target_shop_id) == shop_identity
+                        and not sip.isdeleted(self) and self.current_shop_id == target_shop_id
+                        and self._shop_view_epoch == view_epoch)
+            except Exception:
+                return False
 
         # 弹出选择同步模式对话框
         dialog = QDialog(self)
@@ -2729,9 +2783,19 @@ class KnowledgeUI(QWidget):
         layout.addWidget(incremental_btn)
         layout.addWidget(full_btn)
 
+        attempted = False
+
         def start_sync(is_full):
+            nonlocal attempted
+            if attempted:
+                return
+            attempted = True
             dialog.close()
-            self._start_sync(shop_to_sync, is_full)
+            if not choice_is_current():
+                if not sip.isdeleted(self):
+                    self._show_message("warning", "店铺或账号已变化，或无法核对；本次未启动同步。")
+                return
+            self._start_sync(shop_to_sync, is_full, choice_guard=choice_is_current)
 
         incremental_btn.clicked.connect(lambda: start_sync(False))
         full_btn.clicked.connect(lambda: start_sync(True))
@@ -2748,11 +2812,26 @@ class KnowledgeUI(QWidget):
             stmt = select(Shop).where(Shop.id == shop_id).options(joinedload(Shop.accounts))
             return session.scalar(stmt)
 
-    def _start_sync(self, shop: Shop, is_full_sync: bool):
+    @staticmethod
+    def _sync_account_binding(shop):
+        """Capture only the first account used by the existing sync worker."""
+        try:
+            accounts = shop.accounts
+            if not accounts:
+                return (None, None)
+            account = accounts[0]
+            return (getattr(account, 'id', None), account.user_id)
+        except Exception:
+            return None
+
+    def _start_sync(self, shop: Shop, is_full_sync: bool, *, choice_guard=None):
         """开始同步"""
         identity = (getattr(shop, 'channel_id', None), getattr(shop, 'shop_id', None))
-        if self._verified_shop_identity(getattr(shop, 'id', None)) != identity:
-            self._show_message("warning", "店铺身份已变化或无法确认，本次未启动同步。")
+        if ((choice_guard is not None and not choice_guard())
+                or self._verified_shop_identity(getattr(shop, 'id', None)) != identity
+                or (choice_guard is not None and not choice_guard())):
+            if not sip.isdeleted(self):
+                self._show_message("warning", "店铺身份已变化或无法确认，本次未启动同步。")
             return
         # 获取pdd shop_id和user_id
         pdd_shop_id = shop.shop_id
@@ -2775,7 +2854,8 @@ class KnowledgeUI(QWidget):
         self.sync_btn.setEnabled(False)
 
         # 创建工作线程
-        self._sync_worker = SyncWorker(
+        previous_worker = getattr(self, '_sync_worker', None)
+        worker = SyncWorker(
             shop_db_id=shop.id,
             pdd_shop_id=pdd_shop_id,
             user_id=user_id,
@@ -2783,6 +2863,14 @@ class KnowledgeUI(QWidget):
             product_sync=self.product_sync,
             parent=self,
         )
+        if choice_guard is not None and (sip.isdeleted(self)
+                                         or getattr(self, '_sync_worker', None) is not previous_worker):
+            try:
+                worker.deleteLater()
+            except RuntimeError:
+                pass
+            return
+        self._sync_worker = worker
 
         # 连接信号
         def on_progress(current: int, total: int, success: int, current_name: str, phase: str):
@@ -2824,9 +2912,24 @@ class KnowledgeUI(QWidget):
                 msg = f"店铺 «{origin_name}» 的同步已结束：报告成功 {success}、失败 {failed}，请核对商品知识。"
                 self._show_message("warning" if failed else "info", msg)
 
-        self._sync_worker.progress_updated.connect(on_progress)
-        self._sync_worker.sync_finished.connect(on_finished)
-        self._sync_worker.start()
+        worker.progress_updated.connect(on_progress)
+        worker.sync_finished.connect(on_finished)
+        if choice_guard is not None and (not choice_guard() or self._sync_worker is not worker):
+            # The worker was constructed but never started. Release only this
+            # worker; a nested callback may already own a different one.
+            try:
+                worker.deleteLater()
+            except RuntimeError:
+                pass
+            if not sip.isdeleted(self) and self._sync_worker is worker:
+                del self._sync_worker
+                self.progress_bar.setVisible(False)
+                self.progress_label.setVisible(False)
+                self.cancel_sync_btn.setVisible(False)
+                self.sync_btn.setEnabled(True)
+                self._show_message("warning", "店铺或账号已变化，或无法核对；本次未启动同步。")
+            return
+        worker.start()
 
     def _on_cancel_sync(self):
         """取消同步"""

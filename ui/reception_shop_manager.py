@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from weakref import ref
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal, QSize, QItemSelectionModel
 from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
@@ -1078,12 +1079,18 @@ class ReceptionShopManagerUI(QFrame):
         item = self.table.item(row, 0)
         return item is not None and item.data(Qt.ItemDataRole.UserRole) == sid
 
+    def _status_refresh_current(self, epoch):
+        """A nested read may close the page or start a newer refresh."""
+        return (not sip.isdeleted(self) and not sip.isdeleted(self.table)
+                and not sip.isdeleted(self.status_label) and not self._disposed
+                and epoch == self._status_refresh_epoch)
+
     def _row_controls(self, row, sid):
         epoch = self._status_refresh_epoch
-        if self._disposed or not self._row_is_current(row, sid):
+        if not self._status_refresh_current(epoch) or not self._row_is_current(row, sid):
             return
         session = self.registry.get(sid)
-        if (epoch != self._status_refresh_epoch or self._disposed
+        if (not self._status_refresh_current(epoch)
                 or not self._row_is_current(row, sid)):
             return
         if session is None:
@@ -1091,14 +1098,16 @@ class ReceptionShopManagerUI(QFrame):
             # Keep the remaining snapshot readable; do not bind stale actions.
             for column in (1, 3, 4, 5, 6, 7):
                 self.table.removeCellWidget(row, column)
-                if (epoch != self._status_refresh_epoch or self._disposed
+                if (not self._status_refresh_current(epoch)
                         or not self._row_is_current(row, sid)):
                     return
             return
         fleet = getattr(self.native_reception, "fleet", None)
         state = fleet.store_metadata(sid) if fleet is not None else {}
+        if not self._status_refresh_current(epoch) or not self._row_is_current(row, sid):
+            return
         status_verified = self._wide_status_matches(sid, session, state)
-        if (epoch != self._status_refresh_epoch or self._disposed
+        if (not self._status_refresh_current(epoch)
                 or not self._row_is_current(row, sid)):
             return
         # Platform column: icon + platform name side by side
@@ -1140,7 +1149,7 @@ class ReceptionShopManagerUI(QFrame):
         status.setVisible(not self._compact_mode)
         name_box._wide_status_verified = status_verified
         self.table.setCellWidget(row, 1, name_box)
-        if (epoch != self._status_refresh_epoch or self._disposed
+        if (not self._status_refresh_current(epoch)
                 or not self._row_is_current(row, sid)):
             return
         for col, policy, checked in ((3, "auto", state.get("desired", state.get("enabled")) is True),
@@ -1157,7 +1166,7 @@ class ReceptionShopManagerUI(QFrame):
             switch_layout.setContentsMargins(8, 0, 8, 0)
             switch_layout.addWidget(check, 0, Qt.AlignmentFlag.AlignCenter)
             self.table.setCellWidget(row, col, box)
-            if (epoch != self._status_refresh_epoch or self._disposed
+            if (not self._status_refresh_current(epoch)
                     or not self._row_is_current(row, sid)):
                 return
         # This is a navigation entry, not evidence of a saved strategy.
@@ -1178,7 +1187,7 @@ class ReceptionShopManagerUI(QFrame):
         strategy_layout.setContentsMargins(0, 4, 0, 4)
         strategy_layout.addWidget(strategy, 0, Qt.AlignmentFlag.AlignCenter)
         self.table.setCellWidget(row, 4, strategy_box)
-        if (epoch != self._status_refresh_epoch or self._disposed
+        if (not self._status_refresh_current(epoch)
                 or not self._row_is_current(row, sid)):
             return
         # Login evidence is independent of the auto-reception running switch.
@@ -1204,7 +1213,7 @@ class ReceptionShopManagerUI(QFrame):
         status_layout.addWidget(status_text)
         status_layout.addStretch(1)
         self.table.setCellWidget(row, 6, status_box)
-        if (epoch != self._status_refresh_epoch or self._disposed
+        if (not self._status_refresh_current(epoch)
                 or not self._row_is_current(row, sid)):
             return
         actions = QWidget()
@@ -1226,7 +1235,7 @@ class ReceptionShopManagerUI(QFrame):
             button.clicked.connect(lambda _=False, sid=sid, key=key: self._select_and_act(sid, key))
             layout.addWidget(button)
         self.table.setCellWidget(row, 7, actions)
-        if (epoch != self._status_refresh_epoch or self._disposed
+        if (not self._status_refresh_current(epoch)
                 or not self._row_is_current(row, sid)):
             return
         self._build_compact_row(row, name_box, name_layout, session, state, account_status)
@@ -1351,7 +1360,7 @@ class ReceptionShopManagerUI(QFrame):
             self.refresh_sessions()
 
     def refresh_sessions(self, *_):
-        if self._disposed:
+        if sip.isdeleted(self) or self._disposed:
             return
         self._status_refresh_epoch += 1
         epoch = self._status_refresh_epoch
@@ -1362,15 +1371,21 @@ class ReceptionShopManagerUI(QFrame):
         rebuilt = False
         try:
             sessions = self.registry.list_sessions()
+            if not self._status_refresh_current(epoch):
+                return
             self._directory_error = False
             try:
                 from core.reception_shop_directory import ReceptionShopDirectory
                 self._local_ids = ReceptionShopDirectory(self.registry).synchronize(sessions) if self._available() else {}
             except Exception:
+                if not self._status_refresh_current(epoch):
+                    return
                 # An unavailable numbering sidecar must not disable reception
                 # or hide stores. Never substitute official IDs or rebuild it.
                 self._local_ids = {}
                 self._directory_error = True
+            if not self._status_refresh_current(epoch):
+                return
             self._checked_sessions.intersection_update(s["session_id"] for s in sessions)
             query = self.search_edit.text().strip().casefold()
             platform = self.platform_filter.currentData()
@@ -1382,7 +1397,7 @@ class ReceptionShopManagerUI(QFrame):
                                 or query == str(self._local_ids.get(session["session_id"], "")))]
             bindings = {session['session_id']: self._compact_binding(session) for session in visible_sessions}
             rows = [self._row(session) for session in visible_sessions]
-            if epoch != self._status_refresh_epoch or self._disposed:
+            if not self._status_refresh_current(epoch):
                 return
             snapshot = (tuple(rows), tuple(bindings.items()))
             self._status_bindings = bindings
@@ -1405,7 +1420,7 @@ class ReceptionShopManagerUI(QFrame):
                                 item.setCheckState(Qt.CheckState.Checked if row[0] in self._checked_sessions else Qt.CheckState.Unchecked)
                             self.table.setItem(row_index, column, item)
                         self._row_controls(row_index, row[0])
-                        if epoch != self._status_refresh_epoch or self._disposed:
+                        if not self._status_refresh_current(epoch):
                             return
                         if row[0] == selected:
                             self.table.selectRow(row_index)
@@ -1415,7 +1430,8 @@ class ReceptionShopManagerUI(QFrame):
                     self.table.horizontalScrollBar().setValue(horizontal)
                     rebuilt = True
                 finally:
-                    self.table.blockSignals(False)
+                    if not sip.isdeleted(self.table):
+                        self.table.blockSignals(False)
             if not rebuilt and not was_read_failed:
                 # A transient second read must not make an unchanged row stay
                 # unknown forever. Recheck only unknown rows; keep existing
@@ -1429,7 +1445,7 @@ class ReceptionShopManagerUI(QFrame):
                     box = self.table.cellWidget(row, 1)
                     if box is None:
                         session = self.registry.get(sid)
-                        if (epoch != self._status_refresh_epoch or self._disposed
+                        if (not self._status_refresh_current(epoch)
                                 or not self._row_is_current(row, sid)):
                             return
                         if session is not None:
@@ -1441,10 +1457,10 @@ class ReceptionShopManagerUI(QFrame):
                             verified = self._wide_status_matches(sid, session, state)
                         except Exception:
                             verified = False
-                        if epoch != self._status_refresh_epoch or self._disposed:
+                        if not self._status_refresh_current(epoch):
                             return
                         box._wide_status_verified = verified
-                    if epoch != self._status_refresh_epoch or self._disposed:
+                    if not self._status_refresh_current(epoch):
                         return
             self._read_failed = False
             self.status_label.setText(f"共 {len(sessions)} 个店铺，当前显示 {len(rows)} 个。AI 偏好不代表自动回复已启用。")
@@ -1452,7 +1468,7 @@ class ReceptionShopManagerUI(QFrame):
             if fleet is not None:
                 try:
                     report = fleet.metadata()
-                    if epoch != self._status_refresh_epoch or self._disposed:
+                    if not self._status_refresh_current(epoch):
                         return
                     if type(report) is not dict:
                         raise ValueError("invalid_fleet_metadata")
@@ -1473,6 +1489,8 @@ class ReceptionShopManagerUI(QFrame):
                     self.status_label.setText(f"共 {len(sessions)} 个店铺 · {ready_text} · "
                         f"{source_text} · {preparing_text}。就绪不代表消息接收或回复送达。")
                 except Exception:
+                    if not self._status_refresh_current(epoch):
+                        return
                     # Preserve the existing conservative disable behavior;
                     # distinguish summary failure from a failed store read.
                     self._read_failed = True
@@ -1486,15 +1504,21 @@ class ReceptionShopManagerUI(QFrame):
                         item = self.table.item(row, 0)
                         if item is not None:
                             self._row_controls(row, item.data(Qt.ItemDataRole.UserRole))
+                            if not self._status_refresh_current(epoch):
+                                return
             if self._directory_error and not self._read_failed:
                 self.status_label.setText("店铺列表已保留。本地编号暂不可用，请保留编号文件并检查；现有接待和官方店铺关联不受影响。")
         except Exception:
+            if not self._status_refresh_current(epoch):
+                return
             self._read_failed = True
             # A failure can occur after some rows were already replaced. The
             # old snapshot no longer describes the table; force a complete
             # rebuild when the data source recovers.
             self._row_snapshot = None
             self.status_label.setText("店铺列表读取失败，显示可能不完整，操作已禁用，请刷新重试。")
+        if not self._status_refresh_current(epoch):
+            return
         notice = self._login_navigation_notice
         if notice is not None and not self._read_failed and not self._directory_error:
             if self._selected_sid() == notice[0]:
