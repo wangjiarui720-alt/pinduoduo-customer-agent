@@ -3904,8 +3904,93 @@ class NativeReceptionUI(QFrame):
         self._auto_filter_done = True
         self.refresh_sessions()
 
+    def _park_shop_card_focus(self, sessions, scope, revision):
+        """Park only a card action's focus while its row is rebuilt."""
+        app = QApplication.instance()
+        focused = app.focusWidget() if app is not None else None
+        if (not isinstance(focused, QPushButton)
+                or focused.objectName() != "receptionCardState"):
+            return None
+        for row in range(self.shop_list.count()):
+            item = self.shop_list.item(row)
+            card = self.shop_list.itemWidget(item)
+            if card is None or not card.isAncestorOf(focused):
+                continue
+            sid = item.data(Qt.ItemDataRole.UserRole)
+            session = next((s for s in sessions if s.get("session_id") == sid), None)
+            binding = self._shop_card_binding(session)
+            if binding is None:
+                return None
+            guard = {"sid": sid, "binding": binding, "scope": scope,
+                     "revision": revision, "selected": self.current_session_id,
+                     "menu_epoch": self._shop_card_menu_epoch,
+                     "identity_epoch": self._identity_epochs.get(sid, 0), "changes": 0}
+
+            def changed(old, new):
+                guard["changes"] += 1
+                if guard["changes"] == 1:
+                    guard["first_change"] = (old, new)
+
+            guard["changed"] = changed
+            app.focusChanged.connect(changed)
+            try:
+                self.shop_list.setFocus(Qt.FocusReason.OtherFocusReason)
+            except Exception:
+                app.focusChanged.disconnect(changed)
+                raise
+            guard["parked_changes"] = guard["changes"]
+            if (guard["changes"] != 1 or guard.get("first_change") != (focused, self.shop_list)
+                    or app.focusWidget() is not self.shop_list):
+                app.focusChanged.disconnect(changed)
+                return None
+            return guard
+        return None
+
+    def _finish_shop_card_focus(self, guard):
+        if guard is None:
+            return
+        app = QApplication.instance()
+        try:
+            def still_current():
+                return not (app is None or app.focusWidget() is not self.shop_list
+                    or guard["changes"] != guard["parked_changes"]
+                    or guard["revision"] != self._shop_focus_refresh_revision
+                    or self._disposed or self._shop_list_read_failed
+                    or self.current_session_id != guard["selected"]
+                    or self._shop_card_menu_epoch != guard["menu_epoch"]
+                    or self._identity_epochs.get(guard["sid"], 0) != guard["identity_epoch"]
+                    or guard["sid"] in self._deleting_sessions
+                    or (self.platform_filter.currentData(), self.search.text(),
+                        self.session_filter.tabData(self.session_filter.currentIndex())) != guard["scope"])
+
+            if not still_current():
+                return
+            record = self.registry.get(guard["sid"])
+            if self._shop_card_binding(record) != guard["binding"] or not still_current():
+                return
+            for row in range(self.shop_list.count()):
+                item = self.shop_list.item(row)
+                if item.data(Qt.ItemDataRole.UserRole) != guard["sid"]:
+                    continue
+                card = self.shop_list.itemWidget(item)
+                button = card.findChild(QPushButton, "receptionCardState") if card else None
+                if button is not None and button.isVisible() and button.isEnabled():
+                    button.setFocus(Qt.FocusReason.OtherFocusReason)
+                return
+        except Exception:
+            return
+        finally:
+            if app is not None:
+                try:
+                    app.focusChanged.disconnect(guard["changed"])
+                except (RuntimeError, TypeError):
+                    pass
+
     def refresh_sessions(self, *_):
         # Background page events must not move the operator's shop list.
+        self._shop_focus_refresh_revision = getattr(self, "_shop_focus_refresh_revision", 0) + 1
+        revision = self._shop_focus_refresh_revision
+        focus_guard = None
         scroll = self.shop_list.verticalScrollBar().value()
         scope = None
         try:
@@ -3939,6 +4024,20 @@ class NativeReceptionUI(QFrame):
                         self.session_filter.setCurrentIndex(target_index)
                     self._auto_filter_done = True
             active_filter = self.session_filter.tabData(self.session_filter.currentIndex()) or "all"
+            focus_scope = (self.platform_filter.currentData(), self.search.text(),
+                           self.session_filter.tabData(self.session_filter.currentIndex()))
+            scroll_before_parking = self.shop_list.verticalScrollBar().value()
+            focus_guard = self._park_shop_card_focus(sessions, focus_scope, revision)
+            scroll_after_parking = self.shop_list.verticalScrollBar().value()
+            if scroll_after_parking != scroll_before_parking:
+                # A synchronous focus handler may have moved the list. Do not
+                # replace that newer position with the entry-time snapshot.
+                scroll = scroll_after_parking
+            if (revision != self._shop_focus_refresh_revision
+                    or focus_scope != (self.platform_filter.currentData(), self.search.text(),
+                        self.session_filter.tabData(self.session_filter.currentIndex()))):
+                self._finish_shop_card_focus(focus_guard)
+                return
             self.shop_list.blockSignals(True)
             self.shop_list.clear()
             # 按平台分组，参照 OneDesk：抖音飞鸽 / 拼多多
@@ -4139,7 +4238,10 @@ class NativeReceptionUI(QFrame):
                 self._shop_list_failed_scroll = (scope, scroll)
             self._set_shop_list_read_failed(True)
             self.status.setText("店铺列表暂不可用，当前平台页面保持打开")
-        self._sync_workspace_title()
+        try:
+            self._sync_workspace_title()
+        finally:
+            self._finish_shop_card_focus(focus_guard)
 
     def _set_shop_list_read_failed(self, failed):
         """A partially rebuilt sidebar must not look complete or be actionable."""

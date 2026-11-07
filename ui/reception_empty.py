@@ -1,6 +1,6 @@
 """Visual-only empty state for the platform reception workspace."""
 from PyQt6.QtCore import Qt, QRectF
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen
+from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 
@@ -19,6 +19,19 @@ class _ReceptionDiagram(QWidget):
         return ((QRectF(x, 20, 76, 26), "AI 匹配", "#4675EE"),
                 (QRectF(x, 116, 76, 26), "知识库", "#9370E7"))
 
+    def _consultation_cards(self):
+        """Only draw the extra illustration when enough space is available."""
+        w = self.width()
+        if w < 380:
+            return ()
+        cx = w / 2
+        if w < 520:
+            return ((QRectF(max(8, cx - 210), 64, 74, 34), "抖音", "#2864E8"),
+                    (QRectF(min(w - 82, cx + 130), 64, 74, 34), "拼多多", "#E84D5D"))
+        return ((QRectF(cx - 240, 18, 125, 36), "抖音 · 咨询", "#2864E8"),
+                (QRectF(cx + 140, 63, 98, 36), "拼多多 · 咨询", "#E84D5D"),
+                (QRectF(cx - 225, 115, 110, 36), "商品咨询", "#3BA67B"))
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -28,8 +41,11 @@ class _ReceptionDiagram(QWidget):
         painter.setPen(pen)
         painter.drawArc(QRectF(max(12, cx - 200), 25, min(400, w - 24), 108), 8 * 16, 164 * 16)
         painter.drawArc(QRectF(max(12, cx - 200), 42, min(400, w - 24), 105), 190 * 16, 150 * 16)
-        painter.setPen(QPen(QColor("#D8D4F7"), 1.5, Qt.PenStyle.DashLine))
-        painter.drawArc(QRectF(max(12, cx - 180), 35, min(360, w - 24), 95), 205 * 16, 120 * 16)
+        painter.setPen(QPen(QColor("#D5EAE5"), 1.5, Qt.PenStyle.DashLine))
+        path = QPainterPath()
+        path.moveTo(max(12, cx - 192), 133)
+        path.cubicTo(cx - 60, 160, cx + 48, 8, min(w - 12, cx + 192), 25)
+        painter.drawPath(path)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#D9E4FF"))
         painter.drawEllipse(QRectF(cx - 65, 14, 130, 130))
@@ -42,13 +58,11 @@ class _ReceptionDiagram(QWidget):
         font.setPixelSize(13); font.setBold(False); painter.setFont(font)
         painter.setPen(QColor("#536B89"))
         painter.drawText(QRectF(cx - 46, 80, 92, 25), Qt.AlignmentFlag.AlignCenter, "客服工作台")
-        if w >= 380:
-            for x, label, color in ((max(8, cx - 210), "抖音", "#2864E8"),
-                                    (min(w - 82, cx + 130), "拼多多", "#E84D5D")):
-                painter.setBrush(QColor("#FFFFFF")); painter.setPen(QPen(QColor("#DCE5FA"), 1))
-                painter.drawRoundedRect(QRectF(x, 64, 74, 34), 8, 8)
-                painter.setPen(QColor(color)); painter.drawText(QRectF(x, 64, 74, 34), Qt.AlignmentFlag.AlignCenter, label)
         font.setPixelSize(12); font.setBold(False); painter.setFont(font)
+        for rect, label, color in self._consultation_cards():
+            painter.setBrush(QColor("#FFFFFF")); painter.setPen(QPen(QColor("#DCE5FA"), 1))
+            painter.drawRoundedRect(rect, 8, 8)
+            painter.setPen(QColor(color)); painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
         for rect, label, color in self._decorative_pills():
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(color))

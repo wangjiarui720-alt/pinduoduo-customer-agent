@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt6.QtCore import QRectF
 from PyQt6.QtWidgets import QApplication, QLabel
-from ui.reception_empty import ReceptionEmptyPage
+from ui.reception_empty import ReceptionEmptyPage, _ReceptionDiagram
 
 
 class ReceptionEmptyDiagramTests(unittest.TestCase):
@@ -46,6 +46,23 @@ class ReceptionEmptyDiagramTests(unittest.TestCase):
                 self.assertTrue(page.add_button.isVisible())
         page.add_button.click()
         action.assert_called_once_with(False)
+
+    def test_consultation_cards_fit_and_do_not_cover_hub_or_pills(self):
+        diagram = _ReceptionDiagram()
+        self.addCleanup(diagram.close)
+        for width, count in ((200, 0), (320, 0), (380, 2), (519, 2), (520, 3), (850, 3)):
+            with self.subTest(width=width):
+                diagram.resize(width, 164)
+                cards = diagram._consultation_cards()
+                self.assertEqual(len(cards), count)
+                hub = QRectF(width / 2 - 65, 14, 130, 130)
+                self.assertEqual(len({label for _, label, _ in cards}), count)
+                for i, (rect, _label, _color) in enumerate(cards):
+                    self.assertTrue(QRectF(diagram.rect()).contains(rect))
+                    self.assertFalse(rect.intersects(hub))
+                    self.assertFalse(any(rect.intersects(other[0]) for other in cards[i + 1:]))
+                    self.assertFalse(any(rect.intersects(pill[0]) for pill in diagram._decorative_pills()))
+                self.assertIn('不表示接待状态', diagram.accessibleName())
 
 
 if __name__ == '__main__':
