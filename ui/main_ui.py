@@ -289,6 +289,14 @@ class VutideTitleBar(FluentTitleBar):
         user_layout.addWidget(user_name)
         self.hBoxLayout.insertWidget(2, user_widget, 0, Qt.AlignmentFlag.AlignVCenter)
 
+    def set_user_status(self, text):
+        """Membership panel label (quota snapshot summary or 本地模式)."""
+        try:
+            self._user_name.setText(str(text))
+            self._user_widget.setToolTip("会员额度状态：" + str(text))
+        except Exception:
+            pass
+
         self.setStyleSheet("""
             VutideTitleBar#main-shell-titlebar { background: #FFFFFF; border-bottom: 1px solid #E2E7EF; }
             QWidget#main-shell-brand { background: transparent; }

@@ -127,6 +127,26 @@ def main(*, store_runtime_factory=None):
     logger.info(f"  MainWindow 实例化耗时: {time.perf_counter() - t_window:.2f}s")
     logger.info(f"窗口创建与显示总耗时: {time.perf_counter() - t0:.2f}s")
 
+    # Membership login + title-bar quota panel. Skippable during rollout
+    # (VUTIDE_MEMBERSHIP_ENFORCE=0); failures never block startup.
+    try:
+        from ui.membership_login import ensure_membership_login
+        if ensure_membership_login(window):
+            from core.quota_client import quota_client
+            window.titleBar.set_user_status(quota_client().status_text())
+
+            def _refresh_membership_status():
+                try:
+                    window.titleBar.set_user_status(quota_client().status_text())
+                except Exception:
+                    pass
+            from PyQt5.QtCore import QTimer
+            quota_timer = QTimer(window)
+            quota_timer.timeout.connect(_refresh_membership_status)
+            quota_timer.start(60_000)
+    except Exception as membership_error:
+        logger.warning("membership panel unavailable: %s", membership_error)
+
     # 将窗口设为应用级别的变量，防止被垃圾回收
     app.main_window = window
 

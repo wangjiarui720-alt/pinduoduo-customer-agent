@@ -1442,6 +1442,19 @@ class ReceptionAutoReply:
     async def _await(value):
         return await value if inspect.isawaitable(value) else value
 
+    @staticmethod
+    def _quota_block_reason():
+        # Membership quota guard: the local cached snapshot decides so the
+        # reply worker never waits on the network. Any membership problem is
+        # non-fatal for reception (fails open only in local/skip-login mode).
+        try:
+            from core.quota_client import quota_client
+            if quota_client().can_generate():
+                return None
+            return "quota_exhausted"
+        except Exception:
+            return None
+
     async def prepare(self, job):
         """Worker-safe AI/JEV only. Never calls a UI or send adapter."""
         with self._lock:
@@ -1456,6 +1469,14 @@ class ReceptionAutoReply:
                 advanced = self._advance_job(job, "CANCELLED", expected=("GENERATING",), release=True)
                 self._release(job)
                 return PreparedReply(job, "", "CANCELLED", reason=reason if advanced else "ledger_ownership_lost")
+            quota_reason = self._quota_block_reason()
+            if quota_reason:
+                # Membership quota exhausted (or entitlement unverifiable):
+                # cancel before any generation; the buyer message stays queued
+                # for manual handling and the fleet label explains why.
+                advanced = self._advance_job(job, "CANCELLED", expected=("GENERATING",), release=True)
+                self._release(job)
+                return PreparedReply(job, "", "CANCELLED", reason=quota_reason if advanced else "ledger_ownership_lost")
             self._preparing.add(job.job_id)
         text, available, allowed, reason, summary = "", False, False, "jev_unavailable", ""
         supplied_reason = None
@@ -1695,6 +1716,15 @@ class ReceptionAutoReply:
                         and result.reservation_id == reservation.reservation_id and result.side_effect_started is False)
             status = "SENT" if confirmed else "CANCELLED" if not_sent else "SENT_UNVERIFIED"
             reason = "platform_confirmed" if confirmed else "adapter_cancelled_before_side_effect" if not_sent else "delivery_unverified_no_retry"
+            if confirmed:
+                # Membership metering: only platform-confirmed sends count.
+                # Idempotent by job.message_key; offline reports queue and
+                # replay, so a lost network never overcharges or undercounts.
+                try:
+                    from core.quota_client import quota_client
+                    quota_client().report_usage(job.message_key, 1)
+                except Exception:
+                    pass
             try:
                 advanced = self._ledger.complete_owned_store(job.message_key, job.job_id, reservation.reservation_id,
                                                              job.snapshot.platform, job.snapshot.shop_id, status)

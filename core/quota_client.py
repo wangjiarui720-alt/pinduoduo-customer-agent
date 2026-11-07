@@ -1,0 +1,278 @@
+"""Membership quota client: local cache + guard decision + usage outbox.
+
+Talks to the Vutide membership server (FastAPI). Design points:
+- The guard decision is local-first: a cached snapshot answers instantly in
+  the reply worker; the server is authoritative on report.
+- Offline tolerance: a snapshot synced within GRACE_SECONDS keeps gating
+  (stale-but-trusted); older than that and refresh failures pause generation.
+- Usage reports are idempotent by client_message_id; failures queue in an
+  outbox file and replay on the next successful sync (server dedupes).
+- Every public call is exception-safe: membership problems must never crash
+  reception; callers treat None as "not limited" only when the account is
+  in local mode (skip login), otherwise stale-expired means blocked.
+"""
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+try:
+    import httpx
+except ImportError:  # pragma: no cover - httpx ships with the app
+    httpx = None
+
+_DEFAULT_BASE = "https://pdd-appeal.com/vutide-api"
+_CREDENTIALS = Path("runtime/membership_credentials.json")
+_OUTBOX = Path("runtime/usage_outbox.jsonl")
+_GRACE_SECONDS = 2 * 3600.0
+_REQUEST_TIMEOUT = 8.0
+
+
+def _base_url():
+    return os.environ.get("VUTIDE_API_BASE", _DEFAULT_BASE).rstrip("/")
+
+
+def _enforce_membership():
+    # 0 lets the desktop app run without login during the rollout window;
+    # set 1 when the product goes live so skipping login pauses generation.
+    return os.environ.get("VUTIDE_MEMBERSHIP_ENFORCE", "0") == "1"
+
+
+class QuotaClient:
+    """Process-wide singleton; thread-safe (reply workers + UI timer)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._token = None
+        self._token_expires_at = 0.0
+        self._phone = None
+        self._snapshot = None
+        self._snapshot_at = 0.0
+        self._listeners = []
+        self._load_credentials()
+
+    # ---- persistence -----------------------------------------------------
+
+    def _load_credentials(self):
+        try:
+            data = json.loads(_CREDENTIALS.read_text(encoding="utf-8"))
+            self._token = data.get("token")
+            self._phone = data.get("phone")
+            self._token_expires_at = float(data.get("expires_at", 0))
+        except Exception:
+            self._token = None
+
+    def _save_credentials(self):
+        try:
+            _CREDENTIALS.parent.mkdir(parents=True, exist_ok=True)
+            _CREDENTIALS.write_text(json.dumps({
+                "token": self._token, "phone": self._phone,
+                "expires_at": self._token_expires_at,
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    # ---- auth ------------------------------------------------------------
+
+    def logged_in(self):
+        return bool(self._token and self._token_expires_at > time.time())
+
+    def phone(self):
+        return self._phone
+
+    def login(self, phone, password):
+        if httpx is None:
+            raise RuntimeError("httpx_unavailable")
+        response = httpx.post(_base_url() + "/api/auth/login",
+                              json={"phone": phone, "password": password},
+                              timeout=_REQUEST_TIMEOUT)
+        if response.status_code != 200:
+            detail = response.json().get("detail", "login_failed") if response.headers.get("content-type", "").startswith("application/json") else "login_failed"
+            raise ValueError(str(detail))
+        data = response.json()
+        with self._lock:
+            self._token = data["token"]
+            self._token_expires_at = float(data.get("expires_at", 0))
+            self._phone = phone
+            self._save_credentials()
+        self.refresh_quota()
+        self._notify()
+        return True
+
+    def logout(self):
+        with self._lock:
+            self._token = None
+            self._phone = None
+            self._snapshot = None
+            try:
+                _CREDENTIALS.unlink()
+            except Exception:
+                pass
+        self._notify()
+
+    # ---- snapshot --------------------------------------------------------
+
+    def refresh_quota(self):
+        """Blocking sync; returns the snapshot dict or None on failure."""
+        if httpx is None or not self.logged_in():
+            return None
+        try:
+            # cache buster: the API domain sits behind a CDN that cached
+            # responses before the server-side no-store fix rolled out; stale
+            # entries may serve old quota snapshots until their TTL expires.
+            response = httpx.get(_base_url() + "/api/quota?_=" + str(int(time.time() * 1000)),
+                                 headers={"Authorization": "Bearer " + self._token},
+                                 timeout=_REQUEST_TIMEOUT)
+            if response.status_code != 200:
+                return None
+            data = response.json()
+        except Exception:
+            return None
+        with self._lock:
+            self._snapshot = data
+            self._snapshot_at = time.time()
+        self._flush_outbox()
+        self._notify()
+        return data
+
+    def snapshot(self):
+        with self._lock:
+            return dict(self._snapshot) if self._snapshot else None
+
+    # ---- guard -----------------------------------------------------------
+
+    def can_generate(self, sync=False):
+        """True when AI generation may proceed. Never raises.
+
+        - Local mode (not enforcing, not logged in): always True.
+        - Logged in: cached snapshot decides; refresh when stale; if refresh
+          keeps failing past the grace window, fail closed.
+        """
+        try:
+            if not self.logged_in():
+                return not _enforce_membership()
+            with self._lock:
+                snapshot, age = self._snapshot, time.time() - self._snapshot_at
+            if snapshot is None or age > _GRACE_SECONDS or sync:
+                snapshot = self.refresh_quota() or snapshot
+                with self._lock:
+                    age = time.time() - self._snapshot_at
+            if snapshot is None:
+                return False
+            if age > _GRACE_SECONDS:
+                return False  # cannot verify entitlement at all
+            return snapshot.get("exhausted") is not True and snapshot.get("expired") is not True
+        except Exception:
+            return False
+
+    def status_text(self):
+        """Short label for the title bar panel; safe everywhere."""
+        try:
+            if not self.logged_in():
+                return "本地模式"
+            with self._lock:
+                snapshot = dict(self._snapshot) if self._snapshot else None
+            if snapshot is None:
+                return "额度同步中"
+            if snapshot.get("expired"):
+                return "会员已到期"
+            if snapshot.get("exhausted"):
+                return "今日额度已用完"
+            return "剩余 %s/%s" % (int(snapshot["daily_limit"]) - int(snapshot["used_today"]),
+                                   snapshot["daily_limit"])
+        except Exception:
+            return "额度状态未知"
+
+    # ---- usage -----------------------------------------------------------
+
+    def report_usage(self, client_message_id, count=1):
+        """Fire-and-forget with outbox replay; returns the server snapshot or None."""
+        if not self.logged_in():
+            return None
+        try:
+            response = httpx.post(_base_url() + "/api/usage",
+                                  json={"client_msg_id": client_message_id, "count": count},
+                                  headers={"Authorization": "Bearer " + self._token},
+                                  timeout=_REQUEST_TIMEOUT)
+            if response.status_code != 200:
+                self._enqueue_outbox(client_message_id, count)
+                return None
+            data = response.json()
+            if data.get("accepted") is True:
+                with self._lock:
+                    self._snapshot = data
+                    self._snapshot_at = time.time()
+                self._notify()
+                return data
+            # rejected (over limit): refresh authoritative state
+            self.refresh_quota()
+            return data
+        except Exception:
+            self._enqueue_outbox(client_message_id, count)
+            return None
+
+    def _enqueue_outbox(self, client_message_id, count):
+        try:
+            _OUTBOX.parent.mkdir(parents=True, exist_ok=True)
+            with _OUTBOX.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"id": client_message_id, "count": count, "at": time.time()},
+                                    ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    def _flush_outbox(self):
+        """Replay queued reports (server dedupes by client_msg_id)."""
+        try:
+            if not _OUTBOX.exists():
+                return
+            lines = _OUTBOX.read_text(encoding="utf-8").splitlines()
+            pending = []
+            for line in lines[-500:]:
+                try:
+                    item = json.loads(line)
+                except Exception:
+                    continue
+                if time.time() - item.get("at", 0) > 7 * 86400:
+                    continue
+                response = httpx.post(_base_url() + "/api/usage",
+                                      json={"client_msg_id": item["id"], "count": item.get("count", 1)},
+                                      headers={"Authorization": "Bearer " + self._token},
+                                      timeout=_REQUEST_TIMEOUT)
+                if response.status_code != 200:
+                    pending.append(line)
+            if pending:
+                _OUTBOX.write_text("\n".join(pending) + ("\n" if pending else ""), encoding="utf-8")
+            else:
+                _OUTBOX.unlink()
+        except Exception:
+            pass
+
+    # ---- listeners -------------------------------------------------------
+
+    def add_listener(self, callback):
+        with self._lock:
+            self._listeners.append(callback)
+
+    def _notify(self):
+        try:
+            snapshot = self.snapshot()
+            for callback in tuple(self._listeners):
+                try:
+                    callback(snapshot)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+
+_client = None
+_client_lock = threading.Lock()
+
+
+def quota_client():
+    global _client
+    with _client_lock:
+        if _client is None:
+            _client = QuotaClient()
+        return _client
