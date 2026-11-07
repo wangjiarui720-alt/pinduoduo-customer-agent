@@ -10,6 +10,15 @@ from . import config, db, quota, security, sms
 app = FastAPI(title="Vutide Membership", docs_url=None, redoc_url=None)
 
 
+@app.middleware("http")
+async def _no_store(request, call_next):
+    # The API sits behind a CDN on the shared domain; without this header the
+    # CDN caches GET responses (quota snapshots went stale for hours).
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def current_user(authorization: str = Header(default="")) -> _Row:
     token = authorization.removeprefix("Bearer ").strip()
     uid = security.verify_token(token)
