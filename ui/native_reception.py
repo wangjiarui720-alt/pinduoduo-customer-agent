@@ -74,6 +74,114 @@ class _ShopSearchEdit(QLineEdit):
         painter.end()
 
 
+class _ShopToolsViewport(QScrollArea):
+    """Keep the existing tools reachable on the screen that owns the button."""
+
+    def __init__(self, menu, trigger):
+        super().__init__(menu)
+        self._menu = menu
+        self._trigger = trigger
+        self._screen = None
+        self._owner_window = None
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        # A bounded fallback while the menu is hidden and no screen is known.
+        self.setFixedSize(374, 560)
+        menu.aboutToShow.connect(self._menu_show)
+        menu.aboutToHide.connect(self._menu_hide)
+
+    def watch_focus(self, content):
+        for widget in content.findChildren(QWidget):
+            widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        try:
+            if event.type() == QEvent.Type.FocusIn and self._menu.isVisible():
+                self.ensureWidgetVisible(watched, 4, 4)
+        except RuntimeError:
+            pass  # A disappearing menu must not affect reception.
+        return super().eventFilter(watched, event)
+
+    def _screen_for_button(self):
+        try:
+            point = self._trigger.mapToGlobal(self._trigger.rect().center())
+            screen = QApplication.screenAt(point)
+            if screen is not None:
+                return screen
+            handle = self._trigger.window().windowHandle()
+            if handle is not None and handle.screen() is not None:
+                return handle.screen()
+            return QApplication.primaryScreen()
+        except RuntimeError:
+            return None
+
+    def _disconnect_screen(self):
+        if self._screen is not None:
+            try:
+                self._screen.availableGeometryChanged.disconnect(self._geometry_changed)
+            except (AttributeError, TypeError, RuntimeError):
+                pass
+        self._screen = None
+
+    def _apply_screen(self):
+        screen = self._screen_for_button()
+        if screen is not self._screen:
+            self._disconnect_screen()
+            self._screen = screen
+            if screen is not None:
+                try:
+                    screen.availableGeometryChanged.connect(self._geometry_changed)
+                except (AttributeError, TypeError, RuntimeError):
+                    pass
+        if screen is None:
+            return
+        try:
+            area = screen.availableGeometry()
+            if area.width() <= 0 or area.height() <= 0:
+                return
+            # Reserve space for menu borders and OS decoration, in logical px.
+            self.setFixedSize(min(374, max(1, area.width() - 16)),
+                              min(560, max(1, area.height() - 16)))
+            if self._menu.isVisible():
+                margins = self._menu.contentsMargins()
+                self._menu.resize(self.width() + margins.left() + margins.right(),
+                                  self.height() + margins.top() + margins.bottom())
+                frame = self._menu.frameGeometry()
+                x = max(area.left(), min(frame.left(), area.right() - frame.width() + 1))
+                y = max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1))
+                self._menu.move(self._menu.pos() + QPoint(x - frame.left(), y - frame.top()))
+        except RuntimeError:
+            pass
+
+    def _geometry_changed(self, *_):
+        self._apply_screen()
+
+    def _menu_show(self):
+        self._apply_screen()
+        try:
+            window = self._trigger.window().windowHandle()
+            if window is not None and window is not self._owner_window:
+                if self._owner_window is not None:
+                    try:
+                        self._owner_window.screenChanged.disconnect(self._geometry_changed)
+                    except (TypeError, RuntimeError):
+                        pass
+                window.screenChanged.connect(self._geometry_changed)
+                self._owner_window = window
+        except (TypeError, RuntimeError):
+            pass
+
+    def _menu_hide(self):
+        self._disconnect_screen()
+        if self._owner_window is not None:
+            try:
+                self._owner_window.screenChanged.disconnect(self._geometry_changed)
+            except (TypeError, RuntimeError):
+                pass
+        self._owner_window = None
+
+
 class _WorkspaceTitleLabel(QLabel):
     """Keep a readable compact heading while exposing its complete text."""
 
@@ -863,13 +971,8 @@ class NativeReceptionUI(QFrame):
         for widget in (self.fleet_check_button, self.fleet_start_button, self.fleet_pause_button, self.fleet_summary):
             widget.hide()
         self._shop_tools_action = QWidgetAction(self.shop_tools_menu)
-        tools_scroll = QScrollArea(self.shop_tools_menu)
-        tools_scroll.setWidgetResizable(True)
-        tools_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        tools_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        tools_scroll = _ShopToolsViewport(self.shop_tools_menu, self.shop_tools_button)
         tools_scroll.setWidget(tools)
-        screen = QApplication.primaryScreen()
-        tools_scroll.setFixedSize(374, min(560, max(320, screen.availableGeometry().height() - 100)) if screen else 560)
         self._shop_tools_action.setDefaultWidget(tools_scroll)
         self.shop_tools_menu.addAction(self._shop_tools_action)
         self.shop_tools_button.setMenu(self.shop_tools_menu)
@@ -892,6 +995,7 @@ class NativeReceptionUI(QFrame):
         # 试运行开关与提示并入店铺工具菜单，侧栏底部保持留白。
         tools_layout.addWidget(self.pilot_button)
         tools_layout.addWidget(self.pilot_notice)
+        tools_scroll.watch_focus(tools)
         self._build_add_shop_sidebar()
         splitter.addWidget(shops)
         self.workspace_panel = QFrame()

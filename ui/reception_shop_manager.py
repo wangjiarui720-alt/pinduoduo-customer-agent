@@ -197,7 +197,7 @@ class ReceptionShopManagerUI(QFrame):
             QFrame#原生店铺管理 { background:#F7F9FC; color:#263A57; }
             QTableWidget { background:white; alternate-background-color:#F9FBFF; border:1px solid #E1E7EF; border-radius:8px; gridline-color:#EDF0F6; selection-background-color:#E8F0FF; selection-color:#275BDD; }
             QHeaderView::section { background:#F1F5FC; color:#52647D; border:0; border-bottom:1px solid #E1E7EF; padding:10px 4px; font-size:12px; font-weight:500; }
-            QTableWidget::item { padding:0; border:0; }
+            QTableWidget::item { padding:0; border:0; border-bottom:1px solid #EBEEF2; }
         """)
         root = QVBoxLayout(self)
         from ui.reception_visual import apply_reception_palette
