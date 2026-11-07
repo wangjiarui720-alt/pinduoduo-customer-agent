@@ -42,14 +42,27 @@ class ShopCardStrategyStatusTests(unittest.TestCase):
                     card.close()
                     card.deleteLater()
 
-    def test_unsupported_platform_stays_manual(self):
+    def test_missing_reader_is_shown_without_hiding_reception_state(self):
         card = _ShopCard(QIcon(), '模拟店铺', False, '', False, auto_supported=False)
         try:
             tag = card.findChild(QLabel, 'receptionCardStrategyState')
-            self.assertEqual(tag.text(), '人工接待')
-            self.assertEqual(tag.accessibleName(), '人工接待')
-            self.assertIn('消息需在平台页面人工回复', tag.toolTip())
-            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '仅人工接待')
+            self.assertEqual(tag.text(), '路径未配置')
+            self.assertEqual(tag.accessibleName(), '路径未配置')
+            self.assertIn('未配置消息接收路径', tag.toolTip())
+            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '自动回复未开')
+        finally:
+            card.close()
+            card.deleteLater()
+
+    def test_unknown_reader_retains_unverified_delivery_status(self):
+        card = _ShopCard(QIcon(), '模拟店铺', False, '', False,
+                         auto_supported=None, reception_state='结果待核验')
+        try:
+            tag = card.findChild(QLabel, 'receptionCardStrategyState')
+            self.assertEqual(tag.text(), '接入待核验')
+            self.assertEqual(tag.accessibleName(), '接入待核验')
+            self.assertIn('无法核验', tag.toolTip())
+            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '结果待核验')
         finally:
             card.close()
             card.deleteLater()

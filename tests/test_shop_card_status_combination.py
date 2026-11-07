@@ -145,8 +145,19 @@ class CombinedShopCardStatusTests(unittest.TestCase):
             self.ui.refresh_sessions()
             item, _ = self.current_card()
             card = self.ui.shop_list.itemWidget(item)
-            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '仅人工接待')
-            self.assertIn('仅人工接待', item.data(Qt.ItemDataRole.AccessibleTextRole))
+            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '自动回复未开')
+            self.assertIn('未配置消息接入路径', item.data(Qt.ItemDataRole.AccessibleTextRole))
+
+    def test_unavailable_reader_shows_unknown_and_recovery_rechecks(self):
+        with patch('ui.native_reception.auto_reply_platforms', side_effect=ImportError('synthetic')):
+            self.ui.refresh_sessions()
+            item, _ = self.current_card()
+            self.assertIn('接入能力待核验', item.data(Qt.ItemDataRole.AccessibleTextRole))
+            self.assertNotIn('仅人工接待', item.data(Qt.ItemDataRole.AccessibleTextRole))
+        with patch('ui.native_reception.auto_reply_platforms', return_value={'douyin', 'pinduoduo'}):
+            self.ui.refresh_sessions()
+            item, _ = self.current_card()
+            self.assertNotIn('接入能力待核验', item.data(Qt.ItemDataRole.AccessibleTextRole))
 
     def test_verified_pdd_backend_and_login_page_are_both_explained(self):
         reference = {'channel_name': 'pinduoduo', 'shop_id': 'pdd-shop', 'user_id': 'pdd-user'}

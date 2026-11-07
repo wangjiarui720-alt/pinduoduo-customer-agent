@@ -4,7 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
@@ -43,6 +43,50 @@ class AddShopSidebarTests(unittest.TestCase):
         return next(button for button in self.ui.add_shop_sidebar.findChildren(QPushButton)
                     if button.objectName() == "addShopSidebarPlatform" and button.text() == name)
 
+    def test_reader_failure_is_unknown_and_reopening_rechecks(self):
+        with patch('ui.native_reception.auto_reply_platforms', side_effect=ImportError('synthetic')):
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            button = self.platform_button('抖音 · 接入待核验')
+            self.assertIn('接入能力待核验', button.accessibleName())
+            self.assertIn('无法核验', button.toolTip())
+            self.assertNotIn('人工接待', button.accessibleName())
+            self.ui._close_add_shop_sidebar()
+        with patch('ui.native_reception.auto_reply_platforms', return_value={'douyin', 'pinduoduo'}):
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            button = self.platform_button('抖音')
+            self.assertIn('接收路径', button.accessibleName())
+            self.assertIn('接待状态需核验', button.accessibleName())
+            self.assertEqual(self.ui.draft_text.toPlainText(), '尚未发送的回复')
+
+    def test_unknown_reader_survives_shop_creation_status(self):
+        with patch('ui.native_reception.auto_reply_platforms', side_effect=ImportError('synthetic')), \
+             patch.object(self.ui, '_remember_added_platform'):
+            self.ui._show_add_shop_sidebar()
+            self.platform_button('抖音 · 接入待核验').click()
+            self.assertIn('接入能力待核验', self.ui.status.text())
+            self.assertNotIn('人工接待', self.ui.status.text())
+            self.assertNotIn('即可开启', self.ui.status.text())
+
+    def test_old_dialog_unknown_and_configured_statuses_are_not_overpromised(self):
+        from PyQt6.QtWidgets import QDialog
+        for platforms, expected in ((None, '接入能力待核验'), ({'douyin'}, '核验登录和接待状态'),
+                                    (set(), '未配置消息接入路径')):
+            with self.subTest(platforms=platforms):
+                dialog = Mock()
+                dialog.exec.return_value = QDialog.DialogCode.Accepted
+                picker = Mock()
+                picker.platform.return_value = 'douyin'
+                name = Mock()
+                name.text.return_value = ''
+                failure = ImportError('synthetic') if platforms is None else None
+                with patch.object(self.ui, '_build_add_shop_dialog', return_value=(dialog, picker, name)), \
+                     patch.object(self.ui, '_remember_added_platform'), \
+                     patch.object(self.ui, 'create_shop', return_value={'platform_name': '抖音'}), \
+                     patch('ui.native_reception.auto_reply_platforms', return_value=platforms, side_effect=failure):
+                    self.ui.open_add_shop(platform='douyin')
+                self.assertIn(expected, self.ui.status.text())
+                self.assertNotIn('即可开启自动回复', self.ui.status.text())
+
     def test_reference_order_keeps_names_capabilities_and_selection(self):
         definitions = {
             "extra_b": {"name": "额外 B"},
@@ -62,11 +106,11 @@ class AddShopSidebarTests(unittest.TestCase):
             buttons = [box.itemAt(i).widget() for i in range(box.count())
                        if box.itemAt(i).widget() is not None]
             self.assertEqual([button.text() for button in buttons], [
-                "抖音", "拼多多", "快手 · 人工接待", "视频号 · 人工接待",
-                "淘宝 · 人工接待", "天猫 · 人工接待", "小红书 · 人工接待",
-                "额外 B · 人工接待", "额外 A · 人工接待",
+                "抖音", "拼多多", "快手 · 路径未配置", "视频号 · 路径未配置",
+                "淘宝 · 路径未配置", "天猫 · 路径未配置", "小红书 · 路径未配置",
+                "额外 B · 路径未配置", "额外 A · 路径未配置",
             ])
-            self.assertIn("暂只支持人工接待", buttons[2].accessibleName())
+            self.assertIn("未配置消息接入路径", buttons[2].accessibleName())
             buttons[2].click()
             select.assert_called_once_with("kuaishou")
 
@@ -82,8 +126,8 @@ class AddShopSidebarTests(unittest.TestCase):
             box = self.ui.add_shop_sidebar_platforms
             labels = [box.itemAt(i).widget().text() for i in range(box.count())
                       if box.itemAt(i).widget() is not None]
-            self.assertEqual(labels, ["淘宝 · 人工接待", "小红书 · 人工接待",
-                                      "额外 B · 人工接待", "额外 A · 人工接待"])
+            self.assertEqual(labels, ["淘宝 · 路径未配置", "小红书 · 路径未配置",
+                                      "额外 B · 路径未配置", "额外 A · 路径未配置"])
 
     def test_open_and_cancel_preserve_page_drafts_and_registry(self):
         page = self.ui.pages.currentWidget()
@@ -251,8 +295,8 @@ class AddShopSidebarTests(unittest.TestCase):
         self.ui._show_add_shop_sidebar()
         self.app.processEvents()
         scroll = self.ui.add_shop_sidebar.findChild(QScrollArea)
-        button = self.platform_button("淘宝 · 人工接待")
-        self.assertIn("暂只支持人工接待", button.accessibleName())
+        button = self.platform_button("淘宝 · 路径未配置")
+        self.assertIn("未配置消息接入路径", button.accessibleName())
         scroll.ensureWidgetVisible(button)
         self.app.processEvents()
         self.assertTrue(button.isVisible())

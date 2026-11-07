@@ -4079,14 +4079,13 @@ class NativeReceptionUI(QFrame):
                     item = QListWidgetItem()
                     item.setSizeHint(QSize(0, 80))
                     item.setData(Qt.ItemDataRole.UserRole, session["session_id"])
-                    auto_supported = session["platform"] in auto_reply_platforms()
-                    if not auto_supported:
-                        # 未接入自动回复的平台：如实标注能力，别显示"自动回复未开"误导
-                        reception_state = "仅人工接待"
+                    auto_supported = _auto_reply_platform_support(session["platform"])
                     ai_preference = "AI 生成偏好开" if session.get("ai_enabled") is True else "AI 生成偏好关"
+                    capability_text = ("接入能力待核验" if auto_supported is None else
+                                       "未配置消息接入路径" if auto_supported is False else "")
                     accessible_text = " · ".join(
                         part for part in (session["display_name"], identity_status, status_text,
-                                          ai_preference, reception_state) if part)
+                                          ai_preference, reception_state, capability_text) if part)
                     item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
                     item.setToolTip(accessible_text)
                     # Keep the actionable step visible in the narrow sidebar;
@@ -5781,15 +5780,20 @@ class NativeReceptionUI(QFrame):
             if not isinstance(key, str) or not isinstance(spec, dict):
                 continue
             name = str(spec.get("name") or key)
-            automatic = key in auto_reply_platforms()
-            button = _AddShopPlatformButton(name if automatic else name + " · 人工接待", self.add_shop_sidebar)
+            automatic = _auto_reply_platform_support(key)
+            suffix = "" if automatic is True else " · 路径未配置" if automatic is False else " · 接入待核验"
+            accessible = ("，已配置接收路径，接待状态需核验" if automatic is True else
+                          "，未配置消息接入路径" if automatic is False else "，接入能力待核验")
+            tip = ("已配置接收路径，需核验登录与接待状态。" if automatic is True else
+                   "当前未配置消息接入路径。" if automatic is False else "接入能力暂无法核验，请稍后重新打开此面板。")
+            button = _AddShopPlatformButton(name + suffix, self.add_shop_sidebar)
             button.setObjectName("addShopSidebarPlatform")
-            button.setAccessibleName(f"添加{name}店铺" + ("" if automatic else "，暂只支持人工接待"))
+            button.setAccessibleName(f"添加{name}店铺" + accessible)
             button.setIcon(self._shop_icon(key))
             button.setIconSize(QSize(32, 32))
             button.setFixedHeight(64)
             button.setToolTip("选择后请求打开平台官方接待页；登录状态以平台页面为准。"
-                              + ("" if automatic else "该平台暂只支持人工接待。"))
+                              + tip)
             button.clicked.connect(lambda _checked=False, platform=key: self._add_shop_sidebar_select(platform))
             box.addWidget(button)
         box.addStretch(1)
@@ -5847,7 +5851,9 @@ class NativeReceptionUI(QFrame):
             self.shop_sidebar_stack.setCurrentWidget(self.shop_sidebar_list)
             self.tool_requested.emit("reception")
             label = session.get("platform_name") or ""
-            suffix = "" if platform in auto_reply_platforms() else "（该平台暂只支持人工接待）"
+            supported = _auto_reply_platform_support(platform)
+            suffix = ("（请核验接待状态）" if supported is True else
+                      "（未配置消息接入路径）" if supported is False else "（接入能力待核验）")
             sid = session["session_id"]
             browser = self.browsers.get(sid)
             page_matches = (browser is not None and self.current_session_id == sid
@@ -5892,10 +5898,10 @@ class NativeReceptionUI(QFrame):
             return
         self.tool_requested.emit("reception")
         label = session.get("platform_name") if isinstance(session, dict) else ""
-        if selected in auto_reply_platforms():
-            self.status.setText(f"已打开{label or ''}官方接待页，扫码登录后即可开启自动回复")
-        else:
-            self.status.setText(f"已打开{label or ''}官方接待页，请先扫码登录（该平台暂只支持人工接待）")
+        supported = _auto_reply_platform_support(selected)
+        suffix = ("请核验登录和接待状态" if supported is True else
+                  "未配置消息接入路径" if supported is False else "接入能力待核验")
+        self.status.setText(f"已打开{label or ''}官方接待页，请先扫码登录（{suffix}）")
 
     def _add_shop_from_platform(self, dialog, platform):
         """兼容旧调用：直接按平台创建店铺。"""
@@ -6602,22 +6608,37 @@ _AUTO_REPLY_PLATFORMS = None
 
 
 def auto_reply_platforms():
-    """真正接了自动接待的平台；其余只提供页面接入 + 人工接待。
+    """Return reader-configured platforms; configuration alone is not readiness.
 
-    以接收端 reader 为准，避免这张表与真实能力漂移。
+    A failed import is not cached or converted into assumed support. Callers
+    presenting a status should use _auto_reply_platform_support instead.
     """
     global _AUTO_REPLY_PLATFORMS
     if _AUTO_REPLY_PLATFORMS is None:
-        try:
-            from ui.reception_store_source import _READER_FILES
-            _AUTO_REPLY_PLATFORMS = set(_READER_FILES)
-        except Exception:
-            _AUTO_REPLY_PLATFORMS = {"pinduoduo", "douyin"}
+        import os
+        from ui.reception_store_source import _READER_FILES
+        if not isinstance(_READER_FILES, dict):
+            raise ValueError("消息接收路径配置不可核验")
+        for key, value in _READER_FILES.items():
+            if not isinstance(key, str) or not key.strip() or not isinstance(value, (str, os.PathLike)):
+                raise ValueError("消息接收路径配置不可核验")
+            path = os.fspath(value)
+            if not isinstance(path, str) or not path.strip() or path.strip() == "." or "\0" in path:
+                raise ValueError("消息接收路径配置不可核验")
+        _AUTO_REPLY_PLATFORMS = set(_READER_FILES)
     return _AUTO_REPLY_PLATFORMS
 
 
+def _auto_reply_platform_support(platform):
+    """True/False for known reader configuration; None when unavailable."""
+    try:
+        return platform in auto_reply_platforms()
+    except Exception:
+        return None
+
+
 class _PlatformCard(QFrame):
-    """平台卡片：平台图片 + 名称 + 能力角标（可自动接待 / 仅页面接入）。"""
+    """平台卡片：显示接收路径配置，状态不等同于自动接待已就绪。"""
 
     clicked = pyqtSignal(str)
     double_clicked = pyqtSignal(str)
@@ -6643,9 +6664,13 @@ class _PlatformCard(QFrame):
         name.setObjectName("platformPickName")
         name.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(name)
-        supported = key in auto_reply_platforms()
-        badge = QLabel("可自动接待" if supported else "仅页面接入", self)
-        badge.setObjectName("platformPickBadge" if supported else "platformPickBadgeMuted")
+        supported = _auto_reply_platform_support(key)
+        badge = QLabel("已配置接入路径" if supported is True else
+                       "路径未配置" if supported is False else "接入待核验", self)
+        badge.setAccessibleName(badge.text())
+        badge.setToolTip("接收路径配置不代表登录或自动接待已就绪。" if supported is True else
+                         "当前未配置消息接收路径。" if supported is False else "接入能力暂无法核验，请稍后重试。")
+        badge.setObjectName("platformPickBadge" if supported is True else "platformPickBadgeMuted")
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(badge)
 
@@ -6862,16 +6887,20 @@ class _ShopCard(QWidget):
         # 第三行：标签（接待方式 + 运行状态）
         row3 = QHBoxLayout()
         row3.setSpacing(4)
-        if auto_supported:
+        if auto_supported is True:
             # No per-store strategy proof is supplied to this card.
             tag_global = QLabel("策略待核验")
             tag_global.setToolTip("侧栏未读取具体策略；请在店铺管理查看实际配置。此提示不代表自动接待已开启")
             tag_global.setStyleSheet(
                 "background:#EEF3FF;color:#3B6CFF;border-radius:5px;padding:0 6px;font-size:12px;")
+        elif auto_supported is False:
+            tag_global = QLabel("路径未配置")
+            tag_global.setToolTip("当前未配置消息接收路径；请核验实际接待状态。")
+            tag_global.setStyleSheet(
+                "background:#F2F4F7;color:#5A6B80;border-radius:5px;padding:0 6px;font-size:12px;")
         else:
-            # 该平台还没接入自动回复：如实说明，别让「全局兜底」暗示能自动接管
-            tag_global = QLabel("人工接待")
-            tag_global.setToolTip("该平台暂未接入自动回复，消息需在平台页面人工回复")
+            tag_global = QLabel("接入待核验")
+            tag_global.setToolTip("消息接收路径暂无法核验；请稍后查看，不能据此判断自动接待能力。")
             tag_global.setStyleSheet(
                 "background:#F2F4F7;color:#5A6B80;border-radius:5px;padding:0 6px;font-size:12px;")
         tag_global.setObjectName("receptionCardStrategyState")
@@ -6879,12 +6908,8 @@ class _ShopCard(QWidget):
         tag_global.setFixedHeight(22)
         row3.addWidget(tag_global)
         # 运行状态标签
-        if auto_supported:
-            tag2_text = reception_state or ("值班中" if duty else ("只读观察中" if observing else "自动回复未开"))
-            tag2_tip = "前往店铺管理；不会直接启停接待"
-        else:
-            tag2_text = "仅人工接待"
-            tag2_tip = "该平台暂不支持自动回复；点击前往店铺管理"
+        tag2_text = reception_state or ("值班中" if duty else ("只读观察中" if observing else "自动回复未开"))
+        tag2_tip = "前往店铺管理；不会直接启停接待"
         tag2_color = "#17A34A" if tag2_text in {"值班中", "实时试运行"} else "#E08A00"
         tag2_bg = "#E8F8EE" if tag2_text in {"值班中", "实时试运行"} else "#FFF4E5"
         tag2 = QPushButton(tag2_text)
