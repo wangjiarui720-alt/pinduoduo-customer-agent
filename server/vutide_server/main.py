@@ -57,8 +57,9 @@ class ShopBindRequest(BaseModel):
 
 class GrantRequest(BaseModel):
     phone: str = Field(min_length=11, max_length=11)
-    plan_id: str = Field(pattern=r"^(trial|basic|pro)$")
-    months: int = Field(default=1, ge=1, le=36)
+    # "unlimited" is the internal-testing plan (owner's own shops).
+    plan_id: str = Field(pattern=r"^(trial|basic|pro|unlimited)$")
+    months: int = Field(default=1, ge=1, le=120)
 
 
 @app.get("/api/health")

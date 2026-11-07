@@ -248,6 +248,41 @@ class QuotaClient:
         except Exception:
             pass
 
+    # ---- shop binding ----------------------------------------------------
+
+    def bind_shop(self, platform, shop_id):
+        """Register a verified shop with the server. Returns (ok, detail).
+
+        False with "shop_limit_reached" when the plan cap is hit; network
+        failures return (False, reason) but never raise — the local shop
+        still works and the panel surfaces the state.
+        """
+        if not self.logged_in():
+            return True, "local_mode"
+        try:
+            response = httpx.post(_base_url() + "/api/shops/bind",
+                                  json={"platform": platform, "shop_id": shop_id},
+                                  headers={"Authorization": "Bearer " + self._token},
+                                  timeout=_REQUEST_TIMEOUT)
+            if response.status_code == 200:
+                return True, "bound"
+            if response.status_code == 402:
+                return False, "shop_limit_reached"
+            return False, "http_%s" % response.status_code
+        except Exception as exc:
+            return False, "offline:%s" % exc
+
+    def shop_list(self):
+        if not self.logged_in():
+            return []
+        try:
+            response = httpx.get(_base_url() + "/api/shops?_=" + str(int(time.time() * 1000)),
+                                 headers={"Authorization": "Bearer " + self._token},
+                                 timeout=_REQUEST_TIMEOUT)
+            return list(response.json().get("shops", [])) if response.status_code == 200 else []
+        except Exception:
+            return []
+
     # ---- listeners -------------------------------------------------------
 
     def add_listener(self, callback):

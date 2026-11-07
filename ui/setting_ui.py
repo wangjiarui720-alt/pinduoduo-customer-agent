@@ -768,6 +768,8 @@ class SettingUI(QFrame):
         self.business_hours_card = BusinessHoursCard()
         self.night_mode_card = NightModeCard()
         self.shipping_policy_card = ShippingPolicyCard()
+        from ui.membership_panel import MembershipAccountCard
+        self.membership_card = MembershipAccountCard()
 
         content_layout.addWidget(self.llm_config_card)
         content_layout.addWidget(self.llm_fallback_config_card)
@@ -776,6 +778,7 @@ class SettingUI(QFrame):
         content_layout.addWidget(self.business_hours_card)
         content_layout.addWidget(self.night_mode_card)
         content_layout.addWidget(self.shipping_policy_card)
+        content_layout.addWidget(self.membership_card)
         content_layout.addStretch()
 
         content_container.setStyleSheet("""
@@ -809,6 +812,7 @@ class SettingUI(QFrame):
             ("工作时间", self.business_hours_card),
             ("夜间设置", self.night_mode_card),
             ("发货规则", self.shipping_policy_card),
+            ("会员账户", self.membership_card),
         )
         self._settings_nav_group = QButtonGroup(self)
         self._settings_nav_group.setExclusive(True)

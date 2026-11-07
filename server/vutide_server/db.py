@@ -62,6 +62,9 @@ _DEFAULT_PLANS = [
     ("trial", "试用版", 50, 1, 0.0),
     ("basic", "基础版", 300, 2, 99.0),
     ("pro", "专业版", 1000, 5, 269.0),
+    # Internal testing: effectively unlimited for the owner's own shops.
+    # Not listed anywhere user-facing; grant via /api/admin/grant.
+    ("unlimited", "内部测试", 1000000, 50, 0.0),
 ]
 
 

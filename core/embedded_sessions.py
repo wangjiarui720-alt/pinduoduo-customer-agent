@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -445,6 +446,7 @@ class EmbeddedSessionRegistry:
         def bind(item):
             values = verified_embedded_identity(identity, item["platform"], item["shop_id"], item["user_id"])
             item.update(values, identity_verified=True, verified_at=time.time())
+            _report_shop_binding(item)
 
         return self._update(session_id, bind)
 
@@ -478,3 +480,31 @@ class EmbeddedSessionRegistry:
             item["legacy_account"] = copy.deepcopy(legacy)
 
         return self._update(session_id, bind)
+
+
+def _report_shop_binding(item):
+    """Membership P2: register a verified shop with the quota server.
+
+    Fire-and-forget on a daemon thread; never raises and never blocks the
+    registry lock. Skipped entirely when not logged in (local mode / tests),
+    so no test or offline run touches the network.
+    """
+    platform = item.get("platform")
+    shop_id = item.get("shop_id")
+    if not platform or not shop_id:
+        return
+
+    def worker():
+        try:
+            from core.quota_client import quota_client
+            client = quota_client()
+            if not client.logged_in():
+                return
+            ok, detail = client.bind_shop(platform, shop_id)
+            if not ok:
+                print("[membership] shop bind rejected: %s %s (%s)" % (platform, shop_id, detail),
+                      file=sys.stderr)
+        except Exception:
+            pass
+
+    threading.Thread(target=worker, daemon=True).start()
