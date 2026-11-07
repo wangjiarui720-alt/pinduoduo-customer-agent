@@ -162,11 +162,9 @@ class ProductIdCell(QWidget):
 
 
 class ProductNameDelegate(QStyledItemDelegate):
-    """Keep the underlying name item while the compact cell draws its text."""
+    """Keep the underlying name item while the information cell draws its text."""
 
     def paint(self, painter, option, index):
-        if not getattr(self.parent(), '_compact_products', False):
-            return super().paint(painter, option, index)
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         opt.text = ''
@@ -175,10 +173,7 @@ class ProductNameDelegate(QStyledItemDelegate):
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
 
     def updateEditorGeometry(self, editor, option, index):
-        if getattr(self.parent(), '_compact_products', False):
-            editor.setGeometry(option.rect)
-        else:
-            super().updateEditorGeometry(editor, option, index)
+        editor.setGeometry(option.rect)
 
 
 class ProductElidedLabel(QLabel):
@@ -1375,7 +1370,7 @@ class KnowledgeUI(QWidget):
         self.product_table.setIconSize(QSize(38, 38))
         self.product_table.viewportChanged.connect(self._schedule_product_thumbnails)
         self.product_table.setColumnCount(6)
-        self.product_table.setHorizontalHeaderLabels(["商品ID", "商品名称", "价格", "同步时间", "内容状态", "操作"])
+        self.product_table.setHorizontalHeaderLabels(["商品ID", "商品信息", "价格", "同步时间", "内容状态", "操作"])
         self.product_table.setItemDelegateForColumn(0, ProductIdDelegate(self.product_table))
         self.product_table.setItemDelegateForColumn(1, ProductNameDelegate(self.product_table))
         self.product_table._compact_products = False
@@ -1997,7 +1992,7 @@ class KnowledgeUI(QWidget):
         wrapper.setContentsMargins(0, 0, 0, 0)
         content = QWidget()
         container._compact_content = content
-        wrapper.addWidget(content)
+        wrapper.addWidget(content, 1)
         cell = content
         cell.setObjectName('compact-product-cell')
         cell.setStyleSheet('QWidget#compact-product-cell { background: transparent; }')
@@ -2022,6 +2017,9 @@ class KnowledgeUI(QWidget):
         goods_text = '' if product.goods_id is None else str(product.goods_id)
         identifier = ProductElidedLabel(goods_text)
         identifier.setObjectName('compact-product-id')
+        # Let long IDs elide when needed, while keeping the copy icon beside
+        # short IDs instead of stretching it to the far edge of a wide row.
+        identifier.setMaximumWidth(identifier.fontMetrics().horizontalAdvance(goods_text) + 4)
         bottom.addWidget(identifier, 1)
         copy = ProductActionIconButton('复制', copy_icon, f'复制商品 ID：{goods_text}')
         copy.setFixedSize(24, 24)
@@ -2036,17 +2034,21 @@ class KnowledgeUI(QWidget):
         status.setToolTip('表示是否保存了产品知识内容，并非平台学习状态。')
         status.setAccessibleName('已有内容' if has_content else '暂无内容')
         status.setStyleSheet('color:#13835A;' if has_content else 'color:#66758A;')
+        container._compact_status = status
         bottom.addWidget(status)
+        bottom.addStretch(1)
         facts.addLayout(bottom)
         outer.addLayout(facts, 1)
         actions = QVBoxLayout()
         actions.setSpacing(0)
+        container._compact_actions = []
         for text, icon, action in (('详情', view_icon, 'detail'), ('删除', delete_icon, 'delete')):
             button = ProductActionIconButton(text, icon, f'{text}商品：{product.goods_name}（商品 ID：{goods_text}）')
             button.setFixedSize(28, 26)
             button.clicked.connect(lambda _, act=action, sid=identity[0], gid=identity[3], pid=identity[2],
                                    generation=identity[6]: self._product_page_action(act, sid, gid, pid, generation))
             actions.addWidget(button)
+            container._compact_actions.append(button)
         outer.addLayout(actions)
         return container
 
@@ -2060,20 +2062,23 @@ class KnowledgeUI(QWidget):
         anchor_offset = -table.rowViewportPosition(anchor_row) if anchor_row >= 0 else 0
         table._compact_products = compact
         current = table.currentIndex()
-        if compact and current.isValid() and current.column() != 1:
+        if current.isValid() and (current.column() == 0 or (compact and current.column() != 1)):
             # Keep the current row navigable when its original column is hidden.
             # NoUpdate preserves the existing selection and does not reload data.
             table.selectionModel().setCurrentIndex(table.model().index(current.row(), 1),
                                                     QItemSelectionModel.SelectionFlag.NoUpdate)
-        for column in (0, 2, 3, 4, 5):
+        table.setColumnHidden(0, True)
+        for column in (2, 3, 4, 5):
             table.setColumnHidden(column, compact)
-        table.horizontalHeaderItem(1).setText('商品信息' if compact else '商品名称')
-        table.verticalHeader().setDefaultSectionSize(62 if compact else 50)
+        table.horizontalHeaderItem(1).setText('商品信息')
+        table.verticalHeader().setDefaultSectionSize(62)
         for row in range(table.rowCount()):
             widget = table.cellWidget(row, 1)
             if widget is not None:
-                widget._compact_content.setVisible(compact)
-                widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not compact)
+                widget._compact_content.setVisible(True)
+                widget._compact_status.setVisible(compact)
+                for action in widget._compact_actions:
+                    action.setVisible(compact)
         table.doItemsLayout()
         if 0 <= anchor_row < table.rowCount():
             bar = table.verticalScrollBar()

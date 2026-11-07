@@ -79,8 +79,13 @@ class ProductCompactTests(unittest.TestCase):
         self.host.setFixedWidth(850)
         self.app.processEvents()
         self.assertFalse(page.product_table._compact_products)
-        self.assertFalse(page.product_table.cellWidget(0, 1)._compact_content.isVisible())
-        self.assertFalse(page.product_table.isColumnHidden(0))
+        cell = page.product_table.cellWidget(0, 1)
+        self.assertTrue(cell._compact_content.isVisible())
+        self.assertTrue(page.product_table.isColumnHidden(0))
+        self.assertTrue(cell.findChild(QLabel, 'compact-product-id').isVisible())
+        self.assertFalse(cell._compact_status.isVisible())
+        self.assertTrue(self.button(cell, '复制').isVisible())
+        self.assertTrue(all(not action.isVisible() for action in cell._compact_actions))
         self.assertTrue(page.product_table.cellWidget(0, 5).isVisible())
         self.assertEqual(page.product_table.item(0, 0).text(), '123456789123456789')
 
@@ -99,6 +104,56 @@ class ProductCompactTests(unittest.TestCase):
             page.shop_combo.setCurrentIndex(1)
             old_copy.click()
             self.assertEqual(clipboard.setText.call_count, 1)
+
+    def test_wide_product_information_mouse_selection_and_bound_copy(self):
+        page = self.page
+        self.host.setFixedWidth(1100)
+        self.app.processEvents()
+        table = page.product_table
+        self.assertTrue(table.isColumnHidden(0))
+        self.assertEqual(table.horizontalHeaderItem(1).text(), '商品信息')
+        self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 1001)
+        cell = table.cellWidget(0, 1)
+        name = cell.findChild(QLabel, 'compact-product-name')
+        image = cell.findChild(QLabel, 'compact-product-image')
+        identifier = cell.findChild(QLabel, 'compact-product-id')
+        self.assertTrue(all(child.isVisible() for child in (name, image, identifier)))
+        self.assertEqual(identifier.accessibleName(), '123456789123456789')
+        self.assertEqual(identifier.toolTip(), '123456789123456789')
+        self.assertEqual(table.item(0, 4).text(), '已有内容')
+        self.assertEqual(table.item(0, 2).text(), self.products[1][0].price)
+        short_cell = table.cellWidget(1, 1)
+        short_id = short_cell.findChild(QLabel, 'compact-product-id')
+        short_copy = self.button(short_cell, '复制')
+        right = short_id.mapTo(short_cell, short_id.rect().topRight()).x()
+        left = short_copy.mapTo(short_cell, short_copy.rect().topLeft()).x()
+        self.assertGreaterEqual(left - right, 0)
+        self.assertLessEqual(left - right, 8)
+        table.selectRow(1)
+        QTest.mouseClick(name, Qt.MouseButton.LeftButton)
+        self.assertEqual(table.currentRow(), 0)
+        QTest.mouseDClick(image, Qt.MouseButton.LeftButton)
+        self.assertEqual(table.currentRow(), 0)
+        copy = self.button(cell, '复制')
+        clipboard = Mock()
+        clipboard.text.return_value = '123456789123456789'
+        with patch('ui.Knowledge_ui.QApplication.clipboard', return_value=clipboard):
+            copy.click()
+            clipboard.setText.assert_called_once_with('123456789123456789')
+            page.product_next_page_button.click()
+            copy.click()
+            self.assertEqual(clipboard.setText.call_count, 1)
+
+    def test_wide_hidden_id_is_not_left_as_current_column(self):
+        table = self.page.product_table
+        self.host.setFixedWidth(1100)
+        self.app.processEvents()
+        table.selectionModel().setCurrentIndex(table.model().index(3, 0),
+                                               QItemSelectionModel.SelectionFlag.NoUpdate)
+        self.page._arrange_product_table()
+        self.assertEqual((table.currentRow(), table.currentColumn()), (3, 1))
+        QTest.keyClick(table, Qt.Key.Key_Down)
+        self.assertEqual(table.currentRow(), 4)
 
     def test_width_transition_preserves_selection_and_keyboard_navigation(self):
         page = self.page

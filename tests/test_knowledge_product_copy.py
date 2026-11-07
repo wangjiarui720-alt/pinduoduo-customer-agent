@@ -106,7 +106,7 @@ class ProductIdCopyTests(unittest.TestCase):
             p._copy_product_id(*args)
         self.clipboard.setText.assert_not_called()
 
-    def test_long_id_and_copy_button_are_not_clipped(self):
+    def test_long_id_is_accessible_and_copy_button_is_not_clipped(self):
         self.products[1][0].goods_id = 123456789123456789
         self.page._refresh_product_table()
         host = QWidget()
@@ -117,10 +117,14 @@ class ProductIdCopyTests(unittest.TestCase):
             for width in (1400, 320):
                 host.resize(width, 700)
                 self.app.processEvents()
-                cell = self.page.product_table.cellWidget(0, 0)
-                label = cell.findChild(QLabel, 'product-id-label')
-                self.assertGreaterEqual(label.width(), label.sizeHint().width(), f'host width {width}')
-                button = self.button()
+                cell = self.page.product_table.cellWidget(0, 1)
+                label = cell.findChild(QLabel, 'compact-product-id')
+                self.assertEqual(label.toolTip(), '123456789123456789')
+                self.assertEqual(label.accessibleName(), '123456789123456789')
+                if width == 1400:
+                    self.assertEqual(label.text(), '123456789123456789')
+                button = next(button for button in cell.findChildren(PushButton) if button.text() == '复制')
+                self.assertTrue(button.isVisible(), f'host width {width}')
                 self.assertTrue(cell.rect().contains(button.geometry()), f'host width {width}')
         finally:
             layout.removeWidget(self.page)
