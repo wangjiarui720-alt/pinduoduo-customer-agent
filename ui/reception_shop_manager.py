@@ -53,6 +53,29 @@ _ROW_DELETE_ACTION_STYLE = """
     QPushButton:disabled { background:transparent; color:#B0B8C1; border-color:transparent; }
 """
 
+_STATUS_PROOF_FIELDS = ('phase', 'reason', 'enabled', 'ready', 'desired', 'in_flight',
+                        'dispatch_pending', 'reconnecting', 'recovery_phase', 'recovery_reason',
+                        'stop_unverified', 'unverified_dispatch', 'last_reply_phase', 'last_reply_reason',
+                        'preflight_phase', 'preflight_reason', 'preflight_ready')
+
+
+def _reception_status_proof(state):
+    """Only compare the bounded fields used by the existing status formatter."""
+    if type(state) is not dict or type(state.get('phase')) is not str:
+        return None
+    if state['phase'] not in {'OFF', 'PAUSED', 'BLOCKED', 'RUNNING', 'PREPARING', 'STARTING',
+                              'RECONNECTING', 'STOP_UNVERIFIED', 'SEND_UNVERIFIED'}:
+        return None
+    if type(state.get('enabled')) is not bool or type(state.get('ready')) is not bool:
+        return None
+    result = []
+    for key in _STATUS_PROOF_FIELDS:
+        value = state.get(key)
+        if value is not None and type(value) not in (str, bool):
+            return None
+        result.append(value)
+    return tuple(result)
+
 
 class _ElidingLabel(QLabel):
     """Show clipping explicitly while retaining the complete status in the tooltip."""
@@ -68,6 +91,12 @@ class _ElidingLabel(QLabel):
 
     def _update_text(self):
         self.setText(self.fontMetrics().elidedText(self._full_text, Qt.TextElideMode.ElideRight, max(0, self.width())))
+
+    def set_full_text(self, text):
+        self._full_text = str(text)
+        self.setToolTip(self._full_text)
+        self.setAccessibleName(self._full_text)
+        self._update_text()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -187,6 +216,9 @@ class ReceptionShopManagerUI(QFrame):
         self._policy_operation_notice = None
         self._superseded_operation_notice = ""
         self._row_snapshot = None
+        self._status_refresh_epoch = 0
+        self._status_bindings = {}
+        self._status_proofs = {}
         self._checked_sessions = set()
         self._local_ids = {}
         self._directory_error = False
@@ -308,7 +340,7 @@ class ReceptionShopManagerUI(QFrame):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(68)
+        self.table.verticalHeader().setDefaultSectionSize(84)
         self.table.setAlternatingRowColors(False)
         # OneDesk-style light blue header
         self.table.horizontalHeader().setStyleSheet("""
@@ -505,13 +537,16 @@ class ReceptionShopManagerUI(QFrame):
             for index in (2, 3, 4, 5, 6, 7):
                 table.setColumnHidden(index, compact)
             table.setColumnWidth(0, 110 if compact else 140)
-            table.verticalHeader().setDefaultSectionSize(160 if compact else 68)
+            table.verticalHeader().setDefaultSectionSize(160 if compact else 84)
             table.horizontalHeaderItem(1).setText('店铺信息与操作' if compact else '店铺名称')
             for row in range(table.rowCount()):
                 box = table.cellWidget(row, 1)
                 panel = getattr(box, '_compact_panel', None)
                 if panel is not None:
                     panel.setVisible(compact)
+                status = box.findChild(_ElidingLabel, 'wide-shop-reception-status') if box is not None else None
+                if status is not None:
+                    status.setVisible(not compact)
             if compact:
                 # The original operation widgets remain bound in their hidden
                 # column; the compact row provides the visible actions.
@@ -706,6 +741,14 @@ class ReceptionShopManagerUI(QFrame):
                 widget = self.table.cellWidget(row, column)
                 if widget is not None:
                     widget.setEnabled(available)
+            box = self.table.cellWidget(row, 1)
+            status = box.findChild(_ElidingLabel, 'wide-shop-reception-status') if box is not None else None
+            if status is not None:
+                item = self.table.item(row, 3)
+                valid = not self._read_failed and getattr(box, '_wide_status_verified', False) and item is not None
+                text = item.text() if valid else '状态待核验'
+                status.set_full_text('接待：' + (text or '状态待核验'))
+                status.setToolTip(status._full_text + '\n最近一次读取，状态可能变化；请以当前平台页面和接待状态为准。')
 
     def _visible_sessions(self):
         return {self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
@@ -774,6 +817,34 @@ class ReceptionShopManagerUI(QFrame):
         self.refresh_sessions()
         self.status_label.setText(f"已提交 {requested} 个店铺的删除请求；仍在列表中的店铺尚未完成停止或发送结果核验。")
 
+    def _row_reception_text(self, sid, status):
+        """Use the existing reception and receive-warning formatting for a snapshot."""
+        host = self.native_reception
+        preference = host._fleet_store_text(status)
+        display = getattr(host, "_receive_display_text", None)
+        if not callable(display):
+            return preference
+        preserve = host._preserve_delivery_status(status)
+        phase, reason = status.get("phase"), status.get("reason")
+        inflight = status.get("in_flight") is True
+        recovery = (phase in {"BLOCKED", "PAUSED"} and status.get("recovery_phase") == "BLOCKED"
+                    and isinstance(status.get("recovery_reason"), str) and bool(status.get("recovery_reason")))
+        failed_preflight = (status.get("preflight_phase") == "FAILED"
+                            and isinstance(status.get("preflight_reason"), str)
+                            and bool(status.get("preflight_reason")))
+        stale_ready = status.get("preflight_ready") is True
+        if recovery and not preserve and not inflight and phase == "PAUSED" and reason == "EXPLICIT_PAUSE":
+            display_status = dict(status)
+            display_status["preflight_ready"] = False
+            display_status["preflight_phase"] = ""
+            preference = host._fleet_store_text(display_status)
+        if (not preserve and not inflight and not recovery and phase == "PAUSED"
+                and reason == "EXPLICIT_PAUSE" and (stale_ready or not failed_preflight)):
+            warning = display(sid, "", preserve=False)
+            return warning + "；本店接待已暂停" if isinstance(warning, str) and warning else preference
+        blocker = phase in {"BLOCKED", "PAUSED"} and isinstance(reason, str) and bool(reason)
+        return display(sid, preference, preserve=preserve or inflight or blocker or recovery)
+
     def _row(self, session):
         sid = session["session_id"]
         host = self.native_reception
@@ -793,45 +864,14 @@ class ReceptionShopManagerUI(QFrame):
         preference = "开启（偏好）" if session.get("ai_enabled") is True else "关闭（偏好）"
         fleet = getattr(host, "fleet", None)
         desired = False
+        proof = None
         if fleet is not None:
             status = fleet.store_metadata(sid)
+            proof = _reception_status_proof(status)
             # The switch represents the requested state, which may change
             # without changing the displayed blocking/status message.
             desired = status.get("desired", status.get("enabled")) is True
-            preference = host._fleet_store_text(status)
-            display = getattr(host, "_receive_display_text", None)
-            if callable(display):
-                preserve = host._preserve_delivery_status(status)
-                phase, reason = status.get("phase"), status.get("reason")
-                inflight = status.get("in_flight") is True
-                recovery = (phase in {"BLOCKED", "PAUSED"}
-                            and status.get("recovery_phase") == "BLOCKED"
-                            and isinstance(status.get("recovery_reason"), str)
-                            and bool(status.get("recovery_reason")))
-                failed_preflight = (status.get("preflight_phase") == "FAILED"
-                                    and isinstance(status.get("preflight_reason"), str)
-                                    and bool(status.get("preflight_reason")))
-                stale_ready = status.get("preflight_ready") is True
-                if (recovery and not preserve and not inflight
-                        and phase == "PAUSED" and reason == "EXPLICIT_PAUSE"):
-                    # A previous preflight cannot override a later recovery
-                    # blocker. Normalize a display-only copy, not fleet state.
-                    display_status = dict(status)
-                    display_status["preflight_ready"] = False
-                    display_status["preflight_phase"] = ""
-                    preference = host._fleet_store_text(display_status)
-                if (not preserve and not inflight and not recovery
-                        and phase == "PAUSED" and reason == "EXPLICIT_PAUSE"
-                        and (stale_ready or not failed_preflight)):
-                    # A preflight may be older than the receive warning. Do
-                    # not append its "ready" text to a current unknown result.
-                    warning = display(sid, "", preserve=False)
-                    if isinstance(warning, str) and warning:
-                        preference = warning + "；本店接待已暂停"
-                else:
-                    blocker = (phase in {"BLOCKED", "PAUSED"}
-                               and isinstance(reason, str) and bool(reason))
-                    preference = display(sid, preference, preserve=preserve or inflight or blocker or recovery)
+            preference = self._row_reception_text(sid, status)
         account_status = self._account_status(session)
         if account == "verified" and account_status != "已登录":
             verification = "历史状态：当前账号已核验（页面待核验）"
@@ -843,7 +883,7 @@ class ReceptionShopManagerUI(QFrame):
         return (sid, str(session.get("platform_name") or session.get("platform") or ""),
                 str(session.get("display_name") or "") + (f"\n本地ID：{self._local_ids[sid]}" if sid in self._local_ids else ""), str(session.get("user_id") or "尚未核验"),
                 preference if fleet is not None else "未运行", "查看回复策略", ai,
-                page + " · " + verification + " · " + account_status, "双击进入接待", desired)
+                page + " · " + verification + " · " + account_status, "双击进入接待", desired, proof)
 
     def _account_status(self, session):
         """Show login evidence separately from automatic reception readiness."""
@@ -998,16 +1038,69 @@ class ReceptionShopManagerUI(QFrame):
                                                   if active is not scope]
                 return
 
+    def _wide_account_conflict(self, sid):
+        host = self.native_reception
+        browser = getattr(host, "browsers", {}).get(sid)
+        page_state = getattr(host, "page_states", {}).get(sid, ("", ""))[0]
+        return (getattr(host, "account_states", {}).get(sid) == "mismatch"
+                or (page_state == "ready" and getattr(browser, "current_route_kind", "") == "login"))
+
+    def _wide_status_matches(self, sid, session, state):
+        """Check that the visible text and identity still match sampled state."""
+        fleet = getattr(self.native_reception, "fleet", None)
+        expected = self._status_bindings.get(sid)
+        proof = self._status_proofs.get(sid)
+        if (fleet is None or not isinstance(session, dict) or expected is None
+                or not all(type(part) is str and bool(part.strip()) for part in expected)
+                or self._compact_binding(session) != expected or proof is None
+                or _reception_status_proof(state) != proof):
+            return False
+        try:
+            if self._wide_account_conflict(sid) or self._account_status(session) != "已登录":
+                return False
+            current_text = self._row_reception_text(sid, state)
+            latest = self.registry.get(sid)
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if item is not None and item.data(Qt.ItemDataRole.UserRole) == sid:
+                    text_item = self.table.item(row, 3)
+                    return (isinstance(latest, dict) and self._compact_binding(latest) == expected
+                            and not self._wide_account_conflict(sid)
+                            and self._account_status(latest) == "已登录"
+                            and not self._wide_account_conflict(sid)
+                            and text_item is not None and type(current_text) is str
+                            and current_text == text_item.text())
+        except Exception:
+            pass
+        return False
+
+    def _row_is_current(self, row, sid):
+        item = self.table.item(row, 0)
+        return item is not None and item.data(Qt.ItemDataRole.UserRole) == sid
+
     def _row_controls(self, row, sid):
+        epoch = self._status_refresh_epoch
+        if self._disposed or not self._row_is_current(row, sid):
+            return
         session = self.registry.get(sid)
+        if (epoch != self._status_refresh_epoch or self._disposed
+                or not self._row_is_current(row, sid)):
+            return
         if session is None:
             # A store may disappear between the list read and control binding.
             # Keep the remaining snapshot readable; do not bind stale actions.
             for column in (1, 3, 4, 5, 6, 7):
                 self.table.removeCellWidget(row, column)
+                if (epoch != self._status_refresh_epoch or self._disposed
+                        or not self._row_is_current(row, sid)):
+                    return
             return
         fleet = getattr(self.native_reception, "fleet", None)
         state = fleet.store_metadata(sid) if fleet is not None else {}
+        status_verified = self._wide_status_matches(sid, session, state)
+        if (epoch != self._status_refresh_epoch or self._disposed
+                or not self._row_is_current(row, sid)):
+            return
         # Platform column: icon + platform name side by side
         platform_item = self.table.item(row, 0)
         platform_item.setIcon(self._platform_icons.get(session.get("platform"), QIcon()))
@@ -1026,9 +1119,9 @@ class ReceptionShopManagerUI(QFrame):
         name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         name_layout.addWidget(name)
         local_id = self._local_ids.get(sid)
+        number_row = QHBoxLayout()
+        number_row.setSpacing(6)
         if local_id is not None:
-            number_row = QHBoxLayout()
-            number_row.setSpacing(6)
             number_label = QLabel(f"本地ID：{local_id}")
             number_label.setStyleSheet("font-size:12px;color:#7F8C8D")
             number_row.addWidget(number_label)
@@ -1038,9 +1131,18 @@ class ReceptionShopManagerUI(QFrame):
             copy.setStyleSheet("QPushButton {font-size:11px; min-height:18px; padding:0 4px; border:0; color:#4E6EF2; background:transparent;}")
             copy.clicked.connect(lambda _=False, sid=sid, number=local_id: self._copy_local_id(sid, number))
             number_row.addWidget(copy)
-            number_row.addStretch(1)
+        status = _ElidingLabel('接待：状态待核验')
+        status.setObjectName('wide-shop-reception-status')
+        status.setStyleSheet('font-size:12px;color:#52647D;')
+        if local_id is not None:
             name_layout.addLayout(number_row)
+        name_layout.addWidget(status)
+        status.setVisible(not self._compact_mode)
+        name_box._wide_status_verified = status_verified
         self.table.setCellWidget(row, 1, name_box)
+        if (epoch != self._status_refresh_epoch or self._disposed
+                or not self._row_is_current(row, sid)):
+            return
         for col, policy, checked in ((3, "auto", state.get("desired", state.get("enabled")) is True),
                                      (5, "ai", session.get("ai_enabled") is True)):
             from ui.reception_visual import ReceptionSwitch
@@ -1055,6 +1157,9 @@ class ReceptionShopManagerUI(QFrame):
             switch_layout.setContentsMargins(8, 0, 8, 0)
             switch_layout.addWidget(check, 0, Qt.AlignmentFlag.AlignCenter)
             self.table.setCellWidget(row, col, box)
+            if (epoch != self._status_refresh_epoch or self._disposed
+                    or not self._row_is_current(row, sid)):
+                return
         # This is a navigation entry, not evidence of a saved strategy.
         strategy = QPushButton("查看策略")
         strategy.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1073,6 +1178,9 @@ class ReceptionShopManagerUI(QFrame):
         strategy_layout.setContentsMargins(0, 4, 0, 4)
         strategy_layout.addWidget(strategy, 0, Qt.AlignmentFlag.AlignCenter)
         self.table.setCellWidget(row, 4, strategy_box)
+        if (epoch != self._status_refresh_epoch or self._disposed
+                or not self._row_is_current(row, sid)):
+            return
         # Login evidence is independent of the auto-reception running switch.
         account_status = self.table.item(row, 6).text().rsplit(" · ", 1)[-1]
         if account_status not in {"已登录", "未登录", "待核验", "账号不匹配"}:
@@ -1096,6 +1204,9 @@ class ReceptionShopManagerUI(QFrame):
         status_layout.addWidget(status_text)
         status_layout.addStretch(1)
         self.table.setCellWidget(row, 6, status_box)
+        if (epoch != self._status_refresh_epoch or self._disposed
+                or not self._row_is_current(row, sid)):
+            return
         actions = QWidget()
         layout = QHBoxLayout(actions)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1115,6 +1226,9 @@ class ReceptionShopManagerUI(QFrame):
             button.clicked.connect(lambda _=False, sid=sid, key=key: self._select_and_act(sid, key))
             layout.addWidget(button)
         self.table.setCellWidget(row, 7, actions)
+        if (epoch != self._status_refresh_epoch or self._disposed
+                or not self._row_is_current(row, sid)):
+            return
         self._build_compact_row(row, name_box, name_layout, session, state, account_status)
 
     @staticmethod
@@ -1239,6 +1353,8 @@ class ReceptionShopManagerUI(QFrame):
     def refresh_sessions(self, *_):
         if self._disposed:
             return
+        self._status_refresh_epoch += 1
+        epoch = self._status_refresh_epoch
         selected = self._selected_sid() or self._selected_session_id
         vertical = self.table.verticalScrollBar().value()
         horizontal = self.table.horizontalScrollBar().value()
@@ -1258,13 +1374,19 @@ class ReceptionShopManagerUI(QFrame):
             self._checked_sessions.intersection_update(s["session_id"] for s in sessions)
             query = self.search_edit.text().strip().casefold()
             platform = self.platform_filter.currentData()
-            rows = [self._row(session) for session in sessions
-                    if (not platform or session.get("platform") == platform)
-                    and self._matches_status(session)
-                    and (not query or query in str(session.get("display_name", "")).casefold()
-                    or query in str(session.get("platform_name", session.get("platform", ""))).casefold()
-                    or query == str(self._local_ids.get(session["session_id"], "")))]
-            snapshot = tuple(rows)
+            visible_sessions = [session for session in sessions
+                                if (not platform or session.get("platform") == platform)
+                                and self._matches_status(session)
+                                and (not query or query in str(session.get("display_name", "")).casefold()
+                                or query in str(session.get("platform_name", session.get("platform", ""))).casefold()
+                                or query == str(self._local_ids.get(session["session_id"], "")))]
+            bindings = {session['session_id']: self._compact_binding(session) for session in visible_sessions}
+            rows = [self._row(session) for session in visible_sessions]
+            if epoch != self._status_refresh_epoch or self._disposed:
+                return
+            snapshot = (tuple(rows), tuple(bindings.items()))
+            self._status_bindings = bindings
+            self._status_proofs = {row[0]: row[-1] for row in rows}
             if snapshot != self._row_snapshot:
                 self.table.blockSignals(True)
                 try:
@@ -1272,9 +1394,9 @@ class ReceptionShopManagerUI(QFrame):
                     self.table.clearSelection()
                     self.table.setCurrentCell(-1, -1)
                     for row_index, row in enumerate(rows):
-                        # The last field belongs to the snapshot, not a
-                        # visible column: it tracks the reception switch.
-                        for column, value in enumerate(row[1:-1]):
+                        # The last fields track the switch and the state proof;
+                        # neither is a visible column.
+                        for column, value in enumerate(row[1:-2]):
                             item = QTableWidgetItem(value)
                             item.setToolTip(value)
                             if column == 0:
@@ -1283,6 +1405,8 @@ class ReceptionShopManagerUI(QFrame):
                                 item.setCheckState(Qt.CheckState.Checked if row[0] in self._checked_sessions else Qt.CheckState.Unchecked)
                             self.table.setItem(row_index, column, item)
                         self._row_controls(row_index, row[0])
+                        if epoch != self._status_refresh_epoch or self._disposed:
+                            return
                         if row[0] == selected:
                             self.table.selectRow(row_index)
                     self._row_snapshot = snapshot
@@ -1292,12 +1416,44 @@ class ReceptionShopManagerUI(QFrame):
                     rebuilt = True
                 finally:
                     self.table.blockSignals(False)
+            if not rebuilt and not was_read_failed:
+                # A transient second read must not make an unchanged row stay
+                # unknown forever. Recheck only unknown rows; keep existing
+                # buttons, selection and focus when the snapshot is unchanged.
+                fleet = getattr(self.native_reception, "fleet", None)
+                for row in range(self.table.rowCount()):
+                    item = self.table.item(row, 0)
+                    if item is None:
+                        continue
+                    sid = item.data(Qt.ItemDataRole.UserRole)
+                    box = self.table.cellWidget(row, 1)
+                    if box is None:
+                        session = self.registry.get(sid)
+                        if (epoch != self._status_refresh_epoch or self._disposed
+                                or not self._row_is_current(row, sid)):
+                            return
+                        if session is not None:
+                            self._row_controls(row, sid)
+                    elif not getattr(box, "_wide_status_verified", False) and fleet is not None:
+                        try:
+                            session = self.registry.get(sid)
+                            state = fleet.store_metadata(sid)
+                            verified = self._wide_status_matches(sid, session, state)
+                        except Exception:
+                            verified = False
+                        if epoch != self._status_refresh_epoch or self._disposed:
+                            return
+                        box._wide_status_verified = verified
+                    if epoch != self._status_refresh_epoch or self._disposed:
+                        return
             self._read_failed = False
             self.status_label.setText(f"共 {len(sessions)} 个店铺，当前显示 {len(rows)} 个。AI 偏好不代表自动回复已启用。")
             fleet = getattr(self.native_reception, "fleet", None)
             if fleet is not None:
                 try:
                     report = fleet.metadata()
+                    if epoch != self._status_refresh_epoch or self._disposed:
+                        return
                     if type(report) is not dict:
                         raise ValueError("invalid_fleet_metadata")
                     ready, preparing = report.get("ready"), report.get("preparing")
