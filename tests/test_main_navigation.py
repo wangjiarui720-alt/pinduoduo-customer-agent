@@ -26,6 +26,9 @@ class _View(QFrame):
         self.setObjectName(type(self).__name__)
         self.options = kwargs
 
+    def _sync_is_busy(self):
+        return False
+
 
 class _Monitor(_View):
     def set_log_panel(self, panel):

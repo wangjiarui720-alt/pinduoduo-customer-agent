@@ -969,6 +969,8 @@ class KnowledgeUI(QWidget):
         self._product_page_count = 0
         self._product_page_key = None
         self._shop_view_epoch = 0
+        self._sync_workers = set()
+        self._sync_starting = False
         self._thumbnail_generation = 0
         self._thumbnail_rows = {}
         self._thumbnail_requested = set()
@@ -2289,7 +2291,27 @@ class KnowledgeUI(QWidget):
             if identity[4] == url:
                 self._apply_product_thumbnail(row, identity, icon)
 
+    def _sync_is_busy(self, *, ignore_starting=False):
+        """Only an actually finished QThread is safe for its parent to destroy."""
+        if self._sync_starting and not ignore_starting:
+            return True
+        workers = set(self._sync_workers)
+        current = getattr(self, '_sync_worker', None)
+        if current is not None:
+            workers.add(current)
+        for worker in workers:
+            try:
+                if worker.isFinished() is not True:
+                    return True
+            except Exception:
+                return True
+        return False
+
     def closeEvent(self, event):
+        if self._sync_is_busy():
+            event.ignore()
+            self._show_message('warning', '商品同步仍在运行或状态待确认，请等待结束后再关闭。')
+            return
         self._thumbnail_closed = True
         self._thumbnail_requested.clear()
         self._thumbnail_timer.stop()
@@ -2825,6 +2847,21 @@ class KnowledgeUI(QWidget):
             return None
 
     def _start_sync(self, shop: Shop, is_full_sync: bool, *, choice_guard=None):
+        if self._sync_starting:
+            if not sip.isdeleted(self):
+                self._show_message('warning', '商品同步仍在运行或状态待确认，请等待结束后再启动。')
+            return
+        self._sync_starting = True
+        try:
+            if self._sync_is_busy(ignore_starting=True) or getattr(self.window(), '_closing', False):
+                if not sip.isdeleted(self):
+                    self._show_message('warning', '商品同步仍在运行或状态待确认，请等待结束后再启动。')
+                return
+            return self._start_sync_impl(shop, is_full_sync, choice_guard=choice_guard)
+        finally:
+            self._sync_starting = False
+
+    def _start_sync_impl(self, shop: Shop, is_full_sync: bool, *, choice_guard=None):
         """开始同步"""
         identity = (getattr(shop, 'channel_id', None), getattr(shop, 'shop_id', None))
         if ((choice_guard is not None and not choice_guard())
@@ -2841,10 +2878,27 @@ class KnowledgeUI(QWidget):
             return
 
         user_id = shop.accounts[0].user_id
+        account_binding = self._sync_account_binding(shop)
         origin_name = getattr(shop, 'shop_name', None) or self._shop_cache.get(shop.id) or f'ID {shop.id}'
 
         def same_scope():
-            return self._verified_shop_identity(shop.id) == identity
+            try:
+                if choice_guard is not None:
+                    return choice_guard()
+                return self._verified_shop_identity(shop.id) == identity
+            except Exception:
+                return False
+
+        def original_binding_unchanged():
+            try:
+                current = self._get_shop_by_id(shop.id)
+                return (current is not None and getattr(current, 'id', None) == shop.id
+                        and (getattr(current, 'channel_id', None), getattr(current, 'shop_id', None)) == identity
+                        and account_binding is not None
+                        and self._sync_account_binding(current) == account_binding
+                        and self._sync_account_binding(shop) == account_binding)
+            except Exception:
+                return False
 
         # 显示进度条
         self.progress_bar.setVisible(True)
@@ -2871,38 +2925,112 @@ class KnowledgeUI(QWidget):
                 pass
             return
         self._sync_worker = worker
+        self._sync_workers.add(worker)
+
+        # A queued signal may arrive after another worker has taken ownership.
+        # Checking again after calls that can re-enter Qt avoids letting the old
+        # task update or unlock the new task's controls.
+        finished = False
+
+        def owns_worker():
+            return not sip.isdeleted(self) and getattr(self, '_sync_worker', None) is worker
+
+        def update_if_owned(action, *, active=False):
+            if not owns_worker() or (active and finished):
+                return False
+            action()
+            return owns_worker() and not (active and finished)
 
         # 连接信号
         def on_progress(current: int, total: int, success: int, current_name: str, phase: str):
-            if not same_scope():
-                self.progress_label.setText("原店同步进行中，当前页面不刷新")
+            if finished or not owns_worker():
                 return
-            self.progress_bar.setMaximum(total)
-            self.progress_bar.setValue(current)
+            scope_current = same_scope()
+            if finished or not owns_worker():
+                return
+            if not scope_current:
+                update_if_owned(lambda: self.progress_label.setText("原店同步进行中，当前页面不刷新"), active=True)
+                return
+            if not update_if_owned(lambda: self.progress_bar.setMaximum(total), active=True):
+                return
+            if not update_if_owned(lambda: self.progress_bar.setValue(current), active=True):
+                return
+            if not same_scope() or finished or not owns_worker():
+                return
             # 根据阶段显示不同的提示
             if phase == "fetching":
-                self.progress_label.setText(f"[1/2] 抓取商品列表: {current_name} ({current}/{total})")
+                update_if_owned(lambda: self.progress_label.setText(f"[1/2] 抓取商品列表: {current_name} ({current}/{total})"), active=True)
             elif phase == "saving_basic":
-                self.progress_label.setText(f"[2/2] 保存商品信息: {current_name} ({current}/{total}, 成功 {success})")
+                if not update_if_owned(lambda: self.progress_label.setText(f"[2/2] 保存商品信息: {current_name} ({current}/{total}, 成功 {success})"), active=True):
+                    return
                 # 保存阶段定期刷新表格，让用户能看到新同步出来的商品。
-                if current == 1 or current % 10 == 0:
+                if (current == 1 or current % 10 == 0) and same_scope() and not finished and owns_worker():
                     self._refresh_product_table()
             elif phase == "extracting":
-                self.progress_label.setText(f"[3/3] 提取商品知识: {current_name} ({current}/{total}, 成功 {success})")
+                if not update_if_owned(lambda: self.progress_label.setText(f"[3/3] 提取商品知识: {current_name} ({current}/{total}, 成功 {success})"), active=True):
+                    return
                 # 提取阶段也定期刷新，显示更新的知识
-                if current % 5 == 0:
+                if current % 5 == 0 and same_scope() and not finished and owns_worker():
                     self._refresh_product_table()
             else:
-                self.progress_label.setText(f"正在同步: {current_name} ({current}/{total}, 成功 {success})")
+                update_if_owned(lambda: self.progress_label.setText(f"正在同步: {current_name} ({current}/{total}, 成功 {success})"), active=True)
+
+        pending_result = None
+        completed = False
 
         def on_finished(success: int, failed: int, cancelled: bool):
-            self.progress_bar.setVisible(False)
-            self.progress_label.setVisible(False)
-            self.cancel_sync_btn.setVisible(False)
-            self.sync_btn.setEnabled(True)
+            nonlocal finished
+            if finished or not owns_worker():
+                return
+            finished = True
+            nonlocal pending_result
+            pending_result = (success, failed, cancelled)
+            try:
+                thread_finished = worker.isFinished() is True
+            except Exception:
+                thread_finished = False
+            if not thread_finished:
+                update_if_owned(lambda: self.progress_label.setText('同步结果已返回，正在等待后台线程结束'))
+                return
+            complete()
 
-            if same_scope():
-                self._refresh_product_table()
+        def complete():
+            nonlocal completed
+            if completed or pending_result is None or not owns_worker():
+                return
+            completed = True
+            success, failed, cancelled = pending_result
+            scope_current = same_scope()
+            if not owns_worker():
+                return
+            for action in (lambda: self.progress_bar.setVisible(False),
+                           lambda: self.progress_label.setVisible(False),
+                           lambda: self.cancel_sync_btn.setVisible(False),
+                           lambda: self.sync_btn.setEnabled(True)):
+                if not update_if_owned(action):
+                    return
+
+            scope_current = scope_current and same_scope()
+            if not owns_worker():
+                return
+            if not scope_current:
+                binding_current = original_binding_unchanged()
+                if not owns_worker():
+                    return
+                if not binding_current:
+                    result = "同步结果待核对"
+                elif cancelled:
+                    result = "同步已取消，已处理商品可能保留"
+                elif success == 0 and failed == 0:
+                    result = "同步结果待核对"
+                else:
+                    result = f"同步报告成功 {success}、失败 {failed}"
+                self._show_message(
+                    "warning", f"启动时所选店铺 «{origin_name}»：{result}；店铺或账号已变化，请重新核对商品知识。")
+                return
+            self._refresh_product_table()
+            if not owns_worker() or not same_scope() or not owns_worker():
+                return
 
             if cancelled:
                 self._show_message("info", f"店铺 «{origin_name}» 的同步已取消，已处理商品可能保留。")
@@ -2912,12 +3040,23 @@ class KnowledgeUI(QWidget):
                 msg = f"店铺 «{origin_name}» 的同步已结束：报告成功 {success}、失败 {failed}，请核对商品知识。"
                 self._show_message("warning" if failed else "info", msg)
 
+        def on_thread_finished():
+            self._sync_workers.discard(worker)
+            if not owns_worker():
+                return
+            if pending_result is None:
+                on_finished(0, 0, False)
+            else:
+                complete()
+
         worker.progress_updated.connect(on_progress)
         worker.sync_finished.connect(on_finished)
+        worker.finished.connect(on_thread_finished)
         if choice_guard is not None and (not choice_guard() or self._sync_worker is not worker):
             # The worker was constructed but never started. Release only this
             # worker; a nested callback may already own a different one.
             try:
+                self._sync_workers.discard(worker)
                 worker.deleteLater()
             except RuntimeError:
                 pass

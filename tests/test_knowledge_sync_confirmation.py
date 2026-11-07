@@ -33,6 +33,7 @@ class SyncConfirmationTests(unittest.TestCase):
 
     def _run_choice(self, mode, action=None, *, worker_action=None, twice=False):
         worker = Mock()
+        worker.isFinished.return_value = True
         def read_shop(_shop_id):
             value = self.state['shop']
             if isinstance(value, Exception):
@@ -168,6 +169,253 @@ class SyncConfirmationTests(unittest.TestCase):
         old_worker.deleteLater.assert_called_once()
         new_worker.deleteLater.assert_not_called()
         self.assertIs(self.page._sync_worker, new_worker)
+
+    def test_old_worker_signals_do_not_change_new_worker_controls_or_results(self):
+        worker, _, _ = self._run_choice('增量同步')
+        progress = worker.progress_updated.connect.call_args.args[0]
+        finished = worker.sync_finished.connect.call_args.args[0]
+        new_worker = Mock()
+        self.page._sync_worker = new_worker
+        self.page.progress_bar.setMaximum(100)
+        self.page.progress_bar.setValue(7)
+        self.page.progress_bar.setVisible(True)
+        self.page.sync_btn.setEnabled(False)
+        with patch.object(self.page, '_show_message') as message, \
+                patch.object(self.page, '_refresh_product_table') as refresh:
+            progress(1, 10, 1, 'old', 'saving_basic')
+            finished(1, 0, False)
+        self.assertEqual(self.page.progress_bar.value(), 7)
+        self.assertFalse(self.page.progress_bar.isHidden())
+        self.assertFalse(self.page.sync_btn.isEnabled())
+        self.assertIs(self.page._sync_worker, new_worker)
+        message.assert_not_called()
+        refresh.assert_not_called()
+
+    def test_rebound_account_finishes_without_attributing_result(self):
+        worker, _, _ = self._run_choice('增量同步')
+        progress = worker.progress_updated.connect.call_args.args[0]
+        finished = worker.sync_finished.connect.call_args.args[0]
+        self.state['shop'] = Row(id=1, channel_id=1, shop_id='shop-a',
+                                 accounts=[Row(id=13, user_id='account-b')])
+        with patch.object(self.page, '_get_shop_by_id', side_effect=lambda _: self.state['shop']), \
+                patch.object(self.page, '_show_message') as message, \
+                patch.object(self.page, '_refresh_product_table') as refresh:
+            progress(1, 10, 1, 'old', 'saving_basic')
+            finished(1, 0, False)
+            finished(1, 0, False)
+        self.assertTrue(self.page.sync_btn.isEnabled())
+        self.assertTrue(self.page.progress_bar.isHidden())
+        refresh.assert_not_called()
+        message.assert_called_once()
+        self.assertIn('店铺或账号已变化', message.call_args.args[1])
+        self.assertNotIn('成功 1', message.call_args.args[1])
+
+    def test_guarded_sync_reports_original_result_after_switch_if_binding_matches(self):
+        worker, _, _ = self._run_choice('增量同步')
+        finish = worker.sync_finished.connect.call_args.args[0]
+        self.page.shop_combo.setCurrentIndex(1)
+        with patch.object(self.page, '_get_shop_by_id', return_value=self.original), \
+                patch.object(self.page, '_show_message') as message, \
+                patch.object(self.page, '_refresh_product_table') as refresh:
+            finish(2, 1, False)
+        refresh.assert_not_called()
+        self.assertIn('测试店', message.call_args.args[1])
+        self.assertIn('报告成功 2', message.call_args.args[1])
+        self.assertIn('店铺或账号已变化', message.call_args.args[1])
+
+    def test_non_boolean_finished_state_does_not_report_completion(self):
+        worker, _, _ = self._run_choice('增量同步')
+        worker.isFinished.return_value = None
+        finish = worker.sync_finished.connect.call_args.args[0]
+        with patch.object(self.page, '_show_message') as message, \
+                patch.object(self.page, '_refresh_product_table') as refresh:
+            finish(1, 0, False)
+        message.assert_not_called()
+        refresh.assert_not_called()
+        self.assertFalse(self.page.sync_btn.isEnabled())
+        worker.isFinished.return_value = True
+
+    def test_current_worker_finished_and_cancelled_report_once(self):
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                worker, _, _ = self._run_choice('增量同步')
+                finish = worker.sync_finished.connect.call_args.args[0]
+                progress = worker.progress_updated.connect.call_args.args[0]
+                with patch.object(self.page, '_get_shop_by_id', return_value=self.original), \
+                        patch.object(self.page, '_show_message') as message, \
+                        patch.object(self.page, '_refresh_product_table') as refresh:
+                    finish(1, 0, cancelled)
+                    finish(1, 0, cancelled)
+                    progress(1, 10, 1, 'late', 'saving_basic')
+                message.assert_called_once()
+                refresh.assert_called_once()
+                self.assertIn('已取消' if cancelled else '成功 1', message.call_args.args[1])
+                self.assertTrue(self.page.sync_btn.isEnabled())
+
+    def test_worker_replaced_during_scope_read_does_not_change_new_state(self):
+        worker, _, _ = self._run_choice('增量同步')
+        finish = worker.sync_finished.connect.call_args.args[0]
+        replacement = Mock()
+        self.page.sync_btn.setEnabled(False)
+        def read(_):
+            self.page._sync_worker = replacement
+            return self.original
+        with patch.object(self.page, '_get_shop_by_id', side_effect=read), \
+                patch.object(self.page, '_show_message') as message, \
+                patch.object(self.page, '_refresh_product_table') as refresh:
+            finish(1, 0, False)
+        self.assertFalse(self.page.sync_btn.isEnabled())
+        self.assertIs(self.page._sync_worker, replacement)
+        message.assert_not_called()
+        refresh.assert_not_called()
+
+    def test_worker_replaced_during_progress_widget_update_does_not_refresh(self):
+        worker, _, _ = self._run_choice('增量同步')
+        progress = worker.progress_updated.connect.call_args.args[0]
+        replacement = Mock()
+        def replace(_value):
+            self.page._sync_worker = replacement
+        with patch.object(self.page, '_get_shop_by_id', return_value=self.original), \
+                patch.object(self.page.progress_bar, 'setMaximum', side_effect=replace), \
+                patch.object(self.page, '_refresh_product_table') as refresh:
+            progress(1, 10, 1, 'old', 'saving_basic')
+        self.assertIs(self.page._sync_worker, replacement)
+        refresh.assert_not_called()
+
+    def test_finish_reenters_progress_during_scope_read_or_widget_update(self):
+        for where in ('scope', 'value'):
+            with self.subTest(where=where):
+                worker, _, _ = self._run_choice('增量同步')
+                progress = worker.progress_updated.connect.call_args.args[0]
+                finish = worker.sync_finished.connect.call_args.args[0]
+                self.page.progress_bar.setValue(0)
+                triggered = [False]
+                def read(_):
+                    if where == 'scope' and not triggered[0]:
+                        triggered[0] = True
+                        finish(1, 0, False)
+                    return self.original
+                def value(_):
+                    triggered[0] = True
+                    finish(1, 0, False)
+                value_patch = patch.object(self.page.progress_bar, 'setValue', side_effect=value) if where == 'value' else patch.object(self.page.progress_bar, 'setValue', wraps=self.page.progress_bar.setValue)
+                with patch.object(self.page, '_get_shop_by_id', side_effect=read), \
+                        value_patch as set_value, \
+                        patch.object(self.page, '_show_message') as message, \
+                        patch.object(self.page, '_refresh_product_table') as refresh:
+                    progress(1, 10, 1, 'old', 'saving_basic')
+                self.assertTrue(triggered[0])
+                if where == 'scope':
+                    set_value.assert_not_called()
+                message.assert_called_once()
+                refresh.assert_called_once()
+                self.assertTrue(self.page.sync_btn.isEnabled())
+                self.assertTrue(self.page.progress_bar.isHidden())
+
+    def test_callbacks_after_page_destroyed_in_subprocess(self):
+        code = r'''
+from unittest.mock import patch
+from PyQt6 import sip
+from tests.test_knowledge_sync_confirmation import SyncConfirmationTests
+SyncConfirmationTests.setUpClass()
+case = SyncConfirmationTests(methodName='runTest')
+case.setUp()
+worker, _, _ = case._run_choice('增量同步')
+progress = worker.progress_updated.connect.call_args.args[0]
+finish = worker.sync_finished.connect.call_args.args[0]
+sip.delete(case.page)
+progress(1, 10, 1, 'old', 'saving_basic')
+finish(1, 0, False)
+'''
+        result = subprocess.run([sys.executable, '-X', 'utf8', '-c', code],
+                                capture_output=True, text=True, encoding='utf-8',
+                                errors='replace', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr[-2500:])
+
+    def test_start_reentry_is_rejected_during_worker_construction(self):
+        def nested():
+            self.page._start_sync(self.original, False, choice_guard=lambda: True)
+        worker, create, message = self._run_choice('增量同步', worker_action=nested)
+        create.assert_called_once()
+        worker.start.assert_called_once()
+        self.assertIn('仍在运行', message.call_args.args[1])
+
+    def test_unknown_worker_state_blocks_close_and_start(self):
+        worker = Mock()
+        worker.isFinished.side_effect = ValueError('unknown')
+        self.page._sync_workers.add(worker)
+        with patch.object(self.page, '_show_message') as message, \
+                patch('ui.Knowledge_ui.SyncWorker') as create:
+            self.assertFalse(self.page.close())
+            self.page._start_sync(self.original, False, choice_guard=lambda: True)
+        self.assertFalse(self.page._thumbnail_closed)
+        self.assertEqual(message.call_count, 2)
+        create.assert_not_called()
+        self.page._sync_workers.remove(worker)
+
+    def test_real_slow_fake_thread_blocks_page_and_main_close_until_finished(self):
+        # The subprocess contains a potential native Qt lifetime failure. All
+        # services and reception objects are synthetic; no platform is loaded.
+        code = r'''
+from types import SimpleNamespace as Row
+from unittest.mock import Mock, patch
+from PyQt6 import sip
+from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtTest import QTest
+from tests import test_knowledge_product_filter as fixture
+from ui.main_ui import MainWindow
+class Slow(QThread):
+    progress_updated = pyqtSignal(int, int, int, str, str)
+    sync_finished = pyqtSignal(int, int, bool)
+    def __init__(self, **kwargs): super().__init__(kwargs['parent'])
+    def run(self):
+        self.sync_finished.emit(1, 0, False)
+        self.msleep(4000)
+fixture.KnowledgeProductFilterTests.setUpClass()
+case = fixture.KnowledgeProductFilterTests(methodName='runTest')
+case.setUp()
+page = case.page
+shop = Row(id=1, channel_id=1, shop_id='shop-a', shop_name='test', accounts=[Row(id=12,user_id='a')])
+with patch('ui.main_ui.QTimer.singleShot'), patch.object(MainWindow, 'initWindow', lambda w: w.resize(800, 600)):
+    window = MainWindow()
+page.setParent(window)
+window.knowledge_view = page
+reception = Row(workers=[], pause_native_auto=Mock(), dispose=Mock(return_value=True),
+                _confirm_embedded_setup_close=Mock(return_value=True))
+window.native_reception_view = reception
+window.show()
+with patch('ui.Knowledge_ui.SyncWorker', Slow), \
+     patch.object(page, '_verified_shop_identity', return_value=(1,'shop-a')), \
+     patch.object(page, '_refresh_product_table'), \
+     patch.object(page, '_show_message') as page_message, \
+     patch('ui.main_ui.InfoBar.warning') as notice, \
+     patch('ui.auto_reply.manager.auto_reply_manager') as manager:
+    notice.return_value.isVisible.return_value = True
+    page._start_sync(shop, False, choice_guard=lambda: True)
+    worker = page._sync_worker
+    QTest.qWait(100)
+    assert worker.isRunning() and not page.sync_btn.isEnabled()
+    assert not window.close()
+    assert not window._closing
+    reception.pause_native_auto.assert_not_called()
+    assert not page.close()
+    assert not page._thumbnail_closed
+    page._on_cancel_sync()
+    page.product_sync.cancel.assert_called_once()
+    assert not window.close()
+    notice.assert_called_once()
+    assert worker.wait(10000)
+    QTest.qWait(100)
+    assert worker.isFinished() and page.sync_btn.isEnabled()
+    assert window.close()
+    reception.pause_native_auto.assert_called_once()
+    manager.stop_all.assert_called_once()
+    sip.delete(window)
+'''
+        result = subprocess.run([sys.executable, '-X', 'utf8', '-c', code],
+                                capture_output=True, text=True, encoding='utf-8',
+                                errors='replace', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr[-2500:])
 
     def test_destroyed_page_during_initial_reads_does_not_open_dialog_or_worker(self):
         # A separate process contains any native Qt lifetime failure; only mock

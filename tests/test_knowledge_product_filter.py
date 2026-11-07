@@ -232,6 +232,7 @@ class KnowledgeProductFilterTests(unittest.TestCase):
     def test_cancel_button_is_enabled_for_a_later_sync(self):
         worker = Mock()
         worker.isRunning.return_value = True
+        worker.isFinished.return_value = False
         shop = Row(id=1, channel_id=1, shop_id='shop-a', accounts=[Row(user_id='demo-user')])
         with patch('ui.Knowledge_ui.SyncWorker', return_value=worker), patch.object(self.page, '_show_message'):
             self.page._start_sync(shop, False)
@@ -240,16 +241,21 @@ class KnowledgeProductFilterTests(unittest.TestCase):
             self.page.product_sync.cancel.assert_called_once()
             finish = worker.sync_finished.connect.call_args.args[0]
             finish(0, 0, True)
+            worker.isRunning.return_value = False
+            worker.isFinished.return_value = True
+            worker.finished.connect.call_args.args[0]()
             self.page._start_sync(shop, False)
             self.assertTrue(self.page.cancel_sync_btn.isEnabled())
         self.assertEqual(worker.start.call_count, 2)
 
     def test_sync_callbacks_do_not_refresh_another_shop_and_report_origin(self):
         worker = Mock()
+        worker.isFinished.return_value = True
         shop = Row(id=1, channel_id=1, shop_id='shop-a', shop_name='店铺 A',
                    accounts=[Row(user_id='demo-user')])
         with patch('ui.Knowledge_ui.SyncWorker', return_value=worker), \
              patch.object(self.page, '_show_message') as message, \
+             patch.object(self.page, '_get_shop_by_id', return_value=shop), \
              patch.object(self.page, '_refresh_product_table') as refresh:
             self.page._start_sync(shop, False)
             progress = worker.progress_updated.connect.call_args.args[0]
@@ -265,10 +271,23 @@ class KnowledgeProductFilterTests(unittest.TestCase):
             refresh.assert_not_called()
             self.assertIn('店铺 A', message.call_args.args[1])
             self.assertIn('待核对', message.call_args.args[1])
+            self.page.shop_combo.setCurrentIndex(0)
+            worker = Mock()
+            worker.isFinished.return_value = True
+            with patch('ui.Knowledge_ui.SyncWorker', return_value=worker):
+                self.page._start_sync(shop, False)
+            finish = worker.sync_finished.connect.call_args.args[0]
+            self.page.shop_combo.setCurrentIndex(1)
+            refresh.reset_mock()
             finish(3, 0, True)
             self.assertIn('店铺 A', message.call_args.args[1])
             self.assertIn('可能保留', message.call_args.args[1])
             self.page.shop_combo.setCurrentIndex(0)
+            worker = Mock()
+            worker.isFinished.return_value = True
+            with patch('ui.Knowledge_ui.SyncWorker', return_value=worker):
+                self.page._start_sync(shop, False)
+            finish = worker.sync_finished.connect.call_args.args[0]
             refresh.reset_mock()
             finish(2, 1, False)
             refresh.assert_called_once()
@@ -278,10 +297,12 @@ class KnowledgeProductFilterTests(unittest.TestCase):
 
     def test_sync_callbacks_do_not_refresh_replacement_with_same_database_id(self):
         worker = Mock()
+        worker.isFinished.return_value = True
         shop = Row(id=1, channel_id=1, shop_id='shop-a', shop_name='店铺 A',
                    accounts=[Row(user_id='demo-user')])
         with patch('ui.Knowledge_ui.SyncWorker', return_value=worker), \
              patch.object(self.page, '_show_message') as message, \
+             patch.object(self.page, '_get_shop_by_id', return_value=Row(id=1, channel_id=1, shop_id='new-shop', accounts=[Row(user_id='other')])), \
              patch.object(self.page, '_refresh_product_table') as refresh:
             self.page._start_sync(shop, False)
             progress = worker.progress_updated.connect.call_args.args[0]
@@ -291,6 +312,8 @@ class KnowledgeProductFilterTests(unittest.TestCase):
             finish(1, 0, False)
             refresh.assert_not_called()
             self.assertIn('店铺 A', message.call_args.args[1])
+            self.assertIn('待核对', message.call_args.args[1])
+            self.assertNotIn('成功 1', message.call_args.args[1])
 
     def test_sync_does_not_start_for_replaced_same_id_shop(self):
         shop = Row(id=1, channel_id=1, shop_id='shop-a', accounts=[Row(user_id='demo-user')])

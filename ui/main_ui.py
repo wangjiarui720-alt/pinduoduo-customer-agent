@@ -6,7 +6,7 @@ from PyQt6.QtGui import QFont, QIcon, QPixmap, QPainter, QLinearGradient, QColor
 from qfluentwidgets import FluentWindow, FluentTitleBar, qrouter, NavigationItemPosition, NavigationWidget, NavigationTreeWidget, Theme
 from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import SubtitleLabel, TeachingTip, TeachingTipTailPosition, LineEdit, PushButton, CaptionLabel
-from qfluentwidgets import Action, DropDownPushButton, RoundMenu
+from qfluentwidgets import Action, DropDownPushButton, RoundMenu, InfoBar, InfoBarPosition
 from utils.logger_loguru import get_logger
 from ui.theme import apply_theme, get_ui_asset, preferred_font
 import time
@@ -1209,10 +1209,50 @@ class MainWindow(FluentWindow):
 
     def closeEvent(self, a0):
         """停止后台回复线程后再关闭主窗口，避免 QThread 残留导致闪退。"""
+        def knowledge_busy():
+            knowledge = getattr(self, 'knowledge_view', None)
+            if knowledge is None:
+                return False
+            try:
+                return knowledge._sync_is_busy() is not False
+            except Exception:
+                return True
+
+        def block_for_sync():
+            if not knowledge_busy():
+                return False
+            a0.ignore()
+            notice = getattr(self, '_knowledge_close_notice', None)
+            try:
+                visible = notice is not None and notice.isVisible() is True
+            except RuntimeError:
+                visible = False
+            if not visible and not getattr(self, '_knowledge_close_notice_creating', False):
+                self._knowledge_close_notice_creating = True
+                try:
+                    self._knowledge_close_notice = InfoBar.warning(
+                        title='暂不能关闭', content='商品同步仍在运行或状态待确认，请等待结束后再关闭。',
+                        parent=self, position=InfoBarPosition.TOP, duration=6000)
+                finally:
+                    self._knowledge_close_notice_creating = False
+            return True
+
+        if getattr(self, '_close_check_active', False):
+            a0.ignore()
+            return
+        if block_for_sync():
+            return
         reception = getattr(self, "native_reception_view", None)
         confirm_setup = getattr(reception, "_confirm_embedded_setup_close", None)
-        if callable(confirm_setup) and not confirm_setup():
+        self._close_check_active = True
+        try:
+            setup_confirmed = not callable(confirm_setup) or confirm_setup()
+        finally:
+            self._close_check_active = False
+        if not setup_confirmed:
             a0.ignore()
+            return
+        if block_for_sync():
             return
         self._closing = True
         self._startup_timer.stop()
