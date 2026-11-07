@@ -7,7 +7,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal, QSize, QItemSelectionModel
 from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLayout, QScrollArea,
+    QAbstractButton, QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLayout, QScrollArea,
     QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QComboBox, QCheckBox, QWidget, QMessageBox, QApplication, QSizePolicy,
 )
 
@@ -1108,6 +1108,112 @@ class ReceptionShopManagerUI(QFrame):
                 and not sip.isdeleted(self.status_label) and not self._disposed
                 and epoch == self._status_refresh_epoch)
 
+    def _focus_identity_epoch(self, sid):
+        epochs = getattr(self.native_reception, '_identity_epochs', None)
+        return epochs.get(sid, 0) if isinstance(epochs, dict) else None
+
+    def _park_rebuilt_row_focus(self, sessions, epoch):
+        """Park a focused row button while a changed snapshot is rebuilt."""
+        app = QApplication.instance()
+        focused = app.focusWidget() if app is not None else None
+        if not isinstance(focused, (QPushButton, QCheckBox)):
+            return None
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is None:
+                continue
+            for column in (1, 3, 4, 5, 7):
+                cell = self.table.cellWidget(row, column)
+                if cell is None or not cell.isAncestorOf(focused):
+                    continue
+                sid = item.data(Qt.ItemDataRole.UserRole)
+                session = next((s for s in sessions if s.get('session_id') == sid), None)
+                if session is None:
+                    return None
+                binding = self._delete_target_identity(session)
+                identity_epoch = self._focus_identity_epoch(sid)
+                if (identity_epoch is None or getattr(focused, '_manager_focus_binding', None) != binding
+                        or getattr(focused, '_manager_identity_epoch', None) != identity_epoch):
+                    return None
+                matches = [button for button in cell.findChildren(QAbstractButton)
+                           if type(button) is type(focused) and button.text() == focused.text()
+                           and button.objectName() == focused.objectName()]
+                if len(matches) != 1:
+                    return None
+                guard = {'sid': sid, 'binding': binding,
+                         'column': column, 'text': focused.text(), 'name': focused.objectName(),
+                         'button_type': type(focused),
+                         'selected': self._selected_sid() or self._selected_session_id,
+                         'host_selected': getattr(self.native_reception, 'current_session_id', None),
+                         'selection_generation': self._shop_action_generation,
+                         'identity_epoch': identity_epoch,
+                         'scope': (self.platform_filter.currentData(), self.status_filter.currentData(),
+                                   self.search_edit.text(), self._compact_mode),
+                         'epoch': epoch, 'changes': 0}
+                def changed(old, new):
+                    guard['changes'] += 1
+                    if guard['changes'] == 1:
+                        guard['first'] = (old, new)
+                guard['changed'] = changed
+                app.focusChanged.connect(changed)
+                try:
+                    self.table.setFocus(Qt.FocusReason.OtherFocusReason)
+                    if (guard['changes'] != 1 or guard.get('first') != (focused, self.table)
+                            or app.focusWidget() is not self.table):
+                        app.focusChanged.disconnect(changed)
+                        return None
+                    return guard
+                except Exception:
+                    try:
+                        app.focusChanged.disconnect(changed)
+                    except (RuntimeError, TypeError):
+                        pass
+                    return None
+        return None
+
+    def _restore_rebuilt_row_focus(self, guard, success):
+        if guard is None:
+            return
+        app = QApplication.instance()
+        try:
+            def current():
+                return (success and app is not None and app.focusWidget() is self.table
+                        and guard['changes'] == 1 and self._status_refresh_current(guard['epoch'])
+                        and self._available() and not self._read_failed
+                        and self._shop_action_generation == guard['selection_generation']
+                        and self._focus_identity_epoch(guard['sid']) == guard['identity_epoch']
+                        and (self._selected_sid() or self._selected_session_id) == guard['selected']
+                        and getattr(self.native_reception, 'current_session_id', None) == guard['host_selected']
+                        and (self.platform_filter.currentData(), self.status_filter.currentData(),
+                             self.search_edit.text(), self._compact_mode) == guard['scope'])
+            if not current():
+                return
+            session = self.registry.get(guard['sid'])
+            if (session is None or self._delete_target_identity(session) != guard['binding']
+                    or not current()):
+                return
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                if item is None or item.data(Qt.ItemDataRole.UserRole) != guard['sid']:
+                    continue
+                cell = self.table.cellWidget(row, guard['column'])
+                matches = ([] if cell is None else [button for button in cell.findChildren(QAbstractButton)
+                    if type(button) is guard['button_type'] and button.text() == guard['text']
+                    and button.objectName() == guard['name']])
+                if (len(matches) == 1 and matches[0].isVisible() and matches[0].isEnabled()
+                        and self.table.viewport().rect().contains(
+                            matches[0].rect().translated(matches[0].mapTo(self.table.viewport(), matches[0].rect().topLeft())))):
+                    matches[0].setFocus(Qt.FocusReason.OtherFocusReason)
+                return
+        except Exception:
+            return
+        finally:
+            if app is not None:
+                try:
+                    app.focusChanged.disconnect(guard['changed'])
+                except (RuntimeError, TypeError):
+                    pass
+
     def _row_controls(self, row, sid):
         epoch = self._status_refresh_epoch
         if not self._status_refresh_current(epoch) or not self._row_is_current(row, sid):
@@ -1262,6 +1368,19 @@ class ReceptionShopManagerUI(QFrame):
                 or not self._row_is_current(row, sid)):
             return
         self._build_compact_row(row, name_box, name_layout, session, state, account_status)
+        if (not self._status_refresh_current(epoch)
+                or not self._row_is_current(row, sid)):
+            return
+        # Bind each button to the record from which it was built. The list
+        # read at the next refresh may already describe a different binding.
+        binding = self._delete_target_identity(session)
+        identity_epoch = self._focus_identity_epoch(sid)
+        for column in (1, 3, 4, 5, 7):
+            cell = self.table.cellWidget(row, column)
+            if cell is not None:
+                for button in cell.findChildren(QAbstractButton):
+                    button._manager_focus_binding = binding
+                    button._manager_identity_epoch = identity_epoch
 
     @staticmethod
     def _compact_binding(session):
@@ -1383,6 +1502,14 @@ class ReceptionShopManagerUI(QFrame):
             self.refresh_sessions()
 
     def refresh_sessions(self, *_):
+        focus_guard = [None]
+        success = False
+        try:
+            success = self._refresh_sessions_impl(focus_guard) is True
+        finally:
+            self._restore_rebuilt_row_focus(focus_guard[0], success)
+
+    def _refresh_sessions_impl(self, focus_guard):
         if sip.isdeleted(self) or self._disposed:
             return
         self._status_refresh_epoch += 1
@@ -1423,9 +1550,26 @@ class ReceptionShopManagerUI(QFrame):
             if not self._status_refresh_current(epoch):
                 return
             snapshot = (tuple(rows), tuple(bindings.items()))
-            self._status_bindings = bindings
-            self._status_proofs = {row[0]: row[-1] for row in rows}
             if snapshot != self._row_snapshot:
+                scope_before_park = (self.platform_filter.currentData(), self.status_filter.currentData(),
+                                     self.search_edit.text(), self._compact_mode,
+                                     self._shop_action_generation,
+                                     getattr(self.native_reception, 'current_session_id', None))
+                focus_guard[0] = self._park_rebuilt_row_focus(visible_sessions, epoch)
+                # Focus handlers can scroll or reenter during parking. Preserve
+                # the latest scroll position and abandon an obsolete rebuild.
+                vertical = self.table.verticalScrollBar().value()
+                horizontal = self.table.horizontalScrollBar().value()
+                if not self._status_refresh_current(epoch):
+                    return
+                if scope_before_park != (self.platform_filter.currentData(), self.status_filter.currentData(),
+                                         self.search_edit.text(), self._compact_mode,
+                                         self._shop_action_generation,
+                                         getattr(self.native_reception, 'current_session_id', None)):
+                    QTimer.singleShot(0, self.refresh_sessions)
+                    return
+                self._status_bindings = bindings
+                self._status_proofs = {row[0]: row[-1] for row in rows}
                 self.table.blockSignals(True)
                 try:
                     self.table.setRowCount(len(rows))
@@ -1455,6 +1599,9 @@ class ReceptionShopManagerUI(QFrame):
                 finally:
                     if not sip.isdeleted(self.table):
                         self.table.blockSignals(False)
+            else:
+                self._status_bindings = bindings
+                self._status_proofs = {row[0]: row[-1] for row in rows}
             if not rebuilt and not was_read_failed:
                 # A transient second read must not make an unchanged row stay
                 # unknown forever. Recheck only unknown rows; keep existing
@@ -1558,6 +1705,7 @@ class ReceptionShopManagerUI(QFrame):
                 text = self._superseded_operation_notice + "\n" + text
             self.status_label.setText(text)
         self._update_controls()
+        return self._status_refresh_current(epoch) and not self._read_failed
 
     def _target(self):
         if (not self._available() or self._read_failed

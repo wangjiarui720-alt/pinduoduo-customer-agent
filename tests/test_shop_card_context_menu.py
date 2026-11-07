@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QContextMenuEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel
 
 from core.embedded_sessions import EmbeddedSessionRegistry
@@ -66,6 +67,36 @@ class ShopCardContextMenuTests(unittest.TestCase):
     @staticmethod
     def trigger(menu, key):
         next(a for a in menu.actions() if a.objectName() == "shopCardMenu_" + key).trigger()
+
+    def test_reference_glyphs_keep_action_order_and_noncurrent_guards(self):
+        menu = self.menu(self.b["session_id"])
+        actions = menu.actions()
+        self.assertEqual([a.objectName() for a in actions if not a.isSeparator()], [
+            "shopCardMenu_shop_manager", "shopCardMenu_shop_setup",
+            "shopCardMenu_shop_settings", "shopCardMenu_shop_strategy",
+            "shopCardMenu_reload", "shopCardMenu_login",
+        ])
+        self.assertEqual([i for i, a in enumerate(actions) if a.isSeparator()], [4, 6])
+        self.assertTrue(all(not a.icon().isNull() for a in actions if not a.isSeparator()))
+        self.assertFalse(next(a for a in actions if a.objectName() == "shopCardMenu_reload").isEnabled())
+        self.assertFalse(next(a for a in actions if a.objectName() == "shopCardMenu_login").isEnabled())
+        self.trigger(menu, "shop_manager")
+        self.assertEqual(self.routes, ["shop_manager"])
+        self.assertEqual(self.ui.management_session_id, self.b["session_id"])
+
+    def test_missing_glyphs_leave_menu_actions_usable(self):
+        for missing in (False, True):
+            with self.subTest(missing_file=missing):
+                self.routes.clear()
+                resource = (patch("utils.runtime_path.get_resource_path", return_value=Path(self.folder.name) / "missing.png")
+                            if missing else patch("utils.runtime_path.get_resource_path", side_effect=OSError("synthetic")))
+                with resource:
+                    menu = self.menu(self.b["session_id"])
+                actions = [a for a in menu.actions() if not a.isSeparator()]
+                self.assertTrue(all(a.icon().isNull() for a in actions))
+                self.trigger(menu, "shop_settings")
+                self.assertEqual(self.routes, ["shop_settings"])
+                self.assertEqual(self.ui.settings_session_id, self.b["session_id"])
 
     def test_right_click_b_routes_explicit_shop_without_changing_a_or_draft(self):
         for route, attr in (("shop_manager", "management_session_id"),
@@ -143,12 +174,27 @@ class ShopCardContextMenuTests(unittest.TestCase):
         self.assertEqual(self.routes, [])
 
     def test_list_keyboard_context_uses_current_card(self):
-        item, card = self.card(self.a["session_id"])
-        other, _ = self.card(self.b["session_id"])
+        item, _ = self.card(self.a["session_id"])
         self.ui.shop_list.setCurrentItem(item)
-        self.app.processEvents()
+        # A coalesced status refresh rebuilds the list and deletes its Qt item
+        # objects. Exercise that real timer, then resolve the rows by SID from
+        # the current list instead of holding an obsolete C++ item wrapper.
+        fired = []
+        self.ui._refresh_timer.timeout.connect(lambda: fired.append(True))
+        self.ui._schedule_refresh()
+        self.ui._refresh_timer.start(1)
+        for _ in range(60):
+            if fired:
+                break
+            QTest.qWait(50)
+        self.assertTrue(fired, "coalesced list refresh must actually run")
+        current = self.ui.shop_list.currentItem()
+        self.assertIsNotNone(current)
+        self.assertEqual(current.data(Qt.ItemDataRole.UserRole), self.a["session_id"])
+        other, _ = self.card(self.b["session_id"])
         # Keyboard events can carry a pointer position over another row.
         rect = self.ui.shop_list.visualItemRect(other)
+        self.assertFalse(rect.isEmpty())
         pos = rect.center()
         global_pos = self.ui.shop_list.viewport().mapToGlobal(pos)
         event = QContextMenuEvent(QContextMenuEvent.Reason.Keyboard, pos, global_pos)

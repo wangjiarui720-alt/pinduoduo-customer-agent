@@ -952,3 +952,10 @@ DI 获取 KnowledgeService；产品知识/案例库/场景知识库/通用规则
 - 临时注册表与假浏览器复现店铺列表刷新销毁聚焦卡片后，键盘焦点跳回搜索框。现重建期间仅在焦点、店铺绑定、身份代次、选店、筛选和刷新代次均一致时恢复原卡片操作；切店、重绑、删除、读取异常、用户转移焦点或同步重入时不抢焦点，保留聊天草稿及滚动。独立焦点专项 1×/1.5× 各 25 项通过，含长列表移出视口和 focusChanged 回调中主动滚动；真实 Windows 焦点行为未验收。
 - 对照 `resources/onedesk_ref/images_guide_current_add.png` 调整空工作台装饰：宽窗三张咨询卡片与交叉轨道，中窄窗自适应简化，保留添加店铺入口、文案和无障碍说明。离屏几何专项 1×/1.5× 各 5 项通过，截图 `temp/codex119_empty_850_1.5.png`、`temp/codex119_empty_520_1.5.png`、`temp/codex119_empty_320_1.5.png` 为模拟预览，320×220 可滚动至按钮，不证明业务能力。
 - `run_regression.py --changed ui.native_reception,ui.reception_empty`：84 模块、922 项，1 个失败模块为已交接的 `tests.test_douyin_pilot_ui_controls`，期望 BLOCKED 实际 OFF；空态专项已收集，焦点专项未自动收集但已双缩放单独运行。四个源码及测试文件回归前后 SHA-256 一致；知识库假服务离屏冒烟通过，交付自检 FAIL 0 / WARN 2。未重启客户端、操作真实店铺或修改业务服务、数据库、DeepSeek/JEV；真实全店自动回复和完整 OneDesk 1:1 尚未验收。
+
+## 第一百二十轮：店铺菜单视觉与管理表焦点
+
+- 对照 `resources/onedesk_ref/images_guide_current_menu.png` 为现有逐店菜单添加已有参考图标和分隔线，保留六个动作顺序、店铺身份守卫、启用条件和动作连接；资源缺失时操作仍可用。菜单关联测试 1×/1.5× 各 40 项通过，新增资源/动作专项各 2 项通过；模拟截图 `temp/codex120_menu15.png` 已检查，真实平台未操作。
+- 临时注册表与假 host 复现管理表状态刷新重建后操作按钮失焦。现仅在原控件绑定、身份/选店代次、筛选和焦点上下文仍一致、刷新成功时恢复焦点，并保留滚动；焦点变化、重绑或异常时不抢焦点。管理表隔离组合 1×/1.5× 各 44 项通过，正常 close()/deleteLater() 的独立进程测试确认页面销毁。焦点信号同步强制 `sip.delete(page)` 在旧版与新版均可引发 Qt access violation，未找到真实应用该调用路径，仍未解决；真实 Windows 焦点行为未验收。
+- 首次关联回归的待回复详情滚动断言间歇失败；HEAD 独立对照也复现，受控路径确认测试假状态在定时刷新前撤销，长内容被替换成待核验。测试现保持假数据贯穿真实定时刷新及原滚动和绑定断言。第二轮发现键盘菜单测试跨刷新持有失效 QListWidgetItem；HEAD 受控对照复现，测试现于真实刷新后按 SID 重取，保留选中 A、坐标 B、键盘菜单作用于 A 的验证。两项均未修改业务代码或删除原断言，分别双缩放与重复测试通过。
+- 最终 `run_regression.py --changed ui.native_reception,ui.reception_shop_manager`：95 模块、1035 项，1 个失败模块为已交接的 `tests.test_douyin_pilot_ui_controls`，期望 BLOCKED 实际 OFF；菜单和待回复测试已收集，管理焦点专项未自动收集，另双缩放执行。五个源码/测试文件回归前后 SHA-256 一致；知识库假服务冒烟通过，交付自检 FAIL 0 / WARN 2。未重启客户端、操作真实店铺或修改业务服务、数据库、DeepSeek/JEV；真实全店自动回复与完整 OneDesk 1:1 尚未验收。

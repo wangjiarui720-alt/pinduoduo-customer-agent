@@ -31,6 +31,18 @@ _PENDING_DETAIL_CODES = frozenset({"PENDING_LATEST_UNVERIFIED", "PENDING_CONVERS
     "PENDING_HISTORY_LIMIT", "PENDING_MESSAGE_AMBIGUOUS", "PENDING_SYSTEM_TAIL_UNVERIFIED"})
 
 
+def _shop_card_menu_icon(name):
+    """Use the reference glyph when available; actions stay usable without it."""
+    if name not in {"shop", "setup", "ai", "strategy", "refresh", "user"}:
+        return QIcon()
+    try:
+        from utils.runtime_path import get_resource_path
+        image = QPixmap(str(get_resource_path(f"resources/onedesk_ref/images_icons_{name}.png")))
+        return QIcon(image) if not image.isNull() else QIcon()
+    except Exception:
+        return QIcon()
+
+
 def _pending_scan_detail(store):
     """Format a single validated loaded batch; never infer platform backlog."""
     if type(store) is not dict or store.get("enabled") is not True or store.get("ready") is not True:
@@ -4522,8 +4534,10 @@ class NativeReceptionUI(QFrame):
         menu.setStyleSheet("""
             QMenu#receptionShopCardMenu { background:#FFFFFF; color:#263A57;
                 border:1px solid #DCE4EF; border-radius:6px; padding:4px; }
-            QMenu#receptionShopCardMenu::item { padding:8px 18px; border-radius:4px; font-size:13px; }
+            QMenu#receptionShopCardMenu::item { padding:8px 18px 8px 34px; border-radius:4px; font-size:13px; }
+            QMenu#receptionShopCardMenu::icon { left:9px; }
             QMenu#receptionShopCardMenu::item:selected { background:#ECF4FF; color:#315FDB; }
+            QMenu#receptionShopCardMenu::separator { height:1px; background:#E4EAF2; margin:4px 8px; }
         """)
         self._shop_card_menu = menu
         epoch = self._shop_card_menu_epoch
@@ -4660,19 +4674,25 @@ class NativeReceptionUI(QFrame):
                 self.strategy_session_id = sid
             self.tool_requested.emit(tool)
 
-        for title, tool in (("店铺管理", "shop_manager"), ("本店基础设置", "shop_setup"),
-                            ("本店 AI 配置", "shop_settings"),
-                            ("本店回复策略", "shop_strategy")):
+        for title, tool, icon_name in (("店铺管理", "shop_manager", "shop"),
+                                      ("本店基础设置", "shop_setup", "setup"),
+                                      ("本店 AI 配置", "shop_settings", "ai"),
+                                      ("本店回复策略", "shop_strategy", "strategy")):
             action = menu.addAction(title)
             action.setObjectName("shopCardMenu_" + tool)
+            action.setIcon(_shop_card_menu_icon(icon_name))
             action.triggered.connect(lambda _checked=False, key=tool: execute(key))
+        menu.addSeparator()
         reload_action = menu.addAction("重新加载当前接待页")
         reload_action.setObjectName("shopCardMenu_reload")
+        reload_action.setIcon(_shop_card_menu_icon("refresh"))
         reload_action.setEnabled(page_context_valid() and callable(getattr(reload_browser, "reload", None)))
         reload_action.setToolTip("重新加载平台页面后请核对接待状态；非当前店铺请先选店。")
         reload_action.triggered.connect(lambda _checked=False: execute("reload"))
+        menu.addSeparator()
         login_action = menu.addAction("暂停接待并打开登录页")
         login_action.setObjectName("shopCardMenu_login")
+        login_action.setIcon(_shop_card_menu_icon("user"))
         login_action.setEnabled(page_context_valid() and callable(getattr(reload_browser, "login", None)))
         login_action.setToolTip("将请求暂停本店接待并打开平台登录页，是否退出或需要扫码以平台页面为准；非当前店铺请先选店。")
         login_action.triggered.connect(lambda _checked=False: execute("login"))

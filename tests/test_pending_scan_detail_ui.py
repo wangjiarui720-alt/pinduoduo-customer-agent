@@ -136,21 +136,43 @@ class PendingStatusUiTests(unittest.TestCase):
         pending['total_count'] = 10
         pending['skipped']['history_limit'] = 1
         pending['skipped']['system_tail_unverified'] = 1
-        self.refresh(value)
-        ui.reception_pending_toggle.click()
-        QTest.qWait(50)
-        bar = ui.reception_pending_scroll.verticalScrollBar()
-        self.assertGreater(bar.maximum(), 0)
-        bar.setValue(bar.maximum())
-        self.refresh(value)
-        self.assertEqual(bar.value(), bar.maximum())
-        original = ui._reception_status_binding(ui.current_session_id)
-        rebound = tuple('different-store' if i == 8 else part for i, part in enumerate(original))
-        with patch.object(ui, '_reception_status_binding', return_value=rebound):
+        controller = SimpleNamespace(has_unverified_dispatch=Mock(return_value=False))
+        fleet = SimpleNamespace(store_metadata=lambda _: {'enabled': True, 'ready': True, 'phase': 'RUNNING'})
+        runtime = SimpleNamespace(metadata=lambda _: value)
+        source = SimpleNamespace(metadata=lambda _: {'ready': True, 'phase': 'ACTIVE'})
+        # Keep the same fake sources in place across Qt events. A pending
+        # coalesced refresh is allowed to run and must see the same snapshot.
+        with patch.object(ui, '_store_factory_requested', True), \
+             patch.object(ui, 'fleet', fleet), \
+             patch.object(ui, 'store_runtime', runtime), \
+             patch.object(ui, 'store_source', source), \
+             patch.object(ui, 'auto_controller', controller), \
+             patch.object(ui, '_auto_capability', return_value={'mode':'send','can_observe':True,'can_send':True}):
+            self.refresh(value)
+            ui.reception_pending_toggle.click()
+            fired = []
+            ui._refresh_timer.timeout.connect(lambda: fired.append(True))
+            ui._schedule_refresh()
+            ui._refresh_timer.start(1)
+            # Allow a bounded interval for queued Qt events under high DPI or
+            # a busy test machine; asserting fired prevents a vacuous pass.
+            for _ in range(60):
+                if fired:
+                    break
+                QTest.qWait(50)
+            self.assertTrue(fired, 'coalesced refresh must actually run while fake sources are active')
+            bar = ui.reception_pending_scroll.verticalScrollBar()
+            self.assertGreater(bar.maximum(), 0)
+            bar.setValue(bar.maximum())
+            self.refresh(value)
+            self.assertEqual(bar.value(), bar.maximum())
+            original = ui._reception_status_binding(ui.current_session_id)
+            rebound = tuple('different-store' if i == 8 else part for i, part in enumerate(original))
+            with patch.object(ui, '_reception_status_binding', return_value=rebound):
+                ui._sync_reception_status_summary()
+            self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
             ui._sync_reception_status_summary()
-        self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
-        ui._sync_reception_status_summary()
-        self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
+            self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
 
     def test_synchronous_metadata_switch_cannot_write_old_store_details(self):
         ui = self.ui
