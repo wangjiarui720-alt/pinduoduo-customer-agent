@@ -80,6 +80,7 @@ class PlatformBrowser(QWidget):
         self._popup_login_pages = set()
         self._disposed = False
         self._page_loading = False
+        self._avatar_page_epoch = 0
         self.current_route_kind = "other"
         self._handoff = ReceptionHandoff(self.session)
         self.profile = QWebEngineProfile("reception-" + session["session_id"])
@@ -297,6 +298,7 @@ class PlatformBrowser(QWidget):
     def _load_started(self):
         if self._disposed:
             return
+        self._avatar_page_epoch = getattr(self, '_avatar_page_epoch', 0) + 1
         self._page_loading = True
         PlatformBrowser._schedule_page_zoom(self, reset=True)
         self._handoff.cancel(self._page)
@@ -305,6 +307,7 @@ class PlatformBrowser(QWidget):
 
     def _url_changed(self, url):
         if not self._disposed:
+            self._avatar_page_epoch = getattr(self, '_avatar_page_epoch', 0) + 1
             # pushState/replaceState routes do not emit loadFinished.
             self._observe_main_location(url.toString())
 
@@ -325,8 +328,57 @@ class PlatformBrowser(QWidget):
         if self._disposed or self._page_loading:
             return
         page = self.view.page()
-        if page is None:
+        if page is None or page is not self._page:
             return
+        factory = getattr(self, '_avatar_guard_factory', None)
+        try:
+            host_guard = factory() if callable(factory) else None
+        except Exception:
+            return
+        if callable(factory) and not callable(host_guard):
+            return
+        page_epoch = getattr(self, '_avatar_page_epoch', 0)
+        self._avatar_request_seq = getattr(self, '_avatar_request_seq', 0) + 1
+        request_seq = self._avatar_request_seq
+
+        def page_current():
+            try:
+                return (not self._disposed and not self._page_loading
+                        and page is self._page and self.view.page() is page
+                        and page_epoch == getattr(self, '_avatar_page_epoch', 0)
+                        and request_seq == getattr(self, '_avatar_request_seq', 0))
+            except Exception:
+                return False
+
+        def current():
+            try:
+                return page_current() and (host_guard is None or host_guard() is True)
+            except Exception:
+                return False
+
+        def extracted(url):
+            if current():
+                self._on_avatar_extracted(url, attempt, current)
+                return
+            # Identity may have become verified during this request. Never use
+            # the old result, but allow one fresh, bounded request for the same
+            # still-owned document under a newly captured host binding.
+            if not page_current() or not callable(factory) or attempt >= 3:
+                return
+            try:
+                fresh_guard = factory()
+                if not callable(fresh_guard) or fresh_guard() is not True:
+                    return
+            except Exception:
+                return
+
+            def retry_fresh():
+                try:
+                    if page_current() and fresh_guard() is True:
+                        self._extract_shop_avatar(attempt + 1)
+                except Exception:
+                    pass
+            QTimer.singleShot(500, retry_fresh)
         import json as _json
         name = str(self.session.get("display_name") or "")
         platform = str(self.session.get("platform") or "")
@@ -411,7 +463,7 @@ class PlatformBrowser(QWidget):
             //    绝不拿非平台 CDN 的图（那通常是买家、客服头像或商品图）。
             return near(NAME, true);
         })()""" % (_json.dumps(platform), _json.dumps(name, ensure_ascii=False))
-        page.runJavaScript(script, lambda url: self._on_avatar_extracted(url, attempt))
+        page.runJavaScript(script, extracted)
 
     def run_page_script(self, script, callback=None):
         """在店铺页面里执行只读脚本（结构探测/诊断用），不改页面也不注入任何内容。"""
@@ -426,14 +478,15 @@ class PlatformBrowser(QWidget):
         except RuntimeError:
             return False
 
-    def _on_avatar_extracted(self, url, attempt=0):
-        if self._disposed:
+    def _on_avatar_extracted(self, url, attempt=0, request_guard=None):
+        if self._disposed or (request_guard is not None and request_guard() is not True):
             return
         if not url:
             # 店铺信息可能还没渲染出来：退避重试三次，而不是抓页面上第一张方图。
             if attempt < 3:
                 QTimer.singleShot(2500 * (attempt + 1),
-                                  lambda: self._extract_shop_avatar(attempt + 1))
+                                  lambda: self._extract_shop_avatar(attempt + 1)
+                                  if request_guard is None or request_guard() is True else None)
             return
         if not hasattr(self, 'session'):
             return

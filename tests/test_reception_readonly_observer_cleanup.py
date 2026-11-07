@@ -126,11 +126,16 @@ class ReadonlyReadinessMetadataTests(unittest.TestCase):
     def test_blocked_poll_saves_loading_login_error_and_unknown_classifications(self):
         ctx, functions = self.context()
         ctx.browser.session["entry_url"] = "https://im.jinritemai.com/pc_seller_v2/main/workbench"
+        ctx.browser.session["login_url"] = ctx.browser.session["entry_url"]
         ctx.route = ctx.browser.session["entry_url"]
         ctx.ui.page_states[ctx.args.session_id] = ("loading", "PRIVATE_ERROR_BODY")
         functions["poll"]()
         self.assertEqual((ctx.result["last_page_state"], ctx.result["last_route"]), ("loading", "login_url"))
         self.assertEqual(len(ctx.saved), 1)
+        # An entry address alone does not prove it is a configured login URL.
+        ctx.browser.session.pop("login_url")
+        functions["poll"]()
+        self.assertEqual((ctx.result["last_page_state"], ctx.result["last_route"]), ("loading", "other"))
         for page_state, expected in (("error", "error"), ("PRIVATE_STATE", "unknown"), (True, "unknown")):
             ctx.ui.page_states[ctx.args.session_id] = (page_state, "PRIVATE_ERROR_BODY")
             ctx.route = "https://example.invalid/PRIVATE_URL"

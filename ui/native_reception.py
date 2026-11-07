@@ -5225,14 +5225,68 @@ class NativeReceptionUI(QFrame):
                                         self._pilot_location_observed(sid, owned_browser, url))
             browser.page_state.connect(lambda kind, text, sid=session_id, owned_browser=browser:
                                        self._owned_page_state_changed(sid, owned_browser, kind, text))
-            browser.avatar_ready.connect(lambda sid, url: self._on_avatar_ready(sid, url))
+            # Legacy page extraction must be bound to the owned browser both
+            # when the request starts and when its async result arrives.
+            browser._avatar_guard_factory = lambda sid=session_id, owned_browser=browser: self._avatar_request_guard(sid, owned_browser)
+            browser.avatar_ready.connect(lambda reported_sid, url, sid=session_id, owned_browser=browser:
+                                         self._owned_avatar_ready(sid, owned_browser, reported_sid, url))
             browser.page_title.connect(lambda title, sid=session_id: self._title_changed(sid, title))
             zoom_signal = getattr(browser, "page_zoom_changed", None)
             if callable(getattr(zoom_signal, "connect", None)):
                 zoom_signal.connect(lambda _factor, sid=session_id: self._page_zoom_changed(sid))
         return self.browsers[session_id]
 
-    def _on_avatar_ready(self, session_id, url):
+    def _avatar_request_guard(self, sid, browser):
+        """Capture a store binding; fail closed if it or the owned page changes."""
+        from copy import deepcopy
+        from PyQt6 import sip
+        stable_keys = ('session_id', 'platform', 'browser_engine', 'profile_dir', 'cache_dir', 'created_at')
+
+        def owned():
+            return (not self._disposed and not self._host_lock_failed
+                    and sid not in self._deleting_sessions and self.browsers.get(sid) is browser
+                    and not sip.isdeleted(browser) and not getattr(browser, '_disposed', False)
+                    and not getattr(browser, 'disposed', False))
+        try:
+            if not owned():
+                return None
+            record = self.registry.get(sid)
+            page_session = getattr(browser, 'session', None)
+            if (type(record) is not dict or type(page_session) is not dict
+                    or record.get('session_id') != sid
+                    or any(record.get(k) != page_session.get(k) for k in stable_keys)
+                    or not isinstance(record.get('display_name'), str)
+                    or record['display_name'] != page_session.get('display_name')):
+                return None
+            binding = deepcopy(self._shop_card_binding(record))
+            name = record['display_name']
+            epoch = self._identity_epochs.get(sid, 0)
+            if not owned():
+                return None
+        except Exception:
+            return None
+
+        def current():
+            try:
+                if not owned() or self._identity_epochs.get(sid, 0) != epoch:
+                    return False
+                record = self.registry.get(sid)
+                return (type(record) is dict and self._shop_card_binding(record) == binding
+                        and record.get('display_name') == name
+                        and browser.session.get('display_name') == name
+                        and owned() and self._identity_epochs.get(sid, 0) == epoch)
+            except Exception:
+                return False
+        return current
+
+    def _owned_avatar_ready(self, sid, browser, reported_sid, url):
+        if reported_sid != sid:
+            return
+        guard = self._avatar_request_guard(sid, browser)
+        if guard is not None and guard() is True:
+            self._on_avatar_ready(sid, url, guard=guard)
+
+    def _on_avatar_ready(self, session_id, url, guard=None):
         if self._disposed or not url:
             return
         try:
@@ -5240,7 +5294,8 @@ class NativeReceptionUI(QFrame):
         except Exception:
             # A stale signal or unreadable registry must not escape the Qt slot.
             return
-        if type(session) is not dict or session.get("platform") == "pinduoduo":
+        if (type(session) is not dict or session.get("platform") == "pinduoduo"
+                or (guard is not None and guard() is not True)):
             return
         # 缓存头像 URL，并落盘，重启后直接复用
         self._avatar_cache[session_id] = url
