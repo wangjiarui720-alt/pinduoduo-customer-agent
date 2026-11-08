@@ -255,6 +255,10 @@ class ChatRecord(Base):
     customer_uid = Column(String(100), nullable=True, comment='买家UID')
     role = Column(String(20), nullable=False, comment='customer/assistant/human')
     content = Column(Text, nullable=False, comment='消息内容')
+    # B-32 可追溯性：原生接待链入库桥写入的平台来源；旧数据为空串。
+    # 店铺 ID 在两个平台可能撞号，学习收割按 (platform, shop_key) 分组。
+    platform = Column(String(20), nullable=False, default='', server_default='',
+                      comment='来源平台 pinduoduo/douyin/空=旧数据')
     is_learned = Column(Boolean, default=False, nullable=False, comment='是否已学习')
     created_at = Column(DateTime, default=datetime.now, comment='记录时间')
 
