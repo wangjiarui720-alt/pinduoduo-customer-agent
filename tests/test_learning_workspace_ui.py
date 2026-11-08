@@ -134,9 +134,6 @@ class AftersaleTabTests(WorkspaceHarness):
         self.ui.add_address_ticket()
         self.assertIn("快递单号", self.ui.ticket_note.toPlainText())
 
-
-if __name__ == "__main__":
-    unittest.main()
     def test_learning_candidates_roundtrip(self):
         self.ui.refresh_candidates()
         self.assertEqual(self.ui.learn_count_label.text(), "候选 1 条")
@@ -169,6 +166,22 @@ if __name__ == "__main__":
         self.ui.remark_input.setPlainText("随便聊聊没有角色前缀")
         self.ui.generate_remark_suggestions()
         self.assertIn("未解析到对话", self.ui.remark_output.toPlainText())
+
+    def test_pull_recent_conversation_from_reception_db(self):
+        self.ui.remark_platform_input.setText("pinduoduo")
+        self.ui.remark_shop_input.setText("854014318")
+        self.ui.pull_recent_conversation()
+        text = self.ui.remark_input.toPlainText()
+        self.assertIn("买家: 多久发货？", text)
+        self.assertIn("客服: 48小时内发货", text)
+        # 旧→新：买家消息在前
+        self.assertLess(text.index("买家:"), text.index("客服:"))
+        self.assertIn("已拉取", self.ui.remark_output.toPlainText())
+
+    def test_pull_requires_shop_id(self):
+        self.ui.remark_shop_input.setText("")
+        self.ui.pull_recent_conversation()
+        self.assertIn("店铺ID", self.ui.remark_output.toPlainText())
 
 
 if __name__ == "__main__":

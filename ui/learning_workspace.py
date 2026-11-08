@@ -26,7 +26,7 @@ from core.aftersale_actions import (AddressTicketStore, decide_refund)
 from core.chat_learning import harvest_pairs, mark_learned
 from core.order_remark import build_remark_context, suggest_order_remarks
 from core.reception_record_lookup import (pending_send_reviews,
-                                          record_timeline)
+                                          record_timeline, shop_events)
 
 _ROLE_ALIASES = {
     "customer": "customer", "买家": "customer", "买": "customer", "c": "customer",
@@ -277,7 +277,18 @@ class LearningWorkspaceUI(QFrame):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
-        layout.addWidget(BodyLabel("粘贴对话（每行 \"买家: 内容\" / \"客服: 内容\"）："))
+        layout.addWidget(BodyLabel("粘贴对话（每行 \"买家: 内容\" / \"客服: 内容\"），或从接待库拉取："))
+        pull_bar = QHBoxLayout()
+        self.remark_platform_input = LineEdit()
+        self.remark_platform_input.setPlaceholderText("平台，如 pinduoduo")
+        self.remark_shop_input = LineEdit()
+        self.remark_shop_input.setPlaceholderText("店铺ID，如 854014318")
+        self.remark_pull_btn = PushButton("拉取最近对话")
+        self.remark_pull_btn.clicked.connect(self.pull_recent_conversation)
+        pull_bar.addWidget(self.remark_platform_input, 1)
+        pull_bar.addWidget(self.remark_shop_input, 1)
+        pull_bar.addWidget(self.remark_pull_btn)
+        layout.addLayout(pull_bar)
         self.remark_input = QPlainTextEdit()
         self.remark_input.setPlaceholderText(
             "买家: 地址填错了，帮我改一下\n客服: 好的亲，稍等核对")
@@ -302,6 +313,33 @@ class LearningWorkspaceUI(QFrame):
             "建议在此生成；复制后到平台订单页人工提交（本页绝不自动写平台）")
         layout.addWidget(self.remark_output, 2)
         return page
+
+    def pull_recent_conversation(self):
+        """从接待库拉取该店最近收发，填进对话框（只读，旧→新排序）。"""
+        platform = self.remark_platform_input.text().strip()
+        shop_id = self.remark_shop_input.text().strip()
+        if not shop_id:
+            self.remark_output.setPlainText("请先填店铺ID。")
+            return
+        try:
+            events = shop_events(self._session_factory,
+                                 ledger_path=self._ledger_path,
+                                 platform=platform, shop_id=shop_id, limit=30)
+        except Exception as exc:
+            self.remark_output.setPlainText(f"拉取失败：{exc}")
+            return
+        rows = [(event.get("role"), event.get("content"))
+                for event in events
+                if event.get("role") in ("customer", "assistant")]
+        if not rows:
+            self.remark_output.setPlainText(
+                f"店铺 {shop_id} 暂无入库对话（P-003 桥启用后才有）。")
+            return
+        label = {"customer": "买家", "assistant": "客服"}
+        text = "\n".join(f"{label.get(role, role)}: {content}"
+                         for role, content in reversed(rows))
+        self.remark_input.setPlainText(text)
+        self.remark_output.setPlainText(f"已拉取 {len(rows)} 条最近消息，可生成建议。")
 
     def generate_remark_suggestions(self):
         rows = parse_conversation(self.remark_input.toPlainText())
