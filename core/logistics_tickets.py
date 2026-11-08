@@ -112,6 +112,17 @@ class LogisticsTicketStore:
                     CREATE INDEX IF NOT EXISTS idx_tickets_order
                         ON logistics_tickets(platform, order_id, ticket_type);
                 """)
+                # P2 字段迁移（幂等）：快递公司/单号/目标群/附加载荷。
+                existing = {row["name"] for row in db.execute(
+                    "PRAGMA table_info(logistics_tickets)").fetchall()}
+                for column, ddl in (
+                    ("express_company", "ALTER TABLE logistics_tickets ADD COLUMN express_company TEXT NOT NULL DEFAULT ''"),
+                    ("tracking_no", "ALTER TABLE logistics_tickets ADD COLUMN tracking_no TEXT NOT NULL DEFAULT ''"),
+                    ("target_group", "ALTER TABLE logistics_tickets ADD COLUMN target_group TEXT NOT NULL DEFAULT ''"),
+                    ("payload", "ALTER TABLE logistics_tickets ADD COLUMN payload TEXT NOT NULL DEFAULT ''"),
+                ):
+                    if column not in existing:
+                        db.execute(ddl)
 
     # ---------- 建单 ----------
 
@@ -210,3 +221,66 @@ class LogisticsTicketStore:
                     """SELECT * FROM logistics_ticket_history WHERE ticket_id=?
                        ORDER BY id ASC""", (int(ticket_id),)).fetchall()
         return [dict(row) for row in rows]
+
+    # ---------- P2：派单信息 / 目标群 ----------
+
+    def set_logistics_info(self, ticket_id: int, *, express_company: str = "",
+                           tracking_no: str = "", payload: str = "") -> Optional[Dict[str, Any]]:
+        """补充快递公司与单号（订单链路可自动推断，也可人工补）。"""
+        with self._lock:
+            with closing(self._connect()) as db, db:
+                cursor = db.execute(
+                    """UPDATE logistics_tickets
+                       SET express_company=?, tracking_no=?, payload=?, updated_at=?
+                       WHERE id=?""",
+                    (express_company or "", tracking_no or "", payload or "",
+                     time.time(), int(ticket_id)))
+                if cursor.rowcount == 0:
+                    return None
+        return self.get_ticket(ticket_id)
+
+    def assign_group(self, ticket_id: int, target_group: str) -> Optional[Dict[str, Any]]:
+        """绑定目标群（"wechat:中通售后群" 形式）；空串=清除绑定回人工选择。"""
+        with self._lock:
+            with closing(self._connect()) as db, db:
+                cursor = db.execute(
+                    "UPDATE logistics_tickets SET target_group=?, updated_at=? WHERE id=?",
+                    (str(target_group or ""), time.time(), int(ticket_id)))
+                if cursor.rowcount == 0:
+                    return None
+        return self.get_ticket(ticket_id)
+
+    # ---------- P3：时效统计 ----------
+
+    def stats(self, *, days: int = 7, now: Optional[float] = None) -> Dict[str, Any]:
+        """近 N 天工单统计：按类型计数 + 待处理时效 + 建单→发群耗时。"""
+        timestamp = time.time() if now is None else float(now)
+        since = timestamp - days * 86400
+        with self._lock:
+            with closing(self._connect()) as db:
+                by_type = {row["ticket_type"]: int(row["n"]) for row in db.execute(
+                    """SELECT ticket_type, COUNT(*) AS n FROM logistics_tickets
+                       WHERE created_at >= ? GROUP BY ticket_type""",
+                    (since,)).fetchall()}
+                pending_rows = db.execute(
+                    """SELECT created_at, updated_at FROM logistics_tickets
+                       WHERE status='pending' AND created_at >= ?""",
+                    (since,)).fetchall()
+                submitted_durations = [row[0] for row in db.execute(
+                    """SELECT (h.created_at - t.created_at) / 3600.0
+                       FROM logistics_tickets t
+                       JOIN logistics_ticket_history h ON h.ticket_id = t.id
+                       WHERE t.created_at >= ? AND h.to_status='submitted'
+                         AND h.created_at >= t.created_at""",
+                    (since,)).fetchall()]
+        pending_ages = [(timestamp - row["created_at"]) / 3600.0 for row in pending_rows]
+        return {
+            "days": days,
+            "by_type": by_type,
+            "total": sum(by_type.values()),
+            "pending_count": len(pending_rows),
+            "pending_oldest_hours": round(max(pending_ages), 2) if pending_ages else 0.0,
+            "pending_avg_hours": round(sum(pending_ages) / len(pending_ages), 2) if pending_ages else 0.0,
+            "avg_hours_to_submitted": round(sum(submitted_durations) / len(submitted_durations), 2)
+            if submitted_durations else None,
+        }

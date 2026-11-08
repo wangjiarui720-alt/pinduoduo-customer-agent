@@ -33,12 +33,40 @@ def main():
 
     stats = daily_stats(args.days)
     print(render_report(args.days))
+    logistics = _logistics_section(args.days)
+    if logistics:
+        print(logistics)
     if args.json:
         out = PROJECT_ROOT / "runtime" / "comfort_report_latest.json"
         payload = {"generated_at": datetime.now().isoformat(timespec="seconds"),
                    "days": args.days, "stats": stats}
+        try:
+            from core.logistics_tickets import LogisticsTicketStore
+            payload["logistics_tickets"] = LogisticsTicketStore().stats(days=args.days)
+        except Exception:
+            pass
         out.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"\n已写入 {out}")
+
+
+def _logistics_section(days: int) -> str:
+    """物流工单段（P3 统计闭环）；存储不可用时静默跳过。"""
+    try:
+        from core.logistics_tickets import TYPE_LABELS, LogisticsTicketStore
+        report = LogisticsTicketStore().stats(days=days)
+    except Exception:
+        return ""
+    if report["total"] == 0:
+        return ""
+    lines = [f"\n物流工单（近 {days} 天）：共 {report['total']} 单 · " +
+             " / ".join(f"{TYPE_LABELS.get(name, name)} {count}"
+                        for name, count in report["by_type"].items())]
+    if report["pending_count"]:
+        lines.append(f"  待处理 {report['pending_count']} 单（最老 {report['pending_oldest_hours']}h，"
+                     f"平均 {report['pending_avg_hours']}h）")
+    if report["avg_hours_to_submitted"] is not None:
+        lines.append(f"  建单→发群平均 {report['avg_hours_to_submitted']}h")
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":
