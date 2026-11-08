@@ -8,6 +8,7 @@ an unverified adapter until the host supplies an evidence-backed profile.
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 import math
@@ -521,8 +522,10 @@ class NativeAutoReplyController(QObject):
             if engine is None:
                 from core.reception_reply_engine import ReceptionReplyEngine
                 engine = ReceptionReplyEngine()
+            from core.reception_chat_record_bridge import default_bridge
             core = ReceptionAutoReply(ledger_path=host.registry.path.parent / "reception_auto_reply.sqlite3",
-                                      reply_engine=engine, clock=clock)
+                                      reply_engine=engine, clock=clock,
+                                      chat_record_bridge=default_bridge())
         self.core = core
         self.js_timeout, self.confirmation_timeout = js_timeout, confirmation_timeout
         self.pdd_confirmation_timeout = (confirmation_timeout if pdd_confirmation_timeout is None
@@ -534,6 +537,12 @@ class NativeAutoReplyController(QObject):
         self._pending = {}
         self._prepared = {}
         self._sends = {}
+        # {sid: {reservation_id: marked_at_monotonic}}：发送未获平台确认的
+        # 不确定性账。此前只由回执恢复清除——页面重载后回执永远不来，恢复
+        # 证据（_recovery_proof）因此永久拒绝，掉线的店只能人工重开。
+        # 现按有界 TTL 老化（与 store-source 的 RECEIVE_UNVERIFIED_TTL 同先
+        # 例）：到期即视为"回调早已不可能在途"，允许自愈；防重发安全网
+        # （douyin attempt 账本 + core 终态账本）不受影响。TTL=0 关闭老化。
         self._unverified_dispatches = {}
         self._workers = {}
         self._cursor = 0
@@ -581,7 +590,7 @@ class NativeAutoReplyController(QObject):
             return
         reservation_id = receipt.get("reservation_id")
         if reservation_id:
-            self._unverified_dispatches.get(sid, set()).discard(reservation_id)
+            self._unverified_dispatches.get(sid, {}).pop(reservation_id, None)
         state = self._sends.get(sid)
         reservation = state.get("reservation") if type(state) is dict else None
         if isinstance(reservation, SendReservation) and reservation_id == reservation.reservation_id:
@@ -623,7 +632,43 @@ class NativeAutoReplyController(QObject):
         return not self._disposed and sid in self._armed
 
     def has_unverified_dispatch(self, sid):
-        return bool(self._unverified_dispatches.get(sid) or self._sends.get(sid, {}).get("committed"))
+        entries = self._unverified_dispatches.get(sid)
+        if entries and self._prune_unverified(sid):
+            entries = self._unverified_dispatches.get(sid)
+        return bool(entries or self._sends.get(sid, {}).get("committed"))
+
+    @staticmethod
+    def _dispatch_uncertainty_ttl():
+        """有界老化窗口（秒）；VUTIDE_DISPATCH_UNVERIFIED_TTL_MINUTES=0 关闭。
+
+        依据：发送回调超时上限是 js_timeout/confirmation_timeout 的个位数秒，
+        10 分钟后任何在途回调都不可能仍在等回执；回执恢复若迟到仍可照常
+        确认（RECEIPT_CONFIRMED），只是不再阻塞自动恢复。
+        """
+        try:
+            minutes = float(os.environ.get("VUTIDE_DISPATCH_UNVERIFIED_TTL_MINUTES", "10"))
+        except (TypeError, ValueError):
+            return 600.0
+        return max(0.0, minutes * 60.0)
+
+    def _prune_unverified(self, sid):
+        """老化到期的不确定性条目；返回是否发生了清理。"""
+        entries = self._unverified_dispatches.get(sid)
+        if not entries:
+            return False
+        ttl = self._dispatch_uncertainty_ttl()
+        if ttl <= 0:
+            return False
+        now = self.clock()
+        if not isinstance(now, (int, float)) or not math.isfinite(now):
+            return False
+        for key, marked_at in list(entries.items()):
+            if isinstance(marked_at, (int, float)) and math.isfinite(marked_at) \
+                    and now - marked_at >= ttl:
+                entries.pop(key, None)
+        if not entries:
+            self._unverified_dispatches.pop(sid, None)
+        return True
 
     def dispatch_pending(self, sid):
         """An owned, live send/confirmation is pending, never delivery proof.
@@ -1211,7 +1256,7 @@ class NativeAutoReplyController(QObject):
                         # durable settlement can leave the reservation unknown.
                         # Keep its exact guard and prevent later sends until it
                         # can be reconciled, instead of claiming cancellation.
-                        self._unverified_dispatches.setdefault(sid, set()).add(reserved.reservation_id)
+                        self._unverified_dispatches.setdefault(sid, {})[reserved.reservation_id] = self.clock()
                         self._status(sid, "SENT_UNVERIFIED", "发送保护状态待核验，自动接待已暂停")
                     return
                 state = {"reservation": reserved, "expected": data, "submitted": False, "committed": False}
@@ -1347,12 +1392,12 @@ class NativeAutoReplyController(QObject):
             except Exception:
                 pass  # Never downgrade a platform-confirmed ledger result.
         if state.get("committed") and outcome.status == "SENT_UNVERIFIED":
-            self._unverified_dispatches.setdefault(sid, set()).add(reservation.reservation_id)
+            self._unverified_dispatches.setdefault(sid, {})[reservation.reservation_id] = self.clock()
         elif outcome.status in {"SENT", "ANSWER_PRESENT"}:
-            self._unverified_dispatches.get(sid, set()).discard(reservation.reservation_id)
+            self._unverified_dispatches.get(sid, {}).pop(reservation.reservation_id, None)
         text = ("平台新增消息 ID 已确认" if outcome.status == "SENT" else
                 "平台历史已确认存在回复，发送方未核实" if outcome.status == "ANSWER_PRESENT" else
-                "发送状态未核验，不自动重试" if outcome.status == "SENT_UNVERIFIED" else
+                "发送状态未核验，请核对平台，避免重复发送" if outcome.status == "SENT_UNVERIFIED" else
                 "发送前条件未通过，候选保留待核对")
         self._status(sid, outcome.status, text)
 
