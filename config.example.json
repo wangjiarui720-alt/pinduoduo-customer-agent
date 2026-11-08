@@ -1,7 +1,8 @@
 {
     "business_hours": {
         "start": "09:00",
-        "end": "18:00"
+        "end": "18:00",
+        "enforce": false
     },
     "llm": {
         "model_name": "YOUR_MODEL_NAME",

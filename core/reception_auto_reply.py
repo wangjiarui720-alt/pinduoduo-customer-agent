@@ -756,7 +756,7 @@ class ReceptionAutoReply:
     def __init__(self, *, ledger_path=DEFAULT_LEDGER_PATH, reply_engine=None, generator=None,
                  jev_gate=None, clock=time.monotonic, max_snapshot_age=15.0, max_job_age=60.0,
                  max_target_states=256, timing_loader=None, risk_review_path=None,
-                 compensation_path=None):
+                 compensation_path=None, chat_record_bridge=None):
         if reply_engine is None and generator is None:
             raise ValueError("reply_engine_or_generator_required")
         if reply_engine is not None and generator is not None:
@@ -769,6 +769,9 @@ class ReceptionAutoReply:
         self.reply_engine, self.generator, self.jev_gate = reply_engine, generator, jev_gate
         self._risk_review_path = risk_review_path
         self._compensation_path = compensation_path
+        # 统一入库桥（P-003）：默认 None=禁用；应用装配注入后，新买家消息与
+        # 平台确认送达的回复幂等写入 chat_records，供学习链与工作区消费。
+        self._chat_bridge = chat_record_bridge
         self.clock, self.max_snapshot_age, self.max_job_age = clock, max_snapshot_age, max_job_age
         self.timing_loader = timing_loader if timing_loader is not None else _load_timing
         # Process-local bootstrap restriction. Capture it once: later changes
@@ -870,7 +873,11 @@ class ReceptionAutoReply:
                                                    snapshot.conversation_id, snapshot.message_id)):
             return
         try:
-            self._ledger.note_first_seen(_message_key(snapshot), self.clock())
+            key = _message_key(snapshot)
+            self._ledger.note_first_seen(key, self.clock())
+            bridge = self._chat_bridge
+            if bridge is not None:
+                bridge.record_buyer_message(snapshot, message_key=key)
         except Exception:
             return
 
@@ -1455,6 +1462,16 @@ class ReceptionAutoReply:
         except Exception:
             return None
 
+    @staticmethod
+    def _business_hours_block_reason(now=None):
+        # 营业时间门禁（B-28）：默认关闭；商家开启 enforce 后，营业时间外
+        # 在生成前取消自动回复，买家消息留待人工处理。配置异常一律放行。
+        try:
+            from core.reception_business_hours import business_hours_block_reason
+            return business_hours_block_reason(now)
+        except Exception:
+            return None
+
     async def prepare(self, job):
         """Worker-safe AI/JEV only. Never calls a UI or send adapter."""
         with self._lock:
@@ -1477,6 +1494,13 @@ class ReceptionAutoReply:
                 advanced = self._advance_job(job, "CANCELLED", expected=("GENERATING",), release=True)
                 self._release(job)
                 return PreparedReply(job, "", "CANCELLED", reason=quota_reason if advanced else "ledger_ownership_lost")
+            hours_reason = self._business_hours_block_reason()
+            if hours_reason:
+                # 营业时间外（enforce 开启时）：与配额守卫同模式，生成前取消，
+                # 买家消息保留给人工接待，失败原因进入任务记录。
+                advanced = self._advance_job(job, "CANCELLED", expected=("GENERATING",), release=True)
+                self._release(job)
+                return PreparedReply(job, "", "CANCELLED", reason=hours_reason if advanced else "ledger_ownership_lost")
             self._preparing.add(job.job_id)
         text, available, allowed, reason, summary = "", False, False, "jev_unavailable", ""
         supplied_reason = None
@@ -1725,6 +1749,15 @@ class ReceptionAutoReply:
                     quota_client().report_usage(job.message_key, 1)
                 except Exception:
                     pass
+                bridge = self._chat_bridge
+                if bridge is not None:
+                    # 统一入库（P-003）：只有平台确认送达才记 assistant，
+                    # SENT_UNVERIFIED 不记，避免重复行。
+                    try:
+                        bridge.record_reply(job.snapshot, reservation.candidate_text,
+                                            message_key=job.message_key)
+                    except Exception:
+                        pass
             try:
                 advanced = self._ledger.complete_owned_store(job.message_key, job.job_id, reservation.reservation_id,
                                                              job.snapshot.platform, job.snapshot.shop_id, status)
