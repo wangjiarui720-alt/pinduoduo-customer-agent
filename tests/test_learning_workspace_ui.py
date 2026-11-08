@@ -101,6 +101,18 @@ class ParseHelperTests(unittest.TestCase):
 
 
 class AftersaleTabTests(WorkspaceHarness):
+    class FakeTransport:
+        """售后端点已接入的模拟：同意提交后官方状态 AGREE。"""
+
+        def find_refund(self, *, platform, shop_id, order_id):
+            return "r-1" if order_id else None
+
+        def submit_refund_decision(self, *, refund_id, decision):
+            return {"ok": True}
+
+        def refund_status(self, *, refund_id):
+            return {"status": "AGREE", "refund_id": refund_id}
+
     def test_refund_decision_display(self):
         self.ui.refund_amount_input.setText("3.5")
         self.ui.decide_refund_action()
@@ -133,6 +145,40 @@ class AftersaleTabTests(WorkspaceHarness):
         self.ui.ticket_new_input.setText("C市D区")
         self.ui.add_address_ticket()
         self.assertIn("快递单号", self.ui.ticket_note.toPlainText())
+
+    def test_refund_execute_confirmed_with_records(self):
+        from core.aftersale_executor import RefundExecutor
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            executor = RefundExecutor(self.FakeTransport(),
+                                      Path(folder) / "exec.sqlite3")
+            ui2 = LearningWorkspaceUI(session_factory=self.session_factory,
+                                      ledger_path=self.ledger,
+                                      ticket_store=self.ticket_store,
+                                      refund_executor=executor)
+            self.addCleanup(ui2.deleteLater)
+            ui2.refund_amount_input.setText("3.5")
+            ui2.refund_order_input.setText("o-9")
+            ui2.execute_refund_action()
+            self.assertIn("已确认（有官方回执）", ui2.refund_output.toPlainText())
+            self.assertEqual(ui2.refund_records.count(), 1)
+            self.assertIn("confirmed", ui2.refund_records.item(0).text())
+
+    def test_refund_execute_requires_order_id(self):
+        self.ui.refund_amount_input.setText("3.5")
+        self.ui.refund_order_input.setText("")
+        self.ui.execute_refund_action()
+        self.assertIn("订单号", self.ui.refund_output.toPlainText())
+
+    def test_refund_execute_placeholder_transport_fails_gracefully(self):
+        # 默认执行器=占位传输层（端点未抓包）：必须优雅失败，绝不伪造成功。
+        self.ui.refund_amount_input.setText("3.5")
+        self.ui.refund_order_input.setText("o-10")
+        self.ui.execute_refund_action()
+        self.assertIn("失败", self.ui.refund_output.toPlainText())
+        self.assertIn("未接入", self.ui.refund_output.toPlainText())
+        self.assertEqual(self.ui.refund_records.count(), 1)
+        self.assertIn("failed", self.ui.refund_records.item(0).text())
 
     def test_learning_candidates_roundtrip(self):
         self.ui.refresh_candidates()

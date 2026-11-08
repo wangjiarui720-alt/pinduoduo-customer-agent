@@ -23,6 +23,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, LineEdit, PrimaryPushButton
                             PushButton, SubtitleLabel)
 
 from core.aftersale_actions import (AddressTicketStore, decide_refund)
+from core.aftersale_executor import RefundExecutor
 from core.chat_learning import harvest_pairs, mark_learned
 from core.order_remark import build_remark_context, suggest_order_remarks
 from core.reception_record_lookup import (pending_send_reviews,
@@ -69,7 +70,8 @@ class LearningWorkspaceUI(QFrame):
     """独立页：学习候选 / 待对账 / 备注建议。"""
 
     def __init__(self, parent=None, *, session_factory=None, ledger_path=None,
-                 settle_ttl_seconds=_SETTLE_TTL_SECONDS, ticket_store=None):
+                 settle_ttl_seconds=_SETTLE_TTL_SECONDS, ticket_store=None,
+                 refund_executor=None):
         super().__init__(parent)
         self.setObjectName("学习与对账工作台")
         self.setStyleSheet("""
@@ -86,6 +88,8 @@ class LearningWorkspaceUI(QFrame):
         self._candidates = []
         self._ticket_store = ticket_store if ticket_store is not None \
             else AddressTicketStore()
+        self._refund_executor = refund_executor if refund_executor is not None \
+            else RefundExecutor()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
@@ -393,6 +397,20 @@ class LearningWorkspaceUI(QFrame):
         self.refund_output.setPlaceholderText(
             "处置决定与买家话术草稿；草稿只说\"办理中\"，无执行证明不承诺已完成")
         layout.addWidget(self.refund_output)
+        refund_bar2 = QHBoxLayout()
+        self.refund_order_input = LineEdit()
+        self.refund_order_input.setPlaceholderText("订单号（执行平台动作必填）")
+        self.refund_execute_btn = PushButton("执行决定")
+        self.refund_execute_btn.clicked.connect(self.execute_refund_action)
+        self.refund_records_btn = PushButton("刷新动作记录")
+        self.refund_records_btn.clicked.connect(self.refresh_refund_actions)
+        refund_bar2.addWidget(self.refund_order_input, 1)
+        refund_bar2.addWidget(self.refund_execute_btn)
+        refund_bar2.addWidget(self.refund_records_btn)
+        layout.addLayout(refund_bar2)
+        self.refund_records = QListWidget()
+        self.refund_records.setMaximumHeight(120)
+        layout.addWidget(self.refund_records)
 
         layout.addWidget(BodyLabel(
             "② 改地址工单（复制给快递处理，处理完点\"已处理\"）："))
@@ -449,6 +467,54 @@ class LearningWorkspaceUI(QFrame):
         if result["draft"]:
             text += f"\n买家话术草稿：{result['draft']}"
         self.refund_output.setPlainText(text)
+
+    def execute_refund_action(self):
+        raw = self.refund_amount_input.text().strip()
+        order_id = self.refund_order_input.text().strip()
+        if not order_id:
+            self.refund_output.setPlainText("执行平台动作需要订单号。")
+            return
+        try:
+            yuan = float(raw)
+        except ValueError:
+            self.refund_output.setPlainText("请输入数字金额（元）。")
+            return
+        decision = decide_refund(int(round(yuan * 100)))["decision"]
+        if decision == "human":
+            self.refund_output.setPlainText(
+                "金额缺失/非法 → 转人工，未执行任何平台动作。")
+            return
+        try:
+            result = self._refund_executor.execute(decision=decision,
+                                                   order_id=order_id)
+        except ValueError as exc:
+            self.refund_output.setPlainText(f"未执行：{exc}")
+            return
+        status_label = {
+            "confirmed": "已确认（有官方回执）",
+            "submitted_unverified": "已提交待核实（不承诺已完成）",
+            "failed": "失败",
+        }.get(result["status"], result["status"])
+        text = f"执行结果：{status_label}"
+        if result.get("error"):
+            text += f"\n原因：{result['error']}"
+        self.refund_output.setPlainText(text)
+        self.refresh_refund_actions()
+
+    def refresh_refund_actions(self):
+        self.refund_records.clear()
+        try:
+            records = self._refund_executor.list_actions()
+        except Exception as exc:
+            self.refund_records.addItem(f"记录读取失败：{exc}")
+            return
+        for record in records[:100]:
+            action = {"approve": "同意", "reject": "驳回"}.get(
+                record.get("decision"), record.get("decision"))
+            self.refund_records.addItem(
+                f"#{record['id']} [{action}] 订单 {record.get('order_id') or '—'} "
+                f"{record.get('status')}"
+                + (f"（{record.get('error')[:40]}）" if record.get("error") else ""))
 
     def refresh_tickets(self):
         self.ticket_list.clear()
