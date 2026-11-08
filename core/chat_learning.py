@@ -36,6 +36,42 @@ def normalize_question(text: str) -> str:
                   str(text or "")).lower()
 
 
+def _platform_column_available(session) -> bool:
+    """旧库可能还没有 chat_records.platform 列（create_all 不加列，
+    桥的迁移要等首次写入才跑）；收割是读取路径，遇到旧库按
+    platform='' 降级，而不是整体返回空。"""
+    from sqlalchemy import inspect as sa_inspect
+    try:
+        columns = {column["name"] for column in
+                   sa_inspect(session.get_bind()).get_columns("chat_records")}
+        return "platform" in columns
+    except Exception:
+        return False
+
+
+def _load_rows(session, limit):
+    from database.models import ChatRecord
+    if _platform_column_available(session):
+        return session.query(ChatRecord).filter(
+            ChatRecord.is_learned.is_(False),
+            ChatRecord.role.in_(("customer", "assistant")),
+        ).order_by(ChatRecord.shop_key.asc(), ChatRecord.customer_uid.asc(),
+                   ChatRecord.created_at.asc(), ChatRecord.id.asc()).limit(limit).all()
+    # 旧库：跳过 platform 列，逐列读并按旧数据口径补 platform=''。
+    from types import SimpleNamespace
+    rows = session.query(
+        ChatRecord.id, ChatRecord.shop_key, ChatRecord.shop_name,
+        ChatRecord.customer_uid, ChatRecord.role, ChatRecord.content,
+    ).filter(
+        ChatRecord.is_learned.is_(False),
+        ChatRecord.role.in_(("customer", "assistant")),
+    ).order_by(ChatRecord.shop_key.asc(), ChatRecord.customer_uid.asc(),
+               ChatRecord.created_at.asc(), ChatRecord.id.asc()).limit(limit).all()
+    return [SimpleNamespace(id=row.id, shop_key=row.shop_key, shop_name=row.shop_name,
+                            customer_uid=row.customer_uid, role=row.role,
+                            content=row.content, platform="") for row in rows]
+
+
 def harvest_pairs(session_factory=None, *, limit: int = 200,
                   min_question_len: int = MIN_QUESTION_LEN,
                   min_answer_len: int = MIN_ANSWER_LEN) -> List[Dict[str, Any]]:
@@ -45,16 +81,11 @@ def harvest_pairs(session_factory=None, *, limit: int = 200,
     customer_record_id / assistant_record_id 供精确标记。
     """
     session_factory = session_factory or _default_session_factory
-    from database.models import ChatRecord
     candidates: List[Dict[str, Any]] = []
     index_by_question: Dict[tuple, int] = {}
     try:
         with session_factory() as session:
-            rows = session.query(ChatRecord).filter(
-                ChatRecord.is_learned.is_(False),
-                ChatRecord.role.in_(("customer", "assistant")),
-            ).order_by(ChatRecord.shop_key.asc(), ChatRecord.customer_uid.asc(),
-                       ChatRecord.created_at.asc(), ChatRecord.id.asc()).limit(limit * 4).all()
+            rows = _load_rows(session, limit * 4)
     except Exception as exc:
         logger.warning(f"学习收割读取失败（返回空）: {type(exc).__name__}: {exc}")
         return []

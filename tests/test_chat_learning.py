@@ -143,6 +143,26 @@ class HarvestTests(LearningHarness):
         self.assertEqual(mark_learned(self.session_factory, record_ids=[]), 0)
         self.assertEqual(mark_learned(self.session_factory, record_ids=["abc", None]), 0)
 
+    def test_harvest_degrades_on_legacy_table_without_platform_column(self):
+        # 生产库可能尚未迁移（create_all 不加列、桥要等首次写入才迁移）：
+        # 收割是读取路径，必须按 platform='' 降级而不是整体返回空。
+        import sqlalchemy
+        legacy = create_engine(f"sqlite:///{Path(self.folder.name) / 'legacy2.sqlite3'}",
+                               poolclass=NullPool)
+        with legacy.begin() as conn:
+            conn.execute(sqlalchemy.text(
+                "CREATE TABLE chat_records (id INTEGER PRIMARY KEY, shop_key VARCHAR(200),"
+                " shop_name VARCHAR(100), customer_uid VARCHAR(100), role VARCHAR(20),"
+                " content TEXT, is_learned BOOLEAN, created_at DATETIME)"))
+            conn.execute(sqlalchemy.text(
+                "INSERT INTO chat_records (shop_key, role, content, is_learned) VALUES"
+                " ('854014318', 'customer', '这个衣服会起球吗', 0),"
+                " ('854014318', 'assistant', '正常穿着不起球，请放心', 0)"))
+        pairs = harvest_pairs(sessionmaker(bind=legacy))
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]["platform"], "")
+        self.assertEqual(pairs[0]["question"], "这个衣服会起球吗")
+
 
 class NormalizeTests(unittest.TestCase):
     def test_normalization_ignores_punctuations_and_case(self):
