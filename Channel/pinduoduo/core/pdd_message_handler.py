@@ -675,20 +675,20 @@ class MessageHandlerMixin:
                                 f"P0_COMFORT_ERROR shop_id={shop_id} buyer_id={from_uid}: {comfort_error}"
                             )
                         # 物流工单意图旁路（P1）：催派/拦截/改地址落工单供人工跟进，
-                        # 只记录不发送，不改消息主链路；同单同类型 24h 去重在存储层。
+                        # 只记录不发送，不改消息主链路；同单同类型 24h 去重在存储层，
+                        # 与原生链观察路径共用去重键。
                         try:
-                            from core.logistics_tickets import LogisticsTicketStore, detect_ticket_intent
-                            logistics_intent = detect_ticket_intent(customer_content)
-                            if logistics_intent is not None:
-                                LogisticsTicketStore().create_ticket(
-                                    platform="pinduoduo", shop_id=str(shop_id),
-                                    ticket_type=logistics_intent["type"],
-                                    customer_uid=from_uid,
-                                    reason_text=customer_content[:200])
-                                self.logger.info(
-                                    f"P0_LOGISTICS_TICKET shop_id={shop_id} buyer_id={from_uid} "
-                                    f"type={logistics_intent['type']}"
-                                )
+                            from core.logistics_tickets import (create_ticket_from_text,
+                                                                 logistics_tickets_active)
+                            if logistics_tickets_active():
+                                ticket = create_ticket_from_text(
+                                    customer_content, platform="pinduoduo",
+                                    shop_id=str(shop_id), customer_uid=from_uid)
+                                if ticket is not None:
+                                    self.logger.info(
+                                        f"P0_LOGISTICS_TICKET shop_id={shop_id} buyer_id={from_uid} "
+                                        f"type={ticket['ticket_type']} id={ticket['id']}"
+                                    )
                         except Exception as logistics_error:
                             self.logger.warning(
                                 f"P0_LOGISTICS_TICKET_ERROR shop_id={shop_id} buyer_id={from_uid}: {logistics_error}"

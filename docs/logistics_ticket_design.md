@@ -168,3 +168,18 @@ P1 上线即可用（跳转靠复制群名），P2 顺滑，P3 出数据。
 2. **群配置**：麻烦提供实际的群名清单（微信几个/QQ几个/各对应哪家快递），我按此填初始配置
 3. **订单/物流数据**：拦截类需要快递单号——现有订单进度链路能取到已发货订单的快递单号吗？取不到则员工需手工补（面板留空槽提示）
 4. **多客服**：目前按单人使用设计（无操作员区分），如多人用同一系统需要加操作员字段
+
+## 9. 实施状态（2026-11-08）
+
+| 模块 | 状态 | 位置 |
+|---|---|---|
+| 意图识别（关键词+订单状态双判） | 已实现 | `core/logistics_tickets.py::detect_ticket_intent` |
+| 工单存储（状态机/历史/24h 去重） | 已实现 | `core/logistics_tickets.py::LogisticsTicketStore` |
+| 消息入口旁路建单（拼多多 API 链路） | 已实现 | `Channel/pinduoduo/core/pdd_message_handler.py`（P0_LOGISTICS_TICKET） |
+| 原生接待链旁路建单（拼多多+抖音，双平台） | 已实现 | `core/reception_auto_reply.py::_note_message` → `create_ticket_from_text`（unittest 下默认不写库） |
+| 派单字段（快递公司/单号/目标群/载荷） | 已实现（幂等迁移） | `set_logistics_info` / `assign_group` |
+| 群配置匹配（match_express → match_prefix 兜底） | 已实现 | `core/logistics_dispatch.py::match_group` |
+| 话术模板渲染（缺槽位填【待补充】） | 已实现 | `core/logistics_dispatch.py::render_message` |
+| 时效统计（按类型/待处理老化/建单→发群耗时） | 已实现，已接日报 | `LogisticsTicketStore.stats` + `scripts/comfort_report.py` |
+| 工单面板 UI（列表/按钮/状态流转） | **未实现**（UI 区并行改造中，待合流） | — |
+| 微信/QQ 窗口定位跳转（uiautomation） | **未实现**（需 §8.2 群清单后联调） | — |

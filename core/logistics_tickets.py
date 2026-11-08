@@ -284,3 +284,51 @@ class LogisticsTicketStore:
             "avg_hours_to_submitted": round(sum(submitted_durations) / len(submitted_durations), 2)
             if submitted_durations else None,
         }
+
+
+_DEFAULT_STORE: Optional[LogisticsTicketStore] = None
+_DEFAULT_STORE_LOCK = threading.Lock()
+
+
+def logistics_tickets_active() -> bool:
+    """旁路开关：unittest 进程默认不写真实工单库，避免测试污染；
+
+    VUTIDE_LOGISTICS_TICKETS=1 强制开启（接线测试用），=0 强制关闭。
+    """
+    import os
+    import sys
+    setting = os.environ.get("VUTIDE_LOGISTICS_TICKETS")
+    if setting == "0":
+        return False
+    if setting == "1":
+        return True
+    return "unittest" not in sys.modules
+
+
+def ticket_store() -> LogisticsTicketStore:
+    """进程内共享工单存储（避免每条消息重复建表检查）。"""
+    global _DEFAULT_STORE
+    with _DEFAULT_STORE_LOCK:
+        if _DEFAULT_STORE is None:
+            _DEFAULT_STORE = LogisticsTicketStore()
+        return _DEFAULT_STORE
+
+
+def create_ticket_from_text(text: str, *, platform: str, shop_id: str,
+                            session_id: str = "", customer_uid: str = "",
+                            reason_limit: int = 200,
+                            store: Optional[LogisticsTicketStore] = None,
+                            now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """消息文本 → 意图识别 → 建单（双平台共用旁路入口）。
+
+    返回新建工单 dict；无意图或去重命中返回 None。异常向上抛由调用方
+    包 try/except——旁路不允许拖垮消息主链。
+    """
+    intent = detect_ticket_intent(text)
+    if intent is None:
+        return None
+    store = store if store is not None else ticket_store()
+    return store.create_ticket(
+        platform=platform, shop_id=str(shop_id), ticket_type=intent["type"],
+        session_id=session_id or "", customer_uid=customer_uid or "",
+        reason_text=(text or "").strip()[:max(1, reason_limit)], now=now)

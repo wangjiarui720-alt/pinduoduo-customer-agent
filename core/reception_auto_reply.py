@@ -884,6 +884,19 @@ class ReceptionAutoReply:
                     notify_new_buyer_message(snapshot.platform, snapshot.shop_id, key)
                 except Exception:
                     pass
+                # 物流工单旁路（P1，双平台）：催派/拦截/改地址建单供人工跟进，
+                # 只记录不发送；同单同类型 24h 去重在存储层，与 pdd API 入口
+                # 共用去重键，重复命中不会多建。
+                try:
+                    from core.logistics_tickets import (create_ticket_from_text,
+                                                         logistics_tickets_active)
+                    if logistics_tickets_active():
+                        create_ticket_from_text(
+                            snapshot.source_text, platform=snapshot.platform,
+                            shop_id=snapshot.shop_id, session_id=snapshot.session_id,
+                            customer_uid=snapshot.customer_uid)
+                except Exception:
+                    pass
         except Exception:
             return
 

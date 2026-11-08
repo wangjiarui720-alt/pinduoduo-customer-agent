@@ -76,6 +76,87 @@ class TemplateTests(unittest.TestCase):
             self.assertNotIn("_note", templates)
 
 
+class SharedEntryTests(unittest.TestCase):
+    def setUp(self):
+        from core.logistics_tickets import create_ticket_from_text
+        self.create = create_ticket_from_text
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.store = LogisticsTicketStore(Path(self.folder.name) / "t.sqlite3")
+
+    def test_intent_creates_ticket_for_both_platforms(self):
+        for platform in ("pinduoduo", "douyin"):
+            with self.subTest(platform=platform):
+                ticket = self.create("麻烦帮我拦截这个快递", platform=platform,
+                                     shop_id="s1", store=self.store,
+                                     now=1000.0 + hash(platform) % 10)
+                self.assertEqual(ticket["ticket_type"], "intercept")
+                self.assertEqual(ticket["platform"], platform)
+
+    def test_no_intent_returns_none(self):
+        self.assertIsNone(self.create("什么时候发货", platform="pinduoduo",
+                                      shop_id="s1", store=self.store))
+
+    def test_dedup_between_shared_entry_and_api_path(self):
+        first = self.create("地址写错了，能改地址吗", platform="pinduoduo",
+                            shop_id="s1", store=self.store, now=1000.0)
+        second = self.create("地址写错了，能改地址吗", platform="pinduoduo",
+                             shop_id="s1", store=self.store, now=1300.0)
+        self.assertIsNotNone(first)
+        self.assertIsNone(second)
+
+    def test_active_guard_blocks_under_unittest_by_default(self):
+        from core.logistics_tickets import logistics_tickets_active
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VUTIDE_LOGISTICS_TICKETS", None)
+            self.assertFalse(logistics_tickets_active())
+        with patch.dict(os.environ, {"VUTIDE_LOGISTICS_TICKETS": "1"}):
+            self.assertTrue(logistics_tickets_active())
+        with patch.dict(os.environ, {"VUTIDE_LOGISTICS_TICKETS": "0"}):
+            self.assertFalse(logistics_tickets_active())
+
+
+class NativeWiringTests(unittest.TestCase):
+    """原生链观察路径 → 建单旁路（环境变量强制开启后用 mock 验证接线）。"""
+
+    def test_note_message_creates_ticket_via_shared_entry(self):
+        import os
+        from unittest.mock import patch
+        from core.reception_auto_reply import ReceptionAutoReply, ReceptionSnapshot
+
+        calls = []
+
+        def fake_create(text, *, platform, shop_id, session_id="", customer_uid=""):
+            calls.append((text, platform, shop_id))
+            return {"ticket_type": "intercept", "id": 1}
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.dict(os.environ, {"VUTIDE_LOGISTICS_TICKETS": "1"}), \
+                patch("core.logistics_tickets.create_ticket_from_text", side_effect=fake_create):
+            flow = ReceptionAutoReply(
+                ledger_path=Path(folder) / "ledger.db",
+                reply_engine=lambda job: {"text": "ok", "jev_available": False,
+                                          "may_auto_send": True, "reason": "ready"},
+                clock=lambda: 1000.0)
+            flow.set_enabled("session-1", True)
+            base = ReceptionSnapshot(platform="douyin", session_id="session-1",
+                                     shop_id="158880699", operator_id="op",
+                                     customer_uid="buyer-1", conversation_id="conv-1",
+                                     message_id="m-1", source_text="麻烦帮我拦截这个快递",
+                                     page_epoch=1, observed_at=1000.0, identity_verified=True,
+                                     direction="incoming", is_latest=True, is_unreplied=True,
+                                     page_ready=True, observation_complete=True)
+            # 首帧是基线（只记录不建单），第二条才是新消息事件。
+            flow.observe(base)
+            from dataclasses import replace
+            flow.observe(replace(base, message_id="m-2"))
+        self.assertTrue(calls)
+        self.assertEqual(calls[0][1], "douyin")
+        self.assertEqual(calls[0][2], "158880699")
+
+
 class DispatchAndStatsTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
