@@ -730,6 +730,18 @@ class _Ledger:
             return row[0] if row else None
 
 
+def _sent_unverified_ttl_seconds():
+    """TTL（秒）用于老化超时的 SENT_UNVERIFIED 结算；0 表示关闭。
+
+    启动结算与 store_guarded 读取路径共用同一口径，env 改动即时生效。
+    """
+    try:
+        ttl_hours = float(os.environ.get("PDD_SENT_UNVERIFIED_TTL_HOURS", "6"))
+    except ValueError:
+        ttl_hours = 6.0
+    return ttl_hours * 3600.0 if ttl_hours > 0 else 0.0
+
+
 class ReceptionAutoReply:
     """Fail-closed, one-worker-per-shop coordinator with a durable dedupe ledger.
 
@@ -793,14 +805,9 @@ class ReceptionAutoReply:
         # at construction: after the TTL the operator has long been able to
         # see the platform side. Env PDD_SENT_UNVERIFIED_TTL_HOURS, 0 disables.
         try:
-            ttl_hours = float(os.environ.get("PDD_SENT_UNVERIFIED_TTL_HOURS", "6"))
-        except ValueError:
-            ttl_hours = 6.0
-        if ttl_hours > 0:
-            try:
-                self._ledger.settle_stale_unverified(ttl_hours * 3600.0)
-            except Exception:
-                pass
+            self._ledger.settle_stale_unverified(_sent_unverified_ttl_seconds())
+        except Exception:
+            pass
         self._states = {}
         self._latest = {}
         self.max_target_states = max_target_states
@@ -1108,9 +1115,24 @@ class ReceptionAutoReply:
 
         Raises on invalid identity or inaccessible/corrupt database. Old
         unknown messages block all stores because their store is not known.
+
+        A guard held only by SENT_UNVERIFIED rows older than the settle TTL
+        is settled here (same bounded-TTL argument as the boot settle: after
+        the TTL the operator has long been able to see the platform side),
+        so an admission or recovery tick can lift the store without waiting
+        for a restart. Fresh guards stay blocked.
         """
         if self._douyin_pilot_only:
             return True
+        if not self._ledger.store_guarded(platform, shop_id):
+            return False
+        ttl = _sent_unverified_ttl_seconds()
+        if ttl <= 0:
+            return True
+        try:
+            self._ledger.settle_stale_unverified(ttl)
+        except sqlite3.Error:
+            pass
         return self._ledger.store_guarded(platform, shop_id)
 
     def enable_douyin_pilot(self, sid, shop_id, operator_id, authority):

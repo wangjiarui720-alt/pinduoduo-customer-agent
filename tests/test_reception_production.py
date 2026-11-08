@@ -95,7 +95,10 @@ class ReceptionProductionTests(unittest.TestCase):
 
     def test_release_shop_preserves_unconfirmed_dispatch_and_blocks_deletion(self):
         self.controller.set_enabled(self.sid, True)
-        self.controller._unverified_dispatches[self.sid] = {"synthetic-submitted-reservation"}
+        # 形状随 f05fea9 改为 {reservation_id: monotonic 时间戳}（TTL 老化账）；
+        # 用当前时钟播种，避免刚写入即被判过期老化。
+        self.controller._unverified_dispatches[self.sid] = {
+            "synthetic-submitted-reservation": self.controller.clock()}
         self.assertFalse(self.controller.release_session(self.sid))
         self.assertFalse(self.controller.is_enabled(self.sid))
         self.assertTrue(self.controller.shutdown_state(self.sid)["unverified_dispatch"])

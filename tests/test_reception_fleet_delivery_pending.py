@@ -114,7 +114,8 @@ class FleetDeliveryPendingTests(unittest.TestCase):
 
     def test_terminal_unknown_cannot_be_hidden_by_another_committed_state(self):
         self.commit()
-        self.fx.controller._unverified_dispatches[self.fx.sid] = {"synthetic-terminal-attempt"}
+        self.fx.controller._unverified_dispatches[self.fx.sid] = {
+            "synthetic-terminal-attempt": self.fx.controller.clock()}
         self.assertFalse(self.fx.controller.dispatch_pending(self.fx.sid))
         self.assertEqual(self.state()["reason"], "DELIVERY_UNVERIFIED")
 

@@ -97,7 +97,9 @@ class ReceiptNativeIntegrationTests(unittest.TestCase):
         self.assertEqual(result.status, "CONFIRMED")
         self.assertEqual(f.core.status_for(self.source), "ANSWER_PRESENT")
         if other_unknown:
-            f.controller._unverified_dispatches[self.sid] = {"different-reservation"}
+            # f05fea9 起为 {reservation_id: monotonic 时间戳}（TTL 老化账）。
+            f.controller._unverified_dispatches[self.sid] = {
+                "different-reservation": f.controller.clock()}
         payload = dict(status="CONFIRMED", platform="pinduoduo", receipt_id=self.record.receipt_id,
             reservation_id=context.reservation_id, outgoing_message_id=result.outgoing_message_id,
             shop_id=context.shop_id, operator_id=context.operator_id, customer_id=context.customer_id,
@@ -123,7 +125,8 @@ class ReceiptNativeIntegrationTests(unittest.TestCase):
     def test_history_before_callback_preserves_another_unknown_reservation(self):
         f, _payload = self.receive_history_before_send_callback(other_unknown=True)
         self.assertEqual(f.core.last_outcomes[self.sid].status, "ANSWER_PRESENT")
-        self.assertEqual(f.controller._unverified_dispatches[self.sid], {"different-reservation"})
+        self.assertEqual(list(f.controller._unverified_dispatches[self.sid]),
+                         ["different-reservation"])
         self.assertTrue(f.controller.has_unverified_dispatch(self.sid))
 
     def test_late_history_settles_original_without_replay_or_automatic_arm(self):

@@ -479,7 +479,8 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.assertEqual(self.scheduler.handoff(ticket, adapter).status, "DELEGATED")
         sid = self.fixture.sid
         self.controller._store_tickets[sid] = ticket
-        self.controller._unverified_dispatches[sid] = {"original-reservation"}
+        self.controller._unverified_dispatches[sid] = {
+            "original-reservation": self.controller.clock()}
         self.controller._retire_store(sid, "UNVERIFIED", pause=True)
         self.assertTrue(self.scheduler.metadata(scope)["in_flight"])
         payload = dict(status="CONFIRMED", platform="pinduoduo", receipt_id="receipt-a",
@@ -563,7 +564,8 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.controller._sends[sid] = state
         self.controller._pending[sid] = {"kind": "send", "payload": state}
         if other_unknown:
-            self.controller._unverified_dispatches[sid] = {"other-reservation"}
+            self.controller._unverified_dispatches[sid] = {
+                "other-reservation": self.controller.clock()}
         payload = dict(status="CONFIRMED", platform="pinduoduo", receipt_id=record.receipt_id,
             reservation_id=reservation.reservation_id, outgoing_message_id=proof.outgoing_message_id,
             shop_id=scope.shop_id, operator_id=scope.operator_id, customer_id=snapshot.customer_uid,
