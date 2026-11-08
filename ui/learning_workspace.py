@@ -100,6 +100,10 @@ class LearningWorkspaceUI(QFrame):
         self.tabs.addTab(self._build_reviews_tab(), "待对账")
         self.tabs.addTab(self._build_remark_tab(), "备注建议")
         self.tabs.addTab(self._build_aftersale_tab(), "售后动作")
+        self.tabs.addTab(self._build_log_tab(), "运行日志")
+        # B-39：LogUI 首次切到本页才构建（自带 loguru sink，避免多实例重复注册）。
+        self._log_built = False
+        self.tabs.currentChanged.connect(self._ensure_log_tab)
 
     # ---------- 学习候选（B-32） ----------
 
@@ -503,3 +507,19 @@ class LearningWorkspaceUI(QFrame):
             f"工单 #{ticket['id']}（{when} 建单）\n快递单号：{ticket.get('tracking_no')}\n"
             f"原地址：{ticket.get('old_address')}\n新地址：{ticket.get('new_address')}\n"
             f"备注：{ticket.get('note') or '无'}")
+
+    # ---------- 运行日志（B-39：主界面可达） ----------
+
+    def _build_log_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        self._log_host = layout
+        return page
+
+    def _ensure_log_tab(self, index: int):
+        if self._log_built or self.tabs.tabText(index) != "运行日志":
+            return
+        from ui.log_ui import LogUI
+        self._log_built = True
+        self._log_host.addWidget(LogUI())

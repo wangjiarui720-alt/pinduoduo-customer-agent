@@ -183,6 +183,16 @@ class AftersaleTabTests(WorkspaceHarness):
         self.ui.pull_recent_conversation()
         self.assertIn("店铺ID", self.ui.remark_output.toPlainText())
 
+    def test_log_tab_lazy_build(self):
+        # B-39：默认不构建 LogUI（不抢注 loguru sink）；切到"运行日志"才建。
+        self.assertFalse(self.ui._log_built)
+        index = next(i for i in range(self.ui.tabs.count())
+                     if self.ui.tabs.tabText(i) == "运行日志")
+        self.ui.tabs.setCurrentIndex(index)
+        self.assertTrue(self.ui._log_built)
+        self.assertEqual(self.ui._log_host.count(), 1)
+        self.assertIn("运行日志", self.ui.tabs.tabText(index))
+
 
 if __name__ == "__main__":
     unittest.main()
