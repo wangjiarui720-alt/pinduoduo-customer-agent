@@ -51,6 +51,28 @@ def _ledger_connect(ledger_path):
     return sqlite3.connect(f"file:{ledger_path}?mode=ro", uri=True, timeout=2.0)
 
 
+def _settlement_audit(ledger_path, keys) -> Dict[str, Dict[str, Any]]:
+    """message_key -> TTL 结算审计（表缺失按无审计降级）。"""
+    if not keys:
+        return {}
+    try:
+        connection = _ledger_connect(ledger_path)
+    except sqlite3.Error:
+        return {}
+    try:
+        marks = ",".join("?" * len(keys))
+        rows = connection.execute(
+            f"SELECT message_key, settled_at, ttl_seconds FROM "
+            f"reception_settlement_audit_v1 WHERE message_key IN ({marks})",
+            tuple(keys)).fetchall()
+        return {row[0]: {"settled_at": row[1], "ttl_seconds": row[2]}
+                for row in rows}
+    except sqlite3.Error:
+        return {}
+    finally:
+        connection.close()
+
+
 def _ledger_rows(ledger_path, keys) -> Dict[str, Dict[str, Any]]:
     """message_key -> {status, updated_at}；账本缺失/损坏时返回空。"""
     if not keys:
@@ -178,9 +200,18 @@ def record_timeline(session_factory=None, *, ledger_path=None,
     if not events:
         return None
     ledger = _ledger_rows(ledger_path, [message_key])
+    status = ledger.get(message_key, {}).get("status")
+    settlement = None
+    if status == "CANCELLED":
+        audit = _settlement_audit(ledger_path, [message_key]).get(message_key)
+        if audit:
+            settlement = {"kind": "ttl_auto",
+                          "settled_at": audit["settled_at"],
+                          "ttl_seconds": audit["ttl_seconds"]}
     return {"message_key": message_key, "events": events,
-            "send_status": ledger.get(message_key, {}).get("status"),
-            "send_status_at": ledger.get(message_key, {}).get("updated_at")}
+            "send_status": status,
+            "send_status_at": ledger.get(message_key, {}).get("updated_at"),
+            "settlement": settlement}
 
 
 def shop_events(session_factory=None, *, ledger_path=None, platform: str = "",

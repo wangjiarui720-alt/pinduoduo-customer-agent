@@ -61,6 +61,27 @@ class SettleStaleUnverifiedTests(unittest.TestCase):
         self.assertEqual(self.ledger.settle_stale_unverified(0), 0)
         self.assertEqual(self.ledger.settle_stale_unverified(-5), 0)
 
+    def test_settlement_writes_audit_and_fence_stays_intact(self):
+        """TTL 结算留审计痕，但绝不写 origin——CANCELLED 不可被重新认领。
+
+        origin 是 reclaim_cancelled_target 的重发栅栏；TTL 结算的发送
+        恰是"可能已送达"的不确定场景，带 origin 就能重发，是漏洞。
+        """
+        self.assertEqual(self.ledger.settle_stale_unverified(6 * 3600), 1)
+        with self.ledger._connect() as con:
+            self.assertEqual(
+                con.execute("SELECT settled_at, ttl_seconds, status_before FROM "
+                            "reception_settlement_audit_v1 WHERE message_key='k_old'"
+                            ).fetchone()[1:], (6 * 3600, "SENT_UNVERIFIED"))
+            self.assertIsNone(
+                con.execute("SELECT 1 FROM reception_unsent_origin_v1 "
+                            "WHERE message_key='k_old'").fetchone())
+        self.assertFalse(self.ledger.reclaim_cancelled_target("k_old"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
 if __name__ == "__main__":
     unittest.main()

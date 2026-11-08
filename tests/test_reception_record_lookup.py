@@ -84,6 +84,27 @@ class RecordTimelineTests(LookupHarness):
         self.assertIsNone(record_timeline(self.session_factory, ledger_path=self.ledger,
                                           message_key=None))
 
+    def test_timeline_surfaces_ttl_settlement_provenance(self):
+        key = self.seed_send()
+        import sqlite3
+        con = sqlite3.connect(self.ledger)
+        try:
+            con.execute("UPDATE reception_messages SET status='CANCELLED' "
+                        "WHERE message_key=?", (key,))
+            con.execute("CREATE TABLE IF NOT EXISTS reception_settlement_audit_v1 "
+                        "(message_key TEXT PRIMARY KEY, settled_at REAL NOT NULL, "
+                        "ttl_seconds REAL NOT NULL, status_before TEXT NOT NULL)")
+            con.execute("INSERT INTO reception_settlement_audit_v1 VALUES (?,?,?,?)",
+                        (key, time.time(), 6 * 3600, "SENT_UNVERIFIED"))
+            con.commit()
+        finally:
+            con.close()
+        timeline = record_timeline(self.session_factory, ledger_path=self.ledger,
+                                   message_key=key)
+        self.assertEqual(timeline["send_status"], "CANCELLED")
+        self.assertEqual(timeline["settlement"]["kind"], "ttl_auto")
+        self.assertEqual(timeline["settlement"]["ttl_seconds"], 6 * 3600)
+
     def test_legacy_db_without_ingest_table_returns_none(self):
         # 桥没跑过的库连 reception_ingest_v1 都没有：时间线返回 None 不抛错。
         key = self.seed_send()

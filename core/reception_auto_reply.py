@@ -219,6 +219,11 @@ class _Ledger:
             # Only transitions proven by a new-version owned job write this
             # separate marker. A legacy status alone never proves no send.
             connection.execute("CREATE TABLE IF NOT EXISTS reception_unsent_origin_v1 (message_key TEXT PRIMARY KEY, status TEXT NOT NULL, origin TEXT NOT NULL)")
+            # TTL 结算审计（纯追加，只读消费方使用）：刻意**不**写
+            # reception_unsent_origin_v1——origin 是 reclaim_cancelled_target
+            # 的重发栅栏，而 TTL 结算的发送恰是"可能已送达"的不确定场景，
+            # 一旦带 origin 就能被重新认领，打开重复发送漏洞。
+            connection.execute("CREATE TABLE IF NOT EXISTS reception_settlement_audit_v1 (message_key TEXT PRIMARY KEY, settled_at REAL NOT NULL, ttl_seconds REAL NOT NULL, status_before TEXT NOT NULL)")
             # When an eligible buyer message was first seen, and whether the
             # optional shop timeout fallback was already spent on it. No text,
             # identity or reply is stored; the key is the existing digest.
@@ -716,12 +721,19 @@ class _Ledger:
                 return 0
             keys = [row[0] for row in rows]
             marks = ",".join("?" * len(keys))
+            settled_at = time.time()
             changed = connection.execute(
                 "UPDATE reception_messages SET status='CANCELLED',updated_at=? "
                 f"WHERE message_key IN ({marks}) AND status='SENT_UNVERIFIED'",
-                (time.time(), *keys)).rowcount
+                (settled_at, *keys)).rowcount
             connection.execute(
                 f"DELETE FROM reception_store_unverified_v1 WHERE message_key IN ({marks})", keys)
+            # 审计留痕：对账可区分"超时自动结算"与"人工核销"（后者走
+            # complete_owned_store，不写本表）。
+            for key in keys:
+                connection.execute("INSERT OR IGNORE INTO reception_settlement_audit_v1 "
+                                   "VALUES (?,?,?,?)", (key, settled_at, ttl_seconds,
+                                                        "SENT_UNVERIFIED"))
             return changed
 
     def status(self, key):
