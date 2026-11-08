@@ -12,6 +12,7 @@ None，绝不顺手创建空库）；任何数据源缺失都降级返回已有�
 from __future__ import annotations
 
 import sqlite3
+import time
 from typing import Any, Dict, List
 
 from utils.logger_loguru import get_logger
@@ -45,12 +46,17 @@ def _ingest_ready(session) -> bool:
         return False
 
 
+def _ledger_connect(ledger_path):
+    """只读 URI 连接：文件不存在抛 OperationalError，绝不建空库。"""
+    return sqlite3.connect(f"file:{ledger_path}?mode=ro", uri=True, timeout=2.0)
+
+
 def _ledger_rows(ledger_path, keys) -> Dict[str, Dict[str, Any]]:
     """message_key -> {status, updated_at}；账本缺失/损坏时返回空。"""
     if not keys:
         return {}
     try:
-        connection = sqlite3.connect(f"file:{ledger_path}?mode=ro", uri=True, timeout=2.0)
+        connection = _ledger_connect(ledger_path)
     except sqlite3.Error:
         return {}
     try:
@@ -62,6 +68,58 @@ def _ledger_rows(ledger_path, keys) -> Dict[str, Dict[str, Any]]:
     except sqlite3.Error as exc:
         logger.warning(f"账本读取失败（按无状态降级）: {type(exc).__name__}: {exc}")
         return {}
+    finally:
+        connection.close()
+
+
+def pending_send_reviews(ledger_path=None, *, settle_ttl_seconds: float = 0.0
+                         ) -> Dict[str, Any]:
+    """待对账视图：不确定发送与门店守卫（只读，缺表降级为空）。
+
+    返回 {"unverified": [...], "store_guards": [...]}：
+    - unverified：账本中仍为 SENT_UNVERIFIED 的消息，附 owner/updated_at；
+      给了 settle_ttl_seconds 时附 stale（是否已满龄可结算）。
+    - store_guards：持久守卫行（store_key -> message_key/owner），对应
+      被拦门店；注意无消息行的孤儿守卫会拦全店（语义见 durable 账本）。
+    """
+    if ledger_path is None:
+        from core.reception_auto_reply import DEFAULT_LEDGER_PATH
+        ledger_path = DEFAULT_LEDGER_PATH
+    empty: Dict[str, Any] = {"unverified": [], "store_guards": []}
+    try:
+        connection = _ledger_connect(ledger_path)
+    except sqlite3.Error as exc:
+        logger.warning(f"账本不可读（按空对账降级）: {type(exc).__name__}: {exc}")
+        return empty
+    try:
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "reception_messages" not in tables:
+            return empty
+        unverified = []
+        now = time.time()
+        for message_key, owner, updated_at in connection.execute(
+                "SELECT m.message_key, o.owner, m.updated_at FROM reception_messages m "
+                "LEFT JOIN reception_message_owners_v1 o ON o.message_key=m.message_key "
+                "WHERE m.status='SENT_UNVERIFIED'").fetchall():
+            entry: Dict[str, Any] = {
+                "message_key": message_key, "owner": owner or "",
+                "updated_at": updated_at,
+            }
+            if settle_ttl_seconds > 0:
+                entry["stale"] = (now - (updated_at or 0)) >= settle_ttl_seconds
+            unverified.append(entry)
+        guards = []
+        if "reception_store_unverified_v1" in tables:
+            for store_key, message_key, owner in connection.execute(
+                    "SELECT store_key, message_key, owner "
+                    "FROM reception_store_unverified_v1").fetchall():
+                guards.append({"store_key": store_key, "message_key": message_key,
+                               "owner": owner or ""})
+        return {"unverified": unverified, "store_guards": guards}
+    except sqlite3.Error as exc:
+        logger.warning(f"待对账读取失败（按空对账降级）: {type(exc).__name__}: {exc}")
+        return empty
     finally:
         connection.close()
 

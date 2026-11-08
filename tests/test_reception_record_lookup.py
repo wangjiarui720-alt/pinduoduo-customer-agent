@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
-from core.reception_record_lookup import record_timeline, shop_events
+from core.reception_record_lookup import pending_send_reviews, record_timeline, shop_events
 from core.reception_chat_record_bridge import ReceptionChatRecordBridge
 from database.models import Base
 
@@ -124,6 +125,54 @@ class ShopEventsTests(LookupHarness):
                                      shop_id=None), [])
         self.assertEqual(shop_events(self.session_factory, ledger_path=self.ledger,
                                      shop_id="854014318", limit=0), [])
+
+
+class PendingSendReviewsTests(LookupHarness):
+    def _seed_ledger(self):
+        import sqlite3
+        con = sqlite3.connect(self.ledger)
+        try:
+            con.execute("CREATE TABLE IF NOT EXISTS reception_messages "
+                        "(message_key TEXT PRIMARY KEY, status TEXT, updated_at REAL)")
+            con.execute("CREATE TABLE IF NOT EXISTS reception_message_owners_v1 "
+                        "(message_key TEXT PRIMARY KEY, owner TEXT)")
+            con.execute("CREATE TABLE IF NOT EXISTS reception_store_unverified_v1 "
+                        "(store_key TEXT PRIMARY KEY, message_key TEXT, owner TEXT)")
+            con.execute("INSERT INTO reception_messages VALUES (?,?,?)",
+                        ("u" * 64, "SENT_UNVERIFIED", time.time() - 7 * 3600))
+            con.execute("INSERT INTO reception_messages VALUES (?,?,?)",
+                        ("n" * 64, "SENT_UNVERIFIED", time.time() - 60))
+            con.execute("INSERT INTO reception_messages VALUES (?,?,?)",
+                        ("s" * 64, "SENT", time.time() - 30))
+            con.execute("INSERT INTO reception_message_owners_v1 VALUES (?,?)",
+                        ("u" * 64, "1" * 32))
+            con.execute("INSERT INTO reception_store_unverified_v1 VALUES (?,?,?)",
+                        ("f" * 64, "u" * 64, "1" * 32))
+            con.commit()
+        finally:
+            con.close()
+
+    def test_reviews_list_unverified_and_guards(self):
+        self._seed_ledger()
+        view = pending_send_reviews(self.ledger, settle_ttl_seconds=6 * 3600)
+        self.assertEqual(len(view["unverified"]), 2)
+        self.assertEqual(len(view["store_guards"]), 1)
+        by_key = {e["message_key"]: e for e in view["unverified"]}
+        self.assertTrue(by_key["u" * 64]["stale"])
+        self.assertFalse(by_key["n" * 64]["stale"])
+        self.assertEqual(by_key["u" * 64]["owner"], "1" * 32)
+        self.assertEqual(view["store_guards"][0]["store_key"], "f" * 64)
+
+    def test_missing_tables_degrade_to_empty(self):
+        self.ledger.write_bytes(b"")  # 空库：无任何表
+        view = pending_send_reviews(self.ledger)
+        self.assertEqual(view, {"unverified": [], "store_guards": []})
+
+    def test_missing_ledger_file_degrades_without_creating_it(self):
+        absent = Path(self.folder.name) / "absent2.sqlite3"
+        view = pending_send_reviews(absent)
+        self.assertEqual(view, {"unverified": [], "store_guards": []})
+        self.assertFalse(absent.exists())
 
 
 if __name__ == "__main__":
