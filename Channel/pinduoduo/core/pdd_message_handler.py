@@ -674,6 +674,25 @@ class MessageHandlerMixin:
                             self.logger.warning(
                                 f"P0_COMFORT_ERROR shop_id={shop_id} buyer_id={from_uid}: {comfort_error}"
                             )
+                        # 物流工单意图旁路（P1）：催派/拦截/改地址落工单供人工跟进，
+                        # 只记录不发送，不改消息主链路；同单同类型 24h 去重在存储层。
+                        try:
+                            from core.logistics_tickets import LogisticsTicketStore, detect_ticket_intent
+                            logistics_intent = detect_ticket_intent(customer_content)
+                            if logistics_intent is not None:
+                                LogisticsTicketStore().create_ticket(
+                                    platform="pinduoduo", shop_id=str(shop_id),
+                                    ticket_type=logistics_intent["type"],
+                                    customer_uid=from_uid,
+                                    reason_text=customer_content[:200])
+                                self.logger.info(
+                                    f"P0_LOGISTICS_TICKET shop_id={shop_id} buyer_id={from_uid} "
+                                    f"type={logistics_intent['type']}"
+                                )
+                        except Exception as logistics_error:
+                            self.logger.warning(
+                                f"P0_LOGISTICS_TICKET_ERROR shop_id={shop_id} buyer_id={from_uid}: {logistics_error}"
+                            )
                         # 先写入统一 Inbox，再进入现有记录和 AI 链路；重复 WebSocket 包不会重复入库。
                         try:
                             from core.message_source import WebSocketSource
