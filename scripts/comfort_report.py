@@ -36,6 +36,9 @@ def main():
     logistics = _logistics_section(args.days)
     if logistics:
         print(logistics)
+    quality = _quality_section()
+    if quality:
+        print(quality)
     if args.json:
         out = PROJECT_ROOT / "runtime" / "comfort_report_latest.json"
         payload = {"generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -45,8 +48,35 @@ def main():
             payload["logistics_tickets"] = LogisticsTicketStore().stats(days=args.days)
         except Exception:
             pass
+        try:
+            from core.reception_quality import quality_summary
+            payload["quality_loop"] = quality_summary()
+        except Exception:
+            pass
         out.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"\n已写入 {out}")
+
+
+def _quality_section() -> str:
+    """质检闭环段（B-38）：复核积压 + 策略沉淀；数据源不可用则跳过。"""
+    try:
+        from core.reception_quality import quality_summary
+        summary = quality_summary()
+    except Exception:
+        return ""
+    reviews = summary["risk_reviews"]
+    rules = summary["strategy_rules"]
+    if reviews["total"] is None and rules["total"] is None:
+        return ""
+    lines = ["\n质检闭环："]
+    if reviews["total"] is not None:
+        text = f"  风险复核累计 {reviews['total']} 条（待复核 {reviews['pending']} / 已处理 {reviews['done']}）"
+        if reviews["pending"]:
+            text += f"，最老待复核 {reviews['oldest_pending_hours']}h"
+        lines.append(text)
+    if rules["total"] is not None:
+        lines.append(f"  沉淀回复规则 {rules['total']} 条（启用 {rules['enabled']}）")
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def _logistics_section(days: int) -> str:
