@@ -45,13 +45,22 @@ def collect_affected(changed):
     return affected
 
 
+def all_test_modules():
+    """Every test file under tests/ — the default scope for a full run.
+
+    A fixed CORE list silently skipped newly added test files (a whole
+    migration landed untested); default to everything instead.
+    """
+    return {"tests." + p.stem for p in (ROOT / "tests").glob("test_*.py")}
+
+
 def main() -> int:
     changed = set()
     if "--changed" in sys.argv:
         idx = sys.argv.index("--changed")
         if idx + 1 < len(sys.argv):
             changed = {m for m in sys.argv[idx + 1].split(",") if m.strip()}
-    mods = sorted(CORE | collect_affected(changed))
+    mods = sorted((CORE | collect_affected(changed)) if changed else all_test_modules())
     print(f"回归模块: {len(mods)}")
     results = []
     for m in mods:

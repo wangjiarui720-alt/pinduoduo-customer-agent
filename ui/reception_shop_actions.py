@@ -28,6 +28,7 @@ class NativeShopActions:
     def _pause(self, sid):
         host = self.host
         record = host.registry.get(sid)
+        recheck_only = sid in self._held
         if sid not in self._held:
             self._held[sid] = record
             host._deleting_sessions.add(sid)
@@ -67,6 +68,16 @@ class NativeShopActions:
         if host.store_source is not None:
             release = getattr(host.store_source, "release_session", None)
             ready["source"] = callable(release) and release(sid) is True
+        if recheck_only and ready.get("source") is True and host.store_source is not None:
+            # A re-check after the page acknowledged the stop re-proves the
+            # session identity (no new epoch bump happened): lift the
+            # receive-ambiguity mark the deliberate pause bumped earlier.
+            lift = getattr(host.store_source, "lift_receive_unverified", None)
+            if callable(lift):
+                try:
+                    lift(sid, "REPAUSE_AFTER_STOP_ACK")
+                except Exception:
+                    pass
         if record and record.get("platform") == "pinduoduo" and host.fleet is not None:
             ready["backend"] = host.fleet.pdd.release_session(sid) is True
         self._ready[sid] = ready
@@ -239,5 +250,5 @@ class NativeShopActions:
         else:
             self._delete_tokens.pop(sid, None)
             self._deadlines.pop(sid, None)
-            self.host.status.setText("店铺尚未完成删除：接待、登录核验或发送结果仍待确认，请稍候重试")
+            self.host.status.setText("店铺尚未完成删除：接待、登录核验或发送结果仍待确认；请先核对平台状态后再操作")
         return result

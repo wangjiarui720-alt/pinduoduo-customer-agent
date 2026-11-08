@@ -1257,6 +1257,13 @@ class ReceptionFleetCoordinator(QObject):
                 self._stop_pending(sid)
                 if intent is not None and intent["recovering"] and intent["desired"]:
                     self._retry_later(sid, intent)
+                elif _pilot_active(self.host, sid):
+                    # A pilot shop's failed probe is a definite failure the
+                    # operator must see. Without a BLOCKED phase the pilot
+                    # guard can never be revoked (_stop_failed_pilot gates
+                    # on BLOCKED/FAILED) and the shop stays silently guarded.
+                    self._blocked[sid] = "PROBE_FAILED"
+                    self._cancel_intent(sid, "PROBE_FAILED")
                 else:
                     # Same reasoning as the startup timeout above: a raised
                     # admission must not leave the store OFF with no way back.

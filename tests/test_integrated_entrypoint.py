@@ -38,7 +38,7 @@ class BootstrapFakes:
         self.prepare = Mock(side_effect=lambda: self.order.append("prepare") or ("SYNTHETIC_NODE", self.config))
         self.configure = Mock(side_effect=lambda _config: self.order.append("services"))
         self.recover = Mock(side_effect=lambda: self.order.append("recover"))
-        logger = SimpleNamespace(info=Mock(), error=Mock())
+        logger = SimpleNamespace(info=Mock(), error=Mock(), warning=Mock())
         fakes = self
 
         class Application:
@@ -66,8 +66,14 @@ class BootstrapFakes:
 
         self.modules = {
             "PyQt6": module("PyQt6", __path__=[]),
-            "PyQt6.QtCore": module("PyQt6.QtCore", Qt=SimpleNamespace(ApplicationAttribute=SimpleNamespace(AA_ShareOpenGLContexts=object()))),
-            "PyQt6.QtWidgets": module("PyQt6.QtWidgets", QApplication=Application),
+            "PyQt6.QtCore": module("PyQt6.QtCore", Qt=SimpleNamespace(ApplicationAttribute=SimpleNamespace(AA_ShareOpenGLContexts=object())),
+                                   pyqtSignal=Mock(return_value=SimpleNamespace(connect=Mock(), emit=Mock()))),
+            "PyQt6.QtWidgets": module("PyQt6.QtWidgets", QApplication=Application,
+                                  QDialog=type("QDialog", (), {}),
+                                  QHBoxLayout=type("QHBoxLayout", (), {}),
+                                  QVBoxLayout=type("QVBoxLayout", (), {}),
+                                  QLabel=type("QLabel", (), {}),
+                                  QLineEdit=type("QLineEdit", (), {})),
             "config": module("config", config=object()),
             "database": module("database", __path__=[], db_manager=object()),
             "database.inbox_service": module("database.inbox_service",

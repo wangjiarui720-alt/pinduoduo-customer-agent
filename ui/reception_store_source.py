@@ -355,6 +355,16 @@ class OwnedNativeStoreSource:
         if not self._disposed:
             self.capability_changed.emit(sid)
 
+    def lift_receive_unverified(self, sid, cause):
+        """Public lift for callers that hold fresh identity proof.
+
+        A delete/pause re-check after the page acknowledged the stop proves
+        the session state is settled; the ambiguity mark from the earlier
+        deliberate epoch bump must not outlive that proof (and, being keyed
+        by shop, must not leak onto a same-store relogin either).
+        """
+        self._lift_receive_unverified(sid, cause)
+
     def _receive_result_unverified(self, sid):
         if sid in self._receive_unverified_sessions:
             marked_at = _PROCESS_RECEIVE_UNVERIFIED_AT.get(sid)
@@ -780,9 +790,13 @@ class OwnedNativeStoreSource:
                 if ctx.owned[7] == "douyin" and ctx.attempted and (
                         not proven or data["pending_count"] != 0):
                     self._mark_receive_unverified(sid, ctx)
+                # Pinduoduo's stop proof deliberately excludes pending_count
+                # (PddStopIsolation): identity and cleanup evidence are the
+                # douyin-shared warning, while a leftover queue entry rides
+                # the pdd delivery chain and is not a receive ambiguity.
                 if (ctx.owned[7] == "pinduoduo" and ctx.attempted
                         and not (data["status"] == "STOPPED" and data["active"] is False
-                                 and data["cleanup_verified"] is True and data["pending_count"] == 0
+                                 and data["cleanup_verified"] is True
                                  and data["cleanup_reason"] == "explicit_stop" and data["diagnostics"] == []
                                  and all(data[key] is True for key in ("account_verified", "source_verified",
                                      "document_matches", "subscription_installed", "handle_verified",

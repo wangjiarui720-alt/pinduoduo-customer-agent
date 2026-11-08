@@ -63,7 +63,12 @@ class StopFailure(base.OwnedNativeStorePinduoduoSourceTests):
         self.assertFalse(self.source.start(self.sid,object()))
     def test_stop_reports_pending_work(self):
         self.arm_stop(); self.respond('stop',pending_count=1)
-        self.assertTrue(self.source.metadata(self.sid).get('receive_result_unverified',False))
+        # 585078b shipped two opposite expectations for this exact scenario:
+        # PddStopIsolation (no mark) vs this test (mark). The restart-
+        # exclusion semantics win -- pinduoduo restarts exclude history by
+        # themselves, so a leftover queue entry is not a receive ambiguity
+        # and must not raise the douyin warning (see PddStopIsolation).
+        self.assertFalse(self.source.metadata(self.sid).get('receive_result_unverified',False))
     def test_stop_reported_active(self):
         self.arm_stop(); self.respond('stop',active=True)
         self.assertTrue(self.source.metadata(self.sid).get('receive_result_unverified',False))
