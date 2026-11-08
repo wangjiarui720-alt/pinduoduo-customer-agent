@@ -33,22 +33,17 @@ CREATE TABLE IF NOT EXISTS reception_ingest_v1 (
 )
 """
 
-# B-32 可追溯性迁移（幂等，每进程只跑一次）：旧库的 chat_records 与
-# reception_ingest_v1 可能没有 platform 列。
-_MIGRATION_DONE = False
-
-
+# B-32 可追溯性迁移（幂等）：旧库的 chat_records 与 reception_ingest_v1
+# 可能没有 platform 列。PRAGMA 检查很便宜，按连接重复执行即可——不要用
+# 进程级标志：测试/多库场景下第一个现代库会把标志置位，让后续旧库
+# 迁移被整体跳过（跨测试污染实锤）。
 def _ensure_platform_columns(connection) -> None:
-    global _MIGRATION_DONE
-    if _MIGRATION_DONE:
-        return
     for table in ("chat_records", "reception_ingest_v1"):
         columns = {row[1] for row in connection.exec_driver_sql(
             f"PRAGMA table_info({table})").fetchall()}
         if columns and "platform" not in columns:
             connection.exec_driver_sql(
                 f"ALTER TABLE {table} ADD COLUMN platform VARCHAR(20) NOT NULL DEFAULT ''")
-    _MIGRATION_DONE = True
 
 
 class ReceptionChatRecordBridge:
