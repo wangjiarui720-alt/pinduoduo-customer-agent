@@ -1,0 +1,135 @@
+# -*- coding: utf-8 -*-
+"""学习与对账工作台 UI：离屏实例化 + 注入临时库的功能验证。"""
+import os
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt6.QtWidgets import QApplication
+
+from core.reception_chat_record_bridge import ReceptionChatRecordBridge
+from ui.learning_workspace import (LearningWorkspaceUI, parse_conversation,
+                                   parse_order_line)
+
+
+class WorkspaceHarness(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["learning-workspace-tests"])
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import NullPool
+        from database.models import Base
+        self.engine = create_engine(f"sqlite:///{Path(self.folder.name) / 'db.sqlite3'}",
+                                    poolclass=NullPool)
+        Base.metadata.create_all(self.engine)
+        self.session_factory = sessionmaker(bind=self.engine)
+        self.addCleanup(self.engine.dispose)
+        self.ledger = Path(self.folder.name) / "ledger.sqlite3"
+        self._seed_chat()
+        self._seed_ledger()
+        self.ui = LearningWorkspaceUI(session_factory=self.session_factory,
+                                      ledger_path=self.ledger)
+        self.addCleanup(self.ui.deleteLater)
+
+    def _seed_chat(self):
+        from core.reception_auto_reply import ReceptionSnapshot
+
+        def snapshot(text, mid):
+            return ReceptionSnapshot(platform="pinduoduo", session_id="s-1",
+                                     shop_id="854014318", operator_id="op",
+                                     customer_uid="buyer-1", conversation_id="c-1",
+                                     message_id=mid, source_text=text, page_epoch="1",
+                                     observed_at=1000.0, identity_verified=True,
+                                     direction="incoming", is_latest=True,
+                                     is_unreplied=True, page_ready=True,
+                                     observation_complete=True)
+
+        bridge = ReceptionChatRecordBridge(session_factory=self.session_factory)
+        key = "k" * 64
+        self.assertTrue(bridge.record_buyer_message(snapshot("多久发货？", "m-1"),
+                                                    message_key=key))
+        self.assertTrue(bridge.record_reply(snapshot("多久发货？", "m-1"),
+                                            "48小时内发货", message_key=key))
+        self.key = key
+
+    def _seed_ledger(self):
+        con = sqlite3.connect(self.ledger)
+        try:
+            con.execute("CREATE TABLE IF NOT EXISTS reception_messages "
+                        "(message_key TEXT PRIMARY KEY, status TEXT, updated_at REAL)")
+            con.execute("CREATE TABLE IF NOT EXISTS reception_message_owners_v1 "
+                        "(message_key TEXT PRIMARY KEY, owner TEXT)")
+            con.execute("CREATE TABLE IF NOT EXISTS reception_store_unverified_v1 "
+                        "(store_key TEXT PRIMARY KEY, message_key TEXT, owner TEXT)")
+            # 与对话记录共用同一 message_key（真实桥语义：同轮同 key）。
+            con.execute("INSERT INTO reception_messages VALUES (?,?,?)",
+                        (self.key, "SENT_UNVERIFIED", time.time() - 7 * 3600))
+            con.execute("INSERT INTO reception_message_owners_v1 VALUES (?,?)",
+                        (self.key, "1" * 32))
+            con.execute("INSERT INTO reception_store_unverified_v1 VALUES (?,?,?)",
+                        ("f" * 64, self.key, "1" * 32))
+            con.commit()
+        finally:
+            con.close()
+
+
+class ParseHelperTests(unittest.TestCase):
+    def test_parse_conversation_supports_aliases_and_fullwidth(self):
+        rows = parse_conversation("买家: 地址填错了\n客服：稍等核对\n无效行\n人工: 记录一下")
+        self.assertEqual(rows, [("customer", "地址填错了"),
+                                ("assistant", "稍等核对"),
+                                ("human", "记录一下")])
+
+    def test_parse_order_line(self):
+        self.assertEqual(parse_order_line("business_status=待发货; shipping_status=未发货"),
+                         {"business_status": "待发货", "shipping_status": "未发货"})
+        self.assertEqual(parse_order_line(""), {})
+
+
+class WorkspaceUITests(WorkspaceHarness):
+    def test_learning_candidates_roundtrip(self):
+        self.ui.refresh_candidates()
+        self.assertEqual(self.ui.learn_count_label.text(), "候选 1 条")
+        self.ui.candidate_list.setCurrentRow(0)
+        detail = self.ui.candidate_detail.toPlainText()
+        self.assertIn("多久发货？", detail)
+        self.assertIn("48小时内发货", detail)
+
+    def test_reviews_list_and_timeline(self):
+        self.ui.refresh_reviews()
+        self.assertIn("不确定发送 1 条 / 守卫 1 条",
+                      self.ui.review_count_label.text())
+        self.assertEqual(self.ui.review_list.count(), 2)  # 1 未确认 + 1 守卫
+        self.ui.review_list.setCurrentRow(0)
+        detail = self.ui.review_detail.toPlainText()
+        self.assertIn("SENT_UNVERIFIED", detail)
+        self.assertIn("买家", detail)
+        self.assertIn("48小时内发货", detail)
+
+    def test_remark_suggestions_generation(self):
+        self.ui.remark_input.setPlainText(
+            "买家: 你再不处理我就315投诉\n客服: 亲，给您加急处理")
+        self.ui.remark_order_input.setPlainText("business_status=已发货")
+        self.ui.generate_remark_suggestions()
+        output = self.ui.remark_output.toPlainText()
+        self.assertIn("[投诉倾向]", output)
+        self.assertIn("315", output)
+
+    def test_remark_requires_parseable_conversation(self):
+        self.ui.remark_input.setPlainText("随便聊聊没有角色前缀")
+        self.ui.generate_remark_suggestions()
+        self.assertIn("未解析到对话", self.ui.remark_output.toPlainText())
+
+
+if __name__ == "__main__":
+    unittest.main()
