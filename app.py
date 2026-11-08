@@ -140,7 +140,7 @@ def main(*, store_runtime_factory=None):
                     window.titleBar.set_user_status(quota_client().status_text())
                 except Exception:
                     pass
-            from PyQt5.QtCore import QTimer
+            from PyQt6.QtCore import QTimer
             quota_timer = QTimer(window)
             quota_timer.timeout.connect(_refresh_membership_status)
             quota_timer.start(60_000)

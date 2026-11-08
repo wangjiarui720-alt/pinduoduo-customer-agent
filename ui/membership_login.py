@@ -7,8 +7,8 @@ the env goes to 1 and the skip button hides.
 """
 import os
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout
 from qfluentwidgets import PrimaryPushButton, PushButton
 
 from core.quota_client import quota_client
@@ -42,7 +42,7 @@ class MembershipLoginDialog(QDialog):
 
         self.password_edit = QLineEdit(self)
         self.password_edit.setPlaceholderText("密码")
-        self.password_edit.setEchoMode(QLineEdit.Password)
+        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
         layout.addWidget(self.password_edit)
 
         self.message_label = QLabel("")

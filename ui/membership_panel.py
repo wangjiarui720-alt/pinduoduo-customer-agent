@@ -10,8 +10,8 @@ import sqlite3
 import threading
 import time
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtWidgets import QHBoxLayout, QVBoxLayout
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout
 from qfluentwidgets import BodyLabel, CardWidget, PrimaryPushButton, PushButton, StrongBodyLabel
 
 from core.quota_client import quota_client
@@ -52,11 +52,11 @@ class MembershipAccountCard(CardWidget):
         layout.addWidget(StrongBodyLabel("会员账户"))
 
         self._status_label = BodyLabel("加载中…")
-        self._status_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self._status_label)
 
         self._reconcile_label = BodyLabel("对账：—")
-        self._reconcile_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._reconcile_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self._reconcile_label)
 
         row = QHBoxLayout()
