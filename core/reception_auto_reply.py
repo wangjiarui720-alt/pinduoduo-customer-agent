@@ -878,6 +878,12 @@ class ReceptionAutoReply:
             bridge = self._chat_bridge
             if bridge is not None:
                 bridge.record_buyer_message(snapshot, message_key=key)
+            if snapshot.direction == "incoming":
+                try:
+                    from core.reception_notifier import notify_new_buyer_message
+                    notify_new_buyer_message(snapshot.platform, snapshot.shop_id, key)
+                except Exception:
+                    pass
         except Exception:
             return
 

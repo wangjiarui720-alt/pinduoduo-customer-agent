@@ -4,6 +4,10 @@
         "end": "18:00",
         "enforce": false
     },
+    "notifications": {
+        "sound_enabled": false,
+        "muted_shops": []
+    },
     "llm": {
         "model_name": "YOUR_MODEL_NAME",
         "api_key": "YOUR_API_KEY",

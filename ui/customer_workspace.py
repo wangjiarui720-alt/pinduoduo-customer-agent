@@ -422,6 +422,7 @@ class CustomerWorkspaceUI(QFrame):
             ("sessions", "当前会话", "0"),
             ("pending", "待回复", "0"),
             ("replied", "本地已处理", "—"),
+            ("ingest24h", "近24小时接待", "—"),
             ("satisfaction", "客户满意度", "未接入"),
         ):
             card = QFrame()
@@ -433,6 +434,8 @@ class CustomerWorkspaceUI(QFrame):
             label_widget = CaptionLabel(label)
             if key == "replied":
                 label_widget.setToolTip("收件箱状态为 REPLIED；仅表示本地流程已处理，不代表平台已确认送达")
+            elif key == "ingest24h":
+                label_widget.setToolTip("近24小时聊天记录里的买家消息/自动回复条数（含拼多多与抖音，原生接待链入库后持续累计）")
             value_widget = BodyLabel(value)
             value_widget.setStyleSheet("color: #102A72; font-size: 17px; font-weight: 750;")
             card_layout.addWidget(label_widget)
@@ -452,6 +455,41 @@ class CustomerWorkspaceUI(QFrame):
             else:
                 self._workspace_kpis[key].setText(str(max(0, int(value))))
         self._workspace_kpis["satisfaction"].setText("未接入")
+        self._refresh_ingest_kpi()
+
+    @staticmethod
+    def _chat_record_24h_counts():
+        """近24小时 chat_records 的买家消息/回复条数（跨平台）。
+
+        原生接待链统一入库桥（P-003）写入后，此处覆盖拼多多与抖音两平台；
+        读取失败返回 None，让卡片显示"—"而不是假装为零。
+        """
+        try:
+            from datetime import datetime, timedelta
+            from sqlalchemy import select, func
+            from database.db_manager import db_manager
+            from database.models import ChatRecord
+            since = datetime.now() - timedelta(hours=24)
+            with db_manager.session_scope() as session:
+                rows = session.execute(
+                    select(ChatRecord.role, func.count(ChatRecord.id))
+                    .where(ChatRecord.created_at >= since)
+                    .group_by(ChatRecord.role)
+                ).all()
+            counts = {str(role or ""): int(n or 0) for role, n in rows}
+            return counts.get("customer", 0), counts.get("assistant", 0)
+        except Exception:
+            return None
+
+    def _refresh_ingest_kpi(self):
+        widget = self._workspace_kpis.get("ingest24h")
+        if widget is None:
+            return
+        counts = self._chat_record_24h_counts()
+        if counts is None:
+            widget.setText("—")
+        else:
+            widget.setText(f"{counts[0]}/{counts[1]}")
 
     @staticmethod
     def _manual_review_pending_count():

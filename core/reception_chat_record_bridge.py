@@ -94,10 +94,12 @@ class ReceptionChatRecordBridge:
 
     def _record_locked(self, *, message_key: str, role: str, shop_key: str,
                        shop_name: str, customer_uid: str, content: str) -> bool:
-        from database.models import ChatRecord
+        from database.models import Base, ChatRecord
 
         with self.session_factory() as session:
             connection = session.connection()
+            # 空库也能落库：模型表与幂等表都缺就建（create_all 幂等）。
+            Base.metadata.create_all(bind=connection)
             connection.exec_driver_sql(_INGEST_TABLE_SQL)
             session.flush()
             # 幂等键先占位：并发/重复 observe 时第二个写入者直接返回。
