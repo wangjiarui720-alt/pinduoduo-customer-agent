@@ -19,8 +19,10 @@ from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                              QListWidget, QListWidgetItem, QMessageBox,
                              QPlainTextEdit, QPushButton, QSplitter,
                              QTabWidget, QVBoxLayout, QWidget)
-from qfluentwidgets import BodyLabel, CaptionLabel, PrimaryPushButton, PushButton, SubtitleLabel
+from qfluentwidgets import (BodyLabel, CaptionLabel, LineEdit, PrimaryPushButton,
+                            PushButton, SubtitleLabel)
 
+from core.aftersale_actions import (AddressTicketStore, decide_refund)
 from core.chat_learning import harvest_pairs, mark_learned
 from core.order_remark import build_remark_context, suggest_order_remarks
 from core.reception_record_lookup import (pending_send_reviews,
@@ -67,7 +69,7 @@ class LearningWorkspaceUI(QFrame):
     """独立页：学习候选 / 待对账 / 备注建议。"""
 
     def __init__(self, parent=None, *, session_factory=None, ledger_path=None,
-                 settle_ttl_seconds=_SETTLE_TTL_SECONDS):
+                 settle_ttl_seconds=_SETTLE_TTL_SECONDS, ticket_store=None):
         super().__init__(parent)
         self.setObjectName("学习与对账工作台")
         self.setStyleSheet("""
@@ -82,19 +84,22 @@ class LearningWorkspaceUI(QFrame):
         self._ledger_path = ledger_path            # None → 默认账本
         self._settle_ttl_seconds = settle_ttl_seconds
         self._candidates = []
+        self._ticket_store = ticket_store if ticket_store is not None \
+            else AddressTicketStore()
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(12)
         root.addWidget(SubtitleLabel("学习与对账工作台"))
         root.addWidget(CaptionLabel(
-            "收割候选人工确认 · 未确认发送对账 · 备注建议人工提交——零平台自动动作"))
+            "收割候选人工确认 · 未确认发送对账 · 备注建议人工提交 · 售后动作按边界执行"))
 
         self.tabs = QTabWidget()
         root.addWidget(self.tabs, 1)
         self.tabs.addTab(self._build_learning_tab(), "学习候选")
         self.tabs.addTab(self._build_reviews_tab(), "待对账")
         self.tabs.addTab(self._build_remark_tab(), "备注建议")
+        self.tabs.addTab(self._build_aftersale_tab(), "售后动作")
 
     # ---------- 学习候选（B-32） ----------
 
@@ -322,3 +327,141 @@ class LearningWorkspaceUI(QFrame):
         clipboard = QApplication.clipboard()
         if clipboard is not None:
             clipboard.setText(text)
+
+    # ---------- 售后动作（B-36：退款决策 + 改地址工单） ----------
+
+    def _build_aftersale_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+
+        layout.addWidget(BodyLabel("① 退款处置（≤4元自动同意，超过自动驳回草稿，异常转人工）："))
+        refund_bar = QHBoxLayout()
+        self.refund_amount_input = LineEdit()
+        self.refund_amount_input.setPlaceholderText("退款金额（元），如 3.5")
+        self.refund_decide_btn = PushButton("生成处置")
+        self.refund_decide_btn.clicked.connect(self.decide_refund_action)
+        refund_bar.addWidget(self.refund_amount_input, 1)
+        refund_bar.addWidget(self.refund_decide_btn)
+        layout.addLayout(refund_bar)
+        self.refund_output = QPlainTextEdit()
+        self.refund_output.setReadOnly(True)
+        self.refund_output.setMaximumHeight(96)
+        self.refund_output.setPlaceholderText(
+            "处置决定与买家话术草稿；草稿只说\"办理中\"，无执行证明不承诺已完成")
+        layout.addWidget(self.refund_output)
+
+        layout.addWidget(BodyLabel(
+            "② 改地址工单（复制给快递处理，处理完点\"已处理\"）："))
+        form = QHBoxLayout()
+        self.ticket_tracking_input = LineEdit()
+        self.ticket_tracking_input.setPlaceholderText("快递单号")
+        self.ticket_old_input = LineEdit()
+        self.ticket_old_input.setPlaceholderText("原地址")
+        self.ticket_new_input = LineEdit()
+        self.ticket_new_input.setPlaceholderText("新地址")
+        self.ticket_add_btn = PrimaryPushButton("添加工单")
+        self.ticket_add_btn.clicked.connect(self.add_address_ticket)
+        for widget in (self.ticket_tracking_input, self.ticket_old_input,
+                       self.ticket_new_input):
+            form.addWidget(widget, 1)
+        form.addWidget(self.ticket_add_btn)
+        layout.addLayout(form)
+
+        ticket_bar = QHBoxLayout()
+        self.ticket_copy_btn = PushButton("复制待处理（单号-原地址-新地址）")
+        self.ticket_copy_btn.clicked.connect(self.copy_pending_tickets)
+        self.ticket_done_btn = PushButton("标记选中为已处理")
+        self.ticket_done_btn.clicked.connect(self.mark_ticket_processed)
+        self.ticket_count_label = BodyLabel("待处理 0 单")
+        ticket_bar.addWidget(self.ticket_copy_btn)
+        ticket_bar.addWidget(self.ticket_done_btn)
+        ticket_bar.addStretch(1)
+        ticket_bar.addWidget(self.ticket_count_label)
+        layout.addLayout(ticket_bar)
+
+        self.ticket_list = QListWidget()
+        self.ticket_list.currentRowChanged.connect(self._show_ticket_note)
+        self.ticket_note = QPlainTextEdit()
+        self.ticket_note.setReadOnly(True)
+        self.ticket_note.setPlaceholderText("选中工单查看备注；复制后发给快递，处理完点\"已处理\"")
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(self.ticket_list)
+        split.addWidget(self.ticket_note)
+        split.setSizes([320, 160])
+        layout.addWidget(split, 1)
+        return page
+
+    def decide_refund_action(self):
+        raw = self.refund_amount_input.text().strip()
+        try:
+            yuan = float(raw)
+        except ValueError:
+            self.refund_output.setPlainText("请输入数字金额（元）。")
+            return
+        result = decide_refund(int(round(yuan * 100)))
+        label = {"auto_approve": "自动同意", "auto_reject": "自动驳回",
+                 "human": "转人工"}.get(result["decision"], result["decision"])
+        text = f"决定：{label}（{result['reason']}）"
+        if result["draft"]:
+            text += f"\n买家话术草稿：{result['draft']}"
+        self.refund_output.setPlainText(text)
+
+    def refresh_tickets(self):
+        self.ticket_list.clear()
+        self._ticket_rows = self._ticket_store.list_tickets()
+        pending = [row for row in self._ticket_rows
+                   if row.get("status") == "pending"]
+        for row in self._ticket_rows:
+            status = "待处理" if row.get("status") == "pending" else "已处理"
+            QListWidgetItem(
+                f"#{row['id']} {row.get('tracking_no')} "
+                f"{row.get('old_address')}→{row.get('new_address')} [{status}]",
+                self.ticket_list)
+        self.ticket_count_label.setText(f"待处理 {len(pending)} 单")
+
+    def add_address_ticket(self):
+        ticket_id = self._ticket_store.create_ticket(
+            tracking_no=self.ticket_tracking_input.text(),
+            old_address=self.ticket_old_input.text(),
+            new_address=self.ticket_new_input.text())
+        if ticket_id is None:
+            self.ticket_note.setPlainText("需要至少填写快递单号与新地址。")
+            return
+        self.ticket_tracking_input.clear()
+        self.ticket_old_input.clear()
+        self.ticket_new_input.clear()
+        self.refresh_tickets()
+
+    def copy_pending_tickets(self):
+        text = self._ticket_store.format_for_express(self._ticket_rows or [])
+        if not text:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+
+    def mark_ticket_processed(self):
+        row = self.ticket_list.currentRow()
+        if not 0 <= row < len(self._ticket_rows or []):
+            self.ticket_note.setPlainText("请先在列表中选中要标记的工单。")
+            return
+        ticket = self._ticket_rows[row]
+        if ticket.get("status") != "pending":
+            self.ticket_note.setPlainText("该工单已是已处理状态。")
+            return
+        self._ticket_store.mark_processed([int(ticket["id"])])
+        self.refresh_tickets()
+
+    def _show_ticket_note(self, row: int):
+        if not 0 <= row < len(self._ticket_rows or []):
+            return
+        ticket = self._ticket_rows[row]
+        created = ticket.get("created_at")
+        when = datetime.fromtimestamp(created).strftime("%m-%d %H:%M") \
+            if isinstance(created, (int, float)) else "?"
+        self.ticket_note.setPlainText(
+            f"工单 #{ticket['id']}（{when} 建单）\n快递单号：{ticket.get('tracking_no')}\n"
+            f"原地址：{ticket.get('old_address')}\n新地址：{ticket.get('new_address')}\n"
+            f"备注：{ticket.get('note') or '无'}")

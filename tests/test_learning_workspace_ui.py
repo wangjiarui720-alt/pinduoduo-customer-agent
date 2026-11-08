@@ -37,8 +37,12 @@ class WorkspaceHarness(unittest.TestCase):
         self.ledger = Path(self.folder.name) / "ledger.sqlite3"
         self._seed_chat()
         self._seed_ledger()
+        from core.aftersale_actions import AddressTicketStore
+        self.ticket_store = AddressTicketStore(
+            Path(self.folder.name) / "tickets.sqlite3")
         self.ui = LearningWorkspaceUI(session_factory=self.session_factory,
-                                      ledger_path=self.ledger)
+                                      ledger_path=self.ledger,
+                                      ticket_store=self.ticket_store)
         self.addCleanup(self.ui.deleteLater)
 
     def _seed_chat(self):
@@ -96,7 +100,43 @@ class ParseHelperTests(unittest.TestCase):
         self.assertEqual(parse_order_line(""), {})
 
 
-class WorkspaceUITests(WorkspaceHarness):
+class AftersaleTabTests(WorkspaceHarness):
+    def test_refund_decision_display(self):
+        self.ui.refund_amount_input.setText("3.5")
+        self.ui.decide_refund_action()
+        text = self.ui.refund_output.toPlainText()
+        self.assertIn("自动同意", text)
+        self.assertIn("正在为您办理", text)
+        self.ui.refund_amount_input.setText("20")
+        self.ui.decide_refund_action()
+        self.assertIn("自动驳回", self.ui.refund_output.toPlainText())
+        self.ui.refund_amount_input.setText("abc")
+        self.ui.decide_refund_action()
+        self.assertIn("数字金额", self.ui.refund_output.toPlainText())
+
+    def test_address_ticket_roundtrip_and_copy(self):
+        self.ui.ticket_tracking_input.setText("SF123")
+        self.ui.ticket_old_input.setText("A市B区")
+        self.ui.ticket_new_input.setText("C市D区")
+        self.ui.add_address_ticket()
+        self.assertEqual(self.ui.ticket_count_label.text(), "待处理 1 单")
+        # 复制格式：单号-原地址-新地址
+        self.ui.copy_pending_tickets()
+        clipboard = QApplication.clipboard()
+        self.assertIn("SF123-A市B区-C市D区", clipboard.text() if clipboard else "")
+        # 已处理按钮
+        self.ui.ticket_list.setCurrentRow(0)
+        self.ui.mark_ticket_processed()
+        self.assertEqual(self.ui.ticket_count_label.text(), "待处理 0 单")
+
+    def test_address_ticket_requires_fields(self):
+        self.ui.ticket_new_input.setText("C市D区")
+        self.ui.add_address_ticket()
+        self.assertIn("快递单号", self.ui.ticket_note.toPlainText())
+
+
+if __name__ == "__main__":
+    unittest.main()
     def test_learning_candidates_roundtrip(self):
         self.ui.refresh_candidates()
         self.assertEqual(self.ui.learn_count_label.text(), "候选 1 条")
