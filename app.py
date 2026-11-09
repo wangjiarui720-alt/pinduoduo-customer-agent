@@ -154,6 +154,12 @@ def main(*, store_runtime_factory=None):
                         plan=snap.get("plan", ""),
                         detail="今日已用 %s/%s" % (snap.get("used_today"),
                                                   snap.get("daily_limit")))
+                    # Visible identity chip replaces the long quota text.
+                    if client.logged_in():
+                        window.titleBar.set_member_profile(
+                            phone=client.phone(),
+                            plan=snap.get("plan", ""),
+                            expires_at=snap.get("expires_at", 0))
                 else:
                     window.titleBar.set_quota_usage(0, None)
 

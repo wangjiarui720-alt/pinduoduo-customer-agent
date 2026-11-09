@@ -66,7 +66,11 @@ class QuotaRingBadge(QWidget):
                 return
             left = max(0.0, min(1.0, 1.0 - used / limit))
             self._active = True
-            self._text = "%d%%" % round(left * 100)
+            # Floor, never round up: 999978/1000000 must read 99%, not 100%.
+            pct = int(left * 100 + 1e-9)
+            if pct == 100 and used > 0:
+                pct = 99
+            self._text = "%d%%" % pct
             self._popup_lines = [x for x in (plan, detail,
                                              "剩余 %s / %s 条" % (max(0, limit - used), limit))
                                  if x]

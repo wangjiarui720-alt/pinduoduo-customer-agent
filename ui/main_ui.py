@@ -279,23 +279,22 @@ class VutideTitleBar(FluentTitleBar):
         user_widget.setToolTip("当前未接入工作台账户信息")
         user_layout = QHBoxLayout(user_widget)
         user_layout.setContentsMargins(0, 0, 16, 0)
-        user_layout.setSpacing(8)
-        user_avatar = QLabel(user_widget)
+        user_layout.setSpacing(9)
+        # Per-member gradient avatar (色相由手机号派生，每个会员不同).
+        from ui.membership_avatar import MemberAvatar
+        user_avatar = MemberAvatar(user_widget)
         self._user_avatar = user_avatar
-        user_avatar.setFixedSize(32, 32)
-        user_avatar.setStyleSheet("""
-            background: #E8F0FF; border-radius: 16px;
-            color: #4E6EF2; font-size: 14px; font-weight: 600;
-            qproperty-alignment: AlignCenter;
-        """)
-        user_avatar.setText("客")
-        user_avatar.setAccessibleName("账户头像占位")
+        user_avatar.setAccessibleName("会员头像")
         # Quota ring badge (membership): remaining daily quota as a
         # conical-gradient arc with the percentage centered; hidden until
         # a quota snapshot arrives so local mode keeps the old look.
         from ui.membership_quota_badge import QuotaRingBadge
         self._quota_badge = QuotaRingBadge(user_widget)
         self._quota_badge.hide()
+        self._quota_has_data = False
+        # Full status text stays as the accessibility/tooltip carrier but
+        # leaves the layout: the visible header now shows member identity
+        # (avatar + nickname + expiry) instead of the long quota string.
         user_name = QLabel("本地工作台", user_widget)
         self._user_name = user_name
         user_name.setObjectName("shell-user-label")
@@ -303,8 +302,28 @@ class VutideTitleBar(FluentTitleBar):
         self._refreshing_user_status = False
         user_name.installEventFilter(self)
         user_name.setStyleSheet("color: #333333; font-size: 14px; background: transparent;")
+        user_name.move(-5000, -5000)
+        user_name.show()
+        # Visible identity: nickname over the membership expiry date.
+        user_nick = QLabel("本地工作台", user_widget)
+        self._user_nick = user_nick
+        user_nick.setObjectName("shell-user-nick")
+        user_nick.setStyleSheet(
+            "color: #1F2937; font-size: 13px; font-weight: 600;"
+            " background: transparent;")
+        user_expiry = QLabel("", user_widget)
+        self._user_expiry = user_expiry
+        user_expiry.setObjectName("shell-user-expiry")
+        user_expiry.setStyleSheet(
+            "color: #8A94A6; font-size: 11px; background: transparent;")
+        user_expiry.hide()
+        identity_layout = QVBoxLayout()
+        identity_layout.setContentsMargins(0, 0, 0, 0)
+        identity_layout.setSpacing(1)
+        identity_layout.addWidget(user_nick)
+        identity_layout.addWidget(user_expiry)
         user_layout.addWidget(user_avatar)
-        user_layout.addWidget(user_name)
+        user_layout.addLayout(identity_layout)
         # Badge leads the avatar so the quota state reads before identity.
         user_layout.insertWidget(0, self._quota_badge)
         # Keep the account block after the shortcut group, as in the reference
@@ -339,15 +358,65 @@ class VutideTitleBar(FluentTitleBar):
             if badge is None:
                 return
             if limit is None or int(limit or 0) <= 0:
+                self._quota_has_data = False
                 badge.set_local_mode()
                 badge.hide()
                 return
+            self._quota_has_data = True
             badge.set_quota_usage(used, limit, plan=plan, detail=detail)
-            badge.show()
             badge.updateGeometry()
-            self._update_user_status_display()
+            # Visibility is resolved by the responsive layout so narrow
+            # windows can drop the ring before navigation breaks.
+            self._layout_titlebar(self.width())
         except Exception:
             pass
+
+    def set_member_profile(self, phone="", plan="", expires_at=0):
+        """Visible header identity: avatar, nickname and membership expiry."""
+        try:
+            nick = getattr(self, '_user_nick', None)
+            expiry = getattr(self, '_user_expiry', None)
+            avatar = getattr(self, '_user_avatar', None)
+            if nick is None or expiry is None or avatar is None:
+                return
+            digits = ''.join(ch for ch in str(phone or '') if ch.isdigit())
+            if not digits:
+                # Local mode: neutral placeholder identity.
+                avatar.set_placeholder('客')
+                nick.setText('本地工作台')
+                expiry.setText('')
+                expiry.hide()
+                self._user_widget.setToolTip('当前未接入工作台账户信息')
+                self._user_widget.setAccessibleName('本地工作台，账户信息未接入')
+                self._layout_titlebar(self.width())
+                return
+            avatar.set_member(digits, '会')
+            nick.setText('会员 ' + digits[-4:])
+            expiry.setText(self._membership_expiry_text(expires_at))
+            expiry.show()
+            label = ('会员 %s · %s' % (digits[-4:], plan)) if plan else ('会员 ' + digits[-4:])
+            self._user_widget.setToolTip(label + ' · ' + expiry.text())
+            self._user_widget.setAccessibleName(label)
+            self._layout_titlebar(self.width())
+        except Exception:
+            pass
+
+    @staticmethod
+    def _membership_expiry_text(expires_at):
+        try:
+            import datetime
+            ts = float(expires_at or 0)
+            if ts <= 0:
+                return '长期有效'
+            when = datetime.datetime.fromtimestamp(ts)
+            now = datetime.datetime.now()
+            if (when - now).days > 365 * 5:
+                return '长期有效'
+            if when.year == now.year:
+                return '到期 %02d-%02d' % (when.month, when.day)
+            return '到期 %04d-%02d-%02d' % (when.year, when.month, when.day)
+        except Exception:
+            return '长期有效'
 
     def _update_user_status_display(self):
         """Elide only when needed; expose the complete unchanged status."""
@@ -365,8 +434,11 @@ class VutideTitleBar(FluentTitleBar):
             outer = self.hBoxLayout.contentsMargins()
             user_layout = self._user_widget.layout()
             user_margins = user_layout.contentsMargins()
+            # The status carrier label is hidden; reserve just the avatar and
+            # ring so its elide budget stays independent of the identity chip.
             badge = getattr(self, '_quota_badge', None)
-            badge_w = badge.width() if badge is not None and badge.isVisible() else 0
+            badge_w = (badge.width() if badge is not None and badge.isVisible()
+                       else 0)
             fixed_user = (self._user_avatar.width() + badge_w
                           + (2 if badge_w else 1) * user_layout.spacing()
                           + user_margins.left() + user_margins.right())
@@ -536,6 +608,12 @@ class VutideTitleBar(FluentTitleBar):
                 button.setStyleSheet(self._shortcut_compact_style if narrow else self._shortcut_button_style)
         self._user_name.setVisible(True)
         self._user_widget.setVisible(True)
+        # Identity chip shrinks with the window: the nickname/expiry column
+        # and then the quota ring drop out before navigation loses space.
+        self._user_nick.setVisible(width >= 900)
+        self._user_expiry.setVisible(width >= 900 and bool(self._user_expiry.text()))
+        self._quota_badge.setVisible(
+            width >= 560 and getattr(self, '_quota_has_data', False))
         more_min = max(72, self.more_button.fontMetrics().horizontalAdvance("更多") + 24)
         logo_height = ((12 if more_min > 82 else 14 if more_min > 72 else 16)
                        if width < 500 else (24 if narrow else 36))
@@ -548,8 +626,15 @@ class VutideTitleBar(FluentTitleBar):
         brand_width = self._brand_widget.minimumSizeHint().width()
         user_layout = self._user_widget.layout()
         user_margins = user_layout.contentsMargins()
-        user_width = (self._user_avatar.width() + user_layout.spacing()
-                      + user_margins.left() + user_margins.right() + 24)
+        # Mirrors the visibility breakpoints above: badge 40 + avatar 36 +
+        # spacing + identity column, so the route math never races sizeHint.
+        if width >= 900:
+            identity_w = 40 + 9 + 36 + 9 + 104
+        elif width >= 560:
+            identity_w = 40 + 9 + 36
+        else:
+            identity_w = 36
+        user_width = identity_w + user_margins.left() + user_margins.right() + 16
         self.more_button.setText("更多" if width < 500 else "更多功能")
         self.more_button.setMinimumWidth(more_min if width < 500 else 104)
         self.more_button.setMaximumWidth(more_min if width < 500 else 16777215)
