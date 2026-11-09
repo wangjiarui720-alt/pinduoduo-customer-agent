@@ -112,8 +112,119 @@ class PddAvatarTests(unittest.TestCase):
     def test_read_error_is_retryable_and_never_uses_other_avatar(self):
         self.db.get_shops_by_channel.side_effect = [RuntimeError('unavailable'),
             [account('shop-a', 'https://a.pddpic.com/official.png')]]
-        self.assertEqual(self.host._avatar_url_for(self.session), '')
-        self.assertEqual(self.host._avatar_url_for(self.session), 'https://a.pddpic.com/official.png')
+        with patch('ui.native_reception.time.monotonic', return_value=100.0) as clock:
+            self.assertEqual(self.host._avatar_url_for(self.session), '')
+            self.assertEqual(self.host._avatar_url_for(self.session), '')
+            self.db.get_shops_by_channel.assert_called_once()
+            clock.return_value = 115.0
+            self.assertEqual(self.host._avatar_url_for(self.session), 'https://a.pddpic.com/official.png')
+
+    def test_db_logo_snapshot_refreshes_on_next_lookup_after_expiry(self):
+        old, new = 'https://a.pddpic.com/old.png', 'https://a.pddpic.com/new.png'
+        rows = self.db.get_shops_by_channel
+        rows.return_value = [account('shop-a', old)]
+        with patch('ui.native_reception.time.monotonic', return_value=100.0) as clock:
+            self.assertEqual(self.host._avatar_url_for(self.session), old)
+            rows.return_value = [account('shop-a', new)]
+            clock.return_value = 159.9
+            self.assertEqual(self.host._avatar_url_for(self.session), old)
+            rows.assert_called_once()
+            clock.return_value = 160.0
+            self.assertEqual(self.host._avatar_url_for(self.session), new)
+            self.assertEqual(rows.call_count, 2)
+            rows.return_value = []
+            clock.return_value = 220.0
+            self.assertEqual(self.host._avatar_url_for(self.session), '')
+            self.assertEqual(rows.call_count, 3)
+
+    def test_refresh_rejects_ambiguous_rows_and_wrong_identity(self):
+        rows = self.db.get_shops_by_channel
+        rows.return_value = [account('shop-a', 'https://a.pddpic.com/a.png')]
+        with patch('ui.native_reception.time.monotonic', return_value=10.0) as clock:
+            self.assertTrue(self.host._avatar_url_for(self.session))
+            rows.return_value = [account('shop-a', 'https://a.pddpic.com/a.png'),
+                                 account('shop-a', 'https://a.pddpic.com/b.png'),
+                                 account('shop-b', 'https://a.pddpic.com/b.png')]
+            clock.return_value = 70.0
+            self.assertEqual(self.host._avatar_url_for(self.session), '')
+            self.host.registry.get.side_effect = [dict(self.session), dict(self.session, user_id='other')]
+            clock.return_value = 130.0
+            self.assertEqual(self.host._avatar_url_for(self.session), '')
+
+    def test_expired_read_error_discards_old_logo_until_retry(self):
+        rows = self.db.get_shops_by_channel
+        rows.return_value = [account('shop-a', 'https://a.pddpic.com/old.png')]
+        with patch('ui.native_reception.time.monotonic', return_value=100.0) as clock:
+            self.assertTrue(self.host._avatar_url_for(self.session))
+            rows.side_effect = RuntimeError('unavailable')
+            clock.return_value = 160.0
+            self.assertEqual(self.host._avatar_url_for(self.session), '')
+            self.assertEqual(self.host._avatar_url_for(self.session), '')
+            self.assertEqual(rows.call_count, 2)
+
+    def test_old_db_read_cannot_override_new_login_snapshot(self):
+        for old_fails in (False, True):
+            with self.subTest(old_fails=old_fails):
+                self.host._shop_logos_loaded = False
+                self.host._shop_logos = {}
+                self.host._disposed, self.host._deleting_sessions = False, set()
+                self.host.browsers = {}
+                self.host.registry = SimpleNamespace(get=Mock(return_value=self.session))
+                self.host._avatar_failed = set()
+                self.host.current_session_id = ''
+                self.host.refresh_sessions = Mock()
+                self.host._restore_auto_controls = Mock()
+                rows = self.db.get_shops_by_channel
+                rows.reset_mock()
+                def read(_channel):
+                    if rows.call_count == 1:
+                        NativeReceptionUI._shop_login_completed(self.host, 's1', dict(self.session, success=True))
+                        if old_fails:
+                            raise RuntimeError('old read failed')
+                        return [account('shop-a', 'https://a.pddpic.com/old.png')]
+                    return [account('shop-a', 'https://a.pddpic.com/new.png')]
+                rows.side_effect = read
+                with patch('ui.native_reception.time.monotonic', return_value=100.0):
+                    self.assertEqual(self.host._avatar_url_for(self.session), 'https://a.pddpic.com/new.png')
+                    self.assertEqual(self.host._avatar_url_for(self.session), 'https://a.pddpic.com/new.png')
+                self.assertEqual(rows.call_count, 2)
+
+    def test_slow_db_read_is_single_flight_and_ttl_starts_after_return(self):
+        rows = self.db.get_shops_by_channel
+        observed = []
+        with patch('ui.native_reception.time.monotonic', return_value=100.0) as clock:
+            def slow(_channel):
+                if rows.call_count == 1:
+                    clock.return_value = 130.0
+                    observed.append((self.host._avatar_url_for(self.session), rows.call_count))
+                    clock.return_value = 200.0
+                return [account('shop-a', 'https://a.pddpic.com/a.png')]
+            rows.side_effect = slow
+            self.assertEqual(self.host._avatar_url_for(self.session), 'https://a.pddpic.com/a.png')
+            self.assertEqual(observed, [('', 1)])
+            clock.return_value = 259.0
+            self.assertEqual(self.host._avatar_url_for(self.session), 'https://a.pddpic.com/a.png')
+            self.assertEqual(rows.call_count, 1)
+            clock.return_value = 260.0
+            self.assertEqual(self.host._avatar_url_for(self.session), 'https://a.pddpic.com/a.png')
+            self.assertEqual(rows.call_count, 2)
+
+    def test_slow_failed_read_retries_only_after_failure_interval(self):
+        rows = self.db.get_shops_by_channel
+        with patch('ui.native_reception.time.monotonic', return_value=100.0) as clock:
+            def fail(_channel):
+                clock.return_value = 200.0
+                raise RuntimeError('unavailable')
+            rows.side_effect = fail
+            self.assertEqual(self.host._avatar_url_for(self.session), '')
+            clock.return_value = 214.0
+            self.assertEqual(self.host._avatar_url_for(self.session), '')
+            self.assertEqual(rows.call_count, 1)
+            clock.return_value = 215.0
+            rows.side_effect = None
+            rows.return_value = [account('shop-a', 'https://a.pddpic.com/a.png')]
+            self.assertEqual(self.host._avatar_url_for(self.session), 'https://a.pddpic.com/a.png')
+            self.assertEqual(rows.call_count, 2)
 
     def test_non_square_and_high_dpi_images_crop_about_centre(self):
         for width, height, ratio in ((120, 40, 1), (40, 120, 1), (120, 40, 2)):

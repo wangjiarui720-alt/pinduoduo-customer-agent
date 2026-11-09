@@ -3,11 +3,12 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtCore import QEvent, QPoint, Qt
+from PyQt6.QtGui import QFont, QKeyEvent, QTextDocument
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QWidget, QVBoxLayout
 from qfluentwidgets import CheckBox
 
 from tests.test_reception_strategy_overview_visual import rule
@@ -47,7 +48,9 @@ class StrategyCompactIdentityTests(unittest.TestCase):
             self.assertEqual({label.objectName() for label in labels},
                              {'strategy-compact-name', 'strategy-compact-condition', 'strategy-compact-reply'})
             reply = next(label for label in labels if label.objectName() == 'strategy-compact-reply')
-            self.assertIn(self.first['reply'], reply.toolTip())
+            document = QTextDocument()
+            document.setHtml(reply.toolTip())
+            self.assertIn(self.first['reply'], document.toPlainText())
             for column, kind in ((0, QLabel), (1, CheckBox), (4, QPushButton)):
                 for control in table.cellWidget(0, column).findChildren(kind):
                     self.assertTrue(control.isVisible())
@@ -70,6 +73,126 @@ class StrategyCompactIdentityTests(unittest.TestCase):
             QTest.keyClick(self.table, Qt.Key.Key_Space)
             handler.assert_called_with('second')
         self.assertEqual(handler.call_count, 3)
+
+    def test_large_fonts_keep_summary_and_actions_usable(self):
+        for width in (500, 1100):
+            for size in (10, 20, 32):
+                with self.subTest(width=width, point_size=size):
+                    font = QFont(self.table.font())
+                    font.setPointSize(size)
+                    self.table.setFont(font)
+                    self.view.resize(width, 350)
+                    self.app.processEvents()
+                    row = self.table.rowHeight(0)
+                    if self.table.compact:
+                        for label in self.table.cellWidget(0, 0).findChildren(QLabel):
+                            self.assertGreaterEqual(label.height(), label.fontMetrics().height())
+                    self.assertGreaterEqual(row, 3 * self.table.fontMetrics().lineSpacing())
+                    actions = self.table.cellWidget(0, 4)
+                    for button in actions.findChildren(QPushButton):
+                        self.assertGreaterEqual(button.height(), button.fontMetrics().height())
+                        self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()))
+                    self.table.horizontalScrollBar().setValue(self.table.horizontalScrollBar().maximum())
+                    self.app.processEvents()
+                    for button in actions.findChildren(QPushButton):
+                        rect = button.rect().translated(button.mapTo(self.table.viewport(), QPoint()))
+                        self.assertTrue(self.table.viewport().rect().contains(rect), (width, size, button.text()))
+                    if self.table.horizontalScrollBar().maximum() > 0:
+                        self.table.setFocus()
+                        self.app.processEvents()
+                        self.table.horizontalScrollBar().setValue(0)
+                        buttons = actions.findChildren(QPushButton)
+                        button = buttons[-1]
+                        button.setFocus(Qt.FocusReason.TabFocusReason)
+                        self.app.processEvents()
+                        self.assertTrue(button.hasFocus())
+                        rect = button.rect().translated(button.mapTo(self.table.viewport(), QPoint()))
+                        self.assertTrue(self.table.viewport().rect().contains(rect), (width, size, 'keyboard focus'))
+                    self.assertEqual(self.table.item(0, 0).data(Qt.ItemDataRole.UserRole), 'first')
+
+    def test_font_relayout_does_not_override_new_selection_or_scroll(self):
+        rules = [rule(str(i), '内容') for i in range(30)]
+        self.view.set_rules(rules)
+        self.table.setCurrentCell(2, 1)
+        self.table.selectRow(2)
+        self.table.setCurrentCell(2, 1)
+        bar = self.table.verticalScrollBar()
+        bar.setValue(0)
+        original_layout = self.table.doItemsLayout
+
+        def change_during_layout():
+            original_layout()
+            self.view.set_rules(list(reversed(rules)))
+            self.table.setCurrentCell(0, 1)
+            self.table.selectRow(0)
+            self.table.setCurrentCell(0, 1)
+            bar.setValue(bar.maximum())
+
+        font = QFont(self.table.font())
+        font.setPointSize(24)
+        with patch.object(self.table, 'doItemsLayout', side_effect=change_during_layout) as layout:
+            self.table.setFont(font)
+            self.app.processEvents()
+            layout.assert_called()
+        self.assertEqual(self.table.item(self.table.currentRow(), 0).data(Qt.ItemDataRole.UserRole), '29')
+        self.assertEqual(bar.value(), bar.maximum())
+
+    def test_width_relayout_does_not_override_refreshed_selection_or_scroll(self):
+        rules = [rule(str(i), '内容') for i in range(30)]
+        self.view.set_rules(rules)
+        self.view.resize(1100, 280)
+        self.app.processEvents()
+        self.assertFalse(self.table.compact)
+        bar = self.table.verticalScrollBar()
+        bar.setValue(0)
+        original_layout = self.table.doItemsLayout
+
+        def change_during_layout():
+            original_layout()
+            self.view.set_rules(list(reversed(rules)))
+            self.table.setCurrentCell(0, 1)
+            self.table.selectRow(0)
+            self.table.setCurrentCell(0, 1)
+            bar.setValue(bar.maximum())
+
+        with patch.object(self.table, 'doItemsLayout', side_effect=change_during_layout) as layout:
+            self.view.resize(500, 280)
+            self.app.processEvents()
+            layout.assert_called()
+        self.assertEqual(self.table.item(self.table.currentRow(), 0).data(Qt.ItemDataRole.UserRole), '29')
+        self.assertEqual(bar.value(), bar.maximum())
+
+    def test_focus_reveal_ignores_rebuilt_row(self):
+        font = QFont(self.table.font())
+        font.setPointSize(32)
+        self.table.setFont(font)
+        self.view.resize(1100, 350)
+        self.app.processEvents()
+        actions = self.table.cellWidget(0, 4)
+        old_delete = next(b for b in actions.findChildren(QPushButton) if b.text() == '删除')
+        old_delete.setFocus(Qt.FocusReason.TabFocusReason)
+        self.view.set_rules([self.second, self.first])
+        bar = self.table.horizontalScrollBar()
+        bar.setValue(0)
+        self.app.processEvents()
+        self.assertEqual(bar.value(), 0)
+
+    def test_focus_reveal_does_not_override_intervening_scroll(self):
+        font = QFont(self.table.font())
+        font.setPointSize(32)
+        self.table.setFont(font)
+        self.view.resize(1100, 350)
+        self.app.processEvents()
+        bar = self.table.horizontalScrollBar()
+        self.assertGreater(bar.maximum(), 2)
+        bar.setValue(0)
+        actions = self.table.cellWidget(0, 4)
+        button = next(b for b in actions.findChildren(QPushButton) if b.text() == '删除')
+        button.setFocus(Qt.FocusReason.TabFocusReason)
+        chosen = bar.maximum() // 2
+        bar.setValue(chosen)
+        self.app.processEvents()
+        self.assertEqual(bar.value(), chosen)
 
     def test_stale_controls_are_rejected_after_reorder_and_filter(self):
         edit, delete, toggle = Mock(), Mock(), Mock()
@@ -170,6 +293,156 @@ class StrategyCompactIdentityTests(unittest.TestCase):
         QTest.mouseClick(replacement, Qt.MouseButton.LeftButton)
         QTest.mouseDClick(replacement, Qt.MouseButton.LeftButton)
         edit.assert_called_once_with('first')
+
+
+    def test_action_tab_focus_and_activation_preserve_rule_identity(self):
+        edit_handler, delete_handler = Mock(), Mock()
+        self.view.edit_requested.connect(edit_handler)
+        self.view.delete_requested.connect(delete_handler)
+        for width, size in ((500, 10), (1100, 20), (500, 32)):
+            with self.subTest(width=width, size=size):
+                font = QFont(self.table.font()); font.setPointSize(size)
+                self.table.setFont(font); self.view.resize(width, 350)
+                self.app.processEvents()
+                actions = self.table.cellWidget(0, 4)
+                edit = next(b for b in actions.findChildren(QPushButton) if b.text() == '编辑')
+                delete = next(b for b in actions.findChildren(QPushButton) if b.text() == '删除')
+                edit.setFocus(Qt.FocusReason.TabFocusReason); self.app.processEvents()
+                self.assertTrue(edit.hasFocus())
+                QTest.keyClick(edit, Qt.Key.Key_Tab); self.app.processEvents()
+                self.assertTrue(delete.hasFocus())
+                QTest.keyClick(delete, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+                self.app.processEvents()
+                self.assertTrue(edit.hasFocus())
+                calls_before = edit_handler.call_count
+                QTest.keyClick(edit, Qt.Key.Key_Return)
+                self.assertEqual(edit_handler.call_count, calls_before + 1)
+                QTest.keyClick(edit, Qt.Key.Key_Space)
+                edit_handler.assert_called_with('first')
+                QTest.keyClick(edit, Qt.Key.Key_Tab); self.app.processEvents()
+                self.assertTrue(delete.hasFocus())
+                QTest.keyClick(delete, Qt.Key.Key_Return)
+                delete_handler.assert_called_with('first')
+                QTest.keyClick(delete, Qt.Key.Key_Space)
+                delete_handler.assert_called_with('first')
+        self.assertEqual(edit_handler.call_count, 6)
+        self.assertEqual(delete_handler.call_count, 6)
+
+    def test_action_tab_rebuilt_rows_keep_current_rule_identity(self):
+        handler = Mock()
+        self.view.delete_requested.connect(handler)
+        old = self.table.cellWidget(0, 4).findChildren(QPushButton)[0]
+        old.setFocus(Qt.FocusReason.TabFocusReason); self.app.processEvents()
+        self.view.set_rules([self.second, self.first]); self.app.processEvents()
+        current = self.table.cellWidget(0, 4)
+        edit = next(b for b in current.findChildren(QPushButton) if b.text() == '编辑')
+        delete = next(b for b in current.findChildren(QPushButton) if b.text() == '删除')
+        edit.setFocus(Qt.FocusReason.TabFocusReason); self.app.processEvents()
+        QTest.keyClick(edit, Qt.Key.Key_Tab); self.app.processEvents()
+        self.assertTrue(delete.hasFocus())
+        QTest.keyClick(delete, Qt.Key.Key_Space)
+        handler.assert_called_once_with('second')
+
+    def test_action_enter_ignores_modifiers_autorepeat_and_stale_scope(self):
+        handler = Mock()
+        self.view.edit_requested.connect(handler)
+        old_edit = next(b for b in self.table.cellWidget(0, 4).findChildren(QPushButton)
+                        if b.text() == '编辑')
+        old_edit.setFocus(Qt.FocusReason.TabFocusReason); self.app.processEvents()
+        QTest.keyClick(old_edit, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(old_edit, Qt.Key.Key_Enter, Qt.KeyboardModifier.AltModifier)
+        repeat = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return,
+                           Qt.KeyboardModifier.NoModifier, '', True, 1)
+        self.app.sendEvent(old_edit, repeat)
+        handler.assert_not_called()
+        self.view.set_rules([self.second, self.first])
+        # Old widget remains allocated until Qt processes deferred deletion.
+        QTest.keyClick(old_edit, Qt.Key.Key_Return)
+        handler.assert_not_called()
+        current = next(b for b in self.table.cellWidget(0, 4).findChildren(QPushButton)
+                       if b.text() == '编辑')
+        current.setFocus(Qt.FocusReason.TabFocusReason); self.app.processEvents()
+        QTest.keyClick(current, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
+        handler.assert_called_once_with('second')
+
+    def test_table_tab_still_navigates_enabled_cell(self):
+        self.table.setCurrentCell(0, 0)
+        self.table.setFocus(); self.app.processEvents()
+        QTest.keyClick(self.table, Qt.Key.Key_Tab); self.app.processEvents()
+        self.assertEqual((self.table.currentRow(), self.table.currentColumn()), (0, 1))
+
+    def test_tab_and_backtab_traverse_rows_skip_disabled_and_leave_table(self):
+        shell = QWidget(); layout = QVBoxLayout(shell)
+        before, after = QPushButton('before'), QPushButton('after')
+        view = ReceptionStrategyOverview()
+        layout.addWidget(before); layout.addWidget(view); layout.addWidget(after)
+        first, duplicate, last = rule('first', 'one'), rule('dup', 'duplicate'), rule('last', 'last')
+        view.set_rules([first, duplicate, duplicate, last])
+        shell.resize(500, 400); shell.show(); shell.activateWindow(); self.app.processEvents()
+        self.addCleanup(shell.close)
+        table = view.table
+        def controls(row):
+            check = table.cellWidget(row, 1).findChild(CheckBox)
+            buttons = table.cellWidget(row, 4).findChildren(QPushButton)
+            return check, next(b for b in buttons if b.text() == '编辑'), next(b for b in buttons if b.text() == '删除')
+        first_check, first_edit, first_delete = controls(0)
+        last_check, last_edit, last_delete = controls(3)
+        for row in (1, 2):
+            self.assertTrue(all(not control.isEnabled() for control in controls(row)))
+        for width in (500, 1100):
+            shell.resize(width, 400); self.app.processEvents()
+            first_edit.setFocus(Qt.FocusReason.TabFocusReason); self.app.processEvents()
+            for expected in (first_delete, last_check, last_edit, last_delete, after):
+                QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Tab); self.app.processEvents()
+                self.assertIs(self.app.focusWidget(), expected)
+            for expected in (last_delete, last_edit, last_check, first_delete, first_edit, first_check, table):
+                QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+                self.app.processEvents()
+                self.assertIs(self.app.focusWidget(), expected)
+            QTest.keyClick(table, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier); self.app.processEvents()
+            QTest.keyClick(table, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier); self.app.processEvents()
+            self.assertIs(self.app.focusWidget(), before)
+
+    def test_backtab_from_after_reveals_last_control_and_retains_rule_id(self):
+        shell = QWidget(); layout = QVBoxLayout(shell)
+        before, after = QPushButton('before'), QPushButton('after')
+        view = ReceptionStrategyOverview()
+        layout.addWidget(before); layout.addWidget(view); layout.addWidget(after)
+        view.set_rules([rule(str(i), '内容') for i in range(20)])
+        shell.resize(500, 320); shell.show(); shell.activateWindow(); self.app.processEvents()
+        self.addCleanup(shell.close)
+        handler = Mock(); view.delete_requested.connect(handler)
+        after.setFocus(); self.app.processEvents()
+        QTest.keyClick(after, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+        self.app.processEvents()
+        last_actions = view.table.cellWidget(19, 4)
+        last_delete = next(b for b in last_actions.findChildren(QPushButton) if b.text() == '删除')
+        self.assertIs(self.app.focusWidget(), last_delete)
+        rect = last_delete.rect().translated(last_delete.mapTo(view.table.viewport(), QPoint()))
+        self.assertTrue(view.table.viewport().rect().contains(rect))
+        QTest.keyClick(last_delete, Qt.Key.Key_Return)
+        handler.assert_called_once_with('19')
+        for expected_text in ('编辑', None):
+            QTest.keyClick(self.app.focusWidget(), Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+            self.app.processEvents()
+            focus = self.app.focusWidget()
+            if expected_text is not None:
+                self.assertEqual(focus.text(), expected_text)
+            else:
+                self.assertIs(focus, view.table.cellWidget(19, 1).findChild(CheckBox))
+            rect = focus.rect().translated(focus.mapTo(view.table.viewport(), QPoint()))
+            self.assertTrue(view.table.viewport().rect().contains(rect))
+
+    def test_disabled_duplicate_rule_actions_ignore_enter_and_space(self):
+        handler = Mock()
+        self.view.delete_requested.connect(handler)
+        self.view.set_rules([self.first, self.first]); self.app.processEvents()
+        delete = next(b for b in self.table.cellWidget(0, 4).findChildren(QPushButton)
+                      if b.text() == '删除')
+        self.assertFalse(delete.isEnabled())
+        QTest.keyClick(delete, Qt.Key.Key_Return)
+        QTest.keyClick(delete, Qt.Key.Key_Space)
+        handler.assert_not_called()
 
 
 if __name__ == '__main__':

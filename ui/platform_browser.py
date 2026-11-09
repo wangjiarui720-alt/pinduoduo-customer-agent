@@ -174,6 +174,16 @@ class PlatformBrowser(QWidget):
             self._schedule_page_zoom()
         return True
 
+    def remeasure_page_zoom(self):
+        """Recheck fit at 100% when the user requests a fresh measurement."""
+        if self._disposed:
+            return False
+        self._zoom_mode = None
+        self._zoom_timer.stop()
+        self._schedule_page_zoom(reset=True)
+        self._apply_page_zoom(1.0)
+        return True
+
     def eventFilter(self, watched, event):
         if watched is getattr(self, "view", None) and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
             PlatformBrowser._schedule_page_zoom(self)
@@ -208,9 +218,23 @@ class PlatformBrowser(QWidget):
         if self._disposed:
             return
         try:
+            page, generation, mode = self._page, self._zoom_generation, self._zoom_mode
             current = self.view.zoomFactor()
             if abs(current - factor) > _ZOOM_EPSILON:
                 self.view.setZoomFactor(factor)
+            # setZoomFactor may synchronously re-enter through Qt signals.
+            # Do not publish an obsolete factor after a mode or page change.
+            if self._disposed or self._page is not page or self.view.page() is not page:
+                return
+            actual = self.view.zoomFactor()
+            if (self._zoom_generation != generation or self._zoom_mode != mode
+                    or abs(actual - factor) > _ZOOM_EPSILON):
+                # Newer work owns the page; reflect only its actual physical
+                # factor, never the superseded request's desired value.
+                if math.isfinite(actual) and abs(self._zoom_factor - actual) > _ZOOM_EPSILON:
+                    self._zoom_factor = actual
+                    self.page_zoom_changed.emit(actual)
+                return
             if not self._disposed and abs(self._zoom_factor - factor) > _ZOOM_EPSILON:
                 self._zoom_factor = factor
                 self.page_zoom_changed.emit(factor)

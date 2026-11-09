@@ -74,9 +74,10 @@ class ShopCardContextMenuTests(unittest.TestCase):
         self.assertEqual([a.objectName() for a in actions if not a.isSeparator()], [
             "shopCardMenu_shop_manager", "shopCardMenu_shop_setup",
             "shopCardMenu_shop_settings", "shopCardMenu_shop_strategy",
+            "shopCardMenu_shop_fallback",
             "shopCardMenu_reload", "shopCardMenu_login",
         ])
-        self.assertEqual([i for i, a in enumerate(actions) if a.isSeparator()], [4, 6])
+        self.assertEqual([i for i, a in enumerate(actions) if a.isSeparator()], [5, 7])
         self.assertTrue(all(not a.icon().isNull() for a in actions if not a.isSeparator()))
         self.assertFalse(next(a for a in actions if a.objectName() == "shopCardMenu_reload").isEnabled())
         self.assertFalse(next(a for a in actions if a.objectName() == "shopCardMenu_login").isEnabled())

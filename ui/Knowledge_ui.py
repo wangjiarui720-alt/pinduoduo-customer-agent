@@ -11,6 +11,7 @@
 from __future__ import annotations
 import os
 import time
+from html import escape
 from PyQt6 import sip
 from collections import OrderedDict
 from weakref import WeakSet
@@ -60,6 +61,10 @@ def _edit_fields(record, fields):
 _SCENE_EDIT_FIELDS = ('section_title', 'sub_intent', 'aliases', 'answer', 'priority', 'enabled')
 _CASE_EDIT_FIELDS = ('title', 'content', 'tags', 'enabled')
 _PRODUCT_EDIT_FIELDS = ('goods_name', 'extracted_content')
+_CASE_DELETE_FIELDS = ('id', 'shop_id', 'title', 'content', 'tags', 'enabled', 'created_at', 'updated_at')
+_PRODUCT_DELETE_FIELDS = ('id', 'shop_id', 'goods_id', 'goods_name', 'price', 'price_min', 'price_max',
+                          'sold_quantity', 'thumb_url', 'specifications', 'extracted_content', 'created_at',
+                          'updated_at', 'last_extracted_at')
 
 
 class KnowledgeTabScrollArea(QScrollArea):
@@ -183,7 +188,8 @@ class ProductElidedLabel(QLabel):
     def __init__(self, text, parent=None):
         super().__init__(parent)
         self._full_text = str(text)
-        self.setToolTip(self._full_text)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setToolTip(_literal_product_tooltip(self._full_text))
         self.setAccessibleName(self._full_text)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -197,6 +203,11 @@ class ProductElidedLabel(QLabel):
         self._update_text()
 
 
+def _literal_product_tooltip(text):
+    """Display user-supplied product fields literally in Qt tooltips."""
+    return '<qt><span style="white-space:pre-wrap">' + escape(str(text), quote=True) + '</span></qt>'
+
+
 class ProductActionIconButton(PushButton):
     """Compact icon action that retains its text for accessibility and callers."""
 
@@ -206,7 +217,7 @@ class ProductActionIconButton(PushButton):
         self._product_icon = icon
         self.setFixedSize(40, 32)
         self.setAccessibleName(accessible_name)
-        self.setToolTip(accessible_name)
+        self.setToolTip(_literal_product_tooltip(accessible_name))
         self.setStyleSheet('''
             QPushButton { background:transparent; border:1px solid transparent; border-radius:4px; padding:0; }
             QPushButton:hover { background:#ECF4FF; }
@@ -352,6 +363,7 @@ class SyncWorker(QThread):
 
         以子进程调用 scripts/extract_product_knowledge.py，本线程只做进度解析，
         不在 Qt 线程内直接使用 Playwright，避免 sync/async 事件循环冲突。
+        同步过程同时落一条持久化任务记录（重启可追踪，失败不冒充成功）。
         """
         def progress_callback(progress: SyncProgress):
             self.progress_updated.emit(
@@ -363,13 +375,21 @@ class SyncWorker(QThread):
             )
 
         try:
-            progress = self.product_sync.sync_shop_via_browser(
+            from database.product_sync_tasks import ProductSyncTaskStore, run_sync_task
+            store = ProductSyncTaskStore()
+            task = store.create_task(
                 shop_db_id=self.shop_db_id,
                 max_goods=500 if self.is_full_sync else 200,
                 include_existing=self.is_full_sync,
-                progress_callback=progress_callback,
             )
-            self.sync_finished.emit(progress.success, progress.failed, progress.cancelled)
+            record = run_sync_task(store, self.product_sync, task["task_id"],
+                                   progress_callback=progress_callback)
+            status = record.get("status", "failed")
+            self.sync_finished.emit(
+                int(record.get("success", 0)),
+                int(record.get("failed", 0)) if status != "succeeded" else 0,
+                status == "cancelled",
+            )
         except Exception as exc:  # 子进程/环境异常也要把 UI 状态收回
             logger.error(f"商品知识同步失败: {type(exc).__name__}: {exc}")
             self.sync_finished.emit(0, 1, False)
@@ -1621,13 +1641,13 @@ class KnowledgeUI(QWidget):
                 return None
 
             aliases_item = QTableWidgetItem((rule.aliases or "").replace("|", " / "))
-            aliases_item.setToolTip(rule.aliases or "")
+            aliases_item.setToolTip(_literal_product_tooltip(rule.aliases or ""))
             self.base_rules_table.setItem(row, 1, aliases_item)
             if self._base_rules_generation != generation:
                 return None
 
             answer_item = QTableWidgetItem(rule.answer or "")
-            answer_item.setToolTip(rule.answer or "")
+            answer_item.setToolTip(_literal_product_tooltip(rule.answer or ""))
             self.base_rules_table.setItem(row, 2, answer_item)
             if self._base_rules_generation != generation:
                 return None
@@ -1912,6 +1932,7 @@ class KnowledgeUI(QWidget):
             id_layout.setSpacing(4)
             id_label = QLabel(str(product.goods_id) if product.goods_id is not None else '')
             id_label.setObjectName('product-id-label')
+            id_label.setTextFormat(Qt.TextFormat.PlainText)
             id_label.setStyleSheet('background: transparent;')
             id_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             copy_btn = ProductActionIconButton('复制', copy_icon, f'复制商品 ID：{product.goods_id}')
@@ -1937,7 +1958,8 @@ class KnowledgeUI(QWidget):
             item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,
                          '商品图片等待加载' if valid_product_thumbnail_url(url) else '商品图片不可用或来源未验证')
             sync_time = product.last_extracted_at.strftime("%Y-%m-%d %H:%M") if product.last_extracted_at else "未记录"
-            item.setToolTip(f"商品 ID：{product.goods_id}\n价格：{product.price or '未记录'}\n同步时间：{sync_time}")
+            item.setToolTip(_literal_product_tooltip(
+                f"商品 ID：{product.goods_id}\n价格：{product.price or '未记录'}\n同步时间：{sync_time}"))
             self.product_table.setItem(row, 1, item)
 
             # 价格
@@ -2055,14 +2077,43 @@ class KnowledgeUI(QWidget):
         outer.addLayout(actions)
         return container
 
+    @staticmethod
+    def _set_product_thumbnail_image(image, icon):
+        size = image.size()
+        pixmap = icon.pixmap(size)
+        if not pixmap.isNull():
+            pixmap = pixmap.scaled(size, Qt.AspectRatioMode.KeepAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation)
+        image.setPixmap(pixmap)
+
     def _arrange_product_table(self):
-        if not hasattr(self, 'product_table'):
+        if not hasattr(self, 'product_table') or sip.isdeleted(self):
             return
         compact = self.width() < 850
         table = self.product_table
+        if sip.isdeleted(table):
+            return
+        self._product_arrange_generation = getattr(self, '_product_arrange_generation', 0) + 1
+        arrange_generation = self._product_arrange_generation
+        scope = (self.current_shop_id, self._current_shop_identity,
+                 self._shop_view_epoch, self._thumbnail_generation)
+
+        def current_layout():
+            return (not sip.isdeleted(self) and not sip.isdeleted(table)
+                    and self.product_table is table
+                    and self._product_arrange_generation == arrange_generation
+                    and (self.current_shop_id, self._current_shop_identity,
+                         self._shop_view_epoch, self._thumbnail_generation) == scope
+                    and (self.width() < 850) == compact)
+
         changing = compact != table._compact_products
         anchor_row = table.rowAt(0) if changing else -1
         anchor_offset = -table.rowViewportPosition(anchor_row) if anchor_row >= 0 else 0
+        selected_row = table.currentRow()
+        selected_item = table.item(selected_row, 0) if selected_row >= 0 else None
+        selected_id = selected_item.data(Qt.ItemDataRole.UserRole) if selected_item else None
+        scroll = table.verticalScrollBar()
+        scroll_value = scroll.value()
         table._compact_products = compact
         current = table.currentIndex()
         if current.isValid() and (current.column() == 0 or (compact and current.column() != 1)):
@@ -2070,24 +2121,62 @@ class KnowledgeUI(QWidget):
             # NoUpdate preserves the existing selection and does not reload data.
             table.selectionModel().setCurrentIndex(table.model().index(current.row(), 1),
                                                     QItemSelectionModel.SelectionFlag.NoUpdate)
+            if not current_layout():
+                return
         table.setColumnHidden(0, True)
         for column in (2, 3, 4, 5):
+            if not current_layout():
+                return
             table.setColumnHidden(column, compact)
+        if not current_layout():
+            return
         table.horizontalHeaderItem(1).setText('商品信息')
+        if not current_layout():
+            return
         table.verticalHeader().setDefaultSectionSize(62)
+        if not current_layout():
+            return
         for row in range(table.rowCount()):
+            if not current_layout():
+                return
             widget = table.cellWidget(row, 1)
             if widget is not None:
                 widget._compact_content.setVisible(True)
+                if not current_layout() or sip.isdeleted(widget):
+                    return
                 widget._compact_status.setVisible(compact)
                 for action in widget._compact_actions:
+                    if not current_layout() or sip.isdeleted(action):
+                        return
                     action.setVisible(compact)
+                if not current_layout() or sip.isdeleted(widget):
+                    return
+                image = widget.findChild(QLabel, 'compact-product-image')
+                item = table.item(row, 1)
+                if image is not None and item is not None:
+                    size = 38 if compact else 52
+                    if image.width() != size or image.height() != size:
+                        image.setFixedSize(size, size)
+                        if (not current_layout() or sip.isdeleted(widget) or sip.isdeleted(image)
+                                or sip.isdeleted(item) or table.cellWidget(row, 1) is not widget
+                                or table.item(row, 1) is not item):
+                            return
+                        self._set_product_thumbnail_image(image, item.icon())
+        if not current_layout():
+            return
         table.doItemsLayout()
-        if 0 <= anchor_row < table.rowCount():
+        if not current_layout():
+            return
+        current_row = table.currentRow()
+        current_item = table.item(current_row, 0) if current_row >= 0 else None
+        current_id = current_item.data(Qt.ItemDataRole.UserRole) if current_item else None
+        if (0 <= anchor_row < table.rowCount() and current_id == selected_id
+                and not sip.isdeleted(scroll) and scroll.value() == scroll_value):
             bar = table.verticalScrollBar()
             offset = min(anchor_offset, max(0, table.rowHeight(anchor_row) - 1))
             bar.setValue(bar.value() + table.rowViewportPosition(anchor_row) + offset)
-        table.viewport().update()
+        if current_layout():
+            table.viewport().update()
 
     def _product_search_changed(self, _text):
         self._product_search_timer.start()
@@ -2250,13 +2339,39 @@ class KnowledgeUI(QWidget):
                 or key_item.data(Qt.ItemDataRole.UserRole) != identity[2]
                 or key_item.text() != str(identity[3])):
             return
+
+        def current_target():
+            try:
+                return (not sip.isdeleted(self) and not sip.isdeleted(self.product_table)
+                        and not sip.isdeleted(key_item) and not sip.isdeleted(name_item)
+                        and not self._thumbnail_closed and self.isVisible() and self.product_table.isVisible()
+                        and not self._product_read_failed and self.current_shop_id == identity[0]
+                        and self._current_shop_identity == identity[1] and self._shop_view_epoch == identity[5]
+                        and self._thumbnail_generation == identity[6] and self._thumbnail_rows.get(row) == identity
+                        and identity in self._thumbnail_requested
+                        and self.product_table.item(row, 0) is key_item
+                        and self.product_table.item(row, 1) is name_item
+                        and key_item.data(Qt.ItemDataRole.UserRole) == identity[2]
+                        and key_item.text() == str(identity[3]))
+            except RuntimeError:
+                return False
+
         name_item.setIcon(icon)
+        if not current_target():
+            return
         name_item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, '商品图片已显示')
+        if not current_target():
+            return
         cell = self.product_table.cellWidget(row, 1)
         image = cell.findChild(QLabel, 'compact-product-image') if cell is not None else None
         if image is not None:
-            image.setPixmap(icon.pixmap(QSize(38, 38)))
+            self._set_product_thumbnail_image(image, icon)
+            if (not current_target() or sip.isdeleted(cell) or sip.isdeleted(image)
+                    or self.product_table.cellWidget(row, 1) is not cell):
+                return
             image.setAccessibleName('商品图片已显示')
+            if not current_target() or sip.isdeleted(image):
+                return
             image.setToolTip('商品图片已显示')
 
     def _product_thumbnail_loaded(self, url, data):
@@ -2523,7 +2638,7 @@ class KnowledgeUI(QWidget):
             if len(content_preview) > 60:
                 content_preview = content_preview[:60] + "..."
             item = QTableWidgetItem(content_preview)
-            item.setToolTip(cs.content)
+            item.setToolTip(_literal_product_tooltip(cs.content))
             self.cs_table.setItem(row, 1, item)
 
             # 标签
@@ -2664,9 +2779,11 @@ class KnowledgeUI(QWidget):
             self._delete_product_identity(self.current_shop_id, int(item.text()), item.data(Qt.ItemDataRole.UserRole))
 
     def _delete_product_identity(self, shop_id, goods_id, product_id):
+        epoch = self._shop_view_epoch
         identity = self._verified_shop_identity(shop_id)
         product = self._product_for_identity(shop_id, goods_id, product_id, identity)
-        if not product:
+        original = _edit_fields(product, _PRODUCT_DELETE_FIELDS) if product else None
+        if not product or original is None or self._shop_view_epoch != epoch:
             self._show_message("warning", "店铺或商品身份无法确认，请刷新后重试。")
             return
 
@@ -2677,11 +2794,13 @@ class KnowledgeUI(QWidget):
         )
         if confirm == QMessageBox.StandardButton.Yes:
             current = self._product_for_identity(shop_id, goods_id, product_id, identity)
-            if not current:
+            if (not current or self._shop_view_epoch != epoch
+                    or self._verified_shop_identity(shop_id) != identity or self._shop_view_epoch != epoch
+                    or _edit_fields(current, _PRODUCT_DELETE_FIELDS) != original or self._shop_view_epoch != epoch):
                 self._show_message("warning", "店铺或商品已变化，请重新选择")
                 return
             try:
-                success = self.knowledge_service.delete_product(product.id)
+                success = self.knowledge_service.delete_product(product_id)
             except Exception:
                 self._show_message("warning", "删除结果未确认，请先核对商品后再操作。")
                 return
@@ -2796,8 +2915,15 @@ class KnowledgeUI(QWidget):
 
         layout = QVBoxLayout(dialog)
 
-        label = QLabel(f"即将同步店铺 «{shop_to_sync.shop_name}» 的产品知识，请选择同步模式:")
+        label = QLabel("即将同步产品知识，请核对店铺后选择同步模式：")
+        label.setWordWrap(True)
         layout.addWidget(label)
+        name_label = ProductElidedLabel(f"店铺：{shop_to_sync.shop_name}", dialog)
+        name_label.setObjectName("sync-target-shop-name")
+        layout.addWidget(name_label)
+        identity_label = ProductElidedLabel(f"店铺标识：{shop_identity[1]} · 本地记录：{target_shop_id}", dialog)
+        identity_label.setObjectName("sync-target-shop-id")
+        layout.addWidget(identity_label)
 
         incremental_btn = PushButton("增量同步（仅同步本地不存在的商品，推荐）")
         full_btn = PrimaryPushButton("全量同步（同步所有商品，覆盖已提取知识）")
@@ -3463,6 +3589,7 @@ class KnowledgeUI(QWidget):
         return self._delete_cs_identity(self.current_shop_id, cs_id)
 
     def _delete_cs_identity(self, shop_id, cs_id):
+        epoch = self._shop_view_epoch
         shop_identity = self._verified_shop_identity(shop_id)
         if shop_identity is None:
             self._show_message("warning", "店铺身份无法确认，请刷新店铺后重试。")
@@ -3473,6 +3600,10 @@ class KnowledgeUI(QWidget):
         if self._verified_shop_identity(shop_id) != shop_identity:
             self._show_message("warning", "店铺身份已变化，请刷新后重试。")
             return
+        original = _edit_fields(cs, _CASE_DELETE_FIELDS)
+        if original is None or self._shop_view_epoch != epoch:
+            self._show_message("warning", "案例内容无法确认，请刷新后重试。")
+            return
 
         confirm = QMessageBox.question(
             self, "确认删除",
@@ -3480,10 +3611,12 @@ class KnowledgeUI(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if confirm == QMessageBox.StandardButton.Yes:
+            current = self._case_for_identity(shop_id, cs_id)
             if (self._verified_shop_identity(shop_id) != shop_identity
-                    or self._case_for_identity(shop_id, cs_id) is None
-                    or self._verified_shop_identity(shop_id) != shop_identity):
-                self._show_message("warning", "店铺或案例身份无法确认，本次未删除。")
+                    or current is None or self._shop_view_epoch != epoch
+                    or self._verified_shop_identity(shop_id) != shop_identity or self._shop_view_epoch != epoch
+                    or _edit_fields(current, _CASE_DELETE_FIELDS) != original or self._shop_view_epoch != epoch):
+                self._show_message("warning", "店铺或案例已变化，请重新核对；本次未删除。")
                 return
             try:
                 success = self.knowledge_service.delete_customer_service(cs_id)

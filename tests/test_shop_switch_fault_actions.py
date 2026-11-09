@@ -103,10 +103,14 @@ class FaultedShopActionsTests(unittest.TestCase):
         self.assertIn("测试店铺A", banner.text())
         self.assertNotIn("测试店铺B", banner.text())
         self.assertIn("单店停止作用于", banner.text())
-        self.assertIn("全部暂停作用于所有店铺", banner.text())
+        scope_notice = "全部暂停会向当前接待目标和已打开页面请求暂停，请逐店核验状态。"
+        self.assertIn(scope_notice, banner.text())
+        self.assertIn(scope_notice, banner.accessibleName())
+        self.assertIn(scope_notice, self.tooltip_text(banner))
         self.assertIn("测试店铺A", self.ui.auto_reply_button.toolTip())
         self.assertIn("测试店铺A", self.ui.pilot_button.toolTip())
-        self.assertIn("所有店铺", self.ui.fleet_pause_button.toolTip())
+        for clause in ("当前多店接待", "已打开页面", "不受当前筛选限制", "停止结果请逐店核验"):
+            self.assertIn(clause, self.ui.fleet_pause_button.toolTip())
         self.assertEqual(self.tooltip_text(banner), banner.text())
         self.assertEqual(banner.accessibleName(), banner.text())
         self.ui._page_state_changed(self.aid, "ready", "模拟后台页面就绪")

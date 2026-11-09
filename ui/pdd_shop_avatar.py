@@ -20,6 +20,11 @@ from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 from ui.pdd_shop_avatar_script import SOURCE as _SOURCE
 from utils.logger_loguru import get_logger
 
+# Successful metadata may be re-read only on the same verified page after
+# this interval. Failures retain the separate, bounded retry policy below.
+_AVATAR_METADATA_REFRESH_SECONDS = 600
+_AVATAR_METADATA_REFRESH_MAX_INFLIGHT = 2
+
 _HOSTS = ("pddpic.com", "yangkeduo.com", "pinduoduo.com")
 _avatar_logger = get_logger("PddAvatar")
 _DIAGNOSTIC_EVENTS = frozenset({
@@ -217,17 +222,45 @@ class PddShopAvatarController(QObject):
                 self._pending.pop(sid, None)
                 timer.deleteLater()
                 return False
+            # Existing initial lookups retain their behavior; cap only
+            # periodic refreshes so many shops do not compete with reception.
+            if (previous is not None and previous['signature'] == signature
+                    and (previous['completed'] or previous.get('refresh_after_success'))
+                    and len(self._pending) > _AVATAR_METADATA_REFRESH_MAX_INFLIGHT):
+                self._pending.pop(sid, None)
+                timer.deleteLater()
+                return False
             if previous is not None and previous["signature"] == signature:
-                if (previous["completed"] or not previous["retryable"] or previous["count"] >= 2
-                        or self.clock() - previous["started_at"] < 30):
+                if previous["completed"]:
+                    if self.clock() - previous["started_at"] < _AVATAR_METADATA_REFRESH_SECONDS:
+                        self._pending.pop(sid, None)
+                        timer.deleteLater()
+                        return False
+                    count = 1
+                elif not previous["retryable"]:
                     self._pending.pop(sid, None)
                     timer.deleteLater()
                     return False
-                count = previous["count"] + 1
+                elif previous["count"] >= 2:
+                    if (not previous.get("refresh_after_success")
+                            or self.clock() - previous["started_at"] < _AVATAR_METADATA_REFRESH_SECONDS):
+                        self._pending.pop(sid, None)
+                        timer.deleteLater()
+                        return False
+                    count = 1
+                elif self.clock() - previous["started_at"] < 30:
+                    self._pending.pop(sid, None)
+                    timer.deleteLater()
+                    return False
+                else:
+                    count = previous["count"] + 1
             else:
                 count = 1
+            was_successful = (previous is not None and previous["signature"] == signature
+                              and (previous["completed"] or previous.get("refresh_after_success", False)))
             self._attempted[sid] = {"signature": signature, "count": count,
-                                    "started_at": self.clock(), "retryable": False, "completed": False}
+                                    "started_at": self.clock(), "retryable": False, "completed": False,
+                                    "refresh_after_success": was_successful}
             # QTimer deletion is deferred by Qt. Do not retain the page,
             # browser and profile via the timeout closure after _finish().
             timer.timeout.connect(lambda owner=weakref.ref(self), ref=weakref.ref(item):
@@ -250,6 +283,14 @@ class PddShopAvatarController(QObject):
         state = self._attempted.get(item.sid)
         if state is not None and state["signature"] == self._signature(item) and not state["completed"]:
             state["retryable"] = True
+
+    def _preserve_success_for_invalid_logo(self, item):
+        """Keep a prior success on the normal refresh cadence, without accepting a URL."""
+        state = self._attempted.get(item.sid)
+        if (self._current(item) and state is not None
+                and state.get("signature") == self._signature(item)
+                and state.get("refresh_after_success") is True):
+            state["completed"] = True
 
     def _received(self, item, raw, starting=False):
         self._assert_ui()
@@ -290,6 +331,11 @@ class PddShopAvatarController(QObject):
                 pdd_avatar_diagnostic("lookup_verified")
                 self.completed.emit(item.sid, item.shop, item.user, item.epoch, logo)
                 return
+            if ((raw.get("session_id"), raw.get("shop_id"), raw.get("user_id"))
+                    == (item.sid, item.shop, item.user) and not logo
+                    and set(raw) == {"schema_version", "nonce", "document_epoch", "status", "reason",
+                                     "session_id", "shop_id", "user_id", "logo_url"}):
+                self._preserve_success_for_invalid_logo(item)
             pdd_avatar_diagnostic("identity_rejected" if
                 (raw.get("session_id"), raw.get("shop_id"), raw.get("user_id")) !=
                 (item.sid, item.shop, item.user) else "logo_rejected")

@@ -29,6 +29,7 @@ class RetryTests(unittest.TestCase):
   self.assertEqual(len(t.heap),1);self.assertEqual(a.lifecycle.delete.call_count,1);t.until(10.2)
   self.assertNotIn('one',a._deadlines);self.assertNotIn('one',a._delete_tokens);self.assertFalse(t.heap)
   self.assertIn('尚未完成',a.host.status.setText.call_args.args[0])
+  self.assertIn('请先核对平台状态',a.host.status.setText.call_args.args[0])
  def test_old_timer_cannot_affect_new_attempt_or_success(self):
   a,t=self.action(lambda sid:result());a.delete('one');old=t.heap[0][2];t.until(10.2)
   a.lifecycle.delete.side_effect=lambda sid:result('DELETED',False,True)

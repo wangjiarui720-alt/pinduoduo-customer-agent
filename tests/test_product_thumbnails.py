@@ -336,8 +336,9 @@ class FakeLoader(QObject):
 
 def product(record, goods, name, shop, url):
     return Row(id=record, goods_id=goods, goods_name=name, shop_id=shop,
-               price='¥29', extracted_content='商品知识', last_extracted_at=None,
-               thumb_url=url)
+               price='¥29', price_min=None, price_max=None, sold_quantity=None,
+               specifications=None, created_at=None, updated_at=None,
+               extracted_content='商品知识', last_extracted_at=None, thumb_url=url)
 
 
 class ThumbnailUITests(unittest.TestCase):

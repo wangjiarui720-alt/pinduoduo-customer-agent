@@ -27,7 +27,7 @@ class SessionBadgeTests(unittest.TestCase):
                 border-bottom:2px solid transparent; font-size:12px; }
             QTabBar::tab:selected { color:#4E6EF2; border-bottom:2px solid #4E6EF2; }
         """)
-        for key, title in (("duty", "值班中"), ("verified", "已登录"), ("pending", "未登录")):
+        for key, title in (("duty", "值班中"), ("verified", "已登录"), ("pending", "未通过核验")):
             index = self.tabs.addTab(title + " 0")
             self.tabs.setTabData(index, key)
             self.tabs.set_count(index, 0)
@@ -54,15 +54,15 @@ class SessionBadgeTests(unittest.TestCase):
     def test_badges_update_without_losing_full_accessible_count(self):
         self.assertEqual(self.colored_pixels(0, "#35BC78"), 0)
         for index, count in enumerate((1, 99, 1234)):
-            title = ("值班中", "已登录", "未登录")[index]
+            title = ("值班中", "已登录", "未通过核验")[index]
             self.tabs.setTabText(index, f"{title} {count}")
             self.tabs.set_count(index, count)
         self.app.processEvents()
         self.assertGreater(self.colored_pixels(0, "#35BC78"), 0)
         self.assertGreater(self.colored_pixels(1, "#35BC78"), 0)
         self.assertGreater(self.colored_pixels(2, "#8493A4"), 0)
-        self.assertEqual(self.tabs.tabText(2), "未登录 1234")
-        self.assertEqual(self.tabs.accessibleTabName(2), "未登录 1234")
+        self.assertEqual(self.tabs.tabText(2), "未通过核验 1234")
+        self.assertEqual(self.tabs.accessibleTabName(2), "未通过核验 1234")
         self.assertEqual(self.tabs.tabData(2), "pending")
         self.tabs.setTabText(1, "已登录 0")
         self.tabs.set_count(1, 0)
@@ -84,7 +84,7 @@ class SessionBadgeTests(unittest.TestCase):
         self.tabs.setCurrentIndex(2)
         self.tabs.clearFocus()
         for index, count in enumerate((1, 99, 1234)):
-            label = ("值班中", "已登录", "未登录")[index]
+            label = ("值班中", "已登录", "未通过核验")[index]
             self.tabs.setTabText(index, f"{label} {count}")
             self.tabs.set_count(index, count)
         self.app.processEvents()
@@ -117,6 +117,20 @@ class SessionBadgeTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(self.tabs.hasFocus())
         self.assertGreater(self.colored_pixels(1, "#315FCE"), before)
+
+    def test_long_pending_label_and_badge_fit_all_tabs_in_sidebar(self):
+        for index, (title, count) in enumerate((("值班中", 1), ("已登录", 99), ("未通过核验", 1234))):
+            self.tabs.setTabText(index, f"{title} {count}")
+            self.tabs.set_count(index, count)
+        self.app.processEvents()
+        for index in range(3):
+            title = self.tabs.tabText(index).rsplit(' ', 1)[0]
+            count = self.tabs._counts[index]
+            badge = '99+' if count > 99 else str(count)
+            required = (self.tabs.fontMetrics().horizontalAdvance(title) + 10
+                        + max(14, self.tabs.fontMetrics().horizontalAdvance(badge) + 4))
+            self.assertGreaterEqual(self.tabs.tabRect(index).width(), required)
+            self.assertTrue(self.tabs.rect().contains(self.tabs.tabRect(index)))
 
 
 if __name__ == "__main__":

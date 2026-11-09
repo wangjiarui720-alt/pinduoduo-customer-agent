@@ -7,11 +7,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PyQt6.QtCore import Qt, QPoint
+from PyQt6.QtCore import Qt, QPoint, QTimer
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton, QLabel, QCheckBox
 
 from core.embedded_sessions import EmbeddedSessionRegistry
-from ui.reception_shop_manager import ReceptionShopManagerUI
+from ui.reception_shop_manager import ReceptionShopManagerUI, _confirm_delete
 
 
 class FakeBrowser:
@@ -207,13 +208,43 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.assertEqual(self.host.browsers, {})
         self.assertEqual(self.host.current_session_id, "")
 
+    def test_delete_confirmation_renders_literal_name_and_escape_cancels(self):
+        text = "确认删除？\n• 平台 · <b>店铺</b>\n记录 <img src=x>"
+        observed = {}
+
+        def inspect_and_escape():
+            dialog = QApplication.activeModalWidget()
+            observed['dialog'] = isinstance(dialog, QMessageBox)
+            if not observed['dialog']:
+                return
+            observed['text'] = dialog.text()
+            observed['format'] = dialog.textFormat()
+            observed['buttons'] = dialog.standardButtons()
+            observed['default'] = dialog.standardButton(dialog.defaultButton())
+            observed['escape'] = dialog.standardButton(dialog.escapeButton())
+            QTest.keyClick(dialog, Qt.Key.Key_Escape)
+
+        QTimer.singleShot(0, inspect_and_escape)
+        answer = _confirm_delete(self.ui, "删除店铺", text,
+                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                 QMessageBox.StandardButton.Cancel)
+        self.assertTrue(observed['dialog'])
+        self.assertEqual(observed['text'], text)
+        self.assertEqual(observed['format'], Qt.TextFormat.PlainText)
+        self.assertEqual(observed['buttons'], QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        self.assertEqual(observed['default'], QMessageBox.StandardButton.Cancel)
+        self.assertEqual(observed['escape'], QMessageBox.StandardButton.Cancel)
+        self.assertEqual(answer, QMessageBox.StandardButton.Cancel)
+
     def test_delete_cancel_has_no_host_or_registry_side_effect(self):
         self.host.delete_session = Mock()
         self.ui._check_visible(True)
-        with patch("ui.reception_shop_manager.QMessageBox.question", return_value=QMessageBox.StandardButton.Cancel) as question:
+        with patch("ui.reception_shop_manager._confirm_delete", return_value=QMessageBox.StandardButton.Cancel) as question:
             self.ui.delete_checked()
         self.assertIn("Store A", question.call_args.args[2])
         self.assertIn("Store B", question.call_args.args[2])
+        self.assertIn("删除可能暂时无法完成", question.call_args.args[2])
+        self.assertIn("请先核对平台状态", question.call_args.args[2])
         self.host.delete_session.assert_not_called()
         self.assert_read_only()
 
@@ -252,7 +283,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.ui._check_visible(True)
         self.host.current_session_id = self.b["session_id"]
         self.ui.search_edit.setText("Store A")
-        with patch("ui.reception_shop_manager.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes) as question:
+        with patch("ui.reception_shop_manager._confirm_delete", return_value=QMessageBox.StandardButton.Yes) as question:
             self.ui.delete_checked()
         self.assertNotIn("Store B", question.call_args.args[2])
         self.host.delete_session.assert_called_once_with(self.a["session_id"])
@@ -272,7 +303,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
             })
             return QMessageBox.StandardButton.Yes
 
-        with patch("ui.reception_shop_manager.QMessageBox.question", side_effect=confirm):
+        with patch("ui.reception_shop_manager._confirm_delete", side_effect=confirm):
             self.ui.delete_checked()
         self.host.delete_session.assert_called_once_with(self.a["session_id"])
         self.assertIn(original, self.ui._checked_sessions)
@@ -292,7 +323,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
             })
             return QMessageBox.StandardButton.Yes
 
-        with patch("ui.reception_shop_manager.QMessageBox.question", side_effect=confirm):
+        with patch("ui.reception_shop_manager._confirm_delete", side_effect=confirm):
             next(b for b in buttons if b.text() == "删除").click()
         self.host.delete_session.assert_not_called()
         self.assertIn("身份或状态已变化", self.ui.status_label.text())
@@ -305,7 +336,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
             self.registry.get = Mock(side_effect=OSError("synthetic failure"))
             return QMessageBox.StandardButton.Yes
 
-        with patch("ui.reception_shop_manager.QMessageBox.question", side_effect=confirm):
+        with patch("ui.reception_shop_manager._confirm_delete", side_effect=confirm):
             self.ui.delete_checked()
         self.host.delete_session.assert_not_called()
         self.assertIn(self.a["session_id"], self.ui._checked_sessions)
@@ -324,7 +355,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
                 })
             return True
 
-        with patch("ui.reception_shop_manager.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        with patch("ui.reception_shop_manager._confirm_delete", return_value=QMessageBox.StandardButton.Yes):
             self.ui._delete_sessions([sid], guard=guard)
         self.assertEqual(len(checks), 2)
         self.host.delete_session.assert_not_called()
@@ -336,7 +367,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.ui.refresh_sessions()
         self.ui.table.item(self.row(self.a["session_id"]), 0).setCheckState(Qt.CheckState.Checked)
         buttons = self.ui.table.cellWidget(self.row(self.b["session_id"]), 7).findChildren(QPushButton)
-        with patch("ui.reception_shop_manager.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        with patch("ui.reception_shop_manager._confirm_delete", return_value=QMessageBox.StandardButton.Yes):
             next(b for b in buttons if b.text() == "删除").click()
         self.host.delete_session.assert_called_once_with(self.b["session_id"])
         self.assertIn(self.a["session_id"], self.ui._checked_sessions)

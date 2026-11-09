@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtWidgets import QApplication, QPushButton
 from core.embedded_sessions import EmbeddedSessionRegistry
 from tests.test_native_reception import FakeBrowser
@@ -54,7 +55,8 @@ class CombinedShopCardStatusTests(unittest.TestCase):
             self.assertEqual(text.count('账号不匹配'), 1)
             self.assertIn(warning, text)
             self.assertIn('接收待核验', text)
-            self.assertEqual(item.toolTip(), text)
+            document = QTextDocument(); document.setHtml(item.toolTip())
+            self.assertEqual(document.toPlainText(), text)
             self.assertEqual(label.accessibleName(), '账号不匹配 · ' + warning)
             self.assertEqual(label.toolTip(), label.accessibleName())
             self.assertFalse(self.ui._session_flags(self.registry.get(self.sid))['duty'])
@@ -77,8 +79,9 @@ class CombinedShopCardStatusTests(unittest.TestCase):
                     self.assertIn('账号不匹配', text)
                     self.assertIn(warning, text)
                     self.assertIn('已提交结果或停止状态待核验', text)
-                    self.assertIn('不重复发送', text)
-                    self.assertEqual(item.toolTip(), text)
+                    self.assertIn('核对平台，避免重复发送', text)
+                    document = QTextDocument(); document.setHtml(item.toolTip())
+                    self.assertEqual(document.toPlainText(), text)
                     self.assertEqual(self.ui.current_session_id, self.sid)
                     self.assertIs(self.ui.pages.currentWidget(), original_page)
                     self.assertEqual(self.ui.source_text.toPlainText(), '模拟客户问题')
@@ -101,9 +104,9 @@ class CombinedShopCardStatusTests(unittest.TestCase):
     def test_mismatch_preserves_receive_and_delivery_warnings(self):
         warning = '消息接收状态暂不可读取，请检查平台待回复'
         for state, expected in [
-            ({'phase': 'SEND_UNVERIFIED'}, '已提交结果或停止状态待核验；暂停后续接待，不重复发送'),
-            ({'dispatch_pending': True}, '本轮回复等待平台回执 · 尚未确认送达，不重复发送'),
-            ({'in_flight': True, 'enabled': True}, '本轮消息处理中 · 未确认前不重复发送'),
+            ({'phase': 'SEND_UNVERIFIED'}, '已提交结果或停止状态待核验；请核对平台，避免重复发送'),
+            ({'dispatch_pending': True}, '本轮回复等待平台回执 · 尚未确认送达，请核对平台，避免重复发送'),
+            ({'in_flight': True, 'enabled': True}, '本轮消息处理中 · 未确认前请核对平台，避免重复发送'),
         ]:
             with self.subTest(state=state):
                 fleet = SimpleNamespace(store_metadata=Mock(return_value=state))
@@ -120,6 +123,9 @@ class CombinedShopCardStatusTests(unittest.TestCase):
 
     def test_pending_identity_and_actual_login_page_are_distinct(self):
         self.ui.account_states[self.sid] = 'unverified'
+        tooltip = self.ui.session_filter.tabToolTip(2)
+        for meaning in ('待核验', '未登录', '账号不匹配', '不代表已退出平台'):
+            self.assertIn(meaning, tooltip)
         with patch.object(self.ui, '_receive_display_warning', return_value=''):
             self.ui.refresh_sessions()
             item, label = self.current_card()
@@ -182,6 +188,10 @@ class CombinedShopCardStatusTests(unittest.TestCase):
             self.assertIn('后台账号已核验 · 接待页待登录', text)
             self.assertIn(warning, text)
             self.assertTrue(self.ui._session_flags(self.registry.get(sid))['verified'])
+            tip = self.ui.session_filter.tabToolTip(1)
+            self.assertIn('页面或后台账号', tip)
+            self.assertIn('不代表自动接待已就绪', tip)
+            self.assertNotIn('当前已打开接待页', tip)
 
 
 if __name__ == '__main__':

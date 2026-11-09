@@ -7,13 +7,19 @@ from types import SimpleNamespace as Row
 from unittest.mock import Mock, patch
 
 from PyQt6.QtCore import Qt, QItemSelectionModel
-from PyQt6.QtGui import QColor, QIcon, QPixmap
+from PyQt6.QtGui import QColor, QIcon, QPixmap, QTextDocument
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import PushButton
 
-from ui.Knowledge_ui import KnowledgeUI
+from ui.Knowledge_ui import KnowledgeUI, ProductElidedLabel
 from tests.test_knowledge_product_pagination import product
+
+
+def tooltip_text(widget):
+    document = QTextDocument()
+    document.setHtml(widget.toolTip())
+    return document.toPlainText()
 
 
 class ProductCompactTests(unittest.TestCase):
@@ -73,8 +79,8 @@ class ProductCompactTests(unittest.TestCase):
                 button = self.button(cell, text)
                 self.assertTrue(button.isVisible())
                 self.assertTrue(cell.rect().contains(button.geometry()), text)
-            self.assertEqual(cell.findChild(QLabel, 'compact-product-id').toolTip(), '123456789123456789')
-            self.assertEqual(cell.findChild(QLabel, 'compact-product-name').toolTip(), self.products[1][0].goods_name)
+            self.assertEqual(tooltip_text(cell.findChild(QLabel, 'compact-product-id')), '123456789123456789')
+            self.assertEqual(tooltip_text(cell.findChild(QLabel, 'compact-product-name')), self.products[1][0].goods_name)
             self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 1001)
         self.host.setFixedWidth(850)
         self.app.processEvents()
@@ -119,7 +125,7 @@ class ProductCompactTests(unittest.TestCase):
         identifier = cell.findChild(QLabel, 'compact-product-id')
         self.assertTrue(all(child.isVisible() for child in (name, image, identifier)))
         self.assertEqual(identifier.accessibleName(), '123456789123456789')
-        self.assertEqual(identifier.toolTip(), '123456789123456789')
+        self.assertEqual(tooltip_text(identifier), '123456789123456789')
         self.assertEqual(table.item(0, 4).text(), '已有内容')
         self.assertEqual(table.item(0, 2).text(), self.products[1][0].price)
         short_cell = table.cellWidget(1, 1)
@@ -143,6 +149,41 @@ class ProductCompactTests(unittest.TestCase):
             page.product_next_page_button.click()
             copy.click()
             self.assertEqual(clipboard.setText.call_count, 1)
+
+    def test_product_markup_is_literal_and_actions_remain_bound(self):
+        names = ('同前缀<b>样式</b>&amp;<img src="https://invalid.example/1">甲',
+                 '同前缀<b>样式</b>&amp;<img src="https://invalid.example/2">乙')
+        self.products[1][0].goods_name, self.products[1][1].goods_name = names
+        self.products[1][0].goods_id = '<b>123</b>  &amp;'
+        self.page._refresh_product_table()
+        self.app.processEvents()
+        table = self.page.product_table
+        doc = QTextDocument()
+        doc.setHtml(table.item(0, 1).toolTip())
+        self.assertIn('商品 ID：<b>123</b>  &amp;', doc.toPlainText())
+        self.assertEqual(table.cellWidget(0, 0).findChild(QLabel, 'product-id-label').textFormat(),
+                         Qt.TextFormat.PlainText)
+        for row, name in enumerate(names):
+            cell = table.cellWidget(row, 1)
+            label = cell.findChild(QLabel, 'compact-product-name')
+            self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
+            self.assertEqual(label.accessibleName(), name)
+            self.assertEqual(tooltip_text(label), name)
+            for action in ('详情', '删除'):
+                button = self.button(cell, action)
+                self.assertEqual(tooltip_text(button), button.accessibleName())
+                self.assertIn(name, button.accessibleName())
+        identifier = ProductElidedLabel('<b>123</b>  &amp;\n456')
+        self.addCleanup(identifier.deleteLater)
+        self.assertEqual(identifier.textFormat(), Qt.TextFormat.PlainText)
+        self.assertEqual(tooltip_text(identifier), '<b>123</b>  &amp;\n456')
+        with patch.object(self.page, '_view_product_identity') as view, \
+             patch.object(self.page, '_delete_product_identity') as delete:
+            cell = table.cellWidget(1, 1)
+            self.button(cell, '详情').click()
+            self.button(cell, '删除').click()
+            view.assert_called_once_with(1, self.products[1][1].goods_id, self.products[1][1].id)
+            delete.assert_called_once_with(1, self.products[1][1].goods_id, self.products[1][1].id)
 
     def test_wide_hidden_id_is_not_left_as_current_column(self):
         table = self.page.product_table
@@ -238,6 +279,108 @@ class ProductCompactTests(unittest.TestCase):
         self.assertEqual(image.accessibleName(), '商品图片暂不可用')
         self.assertEqual(image.toolTip(), '商品图片暂不可用')
 
+
+
+    def test_wide_thumbnail_scales_and_switches_without_stale_identity(self):
+        page = self.page
+        table = page.product_table
+        row = 0
+        identity = page._thumbnail_rows[row]
+        page._thumbnail_requested.add(identity)
+        source = QPixmap(76, 40); source.fill(QColor('red'))
+        page._apply_product_thumbnail(row, identity, QIcon(source))
+        image = table.cellWidget(row, 1).findChild(QLabel, 'compact-product-image')
+        self.assertEqual((image.width(), image.height()), (38, 38))
+        reads = self.service.list_products_by_shop.call_count
+        self.host.setFixedWidth(1100); self.app.processEvents()
+        self.assertEqual((image.width(), image.height()), (52, 52))
+        cache_key = image.pixmap().cacheKey()
+        page._arrange_product_table()
+        self.assertEqual(image.pixmap().cacheKey(), cache_key)
+        self.assertEqual(image.pixmap().toImage().pixelColor(10, 10).name(), '#ff0000')
+        self.assertLessEqual(image.pixmap().height(), image.pixmap().width())
+        self.assertEqual(table.item(row, 0).data(Qt.ItemDataRole.UserRole), identity[2])
+        self.assertEqual(page._thumbnail_rows[row], identity)
+        self.assertEqual(self.service.list_products_by_shop.call_count, reads)
+        self.host.setFixedWidth(320); self.app.processEvents()
+        self.assertEqual((image.width(), image.height()), (38, 38))
+        self.assertEqual(image.pixmap().toImage().pixelColor(10, 10).name(), '#ff0000')
+        page.product_next_page_button.click()
+        new_image = table.cellWidget(0, 1).findChild(QLabel, 'compact-product-image')
+        before = new_image.pixmap().cacheKey()
+        page._thumbnail_requested.add(identity)
+        page._apply_product_thumbnail(0, identity, QIcon(source))
+        self.assertEqual(new_image.pixmap().cacheKey(), before)
+
+    def test_resize_reentry_switches_shop_without_touching_old_item(self):
+        page = self.page
+        table = page.product_table
+        old_image = table.cellWidget(0, 1).findChild(QLabel, 'compact-product-image')
+        original_resize = old_image.setFixedSize
+        calls = []
+
+        def resize_then_switch(*args):
+            original_resize(*args)
+            if not calls:
+                calls.append(True)
+                page.shop_combo.setCurrentIndex(1)
+
+        with patch.object(old_image, 'setFixedSize', side_effect=resize_then_switch), \
+             patch.object(page, 'width', return_value=1000):
+            page._arrange_product_table()
+        self.assertEqual(calls, [True])
+        self.assertEqual(page.current_shop_id, 2)
+        self.assertEqual(page._thumbnail_rows[0][0], 2)
+        self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), self.products[2][0].id)
+        self.assertEqual(table.cellWidget(0, 1).findChild(QLabel, 'compact-product-image').width(), 52)
+
+    def test_thumbnail_item_changed_reentry_cannot_write_new_shop_row(self):
+        page = self.page
+        table = page.product_table
+        identity = page._thumbnail_rows[0]
+        page._thumbnail_requested.add(identity)
+        old_name = table.item(0, 1)
+        calls = []
+
+        def switch_after_icon(item):
+            if item is old_name and not calls:
+                calls.append(True)
+                page.shop_combo.setCurrentIndex(1)
+
+        table.itemChanged.connect(switch_after_icon)
+        try:
+            source = QPixmap(38, 38)
+            source.fill(QColor('red'))
+            page._apply_product_thumbnail(0, identity, QIcon(source))
+        finally:
+            table.itemChanged.disconnect(switch_after_icon)
+        self.assertEqual(calls, [True])
+        self.assertEqual(page.current_shop_id, 2)
+        self.assertEqual(page._thumbnail_rows[0][0], 2)
+        self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), self.products[2][0].id)
+        image = table.cellWidget(0, 1).findChild(QLabel, 'compact-product-image')
+        self.assertNotEqual(image.pixmap().toImage().pixelColor(10, 10).name(), '#ff0000')
+
+    def test_resize_reentry_keeps_new_selection_and_scroll(self):
+        page = self.page
+        table = page.product_table
+        image = table.cellWidget(0, 1).findChild(QLabel, 'compact-product-image')
+        original_resize = image.setFixedSize
+        positions = []
+
+        def resize_then_select(*args):
+            original_resize(*args)
+            if not positions:
+                table.selectRow(10)
+                table.verticalScrollBar().setValue(table.verticalScrollBar().maximum())
+                positions.append(table.verticalScrollBar().value())
+
+        with patch.object(image, 'setFixedSize', side_effect=resize_then_select), \
+             patch.object(page, 'width', return_value=1000):
+            page._arrange_product_table()
+        self.assertTrue(positions)
+        self.assertEqual(table.currentRow(), 10)
+        self.assertEqual(table.verticalScrollBar().value(), positions[0])
 
 if __name__ == '__main__':
     unittest.main()

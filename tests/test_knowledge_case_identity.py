@@ -14,7 +14,7 @@ from ui.Knowledge_ui import CsAddEditDialog, KnowledgeUI
 
 def case(case_id, shop_id=1):
     return Row(id=case_id, shop_id=shop_id, title='同名案例', content='模拟内容',
-               tags='', enabled=True, updated_at=None)
+               tags='', enabled=True, created_at=None, updated_at=None)
 
 
 class KnowledgeCaseIdentityTests(unittest.TestCase):
@@ -148,6 +148,74 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.cases[10] = case(10, 2)
         self.page._toggle_cs_identity(1, 10)
         self.service.update_customer_service.assert_not_called()
+
+    def test_delete_confirmation_rejects_same_id_case_changes(self):
+        for field, value in (('title', '更新标题'), ('content', '更新内容'),
+                             ('tags', '更新标签'), ('enabled', False),
+                             ('created_at', 'replacement'), ('updated_at', 'updated')):
+            with self.subTest(field=field):
+                self.cases[10] = case(10)
+                self.service.delete_customer_service.reset_mock()
+                def confirm(*_args, **_kwargs):
+                    setattr(self.cases[10], field, value)
+                    return QMessageBox.StandardButton.Yes
+                with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
+                    self.page._delete_cs_identity(1, 10)
+                self.service.delete_customer_service.assert_not_called()
+                self.assertIn('本次未删除', self.page._show_message.call_args.args[1])
+
+    def test_delete_confirmation_rejects_partial_read_or_shop_epoch_change(self):
+        for outcome in ('partial', 'shop_epoch'):
+            with self.subTest(outcome=outcome):
+                self.cases[10] = case(10)
+                self.service.delete_customer_service.reset_mock()
+                def confirm(*_args, **_kwargs):
+                    if outcome == 'partial':
+                        del self.cases[10].content
+                    else:
+                        self.page._shop_view_epoch += 1
+                    return QMessageBox.StandardButton.Yes
+                with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
+                    self.page._delete_cs_identity(1, 10)
+                self.service.delete_customer_service.assert_not_called()
+
+    def test_delete_rechecks_case_after_final_reentrant_identity_read(self):
+        armed = []
+        checks = []
+        original_identity = self.page._verified_shop_identity
+        def identity(shop_id):
+            value = original_identity(shop_id)
+            if armed:
+                checks.append(True)
+                if len(checks) == 2:
+                    self.cases[10].content = '身份核验期间更新'
+            return value
+        def confirm(*_args, **_kwargs):
+            armed.append(True)
+            return QMessageBox.StandardButton.Yes
+        with patch.object(self.page, '_verified_shop_identity', side_effect=identity), \
+             patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
+            self.page._delete_cs_identity(1, 10)
+        self.assertEqual(len(checks), 2)
+        self.service.delete_customer_service.assert_not_called()
+
+    def test_delete_rechecks_shop_epoch_after_snapshot_property_read(self):
+        armed = []
+        page = self.page
+        class ReentrantCase(Row):
+            def __getattribute__(self, name):
+                if name == 'content' and armed:
+                    armed.clear()
+                    page._shop_view_epoch += 1
+                return super().__getattribute__(name)
+        self.cases[10] = ReentrantCase(**vars(case(10)))
+        def confirm(*_args, **_kwargs):
+            armed.append(True)
+            return QMessageBox.StandardButton.Yes
+        with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
+            self.page._delete_cs_identity(1, 10)
+        self.assertFalse(armed)
+        self.service.delete_customer_service.assert_not_called()
 
     def test_add_and_import_abort_after_modal_shop_switch(self):
         with patch('ui.Knowledge_ui.CsAddEditDialog') as dialog:

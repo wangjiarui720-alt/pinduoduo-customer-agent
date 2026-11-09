@@ -1,6 +1,9 @@
 """Read-only strategy overview with actions delegated to the existing editor."""
 from collections import Counter
-from PyQt6.QtCore import Qt, QItemSelectionModel, QSignalBlocker, pyqtSignal
+from html import escape
+from weakref import ref
+from PyQt6 import sip
+from PyQt6.QtCore import Qt, QEvent, QTimer, QItemSelectionModel, QSignalBlocker, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout,
                              QHeaderView, QLabel, QPushButton, QTableWidget,
@@ -9,6 +12,11 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout,
 from qfluentwidgets import CheckBox
 
 _PREVIEW_CHAR_LIMIT = 512
+
+
+def _literal_tooltip(value):
+    """Preserve rule text when Qt interprets a tooltip as rich text."""
+    return '<qt>' + escape(str(value), quote=True).replace('\n', '<br>') + '</qt>'
 
 
 class _StrategyNameDelegate(QStyledItemDelegate):
@@ -76,8 +84,145 @@ class _StrategyTable(QTableWidget):
         self._arranging = False
         self._generation = 0
         self._click_scope = None
+        self._metrics_updating = False
         self.setAccessibleDescription('使用方向键或 Tab 移动到启用列，按空格切换当前策略。')
         self.currentCellChanged.connect(self._current_cell_changed)
+
+    def _row_focus_controls(self):
+        controls = []
+        for row in range(self.rowCount()):
+            item = self.item(row, 0)
+            if item is None:
+                continue
+            rid = item.data(Qt.ItemDataRole.UserRole)
+            enabled_cell, actions_cell = self.cellWidget(row, 1), self.cellWidget(row, 4)
+            checkbox = enabled_cell.findChild(_StrategyCheckBox) if enabled_cell else None
+            buttons = actions_cell.findChildren(QPushButton) if actions_cell else []
+            for control in ([checkbox] if checkbox else []) + buttons:
+                if (control.isEnabled() and control.isVisible()
+                        and getattr(control, '_strategy_focus_scope', None) == (row, rid, self._generation)):
+                    controls.append(control)
+        return controls
+
+    def _focus_external(self, forward):
+        current = self
+        while True:
+            current = current.nextInFocusChain() if forward else current.previousInFocusChain()
+            if current is self:
+                return False
+            if (not self.isAncestorOf(current) and current.isVisible() and current.isEnabled()
+                    and current.focusPolicy() & Qt.FocusPolicy.TabFocus):
+                current.setFocus(Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason)
+                return True
+
+    def focusNextPrevChild(self, forward):
+        focused = QApplication.focusWidget()
+        controls = self._row_focus_controls()
+        if focused in controls:
+            index = controls.index(focused) + (1 if forward else -1)
+            if 0 <= index < len(controls):
+                target = controls[index]
+                target.setFocus(Qt.FocusReason.TabFocusReason if forward else Qt.FocusReason.BacktabFocusReason)
+                return True
+            if forward:
+                return self._focus_external(True)
+            self._focus_within_table = True
+            try:
+                self.setFocus(Qt.FocusReason.BacktabFocusReason)
+            finally:
+                self._focus_within_table = False
+            if self.rowCount():
+                self.setCurrentCell(0, 1)
+            return True
+        if focused is self and forward and self.currentColumn() == 1:
+            row = self.currentRow()
+            for control in controls:
+                scope = getattr(control, '_strategy_focus_scope', None)
+                if isinstance(control, QPushButton) and scope and scope[0] == row:
+                    control.setFocus(Qt.FocusReason.TabFocusReason)
+                    return True
+        if focused is self and self.rowCount():
+            if self.currentRow() == self.rowCount() - 1 and self.currentColumn() == 4 and forward:
+                return self._focus_external(True)
+            if self.currentRow() == 0 and self.currentColumn() == 0 and not forward:
+                return self._focus_external(False)
+        return super().focusNextPrevChild(forward)
+
+    def update_font_metrics(self):
+        """Keep the compact three-line summary and row actions legible."""
+        if self._metrics_updating or self.horizontalHeaderItem(0) is None:
+            return
+        self._metrics_updating = True
+        scroll = self.verticalScrollBar()
+        anchor = self.rowAt(0)
+        offset = -self.rowViewportPosition(anchor) if anchor >= 0 else 0
+        generation, selected = self._generation, self.currentIndex()
+        selected_row = selected.row() if selected.isValid() else -1
+        selected_item = self.item(selected_row, 0) if selected_row >= 0 else None
+        selected_id = selected_item.data(Qt.ItemDataRole.UserRole) if selected_item else None
+        moved = []
+        def note_scroll(_value):
+            moved.append(True)
+        scroll.valueChanged.connect(note_scroll)
+        try:
+            metrics = self.fontMetrics()
+            self.verticalHeader().setDefaultSectionSize(max(76, 3 * metrics.lineSpacing() + 6))
+            self.setColumnWidth(4, max(132, 2 * metrics.horizontalAdvance('编辑') + 44))
+            self.arrange_columns()
+            self.doItemsLayout()
+        finally:
+            try:
+                scroll.valueChanged.disconnect(note_scroll)
+            except (RuntimeError, TypeError):
+                pass
+            self._metrics_updating = False
+        current = self.currentIndex()
+        current_item = self.item(current.row(), 0) if current.isValid() else None
+        current_id = current_item.data(Qt.ItemDataRole.UserRole) if current_item else None
+        if (not moved and generation == self._generation and current_id == selected_id
+                and 0 <= anchor < self.rowCount()):
+            offset = min(offset, max(0, self.rowHeight(anchor) - 1))
+            scroll.setValue(scroll.value() + self.rowViewportPosition(anchor) + offset)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange and hasattr(self, '_metrics_updating'):
+            self.update_font_metrics()
+
+    def eventFilter(self, watched, event):
+        scope = getattr(watched, '_strategy_focus_scope', None)
+        if (scope is not None and isinstance(watched, QPushButton)
+                and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
+            event.accept()
+            row, rule_id, generation = scope
+            item = self.item(row, 0)
+            cell = self.cellWidget(row, 4)
+            if (event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
+                    and not event.isAutoRepeat() and watched.hasFocus() and watched.isEnabled()
+                    and generation == self._generation and item is not None
+                    and item.data(Qt.ItemDataRole.UserRole) == rule_id
+                    and cell is not None and cell.isAncestorOf(watched)):
+                watched.click()
+            return True
+        if event.type() == QEvent.Type.FocusIn and scope is not None:
+            table_ref, button_ref = ref(self), ref(watched)
+            position = (self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+            def reveal():
+                table, button = table_ref(), button_ref()
+                if table is None or button is None or sip.isdeleted(table) or sip.isdeleted(button):
+                    return
+                row, rule_id, generation = scope
+                item = table.item(row, 0)
+                column = 1 if isinstance(button, _StrategyCheckBox) else 4
+                cell = table.cellWidget(row, column)
+                if (table._generation == generation and button.hasFocus() and item is not None
+                        and item.data(Qt.ItemDataRole.UserRole) == rule_id
+                        and position == (table.horizontalScrollBar().value(), table.verticalScrollBar().value())
+                        and cell is not None and cell.isAncestorOf(button)):
+                    table.scrollTo(table.model().index(row, column), QAbstractItemView.ScrollHint.EnsureVisible)
+            QTimer.singleShot(0, reveal)
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -87,10 +232,21 @@ class _StrategyTable(QTableWidget):
         if self._arranging:
             return
         self._arranging = True
+        scroll = None
+        note_scroll = None
         try:
             compact = self.viewport().width() < 860
             changing = compact != self.compact
-            scroll_value = self.verticalScrollBar().value() if changing else None
+            scroll = self.verticalScrollBar()
+            scroll_value = scroll.value() if changing else None
+            generation = self._generation
+            item = self.item(self.currentRow(), 0) if self.currentRow() >= 0 else None
+            selected_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+            moved = []
+            if changing:
+                def note_scroll(_value):
+                    moved.append(True)
+                scroll.valueChanged.connect(note_scroll)
             self.compact = compact
             current = self.currentIndex()
             if compact and current.isValid() and current.column() in (2, 3):
@@ -114,9 +270,17 @@ class _StrategyTable(QTableWidget):
                         cell._compact_content.setVisible(compact)
                         cell.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not compact)
                 self.doItemsLayout()
-                self.verticalScrollBar().setValue(scroll_value)
+                item = self.item(self.currentRow(), 0) if self.currentRow() >= 0 else None
+                current_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+                if not moved and self._generation == generation and current_id == selected_id:
+                    scroll.setValue(scroll_value)
                 self.viewport().update()
         finally:
+            if scroll is not None and note_scroll is not None:
+                try:
+                    scroll.valueChanged.disconnect(note_scroll)
+                except (RuntimeError, TypeError):
+                    pass
             self._arranging = False
 
     def _mark_enabled_cell(self, row, active):
@@ -134,6 +298,12 @@ class _StrategyTable(QTableWidget):
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
+        if (event.reason() == Qt.FocusReason.BacktabFocusReason
+                and not getattr(self, '_focus_within_table', False)):
+            controls = self._row_focus_controls()
+            if controls:
+                controls[-1].setFocus(Qt.FocusReason.BacktabFocusReason)
+                return
         if self.currentColumn() == 1:
             self._mark_enabled_cell(self.currentRow(), True)
 
@@ -193,6 +363,7 @@ class ReceptionStrategyOverview(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setShowGrid(False)
         self.table.setWordWrap(True)
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.verticalHeader().hide()
         # Keep rendering bounded for large imports; full text remains in the
@@ -207,7 +378,7 @@ class ReceptionStrategyOverview(QWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(1, 68)
-        self.table.setColumnWidth(4, 132)
+        self.table.update_font_metrics()
         self.table.setStyleSheet('''
             QTableWidget {background:#FFFFFF; color:#2C3E50; border:0;
                 selection-background-color:#D6E4FF; selection-color:#2C3E50;}
@@ -279,10 +450,13 @@ class ReceptionStrategyOverview(QWidget):
             name = QTableWidgetItem(rule['name'])
             name.setData(Qt.ItemDataRole.UserRole, rule_id)
             scope = rule.get('shop_id') or '全部店铺'
-            name.setToolTip(f"{rule['name']}\n平台：{rule['platform']}；店铺：{scope}\n优先级：{rule['priority']}")
+            name.setToolTip(_literal_tooltip(f"{rule['name']}\n平台：{rule['platform']}；店铺：{scope}\n优先级：{rule['priority']}"))
             self.table.setItem(row, 0, name)
             enabled = _StrategyCheckBox()
             enabled.setFixedSize(22, 22)
+            enabled._strategy_focus_scope = (row, rule_id, generation)
+            enabled.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+            enabled.installEventFilter(self.table)
             enabled.setAccessibleName(f"{'停用' if rule['enabled'] else '启用'}策略 {spoken_identity}")
             enabled.setChecked(rule['enabled'])
             actionable = isinstance(rule_id, str) and bool(rule_id) and new_id_counts[rule_id] == 1
@@ -303,11 +477,11 @@ class ReceptionStrategyOverview(QWidget):
             if mode != '包含':
                 condition = f'[{mode}] ' + condition
             reply = ('[转人工] ' if rule.get('handoff') else '') + rule['reply']
-            condition_tip = (f"匹配方式：{mode}；轮次：{rule.get('turn_scope', 'any')}\n"
+            condition_tip = _literal_tooltip(f"匹配方式：{mode}；轮次：{rule.get('turn_scope', 'any')}\n"
                              f"关键词：{'、'.join(rule['keywords'])}\n"
                              f"排除词：{'、'.join(rule.get('excluded_keywords', [])) or '无'}\n"
                              f"商品限制：{'、'.join(rule.get('goods_ids', [])) or '无'}")
-            reply_tip = ('直接回复' if rule['direct_reply'] else 'AI 参考') + '\n' + reply
+            reply_tip = _literal_tooltip(('直接回复' if rule['direct_reply'] else 'AI 参考') + '\n' + reply)
             for column, value, tooltip in ((2, condition, condition_tip), (3, reply, reply_tip)):
                 preview = value if len(value) <= _PREVIEW_CHAR_LIMIT else value[:_PREVIEW_CHAR_LIMIT] + '…'
                 item = QTableWidgetItem(preview)
@@ -342,7 +516,10 @@ class ReceptionStrategyOverview(QWidget):
             edit = QPushButton('编辑')
             edit.setEnabled(actionable)
             edit.setAccessibleName('编辑策略 ' + spoken_identity)
-            edit.setFixedHeight(32)
+            edit.setMinimumHeight(32)
+            edit._strategy_focus_scope = (row, rule_id, generation)
+            edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+            edit.installEventFilter(self.table)
             edit.setStyleSheet('''QPushButton {color:#27466B;background:#EAF3FF;
                                                border:1px solid transparent;border-radius:4px;padding:0 6px;}
                                    QPushButton:hover {background:#DFEBFA;}
@@ -353,7 +530,10 @@ class ReceptionStrategyOverview(QWidget):
             delete = QPushButton('删除')
             delete.setEnabled(actionable)
             delete.setAccessibleName('删除策略 ' + spoken_identity)
-            delete.setFixedHeight(32)
+            delete.setMinimumHeight(32)
+            delete._strategy_focus_scope = (row, rule_id, generation)
+            delete.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+            delete.installEventFilter(self.table)
             delete.setStyleSheet('''QPushButton {color:#D93025;background:#FFF2F2;
                                                  border:1px solid transparent;border-radius:4px;padding:0 6px;}
                                      QPushButton:hover {background:#FFE7E7;}

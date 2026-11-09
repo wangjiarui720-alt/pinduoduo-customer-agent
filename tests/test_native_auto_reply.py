@@ -676,7 +676,8 @@ class NativeAutoReplyTests(unittest.TestCase):
         job = self.engine.await_args.args[0]
         self.assertEqual(self.core.status_for(job.snapshot), "SENT_UNVERIFIED")
         self.controller.manual_intervention(sid)
-        self.assertIn("结果待核验，不重发", self.statuses[-1][2])
+        self.assertIn("结果待核验", self.statuses[-1][2])
+        self.assertIn("核对平台，避免重复发送", self.statuses[-1][2])
 
     def test_transport_exception_after_possible_queue_stays_unverified(self):
         queued = QueuedTransport(raise_after_queue=True)
@@ -688,7 +689,8 @@ class NativeAutoReplyTests(unittest.TestCase):
         self.assertEqual(self.core.status_for(job.snapshot), "SENT_UNVERIFIED")
         self.assertTrue(self.controller.has_unverified_dispatch(sid))
         self.assertEqual(self.statuses[-1][1], "SENT_UNVERIFIED")
-        self.assertIn("结果待核验，不重发", self.statuses[-1][2])
+        self.assertIn("结果待核验", self.statuses[-1][2])
+        self.assertIn("核对平台，避免重复发送", self.statuses[-1][2])
         self.assertEqual(len(queued.sends), 1)
 
     def test_verified_owned_renderer_preclick_rejection_is_not_unknown_delivery(self):
@@ -722,6 +724,9 @@ class NativeAutoReplyTests(unittest.TestCase):
         self.submitted()
         sid = self.a["session_id"]
         self.assertEqual(self.statuses[-1][1], "SENT_UNVERIFIED")
+        self.assertIn("等待新增平台消息 ID 核验", self.statuses[-1][2])
+        self.assertIn("核对平台，避免重复发送", self.statuses[-1][2])
+        self.assertNotIn("不会重发", self.statuses[-1][2])
         self.controller.tick()
         self.transport.respond(sid, snapshot(self.a, "new-inbound", outgoing="safe candidate"))
         self.assertEqual(self.statuses[-1][1], "SENT")
@@ -734,6 +739,32 @@ class NativeAutoReplyTests(unittest.TestCase):
         self.host.browsers[sid].view.owned_page = object()
         self.transport.respond(sid, {"status": "SENT_UNVERIFIED", "submitted": True}, "send")
         self.assertEqual(self.statuses[-1][1], "SENT_UNVERIFIED")
+        self.assertEqual(len(self.transport.sends), 1)
+
+    def test_snapshot_timeout_reports_reception_state_without_claiming_a_send(self):
+        self.arm_and_baseline()
+        self.controller.tick()
+        self.now += self.controller.js_timeout
+        self.controller.tick()
+        timeout = [entry for entry in self.statuses if entry[1] == "ERROR" and "页面响应超时" in entry[2]][-1]
+        self.assertIn("接待状态待核验", timeout[2])
+        self.assertNotIn("发送结果待核验", timeout[2])
+        self.assertEqual(len(self.transport.sends), 0)
+
+    def test_send_callback_timeout_advises_checking_platform_without_retry_promise(self):
+        raw = self.generate_to_fresh_check()
+        sid = self.a["session_id"]
+        self.transport.respond(sid, raw)
+        self.assertEqual(len(self.transport.sends), 1)
+        self.now += self.controller.js_timeout
+        self.controller.tick()
+        timeout = [entry for entry in self.statuses if entry[1] == "ERROR" and "页面响应超时" in entry[2]][-1]
+        self.assertIn("如发送结果尚未确认", timeout[2])
+        self.assertIn("核对平台，避免重复发送", timeout[2])
+        self.assertNotIn("不重发", timeout[2])
+        unverified = [entry for entry in self.statuses if entry[1] == "SENT_UNVERIFIED"][-1]
+        self.assertIn("发送状态未核验，请核对平台", unverified[2])
+        self.assertNotIn("不自动重试", unverified[2])
         self.assertEqual(len(self.transport.sends), 1)
 
     def test_confirmation_timeout_is_terminal_unverified_without_retry(self):

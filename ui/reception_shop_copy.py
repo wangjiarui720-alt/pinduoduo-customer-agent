@@ -1,4 +1,5 @@
 """Explicit multi-shop selection and overwrite review for six-step settings."""
+from html import escape
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QSignalBlocker, QRect, QTimer, QEvent
 from PyQt6.QtGui import QColor, QPalette, QShortcut, QKeySequence
@@ -96,7 +97,8 @@ class ReceptionShopCopyDialog(QDialog):
         source_scroll.setMaximumHeight(80)
         source_scroll.setWidget(source)
         body_layout.addWidget(source_scroll)
-        notice = _CopyReadableLabel("将覆盖所选店铺的客服风格、物流、发货与售后政策，源配置中的“未配置”项也会覆盖。\n保留目标店的商品知识、知识来源、商家指令和回复前缀；不复制账号或登录资料。受影响店铺按原配置更新流程暂停接待，请核对后重新启用。")
+        notice = _CopyReadableLabel("将覆盖所选店铺的客服风格、物流、发货与售后政策，源配置中的“未配置”项也会覆盖。\n保留目标店的商品知识、知识来源、商家指令和回复前缀；不复制账号或登录资料。复制后将按配置更新流程请求暂停受影响店铺接待；请逐店核对实际状态。")
+        notice.setObjectName("copy-impact-notice")
         notice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         body_layout.addWidget(notice)
         self.select_all = QCheckBox("全选 / 取消全选")
@@ -109,7 +111,9 @@ class ReceptionShopCopyDialog(QDialog):
             suffix = "\n" + str(reason) if target.get("blocked") else ""
             item = QListWidgetItem(target["label"] + suffix)
             item.setData(Qt.ItemDataRole.UserRole, target["scope"])
-            item.setToolTip(target["label"] + suffix)
+            # Tooltips auto-detect rich text; show merchant-provided names
+            # literally without changing the displayed label or target scope.
+            item.setToolTip('<qt>' + escape(target["label"] + suffix, quote=True).replace('\n', '<br>') + '</qt>')
             item.setData(Qt.ItemDataRole.AccessibleTextRole, target["label"] + suffix)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)

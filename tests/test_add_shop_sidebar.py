@@ -7,11 +7,12 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea, QStackedWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea, QStackedWidget, QStyleOptionButton
 
 from core.embedded_sessions import EmbeddedSessionRegistry
-from ui.native_reception import NativeReceptionUI
+from ui.native_reception import NativeReceptionUI, _ShopElidedLabel
 from ui.reception_shop_manager import ReceptionShopManagerUI
 from tests.test_native_reception import FakeBrowser
 
@@ -42,6 +43,42 @@ class AddShopSidebarTests(unittest.TestCase):
     def platform_button(self, name):
         return next(button for button in self.ui.add_shop_sidebar.findChildren(QPushButton)
                     if button.objectName() == "addShopSidebarPlatform" and button.text() == name)
+
+    def test_literal_platform_name_in_tooltip_keeps_selection(self):
+        name = '<b>店铺</b> &amp; 甲'
+        with patch.object(self.registry, 'platforms', return_value={'web_a': {'name': name}}), \
+             patch('ui.native_reception.auto_reply_platforms', return_value=set()), \
+             patch.object(self.ui, '_add_shop_sidebar_select') as select:
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            button = self.platform_button(name + ' · 路径未配置')
+            document = QTextDocument(); document.setHtml(button.toolTip())
+            self.assertTrue(document.toPlainText().startswith(name + '\n'))
+            self.assertIn(name, button.accessibleName())
+            before = self.ui.current_session_id
+            button.click()
+            select.assert_called_once_with('web_a')
+            self.assertEqual(self.ui.current_session_id, before)
+            self.assertEqual(self.ui.draft_text.toPlainText(), '尚未发送的回复')
+
+    def test_literal_store_name_in_tooltip_survives_switch_and_refresh(self):
+        names = ('<b>同前缀</b> &amp; 甲', '<b>同前缀</b> &amp; 乙')
+        sessions = [self.registry.create('pinduoduo', name) for name in names]
+        for session, name in zip(sessions, names):
+            self.ui.open_session(session['session_id'])
+            self.ui.refresh_sessions(); self.app.processEvents()
+            item = next(self.ui.shop_list.item(i) for i in range(self.ui.shop_list.count())
+                        if self.ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole) == session['session_id'])
+            card = self.ui.shop_list.itemWidget(item)
+            label = next(label for label in card.findChildren(_ShopElidedLabel) if label.full_text == name)
+            document = QTextDocument(); document.setHtml(label.toolTip())
+            self.assertEqual(document.toPlainText(), name)
+            self.assertEqual(label.accessibleName(), name)
+            document.setHtml(item.toolTip())
+            self.assertIn(name, document.toPlainText())
+            self.assertIn(name, item.data(Qt.ItemDataRole.AccessibleTextRole))
+            self.assertEqual(self.ui.current_session_id, session['session_id'])
+        self.ui.open_session(self.old['session_id'])
+        self.assertEqual(self.ui.draft_text.toPlainText(), '尚未发送的回复')
 
     def test_reader_failure_is_unknown_and_reopening_rechecks(self):
         with patch('ui.native_reception.auto_reply_platforms', side_effect=ImportError('synthetic')):
@@ -128,6 +165,59 @@ class AddShopSidebarTests(unittest.TestCase):
                       if box.itemAt(i).widget() is not None]
             self.assertEqual(labels, ["淘宝 · 路径未配置", "小红书 · 路径未配置",
                                       "额外 B · 路径未配置", "额外 A · 路径未配置"])
+
+    def test_long_platform_names_remain_reachable_and_identity_is_preserved(self):
+        prefix = "相同平台名称" * 9
+        names = (prefix + "甲", prefix + "乙")
+        definitions = {"web_a": {"name": names[0]}, "web_b": {"name": names[1]}}
+        with patch.object(self.registry, "platforms", return_value=definitions), \
+             patch('ui.native_reception.auto_reply_platforms', return_value=set()), \
+             patch.object(self.ui, "_add_shop_sidebar_select") as select:
+            current = self.ui.current_session_id
+            page = self.ui.pages.currentWidget()
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            self.app.processEvents()
+            scroll = self.ui.add_shop_sidebar_scroll
+            buttons = [self.platform_button(name + " · 路径未配置") for name in names]
+            self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+            self.assertLessEqual(scroll.widget().width(), scroll.viewport().width())
+            shown = []
+            for button, name in zip(buttons, names):
+                scroll.ensureWidgetVisible(button)
+                self.app.processEvents()
+                self.assertLessEqual(button.width(), scroll.viewport().width())
+                self.assertIn(name, button.accessibleName())
+                self.assertIn(name, button.toolTip())
+                self.assertIn("未配置消息接入路径", button.accessibleName())
+                option = QStyleOptionButton()
+                button.initStyleOption(option)
+                label = button._visible_text(option)
+                self.assertIn("…", label)
+                self.assertIn("路径未配置", label)
+                shown.append(label)
+            self.assertNotEqual(shown[0], shown[1])
+            buttons[0].click()
+            buttons[1].setFocus()
+            QTest.keyClick(buttons[1], Qt.Key.Key_Return)
+            self.assertEqual([call.args[0] for call in select.call_args_list], ["web_a", "web_b"])
+            self.assertEqual(self.ui.current_session_id, current)
+            self.assertIs(self.ui.pages.currentWidget(), page)
+            self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送的回复")
+
+    def test_long_platform_buttons_follow_newly_selected_shop(self):
+        second = self.registry.create("douyin", "另一家模拟店")
+        self.ui.open_session(second["session_id"])
+        name = "相同平台名称" * 9 + "乙"
+        with patch.object(self.registry, "platforms", return_value={"web_b": {"name": name}}), \
+             patch('ui.native_reception.auto_reply_platforms', return_value=set()), \
+             patch.object(self.ui, "_add_shop_sidebar_select") as select:
+            page = self.ui.pages.currentWidget()
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            self.app.processEvents()
+            self.platform_button(name + " · 路径未配置").click()
+            select.assert_called_once_with("web_b")
+            self.assertEqual(self.ui.current_session_id, second["session_id"])
+            self.assertIs(self.ui.pages.currentWidget(), page)
 
     def test_open_and_cancel_preserve_page_drafts_and_registry(self):
         page = self.ui.pages.currentWidget()

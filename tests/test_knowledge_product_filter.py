@@ -13,7 +13,8 @@ from ui.Knowledge_ui import KnowledgeUI
 
 def product(goods_id, name, content, shop_id=1):
     return Row(id=goods_id, shop_id=shop_id, goods_id=goods_id, goods_name=name, extracted_content=content,
-               price='¥29', last_extracted_at=None)
+               price='¥29', price_min=None, price_max=None, sold_quantity=None, thumb_url=None,
+               specifications=None, created_at=None, updated_at=None, last_extracted_at=None)
 
 
 class KnowledgeProductFilterTests(unittest.TestCase):

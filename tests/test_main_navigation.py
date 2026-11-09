@@ -177,6 +177,16 @@ class MainNavigationTests(unittest.TestCase):
             window.navigationInterface.widget(page.objectName()).click()
             self.assertIs(window.stackedWidget.currentWidget(), page)
 
+    def test_reply_pacing_tooltip_describes_review_not_platform_transfer(self):
+        window = self.window
+        pacing = window.reception_pacing_view
+        entry = window.navigationInterface.widget(pacing.objectName())
+        self.assertEqual(entry.toolTip(), "高风险复核、等待延时与未答超时兜底")
+        self.assertNotIn("转人工", entry.toolTip())
+        entry.click()
+        self.assertIs(window.stackedWidget.currentWidget(), pacing)
+        self.store_factory.assert_not_called()
+
     def test_legacy_entries_hidden_but_internal_workspace_remains_registered(self):
         window = self.window
         for name in ("customer_workspace_view", "review_recovery_view",

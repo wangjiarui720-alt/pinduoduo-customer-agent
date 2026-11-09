@@ -70,7 +70,7 @@ class ReceptionInflightStatusTests(unittest.TestCase):
             self.controller.status_changed.emit(self.sid, 'SENT_UNVERIFIED', 'synthetic')
             self.assertIn('接收结果待核验', self.label())
             self.assertIn('操作结果待核验', self.label())
-            self.assertIn('不重发', self.label())
+            self.assertIn('核对平台，避免重复发送', self.label())
             self.assertNotIn('已获平台确认', self.label())
 
     def test_receipt_pending_outranks_generic_inflight(self):
@@ -109,7 +109,7 @@ class ReceptionInflightStatusTests(unittest.TestCase):
         for state in (running, paused):
             text = NativeReceptionUI._fleet_store_text(state)
             self.assertIn('消息处理', text)
-            self.assertIn('不重复发送', text)
+            self.assertIn('核对平台，避免重复发送', text)
             self.assertNotIn('正在发送', text)
             self.assertNotIn('已获平台确认', text)
         pending = NativeReceptionUI._fleet_store_text(dict(running, dispatch_pending=True))
@@ -118,7 +118,7 @@ class ReceptionInflightStatusTests(unittest.TestCase):
         unknown = NativeReceptionUI._fleet_store_text(dict(running, phase='SEND_UNVERIFIED',
                                                             dispatch_pending=True))
         self.assertIn('待核验', unknown)
-        self.assertIn('不重复发送', unknown)
+        self.assertIn('核对平台，避免重复发送', unknown)
         self.assertNotIn('已获平台确认', unknown)
 
 

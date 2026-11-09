@@ -10,7 +10,8 @@ import weakref
 from urllib.parse import urlsplit
 from PyQt6.QtCore import QTimer, pyqtSignal
 
-from ui.pdd_shop_avatar import PddShopAvatarController, _Lookup
+from ui.pdd_shop_avatar import (PddShopAvatarController, _Lookup, _AVATAR_METADATA_REFRESH_SECONDS,
+                                _AVATAR_METADATA_REFRESH_MAX_INFLIGHT)
 from ui.douyin_avatar_probe_script import SOURCE
 
 _CATEGORIES = frozenset(('MISSING', 'EMPTY', 'NON_HTTPS', 'HTTPS_OTHER', 'HTTPS_DOUYINPIC',
@@ -98,15 +99,33 @@ class DouyinAvatarProbe(PddShopAvatarController):
             signature = self._signature(item); previous = self._attempted.get(sid)
             if not self._current(item):
                 self._pending.pop(sid, None); timer.deleteLater(); return False
+            if (previous is not None and previous['signature'] == signature
+                    and (previous['completed'] or previous.get('refresh_after_success'))
+                    and len(self._pending) > _AVATAR_METADATA_REFRESH_MAX_INFLIGHT):
+                self._pending.pop(sid, None); timer.deleteLater(); return False
             if previous is not None and previous['signature'] == signature:
-                if (previous['completed'] or not previous['retryable'] or previous['count'] >= 2
-                        or self.clock() - previous['started_at'] < 30):
+                if previous['completed']:
+                    if self.clock() - previous['started_at'] < _AVATAR_METADATA_REFRESH_SECONDS:
+                        self._pending.pop(sid, None); timer.deleteLater(); return False
+                    count = 1
+                elif not previous['retryable']:
                     self._pending.pop(sid, None); timer.deleteLater(); return False
-                count = previous['count'] + 1
+                elif previous['count'] >= 2:
+                    if (not previous.get('refresh_after_success')
+                            or self.clock() - previous['started_at'] < _AVATAR_METADATA_REFRESH_SECONDS):
+                        self._pending.pop(sid, None); timer.deleteLater(); return False
+                    count = 1
+                elif self.clock() - previous['started_at'] < 30:
+                    self._pending.pop(sid, None); timer.deleteLater(); return False
+                else:
+                    count = previous['count'] + 1
             else:
                 count = 1
+            was_successful = (previous is not None and previous['signature'] == signature
+                              and (previous['completed'] or previous.get('refresh_after_success', False)))
             self._attempted[sid] = {'signature': signature, 'count': count, 'started_at': self.clock(),
-                                    'retryable': False, 'completed': False}
+                                    'retryable': False, 'completed': False,
+                                    'refresh_after_success': was_successful}
             timer.timeout.connect(lambda owner=weakref.ref(self), ref=weakref.ref(item):
                                   PddShopAvatarController._poll_weak(owner, ref))
             timer.start(self.timeout_ms)

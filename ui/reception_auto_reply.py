@@ -737,7 +737,7 @@ class NativeAutoReplyController(QObject):
 
     @staticmethod
     def _committed_warning():
-        return "先前已提交的操作仍可能完成，结果待核验，不重发"
+        return "先前已提交的操作仍可能完成，结果待核验，请核对平台，避免重复发送"
 
     def set_enabled(self, sid, enabled):
         """Arm only this run; the host owns persisting its independent switches."""
@@ -1004,9 +1004,12 @@ class NativeAutoReplyController(QObject):
         for sid, pending in tuple(self._pending.items()):
             if self.clock() - pending["started"] >= self.js_timeout:
                 self._pending.pop(sid, None)
-                if sid in self._sends:
+                had_send = sid in self._sends
+                if had_send:
                     self._finish_send(sid, "SENT_UNVERIFIED")
-                self._status(sid, "ERROR", "页面响应超时；不明发送保持未核验，不重发")
+                message = ("页面响应超时；如发送结果尚未确认，请核对平台，避免重复发送"
+                           if had_send else "页面响应超时；接待状态待核验，请检查平台会话")
+                self._status(sid, "ERROR", message)
         for sid, state in tuple(self._sends.items()):
             if state.get("submitted") and self.clock() - state["confirmation_started"] >= self._confirmation_limit(state):
                 self._pending.pop(sid, None)
@@ -1139,7 +1142,7 @@ class NativeAutoReplyController(QObject):
             if expired:
                 if sid in self._sends:
                     self._finish_send(sid, "SENT_UNVERIFIED")
-                self._status(sid, "ERROR", "发送或回执等待已超时，结果保持待核验，不重发")
+                self._status(sid, "ERROR", "发送或回执等待已超时；如发送结果尚未确认，请核对平台，避免重复发送")
                 return
         try:
             if pending["kind"] == "send":
@@ -1152,7 +1155,7 @@ class NativeAutoReplyController(QObject):
                             self._receipt_recovery.mark_submitted(state)
                         except Exception:
                             pass  # The pre-send context remains recoverable as uncertain.
-                    self._status(sid, "SENT_UNVERIFIED", "已提交平台操作，等待新增平台消息 ID 核验；不会重发")
+                    self._status(sid, "SENT_UNVERIFIED", "已提交平台操作，等待新增平台消息 ID 核验；请核对平台，避免重复发送")
                     # Begin the read-only receipt immediately; waiting for a
                     # fleet round-robin can consume most of the receipt window.
                     platform = state["reservation"].job.snapshot.platform

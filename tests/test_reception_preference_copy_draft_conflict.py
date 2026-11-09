@@ -59,7 +59,15 @@ class PreferenceCopyDraftConflictTests(unittest.TestCase):
 
     def test_clean_target_receives_copy(self):
         f = self.f
+        notifications = []
+        f.ui.changed.connect(lambda platform, shop_id: notifications.append(
+            (platform, shop_id, f.ui.status_label.text())))
         self.assertTrue(f.ui.copy_preferences())
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(notifications[0][:2], self.target_scope)
+        self.assertIn('请求暂停目标店接待', notifications[0][2])
+        self.assertIn('核对各店接待状态', notifications[0][2])
+        self.assertNotIn('开关保持不变', notifications[0][2])
         self.assertEqual(f.ui._saved[self.target_scope], f.store.get(*self.target_scope))
         self.assertNotIn(self.target_scope, f.ui._conflicts)
         f.select(f.b)

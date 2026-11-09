@@ -196,14 +196,17 @@ class PollFailStopUiTests(unittest.TestCase):
     def setUpClass(cls):
         ui_fixtures.PilotQtCdpIntegrationTests.setUpClass()
 
-    def test_unverified_receive_disables_pilot_and_explains_restart_boundary(self):
+    def test_unverified_receive_disables_pilot_and_explains_status_can_change(self):
         case = ui_fixtures.PilotQtCdpIntegrationTests('test_pilot_card_reports_real_running_and_stopped_state_without_writing_preference')
         case.setUp(); self.addCleanup(case.doCleanups)
         case.ui.store_source.metadata = lambda sid: {'receive_result_unverified': True}
         case.ui._refresh_pilot_controls()
         self.assertFalse(case.ui.pilot_button.isEnabled())
         self.assertIn('接收结果待核验', case.ui.pilot_notice.text())
-        self.assertIn('重启', case.ui.pilot_notice.text())
+        self.assertIn('状态可能变化', case.ui.pilot_notice.text())
+        self.assertIn('提示消失不代表消息完整', case.ui.pilot_notice.text())
+        self.assertNotIn('本次运行不能重新开启', case.ui.pilot_notice.text())
+        self.assertNotIn('重启后此提示不会保留', case.ui.pilot_notice.text())
         self.assertFalse(case.fixture.registry.get(case.sid)['auto_reply_enabled'])
         self.assertEqual(case.fixture.transport.sends, [])
 

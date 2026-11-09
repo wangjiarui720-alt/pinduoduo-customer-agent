@@ -78,19 +78,29 @@ class VisibleReceptionStatusTests(unittest.TestCase):
              patch.object(ui, 'auto_controller', controller), \
              patch.object(ui, '_auto_capability', return_value={'mode':'send','can_observe':True,'can_send':True}):
             ui._restore_auto_controls()
-        QTest.qWait(50)
-        text = ui.reception_status_detail.text()
-        self.assertIn('接收结果待核验', text)
-        self.assertIn('发送结果待核验', text)
-        self.assertNotIn('已获平台确认', text)
-        bar = ui.reception_status_scroll.verticalScrollBar()
-        if bar.maximum():
-            self.assertTrue(ui.reception_status_overflow.isVisible())
-            bar.setValue(bar.maximum())
-            self.assertEqual(bar.value(), bar.maximum())
-        else:
-            self.assertLessEqual(ui.reception_status_detail.height(), ui.reception_status_scroll.viewport().height())
-        self.assertGreater(ui.shop_list.viewport().height(), 100)
+            # The coalesced refresh must observe the same fake sources as the
+            # first update, rather than reverting to fixture defaults mid-test.
+            fired = []
+            ui._refresh_timer.timeout.connect(lambda: fired.append(True))
+            ui._schedule_refresh()
+            ui._refresh_timer.start(1)
+            for _ in range(60):
+                if fired:
+                    break
+                QTest.qWait(50)
+            self.assertTrue(fired, 'coalesced refresh must run while fake sources are active')
+            text = ui.reception_status_detail.text()
+            self.assertIn('接收结果待核验', text)
+            self.assertIn('发送结果待核验', text)
+            self.assertNotIn('已获平台确认', text)
+            bar = ui.reception_status_scroll.verticalScrollBar()
+            if bar.maximum():
+                self.assertTrue(ui.reception_status_overflow.isVisible())
+                bar.setValue(bar.maximum())
+                self.assertEqual(bar.value(), bar.maximum())
+            else:
+                self.assertLessEqual(ui.reception_status_detail.height(), ui.reception_status_scroll.viewport().height())
+            self.assertGreater(ui.shop_list.viewport().height(), 100)
 
     def test_long_status_exposes_scroll_and_keeps_user_position_until_changed(self):
         ui = self.ui
@@ -102,11 +112,30 @@ class VisibleReceptionStatusTests(unittest.TestCase):
             self.assertTrue(ui.reception_status_overflow.isVisible())
             self.assertGreater(bar.maximum(), 0)
             bar.setValue(bar.maximum())
+            ui.reception_status_toggle.setChecked(False)
             ui._restore_auto_controls()
             self.assertEqual(bar.value(), bar.maximum())
+            self.assertTrue(ui.reception_status_scroll.isVisible())
+            self.assertTrue(ui.reception_status_overflow.isVisible())
         with patch.object(ui, '_restore_auto_controls_for_shop', side_effect=lambda: ui.auto_status_label.setText('店铺状态待核验。' * 30)):
             ui._restore_auto_controls()
         self.assertEqual(ui.reception_status_scroll.verticalScrollBar().value(), 0)
+        self.assertTrue(ui.reception_status_overflow.isVisible())
+
+    def test_folded_status_replacing_long_text_clears_old_overflow(self):
+        ui = self.ui
+        with patch.object(ui, '_restore_auto_controls_for_shop', side_effect=lambda: ui.auto_status_label.setText('接收结果待核验。' * 25)):
+            ui._restore_auto_controls()
+            QTest.qWait(50)
+            ui.reception_status_toggle.setChecked(False)
+            self.assertTrue(ui.reception_status_overflow.isVisible())
+        with patch.object(ui, '_restore_auto_controls_for_shop', side_effect=lambda: ui.auto_status_label.setText('状态待核验')):
+            ui._restore_auto_controls()
+            QTest.qWait(50)
+            self.assertEqual(ui.reception_status_detail.text(), '状态待核验')
+            self.assertTrue(ui.reception_status_scroll.isVisible())
+            self.assertEqual(ui.reception_status_scroll.verticalScrollBar().maximum(), 0)
+            self.assertFalse(ui.reception_status_overflow.isVisible())
 
     def test_legacy_pdd_branch_mirrors_status(self):
         ui = self.ui
@@ -141,6 +170,7 @@ class VisibleReceptionStatusTests(unittest.TestCase):
         ui = self.ui
         ui.open_session(self.fx.a['session_id'])
         ui.open_session(self.fx.b['session_id'])
+        ui.reception_status_toggle.setChecked(False)
         a, b = self.fx.a['session_id'], self.fx.b['session_id']
         def reenter():
             ui.current_session_id = a
@@ -154,6 +184,7 @@ class VisibleReceptionStatusTests(unittest.TestCase):
         self.assertEqual(ui.current_session_id, a)
         self.assertEqual(ui.reception_status_detail.text(), 'A 已暂停')
         self.assertNotEqual(ui.reception_status_detail.text(), 'B 旧状态')
+        self.assertTrue(ui.reception_status_scroll.isVisible())
 
     def test_same_session_rebound_or_failed_binding_is_not_old_running_state(self):
         ui = self.ui
@@ -164,9 +195,11 @@ class VisibleReceptionStatusTests(unittest.TestCase):
         original = ui.registry.get(sid)
         rebound = dict(original, user_id='different-account')
         with patch.object(ui.registry, 'get', return_value=rebound):
+            ui.reception_status_toggle.setChecked(False)
             ui._sync_reception_status_summary()
         self.assertIn('待核验', ui.reception_status_detail.text())
         self.assertNotIn('运行中', ui.reception_status_detail.text())
+        self.assertTrue(ui.reception_status_scroll.isVisible())
         with patch.object(ui.registry, 'get', side_effect=RuntimeError('unreadable')):
             ui._sync_reception_status_summary()
         self.assertIn('待核验', ui.reception_status_detail.text())
@@ -194,9 +227,11 @@ class VisibleReceptionStatusTests(unittest.TestCase):
         with patch.object(ui.auto_controller, 'set_enabled') as enable:
             self.assertTrue(ui.reception_status_detail.isVisible())
             ui.reception_status_toggle.click()
-            self.assertFalse(ui.reception_status_detail.isVisible())
+            self.assertTrue(ui.reception_status_detail.isVisible())
+            self.assertFalse(ui.reception_pending_toggle.isVisible())
             ui.reception_status_toggle.click()
             self.assertTrue(ui.reception_status_detail.isVisible())
+            self.assertTrue(ui.reception_pending_toggle.isVisible())
             enable.assert_not_called()
         self.assertIs(ui.pages.currentWidget(), page)
         self.assertEqual(ui.source_text.toPlainText(), '问题草稿')

@@ -75,7 +75,7 @@ class ShopManagerRowActionVisualTests(unittest.TestCase):
                 self.assertEqual(self.host.settings_session_id, self.b['session_id'])
                 self.host.tool_requested.emit.assert_called_with('shop_settings')
                 self.ui.table.selectRow(self.row(self.a['session_id']))
-                with patch('ui.reception_shop_manager.QMessageBox.question',
+                with patch('ui.reception_shop_manager._confirm_delete',
                            return_value=QMessageBox.StandardButton.Cancel) as question, \
                      patch.object(self.ui, '_delete_sessions', wraps=self.ui._delete_sessions) as target:
                     actions['删除'].setFocus()

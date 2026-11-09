@@ -11,6 +11,7 @@ Two independent groups live here:
 Both are fail-closed. A group that cannot be read keeps its conservative
 behaviour and tells the operator instead of silently switching protection off.
 """
+from html import escape
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QEvent, QSignalBlocker
 from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QComboBox,
@@ -23,6 +24,11 @@ from core.reception_reply_timing import (DEFAULT_TIMING, MAX_DELAY_SECONDS, MAX_
                                          MAX_HUMAN_WAIT_SECONDS, MAX_TIMEOUT_SECONDS,
                                          MIN_HUMAN_WAIT_SECONDS, MIN_TIMEOUT_SECONDS,
                                          ReceptionReplyTimingStore, ReceptionReplyTimingError)
+
+
+def _literal_tooltip(text):
+    """Display store names literally, including whitespace and HTML-like text."""
+    return '<qt><span style="white-space: pre-wrap">' + escape(str(text), quote=True) + '</span></qt>'
 
 
 def _known_handoff_before_write(exc):
@@ -226,6 +232,9 @@ class ReceptionPacingUI(QFrame):
         form.addRow(delays)
         self.fallback_check = WrappedCheckBox("未答超时后发送兜底回复（每条消息最多一次）")
         form.addRow("超时兜底", self.fallback_check)
+        self.fallback_scope_note = CaptionLabel("仅对上方选择的店铺保存此配置，不是全局兜底设置；实际回复请核对店铺接待和平台状态。")
+        self.fallback_scope_note.setWordWrap(True)
+        form.addRow("", self.fallback_scope_note)
         self.fallback_seconds = QSpinBox()
         self.fallback_seconds.setMaximumWidth(160)
         self.fallback_seconds.setRange(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
@@ -236,6 +245,13 @@ class ReceptionPacingUI(QFrame):
         self.fallback_text.setMaximumHeight(80)
         form.addRow("兜底回复", self.fallback_text)
         root.addLayout(form)
+
+        self.timing_read_notice = CaptionLabel(
+            "节奏配置读取异常时可能显示默认值，请先核对原配置；保存时会先提交全局高风险设置。")
+        self.timing_read_notice.setObjectName("timingReadNotice")
+        self.timing_read_notice.setWordWrap(True)
+        self.timing_read_notice.setContentsMargins(24, 0, 24, 0)
+        outer.addWidget(self.timing_read_notice)
 
         self.status = CaptionLabel("")
         self.status.setWordWrap(True)
@@ -391,7 +407,7 @@ class ReceptionPacingUI(QFrame):
             return None
         return current_epochs
 
-    def _load_shops(self, *, initial=False):
+    def _load_shops(self, *, initial=False, allow_default=True):
         if self._shop_refresh_active:
             return False
         self._shop_refresh_active = True
@@ -477,7 +493,8 @@ class ReceptionPacingUI(QFrame):
                 for label, scope in entries:
                     self.shop_combo.addItem(label, scope)
                     self.shop_combo.setItemData(self.shop_combo.count() - 1,
-                                                f"{label}\n店铺 ID：{scope[1]}", Qt.ItemDataRole.ToolTipRole)
+                                                _literal_tooltip(f"{label}\n店铺 ID：{scope[1]}"),
+                                                Qt.ItemDataRole.ToolTipRole)
                     if scope in unverified_legacy:
                         item = self.shop_combo.model().item(self.shop_combo.count() - 1)
                         if item is not None:
@@ -488,12 +505,12 @@ class ReceptionPacingUI(QFrame):
                               if self.shop_combo.itemData(i) == selected), -1) if selected is not None else -1
                 if index >= 0:
                     self.shop_combo.setCurrentIndex(index)
-                elif selected is None and entries:
+                elif selected is None and entries and allow_default:
                     self.shop_combo.setCurrentIndex(next((i for i in range(self.shop_combo.count())
                                                          if self.shop_combo.itemData(i) in self._shop_sources), -1))
                 else:
                     self.shop_combo.setCurrentIndex(-1)
-            self.shop_combo.setToolTip(self.shop_combo.currentText())
+            self._update_shop_identity_hint()
             if missing:
                 self._set_shop_source_status("当前店铺不在可用来源中，草稿仍保留；仅可保存高风险设置。")
             elif selected in unverified_legacy:
@@ -525,10 +542,163 @@ class ReceptionPacingUI(QFrame):
         data = self.shop_combo.currentData()
         return data if isinstance(data, tuple) and len(data) == 2 else None
 
+    def begin_shop_navigation(self):
+        """Hold saving while a caller verifies and displays a store route."""
+        if (getattr(self, '_shop_route_token', None) is not None or self._save_in_flight
+                or self._shop_refresh_active or getattr(self, '_shop_navigation_in_progress', False)):
+            return None
+        token = object()
+        self._shop_route_token = token
+        self._update_save_availability()
+        return token
+
+    def end_shop_navigation(self, token):
+        if token is None or getattr(self, '_shop_route_token', None) is not token:
+            return False
+        self._shop_route_token = None
+        if not sip.isdeleted(self):
+            self._update_save_availability()
+        return True
+
+    def invalidate_shop_navigation(self, scope, selection_epoch):
+        """Keep the still-owned selection locked if its route lost validity."""
+        if (sip.isdeleted(self) or self._current_shop() != scope
+                or self._shop_selection_epoch != selection_epoch):
+            return False
+        self._shop_source_failed = True
+        self._shop_navigation_unresolved = True
+        self._set_shop_source_status('目标店铺或页面状态未确认，请返回接待页重新打开本店兜底设置；草稿仍保留。')
+        self._update_save_availability()
+        return True
+
+    def select_verified_shop(self, sid, binding, identity_epoch, context_guard):
+        """Select an explicitly owned shop for navigation, without saving.
+
+        The caller must keep its card/menu/navigation guard valid throughout
+        this synchronous request and recheck it after displaying this page.
+        A previous draft or unconfirmed write is never discarded here.
+        """
+        keys = ("session_id", "platform", "browser_engine", "profile_dir", "cache_dir",
+                "created_at", "identity_verified", "verified_at", "shop_id", "user_id", "legacy_account")
+
+        def guard_valid():
+            try:
+                return (not sip.isdeleted(self) and callable(context_guard)
+                        and context_guard() is True and not sip.isdeleted(self))
+            except Exception:
+                return False
+
+        def report(message):
+            # A stale caller must not overwrite a newer navigation's status.
+            if guard_valid():
+                self._set_shop_source_status(message)
+
+        if (getattr(self, '_shop_navigation_in_progress', False)
+                or type(sid) is not str or not sid or type(binding) is not tuple or len(binding) != len(keys)
+                or binding[0] != sid or binding[1] not in {'douyin', 'pinduoduo'}
+                or binding[6] is not True or not self._valid_shop_id(binding[8])
+                or binding[8].startswith('shop_') or not self._valid_shop_id(binding[9])
+                or binding[9].startswith('shop_') or type(identity_epoch) is not int or identity_epoch < 0
+                or not guard_valid()):
+            report('目标店铺身份或页面状态不可核验，请重新选择店铺。')
+            return False
+
+        scope, user_id = (binding[1], binding[8]), binding[9]
+        self._shop_navigation_in_progress = True
+        self._update_save_availability()
+        selection_epoch = None
+        target_selected = False
+        try:
+            if not self._load_shops(allow_default=False) or not guard_valid():
+                report('店铺来源不可核验，请刷新后重新选择；草稿仍保留。')
+                return False
+
+            def owned_target():
+                try:
+                    host = self.reception_host
+                    if (host is None or getattr(host, '_disposed', False) is True
+                            or getattr(host, '_host_lock_failed', False) is True
+                            or sid in getattr(host, '_deleting_sessions', ())):
+                        return False
+                    epochs = getattr(host, '_identity_epochs', None)
+                    registry = getattr(host, 'registry', None)
+                    if epochs is not None and not isinstance(epochs, dict):
+                        return False
+                    before = (epochs or {}).get(sid, 0)
+                    record = registry.get(sid)
+                    if (type(record) is not dict or tuple(record.get(key) for key in keys) != binding
+                            or before != identity_epoch):
+                        return False
+                    fresh, _names, generations = self._read_reception_bindings()
+                    record_after = registry.get(sid)
+                    return (fresh.get(scope) == self._shop_source_bindings.get(scope)
+                            and (sid, user_id) in fresh.get(scope, ())
+                            and (sid, identity_epoch) in generations.get(scope, ())
+                            and type(record_after) is dict
+                            and tuple(record_after.get(key) for key in keys) == binding
+                            and getattr(host, 'registry', None) is registry
+                            and getattr(host, '_identity_epochs', None) is epochs
+                            and sid not in getattr(host, '_deleting_sessions', ())
+                            and (getattr(host, '_identity_epochs', None) or {}).get(sid, 0) == identity_epoch
+                            and guard_valid())
+                except Exception:
+                    return False
+
+            if not owned_target():
+                report('目标店铺绑定已变化或无法核验，请刷新后重新选择；草稿仍保留。')
+                return False
+            matches = [i for i in range(self.shop_combo.count()) if self.shop_combo.itemData(i) == scope]
+            if (len(matches) != 1 or scope not in self._shop_sources
+                    or not self.shop_combo.model().item(matches[0]).isEnabled() or not guard_valid()):
+                report('目标店铺不在可用来源中，请刷新后重新选择；草稿仍保留。')
+                return False
+            index = matches[0]
+            old_index = self.shop_combo.currentIndex()
+            selection_epoch = self._shop_selection_epoch + (index != old_index)
+            self.shop_combo.setCurrentIndex(index)
+            if (index == old_index and self._loaded_scope == scope and self._timing_load_failed
+                    and guard_valid()):
+                # A previous failed read displayed defaults, not an editable
+                # draft. Retry without capturing those defaults as a draft;
+                # existing per-shop drafts and unconfirmed writes remain.
+                self.load_timing(capture_current=False)
+            target_selected = self._current_shop() == scope and self._shop_selection_epoch == selection_epoch
+            if (not target_selected or self._loaded_scope != scope or self._timing_load_failed or not owned_target()
+                    or self._shop_selection_epoch != selection_epoch or self._current_shop() != scope):
+                if (target_selected and self._current_shop() == scope
+                        and self._shop_selection_epoch == selection_epoch):
+                    # Do not allow this stale selection to save until sources
+                    # have been read again; preserve all drafts and warnings.
+                    self._shop_source_failed = True
+                    self._shop_navigation_unresolved = True
+                    self._set_shop_source_status('目标店铺或配置读取未确认，请返回接待页重新打开本店兜底设置；草稿仍保留。')
+                    self._update_save_availability()
+                return False
+            self._shop_navigation_unresolved = False
+            return True
+        except (RuntimeError, AttributeError, TypeError, ValueError):
+            report('目标店铺选择失败，请刷新后重新选择；草稿仍保留。')
+            return False
+        finally:
+            self._shop_navigation_in_progress = False
+            if not sip.isdeleted(self):
+                self._update_save_availability()
+
+    def _update_shop_identity_hint(self):
+        """Expose the exact selected scope without changing the selection."""
+        label = self.shop_combo.currentText()
+        scope = self._current_shop()
+        description = f"{label}\n店铺 ID：{scope[1]}" if scope is not None else (label or "未选择店铺")
+        self.shop_combo.setToolTip(_literal_tooltip(description))
+        self.shop_combo.setAccessibleDescription(description)
+
     def _shop_changed(self):
         self._shop_selection_epoch += 1
+        if (not getattr(self, '_shop_navigation_in_progress', False)
+                and not self._shop_source_failed):
+            self._shop_navigation_unresolved = False
         self._capture_timing_draft()
-        self.shop_combo.setToolTip(self.shop_combo.currentText())
+        self._update_shop_identity_hint()
         if not self._shop_source_failed:
             self._set_shop_source_status("")
         self.load_timing()
@@ -642,11 +812,11 @@ class ReceptionPacingUI(QFrame):
         self._update_save_availability()
         return True
 
-    def load_timing(self, discard=False):
+    def load_timing(self, discard=False, *, capture_current=True):
         shop = self._current_shop()
         context = (self._shop_selection_epoch, self._shop_source_epoch, self._loaded_scope,
                    self.risk_check.isChecked(), self.risk_words.toPlainText(), self._timing_values()) if discard else None
-        if not discard and shop == self._loaded_scope:
+        if not discard and shop == self._loaded_scope and capture_current:
             self._capture_timing_draft()
         self._timing_load_epoch += 1
         epoch = self._timing_load_epoch
@@ -719,17 +889,22 @@ class ReceptionPacingUI(QFrame):
 
     def _update_save_availability(self):
         timing_available = (not self._shop_source_failed and self._current_shop() in self._shop_sources)
-        failed = (self._handoff_load_failed or self._handoff_conflict or self._handoff_unverified
+        failed = (getattr(self, '_shop_navigation_unresolved', False)
+                  or self._handoff_load_failed or self._handoff_conflict or self._handoff_unverified
                   or self._current_shop() in self._timing_unverified
                   or (timing_available and (self._timing_load_failed or self._timing_conflict
                                              or self._current_shop() in self._timing_binding_conflicts
                                              or self._current_shop() in self._timing_unverified)))
-        self.save_button.setEnabled(not failed and not self._shop_refresh_active and not self._save_in_flight)
+        self.save_button.setEnabled(not failed and not self._shop_refresh_active and not self._save_in_flight
+                                    and not getattr(self, '_shop_navigation_in_progress', False)
+                                    and getattr(self, '_shop_route_token', None) is None)
         self.save_button.setText("保存设置" if timing_available else "仅保存高风险设置")
         # With no loaded shop these fields would be unscoped; allowing edits
         # would silently discard them when the first source is selected.
         editing_scope = self._current_shop()
-        timing_editable = editing_scope is not None and editing_scope == self._loaded_scope
+        timing_editable = (editing_scope is not None and editing_scope == self._loaded_scope
+                           and not getattr(self, '_shop_navigation_in_progress', False)
+                           and getattr(self, '_shop_route_token', None) is None)
         for control in (self.enabled_check, self.human_wait, self.first_delay, self.followup_delay,
                         self.fallback_check, self.fallback_seconds, self.fallback_text):
             control.setEnabled(timing_editable)
@@ -737,7 +912,9 @@ class ReceptionPacingUI(QFrame):
 
     # ---- saving ----------------------------------------------------------
     def save(self):
-        if self._save_in_flight:
+        if (self._save_in_flight or getattr(self, '_shop_navigation_in_progress', False)
+                or getattr(self, '_shop_navigation_unresolved', False)
+                or getattr(self, '_shop_route_token', None) is not None):
             return False
         self._save_in_flight = True
         try:

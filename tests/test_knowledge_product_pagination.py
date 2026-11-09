@@ -18,7 +18,8 @@ from ui.Knowledge_ui import KnowledgeUI
 def product(number, shop=1):
     return Row(id=shop * 1000 + number, shop_id=shop, goods_id=number,
                goods_name=f'同名商品 {number:03d}', extracted_content='有内容' if number % 2 else '',
-               price='¥29', last_extracted_at=None, thumb_url=None)
+               price='¥29', price_min=None, price_max=None, sold_quantity=None,
+               specifications=None, created_at=None, updated_at=None, last_extracted_at=None, thumb_url=None)
 
 
 class ProductPaginationTests(unittest.TestCase):

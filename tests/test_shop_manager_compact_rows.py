@@ -138,7 +138,7 @@ class ShopManagerCompactRowsTests(unittest.TestCase):
             self.registry.bind_verified_identity(sid, {'success': True, 'platform': 'pinduoduo',
                                                        'shop_id': 'new-shop', 'user_id': 'new-user'})
             return QMessageBox.StandardButton.Yes
-        with patch('ui.reception_shop_manager.QMessageBox.question', side_effect=confirm):
+        with patch('ui.reception_shop_manager._confirm_delete', side_effect=confirm):
             button.click()
         self.host.delete_session.assert_not_called()
 

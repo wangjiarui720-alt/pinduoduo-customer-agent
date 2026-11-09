@@ -43,13 +43,14 @@ class DouyinShopAvatarController(DouyinAvatarProbe):
         if not starting and type(raw) is dict and raw.get('status') == 'READY':
             self._assert_ui()
             item.reading = False
-            valid = (self._current(item) and self.clock() < item.deadline
+            envelope_valid = (self._current(item) and self.clock() < item.deadline
                      and set(raw) == {'schema_version', 'nonce', 'document_epoch', 'status', 'reason', 'logo_url'}
                      and type(raw.get('schema_version')) is int and raw['schema_version'] == 1
                      and raw.get('nonce') == item.nonce and raw.get('document_epoch') == item.document_epoch
-                     and bool(item.document_epoch) and raw.get('reason') == 'DY_AVATAR_OFFICIAL_VERIFIED'
-                     and valid_douyin_logo_url(raw.get('logo_url')))
-            if not valid:
+                     and bool(item.document_epoch) and raw.get('reason') == 'DY_AVATAR_OFFICIAL_VERIFIED')
+            if not envelope_valid or not valid_douyin_logo_url(raw.get('logo_url')):
+                if envelope_valid:
+                    self._preserve_success_for_invalid_logo(item)
                 self._finish(item)
                 self.status.emit('rejected')
                 return

@@ -1,6 +1,7 @@
 """Red/green tests through real PlatformBrowser and NativeReceptionUI entry points.
 Only fake Qt browser/profile/transport/registry. No real user data or platform.
 """
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -114,7 +115,9 @@ class ActualSpaRouteGuard(unittest.TestCase):
 
     def test_actual_spa_route_loss_preserves_unknown_send_guard(self):
         t=self.t
-        t.controller._unverified_dispatches[t.sid]={'synthetic-unknown'}
+        # dispatch-guard entries are dicts keyed by reservation_id with a
+        # marked_at timestamp (TTL pruning); a fresh entry must survive.
+        t.controller._unverified_dispatches[t.sid]={'synthetic-unknown': time.time()}
         before=t.ui._identity_epochs[t.sid]
         self.navigate('https://im.jinritemai.com/pc_seller_v2/main/task-order/pigeon')
         self.assertGreater(t.ui._identity_epochs[t.sid],before)

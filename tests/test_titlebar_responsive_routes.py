@@ -53,7 +53,7 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
     def check_geometry(self, width):
         items = ([self.bar._brand_widget] +
                  [button for button in self.bar.shortcut_buttons.values() if not button.isHidden()] +
-                 [self.bar.more_button] +
+                 ([] if self.bar.more_button.isHidden() else [self.bar.more_button]) +
                  ([] if self.bar._user_widget.isHidden() else [self.bar._user_widget]) +
                  [self.bar.minBtn, self.bar.maxBtn, self.bar.closeBtn])
         previous = None
@@ -116,7 +116,10 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
         self.assertTrue(self.bar.more_menu.isVisible())
         self.resize(1280)
         self.assertFalse(self.bar.more_menu.isVisible())
-        self.assertTrue(self.bar.more_button.hasFocus())
+        focused_shortcut = QApplication.focusWidget()
+        self.assertIn(focused_shortcut, self.bar.shortcut_buttons.values())
+        self.assertFalse(focused_shortcut.isHidden())
+        self.assertTrue(focused_shortcut.isEnabled())
         self.assertNotIn('AI配置（定位当前店铺）', self.menu_texts())
         self.assertEqual(len(self.menu_texts()), len(self.entries))
         self.bar.more_menu.popup(QPoint(0, 0))

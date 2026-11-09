@@ -19,7 +19,8 @@ class ProductSceneIdentityTests(unittest.TestCase):
         self.new = [Row(id=1, shop_name='new', channel_id=1, shop_id='new-platform')]
         self.service.get_all_shops.return_value = self.old
         self.product = Row(id=7, shop_id=1, goods_id=123, goods_name='name', extracted_content='old',
-                           price='', last_extracted_at=None)
+                           price='', price_min=None, price_max=None, sold_quantity=None, thumb_url=None,
+                           specifications=None, created_at=None, updated_at=None, last_extracted_at=None)
         self.service.get_product_by_goods_id.return_value = self.product
         self.service.list_products_by_shop.return_value = [self.product]
         self.service.get_all_tags.return_value = []
@@ -129,6 +130,81 @@ class ProductSceneIdentityTests(unittest.TestCase):
         self.service.get_all_shops.return_value = self.old
         with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
             self.page._delete_product_identity(1, 123, 7)
+        self.service.delete_product.assert_not_called()
+
+    def test_delete_confirmation_rejects_same_id_product_changes(self):
+        original = dict(vars(self.product))
+        for field, value in (('goods_name', '更新名称'), ('extracted_content', '更新内容'),
+                             ('price', '29'), ('price_min', 1), ('price_max', 2),
+                             ('sold_quantity', 3), ('thumb_url', 'new-image'),
+                             ('specifications', 'updated specs'), ('created_at', 'replacement'),
+                             ('updated_at', 'updated'), ('last_extracted_at', 'extracted')):
+            with self.subTest(field=field):
+                self.product = Row(**original)
+                self.service.get_product_by_goods_id.return_value = self.product
+                self.service.delete_product.reset_mock()
+                def confirm(*_args, **_kwargs):
+                    setattr(self.product, field, value)
+                    return QMessageBox.StandardButton.Yes
+                with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
+                    self.page._delete_product_identity(1, 123, 7)
+                self.service.delete_product.assert_not_called()
+                self.assertIn('已变化', self.page._show_message.call_args.args[1])
+
+    def test_delete_confirmation_rejects_partial_read_or_shop_epoch_change(self):
+        original = dict(vars(self.product))
+        for outcome in ('partial', 'shop_epoch'):
+            with self.subTest(outcome=outcome):
+                self.product = Row(**original)
+                self.service.get_product_by_goods_id.return_value = self.product
+                self.service.delete_product.reset_mock()
+                def confirm(*_args, **_kwargs):
+                    if outcome == 'partial':
+                        del self.product.specifications
+                    else:
+                        self.page._shop_view_epoch += 1
+                    return QMessageBox.StandardButton.Yes
+                with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
+                    self.page._delete_product_identity(1, 123, 7)
+                self.service.delete_product.assert_not_called()
+
+    def test_delete_rechecks_product_after_final_reentrant_identity_read(self):
+        armed = []
+        checks = []
+        original_identity = self.page._verified_shop_identity
+        def identity(shop_id):
+            value = original_identity(shop_id)
+            if armed:
+                checks.append(True)
+                if len(checks) == 3:
+                    self.product.price = '身份核验期间更新'
+            return value
+        def confirm(*_args, **_kwargs):
+            armed.append(True)
+            return QMessageBox.StandardButton.Yes
+        with patch.object(self.page, '_verified_shop_identity', side_effect=identity), \
+             patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
+            self.page._delete_product_identity(1, 123, 7)
+        self.assertEqual(len(checks), 3)
+        self.service.delete_product.assert_not_called()
+
+    def test_delete_rechecks_shop_epoch_after_snapshot_property_read(self):
+        armed = []
+        page = self.page
+        class ReentrantProduct(Row):
+            def __getattribute__(self, name):
+                if name == 'price' and armed:
+                    armed.clear()
+                    page._shop_view_epoch += 1
+                return super().__getattribute__(name)
+        self.product = ReentrantProduct(**vars(self.product))
+        self.service.get_product_by_goods_id.return_value = self.product
+        def confirm(*_args, **_kwargs):
+            armed.append(True)
+            return QMessageBox.StandardButton.Yes
+        with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=confirm):
+            self.page._delete_product_identity(1, 123, 7)
+        self.assertFalse(armed)
         self.service.delete_product.assert_not_called()
 
     def test_clear_and_delete_write_errors_are_reported_without_retry(self):

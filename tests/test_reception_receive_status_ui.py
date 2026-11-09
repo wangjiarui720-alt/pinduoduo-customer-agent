@@ -129,6 +129,8 @@ class Integration(unittest.TestCase):
         self.assertIn('接收结果待核验', self.ui.auto_status_label.text())
         self.assertEqual(self.card_text(self.sid), '接收待核验')
         self.assertIn('接收结果待核验', self.row_text(self.sid))
+        self.assertIn('提示消失不代表消息完整', self.row_text(self.sid))
+        self.assertNotIn('仅保留至本次软件关闭', self.row_text(self.sid))
         self.assertNotIn('接收结果待核验', self.row_text(self.other))
         self.assertNotEqual(self.card_text(self.other), '接收待核验')
         self.assert_preserved()

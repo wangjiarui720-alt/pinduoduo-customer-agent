@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtWidgets import QApplication, QPushButton
 from core.embedded_sessions import EmbeddedSessionRegistry
 from tests.test_native_reception import FakeBrowser
@@ -89,7 +90,8 @@ class ShopCardFleetBlockerTests(unittest.TestCase):
                 self.assertIn(detail, label.full_text)
                 self.assertIn(detail, item.data(Qt.ItemDataRole.AccessibleTextRole))
                 self.assertEqual(card.findChild(QPushButton, "receptionCardState").text(), state)
-                self.assertEqual(item.toolTip(), item.data(Qt.ItemDataRole.AccessibleTextRole))
+                document = QTextDocument(); document.setHtml(item.toolTip())
+                self.assertEqual(document.toPlainText(), item.data(Qt.ItemDataRole.AccessibleTextRole))
                 for width in (180, 320):
                     card.resize(width, 80)
                     self.app.processEvents()

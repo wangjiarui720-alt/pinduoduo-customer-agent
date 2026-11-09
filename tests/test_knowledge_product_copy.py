@@ -119,7 +119,10 @@ class ProductIdCopyTests(unittest.TestCase):
                 self.app.processEvents()
                 cell = self.page.product_table.cellWidget(0, 1)
                 label = cell.findChild(QLabel, 'compact-product-id')
-                self.assertEqual(label.toolTip(), '123456789123456789')
+                from PyQt6.QtGui import QTextDocument
+                document = QTextDocument()
+                document.setHtml(label.toolTip())
+                self.assertEqual(document.toPlainText(), '123456789123456789')
                 self.assertEqual(label.accessibleName(), '123456789123456789')
                 if width == 1400:
                     self.assertEqual(label.text(), '123456789123456789')

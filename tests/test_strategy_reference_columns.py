@@ -6,6 +6,7 @@ from unittest.mock import Mock
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtWidgets import QApplication, QPushButton
+from PyQt6.QtGui import QTextDocument
 from ui.reception_strategy_overview import ReceptionStrategyOverview
 
 
@@ -41,7 +42,9 @@ class StrategyReferenceColumnTests(unittest.TestCase):
         self.assertEqual(table.horizontalScrollBar().maximum(), 0)
         self.assertEqual(table.item(1, 0).data(Qt.ItemDataRole.UserRole), 'second')
         self.assertEqual(table.item(0, 3).data(Qt.ItemDataRole.UserRole), '尺码参考。\n请告知您的身高体重。')
-        self.assertIn('尺码参考。\n请告知您的身高体重。', table.item(0, 3).toolTip())
+        document = QTextDocument()
+        document.setHtml(table.item(0, 3).toolTip())
+        self.assertIn('尺码参考。\n请告知您的身高体重。', document.toPlainText())
 
     def test_narrow_combines_identity_and_actions_and_preserves_selection_on_resize(self):
         table = self.view.table

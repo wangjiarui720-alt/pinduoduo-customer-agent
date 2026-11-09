@@ -56,8 +56,10 @@ class ShopManagerLoginStatusTests(unittest.TestCase):
         item = self.ui.table.item(0, 6)
         self.assertIn("当前账号已核验", item.text())
         self.assertEqual(item.foreground().color().alpha(), 0)
-        self.assertEqual(box.toolTip(), item.text())
+        self.assertTrue(box.toolTip().startswith(item.text() + '\n'))
+        self.assertIn('不代表平台客服在线或自动接待正在运行', box.toolTip())
         self.assertEqual(box.accessibleName(), item.text())
+        self.assertIn('不代表平台客服在线或自动接待正在运行', box.accessibleDescription())
         self.assertEqual(self.registry.path.read_bytes(), self.before)
         self.host.fleet.set_enabled.assert_not_called()
 
@@ -73,6 +75,44 @@ class ShopManagerLoginStatusTests(unittest.TestCase):
         self.host.account_states[self.sid] = "mismatch"
         self.ui.refresh_sessions()
         self.assertEqual(self.displayed()[0], "账号不匹配")
+
+    def test_login_header_and_compact_account_explain_scope(self):
+        header = self.ui.table.horizontalHeaderItem(6)
+        self.assertEqual(header.text(), '登录状态')
+        self.assertIn('不代表平台客服在线或自动接待正在运行', header.toolTip())
+        self.ui.resize(480, 450)
+        self.ui.show()
+        self.app.processEvents()
+        account = self.ui.table.cellWidget(0, 1)._compact_panel.findChild(QLabel, 'compact-shop-account')
+        self.assertEqual(account.text(), '账号：已登录')
+        self.assertIn('不代表平台客服在线或自动接待正在运行', account.toolTip())
+        self.assertIn('不代表平台客服在线或自动接待正在运行', account.accessibleDescription())
+        self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole), self.sid)
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+        self.host.fleet.set_enabled.assert_not_called()
+
+    def test_pending_filter_keeps_existing_scope_and_explains_unknown(self):
+        other = self.registry.create('douyin', 'Synthetic second')
+        self.before = self.registry.path.read_bytes()
+        self.host._session_flags.side_effect = lambda session: {
+            'verified': session['session_id'] == self.sid,
+            'pending': session['session_id'] != self.sid,
+            'duty': False,
+        }
+        pending_index = self.ui.status_filter.findData('pending')
+        self.assertEqual(self.ui.status_filter.itemText(pending_index), '未通过核验')
+        for attr in (self.ui.status_filter.toolTip(), self.ui.status_filter.accessibleDescription(),
+                     self.ui.status_filter.itemData(pending_index, Qt.ItemDataRole.ToolTipRole)):
+            self.assertIn('未登录、待核验和账号不匹配', attr)
+            self.assertIn('不代表已退出平台', attr)
+        self.ui.status_filter.setCurrentIndex(pending_index)
+        self.assertEqual(self.ui.table.rowCount(), 1)
+        self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole), other['session_id'])
+        self.assertEqual(self.ui.status_filter.currentData(), 'pending')
+        self.ui.select_all_check.click()
+        self.assertEqual(self.ui._checked_sessions, {other['session_id']})
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+        self.host.fleet.set_enabled.assert_not_called()
 
     def test_status_updates_preserve_selected_shop_and_do_not_trust_partial_backend(self):
         self.host.account_states[self.sid] = "unverified"
@@ -93,6 +133,27 @@ class ShopManagerLoginStatusTests(unittest.TestCase):
         self.ui.refresh_sessions()
         self.assertEqual(self.displayed()[0], "账号不匹配")
         self.assertIn("账号不匹配", self.ui.table.item(0, 6).text())
+
+    def test_account_mismatch_does_not_claim_pause_without_receipt(self):
+        self.host.account_states[self.sid] = "mismatch"
+        self.host._fleet_store_text = lambda state: {
+            "STOP_UNVERIFIED": "接待停止结果待核验",
+            "PAUSED": "本店接待已暂停",
+            "RUNNING": "自动接待运行中",
+        }[state["phase"]]
+        session = self.registry.get(self.sid)
+        for phase, expected in (("STOP_UNVERIFIED", "接待停止结果待核验"),
+                                ("PAUSED", "本店接待已暂停"),
+                                ("RUNNING", "自动接待运行中")):
+            with self.subTest(phase=phase):
+                self.host.fleet.store_metadata.return_value = {
+                    "phase": phase, "ready": phase == "RUNNING", "enabled": phase == "RUNNING"}
+                row = self.ui._row(session)
+                self.assertIn("账号不匹配", row[7])
+                self.assertNotIn("已暂停", row[7])
+                self.assertEqual(row[4], expected)
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+        self.host.fleet.set_enabled.assert_not_called()
 
     def test_mismatch_status_is_fully_visible_at_narrow_and_wide_widths(self):
         self.host.account_states[self.sid] = "mismatch"

@@ -54,7 +54,7 @@ class AddShopKeyboardTests(unittest.TestCase):
                                Qt.KeyboardModifier.NoModifier, "", True, 1)
             QApplication.sendEvent(self.button, repeat)
             create.assert_not_called()
-            self.assertEqual(self.button.accessibleName(), "添加抖音店铺")
+            self.assertEqual(self.button.accessibleName(), "添加抖音店铺，已配置接收路径，接待状态需核验")
             self.assertTrue(self.button.hasFocus())
             # Space retains the native button behavior and an uncertain outcome
             # locks subsequent Enter or mouse submissions in the same attempt.

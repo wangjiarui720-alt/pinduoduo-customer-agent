@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 from ui.Knowledge_ui import KnowledgeUI, ProductActionIconButton
@@ -47,7 +48,9 @@ class ProductActionVisualTests(unittest.TestCase):
         for button, expected in zip(actions, ('查看商品详情：同名商品（商品 ID：p102）',
                                                '删除商品知识：同名商品（商品 ID：p102）')):
             self.assertEqual(button.accessibleName(), expected)
-            self.assertEqual(button.toolTip(), expected)
+            document = QTextDocument()
+            document.setHtml(button.toolTip())
+            self.assertEqual(document.toPlainText(), expected)
             self.assertFalse(button._product_icon.isNull())
             self.assertEqual((button.width(), button.height()), (40, 32))
         with patch.object(self.page, '_view_product_identity') as view, \

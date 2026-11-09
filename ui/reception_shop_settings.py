@@ -993,7 +993,8 @@ class ReceptionShopSettingsUI(QFrame):
         self._update_enabled()
         if sip.isdeleted(self):
             return True
-        self.status_label.setText(f"偏好已复制至 {target[0]} / {target[1]}；目标店铺事实、身份、登录资料和开关保持不变。"
+        self.status_label.setText(f"偏好已复制至 {target[0]} / {target[1]}；目标店铺事实、身份和登录资料保留；"
+                                  "将按配置更新流程请求暂停目标店接待，请核对各店接待状态。"
                                   + ("目标店铺的新草稿已保留，请核对并复制草稿后重读配置。" if target_has_new_draft else ""))
         self.changed.emit(*target)
         return True

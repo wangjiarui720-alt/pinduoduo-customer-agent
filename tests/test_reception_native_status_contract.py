@@ -41,7 +41,7 @@ class NativeReceptionStatusContractTests(unittest.TestCase):
     def assert_unknown(self, state):
         text = _status_text(state)
         self.assertIn("待核验", text)
-        self.assertIn("不重复发送", text)
+        self.assertIn("核对平台，避免重复发送", text)
         self.assertNotIn("可开启", text)
         self.assertNotIn("运行中", text)
 

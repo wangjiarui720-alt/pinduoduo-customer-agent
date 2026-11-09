@@ -199,7 +199,7 @@ class ReceptionStoreWiringTests(unittest.TestCase):
         self.bundle.controller.uncertain = True
         self.ui._restore_auto_controls()
         self.assertIn("待核验", self.ui.auto_status_label.text())
-        self.assertIn("不重发", self.ui.auto_status_label.text())
+        self.assertIn("核对平台，避免重复发送", self.ui.auto_status_label.text())
         self.assertNotIn("再开启", self.ui.auto_status_label.text())
         self.assertFalse(self.ui.auto_reply_button.isEnabled())
 
@@ -257,7 +257,7 @@ class ReceptionStoreWiringTests(unittest.TestCase):
         self.assertNotIn("超时", self.ui.auto_status_label.text())
         self.bundle.controller.uncertain = True
         self.ui._restore_auto_controls()
-        self.assertIn("不重发", self.ui.auto_status_label.text())
+        self.assertIn("核对平台，避免重复发送", self.ui.auto_status_label.text())
         self.assertNotIn("接待页面已变化", self.ui.auto_status_label.text())
 
 

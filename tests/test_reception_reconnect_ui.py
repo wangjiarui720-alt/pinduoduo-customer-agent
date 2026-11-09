@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QApplication, QWidget, QPushButton
+from PyQt6.QtWidgets import QApplication, QWidget, QPushButton, QMessageBox
 
 from core.embedded_sessions import EmbeddedSessionRegistry
 from ui.native_reception import NativeReceptionUI
@@ -215,6 +215,53 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         self.assertEqual(self.registry.get(self.sid)["shop_id"], "shared-raw-shop")
         self.assert_surface_preserved()
 
+    def test_identity_mismatch_does_not_claim_an_unconfirmed_stop(self):
+        self.ui._identity_probe_enabled = True
+        page = SimpleNamespace(runJavaScript=lambda *_args: None)
+        self.page.view = SimpleNamespace(page=lambda: page)
+
+        def uncertain_pause(ids):
+            self.calls.append(("pause", list(ids)))
+            self.fleet.rows[self.sid].update(phase="STOP_UNVERIFIED", enabled=True, ready=False)
+            return {"phase": "STOP_UNVERIFIED"}
+
+        self.fleet.pause = Mock(side_effect=uncertain_pause)
+        self.ui._set_auto_enabled = Mock(return_value=False)
+        with patch("core.reception_dom.build_account_identity_script", return_value="readonly"), \
+             patch("core.reception_dom.normalize_account_identity", return_value={"verified": True,
+                   "shop_id": "another-official-shop", "user_id": "another-operator"}), \
+             patch("ui.reception_native_input.run_owned_page_script",
+                   side_effect=lambda _page, _script, callback, **_kw: callback({})):
+            self.ui._probe_account_identity(self.sid, self.page)
+        self.fleet.pause.assert_called_once_with([self.sid])
+        self.ui._set_auto_enabled.assert_called_once_with(self.sid, False)
+        self.assertEqual(self.ui.account_states[self.sid], "mismatch")
+        self.assertIn("自动回复状态待核验", self.ui.status.text())
+        self.assertIn("检查接待状态", self.ui.status.text())
+        self.assertNotIn("已暂停", self.ui.status.text())
+        self.assertEqual(self.registry.get(self.sid)["shop_id"], "shared-raw-shop")
+        self.assert_surface_preserved()
+
+    def test_identity_mismatch_without_controller_does_not_claim_stop_requested(self):
+        self.ui._identity_probe_enabled = True
+        self.ui.fleet = None
+        self.ui.auto_controller = None
+        page = SimpleNamespace(runJavaScript=lambda *_args: None)
+        self.page.view = SimpleNamespace(page=lambda: page)
+        self.ui._set_auto_enabled = Mock()
+        with patch("core.reception_dom.build_account_identity_script", return_value="readonly"), \
+             patch("core.reception_dom.normalize_account_identity", return_value={"verified": True,
+                   "shop_id": "another-official-shop", "user_id": "another-operator"}), \
+             patch("ui.reception_native_input.run_owned_page_script",
+                   side_effect=lambda _page, _script, callback, **_kw: callback({})):
+            self.ui._probe_account_identity(self.sid, self.page)
+        self.ui._set_auto_enabled.assert_not_called()
+        self.assertEqual(self.ui.account_states[self.sid], "mismatch")
+        self.assertIn("自动回复状态待核验", self.ui.status.text())
+        self.assertNotIn("已暂停", self.ui.status.text())
+        self.assertNotIn("已请求暂停", self.ui.status.text())
+        self.assert_surface_preserved()
+
     def test_login_revokes_intent_before_browser_navigation(self):
         self.fleet.reconnect(self.sid)
         self.page.login.side_effect = lambda: self.calls.append(("login", self.sid))
@@ -233,7 +280,8 @@ class ReconnectNativeIntentTests(unittest.TestCase):
     def test_delete_revokes_intent_before_actions_without_selecting_another_shop(self):
         self.fleet.reconnect(self.sid)
         self.ui._shop_actions = SimpleNamespace(delete=lambda sid: self.calls.append(("delete", sid)))
-        self.ui.delete_shop()
+        with patch('ui.native_reception._confirm_shop_delete', return_value=QMessageBox.StandardButton.Yes):
+            self.ui.delete_shop()
         self.assertEqual(self.calls, [("pause", [self.sid]), ("delete", self.sid)])
         self.assertFalse(self.fleet.desired(self.sid))
         self.assert_surface_preserved()
@@ -291,8 +339,9 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         self.controller.has_unverified_dispatch.return_value = True
         self.ui._restore_auto_controls()
         self.assertIn("结果待核验", self.ui.auto_status_label.text())
-        self.assertIn("不重发", self.ui.auto_status_label.text())
+        self.assertIn("核对平台，避免重复发送", self.ui.auto_status_label.text())
         self.assertNotIn("等待平台回执", self.ui.auto_status_label.text())
+        self.assertNotIn("暂停后续接待", self.ui.auto_status_label.text())
         self.assertTrue(self.ui.auto_reply_button.isEnabled())
         self.assertEqual(self.calls, [])
         self.assertTrue(self.fleet.rows[self.sid]["stop_unverified"])

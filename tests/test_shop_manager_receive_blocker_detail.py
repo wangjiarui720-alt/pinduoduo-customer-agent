@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtWidgets import QApplication
 
 from core.embedded_sessions import EmbeddedSessionRegistry
@@ -78,7 +79,9 @@ class ManagerReceiveBlockerDetailTests(unittest.TestCase):
 
     def status(self, name):
         item = self.ui.table.item(self.row(name), 3)
-        self.assertEqual(item.toolTip(), item.text())
+        rendered = QTextDocument()
+        rendered.setHtml(item.toolTip())
+        self.assertEqual(rendered.toPlainText(), item.text())
         switch = self.ui.table.cellWidget(self.row(name), 3).findChild(ReceptionSwitch)
         self.assertEqual(switch.toolTip(), item.text())
         return item.text()
@@ -93,7 +96,7 @@ class ManagerReceiveBlockerDetailTests(unittest.TestCase):
         text = self.status("stop")
         self.assertIn("接收结果待核验", text)
         self.assertIn("停止状态待核验", text)
-        self.assertIn("不重复发送", text)
+        self.assertIn("核对平台，避免重复发送", text)
         text = self.status("guard")
         self.assertIn("接收结果待核验", text)
         self.assertIn("发送保护状态暂不可读取", text)
@@ -107,7 +110,7 @@ class ManagerReceiveBlockerDetailTests(unittest.TestCase):
                 text = self.status("inflight")
                 self.assertIn("接收结果待核验", text)
                 self.assertIn("消息处理", text)
-                self.assertIn("不重复发送", text)
+                self.assertIn("核对平台，避免重复发送", text)
                 self.assertNotIn("已获平台确认", text)
 
     def test_pending_receipt_retains_stronger_no_resend_warning(self):
@@ -117,7 +120,7 @@ class ManagerReceiveBlockerDetailTests(unittest.TestCase):
         self.assertIn("接收结果待核验", text)
         self.assertIn("等待平台回执", text)
         self.assertIn("尚未确认送达", text)
-        self.assertIn("不重复发送", text)
+        self.assertIn("核对平台，避免重复发送", text)
         self.assertNotIn("已获平台确认", text)
 
     def test_stale_enabled_snapshot_does_not_hide_delivery_blocker(self):
@@ -208,7 +211,7 @@ class ManagerReceiveBlockerDetailTests(unittest.TestCase):
                 text = self.status("paused")
                 self.assertIn("接收结果待核验", text)
                 self.assertIn(expected, text)
-                self.assertIn("不重复发送", text)
+                self.assertIn("核对平台，避免重复发送", text)
                 for key in extra:
                     state.pop(key)
 

@@ -141,6 +141,46 @@ class ShopCardSetupTests(unittest.TestCase):
         self.assertIsNone(getattr(self.host, "_embedded_shop_setup", None))
         self.assert_untouched()
 
+    def test_unverified_shop_setup_explains_failure_without_switching_or_writing(self):
+        unverified = self.registry.create("douyin", "未核验店铺")
+        self.before = self.registry.path.read_bytes()
+        self.host.refresh_sessions()
+        self.app.processEvents()
+        self.host.status.setText("原接待状态")
+        self.trigger(self.menu(unverified["session_id"]))
+        self.assertIs(self.window.stackedWidget.currentWidget(), self.host)
+        self.assertIsNone(getattr(self.host, "_embedded_shop_setup", None))
+        self.assertIn("基础设置未打开", self.host.status.text())
+        self.assertIn("核验", self.host.status.text())
+        self.assert_untouched()
+
+    def test_rejected_setup_never_overwrites_status_after_scope_changes(self):
+        unverified = self.registry.create("douyin", "未核验店铺")
+        self.before = self.registry.path.read_bytes()
+        binding = self.host._shop_card_binding(self.registry.get(unverified["session_id"]))
+        self.host.status.setText("较新的接待状态")
+
+        def navigate_during_guard():
+            self.window._navigation_sequence += 1
+            return True
+
+        for guard in (lambda: False, navigate_during_guard):
+            with self.subTest(guard=guard):
+                self.assertFalse(self.window._open_shop_setup_request(
+                    self.host, (unverified["session_id"], binding, guard, lambda: True)))
+                self.assertEqual(self.host.status.text(), "较新的接待状态")
+                self.assertIs(self.window.stackedWidget.currentWidget(), self.host)
+        self.assert_untouched()
+
+    def test_stale_setup_request_does_not_overwrite_newer_settings_page_status(self):
+        binding = self.host._shop_card_binding(self.registry.get(self.b["session_id"]))
+        self.window.switchTo(self.view)
+        self.view.status_label.setText("新页面的状态")
+        self.assertFalse(self.window._open_shop_setup_request(
+            self.host, (self.b["session_id"], binding, lambda: False, lambda: True)))
+        self.assertEqual(self.view.status_label.text(), "新页面的状态")
+        self.assert_untouched()
+
     def test_account_replacement_during_wizard_cannot_save_or_copy(self):
         menu = self.menu(self.b["session_id"])
         results = []

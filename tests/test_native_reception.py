@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from PyQt6.QtCore import Qt, QPoint, pyqtSignal, QCoreApplication, QEvent, QElapsedTimer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QWidget, QPlainTextEdit, QPushButton
+from PyQt6.QtWidgets import QApplication, QWidget, QLabel, QPlainTextEdit, QPushButton
 from core.embedded_sessions import EmbeddedSessionRegistry
 from ui.native_reception import NativeReceptionUI, ReceptionDraftWorker
 
@@ -81,6 +81,19 @@ class NativeReceptionTests(unittest.TestCase):
         self.app.processEvents()
         self.folder.cleanup()
 
+    def test_risk_review_tooltip_does_not_claim_delivery_or_available_actions(self):
+        tooltip = self.ui.risk_review_button.toolTip()
+        self.assertIn("发送状态", tooltip)
+        self.assertIn("未确认", tooltip)
+        self.assertIn("核对平台", tooltip)
+        self.assertIn("操作暂不可用", tooltip)
+        self.assertNotIn("回复已先发出", tooltip)
+
+    def test_page_probe_initial_tooltip_states_verification_limit(self):
+        tooltip = self.ui.page_probe_button.toolTip()
+        for word in ("只读", "不证明", "实时消息接收", "发送", "送达", "实际验收"):
+            self.assertIn(word, tooltip)
+
     def test_add_shop_cancel_keeps_registry_and_active_page(self):
         from PyQt6.QtWidgets import QDialog
         self.ui.open_session(self.a["session_id"])
@@ -105,6 +118,60 @@ class NativeReceptionTests(unittest.TestCase):
         self.assertEqual(self.ui.search.text(), "")
         self.ui.open_session(self.a["session_id"])
         self.assertEqual(self.ui.draft_text.toPlainText(), "原店未发送草稿")
+
+    def test_pending_label_describes_verification_without_changing_filter(self):
+        self.ui.open_session(self.a['session_id'])
+        self.ui.draft_text.setPlainText('当前店草稿')
+        page = self.ui.pages.currentWidget()
+        pending_index = next(i for i in range(self.ui.session_filter.count())
+                             if self.ui.session_filter.tabData(i) == 'pending')
+        with patch.object(self.ui, '_session_flags', side_effect=lambda session: {
+                'all': True, 'duty': False,
+                'verified': session['session_id'] == self.a['session_id'],
+                'pending': session['session_id'] != self.a['session_id'],
+                'observing': False, 'login_required': False, '_status_read_failed': False}):
+            self.ui.session_filter.setCurrentIndex(pending_index)
+            self.ui.refresh_sessions()
+            self.assertEqual(self.ui.session_filter.tabText(pending_index), '未通过核验 1')
+            self.assertIn('未登录、待核验和账号不匹配', self.ui.session_filter.tabToolTip(pending_index))
+            self.assertIn('不代表已退出平台', self.ui.session_filter.tabToolTip(pending_index))
+            ids = [self.ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole)
+                   for i in range(self.ui.shop_list.count())]
+            self.assertIn(self.b['session_id'], ids)
+            self.assertNotIn(self.a['session_id'], ids)
+            self.assertEqual(self.ui.current_session_id, self.a['session_id'])
+            self.assertIs(self.ui.pages.currentWidget(), page)
+            self.assertEqual(self.ui.draft_text.toPlainText(), '当前店草稿')
+
+    def test_pending_flag_includes_unverified_and_mismatch_across_platforms(self):
+        for session in (self.a, self.b):
+            sid, platform = session['session_id'], session['platform']
+            self.registry.bind_verified_identity(sid, {'success': True, 'platform': platform,
+                'shop_id': 'shop-' + platform, 'user_id': 'operator-' + platform})
+            self.ui.open_session(sid)
+            self.ui.browsers[sid].current_route_kind = 'chat_url'
+            current = self.registry.get(sid)
+            for state, expected in (('mismatch', True), ('unverified', True), ('verified', False)):
+                self.ui.account_states[sid] = state
+                flags = self.ui._session_flags(current)
+                self.assertEqual(flags['pending'], expected, (platform, state))
+                self.assertEqual(flags['verified'], not expected, (platform, state))
+
+    def test_failed_status_refresh_does_not_turn_unknown_into_empty_pending(self):
+        self.ui.open_session(self.a['session_id'])
+        self.ui.draft_text.setPlainText('当前店草稿')
+        page = self.ui.pages.currentWidget()
+        pending_index = next(i for i in range(self.ui.session_filter.count())
+                             if self.ui.session_filter.tabData(i) == 'pending')
+        self.ui.session_filter.setCurrentIndex(pending_index)
+        with patch.object(self.ui, '_session_flags', return_value={
+                'all': True, 'duty': False, 'verified': False, 'pending': True,
+                'observing': False, 'login_required': False, '_status_read_failed': True}):
+            self.ui.refresh_sessions()
+        self.assertTrue(self.ui._shop_list_read_failed)
+        self.assertEqual(self.ui.current_session_id, self.a['session_id'])
+        self.assertIs(self.ui.pages.currentWidget(), page)
+        self.assertEqual(self.ui.draft_text.toPlainText(), '当前店草稿')
 
     def test_platform_heading_cannot_open_a_null_shop(self):
         heading = next(self.ui.shop_list.item(i) for i in range(self.ui.shop_list.count())
@@ -290,6 +357,20 @@ class NativeReceptionTests(unittest.TestCase):
             fleet.start.reset_mock()
             tools = host._shop_tools_action.defaultWidget()
             controls = (host.fleet_check_button, host.fleet_start_button, host.fleet_pause_button)
+            start_help, pause_help = host.fleet_start_button.toolTip(), host.fleet_pause_button.toolTip()
+            for help_text in (start_help, pause_help):
+                self.assertIn("不受当前筛选限制", help_text)
+                self.assertIn("逐店核验", help_text)
+            self.assertIn("所有已添加的本地店铺", start_help)
+            self.assertIn("JVE 仅提供建议", start_help)
+            self.assertIn("已打开页面的接待控制器", pause_help)
+            host.open_session(self.a["session_id"])
+            page = host.pages.currentWidget()
+            host.search.setText("筛选到不同店铺")
+            self.assertEqual(host.current_session_id, self.a["session_id"])
+            self.assertIs(host.pages.currentWidget(), page)
+            host._update_shop_context_warning()
+            self.assertEqual(host.fleet_pause_button.toolTip(), pause_help)
             for control in controls:
                 self.assertTrue(tools.isAncestorOf(control))
                 self.assertFalse(control.isWindow())
@@ -314,6 +395,14 @@ class NativeReceptionTests(unittest.TestCase):
             fleet.preflight.assert_called_once_with()
             fleet.start.assert_called_once_with()
             fleet.pause.assert_called_once_with()
+            self.assertEqual(host.current_session_id, self.a["session_id"])
+            self.assertIs(host.pages.currentWidget(), page)
+            with patch.dict(os.environ, {"VUTIDE_DOUYIN_PILOT_ONLY": "1"}):
+                host._refresh_pilot_controls()
+                self.assertFalse(host.fleet_start_button.isEnabled())
+                self.assertIn("全部接待不可用", host.fleet_start_button.toolTip())
+                self.assertIn("拼多多未开放", host.fleet_start_button.toolTip())
+                self.assertEqual(host.fleet_pause_button.toolTip(), pause_help)
             host.shop_tools_menu.hide()
             host.hide()
             self.app.processEvents()
@@ -388,7 +477,8 @@ class NativeReceptionTests(unittest.TestCase):
                     self.assertIs(host._fleet_start_timer.parent(), host)
                     host._fleet_start_timer.start(40)
                     manager = SimpleNamespace(native_reception=host,
-                        _available=lambda: True, refresh_sessions=Mock())
+                        _available=lambda: True, _host_available=lambda: True,
+                        _read_failed=False, refresh_sessions=Mock())
                     if action == "tools_pause":
                         host.fleet_pause_button.click()
                     elif action == "manager_pause":
@@ -471,6 +561,12 @@ class NativeReceptionTests(unittest.TestCase):
             dialog.resize(440, 480)
             dialog.show()
             self.app.processEvents()
+            self.assertIn("最近留存草稿", dialog.windowTitle())
+            labels = [label.text() for label in dialog.findChildren(QLabel)]
+            self.assertIn("客户问题（可能不是当前买家）", labels)
+            self.assertIn("回复草稿（不代表已发送或送达）", labels)
+            for label in dialog.findChildren(QLabel):
+                self.assertGreaterEqual(label.height(), label.sizeHint().height())
             for name, original in (("autoCandidateSource", source),
                                    ("autoCandidateReply", reply),
                                    ("autoCandidateSummary", summary)):
@@ -485,13 +581,37 @@ class NativeReceptionTests(unittest.TestCase):
             dialog.close()
             dialog.deleteLater()
 
+    def test_auto_candidate_button_review_uses_selected_shop_and_explains_scope(self):
+        aid, bid = self.a["session_id"], self.b["session_id"]
+        self.ui.open_session(aid)
+        self.ui._auto_draft_ready(aid, "买家 A 问题", "A 的草稿", "A 的建议")
+        self.ui._auto_draft_ready(bid, "买家 B 问题", "B 的草稿", "B 的建议")
+        self.assertEqual(self.ui.auto_review_button.text(), "查看本店最近草稿")
+        self.assertIn("不一定属于当前买家", self.ui.auto_review_button.toolTip())
+        self.assertIn("不代表已发送或送达", self.ui.auto_review_button.toolTip())
+        fake_dialog = Mock()
+        with patch.object(self.ui, "_build_auto_candidate_dialog", return_value=fake_dialog) as build, \
+                patch.object(self.ui.auto_controller.transport, "send") as send:
+            self.ui._show_auto_candidate()
+            build.assert_called_once_with("买家 A 问题", "A 的草稿", "A 的建议")
+            fake_dialog.exec.assert_called_once()
+            build.reset_mock()
+            self.ui.open_session(bid)
+            self.ui._show_auto_candidate()
+            build.assert_called_once_with("买家 B 问题", "B 的草稿", "B 的建议")
+            fake_dialog.exec.assert_called_once()
+            send.assert_not_called()
+
     def test_auto_candidate_copy_buttons_keep_draft_and_jve_contents_separate_without_dispatch(self):
         reply = "只复制这条草稿\n<b>保持纯文本</b>"
         summary = "JVE 未允许发送：请核对事实"
+        self.ui.open_session(self.a["session_id"])
         clipboard = self.app.clipboard()
         previous = clipboard.text()
         dialog = self.ui._build_auto_candidate_dialog("客户原文", reply, summary)
         try:
+            dialog.show()
+            self.app.processEvents()
             with patch.object(self.ui.auto_controller.transport, "send") as send, \
                     patch.object(self.ui.auto_controller, "_start_worker") as worker, \
                     patch.object(self.ui.auto_controller, "set_enabled") as enable:
@@ -506,6 +626,51 @@ class NativeReceptionTests(unittest.TestCase):
             clipboard.setText(previous)
             dialog.close()
             dialog.deleteLater()
+
+    def test_auto_candidate_copy_is_invalid_after_scope_changes(self):
+        aid, bid = self.a["session_id"], self.b["session_id"]
+        clipboard = self.app.clipboard()
+        previous = clipboard.text()
+        try:
+            for mutation in ("switch", "return", "deleting", "disposed", "binding", "dialog_closed"):
+                with self.subTest(mutation=mutation):
+                    self.ui.open_session(aid)
+                    dialog = self.ui._build_auto_candidate_dialog("A 问题", "A 草稿", "A 建议")
+                    try:
+                        dialog.show()
+                        self.app.processEvents()
+                        clipboard.setText("sentinel")
+                        if mutation in ("switch", "return"):
+                            self.ui.open_session(bid)
+                            if mutation == "return":
+                                self.ui.open_session(aid)
+                        elif mutation == "deleting":
+                            self.ui._deleting_sessions.add(aid)
+                        elif mutation == "disposed":
+                            self.ui._disposed = True
+                        elif mutation == "binding":
+                            current = self.ui._reception_status_binding(aid)
+                            replacement = (current[0], "other-platform") + current[2:]
+                            binding_patch = patch.object(self.ui, "_reception_status_binding", return_value=replacement)
+                            binding_patch.start()
+                        else:
+                            dialog.close()
+                        dialog.findChild(QPushButton, "autoCandidateCopyReply").click()
+                        self.assertEqual(clipboard.text(), "sentinel")
+                        self.assertFalse(dialog.findChild(QPushButton, "autoCandidateCopyReply").isEnabled())
+                        self.assertFalse(dialog.findChild(QPushButton, "autoCandidateCopySummary").isEnabled())
+                        warning = dialog.findChild(QLabel, "autoCandidateScopeWarning")
+                        self.assertFalse(warning.isHidden())
+                        self.assertIn("店铺选择或绑定状态已变化", warning.text())
+                    finally:
+                        if mutation == "binding":
+                            binding_patch.stop()
+                        self.ui._deleting_sessions.discard(aid)
+                        self.ui._disposed = False
+                        dialog.close()
+                        dialog.deleteLater()
+        finally:
+            clipboard.setText(previous)
 
     def test_pdd_without_adapter_disables_auto_but_preserves_manual_jve(self):
         self.ui.auto_controller.profile_provider = lambda session: {}
@@ -597,6 +762,10 @@ class NativeReceptionTests(unittest.TestCase):
             self.ui._restore_auto_controls()
             self.assertTrue(self.ui.auto_reply_button.isEnabled())
             self.assertEqual(self.ui.auto_reply_button.text(), "重试本店接待")
+            tip = self.ui.auto_reply_button.toolTip()
+            self.assertIn("发送结果尚未确认时", tip)
+            self.assertIn("核对平台后再操作", tip)
+            self.assertNotIn("不会重发结果待核验的消息", tip)
             self.ui.auto_reply_button.click()
             fleet.set_enabled.assert_called_once_with(sid, True)
             # Clicking only requests the original coordinator. It cannot

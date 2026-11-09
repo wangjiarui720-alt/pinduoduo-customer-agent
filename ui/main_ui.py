@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer, QEvent, QRectF
 from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget, QAbstractScrollArea, QPushButton, QScrollArea, QButtonGroup
 from PyQt6.QtGui import QFont, QIcon, QPixmap, QPainter, QLinearGradient, QColor
@@ -156,7 +157,7 @@ class VutideTitleBar(FluentTitleBar):
         logo.setFixedHeight(36)
         pm = QPixmap(str(Path(__file__).resolve().parents[1] / "icon" / "vutide_brand_long.png"))
         self._brand_logo_pixmaps = {height: pm.scaledToHeight(height, Qt.TransformationMode.SmoothTransformation)
-                                    for height in (24, 36)}
+                                    for height in (12, 14, 16, 24, 36)}
         logo.setPixmap(self._brand_logo_pixmaps[36])
         brand_layout.addWidget(logo)
         # Qt on Windows may report the Python executable's version here;
@@ -224,6 +225,9 @@ class VutideTitleBar(FluentTitleBar):
                 font-weight: 600;
             }
         """
+        self._shortcut_button_style = button_style
+        self._shortcut_compact_style = button_style.replace("padding: 6px 16px;", "padding: 6px 4px;")
+        self._shortcuts_compact = None
         for key, text in (("settings", "通用设置"), ("ai_management", "AI配置"), ("help", "使用说明书"), ("contact", "联系客服")):
             button = QPushButton(text, shortcuts)
             button.setObjectName("shell-shortcut-" + key)
@@ -241,6 +245,10 @@ class VutideTitleBar(FluentTitleBar):
             self.shortcut_buttons[key] = button
             self._shortcut_labels[key] = text
         self.more_button = DropDownPushButton("更多功能", shortcuts)
+        self._titlebar_font_timer = QTimer(self)
+        self._titlebar_font_timer.setSingleShot(True)
+        self._titlebar_font_timer.timeout.connect(self._layout_for_current_width)
+        self.more_button.installEventFilter(self)
         self.more_button.setObjectName("shell-more-tools")
         self.more_button.setAccessibleName("更多功能")
         self.more_button.show()  # Retain access to the integrated product modules.
@@ -254,14 +262,14 @@ class VutideTitleBar(FluentTitleBar):
         self.more_menu.view.installEventFilter(self)
         self.more_button.setMenu(self.more_menu)
         self.more_actions = {}
-        # The overflow button is intentionally kept out of the layout: the
-        # product no longer shows "更多功能" on the title bar, but the menu,
-        # width math and QR anchoring still reference the hidden object.
+        # Show the existing overflow menu only when the window is too narrow.
+        shortcut_layout.addWidget(self.more_button)
         self.more_button.hide()
         self.hBoxLayout.insertWidget(1, shortcuts, 0, Qt.AlignmentFlag.AlignVCenter)
         # With the overflow button gone, push the shortcut row right so the
         # header breathes instead of hugging the brand block.
         self.hBoxLayout.insertSpacing(1, 32)
+        self._brand_gap = self.hBoxLayout.itemAt(1)
 
         # Right side: user profile (OneDesk style)
         user_widget = QWidget(self)
@@ -273,6 +281,7 @@ class VutideTitleBar(FluentTitleBar):
         user_layout.setContentsMargins(0, 0, 16, 0)
         user_layout.setSpacing(8)
         user_avatar = QLabel(user_widget)
+        self._user_avatar = user_avatar
         user_avatar.setFixedSize(32, 32)
         user_avatar.setStyleSheet("""
             background: #E8F0FF; border-radius: 16px;
@@ -284,25 +293,78 @@ class VutideTitleBar(FluentTitleBar):
         user_name = QLabel("本地工作台", user_widget)
         self._user_name = user_name
         user_name.setObjectName("shell-user-label")
+        self._user_status_raw = "本地工作台"
+        self._refreshing_user_status = False
+        user_name.installEventFilter(self)
         user_name.setStyleSheet("color: #333333; font-size: 14px; background: transparent;")
         user_layout.addWidget(user_avatar)
         user_layout.addWidget(user_name)
-        self.hBoxLayout.insertWidget(2, user_widget, 0, Qt.AlignmentFlag.AlignVCenter)
+        # Keep the account block after the shortcut group, as in the reference
+        # workspace; resolve the index so the spacer remains independent.
+        self.hBoxLayout.insertWidget(self.hBoxLayout.indexOf(shortcuts) + 1,
+                                     user_widget, 0, Qt.AlignmentFlag.AlignVCenter)
 
-    def set_user_status(self, text):
-        """Membership panel label (quota snapshot summary or 本地模式)."""
-        try:
-            self._user_name.setText(str(text))
-            self._user_widget.setToolTip("会员额度状态：" + str(text))
-        except Exception:
-            pass
+        self._apply_shell_style()
 
+    def _apply_shell_style(self):
         self.setStyleSheet("""
             VutideTitleBar#main-shell-titlebar { background: #FFFFFF; border-bottom: 1px solid #E2E7EF; }
             QWidget#main-shell-brand { background: transparent; }
             QWidget#main-shell-brand QLabel { color: #173353; background: transparent; }
             QWidget#main-shell-user { background: transparent; }
         """)
+
+    def set_user_status(self, text):
+        """Membership panel label (quota snapshot summary or 本地模式)."""
+        try:
+            self._user_status_raw = str(text)
+            self._user_widget.setToolTip("会员额度状态：" + self._user_status_raw)
+            self._user_widget.setAccessibleName("账户状态：" + self._user_status_raw)
+            self._update_user_status_display()
+        except Exception:
+            pass
+
+    def _update_user_status_display(self):
+        """Elide only when needed; expose the complete unchanged status."""
+        if (getattr(self, '_refreshing_user_status', False)
+                or any(not hasattr(self, name) for name in
+                       ('_user_name', '_user_avatar', '_user_widget', '_brand_gap', '_shortcuts_widget'))):
+            return
+        self._refreshing_user_status = True
+        try:
+            label = self._user_name
+            raw = getattr(self, '_user_status_raw', '本地工作台')
+            # Reserve the real controls, brand and shortcut size hints before
+            # allocating the remaining width to account status. This keeps
+            # the full value accessible without covering actionable controls.
+            outer = self.hBoxLayout.contentsMargins()
+            user_layout = self._user_widget.layout()
+            user_margins = user_layout.contentsMargins()
+            fixed_user = (self._user_avatar.width() + user_layout.spacing()
+                          + user_margins.left() + user_margins.right())
+            controls = self.hBoxLayout.itemAt(self.hBoxLayout.count() - 1)
+            controls_width = controls.minimumSize().width() if controls is not None else 138
+            reserved = (max(20, outer.left()) + outer.right()
+                        + self._brand_widget.minimumSizeHint().width()
+                        + self._brand_gap.sizeHint().width()
+                        + 3 * max(20, self.hBoxLayout.spacing()) + fixed_user
+                        + self._shortcuts_widget.sizeHint().width() + controls_width)
+            cap = max(24, self.width() - reserved)
+            metrics = label.fontMetrics()
+            shown = metrics.elidedText(raw, Qt.TextElideMode.ElideRight, cap) if metrics.horizontalAdvance(raw) > cap else raw
+            target = min(cap, max(1, metrics.horizontalAdvance(shown)))
+            if label.minimumWidth() != target:
+                label.setMinimumWidth(0)
+                label.setMaximumWidth(cap)
+                label.setMinimumWidth(target)
+            elif label.maximumWidth() != cap:
+                label.setMaximumWidth(cap)
+            if label.text() != shown:
+                label.setText(shown)
+            label.setAccessibleName(raw)
+            label.setToolTip('完整账户状态：' + raw)
+        finally:
+            self._refreshing_user_status = False
 
     def set_menu_entries(self, entries):
         if self.more_menu.isVisible():
@@ -382,6 +444,21 @@ class VutideTitleBar(FluentTitleBar):
         self.more_button.setAccessibleName(description)
 
     def eventFilter(self, watched, event):
+        if (watched is getattr(self, 'more_button', None)
+                and event.type() == QEvent.Type.FontChange
+                and hasattr(self, '_titlebar_font_timer')):
+            self._titlebar_font_timer.start(0)
+        if (event.type() == QEvent.Type.FontChange
+                and watched in getattr(self, 'shortcut_buttons', {}).values()):
+            if self._shortcuts_compact:
+                minimum = watched.fontMetrics().horizontalAdvance(watched.text()) + 12
+                if watched.minimumWidth() != minimum:
+                    watched.setMinimumWidth(minimum)
+            self._shortcuts_widget.layout().invalidate()
+            self._update_user_status_display()
+        if (watched is getattr(self, '_user_name', None)
+                and event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange)):
+            self._update_user_status_display()
         if watched is getattr(self, "more_menu", None) and event.type() == QEvent.Type.Hide:
             QTimer.singleShot(0, self._sync_overflow_actions)
         if (watched is getattr(getattr(self, "more_menu", None), "view", None)
@@ -405,6 +482,12 @@ class VutideTitleBar(FluentTitleBar):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._layout_titlebar(event.size().width())
+
+    def _layout_for_current_width(self):
+        self._layout_titlebar(self.width())
+
+    def _layout_titlebar(self, width):
         if not hasattr(self, "more_button") or not hasattr(self, "_user_widget"):
             return
         # Keep window controls and the real product identity visible. Reduce
@@ -414,42 +497,84 @@ class VutideTitleBar(FluentTitleBar):
         controls_width = controls.minimumSize().width() if controls is not None else 138
         # At exceptionally narrow window sizes preserve the logo, window
         # controls and navigation before the decorative metadata labels.
-        self._version_label.setVisible(event.size().width() >= 700)
-        self._status_badge.setVisible(event.size().width() >= 700)
-        self._user_name.setVisible(event.size().width() >= 580)
-        self._user_widget.setVisible(event.size().width() >= 500)
-        logo_height = 24 if event.size().width() < 480 else 36
+        narrow = width < 1100
+        self._version_label.setVisible(not narrow)
+        self._status_badge.setVisible(not narrow)
+        if self._shortcuts_compact != narrow:
+            self._shortcuts_compact = narrow
+            self._shortcuts_widget.layout().setSpacing(4 if narrow else 8)
+            for button in self.shortcut_buttons.values():
+                button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 12 if narrow else 88)
+                button.setStyleSheet(self._shortcut_compact_style if narrow else self._shortcut_button_style)
+        self._user_name.setVisible(True)
+        self._user_widget.setVisible(True)
+        more_min = max(72, self.more_button.fontMetrics().horizontalAdvance("更多") + 24)
+        logo_height = ((12 if more_min > 82 else 14 if more_min > 72 else 16)
+                       if width < 500 else (24 if narrow else 36))
         if self._brand_logo.height() != logo_height:
             self._brand_logo.setFixedHeight(logo_height)
             self._brand_logo.setPixmap(self._brand_logo_pixmaps[logo_height])
         self._brand_widget.layout().invalidate()
         self._user_widget.layout().invalidate()
+        self._update_user_status_display()
         brand_width = self._brand_widget.minimumSizeHint().width()
-        user_width = self._user_widget.minimumSizeHint().width() if not self._user_widget.isHidden() else 0
+        user_layout = self._user_widget.layout()
+        user_margins = user_layout.contentsMargins()
+        user_width = (self._user_avatar.width() + user_layout.spacing()
+                      + user_margins.left() + user_margins.right() + 24)
+        self.more_button.setText("更多" if width < 500 else "更多功能")
+        self.more_button.setMinimumWidth(more_min if width < 500 else 104)
+        self.more_button.setMaximumWidth(more_min if width < 500 else 16777215)
         more_width = max(self.more_button.minimumWidth(), self.more_button.sizeHint().width())
+        more_width = min(more_width, self.more_button.maximumWidth())
         wide_fixed = 20 + 20 * 4 + brand_width + user_width + controls_width
-        compact = event.size().width() < wide_fixed + more_width
-        margin, spacing = (12, 8) if compact else (20, 20)
+        compact = width < wide_fixed + more_width
+        margin, spacing = (1, 1) if width < 500 else ((12, 8) if compact else (20, 20))
         self.hBoxLayout.setContentsMargins(margin, 0, 0, 0)
         self.hBoxLayout.setSpacing(spacing)
-        # The overflow entry is hidden from the title bar, so there is no way
-        # back to a button moved into its menu: keep every shortcut visible
-        # instead of overflowing, accepting a denser narrow-width header.
-        visible = set(self.shortcut_buttons)
+        self._brand_gap.changeSize(0 if compact else 32, 0)
+        self.hBoxLayout.invalidate()
+        # Preserve account and window controls; overflow rightmost routes only.
+        buttons = list(self.shortcut_buttons.items())
+        shortcut_gap = self._shortcuts_widget.layout().spacing()
+        fixed = (margin + self.hBoxLayout.contentsMargins().right()
+                 + brand_width + user_width + controls_width
+                 + self._brand_gap.sizeHint().width() + spacing * 3 + 8)
+        available = max(0, width - fixed)
+        widths = [max(button.minimumWidth(), button.sizeHint().width())
+                  for _, button in buttons]
+        total = sum(widths) + max(0, len(widths) - 1) * shortcut_gap
+        visible_count = len(buttons)
+        if total > available:
+            visible_count = 0
+            for n in range(len(buttons)):
+                required = sum(widths[:n + 1]) + (n + 1) * shortcut_gap + more_width
+                if required > available:
+                    break
+                visible_count = n + 1
+        visible = {key for key, _ in buttons[:visible_count]}
+        overflowing = visible_count < len(buttons)
         if self.more_menu.isVisible() and any(
-            (key in visible) == button.isHidden()
-            for key, button in self.shortcut_buttons.items()
+            (key in visible) == button.isHidden() for key, button in buttons
         ):
-            # RoundMenu owns a QListWidget; editing its rows while open can
-            # leave stale items. Close it before moving shortcut entries.
             self.more_menu.close()
-            self.more_button.setFocus(Qt.FocusReason.OtherFocusReason)
-        for key, button in self.shortcut_buttons.items():
-            show = key in visible
-            if not show and not button.isHidden() and button.hasFocus():
-                self.more_button.setFocus(Qt.FocusReason.OtherFocusReason)
-            button.setVisible(show)
+        focused_hidden = any(button.hasFocus() and key not in visible for key, button in buttons)
+        more_focused = self.more_button.hasFocus()
+        self.more_button.setVisible(overflowing)
+        for key, button in buttons:
+            button.setVisible(key in visible)
         self._sync_overflow_actions()
+        if focused_hidden and overflowing:
+            self.more_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        elif more_focused and not overflowing:
+            target = next((button for _, button in reversed(buttons)
+                           if button.isVisibleTo(self) and button.isEnabled()), self.minBtn)
+            target.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._update_user_status_display()
+        # Apply the new narrow-width allocation before the next paint; leaving
+        # it pending can momentarily squeeze the fixed-size window controls.
+        self.hBoxLayout.activate()
+        self.buttonLayout.activate()
 
     def set_active_section(self, section):
         """Reflect the selected page without emitting clicks or changing routes."""
@@ -504,6 +629,8 @@ class MainWindow(FluentWindow):
             QMessageBox QPushButton { background: #2C87F2; color: white; border: none; padding: 6px 16px; border-radius: 4px; min-width: 60px; }
             QMessageBox QPushButton:hover { background: #1A75E0; }
         """)
+        # Fluent's window/theme setup may replace the title-bar stylesheet.
+        self.titleBar._apply_shell_style()
         self.logger = get_logger("MainWindow")
         self.logger.info(f"  基础属性初始化: {time.perf_counter()-t:.2f}s")
 
@@ -728,7 +855,7 @@ class MainWindow(FluentWindow):
             (self.reception_strategy_editor_view, "sliders", "回复策略", "按店铺与关键词匹配的回复规则"),
             (self.reception_shop_settings_view, "chat", "AI配置", "按已核验店铺配置 AI 回复要求与事实"),
             (self.auto_reply_policy_view, "sliders", "回复范围", "全局自动回复范围"),
-            (self.reception_pacing_view, "sliders", "回复节奏", "高风险转人工、等待延时与未答超时兜底"),
+            (self.reception_pacing_view, "sliders", "回复节奏", "高风险复核、等待延时与未答超时兜底"),
             (self.knowledge_view, "book", "知识库", "知识库"),
             (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
             (self.reception_help_view, "book", "使用说明", "使用说明书：店铺接入与日常接待"),
@@ -769,12 +896,12 @@ class MainWindow(FluentWindow):
         # shared theme or the native platform page rendered inside reception.
         navigation.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         navigation.setStyleSheet("""
-            NavigationInterface { background: #FFFFFF; border: none; }
-            NavigationInterface NavigationPanel { background: #FFFFFF; border: none; border-right: 1px solid #F0F0F0; }
+            NavigationInterface { background: #F2F4F8; border: none; }
+            NavigationInterface NavigationPanel { background: #F2F4F8; border: none; border-right: 1px solid #F0F0F0; }
         """)
         panel.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         panel.setStyleSheet("""
-            NavigationPanel { background: #FFFFFF; border: none; border-right: 1px solid #F0F0F0; }
+            NavigationPanel { background: #F2F4F8; border: none; border-right: 1px solid #F0F0F0; }
             QScrollArea, QScrollArea QWidget { background: transparent; border: none; }
         """)
         self.stackedWidget.setObjectName("main-shell-pages")
@@ -975,8 +1102,24 @@ class MainWindow(FluentWindow):
 
         def failed():
             # Do not write an old target's error into a subsequently opened page.
-            if self.stackedWidget.currentWidget() is view:
-                view.status_label.setText("指定店铺状态未能核对，基础设置未打开；请重新选择店铺。")
+            # A rejected request can remain on reception, for example when
+            # the target has not yet been verified. Both this notice and the
+            # settings notice belong only to the still-current source menu.
+            try:
+                source_guard = request[2] if isinstance(request, tuple) and len(request) == 4 else None
+                sequence = getattr(self, "_navigation_sequence", 0)
+                page = self.stackedWidget.currentWidget()
+                if (page in (view, reception) and callable(source_guard) and source_guard() is True
+                        and not sip.isdeleted(page) and self.stackedWidget.currentWidget() is page
+                        and getattr(self, "_navigation_sequence", 0) == sequence
+                        and source_guard() is True and self.stackedWidget.currentWidget() is page
+                        and getattr(self, "_navigation_sequence", 0) == sequence):
+                    if page is view:
+                        view.status_label.setText("指定店铺状态未能核对，基础设置未打开；请重新选择店铺。")
+                    else:
+                        reception.status.setText("基础设置未打开：目标店铺身份或状态未能核验，请先核对登录信息。")
+            except Exception:
+                pass
             return False
 
         try:
@@ -1088,17 +1231,99 @@ class MainWindow(FluentWindow):
                 view.status_label.setText("基础设置操作结果未确认；请核对店铺配置。")
             return False
 
+    def _open_shop_fallback_request(self, reception, request):
+        """Open one verified shop's existing pacing editor without saving."""
+        view = getattr(self, 'reception_pacing_view', None)
+        if (reception is None or view is None or not isinstance(request, tuple) or len(request) != 4):
+            return False
+        sid, binding, identity_epoch, source_guard = request
+        if (not isinstance(binding, tuple) or len(binding) != 11 or binding[0] != sid
+                or binding[6] is not True or not callable(source_guard)):
+            return False
+        scope = (binding[1], binding[8])
+        sequence = [getattr(self, '_navigation_sequence', 0)]
+        token = None
+        selected_epoch = None
+
+        def current():
+            try:
+                return (not getattr(self, '_closing', False) and not sip.isdeleted(view)
+                        and not sip.isdeleted(reception)
+                        and self._navigation_sequence == sequence[0]
+                        and source_guard() is True and self._navigation_sequence == sequence[0])
+            except Exception:
+                return False
+
+        def invalidate_if_owned():
+            if selected_epoch is not None and not sip.isdeleted(view):
+                view.invalidate_shop_navigation(scope, selected_epoch)
+
+        def report_source_failure():
+            try:
+                if (not sip.isdeleted(reception) and source_guard() is True
+                        and self.stackedWidget.currentWidget() is reception):
+                    reception.status.setText('本店兜底设置未打开，请核对店铺身份与来源后重试；草稿仍保留。')
+            except Exception:
+                pass
+
+        try:
+            if not current():
+                return False
+            token = view.begin_shop_navigation()
+            if token is None or not current():
+                report_source_failure()
+                return False
+            if not view.select_verified_shop(sid, binding, identity_epoch, current):
+                report_source_failure()
+                return False
+            selected_epoch = view._shop_selection_epoch
+            if not current() or view._current_shop() != scope:
+                invalidate_if_owned()
+                return False
+            sequence[0] += 1
+            self.switchTo(view)
+            if (not current() or self.stackedWidget.currentWidget() is not view
+                    or view._shop_selection_epoch != selected_epoch or view._current_shop() != scope):
+                invalidate_if_owned()
+                return False
+            # showEvent may refresh the store list and can synchronously
+            # change the binding. Revalidate before exposing a save action.
+            if not view.select_verified_shop(sid, binding, identity_epoch, current):
+                invalidate_if_owned()
+                return False
+            selected_epoch = view._shop_selection_epoch
+            if (not current() or self.stackedWidget.currentWidget() is not view
+                    or view._current_shop() != scope):
+                invalidate_if_owned()
+                return False
+            view.settings_scroll.ensureWidgetVisible(view.fallback_scope_note)
+            if (not current() or self.stackedWidget.currentWidget() is not view
+                    or view._shop_selection_epoch != selected_epoch or view._current_shop() != scope):
+                invalidate_if_owned()
+                return False
+            return True
+        except Exception:
+            invalidate_if_owned()
+            return False
+        finally:
+            if token is not None and not sip.isdeleted(view):
+                view.end_shop_navigation(token)
+
     def open_tool(self, tool: str):
         """Shared entry for header shortcuts and the native JVE tool panel."""
         reception = getattr(self, "native_reception_view", None)
         explicit_manager_sid = getattr(reception, "management_session_id", "")
         setup_request = getattr(reception, "_pending_shop_setup_request", None)
+        fallback_request = getattr(reception, "_pending_shop_fallback_request", None)
         if reception is not None:
             # Consume even if routing fails or a different shortcut is used.
             reception.management_session_id = ""
             reception._pending_shop_setup_request = None
+            reception._pending_shop_fallback_request = None
         if tool == "shop_setup":
             return self._open_shop_setup_request(reception, setup_request)
+        if tool == "shop_fallback":
+            return self._open_shop_fallback_request(reception, fallback_request)
         if tool == "contact":
             self.showQRCode()
             return True

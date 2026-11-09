@@ -89,6 +89,28 @@ class PddStatusTextTests(unittest.TestCase):
             self.assertNotIn("已回复", result)
             self.assertNotIn("已通过", result)
 
+    def test_failed_submission_is_visible_but_does_not_claim_delivery_or_retry(self):
+        reply = {"last_reply_phase": "SEND_FAILED", "last_reply_reason": "SUBMISSION_FAILED",
+                 "in_flight": False}
+        result = text(self.running, reply)
+        self.assertIn("上一轮发送结果异常", result)
+        self.assertIn("核对平台会话", result)
+        self.assertIn("人工跟进", result)
+        for forbidden in ("已获平台", "买家已收到", "自动重试"):
+            self.assertNotIn(forbidden, result)
+        uncertain = text(self.running, dict(reply, last_reply_phase="SEND_UNVERIFIED"))
+        self.assertIn("待核验", uncertain)
+        self.assertNotIn("上一轮发送结果异常", uncertain)
+        busy = text(self.running, dict(reply, in_flight=True))
+        self.assertIn("消息处理中", busy)
+        self.assertNotIn("上一轮发送结果异常", busy)
+        stopped = text(dict(self.running, phase="PAUSED", enabled=False, ready=False), reply)
+        self.assertNotIn("消息监听运行", stopped)
+        later = text(self.running, {"last_reply_phase": "CONFIRMED",
+                                    "last_reply_reason": "SERVER_HISTORY_CONFIRMED"})
+        self.assertIn("已获平台历史确认", later)
+        self.assertNotIn("上一轮发送结果异常", later)
+
     def test_pending_recheck_failure_is_distinct_from_jve_rejection(self):
         result = text(self.running, dict(self.held, last_reply_reason="PENDING_FRESH_PROOF_UNVERIFIED"))
         self.assertIn("待回复状态暂未核实", result)
@@ -109,7 +131,7 @@ class PddStatusTextTests(unittest.TestCase):
                        {"reason": "DELIVERY_UNVERIFIED"}, {"preflight_reason": "STOP_UNVERIFIED"}):
             result = text(dict(self.running, **change), dict(self.held, in_flight=True))
             self.assertIn("待核验", result)
-            self.assertIn("不重复发送", result)
+            self.assertIn("核对平台，避免重复发送", result)
             self.assertNotIn("草稿", result)
             self.assertNotIn("正在发送", result)
 
@@ -124,7 +146,7 @@ class PddStatusTextTests(unittest.TestCase):
         # Generic in_flight starts during focus, before any send is proven.
         self.assertIn("消息处理中", result)
         self.assertIn("未确认", result)
-        self.assertIn("不重复发送", result)
+        self.assertIn("核对平台，避免重复发送", result)
         self.assertNotIn("正在发送", result)
         self.assertNotIn("核对平台回执", result)
         self.assertNotIn("已获平台", result)
@@ -133,7 +155,8 @@ class PddStatusTextTests(unittest.TestCase):
         result = text(dict(self.running, enabled=False, ready=False, phase="STOPPING"),
                       dict(self.held, in_flight=True))
         self.assertIn("仍在核对", result)
-        self.assertIn("后续接待已暂停", result)
+        self.assertIn("后续接待未启用", result)
+        self.assertNotIn("已暂停", result)
         self.assertNotIn("监听运行", result)
 
     def test_stale_previous_hold_does_not_override_explicit_stop_or_preflight(self):
@@ -244,9 +267,11 @@ class PddControlsContractTests(unittest.TestCase):
         self.restore()
         result = self.fake.auto_status_label.text
         self.assertIn("当前 JVE 仅提供建议", result)
-        self.assertIn("待回复候选 3", result)
+        self.assertIn("单页候选缓存 3", result)
+        self.assertIn("非全店待回复", result)
         self.assertNotIn("已获平台", result)
-        self.assertIn("官方待回复", self.fake.auto_reply_button.tooltip)
+        self.assertIn("逐页核对平台待回复", self.fake.auto_reply_button.tooltip)
+        self.assertIn("不代表全部待回复", self.fake.auto_reply_button.tooltip)
 
     def test_pending_read_is_not_presented_as_a_send(self):
         self.reply.update(last_reply_phase="RUNNING", last_reply_reason="READY", draft_available=False)
@@ -259,28 +284,46 @@ class PddControlsContractTests(unittest.TestCase):
             self.assertNotIn("已获平台", result)
 
     def test_excluded_candidates_are_not_presented_as_waiting_to_send(self):
-        self.reply["pending_replies"] = {"phase": "READY", "candidate_count": 3,
+        self.reply["pending_replies"] = {"phase": "WAIT", "candidate_count": 3,
             "reason": "PDD_PENDING_RUNTIME_NO_ELIGIBLE"}
         self.restore()
-        self.assertIn("3 条候选未入队", self.fake.auto_status_label.text)
-        self.assertNotIn("待回复候选", self.fake.auto_status_label.text)
+        self.assertIn("单页候选缓存 3", self.fake.auto_status_label.text)
+        self.assertIn("本轮无可入队候选", self.fake.auto_status_label.text)
+        self.reply["pending_replies"]["reason"] = "PDD_PENDING_RUNTIME_ELIGIBILITY_REJECTED"
+        self.restore()
+        self.assertIn("最近一次筛选未入队", self.fake.auto_status_label.text)
+        self.assertNotIn("本轮无可入队候选", self.fake.auto_status_label.text)
+
+    def test_waiting_candidate_count_is_cached_and_not_the_store_backlog(self):
+        self.reply["pending_replies"] = {"phase": "WAIT", "candidate_count": 0}
+        self.restore()
+        self.assertIn("单页候选缓存 0", self.fake.auto_status_label.text)
+        self.assertIn("非全店待回复", self.fake.auto_status_label.text)
+        self.assertIn("状态可能变化", self.fake.auto_status_label.text)
+        self.assertNotIn("全部已回复", self.fake.auto_status_label.text)
 
     def test_pending_unknown_and_invalid_counts_do_not_claim_a_current_count(self):
         self.reply["pending_replies"] = {"phase": "UNVERIFIED", "candidate_count": 3}
         self.restore()
         self.assertIn("待回复状态暂未核实", self.fake.auto_status_label.text)
         self.assertNotIn("待回复候选", self.fake.auto_status_label.text)
+        for phase in (None, "OFF", "UNKNOWN", []):
+            self.reply["pending_replies"] = {"phase": phase, "candidate_count": 3}
+            self.restore()
+            self.assertIn("待回复状态暂未核实", self.fake.auto_status_label.text)
+            self.assertNotIn("单页候选缓存 3", self.fake.auto_status_label.text)
         for count in (True, "3", -1, 101):
             self.reply["pending_replies"] = {"phase": "READY", "candidate_count": count}
             self.restore()
-            self.assertNotIn("待回复候选", self.fake.auto_status_label.text)
+            self.assertIn("待回复状态暂未核实", self.fake.auto_status_label.text)
+            self.assertNotIn("单页候选缓存", self.fake.auto_status_label.text)
 
     def test_pending_metadata_cannot_restore_a_stopped_store(self):
         self.state.update(requested=False, enabled=False, ready=False, phase="OFF")
         self.reply["pending_replies"] = {"phase": "READY", "candidate_count": 3}
         self.restore()
         self.assertFalse(self.fake.auto_reply_button.checked)
-        self.assertNotIn("待回复候选", self.fake.auto_status_label.text)
+        self.assertNotIn("单页候选缓存", self.fake.auto_status_label.text)
 
     def test_restore_method_has_no_enable_inspect_or_persistence_calls(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))

@@ -135,7 +135,7 @@ class ShopHeaderSelectionTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.ui.table.rowCount(), 1)
         self.assertEqual(self.ui.select_all_check.checkState(), Qt.CheckState.Checked)
-        with patch('ui.reception_shop_manager.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes) as question:
+        with patch('ui.reception_shop_manager._confirm_delete', return_value=QMessageBox.StandardButton.Yes) as question:
             self.ui.delete_button.click()
         self.assertIn('Store A', question.call_args.args[2])
         self.assertNotIn('Store B', question.call_args.args[2])

@@ -40,9 +40,15 @@ class WorkspaceHarness(unittest.TestCase):
         from core.aftersale_actions import AddressTicketStore
         self.ticket_store = AddressTicketStore(
             Path(self.folder.name) / "tickets.sqlite3")
+        from core.aftersale_executor import RefundExecutor
+        # Executor must be injected: the default lives in runtime/ and would
+        # leak real accumulated action history into the list assertion.
+        refund_executor = RefundExecutor(
+            path=Path(self.folder.name) / "refund_actions.sqlite3")
         self.ui = LearningWorkspaceUI(session_factory=self.session_factory,
                                       ledger_path=self.ledger,
-                                      ticket_store=self.ticket_store)
+                                      ticket_store=self.ticket_store,
+                                      refund_executor=refund_executor)
         self.addCleanup(self.ui.deleteLater)
 
     def _seed_chat(self):

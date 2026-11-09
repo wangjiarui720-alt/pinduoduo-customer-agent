@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QStackedWidget, QWidget
 from PyQt6 import sip
-from ui.native_reception import NativeReceptionUI
+from ui.native_reception import NativeReceptionUI, _PAGE_PROBE_GUIDANCE
 
 
 class Signal:
@@ -232,6 +232,10 @@ class PageProbeOwnershipTests(unittest.TestCase):
         head = box.setText.call_args.args[0]
         self.assertIn("已检测到页面结构", head)
         self.assertIn("消息接收和发送仍需平台验收", head)
+        tip = self.ui.page_probe_button.setToolTip.call_args.args[0]
+        for word in ("只读", "不证明", "实时消息接收", "发送", "送达", "实际验收"):
+            self.assertIn(word, _PAGE_PROBE_GUIDANCE)
+            self.assertIn(word, tip)
         self.assertEqual(json.loads(box.setDetailedText.call_args.args[0])["probe"], {"fake": True})
         self.assertFalse(self.ui.shop_list.currentItemChanged.slots)
         self.assertFalse(self.browser.page_state.slots)

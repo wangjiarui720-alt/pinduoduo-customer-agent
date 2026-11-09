@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 from qfluentwidgets import (
     CardWidget,
     CaptionLabel,
+    CheckBox,
     ComboBox,
     FluentIcon as FIF,
     InfoBar,
@@ -536,8 +537,12 @@ class BusinessHoursCard(CardWidget):
 
         layout.addLayout(form_layout)
 
+        self.enforce_switch = CheckBox("非营业时间暂停自动回复")
+        self.enforce_switch.setChecked(False)
+        layout.addWidget(self.enforce_switch)
+
         self.scope_note = CaptionLabel(
-            "此处仅保存营业时间；当前平台接待尚未按此时间自动暂停回复，请以店铺接待开关为准。"
+            "开启后，营业时间外新买家消息不自动生成与发送，保留给人工接待；关闭时不限制时间。"
         )
         self.scope_note.setObjectName("business-hours-scope-note")
         self.scope_note.setWordWrap(True)
@@ -547,19 +552,23 @@ class BusinessHoursCard(CardWidget):
         layout.addWidget(self.scope_note)
 
     def getConfig(self) -> dict:
+        enforce = self.enforce_switch.isChecked()
         return {
             "businessHours": {
                 "start": self.start_time_picker.getTime().toString("HH:mm"),
                 "end": self.end_time_picker.getTime().toString("HH:mm"),
+                "enforce": enforce,
             },
             "business_hours": {
                 "start": self.start_time_picker.getTime().toString("HH:mm"),
                 "end": self.end_time_picker.getTime().toString("HH:mm"),
+                "enforce": enforce,
             },
         }
 
     def setConfig(self, config_data: dict):
         business_hours = config_data.get("businessHours", config_data.get("business_hours", {}))
+        self.enforce_switch.setChecked(bool(business_hours.get("enforce", False)))
         start_time = QTime.fromString(business_hours.get("start", "08:00"), "HH:mm")
         if start_time.isValid():
             self.start_time_picker.setTime(start_time)

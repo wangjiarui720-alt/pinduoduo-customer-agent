@@ -245,14 +245,14 @@ class ShopManagerRowIntentTests(unittest.TestCase):
 
     def test_delete_keeps_clicked_target_and_confirmation(self):
         self._select(self.b)
-        with patch("ui.reception_shop_manager.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        with patch("ui.reception_shop_manager._confirm_delete", return_value=QMessageBox.StandardButton.Yes):
             self.ui._select_and_act(self.a, "delete")
         self.host.delete_session.assert_called_once_with(self.a)
 
     def test_reentrant_delete_does_not_submit_request(self):
         self._select(self.b)
         self._redirect_on_a()
-        with patch("ui.reception_shop_manager.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes) as question:
+        with patch("ui.reception_shop_manager._confirm_delete", return_value=QMessageBox.StandardButton.Yes) as question:
             self.ui._select_and_act(self.a, "delete")
         question.assert_not_called()
         self.host.delete_session.assert_not_called()
