@@ -8,6 +8,7 @@ from typing import List, Optional, Dict, Any
 from datetime import datetime
 from sqlalchemy import select, and_, or_
 from sqlalchemy.orm import Session
+import functools
 import jieba
 import re
 from utils.logger_loguru import get_logger
@@ -20,6 +21,70 @@ from database.vector_retriever import VectorItem, VectorRetriever
 from core.customer_query import is_learnable_answer, mask_buyer_identifiers
 
 logger = get_logger("KnowledgeService")
+
+# ---- 检索热点纯函数缓存 ------------------------------------------------
+# 2026-11-09 性能画像：_structured_match_score 对每条案例重复做文本归一化、
+# jieba 分词与意图/场景检测（同一段查询文本被算 N 遍），最大案例店单查询
+# 达 2.7s。以下三个纯函数结果只依赖入参，缓存后语义零变化。
+
+_QUERY_SCENARIO_CACHE: Dict[str, str] = {}
+_QUERY_INTENT_CACHE: Dict[str, str] = {}
+
+
+@functools.lru_cache(maxsize=8192)
+def _normalize_match_text_cached(text: str) -> str:
+    return re.sub(r"[\s\?？!！,，。.;；:：、~～\[\]【】()（）]+", "", str(text or "").lower())
+
+
+@functools.lru_cache(maxsize=2048)
+def _search_terms_cached(query: str) -> tuple:
+    text = str(query or "").strip()
+    if not text:
+        return ()
+
+    phrase_candidates = (
+        "续航", "充满电", "充满", "能用多久", "用多久", "多长时间", "几个小时",
+        "最大档", "最高档", "最低档", "低档", "高档", "电池容量", "多少毫安",
+        "长续航", "中续航", "短续航", "高配", "中配", "基础版", "充电线", "数据线", "充电器", "充电头",
+        "送充电器", "送充电头", "送充电线", "有充电器", "有充电头", "有充电线",
+        "充不了电", "充不进电", "充不上电", "不能充电", "无法充电", "不充电",
+        "手机充电器", "普通充电器", "Type-C", "typec", "type-c", "充电口", "什么接口",
+        "静音", "噪音", "声音", "分贝", "制冷", "冰敷", "风力", "风速", "档位",
+        "尺寸", "重量", "挂绳", "挂脖", "赠品", "颜色", "黑色", "白色", "绿色", "紫色",
+        "有货", "现货", "什么快递", "发货地", "质保", "保修", "退货包运费",
+    )
+    raw_terms = []
+    raw_terms.extend(word.strip() for word in jieba.cut_for_search(text))
+    raw_terms.extend(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]+", text))
+    raw_terms.extend(phrase for phrase in phrase_candidates if phrase.lower() in text.lower())
+    if re.search(r"充(?:不|不了|不上|不进|不进去)|(?:不能|无法|没法)充电|不充电", text):
+        raw_terms.extend(["充电", "充电异常"])
+    # 规格类问句的同义扩展：买家口语（穿多大码/什么色/几块）与商品知识
+    # 里的字段名（尺码/颜色/价格）不是同一词表，单字词又会被长度过滤，
+    # 不补内容侧词汇时「穿多大码」在「可选尺码：S85-95斤」上零命中。
+    if re.search(r"多大码|多大号|几码|码数|穿几|尺码|什么码", text):
+        raw_terms.extend(["尺码", "体重"])
+    if re.search(r"面料|材质|成分|料子|什么料", text):
+        raw_terms.extend(["面料", "材质", "成分"])
+    if re.search(r"颜色|色差|什么色|几个色", text):
+        raw_terms.extend(["颜色", "可选颜色"])
+    if re.search(r"价格|多少钱|几块|贵不贵|优惠", text):
+        raw_terms.extend(["价格", "拼单", "单买"])
+    if re.search(r"货号|款号|型号", text):
+        raw_terms.extend(["货号", "款号"])
+
+    stop_words = {
+        "多久", "多少", "什么", "怎么", "可以", "有没有", "是不是",
+        "这个", "那个", "一下", "大概", "请问", "亲", "需要", "帮我",
+    }
+    terms = []
+    for term in raw_terms:
+        clean = term.strip()
+        if len(clean) < 2 or clean in stop_words or clean in terms:
+            continue
+        terms.append(clean)
+    return tuple(terms)
+
 MIN_PRODUCT_HIT_CHARS = 80
 CUSTOMER_SCENE_LABELS = {
     "presale": "售前",
@@ -830,7 +895,7 @@ class KnowledgeService:
 
     @staticmethod
     def _normalize_match_text(text: str) -> str:
-        return re.sub(r"[\s\?？!！,，。.;；:：、~～\[\]【】()（）]+", "", str(text or "").lower())
+        return _normalize_match_text_cached(text)
 
     @classmethod
     def _normalize_query_match_text(cls, text: str) -> str:
@@ -967,6 +1032,17 @@ class KnowledgeService:
 
     @classmethod
     def _detect_query_scenario(cls, text: str) -> str:
+        key = str(text or "")
+        hit = _QUERY_SCENARIO_CACHE.get(key)
+        if hit is None:
+            hit = cls._detect_query_scenario_uncached(key)
+            if len(_QUERY_SCENARIO_CACHE) >= 4096:
+                _QUERY_SCENARIO_CACHE.clear()
+            _QUERY_SCENARIO_CACHE[key] = hit
+        return hit
+
+    @classmethod
+    def _detect_query_scenario_uncached(cls, text: str) -> str:
         clean = cls._normalize_match_text(text)
         if not clean:
             return ""
@@ -997,6 +1073,17 @@ class KnowledgeService:
 
     @classmethod
     def _detect_query_intent(cls, text: str) -> str:
+        key = str(text or "")
+        hit = _QUERY_INTENT_CACHE.get(key)
+        if hit is None:
+            hit = cls._detect_query_intent_uncached(key)
+            if len(_QUERY_INTENT_CACHE) >= 4096:
+                _QUERY_INTENT_CACHE.clear()
+            _QUERY_INTENT_CACHE[key] = hit
+        return hit
+
+    @classmethod
+    def _detect_query_intent_uncached(cls, text: str) -> str:
         clean = cls._normalize_match_text(text)
         if not clean:
             return ""
@@ -1223,52 +1310,9 @@ class KnowledgeService:
 
     @staticmethod
     def _search_terms(query: str) -> List[str]:
-        text = str(query or "").strip()
-        if not text:
-            return []
-
-        phrase_candidates = (
-            "续航", "充满电", "充满", "能用多久", "用多久", "多长时间", "几个小时",
-            "最大档", "最高档", "最低档", "低档", "高档", "电池容量", "多少毫安",
-            "长续航", "中续航", "短续航", "高配", "中配", "基础版", "充电线", "数据线", "充电器", "充电头",
-            "送充电器", "送充电头", "送充电线", "有充电器", "有充电头", "有充电线",
-            "充不了电", "充不进电", "充不上电", "不能充电", "无法充电", "不充电",
-            "手机充电器", "普通充电器", "Type-C", "typec", "type-c", "充电口", "什么接口",
-            "静音", "噪音", "声音", "分贝", "制冷", "冰敷", "风力", "风速", "档位",
-            "尺寸", "重量", "挂绳", "挂脖", "赠品", "颜色", "黑色", "白色", "绿色", "紫色",
-            "有货", "现货", "什么快递", "发货地", "质保", "保修", "退货包运费",
-        )
-        raw_terms = []
-        raw_terms.extend(word.strip() for word in jieba.cut_for_search(text))
-        raw_terms.extend(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]+", text))
-        raw_terms.extend(phrase for phrase in phrase_candidates if phrase.lower() in text.lower())
-        if re.search(r"充(?:不|不了|不上|不进|不进去)|(?:不能|无法|没法)充电|不充电", text):
-            raw_terms.extend(["充电", "充电异常"])
-        # 规格类问句的同义扩展：买家口语（穿多大码/什么色/几块）与商品知识
-        # 里的字段名（尺码/颜色/价格）不是同一词表，单字词又会被长度过滤，
-        # 不补内容侧词汇时「穿多大码」在「可选尺码：S85-95斤」上零命中。
-        if re.search(r"多大码|多大号|几码|码数|穿几|尺码|什么码", text):
-            raw_terms.extend(["尺码", "体重"])
-        if re.search(r"面料|材质|成分|料子|什么料", text):
-            raw_terms.extend(["面料", "材质", "成分"])
-        if re.search(r"颜色|色差|什么色|几个色", text):
-            raw_terms.extend(["颜色", "可选颜色"])
-        if re.search(r"价格|多少钱|几块|贵不贵|优惠", text):
-            raw_terms.extend(["价格", "拼单", "单买"])
-        if re.search(r"货号|款号|型号", text):
-            raw_terms.extend(["货号", "款号"])
-
-        stop_words = {
-            "多久", "多少", "什么", "怎么", "可以", "有没有", "是不是",
-            "这个", "那个", "一下", "大概", "请问", "亲", "需要", "帮我",
-        }
-        terms: List[str] = []
-        for term in raw_terms:
-            clean = term.strip()
-            if len(clean) < 2 or clean in stop_words or clean in terms:
-                continue
-            terms.append(clean)
-        return terms
+        # 主体在模块级 _search_terms_cached（lru_cache）；返回新 list 防调用方
+        # 修改共享缓存条目。
+        return list(_search_terms_cached(query))
 
     @staticmethod
     def _product_knowledge_blocks(content: str) -> List[str]:
