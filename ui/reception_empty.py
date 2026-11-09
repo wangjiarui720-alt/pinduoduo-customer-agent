@@ -1,5 +1,5 @@
 """Visual-only empty state for the platform reception workspace."""
-from PyQt6.QtCore import Qt, QRectF, QSize
+from PyQt6.QtCore import Qt, QRectF, QSize, QElapsedTimer, QTimer
 from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget, QSizePolicy
 
@@ -17,6 +17,15 @@ class _AddShopButton(QPushButton):
 
 
 class _ReceptionDiagram(QWidget):
+    # OneDesk 空态实测规格（mainwindow.baml，2026-11-09 提取）：
+    # FlowLineOne/Two/Three 虚线 10/12 漂移，周期 4s/5s/3.6s；AiPulse 透明度
+    # 0.18↔0.46、缩放 1.12，1.8s 往返。这里按同参数驱动本示意图，布局不变。
+    _FLOW_PERIODS = (4.0, 5.0, 3.6)
+    _DASH_PATTERN = (10.0, 12.0)
+    _PULSE_PERIOD = 1.8
+    _PULSE_OPACITY = (0.18, 0.46)
+    _PULSE_SCALE = 0.12
+
     def __init__(self):
         super().__init__()
         self.setMinimumHeight(164)
@@ -24,6 +33,38 @@ class _ReceptionDiagram(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         self.setMinimumWidth(200)
         self.setAccessibleName("客服工作台示意图：抖音、拼多多；不表示接待状态")
+        self._clock = QElapsedTimer()
+        self._animator = QTimer(self)
+        self._animator.setInterval(33)
+        self._animator.timeout.connect(self.update)
+
+    def showEvent(self, event):  # noqa: N802 - Qt API
+        if not self._clock.isValid():
+            self._clock.start()
+        self._animator.start()
+        super().showEvent(event)
+
+    def hideEvent(self, event):  # noqa: N802 - Qt API
+        self._animator.stop()
+        super().hideEvent(event)
+
+    def _flow_offset(self, index):
+        """虚线相位：dash 周期 22px，按实测周期匀速前移。"""
+        if not self._clock.isValid():
+            return 0.0
+        seconds = self._clock.elapsed() / 1000.0
+        period = self._FLOW_PERIODS[index % len(self._FLOW_PERIODS)]
+        span = sum(self._DASH_PATTERN)
+        return (seconds / period % 1.0) * span
+
+    def _pulse(self):
+        """返回 (透明度, 缩放)：1.8s 三角波往返，对应 AiPulse 实测参数。"""
+        if not self._clock.isValid():
+            return self._PULSE_OPACITY[1], 1.0
+        phase = (self._clock.elapsed() / 1000.0 / self._PULSE_PERIOD) % 1.0
+        tri = 1.0 - abs(1.0 - 2.0 * phase)
+        low, high = self._PULSE_OPACITY
+        return low + (high - low) * tri, 1.0 + self._PULSE_SCALE * tri
 
     def sizeHint(self):
         return QSize(200, 164)
@@ -111,20 +152,37 @@ class _ReceptionDiagram(QWidget):
         painter.scale(scale, scale)
         w = self.width() / scale
         cx = w / 2
-        pen = QPen(QColor("#C9D7FC"), 2, Qt.PenStyle.DashLine)
+        # FlowLine：OneDesk 实测品牌色 20% 透明度 + 10/12 虚线按 4s/5s/3.6s 漂移。
+        flow_color = QColor(0x4E, 0x6E, 0xF2, 0x33)
+        pen = QPen(flow_color, 2)
+        pen.setDashPattern(list(self._DASH_PATTERN))
+        pen.setDashOffset(-self._flow_offset(0))
         painter.setPen(pen)
         arc_width = min(w - 24, max(400, w * .84))
         painter.drawArc(QRectF(cx - arc_width / 2, 25, arc_width, 108), 8 * 16, 164 * 16)
+        pen.setDashOffset(-self._flow_offset(1))
+        painter.setPen(pen)
         painter.drawArc(QRectF(cx - arc_width / 2, 42, arc_width, 105), 190 * 16, 150 * 16)
-        painter.setPen(QPen(QColor("#D5EAE5"), 1.5, Qt.PenStyle.DashLine))
+        pen.setWidthF(1.5)
+        pen.setDashOffset(-self._flow_offset(2))
+        painter.setPen(pen)
         path = QPainterPath()
         spread = self._vertical_spread() if self.width() >= 520 else 0
         path.moveTo(cx - arc_width / 2, 133 + spread)
         path.cubicTo(cx - 60, 160 + spread, cx + 48, 8, cx + arc_width / 2, 25)
         painter.drawPath(path)
+        # AiPulse：实测 1.8s 往返，透明度 0.18↔0.46、缩放 1.12，只作用于底环装饰。
+        pulse_alpha, pulse_scale = self._pulse()
+        ring = QColor(0x4E, 0x6E, 0xF2)
+        ring.setAlphaF(pulse_alpha)
+        hub = QRectF(cx - 65, 14, 130, 130)
+        grown = QRectF(0, 0, hub.width() * pulse_scale, hub.height() * pulse_scale)
+        grown.moveCenter(hub.center())
         painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ring)
+        painter.drawEllipse(grown)
         painter.setBrush(QColor("#D9E4FF"))
-        painter.drawEllipse(QRectF(cx - 65, 14, 130, 130))
+        painter.drawEllipse(hub)
         painter.setBrush(QColor("#FFFFFF"))
         painter.drawRoundedRect(QRectF(cx - 48, 31, 96, 96), 20, 20)
         painter.setPen(QColor("#3269EF"))
