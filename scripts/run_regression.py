@@ -60,20 +60,30 @@ def main() -> int:
         idx = sys.argv.index("--changed")
         if idx + 1 < len(sys.argv):
             changed = {m for m in sys.argv[idx + 1].split(",") if m.strip()}
+    timeout = 240
+    if "--timeout" in sys.argv:
+        tidx = sys.argv.index("--timeout")
+        if tidx + 1 < len(sys.argv):
+            timeout = int(sys.argv[tidx + 1])
     mods = sorted((CORE | collect_affected(changed)) if changed else all_test_modules())
-    print(f"回归模块: {len(mods)}")
+    print(f"回归模块: {len(mods)} (timeout={timeout}s)", flush=True)
     results = []
     for m in mods:
-        p = subprocess.run([sys.executable, "-X", "utf8", "-m", "unittest", m],
-                           capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=240, cwd=str(ROOT))
-        out = (p.stdout or "") + (p.stderr or "")
-        ran = re.search(r"Ran (\d+) tests?", out)
-        ok = p.returncode == 0 and "OK" in out
-        results.append((m, int(ran.group(1)) if ran else 0, ok))
-        if not ok:
+        print(f"[run] {m}", flush=True)
+        try:
+            p = subprocess.run([sys.executable, "-X", "utf8", "-m", "unittest", m],
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout, cwd=str(ROOT))
+            out = (p.stdout or "") + (p.stderr or "")
+            ran = re.search(r"Ran (\d+) tests?", out)
+            ok = p.returncode == 0 and "OK" in out
+            results.append((m, int(ran.group(1)) if ran else 0, ok))
+        except subprocess.TimeoutExpired:
+            out = f"timeout after {timeout}s"
+            results.append((m, 0, False))
+        if not results[-1][2]:
             print(f"\n[FAIL] {m}")
-            print("\n".join(l for l in out.splitlines() if l.strip())[-1500:])
+            print("\n".join(l for l in out.splitlines() if l.strip())[-1500:], flush=True)
 
     total = sum(r for _m, r, _ok in results)
     failed = [m for m, _r, ok in results if not ok]
