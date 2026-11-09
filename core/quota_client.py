@@ -111,6 +111,63 @@ class QuotaClient:
                 pass
         self._notify()
 
+    # ---- registration ----------------------------------------------------
+
+    @staticmethod
+    def _detail_text(response, fallback):
+        """Human-readable error detail from a JSON or plain-text response."""
+        try:
+            if response.headers.get("content-type", "").startswith("application/json"):
+                detail = response.json().get("detail", fallback)
+                if isinstance(detail, list):
+                    parts = []
+                    for item in detail:
+                        msg = item.get("msg", "") if isinstance(item, dict) else str(item)
+                        parts.append(str(msg))
+                    return "; ".join(parts) or fallback
+                return str(detail)
+        except Exception:
+            pass
+        return fallback
+
+    def request_code(self, phone):
+        """Ask the server to text a verification code. Raises ValueError."""
+        if httpx is None:
+            raise RuntimeError("httpx_unavailable")
+        response = httpx.post(_base_url() + "/api/auth/request_code",
+                              json={"phone": phone},
+                              timeout=_REQUEST_TIMEOUT)
+        if response.status_code == 200:
+            return True
+        # Aliyun rate limiting surfaces as 500; never show raw English.
+        if response.status_code >= 500:
+            raise ValueError("发送过于频繁，请稍后再试")
+        raise ValueError(self._detail_text(response, "send_code_failed"))
+
+    def register(self, phone, code, password):
+        """Register with a texted code; on success behave exactly like login."""
+        if httpx is None:
+            raise RuntimeError("httpx_unavailable")
+        response = httpx.post(_base_url() + "/api/auth/register",
+                              json={"phone": phone, "code": code, "password": password},
+                              timeout=_REQUEST_TIMEOUT)
+        if response.status_code != 200:
+            detail = self._detail_text(response, "register_failed")
+            if response.status_code == 409:
+                detail = "phone_registered"
+            elif response.status_code == 400:
+                detail = "code_unverified"
+            raise ValueError(detail)
+        data = response.json()
+        with self._lock:
+            self._token = data["token"]
+            self._token_expires_at = float(data.get("expires_at", 0))
+            self._phone = phone
+            self._save_credentials()
+        self.refresh_quota()
+        self._notify()
+        return True
+
     # ---- snapshot --------------------------------------------------------
 
     def refresh_quota(self):
