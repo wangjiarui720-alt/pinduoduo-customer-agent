@@ -87,6 +87,7 @@ _FAKES = {
     "ui.Knowledge_ui": ("KnowledgeUI", None),
     "ui.chat_learning_ui": ("ChatLearningUI", None),
     "ui.customer_workspace": ("CustomerWorkspaceUI", None),
+    "ui.learning_workspace": ("LearningWorkspaceUI", None),
     "ui.native_reception": ("NativeReceptionUI", _Reception),
     "ui.reception_shop_manager": ("ReceptionShopManagerUI", _ShopManager),
     "ui.reception_strategy_editor": ("ReceptionStrategyEditorUI", _StrategyEditor),
@@ -438,7 +439,8 @@ class MainNavigationTests(unittest.TestCase):
         pages = [getattr(window, name) for name in (
             "native_reception_view", "reception_shop_manager_view", "auto_reply_policy_view",
             "reception_strategy_editor_view", "reception_pacing_view",
-            "reception_shop_settings_view", "knowledge_view", "chat_learning_view", "reception_help_view", "settingInterface")]
+            "reception_shop_settings_view", "knowledge_view", "chat_learning_view",
+            "learning_workspace_view", "reception_help_view", "settingInterface")]
         actions = window.titleBar.more_actions
         self.assertEqual(set(actions), {page.objectName() for page in pages} | {"contact_us"})
         self.assertNotIn(window.monitor_view.objectName(), actions)

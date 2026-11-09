@@ -167,6 +167,12 @@ class NativeAutoReplyTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication(["native-auto-reply-tests"])
 
     def setUp(self):
+        # 会员额度守卫读取真实凭据文件；服务端不可达时无快照会 fail-closed，
+        # 令 prepare 在生成前被 CANCELLED。守卫语义不在本套件被测范围内。
+        _quota_patcher = patch.object(ReceptionAutoReply, "_quota_block_reason",
+                                      staticmethod(lambda: None))
+        _quota_patcher.start()
+        self.addCleanup(_quota_patcher.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.path = Path(self.temporary.name)
         self.now = 1000.0
@@ -1008,6 +1014,11 @@ class NativeAutoReplyIntegrationTests(unittest.TestCase):
 
     def setUp(self):
         from ui.native_reception import NativeReceptionUI
+        # 同上：额度守卫 fail-closed 会让集成用例在生成前被取消。
+        _quota_patcher = patch.object(ReceptionAutoReply, "_quota_block_reason",
+                                      staticmethod(lambda: None))
+        _quota_patcher.start()
+        self.addCleanup(_quota_patcher.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.path = Path(self.temporary.name)
         self.now = 1000.0
