@@ -82,7 +82,11 @@ class MembershipAccountCard(CardWidget):
         def worker():
             snapshot = quota_client().refresh_quota() or quota_client().snapshot()
             local_count = _local_sent_today() if quota_client().logged_in() else None
-            self._updated.emit(snapshot or {}, local_count)
+            try:
+                self._updated.emit(snapshot or {}, local_count)
+            except RuntimeError:
+                # 卡片已销毁（窗口关闭/测试拆除与后台刷新竞态），静默收场。
+                pass
             self._busy = False
 
         threading.Thread(target=worker, daemon=True).start()

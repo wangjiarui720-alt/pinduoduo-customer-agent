@@ -255,9 +255,13 @@ class SettingsShellIntegrationTests(unittest.TestCase):
         bar = page._settings_scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
         self.app.processEvents()
-        self.assertEqual(page._settings_nav_group.checkedId(), 6)
+        # 9d6231a 起设置页追加"会员账户"分区（index 7），滚动到底应选中最后分区
+        self.assertEqual(page._settings_nav_group.checkedId(),
+                         len(page._settings_sections) - 1)
+        # 顶栏 shell 按钮数量随导航页增长（学习工作台/会员面板等），
+        # 断言"仅当前项选中"而不写死数量。
         self.assertEqual([button.isChecked() for button in w._settings_shell_buttons],
-                         [False, False, False, False, False, False, True])
+                         [False] * (len(w._settings_shell_buttons) - 1) + [True])
         previous = bar.value()
         QTest.qWait(150)
         self.assertEqual(bar.value(), previous)
@@ -281,3 +285,19 @@ class SettingsShellIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def setUpModule():
+    # 合成状态机套件与真实凭据/网络/真实 config 解耦：会员配额与营业时间门禁
+    # 一律放行（先例：test_native_auto_reply 2026-11-09，网络故障下 fail-closed
+    # 门禁把 prepare 全部 CANCELLED 成 quota_exhausted，与被测行为无关）。
+    from unittest.mock import patch
+    from core.reception_auto_reply import ReceptionAutoReply
+
+    def _allow(*_args, **_kwargs):
+        return None
+
+    for _gate in ("_quota_block_reason", "_business_hours_block_reason"):
+        _p = patch.object(ReceptionAutoReply, _gate, staticmethod(_allow))
+        _p.start()
+        unittest.addModuleCleanup(_p.stop)

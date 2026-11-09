@@ -32,9 +32,14 @@ class TitlebarLocalProfileTests(unittest.TestCase):
     def test_local_workspace_identity_and_navigation_survive_resize(self):
         profile = self.bar.findChild(QWidget, 'main-shell-user')
         label = self.bar.findChild(QLabel, 'shell-user-label')
+        expiry = self.bar.findChild(QLabel, 'shell-user-expiry')
         self.assertIsNotNone(profile)
         self.assertIsNotNone(label)
-        self.assertEqual(label.text(), '本地工作台')
+        # d8e8e97 起可见身份 = 会员/本地模式两行芯片；完整状态文本退居隐藏
+        # 载体（可被省略号化），但原始值必须原样保留。
+        self.assertEqual(self.bar._user_status_raw, '本地工作台')
+        self.assertIsNotNone(expiry)
+        self.assertEqual(expiry.text(), '本地模式')
         self.assertEqual(profile.accessibleName(), '本地工作台，账户信息未接入')
         self.assertEqual(profile.toolTip(), '当前未接入工作台账户信息')
         for width in (900, 1100, 1440):
@@ -42,8 +47,9 @@ class TitlebarLocalProfileTests(unittest.TestCase):
                 self.parent.resize(width, 75)
                 self.bar.resize(width, 75)
                 self.app.processEvents()
-                self.assertTrue(label.isVisible())
-                self.assertEqual(label.text(), '本地工作台')
+                # 窄窗身份芯片让位导航（>=1040 才显示），原始状态文本仍保留
+                self.assertEqual(expiry.isVisible(), width >= 1040)
+                self.assertEqual(self.bar._user_status_raw, '本地工作台')
                 self.assertTrue(self.bar.closeBtn.isVisible())
         button = self.bar.shortcut_buttons['help']
         button.setEnabled(True)

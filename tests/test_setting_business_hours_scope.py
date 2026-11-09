@@ -33,15 +33,18 @@ class BusinessHoursScopeTests(unittest.TestCase):
             self.assertTrue(note.wordWrap())
             self.assertEqual(note.toolTip(), note.text())
             self.assertEqual(note.accessibleName(), note.text())
-            self.assertIn("尚未按此时间自动暂停回复", note.text())
-            self.assertIn("店铺接待开关", note.text())
+            self.assertIn("营业时间外新买家消息不自动生成与发送", note.text())
+            self.assertIn("关闭时不限制时间", note.text())
             self.assertGreaterEqual(note.height(), note.heightForWidth(note.width()))
         for start, end in (("08:30", "22:15"), ("23:00", "08:00")):
             with self.subTest(start=start, end=end):
-                self.widget.setConfig({"business_hours": {"start": start, "end": end}})
+                self.widget.setConfig({"business_hours": {"start": start, "end": end, "enforce": True}})
                 data = self.widget.getConfig()
-                self.assertEqual(data["business_hours"], {"start": start, "end": end})
+                self.assertEqual(data["business_hours"], {"start": start, "end": end, "enforce": True})
                 self.assertEqual(data["businessHours"], data["business_hours"])
+        # enforce 缺省按关闭处理（f8556db 门禁默认 false）
+        self.widget.setConfig({"business_hours": {"start": "08:00", "end": "20:00"}})
+        self.assertFalse(self.widget.getConfig()["business_hours"]["enforce"])
 
     def test_save_roundtrip_and_cross_midnight_validation_unchanged(self):
         with patch.object(SettingUI, "loadConfig"):
@@ -64,7 +67,7 @@ class BusinessHoursScopeTests(unittest.TestCase):
             critical.assert_not_called()
             self.assertEqual(update.call_count, 1)
             saved = update.call_args.args[0]
-            self.assertEqual(saved["business_hours"], {"start": "08:30", "end": "22:15"})
+            self.assertEqual(saved["business_hours"], {"start": "08:30", "end": "22:15", "enforce": False})
             self.assertTrue(update.call_args.kwargs["save"])
             save_prompts.assert_called_once_with()
 

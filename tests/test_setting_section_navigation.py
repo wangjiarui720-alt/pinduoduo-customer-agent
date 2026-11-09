@@ -83,7 +83,8 @@ class SettingSectionNavigationTests(unittest.TestCase):
             bar.setValue(0)
             bar.setValue(bar.maximum())
             self.app.processEvents()
-            self.assertEqual(page._settings_nav_group.checkedId(), 6)
+            self.assertEqual(page._settings_nav_group.checkedId(),
+                             len(page._settings_sections) - 1)
 
         page.resize(320, 400)
         page.llm_config_card.model_name_edit.setFocus()
@@ -99,7 +100,7 @@ class SettingSectionNavigationTests(unittest.TestCase):
 
     def test_narrow_keyboard_navigation_and_wide_restoration(self):
         page = self.page
-        card = page.shipping_policy_card
+        card = page.membership_card
         page.llm_config_card.model_name_edit.setText("draft model")
         for width in (320, 480, 1050, 320):
             page.resize(width, 500)
@@ -113,7 +114,8 @@ class SettingSectionNavigationTests(unittest.TestCase):
             self.assertTrue(page._settings_navigation.viewport().rect().contains(top_left + button.rect().bottomRight()))
             QTest.keyClick(button, Qt.Key.Key_Space)
             self.app.processEvents()
-            self.assertEqual(page._settings_nav_group.checkedId(), 6)
+            self.assertEqual(page._settings_nav_group.checkedId(),
+                             len(page._settings_sections) - 1)
             self.assertGreater(page._settings_scroll.verticalScrollBar().value(), 0)
             self.assertIs(page._settings_sections[-1][1], card)
             self.assertEqual(page.llm_config_card.model_name_edit.text(), "draft model")

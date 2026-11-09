@@ -68,8 +68,27 @@ class ShopSetupStaleDialogTests(unittest.TestCase):
     def test_generic_save_failure_still_shows_generic_message(self):
         with patch.object(self.f.store, 'save', side_effect=RuntimeError('synthetic')):
             self.assertFalse(self.dialog.save())
-        self.assertIn('保存未完成', self.dialog.status.text())
+        # 7999833 起，写结果不明的失败按"操作结果未确认"口径呈现
+        # （fail-closed：无法证明未写入 → 引导人工核对，草稿保留）。
+        self.assertIn('操作结果未确认', self.dialog.status.text())
+        self.assertIn('草稿保留', self.dialog.status.text())
 
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def setUpModule():
+    # 合成状态机套件与真实凭据/网络/真实 config 解耦：会员配额与营业时间门禁
+    # 一律放行（先例：test_native_auto_reply 2026-11-09，网络故障下 fail-closed
+    # 门禁把 prepare 全部 CANCELLED 成 quota_exhausted，与被测行为无关）。
+    from unittest.mock import patch
+    from core.reception_auto_reply import ReceptionAutoReply
+
+    def _allow(*_args, **_kwargs):
+        return None
+
+    for _gate in ("_quota_block_reason", "_business_hours_block_reason"):
+        _p = patch.object(ReceptionAutoReply, _gate, staticmethod(_allow))
+        _p.start()
+        unittest.addModuleCleanup(_p.stop)

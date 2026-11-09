@@ -1,6 +1,7 @@
 """Process-local pilot admission; synthetic scheduler and temporary ledger only."""
 import sqlite3
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from dataclasses import replace
@@ -72,8 +73,12 @@ class DouyinPilotCoreTests(unittest.IsolatedAsyncioTestCase):
         self.authority.controller = self.controller
 
     def add_legacy(self, key="a" * 64):
+        # updated_at 必须是"新鲜"墙钟值：d88b06f 起构造/读取路径会结算超过
+        # TTL 的 SENT_UNVERIFIED（哨兵 1 会被当远古行清掉，守卫随之消失），
+        # 而这些用例的语义是"上一进程刚死留下的守卫"。
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("INSERT INTO reception_messages VALUES (?, 'SENT_UNVERIFIED', 1)", (key,))
+            db.execute("INSERT INTO reception_messages VALUES (?, 'SENT_UNVERIFIED', ?)",
+                       (key, time.time()))
 
     def enable(self, approved=None):
         approved = frozenset({'a' * 64}) if approved is None else approved
@@ -242,3 +247,19 @@ class DouyinPilotCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.observe())
         self.assertEqual(self.flow.last_outcomes[self.scope.session_id].reason, "paused")
 
+
+
+def setUpModule():
+    # 合成状态机套件与真实凭据/网络/真实 config 解耦：会员配额与营业时间门禁
+    # 一律放行（先例：test_native_auto_reply 2026-11-09，网络故障下 fail-closed
+    # 门禁把 prepare 全部 CANCELLED 成 quota_exhausted，与被测行为无关）。
+    from unittest.mock import patch
+    from core.reception_auto_reply import ReceptionAutoReply
+
+    def _allow(*_args, **_kwargs):
+        return None
+
+    for _gate in ("_quota_block_reason", "_business_hours_block_reason"):
+        _p = patch.object(ReceptionAutoReply, _gate, staticmethod(_allow))
+        _p.start()
+        unittest.addModuleCleanup(_p.stop)
