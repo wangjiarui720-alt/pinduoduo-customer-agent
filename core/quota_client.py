@@ -24,6 +24,10 @@ except ImportError:  # pragma: no cover - httpx ships with the app
 
 _DEFAULT_BASE = "https://pdd-appeal.com/vutide-api"
 _CREDENTIALS = Path("runtime/membership_credentials.json")
+# Display-only cache of the last good snapshot: the title bar can still show
+# the plan and membership expiry while the API is unreachable. Never used by
+# the generation guard (that only trusts the in-memory snapshot + grace).
+_PROFILE_CACHE = Path("runtime/quota_profile_cache.json")
 _OUTBOX = Path("runtime/usage_outbox.jsonl")
 _GRACE_SECONDS = 2 * 3600.0
 _REQUEST_TIMEOUT = 8.0
@@ -49,8 +53,10 @@ class QuotaClient:
         self._phone = None
         self._snapshot = None
         self._snapshot_at = 0.0
+        self._profile = {}
         self._listeners = []
         self._load_credentials()
+        self._load_profile_cache()
 
     # ---- persistence -----------------------------------------------------
 
@@ -62,6 +68,19 @@ class QuotaClient:
             self._token_expires_at = float(data.get("expires_at", 0))
         except Exception:
             self._token = None
+
+    def _load_profile_cache(self):
+        try:
+            self._profile = json.loads(_PROFILE_CACHE.read_text(encoding="utf-8"))
+        except Exception:
+            self._profile = {}
+
+    def _save_profile_cache(self, data):
+        try:
+            _PROFILE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            _PROFILE_CACHE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
 
     def _save_credentials(self):
         try:
@@ -189,6 +208,15 @@ class QuotaClient:
         with self._lock:
             self._snapshot = data
             self._snapshot_at = time.time()
+            self._profile = {
+                "plan": data.get("plan"), "daily_limit": data.get("daily_limit"),
+                "used_today": data.get("used_today"),
+                "expires_at": data.get("expires_at"),
+                "exhausted": data.get("exhausted"),
+                "expired": data.get("expired"),
+                "phone": self._phone, "updated_at": time.time(),
+            }
+            self._save_profile_cache(self._profile)
         self._flush_outbox()
         self._notify()
         return data
@@ -196,6 +224,22 @@ class QuotaClient:
     def snapshot(self):
         with self._lock:
             return dict(self._snapshot) if self._snapshot else None
+
+    def profile_info(self):
+        """Display-only plan/expiry: live snapshot first, cache as fallback.
+
+        The returned dict carries cached=True when it came from disk so the UI
+        can label offline values instead of pretending they are live.
+        """
+        try:
+            with self._lock:
+                if self._snapshot:
+                    return dict(self._snapshot, cached=False)
+                if self._profile:
+                    return dict(self._profile, cached=True)
+                return None
+        except Exception:
+            return None
 
     # ---- guard -----------------------------------------------------------
 

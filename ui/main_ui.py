@@ -285,35 +285,39 @@ class VutideTitleBar(FluentTitleBar):
         user_name.setStyleSheet("color: #333333; font-size: 14px; background: transparent;")
         user_name.move(-5000, -5000)
         user_name.show()
-        # Visible identity: nickname over the membership expiry date.
-        user_nick = QLabel("本地工作台", user_widget)
-        self._user_nick = user_nick
-        user_nick.setObjectName("shell-user-nick")
-        user_nick.setStyleSheet(
-            "color: #1F2937; font-size: 13px; font-weight: 600;"
-            " background: transparent;")
-        user_expiry = QLabel("", user_widget)
+        # Visible identity, two lines with a deliberate rhythm against the
+        # 64px avatar: membership expiry on top (12.5px, 500) and the honest
+        # version placeholder below (10.5px, grey). 2px apart so the pair
+        # optically centres on the avatar's midline.
+        user_expiry = QLabel("本地模式", user_widget)
         self._user_expiry = user_expiry
         user_expiry.setObjectName("shell-user-expiry")
         user_expiry.setStyleSheet(
-            "color: #8A94A6; font-size: 11px; background: transparent;")
-        user_expiry.hide()
-        identity_layout = QVBoxLayout()
-        identity_layout.setContentsMargins(0, 0, 0, 0)
-        identity_layout.setSpacing(1)
-        identity_layout.addWidget(user_nick)
-        identity_layout.addWidget(user_expiry)
-        # No authoritative application version has been wired into this UI;
-        # the honest placeholder trails the member identity in the same
-        # column so it never steals width from navigation.
+            "color: #334155; font-size: 12px; font-weight: 500;"
+            " background: transparent;")
         version_label = QLabel("版本未设置", user_widget)
         self._version_label = version_label
         version_label.setObjectName("shell-version-label")
         version_label.setStyleSheet(
             "color: #98A2B3; font-size: 10px; background: transparent;")
+        identity_layout = QVBoxLayout()
+        identity_layout.setContentsMargins(0, 0, 0, 0)
+        identity_layout.setSpacing(2)
+        identity_layout.addWidget(user_expiry)
         identity_layout.addWidget(version_label)
+        # Host keeps the pair at its natural height; without the stretch pair
+        # the vertical box stretches both labels to the avatar's 64px and the
+        # two lines drift apart.
+        identity_host = QWidget(user_widget)
+        identity_host.setObjectName("main-shell-identity")
+        host_layout = QVBoxLayout(identity_host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.setSpacing(0)
+        host_layout.addStretch(1)
+        host_layout.addLayout(identity_layout)
+        host_layout.addStretch(1)
         user_layout.addWidget(user_avatar)
-        user_layout.addLayout(identity_layout)
+        user_layout.addWidget(identity_host, 0, Qt.AlignmentFlag.AlignVCenter)
         # Badge leads the avatar so the quota state reads before identity.
         user_layout.insertWidget(0, self._quota_badge)
         # Keep the account block after the shortcut group, as in the reference
@@ -361,32 +365,34 @@ class VutideTitleBar(FluentTitleBar):
         except Exception:
             pass
 
-    def set_member_profile(self, phone="", plan="", expires_at=0):
-        """Visible header identity: avatar, nickname and membership expiry."""
+    def set_member_profile(self, phone="", plan="", expires_at=0, expires_text="", cached=False):
+        """Visible header identity: avatar, membership expiry and version.
+
+        expires_text wins when the caller already formatted it (e.g. offline
+        cache); otherwise it is derived from expires_at. cached=True labels the
+        values as offline so the header never presents stale data as live.
+        """
         try:
-            nick = getattr(self, '_user_nick', None)
             expiry = getattr(self, '_user_expiry', None)
             avatar = getattr(self, '_user_avatar', None)
-            if nick is None or expiry is None or avatar is None:
+            if expiry is None or avatar is None:
                 return
             digits = ''.join(ch for ch in str(phone or '') if ch.isdigit())
             if not digits:
                 # Local mode: neutral placeholder identity.
                 avatar.set_placeholder('客')
-                nick.setText('本地工作台')
-                expiry.setText('')
-                expiry.hide()
+                expiry.setText('本地模式')
                 self._user_widget.setToolTip('当前未接入工作台账户信息')
                 self._user_widget.setAccessibleName('本地工作台，账户信息未接入')
                 self._layout_titlebar(self.width())
                 return
             avatar.set_member(digits, '会')
-            nick.setText('会员 ' + digits[-4:])
-            expiry.setText(self._membership_expiry_text(expires_at))
-            expiry.show()
-            label = ('会员 %s · %s' % (digits[-4:], plan)) if plan else ('会员 ' + digits[-4:])
-            self._user_widget.setToolTip(label + ' · ' + expiry.text())
-            self._user_widget.setAccessibleName(label)
+            text = str(expires_text or '').strip() or self._membership_expiry_text(expires_at)
+            expiry.setText(text)
+            label = ('会员 %s' % digits[-4:]) + (' · ' + plan if plan else '')
+            suffix = '（离线缓存）' if cached else ''
+            self._user_widget.setToolTip('%s · %s%s' % (label, text, suffix))
+            self._user_widget.setAccessibleName(label + ' ' + text)
             self._layout_titlebar(self.width())
         except Exception:
             pass
@@ -402,6 +408,10 @@ class VutideTitleBar(FluentTitleBar):
             now = datetime.datetime.now()
             if (when - now).days > 365 * 5:
                 return '长期有效'
+            if when < now:
+                if when.year == now.year:
+                    return '已于 %02d-%02d 到期' % (when.month, when.day)
+                return '已于 %04d-%02d-%02d 到期' % (when.year, when.month, when.day)
             if when.year == now.year:
                 return '到期 %02d-%02d' % (when.month, when.day)
             return '到期 %04d-%02d-%02d' % (when.year, when.month, when.day)
@@ -604,8 +614,7 @@ class VutideTitleBar(FluentTitleBar):
         if self._user_avatar.width() != avatar_size:
             self._user_avatar.setFixedSize(avatar_size, avatar_size)
             self._user_widget.layout().invalidate()
-        self._user_nick.setVisible(width >= 1040)
-        self._user_expiry.setVisible(width >= 1040 and bool(self._user_expiry.text()))
+        self._user_expiry.setVisible(width >= 1040)
         self._version_label.setVisible(width >= 1040)
         self._quota_badge.setVisible(
             width >= 560 and getattr(self, '_quota_has_data', False))
@@ -750,7 +759,8 @@ class MainWindow(FluentWindow):
                      "user_manager_view", "log_view", "settingInterface", "customer_workspace_view",
                      "native_reception_view", "reception_shop_manager_view", "reception_help_view",
                      "reception_strategy_editor_view", "reception_shop_settings_view", "review_recovery_view",
-                     "compensation_policy_view", "auto_reply_policy_view", "reception_pacing_view"):
+                     "compensation_policy_view", "auto_reply_policy_view", "reception_pacing_view",
+                     "learning_workspace_view"):
             setattr(self, name, None)
         self._views_loaded = False
         self._views_loading = False
@@ -839,6 +849,7 @@ class MainWindow(FluentWindow):
         from ui.Knowledge_ui import KnowledgeUI
         from ui.chat_learning_ui import ChatLearningUI
         from ui.customer_workspace import CustomerWorkspaceUI
+        from ui.learning_workspace import LearningWorkspaceUI
         from ui.native_reception import NativeReceptionUI
         from ui.reception_strategy_editor import ReceptionStrategyEditorUI
         from ui.reception_shop_settings import ReceptionShopSettingsUI
@@ -864,6 +875,7 @@ class MainWindow(FluentWindow):
         self.chat_learning_view = ChatLearningUI(self)
         self.customer_workspace_view = CustomerWorkspaceUI(self)
         self.customer_workspace_view.setObjectName("AI辅助记录")
+        self.learning_workspace_view = LearningWorkspaceUI(self)
         from ui.reception_store_factory import create_store_reception_bundle
         self.native_reception_view = NativeReceptionUI(self, enable_cache_observer=True,
             import_legacy=False,
@@ -968,6 +980,7 @@ class MainWindow(FluentWindow):
             (self.reception_pacing_view, "sliders", "回复节奏", "高风险复核、等待延时与未答超时兜底"),
             (self.knowledge_view, "book", "知识库", "知识库"),
             (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
+            (self.learning_workspace_view, "record", "学习工作台", "学习候选、发送对账、备注建议与售后动作"),
             (self.reception_help_view, "book", "使用说明", "使用说明书：店铺接入与日常接待"),
         ]
         menu_entries = []
@@ -1453,6 +1466,7 @@ class MainWindow(FluentWindow):
             "model_settings": self.settingInterface,
             "knowledge": self.knowledge_view,
             "learning": self.chat_learning_view,
+            "learning_workspace": self.learning_workspace_view,
             "strategy": self.reception_strategy_editor_view,
             "shop_strategy": self.reception_strategy_editor_view,
             "shop_manager": self.reception_shop_manager_view,

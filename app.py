@@ -146,22 +146,24 @@ def main(*, store_runtime_factory=None):
             def _push_membership_status():
                 client = quota_client()
                 window.titleBar.set_user_status(client.status_text())
-                # Ring badge: snapshot may be None before the first sync.
-                snap = client.snapshot()
-                if snap:
+                # Display snapshot: live when synced, otherwise the last
+                # good cache so the header keeps the plan/expiry visible.
+                info = client.profile_info() or {}
+                if info:
                     window.titleBar.set_quota_usage(
-                        snap.get("used_today"), snap.get("daily_limit"),
-                        plan=snap.get("plan", ""),
-                        detail="今日已用 %s/%s" % (snap.get("used_today"),
-                                                  snap.get("daily_limit")))
-                    # Visible identity chip replaces the long quota text.
-                    if client.logged_in():
-                        window.titleBar.set_member_profile(
-                            phone=client.phone(),
-                            plan=snap.get("plan", ""),
-                            expires_at=snap.get("expires_at", 0))
+                        info.get("used_today"), info.get("daily_limit"),
+                        plan=info.get("plan", ""),
+                        detail="今日已用 %s/%s%s" % (
+                            info.get("used_today"), info.get("daily_limit"),
+                            "（离线缓存）" if info.get("cached") else ""))
                 else:
                     window.titleBar.set_quota_usage(0, None)
+                if client.logged_in():
+                    window.titleBar.set_member_profile(
+                        phone=client.phone(),
+                        plan=info.get("plan", ""),
+                        expires_at=info.get("expires_at", 0),
+                        cached=bool(info.get("cached")))
 
             _push_membership_status()
 
