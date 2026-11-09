@@ -31,6 +31,11 @@ _PROFILE_CACHE = Path("runtime/quota_profile_cache.json")
 _OUTBOX = Path("runtime/usage_outbox.jsonl")
 _GRACE_SECONDS = 2 * 3600.0
 _REQUEST_TIMEOUT = 8.0
+# After a failed refresh (timeout/TLS/connection error), skip further network
+# attempts for this window: the guard decides from the cached snapshot (or
+# fails closed) instead of stalling every generation for one request timeout
+# while the membership server is unreachable.
+_NEGATIVE_CACHE_SECONDS = 60.0
 
 
 def _base_url():
@@ -53,6 +58,7 @@ class QuotaClient:
         self._phone = None
         self._snapshot = None
         self._snapshot_at = 0.0
+        self._refresh_failed_at = 0.0
         self._profile = {}
         self._listeners = []
         self._load_credentials()
@@ -204,10 +210,13 @@ class QuotaClient:
                 return None
             data = response.json()
         except Exception:
+            with self._lock:
+                self._refresh_failed_at = time.time()
             return None
         with self._lock:
             self._snapshot = data
             self._snapshot_at = time.time()
+            self._refresh_failed_at = 0.0
             self._profile = {
                 "plan": data.get("plan"), "daily_limit": data.get("daily_limit"),
                 "used_today": data.get("used_today"),
@@ -249,16 +258,23 @@ class QuotaClient:
         - Local mode (not enforcing, not logged in): always True.
         - Logged in: cached snapshot decides; refresh when stale; if refresh
           keeps failing past the grace window, fail closed.
+        - A recent refresh failure (connection/timeout) opens a short breaker:
+          further calls within _NEGATIVE_CACHE_SECONDS decide from cache
+          without paying another network timeout.
         """
         try:
             if not self.logged_in():
                 return not _enforce_membership()
+            now = time.time()
             with self._lock:
-                snapshot, age = self._snapshot, time.time() - self._snapshot_at
+                snapshot = self._snapshot
+                age = now - self._snapshot_at
+                breaker_open = (now - self._refresh_failed_at) < _NEGATIVE_CACHE_SECONDS
             if snapshot is None or age > _GRACE_SECONDS or sync:
-                snapshot = self.refresh_quota() or snapshot
-                with self._lock:
-                    age = time.time() - self._snapshot_at
+                if not (breaker_open and not sync):
+                    snapshot = self.refresh_quota() or snapshot
+                    with self._lock:
+                        age = time.time() - self._snapshot_at
             if snapshot is None:
                 return False
             if age > _GRACE_SECONDS:

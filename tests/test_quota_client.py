@@ -103,6 +103,47 @@ class QuotaClientTests(unittest.TestCase):
             fake_httpx.get.side_effect = RuntimeError("offline")
             self.assertFalse(self.client.can_generate())
 
+    def test_failed_refresh_opens_fast_fail_breaker(self):
+        # 服务端宕机 + 无内存快照（进程重启后的典型态）：第一次照常尝试
+        # 网络，失败后 60s 内的后续调用不再付一次请求超时。
+        self._login()
+        self.client._snapshot = None
+        with patch("core.quota_client.httpx") as fake_httpx:
+            fake_httpx.get.side_effect = RuntimeError("tls down")
+            self.assertFalse(self.client.can_generate())
+            self.assertEqual(fake_httpx.get.call_count, 1)
+            self.assertFalse(self.client.can_generate())
+            self.assertEqual(fake_httpx.get.call_count, 1)
+        # 快照超宽限时同样快速 fail-closed（不重试网络）
+        self.client._snapshot_at = time.time() - 3 * 3600
+        with patch("core.quota_client.httpx") as fake_httpx:
+            fake_httpx.get.side_effect = RuntimeError("tls down")
+            self.assertFalse(self.client.can_generate())
+            self.assertEqual(fake_httpx.get.call_count, 0)
+
+    def test_breaker_expires_then_success_resets_it(self):
+        self._login()
+        self.client._snapshot = None
+        with patch("core.quota_client.httpx") as fake_httpx:
+            fake_httpx.get.side_effect = RuntimeError("tls down")
+            self.assertFalse(self.client.can_generate())
+        # 窗口过后恢复重试，成功即复位
+        with patch("core.quota_client.httpx") as fake_httpx:
+            fake_httpx.get.return_value = _StubResponse(200, {
+                "plan": "基础版", "daily_limit": 300, "shop_limit": 2,
+                "used_today": 10, "exhausted": False, "expired": False,
+                "expires_at": time.time() + 86400})
+            with self.client._lock:
+                self.client._refresh_failed_at = (
+                    time.time() - qc._NEGATIVE_CACHE_SECONDS - 1)
+            self.assertTrue(self.client.can_generate())
+            self.assertEqual(fake_httpx.get.call_count, 1)
+        self.assertEqual(self.client._refresh_failed_at, 0.0)
+        # 复位后快照新鲜，再失败一次网络也不会立刻触发（无需刷新）
+        with patch("core.quota_client.httpx") as fake_httpx:
+            self.assertTrue(self.client.can_generate())
+            self.assertEqual(fake_httpx.get.call_count, 0)
+
     def test_usage_report_updates_snapshot(self):
         self._login()
         with patch("core.quota_client.httpx") as fake_httpx:
