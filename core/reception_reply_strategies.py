@@ -208,6 +208,155 @@ def _read_exchange(path):
     return rules
 
 
+# Merchant-facing tabular import, aligned with OneDesk's reply-strategy
+# template UX. The 8-column layout adds 平台 because rules here scope by
+# official platform shop IDs (OneDesk uses client-local IDs and needs no
+# platform column). The exact 7-column OneDesk CSV is still accepted: rows
+# with a 店铺ID but no way to know the platform are rejected with a hint
+# instead of being guessed.
+ONEDESK_HEADERS = ("策略名称", "是否启用", "匹配条件", "回复内容", "店铺ID", "商品ID", "直接回复")
+TABULAR_HEADERS = ("策略名称", "是否启用", "匹配条件", "回复内容", "平台", "店铺ID", "商品ID", "直接回复")
+_PLATFORM_ALIASES = {"拼多多": "pinduoduo", "抖音": "douyin", "全部": "all"}
+_BOOL_ALIASES = {"true": True, "false": False, "是": True, "否": False,
+                 "启用": True, "停用": False, "直接回复": True, "润色": False}
+_TABULAR_COMMENT = "#"
+
+
+def _tabular_cell(value, row_number, column):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if not isinstance(value, str):
+        value = str(value)
+    if "\x00" in value:
+        raise ReceptionReplyStrategyError(f"第{row_number}行「{column}」包含无效字符，整批未导入")
+    return value.strip()
+
+
+def _tabular_bool(value, row_number, column, default):
+    if value == "":
+        return default
+    parsed = _BOOL_ALIASES.get(value.casefold()) or _BOOL_ALIASES.get(value)
+    if parsed is None:
+        raise ReceptionReplyStrategyError(
+            f"第{row_number}行「{column}」只能是 true/false（或 是/否），整批未导入")
+    return parsed
+
+
+def parse_tabular_rules(rows):
+    """Parse merchant table rows into validated rules. All-or-nothing.
+
+    Accepts the 8-column template (with 平台) or OneDesk's 7-column CSV.
+    Comment lines (leading #) and blank rows are skipped; the header row is
+    required. Names are never used to overwrite or dedupe: like OneDesk,
+    importing appends new rules every time.
+    """
+    materialized = [list(row) if isinstance(row, (list, tuple)) else row for row in rows]
+    rows = []
+    for index, row in enumerate(materialized):
+        cells = [_tabular_cell(cell, index + 1, "?") for cell in row]
+        if cells and cells[0].startswith(_TABULAR_COMMENT):
+            continue
+        if not any(cell for cell in cells):
+            continue
+        rows.append((index + 1, cells))
+    if not rows:
+        raise ReceptionReplyStrategyError("表格没有可导入的内容行，整批未导入")
+    header_number, header = rows[0]
+    if tuple(header[:8]) == TABULAR_HEADERS:
+        platform_column = 4
+        width = 8
+    elif tuple(header[:7]) == ONEDESK_HEADERS:
+        platform_column = None
+        width = 7
+    else:
+        raise ReceptionReplyStrategyError(
+            "表头不符合模板（应为「策略名称/是否启用/匹配条件/回复内容/平台/店铺ID/商品ID/直接回复」），整批未导入")
+    parsed = []
+    for row_number, cells in rows[1:]:
+        def cell(column):
+            return cells[column] if column < len(cells) else ""
+        name = cell(0)
+        if not name:
+            raise ReceptionReplyStrategyError(f"第{row_number}行缺少策略名称，整批未导入")
+        keywords = cell(2).split()
+        if not keywords:
+            raise ReceptionReplyStrategyError(
+                f"第{row_number}行「{name}」缺少匹配条件，整批未导入")
+        reply = cell(3)
+        if not reply:
+            raise ReceptionReplyStrategyError(
+                f"第{row_number}行「{name}」缺少回复内容，整批未导入")
+        if platform_column is not None:
+            platform = cell(platform_column)
+            platform = _PLATFORM_ALIASES.get(platform, platform.casefold() if platform else "")
+            if platform and platform not in PLATFORMS:
+                raise ReceptionReplyStrategyError(
+                    f"第{row_number}行「{name}」平台只能是 all/pinduoduo/douyin（或 拼多多/抖音/全部），整批未导入")
+        else:
+            platform = ""
+        shop_ids = cell(platform_column + 1 if platform_column is not None else 4).split()
+        goods_ids = cell(platform_column + 2 if platform_column is not None else 5).split()
+        if goods_ids and not shop_ids:
+            raise ReceptionReplyStrategyError(
+                f"第{row_number}行「{name}」限定了商品但未填店铺ID，整批未导入")
+        if len(shop_ids) > 1 or (shop_ids and not platform):
+            # Multi-shop rows explode into one rule per shop; a single shop
+            # still needs its platform, which only the 平台 column provides.
+            if platform_column is None and shop_ids:
+                raise ReceptionReplyStrategyError(
+                    f"第{row_number}行「{name}」填写了店铺ID，但 OneDesk 7 列模板不含平台列；请改用带「平台」列的模板，整批未导入")
+        direct = _tabular_bool(cell(width - 1), row_number, "直接回复", default=False)
+        enabled = _tabular_bool(cell(1), row_number, "是否启用", default=False)
+        shop_targets = shop_ids if shop_ids else [""]
+        for shop_id in shop_targets:
+            parsed.append(validate_rule({
+                "name": name[:80],
+                "enabled": enabled,
+                "platform": platform or "all",
+                "shop_id": shop_id,
+                "keywords": keywords,
+                "reply": reply,
+                "direct_reply": direct,
+                "goods_ids": goods_ids,
+            }))
+    if not parsed:
+        raise ReceptionReplyStrategyError("表格没有可导入的策略行，整批未导入")
+    return parsed
+
+
+def read_tabular_rows(path):
+    """Read CSV (UTF-8/BOM) or XLSX into cell grids. XLSX reads cells as text
+    so long numeric IDs survive Excel's float display."""
+    source = Path(path)
+    suffix = source.suffix.casefold()
+    if suffix == ".csv":
+        try:
+            import csv as _csv
+            with source.open("r", encoding="utf-8-sig", newline="") as handle:
+                return [list(row) for row in _csv.reader(handle)]
+        except OSError as exc:
+            raise ReceptionReplyStrategyError("无法读取CSV文件，整批未导入") from exc
+    if suffix in (".xlsx", ".xlsm"):
+        try:
+            from openpyxl import load_workbook
+        except ImportError as exc:
+            raise ReceptionReplyStrategyError("本机缺少 openpyxl，无法导入Excel模板") from exc
+        try:
+            workbook = load_workbook(source, data_only=True, read_only=True)
+        except Exception as exc:
+            raise ReceptionReplyStrategyError("无法读取Excel文件，整批未导入") from exc
+        try:
+            sheet = workbook.worksheets[0]
+            return [[cell for cell in row] for row in sheet.iter_rows(values_only=True)]
+        finally:
+            workbook.close()
+    raise ReceptionReplyStrategyError("仅支持 .csv / .xlsx 模板文件，整批未导入")
+
+
 class ReceptionReplyStrategyStore:
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else DEFAULT_PATH
@@ -261,6 +410,18 @@ class ReceptionReplyStrategyStore:
             ids = {rule["id"] for rule in existing}
             if any(rule["id"] in ids for rule in incoming):
                 raise ReceptionReplyStrategyError("UUID与现有规则冲突，整批未导入；不会覆盖，请为新增规则使用不同UUID")
+            if len(existing) + len(incoming) > 10000:
+                raise ReceptionReplyStrategyError("导入后规则数量超过10000条，整批未导入")
+            self._write(existing + incoming)
+        return copy.deepcopy(incoming)
+
+    def import_tabular(self, path):
+        """Merchant CSV/XLSX import, OneDesk-template style: whole-batch
+        validation, append-only (names never overwrite existing rules), new
+        rules keep the enabled flag from the sheet."""
+        incoming = parse_tabular_rules(read_tabular_rows(path))
+        with _LOCK:
+            existing = self._read()
             if len(existing) + len(incoming) > 10000:
                 raise ReceptionReplyStrategyError("导入后规则数量超过10000条，整批未导入")
             self._write(existing + incoming)
