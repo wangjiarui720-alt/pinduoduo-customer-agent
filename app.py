@@ -142,11 +142,26 @@ def main(*, store_runtime_factory=None):
         from ui.membership_login import ensure_membership_login
         if ensure_membership_login(window):
             from core.quota_client import quota_client
-            window.titleBar.set_user_status(quota_client().status_text())
+
+            def _push_membership_status():
+                client = quota_client()
+                window.titleBar.set_user_status(client.status_text())
+                # Ring badge: snapshot may be None before the first sync.
+                snap = client.snapshot()
+                if snap:
+                    window.titleBar.set_quota_usage(
+                        snap.get("used_today"), snap.get("daily_limit"),
+                        plan=snap.get("plan", ""),
+                        detail="今日已用 %s/%s" % (snap.get("used_today"),
+                                                  snap.get("daily_limit")))
+                else:
+                    window.titleBar.set_quota_usage(0, None)
+
+            _push_membership_status()
 
             def _refresh_membership_status():
                 try:
-                    window.titleBar.set_user_status(quota_client().status_text())
+                    _push_membership_status()
                 except Exception:
                     pass
             from PyQt6.QtCore import QTimer

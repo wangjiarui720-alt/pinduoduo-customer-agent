@@ -290,6 +290,12 @@ class VutideTitleBar(FluentTitleBar):
         """)
         user_avatar.setText("客")
         user_avatar.setAccessibleName("账户头像占位")
+        # Quota ring badge (membership): remaining daily quota as a
+        # conical-gradient arc with the percentage centered; hidden until
+        # a quota snapshot arrives so local mode keeps the old look.
+        from ui.membership_quota_badge import QuotaRingBadge
+        self._quota_badge = QuotaRingBadge(user_widget)
+        self._quota_badge.hide()
         user_name = QLabel("本地工作台", user_widget)
         self._user_name = user_name
         user_name.setObjectName("shell-user-label")
@@ -299,6 +305,8 @@ class VutideTitleBar(FluentTitleBar):
         user_name.setStyleSheet("color: #333333; font-size: 14px; background: transparent;")
         user_layout.addWidget(user_avatar)
         user_layout.addWidget(user_name)
+        # Badge leads the avatar so the quota state reads before identity.
+        user_layout.insertWidget(0, self._quota_badge)
         # Keep the account block after the shortcut group, as in the reference
         # workspace; resolve the index so the spacer remains independent.
         self.hBoxLayout.insertWidget(self.hBoxLayout.indexOf(shortcuts) + 1,
@@ -324,6 +332,23 @@ class VutideTitleBar(FluentTitleBar):
         except Exception:
             pass
 
+    def set_quota_usage(self, used, limit, plan="", detail=""):
+        """Update the ring badge (hidden entirely in local mode)."""
+        try:
+            badge = getattr(self, "_quota_badge", None)
+            if badge is None:
+                return
+            if limit is None or int(limit or 0) <= 0:
+                badge.set_local_mode()
+                badge.hide()
+                return
+            badge.set_quota_usage(used, limit, plan=plan, detail=detail)
+            badge.show()
+            badge.updateGeometry()
+            self._update_user_status_display()
+        except Exception:
+            pass
+
     def _update_user_status_display(self):
         """Elide only when needed; expose the complete unchanged status."""
         if (getattr(self, '_refreshing_user_status', False)
@@ -340,7 +365,10 @@ class VutideTitleBar(FluentTitleBar):
             outer = self.hBoxLayout.contentsMargins()
             user_layout = self._user_widget.layout()
             user_margins = user_layout.contentsMargins()
-            fixed_user = (self._user_avatar.width() + user_layout.spacing()
+            badge = getattr(self, '_quota_badge', None)
+            badge_w = badge.width() if badge is not None and badge.isVisible() else 0
+            fixed_user = (self._user_avatar.width() + badge_w
+                          + (2 if badge_w else 1) * user_layout.spacing()
                           + user_margins.left() + user_margins.right())
             controls = self.hBoxLayout.itemAt(self.hBoxLayout.count() - 1)
             controls_width = controls.minimumSize().width() if controls is not None else 138
