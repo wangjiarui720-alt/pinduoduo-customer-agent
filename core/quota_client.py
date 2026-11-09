@@ -307,6 +307,13 @@ class QuotaClient:
         """Fire-and-forget with outbox replay; returns the server snapshot or None."""
         if not self.logged_in():
             return None
+        with self._lock:
+            breaker_open = (time.time() - self._refresh_failed_at) < _NEGATIVE_CACHE_SECONDS
+        if breaker_open:
+            # Server recently proved unreachable: queue and move on instead of
+            # paying another request timeout on every sent message.
+            self._enqueue_outbox(client_message_id, count)
+            return None
         try:
             response = httpx.post(_base_url() + "/api/usage",
                                   json={"client_msg_id": client_message_id, "count": count},
@@ -326,6 +333,8 @@ class QuotaClient:
             self.refresh_quota()
             return data
         except Exception:
+            with self._lock:
+                self._refresh_failed_at = time.time()
             self._enqueue_outbox(client_message_id, count)
             return None
 
@@ -342,6 +351,12 @@ class QuotaClient:
         """Replay queued reports (server dedupes by client_msg_id)."""
         try:
             if not _OUTBOX.exists():
+                return
+            with self._lock:
+                breaker_open = (time.time() - self._refresh_failed_at) < _NEGATIVE_CACHE_SECONDS
+            if breaker_open:
+                # Each replay line would otherwise pay a full request timeout
+                # while the server is down; wait for the breaker to clear.
                 return
             lines = _OUTBOX.read_text(encoding="utf-8").splitlines()
             pending = []

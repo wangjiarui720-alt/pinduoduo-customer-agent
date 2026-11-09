@@ -144,6 +144,23 @@ class QuotaClientTests(unittest.TestCase):
             self.assertTrue(self.client.can_generate())
             self.assertEqual(fake_httpx.get.call_count, 0)
 
+    def test_report_usage_and_outbox_replay_short_circuit_while_breaker_open(self):
+        self._login()
+        # 打开熔断（一次失败的刷新）
+        with patch("core.quota_client.httpx") as fake_httpx:
+            fake_httpx.get.side_effect = RuntimeError("tls down")
+            self.client._snapshot = None
+            self.client.can_generate()
+        # 上报不再打网络，直接入队
+        with patch("core.quota_client.httpx") as fake_httpx:
+            self.client.report_usage("msg-key-breaker01")
+            self.assertEqual(fake_httpx.post.call_count, 0)
+        self.assertTrue(qc._OUTBOX.exists())
+        # 重放同样跳过（否则每行各付一次请求超时）
+        with patch("core.quota_client.httpx") as fake_httpx:
+            self.client._flush_outbox()
+            self.assertEqual(fake_httpx.post.call_count, 0)
+
     def test_usage_report_updates_snapshot(self):
         self._login()
         with patch("core.quota_client.httpx") as fake_httpx:
