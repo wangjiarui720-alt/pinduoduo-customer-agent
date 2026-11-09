@@ -160,27 +160,8 @@ class VutideTitleBar(FluentTitleBar):
                                     for height in (12, 14, 16, 24, 36)}
         logo.setPixmap(self._brand_logo_pixmaps[36])
         brand_layout.addWidget(logo)
-        # Qt on Windows may report the Python executable's version here;
-        # no authoritative application version has been wired into this UI.
-        version_label = QLabel("版本未设置", brand)
-        self._version_label = version_label
-        version_label.setObjectName("shell-version-label")
-        version_label.setStyleSheet("color: #98A2B3; font-size: 12px; background: transparent;")
-        brand_layout.addWidget(version_label)
-        # The reference screenshot contains a percentage, but this product
-        # has no verified source or defined meaning for that value yet.
-        status_badge = QLabel("—", brand)
-        self._status_badge = status_badge
-        status_badge.setObjectName("shell-status-badge")
-        status_badge.setToolTip("暂无状态数据")
-        status_badge.setAccessibleName("暂无状态数据")
-        status_badge.setFixedSize(36, 36)
-        status_badge.setStyleSheet("""
-            background: #4E6EF2; color: white; border-radius: 18px;
-            font-size: 12px; font-weight: 600;
-            qproperty-alignment: AlignCenter;
-        """)
-        brand_layout.addWidget(status_badge)
+        # The placeholder status disc (a blue circle showing "—") carried no
+        # data source; it was removed rather than pretending to be a metric.
         self.hBoxLayout.insertWidget(0, brand, 0, Qt.AlignmentFlag.AlignVCenter)
 
         shortcuts = QWidget(self)
@@ -322,6 +303,15 @@ class VutideTitleBar(FluentTitleBar):
         identity_layout.setSpacing(1)
         identity_layout.addWidget(user_nick)
         identity_layout.addWidget(user_expiry)
+        # No authoritative application version has been wired into this UI;
+        # the honest placeholder trails the member identity in the same
+        # column so it never steals width from navigation.
+        version_label = QLabel("版本未设置", user_widget)
+        self._version_label = version_label
+        version_label.setObjectName("shell-version-label")
+        version_label.setStyleSheet(
+            "color: #98A2B3; font-size: 10px; background: transparent;")
+        identity_layout.addWidget(version_label)
         user_layout.addWidget(user_avatar)
         user_layout.addLayout(identity_layout)
         # Badge leads the avatar so the quota state reads before identity.
@@ -598,8 +588,6 @@ class VutideTitleBar(FluentTitleBar):
         # At exceptionally narrow window sizes preserve the logo, window
         # controls and navigation before the decorative metadata labels.
         narrow = width < 1100
-        self._version_label.setVisible(not narrow)
-        self._status_badge.setVisible(not narrow)
         if self._shortcuts_compact != narrow:
             self._shortcuts_compact = narrow
             self._shortcuts_widget.layout().setSpacing(4 if narrow else 8)
@@ -610,8 +598,15 @@ class VutideTitleBar(FluentTitleBar):
         self._user_widget.setVisible(True)
         # Identity chip shrinks with the window: the nickname/expiry column
         # and then the quota ring drop out before navigation loses space.
-        self._user_nick.setVisible(width >= 900)
-        self._user_expiry.setVisible(width >= 900 and bool(self._user_expiry.text()))
+        # Keep the enlarged avatar on normal windows; very narrow windows
+        # shrink it back so navigation and window controls never overflow.
+        avatar_size = 64 if width >= 620 else 40
+        if self._user_avatar.width() != avatar_size:
+            self._user_avatar.setFixedSize(avatar_size, avatar_size)
+            self._user_widget.layout().invalidate()
+        self._user_nick.setVisible(width >= 1040)
+        self._user_expiry.setVisible(width >= 1040 and bool(self._user_expiry.text()))
+        self._version_label.setVisible(width >= 1040)
         self._quota_badge.setVisible(
             width >= 560 and getattr(self, '_quota_has_data', False))
         more_min = max(72, self.more_button.fontMetrics().horizontalAdvance("更多") + 24)
@@ -628,12 +623,14 @@ class VutideTitleBar(FluentTitleBar):
         user_margins = user_layout.contentsMargins()
         # Mirrors the visibility breakpoints above: badge 40 + avatar 36 +
         # spacing + identity column, so the route math never races sizeHint.
-        if width >= 900:
-            identity_w = 40 + 9 + 36 + 9 + 104
+        if width >= 1040:
+            identity_w = 40 + 9 + 64 + 9 + 92
+        elif width >= 620:
+            identity_w = 40 + 9 + 64
         elif width >= 560:
-            identity_w = 40 + 9 + 36
+            identity_w = 40 + 9 + 40
         else:
-            identity_w = 36
+            identity_w = 40
         user_width = identity_w + user_margins.left() + user_margins.right() + 16
         self.more_button.setText("更多" if width < 500 else "更多功能")
         self.more_button.setMinimumWidth(more_min if width < 500 else 104)

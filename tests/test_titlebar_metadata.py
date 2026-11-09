@@ -14,16 +14,16 @@ class TitlebarMetadataTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_reference_percentage_and_executable_version_are_not_shown(self):
+        # The placeholder status disc (blue circle with "—") was removed:
+        # it had no data source and read as a broken metric.
         # Qt may infer the version from pythonw.exe, which is not our product.
         previous = QApplication.applicationVersion()
         QApplication.setApplicationVersion('99.88.77-python')
         parent = QWidget()
         bar = VutideTitleBar(parent)
         try:
-            status = bar.findChild(QLabel, 'shell-status-badge')
+            self.assertIsNone(bar.findChild(QLabel, 'shell-status-badge'))
             version = bar.findChild(QLabel, 'shell-version-label')
-            self.assertEqual(status.text(), '—')
-            self.assertEqual(status.accessibleName(), '暂无状态数据')
             self.assertEqual(version.text(), '版本未设置')
         finally:
             bar.close()

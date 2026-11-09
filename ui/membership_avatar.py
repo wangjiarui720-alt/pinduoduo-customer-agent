@@ -1,91 +1,197 @@
 # -*- coding: utf-8 -*-
 """Member avatar for the title bar.
 
-Generates a stable per-member gradient disc from the phone number (each
-account lands on a different palette entry, so the header no longer shows
-a fixed "客" placeholder). Falls back to the neutral placeholder when no
-account is signed in.
+A self-contained set of twelve drawn characters (cat / bear / bunny
+variants with different palettes and expressions) so every member gets a
+recognisable, stable face without any network fetch or third-party asset
+licensing. The character is picked by hashing the phone number; the
+neutral placeholder is a plain disc with the old glyph.
 """
 import hashlib
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
+from PyQt6.QtGui import (QColor, QFont, QLinearGradient, QPainter, QPainterPath,
+                         QPen)
 from PyQt6.QtWidgets import QGraphicsDropShadowEffect, QWidget
 
-# Curated pairs: light -> deep, all readable behind white glyphs.
-_PALETTE = (
-    (QColor("#6E8BFF"), QColor("#4E6EF2")),
-    (QColor("#A78BFA"), QColor("#7C3AED")),
-    (QColor("#38BDF8"), QColor("#0284C7")),
-    (QColor("#34D399"), QColor("#059669")),
-    (QColor("#2DD4BF"), QColor("#0D9488")),
+# (bg_top, bg_bottom, ears, eyes, mouth, blush)
+_CHARACTERS = (
+    ("#FFE0B2", "#F5A623", "cat",  "dot",   "smile", True),    # 橘猫
+    ("#EDD9C6", "#C89F7B", "bear", "dot",   "o",     False),   # 棕熊
+    ("#FFE3EE", "#F7A4C4", "bunny", "dot",  "smile", True),    # 粉兔
+    ("#DDE7F7", "#8FA9D9", "cat",  "happy", "smile", False),   # 灰蓝猫
+    ("#E9DEFF", "#A78BFA", "bear", "dot",   "smile", True),    # 紫熊
+    ("#DCF1FF", "#6FB6F0", "none", "dot",   "smile", False),   # 蓝脸
+    ("#DFF7E4", "#6FCF97", "cat",  "happy", "o",     True),    # 绿猫
+    ("#E0F4FF", "#61C3E8", "bunny", "dot",  "wave",  False),   # 天蓝兔
+    ("#FFE1E1", "#F58C8C", "bear", "happy", "smile", True),    # 珊瑚熊
+    ("#E4E9FF", "#7C93FF", "none", "wide",  "smile", False),   # 靛蓝脸
+    ("#D9F7F3", "#4FC3B8", "cat",  "dot",   "wave",  True),    # 青猫
+    ("#FFEDD5", "#F2B26B", "bear", "dot",   "o",     True),    # 奶熊
 )
 
 
-def _palette_for(seed):
-    """Deterministic palette pick so one account always gets one color."""
+def _character_for(seed):
     try:
         digest = hashlib.md5(str(seed).encode("utf-8")).hexdigest()
-        return _PALETTE[int(digest[:8], 16) % len(_PALETTE)]
+        return _CHARACTERS[int(digest[:8], 16) % len(_CHARACTERS)]
     except Exception:
-        return _PALETTE[0]
+        return _CHARACTERS[0]
 
 
 class MemberAvatar(QWidget):
-    """36px gradient avatar with the member's initial."""
+    """Character avatar; grows/shrinks with its fixed size."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._top = QColor("#E8F0FF")
-        self._bottom = QColor("#D6E4FF")
+        self._char = None
         self._glyph = "客"
         self._member = False
-        self.setFixedSize(36, 36)
+        self.setFixedSize(64, 64)
         halo = QGraphicsDropShadowEffect(self)
-        halo.setBlurRadius(6)
+        halo.setBlurRadius(8)
         halo.setOffset(0, 1)
         halo.setColor(QColor(36, 62, 140, 40))
         self.setGraphicsEffect(halo)
 
+    # ---- public -----------------------------------------------------------
+
     def set_member(self, phone, glyph="会"):
-        """Gradient disc derived from the phone number."""
-        top, bottom = _palette_for(phone)
-        self._top, self._bottom = top, bottom
-        self._glyph = glyph or "会"
+        self._char = _character_for(phone)
         self._member = True
+        self._glyph = glyph or "会"
         self.setToolTip("会员：" + self._glyph)
         self.update()
 
     def set_placeholder(self, glyph="客"):
-        self._top = QColor("#E8F0FF")
-        self._bottom = QColor("#D6E4FF")
+        self._char = None
         self._glyph = glyph or "客"
         self._member = False
         self.setToolTip("")
         self.update()
 
+    # ---- painting ---------------------------------------------------------
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(1.0, 1.0, 34.0, 34.0)
+        s = float(min(self.width(), self.height()))
+        if self._char is None:
+            self._paint_placeholder(painter, s)
+            return
+        bg_top, bg_bottom, ears, eyes, mouth, blush = self._char
+        cx, cy = s / 2.0, s / 2.0 + s * 0.03
+        r = s * 0.40                      # face radius (room for ears above)
 
-        grad = QLinearGradient(QPointF(6, 4), QPointF(30, 32))
-        grad.setColorAt(0.0, self._top)
-        grad.setColorAt(1.0, self._bottom)
+        # Ears behind the head.
+        self._paint_ears(painter, ears, cx, cy, r, QColor(bg_bottom))
+
+        # Face disc.
+        face = QRectF(cx - r, cy - r, 2 * r, 2 * r)
+        grad = QLinearGradient(QPointF(cx - r * 0.6, cy - r), QPointF(cx + r * 0.6, cy + r))
+        grad.setColorAt(0.0, QColor(bg_top))
+        grad.setColorAt(1.0, QColor(bg_bottom))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(grad)
+        painter.drawEllipse(face)
+
+        # Muzzle: lighter oval, keeps faces friendly.
+        painter.setBrush(QColor(255, 255, 255, 62))
+        painter.drawEllipse(QRectF(cx - r * 0.52, cy + r * 0.02, r * 1.04, r * 0.72))
+
+        self._paint_eyes(painter, eyes, cx, cy, r)
+        self._paint_mouth(painter, mouth, cx, cy, r)
+        if blush:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 120, 140, 70))
+            painter.drawEllipse(QRectF(cx - r * 0.72, cy + r * 0.10, r * 0.30, r * 0.20))
+            painter.drawEllipse(QRectF(cx + r * 0.42, cy + r * 0.10, r * 0.30, r * 0.20))
+
+    def _paint_placeholder(self, painter, s):
+        rect = QRectF(s * 0.02, s * 0.02, s * 0.96, s * 0.96)
+        grad = QLinearGradient(QPointF(s * 0.2, s * 0.15), QPointF(s * 0.8, s * 0.85))
+        grad.setColorAt(0.0, QColor("#E8F0FF"))
+        grad.setColorAt(1.0, QColor("#D6E4FF"))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(grad)
         painter.drawEllipse(rect)
-
-        if self._member:
-            # Thin white inner ring keeps the disc crisp on any background.
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(255, 255, 255, 200), 1.6))
-            painter.drawEllipse(QRectF(2.2, 2.2, 31.6, 31.6))
-
         font = QFont("Microsoft YaHei UI")
-        font.setPixelSize(14 if len(self._glyph) > 1 else 15)
+        font.setPixelSize(int(s * 0.36))
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
-        painter.setPen(QColor("#FFFFFF") if self._member else QColor("#4E6EF2"))
-        painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter,
-                         self._glyph[:1])
+        painter.setPen(QColor("#4E6EF2"))
+        painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self._glyph[:1])
+
+    def _paint_ears(self, painter, ears, cx, cy, r, color):
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        if ears == "none":
+            path = QPainterPath()
+            path.moveTo(QPointF(cx - r * 0.16, cy - r * 0.96))
+            path.quadTo(QPointF(cx, cy - r * 1.34), QPointF(cx + r * 0.20, cy - r * 0.94))
+            path.closeSubpath()
+            painter.drawPath(path)
+            return
+        if ears == "cat":
+            for sx in (-1, 1):
+                path = QPainterPath()
+                base_x = cx + sx * r * 0.62
+                path.moveTo(QPointF(base_x - r * 0.30, cy - r * 0.66))
+                path.lineTo(QPointF(base_x + r * 0.02, cy - r * 1.12))
+                path.lineTo(QPointF(base_x + r * 0.36, cy - r * 0.60))
+                path.closeSubpath()
+                painter.drawPath(path)
+        elif ears == "bear":
+            for sx in (-1, 1):
+                painter.drawEllipse(QRectF(cx + sx * r * 0.74 - r * 0.26,
+                                           cy - r * 0.96, r * 0.52, r * 0.52))
+        elif ears == "bunny":
+            for sx in (-1, 1):
+                painter.drawEllipse(QRectF(cx + sx * r * 0.38 - r * 0.13,
+                                           cy - r * 1.24, r * 0.26, r * 0.62))
+
+    def _paint_eyes(self, painter, eyes, cx, cy, r):
+        ink = QColor("#2B2F3A")
+        eye_y = cy - r * 0.10
+        offset = r * 0.40
+        if eyes == "happy":
+            pen = QPen(ink, max(1.6, r * 0.12))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for sx in (-1, 1):
+                rect = QRectF(cx + sx * offset - r * 0.18, eye_y - r * 0.02,
+                              r * 0.36, r * 0.30)
+                painter.drawArc(rect, 20 * 16, 140 * 16)
+            return
+        size = r * 0.22 if eyes != "wide" else r * 0.30
+        painter.setPen(Qt.PenStyle.NoPen)
+        for sx in (-1, 1):
+            painter.setBrush(ink)
+            painter.drawEllipse(QRectF(cx + sx * offset - size / 2, eye_y - size / 2,
+                                       size, size))
+            painter.setBrush(QColor(255, 255, 255, 200))
+            painter.drawEllipse(QRectF(cx + sx * offset - size * 0.42,
+                                       eye_y - size * 0.44,
+                                       size * 0.30, size * 0.30))
+
+    def _paint_mouth(self, painter, mouth, cx, cy, r):
+        ink = QColor("#2B2F3A")
+        if mouth == "o":
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(90, 60, 60, 150))
+            painter.drawEllipse(QRectF(cx - r * 0.10, cy + r * 0.30, r * 0.20, r * 0.16))
+            return
+        pen = QPen(ink, max(1.5, r * 0.10))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if mouth == "wave":
+            path = QPainterPath()
+            path.moveTo(cx - r * 0.22, cy + r * 0.34)
+            path.quadTo(cx - r * 0.08, cy + r * 0.46, cx, cy + r * 0.34)
+            path.quadTo(cx + r * 0.08, cy + r * 0.22, cx + r * 0.22, cy + r * 0.34)
+            painter.drawPath(path)
+            return
+        painter.drawArc(QRectF(cx - r * 0.22, cy + r * 0.16, r * 0.44, r * 0.34),
+                        200 * 16, 140 * 16)

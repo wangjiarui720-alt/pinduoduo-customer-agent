@@ -185,8 +185,8 @@ class TitleBarCompactFitTests(unittest.TestCase):
             elif self.bar._user_name.text() != raw:
                 self.assertTrue(self.bar._user_name.text().endswith('…'))
             if width >= 1100:
+                # Version placeholder now lives in the member chip.
                 self.assertFalse(self.bar._version_label.isHidden())
-                self.assertFalse(self.bar._status_badge.isHidden())
         extreme = '额度:' + '9876543210' * 60
         for width in (1099, 1100, 1101, 1399, 1400, 1401, 1480, 1920, 960):
             self.window.resize(width, 650)
