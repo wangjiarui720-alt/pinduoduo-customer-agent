@@ -207,6 +207,14 @@ def main(*, store_runtime_factory=None):
     except Exception as e:
         logger.warning(f"积压快照采集启动失败: {e}")
 
+    # 案例池质量定时巡检（daemon 线程，只读扫描+落盘，可疑记 WARN）
+    try:
+        from core.knowledge_pool_watch import start_pool_watch
+        if start_pool_watch():
+            logger.info("案例池质量巡检已启动（每 24 小时）")
+    except Exception as e:
+        logger.warning(f"案例池巡检启动失败: {e}")
+
     # 运行 Qt 事件循环
     sys.exit(app.exec())
 
