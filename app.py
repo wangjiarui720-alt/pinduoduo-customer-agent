@@ -98,9 +98,17 @@ def main(*, store_runtime_factory=None):
 
     # 创建应用
     if os.name == "nt":
-        # This Windows deployment is also used over remote desktop. Chromium
-        # software rendering avoids driver context loss observed in validation.
-        os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+        # Remote-desktop sessions lose GL contexts easily (this deployment also
+        # sits behind 向日葵 with a virtual OrayIdd display adapter). Software
+        # rendering stays the default there. On a local console session the
+        # same choice forces a full CPU raster of every heavy SPA page on each
+        # shop switch — douyin's workbench made that a multi-second freeze —
+        # so GPU rendering is enabled where the session is local. Explicit
+        # env overrides win in both directions.
+        remote = os.environ.get("SESSIONNAME", "Console").strip().upper().startswith("RDP")
+        gpu_choice = os.environ.get("VUTIDE_WEBENGINE_GPU", "").strip().lower()
+        if gpu_choice in ("0", "false", "no") or (remote and gpu_choice not in ("1", "true", "yes")):
+            os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("观潮客服助手 · Vutide")
