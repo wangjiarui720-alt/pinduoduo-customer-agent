@@ -73,6 +73,13 @@ if(['noticeTail','robotTail','dirtyNoticeTail','timeoutNotice','timeoutWithSyste
  values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:mode==='dirtyNoticeTail'?1:0,isComputing_:false});
 }
 let freightExt=null;
+if(mode==='productBrowseTail'||mode==='productBrowseOnly'){
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'消费者正在查看了商品69312675350576460936',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ const rows=mode==='productBrowseOnly'?[notice]:[message,notice];
+ values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:0,isComputing_:false});
+}
 if(mode.startsWith('freight')){
  const header={cardSourceScene:'privilege_card_freight_guarantee_new',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'};
  if(mode==='freightWrongScene')header.cardSourceScene='other';
@@ -138,6 +145,14 @@ class PendingReaderTests(unittest.TestCase):
             self.assertEqual(raw['candidates'], [])
             self.assertEqual(raw['skipped']['system_tail_unverified'], 1)
             self.assertIn('PENDING_SYSTEM_TAIL_UNVERIFIED', raw['diagnostics'])
+
+    def test_observed_product_browse_notice_unmasks_buyer_tail_only(self):
+        """2026-11-10 实测：尾部“消费者正在查看了商品{sku}”系统卡（role 4）曾把
+        下方未回复的买家消息封在 system_tail_unverified 里数小时。"""
+        self.assertEqual(self.read('productBrowseTail')['candidates'][0]['message_id'], 'message-one')
+        # 卡片下面没有买家业务消息时，绝不把系统卡本身当候选。
+        raw = self.read('productBrowseOnly')
+        self.assertEqual(raw['candidates'], [])
 
     def test_exact_freight_guarantee_card_and_elapsed_notice_unmask_only_buyer_tail(self):
         for mode in ('freightTail', 'freightWithTimeout'):
