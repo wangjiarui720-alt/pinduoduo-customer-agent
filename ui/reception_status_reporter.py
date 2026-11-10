@@ -253,7 +253,7 @@ def _fixed_state(raw, *, aggregate=False):
         if type(phase) is str and phase in {"READY", "PARTIAL"} and type(last_blocked) is int and 0 <= last_blocked <= 32:
             target["last_blocked_count"] = last_blocked
         if "skipped" in pending or "diagnostics" in pending:
-            from ui.reception_pending import PENDING_DIAGNOSTICS, PENDING_SKIP_COUNTS
+            from ui.reception_pending import PENDING_DIAGNOSTICS, PENDING_SKIP_COUNTS, _system_cards_ok
             skipped, diagnostics = pending.get("skipped"), pending.get("diagnostics")
             if type(skipped) is dict:
                 target["skipped"] = {key: skipped[key] for key in PENDING_SKIP_COUNTS
@@ -261,6 +261,11 @@ def _fixed_state(raw, *, aggregate=False):
             if type(diagnostics) is list:
                 target["diagnostics"] = [code for code in diagnostics[:len(PENDING_DIAGNOSTICS)]
                     if type(code) is str and code in PENDING_DIAGNOSTICS]
+            cards = pending.get("system_cards")
+            if type(cards) is list:
+                # Bounded platform-template descriptors (already validated by
+                # the scanner); re-check so a hostile upstream cannot widen it.
+                target["system_cards"] = [row for row in cards[:8] if _system_cards_ok([row])]
         for key in ("io_busy", "armed", "running", "disposed"):
             if type(pending.get(key)) is bool:
                 target[key] = pending[key]

@@ -20,6 +20,16 @@ import ui.reception_status_reporter as reporter
 class BatchStateRegression(unittest.TestCase):
  @classmethod
  def setUpClass(cls): native_fixture.NativeReceptionTests.setUpClass()
+
+ def test_reporter_keeps_bounded_system_card_descriptors_only(self):
+  raw={"pending_replies":{"phase":"PARTIAL","candidate_count":1,"scanned_count":4,"total_count":4,
+    "skipped":{"system_tail_unverified":1},"diagnostics":["PENDING_SYSTEM_TAIL_UNVERIFIED"],
+    "system_cards":[{"t":"card","scene":"product_browse_other","tpl":"pigeon_browse_card"},
+                    {"t":"evil","head":"private customer text"}]}}
+  pending=reporter._fixed_state(raw)["pending_replies"]
+  self.assertEqual(pending["system_cards"],
+   [{"t":"card","scene":"product_browse_other","tpl":"pigeon_browse_card"}])
+
  def setUp(self):
   self.r=fixture.FakeRuntime();self.s=scanner_module.PendingReplyScanner(self.r,clock=lambda:self.r.now)
   p=patch.object(scanner_module,'build_pending_script',return_value='READ_ONLY_SCRIPT');p.start();self.addCleanup(p.stop)
