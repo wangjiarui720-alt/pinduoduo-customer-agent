@@ -319,6 +319,11 @@ class ReceptionFleetCoordinator(QObject):
             self._preflight_prepared.discard(sid)
             self._preflight_states.pop(sid, None)
             self._blocked.pop(sid, None)
+            # A store admitted even once stays eligible for the self-heal scan.
+            # Launch admission never went through set_enabled(), so without
+            # this a fault pause during the first minutes left the shop off
+            # until the next restart (the reported "自动回复莫名关掉" loop).
+            self._ever_enabled.add(sid)
             intent, token = None, None
             try:
                 record = self.host.registry.get(sid) or {}

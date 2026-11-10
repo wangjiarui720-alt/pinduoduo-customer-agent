@@ -748,9 +748,9 @@ def _sent_unverified_ttl_seconds():
     启动结算与 store_guarded 读取路径共用同一口径，env 改动即时生效。
     """
     try:
-        ttl_hours = float(os.environ.get("PDD_SENT_UNVERIFIED_TTL_HOURS", "6"))
+        ttl_hours = float(os.environ.get("PDD_SENT_UNVERIFIED_TTL_HOURS", "1"))
     except ValueError:
-        ttl_hours = 6.0
+        ttl_hours = 1.0
     return ttl_hours * 3600.0 if ttl_hours > 0 else 0.0
 
 
