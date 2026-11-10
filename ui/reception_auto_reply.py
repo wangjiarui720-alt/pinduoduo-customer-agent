@@ -1209,7 +1209,11 @@ class NativeAutoReplyController(QObject):
                     nonce = state.get("dispatch_nonce")
                     if (platform == "douyin" and isinstance(self.transport, OwnedPageTransport)
                             and type(nonce) is str and re.fullmatch(r"[0-9a-f]{32}", nonce)):
-                        QTimer.singleShot(3000, lambda: self._sdk_send_outcome_probe(sid, state, nonce))
+                        # The SDK promise typically settles with its server ack a
+                        # few seconds after dispatch; read twice before the
+                        # confirmation window closes.
+                        for delay in (4000, 9000):
+                            QTimer.singleShot(delay, lambda: self._sdk_send_outcome_probe(sid, state, nonce))
                 elif isinstance(raw, dict) and raw.get("submitted") is False and raw.get("status") in {"BLOCKED", "CANCELLED"}:
                     self._trace("send_receipt_not_sent", sid=sid, status=raw.get("status"),
                                 diagnostics=raw.get("diagnostics"),
