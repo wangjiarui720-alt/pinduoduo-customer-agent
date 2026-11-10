@@ -206,6 +206,66 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
         ReceptionFleetCoordinator._tick_restore(subject)
         settle.assert_called_once_with(sid)
 
+    def test_self_heal_rechecks_an_expired_delivery_guard(self):
+        """A STORE_DELIVERY_UNVERIFIED guard row settles only while an
+        admission re-runs the guard check; the scan must re-run it so an
+        expired TTL lifts the block without a restart."""
+        sid = "synthetic"
+        guards = []
+        def guard(_sid):
+            guards.append(1)
+            return ""
+        fleet = Mock()
+        fleet.metadata.return_value = {"stores": {sid: {"requested": False, "enabled": False}}}
+        fleet._inspect.return_value = (None, None, "")
+        subject = SimpleNamespace(host=SimpleNamespace(
+                registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
+            adapters={"douyin": Mock()}, _blocked={sid: "STORE_DELIVERY_UNVERIFIED"}, _targets={sid},
+            _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
+            _pending_tokens={}, _explicit_pause=set(), _ever_enabled={sid}, _restore_at={},
+            clock=lambda: 0.0, _restore_launch_policy=Mock(), _store_guard=guard, fleet=fleet)
+        ReceptionFleetCoordinator._tick_restore(subject)
+        self.assertTrue(guards)
+        self.assertNotIn(sid, subject._blocked)
+
+    def test_self_heal_keeps_a_fresh_delivery_guard_blocked(self):
+        sid = "synthetic"
+        subject = SimpleNamespace(host=SimpleNamespace(
+                registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
+            adapters={"douyin": Mock()}, _blocked={sid: "STORE_DELIVERY_UNVERIFIED"}, _targets={sid},
+            _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
+            _pending_tokens={}, _explicit_pause=set(), _ever_enabled={sid}, _restore_at={},
+            clock=lambda: 0.0, _restore_launch_policy=Mock(),
+            _store_guard=lambda _sid: "STORE_DELIVERY_UNVERIFIED", fleet=Mock())
+        ReceptionFleetCoordinator._tick_restore(subject)
+        self.assertEqual(subject._blocked[sid], "STORE_DELIVERY_UNVERIFIED")
+
+    def test_backend_baseline_wait_is_bounded(self):
+        """A runtime that never reports ready must not hold the recovery
+        intent in PREPARING for the rest of the process; the wait is bounded
+        and the intent is rejected so the store re-admits fresh."""
+        sid = "synthetic"
+        now = [0.0]
+        intent = {"desired": True, "admitted": True, "binding": None, "owner": None,
+                  "phase": "WAIT_CLEANUP", "attempts": 1}
+        fleet = Mock()
+        fleet.metadata.return_value = {"stores": {sid: {"requested": True, "stop_unverified": False}}}
+        reject = Mock()
+        subject = SimpleNamespace(_disposed=False, host=SimpleNamespace(
+                registry=SimpleNamespace(get=lambda _s: {"platform": "douyin", "ai_enabled": True}),
+                _disposed=False),
+            adapters={"douyin": SimpleNamespace(metadata=Mock(return_value={"enabled": True, "ready": False}))},
+            _blocked={}, _targets={sid}, _intents={sid: intent}, _pending={}, _pending_tokens={},
+            clock=lambda: now[0], fleet=fleet, _reject_intent=reject,
+            _recheck_intent=lambda s, i: ReceptionFleetCoordinator._recheck_intent(subject, s, i),
+            _intent_valid=lambda s, i: ReceptionFleetCoordinator._intent_valid(subject, s, i))
+        ReceptionFleetCoordinator._tick_recovery(subject)
+        self.assertEqual(intent["phase"], "PREPARING")
+        self.assertEqual(intent["reason"], "BACKEND_BASELINE_PENDING")
+        now[0] = 400.0
+        ReceptionFleetCoordinator._tick_recovery(subject)
+        reject.assert_called_once_with(sid, "RECOVERY_BACKEND_STALLED")
+
     def test_self_heal_ignores_a_cancelled_recovery_intent(self):
         """A finished PAGE_RELOADING recovery keeps its intent row; it must not
         lock the store out of the self-heal scan until the next restart."""

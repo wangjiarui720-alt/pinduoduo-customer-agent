@@ -1078,7 +1078,16 @@ class ReceptionFleetCoordinator(QObject):
                 else:
                     # Admission reserves a run; only its fresh baseline makes
                     # recovery complete. A reconnect can fail during STARTING.
-                    intent.update(phase="PREPARING", reason="BACKEND_BASELINE_PENDING")
+                    # A runtime that never reports ready used to hold this
+                    # intent in PREPARING for the rest of the process; bound
+                    # the wait, then reject so the restore scan re-admits the
+                    # store through the full preflight path instead.
+                    if intent.get("reason") != "BACKEND_BASELINE_PENDING":
+                        intent["ready_wait"] = self.clock() + 300.0
+                    if self.clock() >= intent.get("ready_wait", self.clock() + 300.0):
+                        self._reject_intent(sid, "RECOVERY_BACKEND_STALLED")
+                    else:
+                        intent.update(phase="PREPARING", reason="BACKEND_BASELINE_PENDING")
                 continue
             startup_run, startup_rejected = self._startup_retry(sid)
             if not self._recheck_intent(sid, intent):
@@ -1327,6 +1336,14 @@ class ReceptionFleetCoordinator(QObject):
                 # chance to settle first; it stays blocked while the backend still
                 # reports an unsettled stop or an unsettled dispatch.
                 self._settle_pending_stop(sid)
+            elif self._blocked.get(sid) == "STORE_DELIVERY_UNVERIFIED":
+                # The durable guard row only settles while an admission re-runs
+                # the guard check — and a blocked store never gets one, so an
+                # expired TTL kept the shop off until the next restart. Re-run
+                # the guard here: the core settles a stale guard inline, and
+                # the block lifts so the normal re-admission below proceeds.
+                if self._store_guard(sid) == "":
+                    self._blocked.pop(sid, None)
             # A finished recovery keeps its intent row (desired=False) for
             # metadata only. Blocking on membership let a cancelled
             # PAGE_RELOADING intent lock a douyin store out of this scan for
