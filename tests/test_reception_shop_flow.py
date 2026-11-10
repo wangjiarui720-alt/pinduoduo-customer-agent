@@ -179,8 +179,9 @@ class NativeShopFlowTests(unittest.TestCase):
         self.assertEqual(saved["legacy_account"]["shop_id"], saved["shop_id"])
         self.assertEqual(self.ui.browsers[sid].session["legacy_account"], saved["legacy_account"])
         self.assertEqual(self.ui.account_states[sid], "verified")
-        self.assertFalse(saved["auto_reply_enabled"])
-        self.assertFalse(saved["ai_enabled"])
+        # 新建/绑定不改写回复偏好（create() 现默认在线）。
+        self.assertTrue(saved["auto_reply_enabled"])
+        self.assertTrue(saved["ai_enabled"])
 
     def test_default_name_uses_official_name_and_switching_reuses_same_page_without_request(self):
         a = self.ui.create_shop("pinduoduo")
@@ -213,7 +214,8 @@ class NativeShopFlowTests(unittest.TestCase):
         self.assertEqual(saved["display_name"], "保留备注")
         self.assertEqual(saved["legacy_account"], original["legacy_account"])
         self.assertEqual(saved["profile_dir"], original["profile_dir"])
-        self.assertFalse(saved["auto_reply_enabled"])
+        # 复用同一档案不改写回复偏好（create() 现默认在线）。
+        self.assertTrue(saved["auto_reply_enabled"])
 
     def test_pdd_dom_probe_failure_preserves_binding_but_requires_reverification(self):
         a = self.ui.create_shop("pinduoduo")
@@ -246,7 +248,8 @@ class NativeShopFlowTests(unittest.TestCase):
         after = self.registry.get(sid)
         self.assertEqual((after["shop_id"], after["user_id"], after["legacy_account"]),
                          (before["shop_id"], before["user_id"], before["legacy_account"]))
-        self.assertFalse(after["auto_reply_enabled"])
+        # 身份探测不改写回复偏好（create() 现默认在线）。
+        self.assertTrue(after["auto_reply_enabled"])
 
     def test_pdd_mismatched_dom_identity_cannot_replace_official_binding(self):
         a = self.ui.create_shop("pinduoduo")
@@ -402,8 +405,9 @@ class NativeShopFlowTests(unittest.TestCase):
         self.assertEqual(saved["shop_id"], "same-official-shop")
         self.assertEqual(saved["user_id"], "same-official-operator")
         self.assertEqual(self.ui.account_states[fresh], "verified")
-        self.assertFalse(saved["auto_reply_enabled"])
-        self.assertFalse(saved["ai_enabled"])
+        # 新建/绑定不改写回复偏好（create() 现默认在线）。
+        self.assertTrue(saved["auto_reply_enabled"])
+        self.assertTrue(saved["ai_enabled"])
         self.assertEqual(requests[-1]["expected_shop_id"], "")
         self.assertEqual(requests[-1]["expected_user_id"], "")
         self.assertIsNone(self.registry.get(sid))

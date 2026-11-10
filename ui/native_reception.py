@@ -3202,7 +3202,10 @@ class NativeReceptionUI(QFrame):
             self._pilot_failure = "本店试运行未启动：接待预检失败，请检查账号和连接。"
             # Revoke first: pause can synchronously emit changed again.
             core.disable_douyin_pilot(sid)
-            self.fleet.pause([sid])
+            # A failed preflight is a fault, not the operator's choice: pause
+            # without persisting the preference so the self-heal scan retries
+            # once the page/source recovers.
+            self.fleet.pause([sid], explicit=False)
             self._release_pilot_guard_if_idle()
             self.status.setText(self._pilot_failure)
         except Exception:
@@ -7574,7 +7577,9 @@ class NativeReceptionUI(QFrame):
         if self._resources_disposed:
             return True
         if self.fleet is not None:
-            self.fleet.pause()
+            # Closing the window is not the operator turning shops off: do not
+            # persist auto_reply_enabled=False for every store on dispose.
+            self.fleet.pause(explicit=False)
         self._disposed = True
         if self.status_reporter is not None:
             self.status_reporter.poll("closing")

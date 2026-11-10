@@ -197,10 +197,12 @@ class EmbeddedSessionTests(unittest.TestCase):
         self.assertEqual({row["session_id"] for row in second.list_sessions()},
                          {first_session["session_id"], second_session["session_id"]})
 
-    def test_native_reply_preferences_default_off_and_update_independently(self):
+    def test_native_reply_preferences_default_on_and_update_independently(self):
         session = self.registry.create("pinduoduo", legacy_account={"shop_id": "old", "user_id": "operator"})
-        self.assertFalse(session["auto_reply_enabled"])
-        self.assertFalse(session["ai_enabled"])
+        # A freshly logged-in shop is wanted online by default (operator
+        # decision 2026-11-10): only an explicit switch stores False.
+        self.assertTrue(session["auto_reply_enabled"])
+        self.assertTrue(session["ai_enabled"])
         self.registry.bind_verified_identity(session["session_id"], {
             "success": True, "platform": "pinduoduo", "shop_id": "100", "user_id": "200"})
         original = self.registry.get(session["session_id"])
@@ -272,7 +274,9 @@ class EmbeddedSessionTests(unittest.TestCase):
         self.assertEqual(value["display_name"], "用户自定义备注")
         for key in set(before) - {"legacy_account", "updated_at"}:
             self.assertEqual(value[key], before[key], key)
-        self.assertFalse(value["auto_reply_enabled"])
+        # Binding preserves the reply preferences untouched (create() now
+        # defaults auto_reply_enabled to True).
+        self.assertTrue(value["auto_reply_enabled"])
         self.assertTrue(value["ai_enabled"])
         reference["shop_id"] = "caller-mutation"
         self.assertEqual(self.registry.get(sid)["legacy_account"]["shop_id"], "100")

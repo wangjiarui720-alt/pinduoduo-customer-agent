@@ -554,7 +554,10 @@ class FleetReconnectTests(unittest.TestCase):
                 self.assertFalse(h.c.store_metadata("a")["enabled"])
                 self.assertNotIn(("a", True), h.adapter.enables)
                 self.assertEqual(h.c._intents["a"]["binding"], frozen)
-                self.assertFalse(h.registry.records["a"]["auto_reply_enabled"])
+                # Fault teardown no longer rewrites the saved preference: the
+                # shop stays off for this process (asserted above), but the
+                # self-heal scan may re-admit it once the fault clears.
+                self.assertTrue(h.registry.records["a"]["auto_reply_enabled"])
 
     def test_enable_callback_cannot_adopt_changed_canonical_or_profile(self):
         for field in ("shop_id", "user_id", "profile_dir"):

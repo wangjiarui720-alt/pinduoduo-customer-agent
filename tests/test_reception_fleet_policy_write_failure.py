@@ -60,14 +60,18 @@ class FailureTests(unittest.TestCase):
             self.assertEqual(subject._blocked[sid],'STOP_UNVERIFIED')
             stop.assert_called_once_with(sid,False)
 
-    def test_unknown_registry_inside_stop_pending_remains_unverified(self):
+    def test_unknown_registry_inside_stop_pending_stops_without_preference_write(self):
         fixture,adapter=self.adapter('douyin')
         fixture.enable('synthetic',True)
         fixture.registry.set_reply_policy=Mock(side_effect=OSError('synthetic'))
         subject=SimpleNamespace(host=fixture.host,adapters={'douyin':adapter},_blocked={})
         ReceptionFleetCoordinator._stop_pending(subject,'synthetic')
-        self.assertTrue(fixture.backend['enabled'])
-        self.assertEqual(subject._blocked['synthetic'],'STOP_UNVERIFIED')
+        # stop_runtime never consults the registry, so a failing preference
+        # writer cannot wedge the teardown: the backend is revoked and the
+        # stop is verifiable (no STOP_UNVERIFIED residue).
+        fixture.registry.set_reply_policy.assert_not_called()
+        self.assertFalse(fixture.backend['enabled'])
+        self.assertNotIn('synthetic', subject._blocked)
 
     def test_newer_start_reentered_during_failed_write_must_not_be_stopped(self):
         fixture,adapter=self.adapter('douyin')
@@ -111,6 +115,9 @@ class FailureTests(unittest.TestCase):
             host=SimpleNamespace(registry=registry,_set_auto_enabled=start,
                 auto_controller=SimpleNamespace(core=SimpleNamespace(store_guarded=lambda *_:False)))
             adapter=DouyinFleetAdapter(host)
+            # create() now defaults auto_reply_enabled=True; park it off so
+            # the assertion still proves a failed enable-write cannot persist.
+            registry.set_reply_policy(sid,auto_reply_enabled=False)
             with patch.object(registry,'_write',side_effect=OSError('synthetic filesystem failure')):
                 with self.assertRaises(OSError): adapter.set_enabled(sid,True)
             start.assert_not_called()

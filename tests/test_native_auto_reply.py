@@ -1071,9 +1071,15 @@ class NativeAutoReplyIntegrationTests(unittest.TestCase):
     def test_independent_current_shop_switches_persist_without_startup_rearming(self):
         a, b = self.a["session_id"], self.b["session_id"]
         self.ui.ai_generation_button.setChecked(True)
-        self.assertFalse(self.registry.get(a)["auto_reply_enabled"])
+        # AI 开关不得联动自动回复：偏好保持 create() 的默认在线值，且运行时
+        # 未因此被武装。
+        self.assertTrue(self.registry.get(a)["auto_reply_enabled"])
+        self.assertFalse(self.ui.auto_controller.is_enabled(a))
         self.ui.auto_reply_button.setChecked(True)
         self.assertTrue(self.ui.auto_controller.is_enabled(a))
+        # 新会话默认在线（2026-11-10 起），这里显式给 b 存一个相反的 AI 偏好，
+        # 让"每店开关互相独立"仍可区分。
+        self.registry.set_reply_policy(b, ai_enabled=False)
         self.ui.open_session(b)
         self.assertFalse(self.ui.auto_reply_button.isChecked())
         self.assertFalse(self.ui.ai_generation_button.isChecked())

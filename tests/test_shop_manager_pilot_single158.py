@@ -69,6 +69,11 @@ class PilotSingleControlsTests(unittest.TestCase):
 
     def test_ai_preference_unaffected(self):
         f = self.f
+        # 新会话默认 AI 开（2026-11-10 起），先显式置关，再验证试运行态下点击可开。
+        f.registry.set_reply_policy(self.sid, ai_enabled=False)
+        f.ui._row_snapshot = None
+        f.ui.refresh_sessions()
+        self.app.processEvents()
         self.switch(False, 'ai').click()
         f.host.fleet.set_ai_enabled.assert_called_once_with(self.sid, True)
 

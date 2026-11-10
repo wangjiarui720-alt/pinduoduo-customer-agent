@@ -228,8 +228,10 @@ class PddNativeLoginTests(unittest.TestCase):
         self.assertEqual((record["shop_id"], record["user_id"]), ("official-shop-A", "official-user-A"))
         self.assertEqual(record["legacy_account"]["shop_id"], record["shop_id"])
         self.assertEqual(record["display_name"], "官方店铺A")
-        self.assertFalse(record["auto_reply_enabled"])
-        self.assertFalse(record["ai_enabled"])
+        # 登录扫描只绑定身份、不改写偏好（create() 现默认在线，断言即“未被
+        # 改写”）；“从不启用发送端”的契约由下面 auto_controller 调用断言把守。
+        self.assertTrue(record["auto_reply_enabled"])
+        self.assertTrue(record["ai_enabled"])
         self.assertEqual(self.host.account_states[self.sid], "verified")
         self.assertEqual(self.failures, [])
         self.assertEqual(len(self.calls), 1)

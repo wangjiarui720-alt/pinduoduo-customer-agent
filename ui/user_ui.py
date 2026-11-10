@@ -682,8 +682,9 @@ class UserManagerWidget(QFrame):
                 user_id=result.get("user_id"),
                 cookies=result.get("cookies"),
                 account_type=result.get("account_type"),
-                auto_reply_enabled=False,
-                ai_enabled=False,
+                # 扫码登录的新店铺默认直接在线接待（运营者登录就是为了开店接待）。
+                auto_reply_enabled=True,
+                ai_enabled=True,
             )
 
             if success:

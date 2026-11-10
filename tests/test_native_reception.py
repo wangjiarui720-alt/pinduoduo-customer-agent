@@ -501,7 +501,12 @@ class NativeReceptionTests(unittest.TestCase):
                     self.assertEqual(fleet.start_on_launch.call_count, 1 if action == "automatic" else 0)
                     self.assertEqual(fleet.start.call_count, 1 if action == "manager_start" else 0)
                     if action not in ("automatic", "manager_start"):
-                        fleet.pause.assert_called_once_with()
+                        # 窗口关闭不是运营者关店：dispose 走 explicit=False；
+                        # 用户按钮/管理页暂停是显式选择，保持默认 explicit。
+                        if action == "dispose":
+                            fleet.pause.assert_called_once_with(explicit=False)
+                        else:
+                            fleet.pause.assert_called_once_with()
                 finally:
                     host.dispose()
                     host.close()
@@ -681,7 +686,10 @@ class NativeReceptionTests(unittest.TestCase):
         self.assertIn("拼多多原生自动回复尚未接入", self.ui.auto_status_label.text())
         self.assertTrue(self.ui.ai_button.isEnabled())
         self.ui.auto_reply_button.setChecked(True)
-        self.assertFalse(self.registry.get(self.a["session_id"])["auto_reply_enabled"])
+        # Pdd 原生自动回复未接入：启用尝试失败，运行时保持关闭；偏好本身不再被
+        # 故障路径改写（create() 现默认 True，这里保持 True 即为未被改写）。
+        self.assertFalse(self.ui.auto_controller.is_enabled(self.a["session_id"]))
+        self.assertTrue(self.registry.get(self.a["session_id"])["auto_reply_enabled"])
         # Older injected controllers do not crash the capability presentation.
         controller = self.ui.auto_controller
         try:

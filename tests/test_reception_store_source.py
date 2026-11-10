@@ -166,7 +166,8 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         self.assertEqual([c[0] for c in self.page.calls], ["preflight"])
         self.assertEqual(self.baselines + self.events + self.statuses, [])
         self.controller.set_enabled.assert_not_called()
-        self.assertFalse(self.registry.get(self.sid)["auto_reply_enabled"])
+        # 预检只读、不改写偏好（create() 现默认在线，断言即“未被改写”）。
+        self.assertTrue(self.registry.get(self.sid)["auto_reply_enabled"])
         with self.assertRaises(ValueError):
             self.source.bind_controller(self.controller)
 

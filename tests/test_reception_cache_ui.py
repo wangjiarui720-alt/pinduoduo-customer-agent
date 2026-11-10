@@ -114,9 +114,11 @@ class ReceptionCacheUITests(unittest.TestCase):
         self.ui.open_session(sid)
         self.assertEqual(self.ui.source_text.toPlainText(), "synthetic draft remains")
         self.assertIn("4/21", self.ui.cache_scope_label.text())
-        # Native navigation may update MRU; observation itself never changes a reply policy.
-        self.assertFalse(self.registry.get(sid)["auto_reply_enabled"])
-        self.assertFalse(self.registry.get(self.pdd["session_id"])["auto_reply_enabled"])
+        # Native navigation may update MRU; observation itself never changes a
+        # reply policy (create() defaults to True since 2026-11-10, so the
+        # assertion proves the value was left untouched).
+        self.assertTrue(self.registry.get(sid)["auto_reply_enabled"])
+        self.assertTrue(self.registry.get(self.pdd["session_id"])["auto_reply_enabled"])
         self.ui._page_state_changed(sid, "loading", "synthetic loading")
         self.assertIn(sid, observer.invalidated)
         self.assertNotIn("4/21", self.ui.cache_scope_label.text())

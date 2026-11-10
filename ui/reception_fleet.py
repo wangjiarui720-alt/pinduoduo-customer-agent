@@ -296,7 +296,14 @@ class ReceptionFleetCoordinator(QObject):
             self._explicit_pause.discard(sid)
             state = self.store_metadata(sid)
             if state.get("phase") == "STOP_UNVERIFIED" or state.get("stop_unverified") is True:
-                continue
+                # A stale block from a previous process must not wedge the
+                # shop: try to settle it once, then re-read before skipping.
+                if self._blocked.get(sid) == "STOP_UNVERIFIED":
+                    self._settle_pending_stop(sid)
+                    state = self.store_metadata(sid)
+                if (state.get("phase") == "STOP_UNVERIFIED"
+                        or state.get("stop_unverified") is True):
+                    continue
             if sid in self._pending or state.get("requested") is True or self.desired(sid):
                 continue
             record = self.host.registry.get(sid) or {}
@@ -359,7 +366,14 @@ class ReceptionFleetCoordinator(QObject):
                     self._blocked[sid] = "PREFLIGHT_FAILED"
         return self.tick()
 
-    def pause(self, session_ids=None):
+    def pause(self, session_ids=None, *, explicit=True):
+        """Stop stores. explicit=True is the operator's own switch.
+
+        Internal fault paths (failed pilot preflight, disposal) must pass
+        explicit=False: they stop the runtime but keep the saved preference,
+        so the self-heal scan re-admits the shop once the fault clears
+        instead of leaving it locked off until a restart.
+        """
         cancel = getattr(self.host, "_cancel_pilot_once", None)
         if callable(cancel):
             cancel()
@@ -378,11 +392,16 @@ class ReceptionFleetCoordinator(QObject):
             pending_stop_unknown = self._blocked.get(sid) == "STOP_UNVERIFIED"
             self._pending.pop(sid, None)
             self._blocked.pop(sid, None)
-            self._restore_at.pop(sid, None)
             # Explicit user pause marks the store so the self-heal scan never
             # re-admits it (metadata() may re-add it to _targets on query).
-            self._explicit_pause.add(sid)
-            self._ever_enabled.discard(sid)
+            if explicit:
+                self._restore_at.pop(sid, None)
+                self._explicit_pause.add(sid)
+                self._ever_enabled.discard(sid)
+            else:
+                # A fault pause is wanted again as soon as the page or source
+                # recovers; schedule the self-heal retry explicitly.
+                self._restore_at[sid] = self.clock() + 30.0
             if was_pending or was_preflight or pending_stop_unknown:
                 self._stop_pending(sid)
         self.fleet.disable(ids)
@@ -390,7 +409,7 @@ class ReceptionFleetCoordinator(QObject):
         # revisit it. Persist a subsequent user pause without overriding a
         # newer, synchronously re-entered explicit start. During disposal keep
         # the existing shutdown behavior; pilot state retains its own policy.
-        if not self._disposed:
+        if not self._disposed and explicit:
             for sid in ids:
                 if sid not in self._explicit_pause:
                     continue
@@ -426,7 +445,12 @@ class ReceptionFleetCoordinator(QObject):
             adapter = self.adapters.get(record.get("platform"))
             if adapter is None:
                 return
-            adapter.set_enabled(sid, False)
+            # stop_runtime revokes reception without rewriting the saved
+            # auto_reply_enabled preference. This path also serves automatic
+            # fault teardowns (probe timeout, recovery rejection); persisting
+            # False here is what turned a transient fault into a locked shop
+            # that only a restart could bring back.
+            adapter.stop_runtime(sid)
             state = adapter.metadata(sid)
             if (state.get("enabled") is not False or state.get("unverified_dispatch") is True
                     or state.get("stop_unverified") is True
@@ -473,6 +497,11 @@ class ReceptionFleetCoordinator(QObject):
                     if record["session_id"] not in self._explicit_pause)
         if not ids:
             return self.metadata()
+        # A previous process may have died with a pending stop; settle the
+        # stale STOP_UNVERIFIED block so admission is not skipped forever.
+        for sid in ids:
+            if self._blocked.get(sid) == "STOP_UNVERIFIED":
+                self._settle_pending_stop(sid)
         self._restore_launch_policy(ids)
         self._admit_sequentially(ids)
         return self.metadata()

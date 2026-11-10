@@ -74,7 +74,7 @@ class IntentFleet:
         self.rows[sid].update(desired=False, requested=False, enabled=False, ready=False,
             reconnecting=False, phase="PAUSED", recovery_phase="OFF", recovery_reason="OFF")
 
-    def pause(self, ids=None):
+    def pause(self, ids=None, *, explicit=True):
         ids = list(self.rows) if ids is None else list(ids)
         self.calls.append(("pause", ids))
         for sid in ids:
@@ -329,7 +329,9 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         self.assertNotIn("结果待核验", row)
         card = self.ui.shop_list.itemWidget(self.ui.shop_list.currentItem())
         self.assertEqual(card.findChild(QPushButton, "receptionCardState").text(), "等待平台回执")
-        self.assertFalse(card.toggle.isChecked())
+        # 卡片 AI 开关只反映存储偏好（create() 现默认开启），与终端状态无关。
+        self.assertEqual(card.toggle.isChecked(),
+                         bool(self.registry.get(self.sid)["ai_enabled"]))
         self.assert_surface_preserved()
 
     def test_terminal_unknown_overrides_even_pending_or_reconnect_flags(self):
@@ -355,7 +357,9 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         self.assertNotIn("已获平台确认", row)
         card = self.ui.shop_list.itemWidget(self.ui.shop_list.currentItem())
         self.assertEqual(card.findChild(QPushButton, "receptionCardState").text(), "结果待核验")
-        self.assertFalse(card.toggle.isChecked())
+        # 卡片 AI 开关只反映存储偏好（create() 现默认开启），与终端状态无关。
+        self.assertEqual(card.toggle.isChecked(),
+                         bool(self.registry.get(self.sid)["ai_enabled"]))
         self.assert_surface_preserved()
 
     def test_fleet_summary_counts_reconnecting_separately_from_ready(self):

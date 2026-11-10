@@ -38,6 +38,11 @@ class WidePolicyProbe(unittest.TestCase):
         self.host.fleet.set_enabled.assert_called_once_with(self.a['session_id'], True)
 
     def test_normal_ai_click_targets_original_shop(self):
+        # 新会话默认 AI 开（2026-11-10 起），先显式置关再点击，验证目标店铺正确。
+        self.registry.set_reply_policy(self.a['session_id'], ai_enabled=False)
+        self.ui._row_snapshot = None
+        self.ui.refresh_sessions()
+        self.app.processEvents()
         switch = self.switch(self.a['session_id'], 5)
         switch.click()
         self.host.fleet.set_ai_enabled.assert_called_once_with(self.a['session_id'], True)

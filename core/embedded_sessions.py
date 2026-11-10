@@ -333,7 +333,10 @@ class EmbeddedSessionRegistry:
                 "created_at": now, "updated_at": now, "last_opened_at": 0.0,
                 "shop_id": "", "user_id": "", "identity_verified": False, "verified_at": 0.0,
                 "legacy_account": legacy,
-                "auto_reply_enabled": False, "ai_enabled": False,
+                # A freshly logged-in shop is wanted online by default: the
+                # operator logs in in order to run reception. Only an explicit
+                # switch stores False.
+                "auto_reply_enabled": True, "ai_enabled": True,
                 "custom_chat_url": "",
             }
             sessions[session_id] = item

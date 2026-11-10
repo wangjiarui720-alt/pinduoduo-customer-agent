@@ -148,7 +148,8 @@ class ReceptionPinReaderIntegrationTests(unittest.TestCase):
         self.pin(raw)
         self.assertTrue(self.controller.is_enabled(self.sid))
         self.assertFalse(self.controller.core._states[self.sid].baseline_needed)
-        self.assertFalse(self.registry.get(self.sid)["auto_reply_enabled"])
+        # 观察消息不会改动回复偏好（create() 现默认在线，断言即“未被改写”）。
+        self.assertTrue(self.registry.get(self.sid)["auto_reply_enabled"])
         self.assert_no_attempt()
         self.observe_same_frame(raw)
         self.assert_no_attempt()  # A marker already present when pinning is historical.

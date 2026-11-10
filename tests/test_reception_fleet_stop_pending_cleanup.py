@@ -35,6 +35,7 @@ class StopPendingCleanupAudit(unittest.TestCase):
         self.assertFalse(f.runtime.enable(f.sid, False)['cleanup_ok'])
         calls_before = len(f.source.stopped)
         adapter = SimpleNamespace(set_enabled=lambda sid, enabled: f.runtime.enable(sid, enabled),
+                                  stop_runtime=lambda sid: f.runtime.enable(sid, False),
                                   metadata=lambda sid: f.runtime.metadata(sid))
         subject = self.subject(adapter)
         ReceptionFleetCoordinator._stop_pending(subject, f.sid)
@@ -45,6 +46,7 @@ class StopPendingCleanupAudit(unittest.TestCase):
 
     def test_legacy_absent_cleanup_key_is_still_accepted(self):
         adapter = SimpleNamespace(set_enabled=lambda sid, enabled: None,
+                                  stop_runtime=lambda sid: None,
                                   metadata=lambda sid: {'enabled': False})
         subject = self.subject(adapter)
         ReceptionFleetCoordinator._stop_pending(subject, self.f.sid)
@@ -60,6 +62,7 @@ class StopPendingCleanupAudit(unittest.TestCase):
         coordinator = ui_fixtures.PureCoordinatorHarness({f.sid: record})
         coordinator.adapters['douyin'] = SimpleNamespace(
             set_enabled=lambda sid, enabled: f.runtime.enable(sid, enabled),
+            stop_runtime=lambda sid: f.runtime.enable(sid, False),
             metadata=lambda sid: f.runtime.metadata(sid))
         coordinator._pending[f.sid] = 0.0
         coordinator.pause([f.sid])
@@ -70,6 +73,7 @@ class StopPendingCleanupAudit(unittest.TestCase):
 
     def test_explicit_successful_cleanup_is_accepted(self):
         adapter = SimpleNamespace(set_enabled=lambda sid, enabled: None,
+                                  stop_runtime=lambda sid: None,
                                   metadata=lambda sid: {'enabled': False, 'cleanup_ok': True})
         subject = self.subject(adapter)
         ReceptionFleetCoordinator._stop_pending(subject, self.f.sid)
@@ -79,6 +83,7 @@ class StopPendingCleanupAudit(unittest.TestCase):
         for value in (None, 0, 1, 'False'):
             with self.subTest(cleanup=value):
                 adapter = SimpleNamespace(set_enabled=lambda sid, enabled: None,
+                    stop_runtime=lambda sid: None,
                     metadata=lambda sid: {'enabled': False, 'cleanup_ok': value})
                 subject = self.subject(adapter)
                 ReceptionFleetCoordinator._stop_pending(subject, self.f.sid)
