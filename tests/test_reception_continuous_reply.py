@@ -1,4 +1,4 @@
-"""Continuous production path using only synthetic providers and owned-page I/O.
+﻿"""Continuous production path using only synthetic providers and owned-page I/O.
 
 No QA main/permit, WebEngine profile, production knowledge DB or real API is
 loaded. The real engine, JEV gate, coordinator, production arm guards, worker,
@@ -86,7 +86,7 @@ class ContinuousOwnedTransport(OwnedPageTransport):
         self.profiles.append(copy.deepcopy(profile))
         return self.fake.snapshot(page, session, profile, callback)
 
-    def send(self, page, session, profile, expected, text, callback, *, authorized=None):
+    def send(self, page, session, profile, expected, text, callback, *, authorized=None, dispatch_nonce=None):
         if threading.get_ident() != self.owner or authorized is None or authorized() is not True:
             raise AssertionError("Production last-boundary authorization required")
         if not (profile.get("read_only") is False and profile.get("allow_send") is True

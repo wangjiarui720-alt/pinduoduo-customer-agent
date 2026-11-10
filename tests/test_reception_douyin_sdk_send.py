@@ -136,7 +136,10 @@ if(p.replayRevoke)Object.assign(cfg.profile,p.replayRevoke);
 if(p.replayRemoveProfile)cfg.profile=null;
 if(p.replayReplaceContext)window.__monaGlobalStore.data.initContextData.im=Object.create(Object.getPrototypeOf(owner));
 if(p.replayNewNonce)payload.nonce='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-const second=p.replay?fn(cfg,p.mode||'send',payload,'Must never resend',reader):null;
+let second=null;
+const computeSecond=()=>p.replay?fn(cfg,p.mode||'send',payload,'Must never resend',reader):null;
+if(p.replayAfterMicrotasks)setImmediate(()=>{second=computeSecond();});
+else second=computeSecond();
 setImmediate(()=>process.stdout.write(JSON.stringify({first,second,checks,sends,getters,reads,calls,nativeCalls,
  globals:Object.keys(window).filter(key=>key.startsWith('__jve'))})));
 """
@@ -173,6 +176,25 @@ class DouyinSdkSendTests(unittest.TestCase):
                 self.assertEqual(output["checks"], 1)
                 self.assertEqual(output["calls"], [{"conversation": "conversation-fixture", "content": "Synthetic reply",
                                                     "options": {}, "bound": True}])
+
+    def test_sdk_promise_outcome_is_recorded_and_surfaced_by_the_receipt_lookup(self):
+        """A silent application rejection used to be indistinguishable from a
+        delivered-but-unconfirmed message; the nonce record now carries the
+        outcome and the re-entry receipt lookup surfaces it."""
+        for outcome, expected in (("reject", "rejected"), ("resolve", "fulfilled"), ("throw", None)):
+            with self.subTest(outcome=outcome):
+                output = self.run_sender(replay=True, replayAfterMicrotasks=True, outcome=outcome)
+                self.assertEqual(output["first"]["status"], "SENT_UNVERIFIED")
+                self.assertEqual(output["first"].get("sdk_outcome"), None)
+                if expected is None:
+                    # A synchronous throw still consumed its nonce first; the
+                    # lookup only knows the attempt, not an outcome.
+                    self.assertEqual(output["second"]["diagnostics"], ["SDK_SEND_NONCE_ALREADY_CONSUMED"])
+                    self.assertEqual(output["second"].get("sdk_outcome"), None)
+                else:
+                    self.assertEqual(output["second"]["sdk_outcome"], expected)
+                    self.assertEqual(output["second"]["diagnostics"], ["SDK_SEND_NONCE_ALREADY_CONSUMED"])
+                self.assertEqual(output["sends"], 1)
 
     def test_native_target_notification_suffix_requires_exact_target_reader_proof(self):
         expected = synthetic_snapshot()

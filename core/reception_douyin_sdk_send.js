@@ -30,9 +30,17 @@ function (cfg, mode, payload, candidate, readSnapshot) {
         if(version.kind!=="data"||version.value!==1||entries.kind!=="data")return null;
         try{
             if(!Map.prototype.has.call(entries.value,payload.nonce))return null;
-            const previous=descriptor(Map.prototype.get.call(entries.value,payload.nonce),"status");
-            return response(previous.kind==="data"&&previous.value==="BLOCKED"?"BLOCKED":"SENT_UNVERIFIED",
+            const record=Map.prototype.get.call(entries.value,payload.nonce);
+            const previous=descriptor(record,"status");
+            const result=response(previous.kind==="data"&&previous.value==="BLOCKED"?"BLOCKED":"SENT_UNVERIFIED",
                 "SDK_SEND_NONCE_ALREADY_CONSUMED");
+            // The application call's own promise outcome is delivery evidence about
+            // this attempt only; the receipt lookup may carry it to the operator
+            // trace. Fulfillment is still never an official receipt.
+            const outcome=descriptor(record,"sdk_outcome");
+            if(outcome.kind==="data"&&(outcome.value==="fulfilled"||outcome.value==="rejected"))
+                result.sdk_outcome=outcome.value;
+            return result;
         }catch(_){return null;}
     };
     // This is a receipt lookup, not permission for another application call.
@@ -275,9 +283,13 @@ function (cfg, mode, payload, candidate, readSnapshot) {
     try{
         const outcome=Reflect.apply(resolved.send,owner,[payload.expected.identity.conversation_id,candidate,{}]);
         // Qt's synchronous callback cannot await delivery. Only attach native
-        // Promise handlers to suppress an unhandled rejection; never inspect
-        // arbitrary thenables or treat an SDK return as an official receipt.
-        try{Promise.prototype.then.call(outcome,()=>undefined,()=>undefined);}catch(_){}
+        // Promise handlers; never inspect arbitrary thenables or treat an SDK
+        // return as an official receipt. The outcome is still recorded on our
+        // own nonce record: a silent application rejection used to be
+        // indistinguishable from a delivered-but-unconfirmed message.
+        try{Promise.prototype.then.call(outcome,
+            ()=>{record.sdk_outcome="fulfilled";},
+            ()=>{record.sdk_outcome="rejected";});}catch(_){}
         return response("SENT_UNVERIFIED","SDK_SEND_DISPATCHED");
     }catch(_){return response("SENT_UNVERIFIED","SDK_SEND_UNCERTAIN");}
 }

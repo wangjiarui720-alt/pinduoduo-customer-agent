@@ -1,4 +1,4 @@
-"""Bounded pilot reservation checks with temporary ledgers and synthetic accounts."""
+﻿"""Bounded pilot reservation checks with temporary ledgers and synthetic accounts."""
 import sqlite3
 import unittest
 from contextlib import closing
@@ -113,7 +113,7 @@ class FinalBoundaryTests(unittest.TestCase):
         fake = case.transport
 
         class BoundaryTransport(OwnedPageTransport):
-            def send(self, page, session, profile, expected, text, callback, *, authorized=None):
+            def send(self, page, session, profile, expected, text, callback, *, authorized=None, dispatch_nonce=None):
                 allowed = authorized()
                 checked.append(allowed)
                 if allowed:

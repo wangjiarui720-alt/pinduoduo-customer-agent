@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 import math
@@ -174,7 +175,7 @@ class OwnedPageTransport:
         else:
             self.snapshot(page, session, profile, callback)
 
-    def send(self, page, session, profile, expected, text, callback, *, authorized=None):
+    def send(self, page, session, profile, expected, text, callback, *, authorized=None, dispatch_nonce=None):
         protocol = reception_dom.send_protocol(session["platform"], profile)
         if protocol == "native_sdk_v1":
             try:
@@ -191,7 +192,8 @@ class OwnedPageTransport:
             # The SDK adapter consumes its renderer lease before calling the
             # page-owned service. A result/exception here never authorizes DOM
             # fallback or a second invocation.
-            nonce = uuid.uuid4().hex
+            nonce = dispatch_nonce if (isinstance(dispatch_nonce, str)
+                                       and re.fullmatch(r"[0-9a-f]{32}", dispatch_nonce)) else uuid.uuid4().hex
             finished = False
             def received(raw):
                 nonlocal finished
@@ -982,8 +984,11 @@ class NativeAutoReplyController(QObject):
                 # including a transport that queues it and then raises.
                 payload["committed"] = True
                 if isinstance(self.transport, OwnedPageTransport):
+                    nonce = uuid.uuid4().hex
+                    payload["dispatch_nonce"] = nonce
                     self.transport.send(page, session, profile, payload["expected"], payload["reservation"].candidate_text,
-                                        callback, authorized=lambda: self._send_authorized(sid, pending, session, token))
+                                        callback, authorized=lambda: self._send_authorized(sid, pending, session, token),
+                                        dispatch_nonce=nonce)
                 else:
                     self.transport.send(page, session, profile, payload["expected"], payload["reservation"].candidate_text, callback)
             elif kind == "confirm" and isinstance(self.transport, OwnedPageTransport):
@@ -1028,6 +1033,41 @@ class NativeAutoReplyController(QObject):
             self._cursor = (self._cursor + offset + 1) % len(candidates)
             self._pump(sid)
             break
+
+    def _sdk_send_outcome_probe(self, sid, state, nonce):
+        """One bounded re-entry of the dispatched send script, 3s after dispatch.
+
+        The consumed nonce makes this a receipt lookup that can never re-dispatch
+        (reception_douyin_sdk_send.js returns before any guard or SDK call). It
+        now also carries the application call's own promise outcome, which a
+        silent rejection used to hide: the send then aged out as an unconfirmed
+        SENT_UNVERIFIED even though nothing was ever delivered.
+        """
+        if self._disposed or sid not in self._armed or self._sends.get(sid) is not state:
+            return
+        browser = self.host.browsers.get(sid)
+        if browser is None:
+            return
+        page = self._page(browser)
+        if page is None:
+            return
+        try:
+            session = self._session(sid)
+            script = build_send_script(session["platform"], state["expected"],
+                                       state["reservation"].candidate_text,
+                                       self._profile(session), dispatch_nonce=nonce)
+        except Exception:
+            return
+
+        def received(raw):
+            outcome = raw.get("sdk_outcome") if isinstance(raw, dict) else None
+            self._trace("sdk_send_outcome", sid=sid[:8],
+                        outcome=outcome if outcome in ("fulfilled", "rejected") else "unsettled")
+
+        try:
+            page.runJavaScript(script, received)
+        except Exception:
+            pass
 
     def _pump(self, sid):
         if sid in self._pending or sid not in self._armed or self._disposed:
@@ -1166,6 +1206,10 @@ class NativeAutoReplyController(QObject):
                             and ((platform == "pinduoduo" and raw.get("input_method") == "owned_qt_enter_v1")
                                  or (platform == "douyin" and raw.get("diagnostics") == ["SDK_SEND_DISPATCHED"]))):
                         self._pump(sid)
+                    nonce = state.get("dispatch_nonce")
+                    if (platform == "douyin" and isinstance(self.transport, OwnedPageTransport)
+                            and type(nonce) is str and re.fullmatch(r"[0-9a-f]{32}", nonce)):
+                        QTimer.singleShot(3000, lambda: self._sdk_send_outcome_probe(sid, state, nonce))
                 elif isinstance(raw, dict) and raw.get("submitted") is False and raw.get("status") in {"BLOCKED", "CANCELLED"}:
                     self._trace("send_receipt_not_sent", sid=sid, status=raw.get("status"),
                                 diagnostics=raw.get("diagnostics"),
