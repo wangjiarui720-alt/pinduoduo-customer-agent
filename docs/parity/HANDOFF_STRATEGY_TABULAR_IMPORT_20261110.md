@@ -1,6 +1,6 @@
-# HANDOFF: 回复策略表格批量导入（OneDesk 模板 1:1）— UI 接线任务书
+# HANDOFF: 回复策略表格批量导入（OneDesk 模板 1:1）— 已完成（UI 已接线）
 
-日期：2026-11-10。核心侧已完成并合入，`ui/` 接线待 Codex（遵守协作冻结边界）。
+日期：2026-11-10。核心侧与本文件所述 UI 接线均已完成，留档供后续维护者理解契约。
 
 ## 背景证据（craft-anything/REA 对 OneDesk AI V2.3.5.0 静态分析）
 
@@ -30,17 +30,18 @@ OneDesk 内嵌官方商家模板 `UniChatAI.Templates.ReplyStrategyImport.csv/.x
 - `tests/test_strategy_tabular_import.py` — 13 项（含用 OneDesk 反编译
   CSV 原件回归）；策略相关 148 项全绿。
 
-## UI 待接线（Codex）
+## UI 接线（已完成，实现要点存档）
 
-1. 策略编辑页「导入」：文件对话框过滤器加 `*.csv;*.xlsx`；用户选了
-   表格文件时走 `store.import_tabular(path)`，成功后刷新列表并提示
-   「已导入 N 条（新规则保持表格中的启用状态）」；捕获
-   `ReceptionReplyStrategyError` 显示其 message（已是面向商家的中文文案）。
-   现有 JSON 导入入口保留不动。
-2. 「下载模板」：新增菜单项「Excel 模板」，直接把
-   `docs/templates/回复策略导入模板.xlsx` 复制到用户选择的位置
-   （打包时注意把该文件收进资源；开发态用仓库相对路径）。
-3. 禁止在 UI 层二次解析表格——解析/校验只在 core，保持整批原子语义。
+1. 策略编辑页「导入」：文件对话框接受 `*.json *.csv *.xlsx`；按后缀分流
+   `import_tabular` / `import_rules`，未知后缀显式拒绝；成功文案区分两条
+   通道（JSON=全部停用、表格=按表格启用状态）。
+2. 新增「Excel模板」按钮：调 core 的 `write_template_xlsx(target)`（独占
+   创建、绝不覆盖、失败语义与 JSON 模板一致：已存在拒绝/写入待核验闩锁），
+   **不在 UI 生成模板内容**——模板内容单一事实源在 core
+   （`TABULAR_TEMPLATE_EXAMPLES`/`TEMPLATE_NOTES`）。
+3. 表格解析/校验只在 core，UI 零二次解析，整批原子语义保持。
+4. 工具栏 500px 预算契约（test_strategy_toolbar_responsive）：按钮文案
+   收紧为 新增规则/模板/Excel模板/导入/导出/刷新（完整语义在 tooltip）。
 
 ## 注意
 

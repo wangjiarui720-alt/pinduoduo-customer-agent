@@ -357,6 +357,99 @@ def read_tabular_rows(path):
     raise ReceptionReplyStrategyError("仅支持 .csv / .xlsx 模板文件，整批未导入")
 
 
+# The shipped merchant template content: one strategy sheet (header + disabled
+# examples) and a how-to sheet. Living next to the parser keeps header order,
+# examples and import validation in a single source of truth.
+TABULAR_TEMPLATE_EXAMPLES = (
+    ("示例_问候接待", "false", "你好 您好 在吗", "您好，请问您想了解哪款商品？", "全部", "", "", "false"),
+    ("示例_物流咨询", "false", "物流 快递到哪", "您好，麻烦提供订单编号，我帮您核实物流进度。", "拼多多", "348438542", "", "false"),
+    ("示例_商品尺码", "false", "尺码 多大码 穿多大", "120斤左右建议拍L码，具体可以看详情页尺码表哦。", "拼多多", "348438542", "958097618843", "true"),
+)
+TEMPLATE_NOTES = (
+    ("回复策略批量导入填写说明", ""),
+    ("", ""),
+    ("1. 导入方式", "策略管理页选择本文件导入；也支持同格式的 CSV 文件（UTF-8）。"),
+    ("2. 表头", "必须保留第一行的 8 个表头和列顺序；以 # 开头的说明行不会导入。"),
+    ("3. 是否启用", "true 启用、false 停用（也可填 是/否）；留空按停用处理。策略启用且店铺开启自动回复后才生效。"),
+    ("4. 匹配条件", "买家消息包含其中任意一个关键词即命中；多个关键词用空格分隔。正则/整词匹配与排除关键词请在软件内编辑。"),
+    ("5. 回复内容", "命中后使用的话术，最长 2000 字。"),
+    ("6. 平台", "全部 / 拼多多 / 抖音（也可填 all / pinduoduo / douyin）；留空=全部平台。"),
+    ("7. 店铺ID", "填写官方店铺ID（平台店铺ID，不是本地编号），必须与平台列匹配。多个店铺ID以空格分隔，导入时会自动拆成多条策略。留空=不限定店铺，需在软件内手动绑定。"),
+    ("8. 商品ID", "留空=不限定商品；填写商品ID（可含数字、字母、下划线或短横线，不要用链接或科学计数法）时必须同时填写唯一的所属店铺ID。多个商品ID以空格分隔。"),
+    ("9. 直接回复", "true=命中后直接发送回复内容；false 或留空=回复内容仅作为参考话术，由 AI 结合买家问题润色后发送。"),
+    ("10. 导入规则", "仅新增不覆盖：同名策略不会覆盖已有策略，重复导入会重复新增。任何一行校验失败整批不导入。单库最多 10000 条。"),
+    ("11. 查看店铺ID", "在店铺管理的店铺名称下方复制官方店铺ID。"),
+)
+
+
+def write_template_xlsx(path):
+    """Generate the merchant Excel template with an exclusive-create guarantee.
+
+    Never overwrites an existing file. The workbook is built in a unique
+    temporary file first, so a failure either leaves no target at all or is
+    reported as uncertain (the caller must fail visibly, not retry blindly).
+    """
+    target = Path(path)
+    temporary = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Alignment, Font, PatternFill
+            from openpyxl.utils import get_column_letter
+        except ImportError as exc:
+            raise ReceptionReplyStrategyError("本机缺少 openpyxl，无法生成Excel模板") from exc
+        try:
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "回复策略"
+            header_fill = PatternFill("solid", fgColor="E8F0FE")
+            for col, title in enumerate(TABULAR_HEADERS, start=1):
+                cell = sheet.cell(row=1, column=col, value=title)
+                cell.font = Font(bold=True)
+                cell.fill = header_fill
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+                sheet.column_dimensions[get_column_letter(col)].width = 16
+            for row, values in enumerate(TABULAR_TEMPLATE_EXAMPLES, start=2):
+                for col, value in enumerate(values, start=1):
+                    sheet.cell(row=row, column=col, value=value)
+            sheet.freeze_panes = "A2"
+            notes = workbook.create_sheet("填写说明")
+            notes.column_dimensions["A"].width = 18
+            notes.column_dimensions["B"].width = 100
+            for row, (key, text) in enumerate(TEMPLATE_NOTES, start=1):
+                left = notes.cell(row=row, column=1, value=key)
+                right = notes.cell(row=row, column=2, value=text)
+                if row == 1:
+                    left.font = Font(bold=True, size=13)
+                left.alignment = Alignment(vertical="top")
+                right.alignment = Alignment(vertical="top", wrap_text=True)
+            workbook.save(temporary)
+            workbook.close()
+        except ReceptionReplyStrategyError:
+            raise
+        except Exception as exc:
+            raise ReceptionReplyStrategyError("Excel 模板生成失败，未写入目标文件；请重试。") from exc
+        try:
+            handle = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(handle)
+        except FileExistsError:
+            raise ReceptionReplyStrategyError("模板目标文件已存在，未覆盖；请选择新的文件名。") from None
+        except OSError as exc:
+            raise ReceptionReplyStrategyError("无法创建模板文件，请检查路径与权限后重试。") from exc
+        try:
+            os.replace(temporary, target)
+        except OSError as exc:
+            # The empty target may exist now; treat the result as uncertain.
+            raise ReceptionReplyStrategyError(
+                "模板写入结果待核验，目标文件可能已创建但为空；请检查所选文件。") from exc
+        return target
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 class ReceptionReplyStrategyStore:
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else DEFAULT_PATH

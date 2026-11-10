@@ -16,7 +16,7 @@ from qfluentwidgets import SubtitleLabel
 
 from core.reception_reply_strategies import (ReceptionReplyStrategyStore,
     ReceptionReplyStrategyError, official_id_present, validate_rule,
-    EXCHANGE_FORMAT)
+    EXCHANGE_FORMAT, write_template_xlsx)
 from ui.reception_strategy_overview import ReceptionStrategyOverview
 
 
@@ -127,10 +127,14 @@ class ReceptionStrategyEditorUI(QFrame):
         tools.setSpacing(8)
         self.new_button = QPushButton("新增规则")
         self.new_button.setObjectName("new-reception-rule")
-        self.import_button = QPushButton("导入 JSON")
-        self.export_button = QPushButton("导出 JSON")
-        self.template_button = QPushButton("下载模板")
+        self.import_button = QPushButton("导入")
+        self.import_button.setToolTip("导入 JSON 规则或商家表格模板（.csv/.xlsx）；表格导入按模板校验，整批生效。")
+        self.export_button = QPushButton("导出")
+        self.export_button.setToolTip("把全部已保存规则及范围导出为 JSON 文件，不含启用状态。")
+        self.template_button = QPushButton("模板")
         self.template_button.setToolTip("新建本软件的 JSON 示例模板，不覆盖已有文件；导入后规则默认停用，重复导入请使用新的规则 ID。")
+        self.excel_template_button = QPushButton("Excel模板")
+        self.excel_template_button.setToolTip("下载商家批量导入用的 Excel 模板（含填写说明页），不覆盖已有文件。")
         self.refresh_button = QPushButton("刷新")
         self.orphan_drafts_button = QPushButton("查看已移除规则草稿")
         self.orphan_drafts_button.setToolTip("仅查看和复制本页面内存中的草稿，不会写入规则库。")
@@ -138,6 +142,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.orphan_drafts_button.hide()
         tools.addWidget(self.new_button)
         tools.addWidget(self.template_button)
+        tools.addWidget(self.excel_template_button)
         tools.addWidget(self.import_button)
         tools.addWidget(self.export_button)
         tools.addWidget(self.refresh_button)
@@ -151,8 +156,9 @@ class ReceptionStrategyEditorUI(QFrame):
         self.tools_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.tools_scroll.setFixedHeight(50)
         self.tools_scroll.setWidget(tools_widget)
-        for button in (self.new_button, self.template_button, self.import_button,
-                       self.export_button, self.refresh_button, self.orphan_drafts_button):
+        for button in (self.new_button, self.template_button, self.excel_template_button,
+                       self.import_button, self.export_button, self.refresh_button,
+                       self.orphan_drafts_button):
             button.installEventFilter(self)
         self.toolbar_layout.addWidget(self.tools_scroll)
         root.addWidget(self.toolbar)
@@ -289,6 +295,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.import_button.clicked.connect(self.import_rules)
         self.export_button.clicked.connect(self.export_rules)
         self.template_button.clicked.connect(self.download_template)
+        self.excel_template_button.clicked.connect(self.download_excel_template)
         self.save_button.clicked.connect(self.save_rule)
         self.toggle_button.clicked.connect(self.toggle_rule)
         self.delete_button.clicked.connect(self.delete_rule)
@@ -443,15 +450,23 @@ class ReceptionStrategyEditorUI(QFrame):
         self._stash_draft()
         submitted = self._editor_scope()
         if path is None:
-            path, _ = QFileDialog.getOpenFileName(self, "导入接待回复规则", "", "回复规则 JSON (*.json)")
+            path, _ = QFileDialog.getOpenFileName(
+                self, "导入接待回复规则", "",
+                "回复规则或表格模板 (*.json *.csv *.xlsx);;JSON 规则 (*.json);;表格模板 (*.csv *.xlsx)")
         if not path:
             return False
+        suffix = Path(path).suffix.casefold()
+        if suffix not in (".json", ".csv", ".xlsx", ".xlsm"):
+            self.status.setText("仅支持 .json 规则文件或 .csv/.xlsx 表格模板，整批未导入。")
+            return False
+        tabular = suffix in (".csv", ".xlsx", ".xlsm")
         if not self._editor_scope_is_current(submitted):
             self._stash_draft()
             self.status.setText("选择导入文件期间编辑内容或选择已变化，未导入；草稿仍保留。")
             return False
         try:
-            imported = self.store.import_rules(path)
+            imported = (self.store.import_tabular(path) if tabular
+                        else self.store.import_rules(path))
         except ReceptionReplyStrategyError as exc:
             if "未确认" in str(exc):
                 self._require_refresh_after_write("导入结果未确认，请勿重复导入；接待状态请另行核对。")
@@ -483,7 +498,10 @@ class ReceptionStrategyEditorUI(QFrame):
                 return False
             self.status.setText("规则已导入，但列表重新读取失败；请修复后刷新核对。" + self.status.text())
             return False
-        self.status.setText(f"已导入 {len(imported)} 条规则，全部停用；原规则未覆盖。已发出规则变更通知，请核对接待状态后按需启用。")
+        if tabular:
+            self.status.setText(f"已导入 {len(imported)} 条规则，启用状态按表格内容；同名规则未覆盖。已发出规则变更通知，请核对接待状态。")
+        else:
+            self.status.setText(f"已导入 {len(imported)} 条规则，全部停用；原规则未覆盖。已发出规则变更通知，请核对接待状态后按需启用。")
         return True
 
     def export_rules(self, checked=False, *, path=None):
@@ -622,6 +640,67 @@ class ReceptionStrategyEditorUI(QFrame):
                 self.status.setText("模板已生成；生成期间编辑内容或选择已变化，当前草稿仍保留。")
                 return True
             self.status.setText("JSON 模板已生成；导入后默认停用，请先修改示例。重复导入请重新下载模板或更换规则 ID。")
+            return True
+        finally:
+            self._mutation_in_flight = False
+
+    def download_excel_template(self, checked=False, *, path=None):
+        """Write the merchant CSV/XLSX template; core owns its content."""
+        if (sip.isdeleted(self) or self._read_error or self._mutation_in_flight
+                or self._template_write_uncertain):
+            return False
+        self._mutation_in_flight = True
+        try:
+            submitted = self._editor_scope()
+            if path is None:
+                try:
+                    path, _ = QFileDialog.getSaveFileName(
+                        self, "下载回复策略 Excel 模板", "回复策略导入模板.xlsx", "Excel 模板 (*.xlsx)",
+                        options=QFileDialog.Option.DontConfirmOverwrite)
+                except Exception:
+                    if not sip.isdeleted(self):
+                        self.status.setText("无法打开模板文件选择，请重试。")
+                    return False
+            if sip.isdeleted(self) or not path:
+                return False
+            try:
+                target = Path(path)
+                if target.resolve() == Path(self.store.path).resolve() or target.is_dir():
+                    if not sip.isdeleted(self):
+                        self.status.setText("模板不能覆盖本地规则库或写入文件夹，请另选文件。")
+                    return False
+            except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
+                if not sip.isdeleted(self):
+                    self.status.setText("无法核对模板目标，请另选文件后重试。")
+                return False
+            if sip.isdeleted(self):
+                return False
+            try:
+                write_template_xlsx(target)
+            except ReceptionReplyStrategyError as exc:
+                if "待核验" in str(exc):
+                    self._template_write_uncertain = True
+                    if not sip.isdeleted(self):
+                        self.excel_template_button.setEnabled(False)
+                        self.template_warning.show()
+                        self.status.setText("Excel 模板写入结果待核验，目标文件可能已创建但不完整；请先检查所选文件，当前页面不再重复写入。")
+                elif not sip.isdeleted(self):
+                    self.status.setText("Excel 模板生成失败：" + str(exc))
+                return False
+            except Exception:
+                self._template_write_uncertain = True
+                if not sip.isdeleted(self):
+                    self.excel_template_button.setEnabled(False)
+                    self.template_warning.show()
+                    self.status.setText("Excel 模板写入结果待核验，目标文件可能已创建但不完整；请先检查所选文件，当前页面不再重复写入。")
+                return False
+            if sip.isdeleted(self):
+                return True
+            if not self._editor_scope_is_current(submitted):
+                self._stash_draft()
+                self.status.setText("Excel 模板已生成；生成期间编辑内容或选择已变化，当前草稿仍保留。")
+                return True
+            self.status.setText("Excel 模板已生成；填写后通过「导入」选择该文件即可批量创建策略，示例行默认停用。")
             return True
         finally:
             self._mutation_in_flight = False

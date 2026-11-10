@@ -14,6 +14,7 @@ from core.reception_reply_strategies import (
     ReceptionReplyStrategyStore,
     parse_tabular_rules,
     read_tabular_rows,
+    write_template_xlsx,
 )
 
 TEMPLATE_XLSX = Path(__file__).resolve().parents[1] / "docs" / "templates" / "回复策略导入模板.xlsx"
@@ -170,6 +171,30 @@ class TabularImportTests(unittest.TestCase):
         rules = parse_tabular_rules(rows)
         self.assertEqual([rule["platform"] for rule in rules],
                          ["pinduoduo", "douyin", "all", "pinduoduo", "douyin", "all"])
+
+    def test_write_template_xlsx_roundtrips_through_the_parser(self):
+        target = Path(self._tmp.name) / "模板.xlsx"
+        write_template_xlsx(target)
+        grid = read_tabular_rows(target)
+        rules = parse_tabular_rules(grid)
+        self.assertEqual(len(rules), 3)
+        self.assertTrue(all(not rule["enabled"] for rule in rules))
+        self.assertEqual(rules[2]["goods_ids"], ["958097618843"])
+        # 说明页存在且不参与解析（策略表是第一个 sheet）。
+        from openpyxl import load_workbook
+        workbook = load_workbook(target, read_only=True)
+        try:
+            self.assertEqual(workbook.sheetnames, ["回复策略", "填写说明"])
+        finally:
+            workbook.close()
+
+    def test_write_template_xlsx_never_overwrites(self):
+        target = Path(self._tmp.name) / "模板.xlsx"
+        target.write_bytes(b"keep")
+        with self.assertRaises(ReceptionReplyStrategyError) as caught:
+            write_template_xlsx(target)
+        self.assertIn("已存在", str(caught.exception))
+        self.assertEqual(target.read_bytes(), b"keep")
 
     def test_read_tabular_rows_csv_roundtrip(self):
         path = Path(self._tmp.name) / "roundtrip.csv"
