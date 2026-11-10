@@ -75,14 +75,14 @@ if(['noticeTail','robotTail','dirtyNoticeTail','timeoutNotice','timeoutWithSyste
 let freightExt=null;
 if(mode==='unknownCardTail'||mode==='unknownTextTail'){
  const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:'platform',
-  content:mode==='unknownCardTail'?'【卡片消息】':'消费者正在浏览了商品69312675350576460936',type:1000,isFakeMessage:false,
+  content:mode==='unknownCardTail'?'【卡片消息】':'消费者刚刚查看了商品69312675350576460936',type:1000,isFakeMessage:false,
   ext:mode==='unknownCardTail'?{sender_role:'4',type:'template_card',card_header:JSON.stringify({cardSourceScene:'product_browse_other',templateType:'pigeon_browse_card'})}:{sender_role:'4'}});
  messages.set('card',wrap(card));computed.value_=card;
  values.get(group).set('sortedMessages',{value_:[message,card],dependenciesState_:0,isComputing_:false});
 }
-if(mode==='productBrowseTail'||mode==='productBrowseOnly'){
+if(mode==='productBrowseTail'||mode==='productBrowseOnly'||mode==='productBrowseTextTail'){
  const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
-  content:'消费者正在查看了商品69312675350576460936',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+  content:mode==='productBrowseTextTail'?'用户正在查看商品69312675350576460936':'消费者正在查看了商品69312675350576460936',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
  messages.set('notice',wrap(notice));computed.value_=notice;
  const rows=mode==='productBrowseOnly'?[notice]:[message,notice];
  values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:0,isComputing_:false});
@@ -161,7 +161,7 @@ class PendingReaderTests(unittest.TestCase):
                          [{'t': 'card', 'scene': 'product_browse_other', 'tpl': 'pigeon_browse_card'}])
         raw = self.read('unknownTextTail')
         self.assertEqual(raw['skipped']['system_tail_unverified'], 1)
-        self.assertEqual(raw['system_cards'], [{'t': 'text', 'head': '消费者正在浏览了商品69312675350576'}])
+        self.assertEqual(raw['system_cards'], [{'t': 'text', 'head': '消费者刚刚查看了商品69312675350576'}])
 
     def test_observed_product_browse_notice_unmasks_buyer_tail_only(self):
         """2026-11-10 实测：尾部“消费者正在查看了商品{sku}”系统卡（role 4）曾把
@@ -170,6 +170,11 @@ class PendingReaderTests(unittest.TestCase):
         # 卡片下面没有买家业务消息时，绝不把系统卡本身当候选。
         raw = self.read('productBrowseOnly')
         self.assertEqual(raw['candidates'], [])
+
+    def test_product_browse_notice_variants_stay_whitelisted(self):
+        """2026-11-11 实测（“用户正在查看商品”）之后同族变体一起泛化：
+        (消费者|用户)×(查看|浏览)×了?×(商品|订单) 都不得再封买家消息。"""
+        self.assertEqual(self.read('productBrowseTextTail')['candidates'][0]['message_id'], 'message-one')
 
     def test_exact_freight_guarantee_card_and_elapsed_notice_unmask_only_buyer_tail(self):
         for mode in ('freightTail', 'freightWithTimeout'):

@@ -51,7 +51,8 @@ class PddLegacyReceptionAdapter:
     """
 
     def __init__(self, registry, *, manager=None, account_loader=None,
-                 account_flags_writer=None, channel_factory=None):
+                 account_flags_writer=None, channel_factory=None,
+                 account_cache_ttl=5.0):
         self.registry = registry
         if manager is None:
             from ui.auto_reply.manager import auto_reply_manager
@@ -62,12 +63,37 @@ class PddLegacyReceptionAdapter:
             account_flags_writer = account_flags_writer or db_manager.update_account_flags
         self.manager = manager
         self.account_loader = account_loader
-        self.account_flags_writer = account_flags_writer
+        self.account_flags_writer = self._caching_flags_writer(account_flags_writer)
         self.channel_factory = channel_factory
         self._records = {}
         self._generation = 0
         self._disposed = False
         self._enable_guard = None
+        # 店铺列表每次刷新都会对每个拼多多店调 _resolve→account_loader——
+        # 那是 UI 线程上的同步三表 JOIN（含 cookies/password 大字段），
+        # 页面状态一变就触发，是店铺切换卡顿的根源。绑定价（渠道/店铺/
+        # 用户）只在账号变化时变：短 TTL 缓存 + 写开关即失效，稳态下
+        # 每 5 秒最多一次 DB 读，其余全部走内存。
+        self._accounts_cache = None
+        self._accounts_at = 0.0
+        self._account_cache_ttl = float(account_cache_ttl)
+
+    def _caching_flags_writer(self, writer):
+        def write(*args, **kwargs):
+            try:
+                return writer(*args, **kwargs)
+            finally:
+                self._accounts_cache = None
+        return write
+
+    def _accounts(self):
+        if self._disposed:
+            return []
+        now = time.monotonic()
+        if self._accounts_cache is None or now - self._accounts_at >= self._account_cache_ttl:
+            self._accounts_cache = self.account_loader()
+            self._accounts_at = now
+        return self._accounts_cache
 
     def set_enable_guard(self, guard):
         if not callable(guard):
@@ -105,7 +131,7 @@ class PddLegacyReceptionAdapter:
         binding = legacy_binding(session)
         if binding is None:
             return session, None, "PDD_LEGACY_BINDING_REQUIRED"
-        rows = self.account_loader()
+        rows = self._accounts()
         matches = [row for row in rows if isinstance(row, Mapping) and tuple(
             str(row.get(key) or "") for key in ("channel_name", "shop_id", "user_id")) == binding]
         if len(matches) != 1:

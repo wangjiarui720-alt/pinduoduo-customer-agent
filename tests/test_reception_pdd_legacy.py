@@ -82,6 +82,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_wrong_or_ambiguous_account_does_not_prepare(self):
         self.accounts.append(dict(self.accounts[0]))
+        self.adapter._accounts_cache = None  # 行集变化对下一次解析立即生效
         self.assertFalse(self.adapter.prepare(SID)["started"])
         self.assertEqual(self.manager.starts, 0)
 
@@ -124,8 +125,37 @@ class BridgeTests(unittest.TestCase):
         self.channel.meta["enabled"] = True
         self.sessions[SID]["legacy_account"] = dict(self.reference, shop_id="other-shop")
         self.accounts = [dict(self.accounts[0], shop_id="other-shop")]
+        self.adapter._accounts_cache = None  # 行集变化对下一次解析立即生效
         self.assertFalse(self.adapter.inspect(SID)["ready"])
         self.assertFalse(self.channel.meta["enabled"])
+
+    def test_account_cache_bounds_reload_and_flags_write_invalidates(self):
+        """店铺列表每次刷新都会对每个店解析绑定；账号行集极少变化，
+        DB 读必须走短 TTL 缓存，写开关立即失效。"""
+        loads = []
+        adapter = PddLegacyReceptionAdapter(self.registry, manager=self.manager,
+            account_loader=lambda: loads.append(1) or self.accounts,
+            account_flags_writer=lambda *a, **kw: True,
+            channel_factory=lambda *_: self.channel, account_cache_ttl=60.0)
+        adapter._resolve(SID)
+        adapter._resolve(SID)
+        adapter._resolve(SID)
+        self.assertEqual(len(loads), 1)  # 同一行集只读一次库
+        adapter.account_flags_writer("pinduoduo", "shop", "user", auto_reply_enabled=True)
+        adapter._resolve(SID)
+        self.assertEqual(len(loads), 2)  # 写开关使缓存失效
+        adapter._resolve(SID)
+        self.assertEqual(len(loads), 2)
+
+    def test_expired_cache_reloads(self):
+        loads = []
+        adapter = PddLegacyReceptionAdapter(self.registry, manager=self.manager,
+            account_loader=lambda: loads.append(1) or self.accounts,
+            account_flags_writer=lambda *a, **kw: True,
+            channel_factory=lambda *_: self.channel, account_cache_ttl=0.0)
+        adapter._resolve(SID)
+        adapter._resolve(SID)
+        self.assertEqual(len(loads), 2)  # TTL=0 每次都读
 
     def test_ack_without_business_source_exposes_identity_but_not_send_capability(self):
         self.adapter.prepare(SID)

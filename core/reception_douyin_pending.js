@@ -66,7 +66,7 @@ const knownNotice=m=>{
  }
  if(role!=='4')return false;
  if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&(text.startsWith('当前会话长时间未回复')||
-  text.startsWith('消费者正在查看了商品'))||
+  /^(?:消费者|用户)正在(?:查看|浏览)了?(?:商品|订单)/.test(text))||
   text==='当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。')return true;
  if(text!=='【卡片消息】'||own(ext,'type')!=='template_card'||own(ext,'im_sender_role')!=='4'||
   own(ext,'systemHint')!=='1'||own(ext,'houston_unread_type')!=='0')return false;

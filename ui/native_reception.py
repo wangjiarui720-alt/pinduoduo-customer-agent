@@ -5981,6 +5981,8 @@ class NativeReceptionUI(QFrame):
         focus = QApplication.focusWidget()
         if focus is not None and not self.isAncestorOf(focus):
             focus = None
+        _t0 = time.perf_counter()
+        _marks = {}
         previous_editors = (self._shop_editor_view(self.source_text), self._shop_editor_view(self.draft_text),
                             self.draft_status.text(), self.generate_button.isEnabled(),
                             self.copy_button.isEnabled(), focus)
@@ -5996,12 +5998,15 @@ class NativeReceptionUI(QFrame):
             if not session:
                 raise ValueError("session_missing")
             self.ensure_session_browser(session_id)
+            _marks["ensure"] = time.perf_counter() - _t0
             self.current_session_id = session_id
             self._sync_reception_status_summary()
             self._restore_ai_state()
             self._restore_auto_controls()
             self._restore_cache_status()
+            _marks["panels"] = time.perf_counter() - _t0
             self.pages.setCurrentWidget(self.browsers[session_id])
+            _marks["set_page"] = time.perf_counter() - _t0
             self._restore_page_zoom()
             try:
                 self.registry.touch(session_id)
@@ -6024,6 +6029,17 @@ class NativeReceptionUI(QFrame):
                 self.refresh_sessions()
             finally:
                 self._shop_open_refresh_depth -= 1
+            try:
+                from pathlib import Path as _P
+                _marks["refresh"] = time.perf_counter() - _t0
+                _lp = _P(__file__).resolve().parents[1] / "temp" / "_switch_trace.log"
+                _parts = [time.strftime("%H:%M:%S"), "switch", str(session_id)[:8],
+                          "total=%.0fms" % (_marks["refresh"] * 1000)] + \
+                         ["%s=%.0fms" % (k, v * 1000) for k, v in sorted(_marks.items())]
+                with open(_lp, "a", encoding="utf-8") as _f:
+                    _f.write(" ".join(_parts) + "\n")
+            except Exception:
+                pass
             if getattr(self, "_shop_switch_faulted", False):
                 capabilities = self._recovered_shop_action_capabilities(session_id)
                 try:
