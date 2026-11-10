@@ -38,11 +38,29 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 import math
+import os
 import threading
 import time
 import uuid
 
 from core.reception_ingress import OwnedIngressScope, _identifier, _scope_reason
+
+
+def dispatch_event_age_seconds(default=300.0):
+    """How long one queued store event stays admissible.
+
+    A page reload wave (or a paused store) can push a conversation's event
+    behind several others; the old 120s ceiling then expired the whole queue
+    with CANCELLED and the buyer was never answered even though the message
+    was still the latest unreplied one. Widening this only bounds queue
+    lifetime: every send still needs the fresh identity, at-latest and
+    unreplied proofs plus the durable ledger. Env override for field tuning.
+    """
+    try:
+        value = float(os.environ.get("VUTIDE_DISPATCH_EVENT_AGE_SECONDS", str(default)))
+    except ValueError:
+        return default
+    return value if math.isfinite(value) and value > 0 else default
 
 
 _PAUSE_REASONS = frozenset({"EXPLICIT_PAUSE", "MANUAL_INTERVENTION", "ACCOUNT_UNVERIFIED",

@@ -30,6 +30,14 @@ class ProductionNativeAutoReplyController(NativeAutoReplyController):
         # for the same uniquely matching outbound message.
         options.setdefault("pdd_confirmation_timeout", options.get("confirmation_timeout", 45.0))
         options.setdefault("confirmation_timeout", 12.0)
+        # A ready reply used to expire 15s after its observation and 60s after
+        # the job was created. A page reload wave or one slow model call then
+        # cancelled the reply as snapshot_stale/job_expired, so a queued buyer
+        # message was never answered and nothing retried it. These only widen
+        # how long one prepared reply may wait for the same verified target;
+        # identity, at-latest, unreplied and ledger dedupe still gate the send.
+        options.setdefault("max_snapshot_age", 45.0)
+        options.setdefault("max_job_age", 180.0)
         self._armed_scopes = {}
         self._armed_profiles = {}
         super().__init__(host, **options)

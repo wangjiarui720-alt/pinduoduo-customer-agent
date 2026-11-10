@@ -10,7 +10,7 @@ def create_dual_store_reception_bundle(host, config, *, node_executable, preload
         raise ValueError("owned_cdp_unused_browser_factory_required")
     if type(preload_transport) is not bool:
         raise ValueError("owned_cdp_preload_flag_must_be_bool")
-    from core.reception_store_dispatch import StoreDispatchScheduler
+    from core.reception_store_dispatch import StoreDispatchScheduler, dispatch_event_age_seconds
     from ui.reception_binary_decoder import OwnedBinaryCandidateDecoder
     from ui.reception_store_dual_transport import OwnedStoreDualTransportManager
     from ui.reception_store_focus import OwnedStoreFocusAdapter
@@ -37,7 +37,7 @@ def create_dual_store_reception_bundle(host, config, *, node_executable, preload
         native = OwnedNativeStoreSource(host, autostart=False, platforms=("pinduoduo", "douyin"),
                                         timeout=PRODUCTION_REQUEST_TIMEOUT)
         composite = CompositeStoreReceptionSource(host, dual=source, native=native)
-        scheduler = StoreDispatchScheduler(max_event_age=120.0, max_records=65536)
+        scheduler = StoreDispatchScheduler(max_event_age=dispatch_event_age_seconds(), max_records=65536)
         controller = StoreProductionNativeAutoReplyController(host, scheduler=scheduler,
             scope_provider=composite.current_scope)
         composite.bind_controller(controller)

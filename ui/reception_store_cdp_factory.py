@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 
 def create_cdp_store_reception_bundle(host, config, *, preload_transport=True):
-    from core.reception_store_dispatch import StoreDispatchScheduler
+    from core.reception_store_dispatch import StoreDispatchScheduler, dispatch_event_age_seconds
     from ui.reception_store_cdp_transport import OwnedStoreCdpTransportManager
     from ui.reception_store_focus import OwnedStoreFocusAdapter
     from ui.reception_store_production import StoreProductionNativeAutoReplyController
@@ -13,7 +13,7 @@ def create_cdp_store_reception_bundle(host, config, *, preload_transport=True):
     try:
         source = OwnedStoreCdpTransportManager(host, config, autostart=False,
                                               preload_transport=preload_transport)
-        scheduler = StoreDispatchScheduler(max_event_age=120.0, max_records=65536)
+        scheduler = StoreDispatchScheduler(max_event_age=dispatch_event_age_seconds(), max_records=65536)
         controller = StoreProductionNativeAutoReplyController(host, scheduler=scheduler,
                                                              scope_provider=source.current_scope)
         source.bind_controller(controller)

@@ -513,7 +513,7 @@ class NativeAutoReplyController(QObject):
     def __init__(self, host, *, profiles=None, profile_provider=None, transport=None, core=None,
                  engine=None, poll_ms=1000, clock=time.monotonic, js_timeout=8.0,
                  confirmation_timeout=5.0, pdd_confirmation_timeout=None, autostart=True, receipt_store=None,
-                 douyin_attempt_store=None):
+                 douyin_attempt_store=None, max_snapshot_age=None, max_job_age=None):
         super().__init__(host)
         self.host, self.clock = host, clock
         self.profiles, self.profile_provider = profiles if profiles is not None else {}, profile_provider
@@ -525,7 +525,10 @@ class NativeAutoReplyController(QObject):
             from core.reception_chat_record_bridge import default_bridge
             core = ReceptionAutoReply(ledger_path=host.registry.path.parent / "reception_auto_reply.sqlite3",
                                       reply_engine=engine, clock=clock,
-                                      chat_record_bridge=default_bridge())
+                                      chat_record_bridge=default_bridge(),
+                                      **{name: value for name, value in
+                                         (("max_snapshot_age", max_snapshot_age), ("max_job_age", max_job_age))
+                                         if value is not None})
         self.core = core
         self.js_timeout, self.confirmation_timeout = js_timeout, confirmation_timeout
         self.pdd_confirmation_timeout = (confirmation_timeout if pdd_confirmation_timeout is None

@@ -10,7 +10,7 @@ def create_binary_store_reception_bundle(host, config, *, node_executable, prelo
         raise ValueError("owned_cdp_unused_browser_factory_required")
     if type(preload_transport) is not bool:
         raise ValueError("owned_cdp_preload_flag_must_be_bool")
-    from core.reception_store_dispatch import StoreDispatchScheduler
+    from core.reception_store_dispatch import StoreDispatchScheduler, dispatch_event_age_seconds
     from ui.reception_binary_decoder import OwnedBinaryCandidateDecoder
     from ui.reception_store_binary_transport import OwnedStoreBinaryTransportManager
     from ui.reception_store_focus import OwnedStoreFocusAdapter
@@ -23,7 +23,7 @@ def create_binary_store_reception_bundle(host, config, *, node_executable, prelo
         decoder = OwnedBinaryCandidateDecoder(host, node_executable)
         source = OwnedStoreBinaryTransportManager(host, config, decoder=decoder, autostart=False,
             preload_transport=preload_transport)
-        scheduler = StoreDispatchScheduler(max_event_age=120.0, max_records=65536)
+        scheduler = StoreDispatchScheduler(max_event_age=dispatch_event_age_seconds(), max_records=65536)
         controller = StoreProductionNativeAutoReplyController(host, scheduler=scheduler,
             scope_provider=source.current_scope)
         source.bind_controller(controller)
