@@ -1327,8 +1327,14 @@ class ReceptionFleetCoordinator(QObject):
                 # chance to settle first; it stays blocked while the backend still
                 # reports an unsettled stop or an unsettled dispatch.
                 self._settle_pending_stop(sid)
+            # A finished recovery keeps its intent row (desired=False) for
+            # metadata only. Blocking on membership let a cancelled
+            # PAGE_RELOADING intent lock a douyin store out of this scan for
+            # the rest of the process; only a live desired=True recovery or an
+            # in-flight page-resume permit may still veto the re-admission.
             if (sid in self._page_resumes or sid in self._pending or sid in self._blocked or sid in self._preflights
-                    or sid in self._intents or sid in self._pdd_intents
+                    or self._intents.get(sid, {}).get("desired") is True
+                    or self._pdd_intents.get(sid, {}).get("desired") is True
                     or sid in self._explicit_pause or sid not in self._ever_enabled):
                 continue
             if self.clock() < self._restore_at.get(sid, 0.0):

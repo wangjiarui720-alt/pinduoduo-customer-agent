@@ -206,6 +206,38 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
         ReceptionFleetCoordinator._tick_restore(subject)
         settle.assert_called_once_with(sid)
 
+    def test_self_heal_ignores_a_cancelled_recovery_intent(self):
+        """A finished PAGE_RELOADING recovery keeps its intent row; it must not
+        lock the store out of the self-heal scan until the next restart."""
+        sid = "synthetic"
+        fleet = Mock()
+        fleet.metadata.return_value = {"stores": {sid: {"requested": False, "enabled": False}}}
+        fleet._inspect.return_value = (None, None, "")
+        subject = SimpleNamespace(host=SimpleNamespace(
+                registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
+            adapters={"douyin": Mock()}, _blocked={}, _targets={sid},
+            _page_resumes={}, _pending={}, _preflights={},
+            _intents={sid: {"desired": False, "phase": "PREPARING"}}, _pdd_intents={},
+            _pending_tokens={},
+            _explicit_pause=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
+            _restore_launch_policy=Mock(), fleet=fleet)
+        ReceptionFleetCoordinator._tick_restore(subject)
+        self.assertIn(sid, subject._pending)
+
+    def test_self_heal_still_yields_to_a_live_recovery(self):
+        sid = "synthetic"
+        fleet = Mock()
+        subject = SimpleNamespace(host=SimpleNamespace(
+                registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
+            adapters={"douyin": Mock()}, _blocked={}, _targets={sid},
+            _page_resumes={}, _pending={}, _preflights={},
+            _intents={sid: {"desired": True, "phase": "WAIT_CLEANUP"}}, _pdd_intents={},
+            _explicit_pause=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
+            _restore_launch_policy=Mock(), fleet=fleet)
+        ReceptionFleetCoordinator._tick_restore(subject)
+        self.assertNotIn(sid, subject._pending)
+        fleet.metadata.assert_not_called()
+
 
 class ActualRuntimeFailureTests(unittest.TestCase):
     @classmethod
