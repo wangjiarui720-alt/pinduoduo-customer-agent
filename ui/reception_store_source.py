@@ -335,9 +335,9 @@ class OwnedNativeStoreSource:
 
     def _receive_unverified_ttl(self):
         try:
-            return float(os.environ.get("PDD_RECEIVE_UNVERIFIED_TTL_MINUTES", "10")) * 60.0
+            return float(os.environ.get("PDD_RECEIVE_UNVERIFIED_TTL_MINUTES", "3")) * 60.0
         except ValueError:
-            return 600.0
+            return 180.0
 
     def _lift_receive_unverified(self, sid, cause):
         # The next preflight proves the current page identity; the aged-out
