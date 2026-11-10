@@ -549,6 +549,11 @@ class NativeAutoReplyController(QObject):
         # 例）：到期即视为"回调早已不可能在途"，允许自愈；防重发安全网
         # （douyin attempt 账本 + core 终态账本）不受影响。TTL=0 关闭老化。
         self._unverified_dispatches = {}
+        # {sid: unsettled_probe_count}：SDK 发送 Promise 在派发后多次读数
+        # 仍未落定 = 页面内 SDK 会话已死（既不送达也不报错）。连续两次
+        # 读数 unsettled 即请求一次受控页面重载恢复 SDK；确认成功即清零。
+        self._sdk_unsettled = {}
+        self._sdk_reload_at = {}
         self._workers = {}
         self._cursor = 0
         self._receipt_recovery = None
@@ -1061,11 +1066,47 @@ class NativeAutoReplyController(QObject):
 
         def received(raw):
             outcome = raw.get("sdk_outcome") if isinstance(raw, dict) else None
-            self._trace("sdk_send_outcome", sid=sid[:8],
-                        outcome=outcome if outcome in ("fulfilled", "rejected") else "unsettled")
+            if outcome not in ("fulfilled", "rejected"):
+                outcome = "unsettled"
+                count = self._sdk_unsettled.get(sid, 0) + 1
+                self._sdk_unsettled[sid] = count
+                if count >= 2:
+                    self._request_sdk_recovery_reload(sid)
+            self._trace("sdk_send_outcome", sid=sid[:8], outcome=outcome)
 
         try:
             page.runJavaScript(script, received)
+        except Exception:
+            pass
+
+    def _request_sdk_recovery_reload(self, sid):
+        """Reload the page once the in-page SDK session is provably dead.
+
+        Two unsettled outcome probes mean the SDK accepted the send call but
+        its promise never settles — nothing will ever be delivered or
+        reported. A controlled reload rebuilds the SDK session; the capture
+        first so the coordinator treats the coming epoch change as a planned
+        resume instead of a hostile scope change.
+        """
+        if self._disposed or sid not in self._armed:
+            return
+        now = self.clock()
+        if now - self._sdk_reload_at.get(sid, -1e9) < 600.0:
+            return
+        self._sdk_reload_at[sid] = now
+        self._sdk_unsettled.pop(sid, None)
+        browser = self.host.browsers.get(sid)
+        if browser is None:
+            return
+        fleet = getattr(self.host, "fleet", None)
+        if fleet is not None:
+            try:
+                fleet.capture_page_resume(sid, identity_timeout=True)
+            except Exception:
+                pass  # 没拿到许可也要重载：死亡 SDK 只能靠重建会话救活。
+        try:
+            browser.reload()
+            self._trace("sdk_recovery_reload", sid=sid[:8])
         except Exception:
             pass
 
@@ -1234,6 +1275,7 @@ class NativeAutoReplyController(QObject):
                     self._trace("send_confirm_result", sid=sid[:8], confirmed=confirmed,
                                 has_id=bool(result.get("platform_message_id")))
                     if confirmed:
+                        self._sdk_unsettled.pop(sid, None)
                         self._finish_send(sid, "SENT", result["platform_message_id"])
                 return
             data, snapshot = self._snapshot(sid, raw)
