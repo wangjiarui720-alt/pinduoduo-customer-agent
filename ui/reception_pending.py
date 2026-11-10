@@ -19,8 +19,8 @@ from core.reception_store_dispatch import StorePendingCandidate, StoreMessageRef
 
 SOURCE = Path(__file__).resolve().parents[1] / "core/reception_douyin_pending.js"
 _RESULT = frozenset({"schema_version", "platform", "source", "readonly", "can_send", "status",
-                     "account_verified", "document_matches", "candidates", "diagnostics", "next_cursor", "scanned_count",
-                     "total_count", "skipped"})
+                     "account_verified", "document_matches", "candidates", "diagnostics", "system_cards",
+                     "next_cursor", "scanned_count", "total_count", "skipped"})
 _REF = frozenset({"shop_id", "buyer_id", "conversation_id", "message_id"})
 _READ_DIAGNOSTICS = frozenset({"PENDING_LATEST_UNVERIFIED", "PENDING_CONVERSATION_UNVERIFIED",
     "PENDING_UNSUPPORTED_TYPE", "PENDING_MESSAGE_UNVERIFIED", "PENDING_HISTORY_UNVERIFIED",
@@ -30,6 +30,29 @@ PENDING_DIAGNOSTICS = _READ_DIAGNOSTICS | frozenset({"PENDING_ACCOUNT_UNVERIFIED
 PENDING_SKIP_COUNTS = frozenset({"inactive", "conversation_unverified", "latest_unverified", "not_buyer",
     "unsupported_type", "message_unverified", "history_unverified", "history_limit", "message_ambiguous", "system_tail_unverified"})
 _MAX_CACHE_ENTRIES = 1000000
+
+
+def _system_cards_ok(rows):
+    """Bounded platform-template descriptors only (scene/template names, or a
+    short head of a role-4 platform text). Customer content never qualifies."""
+    if type(rows) is not list or len(rows) > 4:
+        return False
+    for row in rows:
+        if type(row) is not dict:
+            return False
+        if row.get("t") == "card":
+            if set(row) != {"t", "scene", "tpl"}:
+                return False
+            values = (row["scene"], row["tpl"])
+        elif row.get("t") == "text":
+            if set(row) != {"t", "head"}:
+                return False
+            values = (row["head"],)
+        else:
+            return False
+        if any(type(value) is not str or len(value) > 64 for value in values):
+            return False
+    return True
 
 
 def build_pending_script(scope, *, cursor=0, reader_source=None, account_script=None):
@@ -115,7 +138,7 @@ class PendingReplyScanner:
     def metadata(self, sid):
         return copy.deepcopy(self._metadata.get(sid, {"phase": "OFF", "candidate_count": 0, "queued_total": 0,
             "read_count": 0, "blocked_count": 0, "last_blocked_count": None, "scanned_count": 0, "can_send": False,
-            "diagnostics": [], "skipped": {}, "total_count": 0}))
+            "diagnostics": [], "skipped": {}, "system_cards": [], "total_count": 0}))
 
     def _state(self, sid, phase, **fields):
         if self._disposed:
@@ -291,7 +314,8 @@ class PendingReplyScanner:
                 or any(type(value) is not int or not 0 <= value <= 32 for value in raw["skipped"].values())
                 or sum(raw["skipped"].values()) + len(raw["candidates"]) > raw["scanned_count"]
                 or type(raw["diagnostics"]) is not list or len(raw["diagnostics"]) > len(_READ_DIAGNOSTICS)
-                or any(type(code) is not str or code not in _READ_DIAGNOSTICS for code in raw["diagnostics"])):
+                or any(type(code) is not str or code not in _READ_DIAGNOSTICS for code in raw["diagnostics"])
+                or not _system_cards_ok(raw["system_cards"])):
             codes = raw.get("diagnostics") if type(raw) is dict else None
             codes = ([code for code in codes[:len(PENDING_DIAGNOSTICS)]
                       if type(code) is str and code in PENDING_DIAGNOSTICS] if type(codes) is list else [])
@@ -339,6 +363,7 @@ class PendingReplyScanner:
             if key not in {"inactive", "not_buyer"}))
         self._state(sid, "PARTIAL" if incomplete else "READY", candidate_count=len(refs), scanned_count=raw["scanned_count"],
                     total_count=raw["total_count"], skipped=dict(raw["skipped"]), diagnostics=list(raw["diagnostics"]),
+                    system_cards=list(raw["system_cards"]),
                     queued_total=state["queued_total"] + queued,
                     blocked_count=state["blocked_count"] + blocked, last_blocked_count=blocked, read_count=state["read_count"] + 1)
 

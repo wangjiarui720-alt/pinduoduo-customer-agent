@@ -18,6 +18,7 @@ def scope():
 def result(*ids):
     return {"schema_version": 1, "platform": "douyin", "source": "official_pending_reply_snapshot", "readonly": True,
         "can_send": False, "status": "READ", "account_verified": True, "document_matches": True, "diagnostics": [],
+        "system_cards": [],
         "next_cursor": 0, "scanned_count": len(ids), "total_count": len(ids),
         "skipped": dict.fromkeys(PENDING_SKIP_COUNTS, 0),
         "candidates": [{"shop_id": "shop-one", "buyer_id": "buyer-" + mid,
@@ -75,6 +76,28 @@ class PendingScannerTests(unittest.TestCase):
             self.assertTrue(candidate.latest_incoming_verified)
             self.assertEqual(candidate.observed_at, 10.0)
         self.assertEqual(self.scanner.metadata("11111111-1111-4111-8111-111111111111")["queued_total"], 2)
+
+    def test_system_card_descriptors_pass_through_and_malformed_rejects(self):
+        sid = scope().session_id
+        raw = result("message-one", "message-two", "message-three")
+        raw["scanned_count"] = raw["total_count"] = 4
+        raw["skipped"]["system_tail_unverified"] = 1
+        raw["system_cards"] = [{"t": "card", "scene": "product_browse_other", "tpl": "pigeon_browse_card"}]
+        self.read()(raw)
+        self.assertEqual(self.scanner.metadata(sid)["system_cards"],
+                         [{"t": "card", "scene": "product_browse_other", "tpl": "pigeon_browse_card"}])
+        for bad in (["private customer text"], [{"t": "text", "head": "x" * 65}],
+                    [{"t": "card", "scene": "s"}], [{"t": "text", "head": "ok"}, {"t": "evil", "head": ""}],
+                    [{"t": "card", "scene": "s", "tpl": "t"}, "extra"]):
+            # A fresh scanner per case: the reused callback would be dropped by
+            # the reentry guard without reaching the validator.
+            case = PendingScannerTests("test_valid_current_candidates_use_separate_scheduler_method")
+            case.setUp()
+            broken = result("message-one", "message-two", "message-three")
+            broken["scanned_count"] = broken["total_count"] = 4
+            broken["system_cards"] = bad
+            case.read()(broken)
+            self.assertEqual(case.scanner.metadata(sid)["phase"], "UNVERIFIED")
 
     def test_live_work_has_priority_without_any_page_read(self):
         self.runtime.queue["queued"] = 1

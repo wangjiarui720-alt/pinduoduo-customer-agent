@@ -73,6 +73,13 @@ if(['noticeTail','robotTail','dirtyNoticeTail','timeoutNotice','timeoutWithSyste
  values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:mode==='dirtyNoticeTail'?1:0,isComputing_:false});
 }
 let freightExt=null;
+if(mode==='unknownCardTail'||mode==='unknownTextTail'){
+ const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:'platform',
+  content:mode==='unknownCardTail'?'【卡片消息】':'消费者正在浏览了商品69312675350576460936',type:1000,isFakeMessage:false,
+  ext:mode==='unknownCardTail'?{sender_role:'4',type:'template_card',card_header:JSON.stringify({cardSourceScene:'product_browse_other',templateType:'pigeon_browse_card'})}:{sender_role:'4'}});
+ messages.set('card',wrap(card));computed.value_=card;
+ values.get(group).set('sortedMessages',{value_:[message,card],dependenciesState_:0,isComputing_:false});
+}
 if(mode==='productBrowseTail'||mode==='productBrowseOnly'){
  const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
   content:'消费者正在查看了商品69312675350576460936',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
@@ -145,6 +152,16 @@ class PendingReaderTests(unittest.TestCase):
             self.assertEqual(raw['candidates'], [])
             self.assertEqual(raw['skipped']['system_tail_unverified'], 1)
             self.assertIn('PENDING_SYSTEM_TAIL_UNVERIFIED', raw['diagnostics'])
+
+    def test_unknown_system_tail_records_bounded_template_descriptor(self):
+        raw = self.read('unknownCardTail')
+        self.assertEqual(raw['candidates'], [])
+        self.assertEqual(raw['skipped']['system_tail_unverified'], 1)
+        self.assertEqual(raw['system_cards'],
+                         [{'t': 'card', 'scene': 'product_browse_other', 'tpl': 'pigeon_browse_card'}])
+        raw = self.read('unknownTextTail')
+        self.assertEqual(raw['skipped']['system_tail_unverified'], 1)
+        self.assertEqual(raw['system_cards'], [{'t': 'text', 'head': '消费者正在浏览了商品69312675350576'}])
 
     def test_observed_product_browse_notice_unmasks_buyer_tail_only(self):
         """2026-11-10 实测：尾部“消费者正在查看了商品{sku}”系统卡（role 4）曾把

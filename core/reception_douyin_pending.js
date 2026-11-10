@@ -2,11 +2,11 @@
 (function(cfg,readAccount){
 "use strict";
 const out={schema_version:1,platform:'douyin',source:'official_pending_reply_snapshot',readonly:true,
- can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],next_cursor:0,scanned_count:0,total_count:0,
+ can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],next_cursor:0,scanned_count:0,total_count:0,
  skipped:{inactive:0,conversation_unverified:0,latest_unverified:0,not_buyer:0,system_tail_unverified:0,unsupported_type:0,message_unverified:0,history_unverified:0,history_limit:0,message_ambiguous:0}};
 const L={ops:300000,cacheEntries:1000000,messages:16384,perGroup:4096,candidates:32,symbols:8};
 const extended=cfg!==null&&typeof cfg==='object'&&cfg.diagnosticsVersion===1;
-const expose=()=>{if(extended)return out;const {total_count,skipped,...legacy}=out;
+const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,...legacy}=out;
  legacy.diagnostics=out.diagnostics.filter(code=>['PENDING_ACCOUNT_UNVERIFIED','PENDING_CACHE_NOT_READY',
   'PENDING_LATEST_UNVERIFIED','PENDING_BATCH_LIMIT','PENDING_BUDGET_EXCEEDED','PENDING_STATE_CHANGED'].includes(code));return legacy;};
 const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
@@ -14,6 +14,22 @@ const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
 const HALT={},BAD={};let operations=0;
 const warn=c=>{if(!out.diagnostics.includes(c))out.diagnostics.push(c);};
 const skip=(key,code)=>{out.skipped[key]++;if(code)warn(code);};
+// An unrecognized role-4 tail blocks the whole conversation. Record only the
+// platform template identity (scene/template names, or a bounded head of the
+// platform-generated text) so the whitelist can grow from observation; the
+// customer never appears here because role-4 bodies are platform strings.
+const systemCard=(ext,content)=>{
+ if(!extended||out.system_cards.length>=4)return;step();
+ let row=null;
+ if(content==='【卡片消息】'&&own(ext,'type')==='template_card'){
+  row={t:'card',scene:'',tpl:''};
+  const raw=own(ext,'card_header');
+  if(typeof raw==='string'&&raw.length<=4096){try{const h=JSON.parse(raw);
+   if(object(h)&&!Array.isArray(h)){const s=own(h,'cardSourceScene'),p=own(h,'templateType');
+    row.scene=typeof s==='string'?s.slice(0,64):'';row.tpl=typeof p==='string'?p.slice(0,64):'';}}catch(_){}}}
+ else row={t:'text',head:typeof content==='string'?content.slice(0,24):''};
+ const key=JSON.stringify(row);
+ if(!out.system_cards.some(c=>JSON.stringify(c)===key))out.system_cards.push(row);};
 const object=o=>o!==null&&typeof o==='object',step=()=>{if(++operations>L.ops)throw HALT;};
 const rawDesc=(o,k)=>{step();return object(o)?Object.getOwnPropertyDescriptor(o,k):undefined;};
 const desc=(o,k)=>{const d=rawDesc(o,k);return d&&Object.hasOwn(d,'value')?d:undefined;};
@@ -137,7 +153,7 @@ try{
   const message=last.model,server=field(message,'serverId'),client=field(message,'id'),conversationId=field(message,'conversationId'),
    content=field(message,'content'),ext=field(message,'ext');
   if(own(ext,'sender_role')==='2'){skip('not_buyer');continue;}
-  if(own(ext,'sender_role')==='4'){skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
+  if(own(ext,'sender_role')==='4'){systemCard(ext,content);skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
   if(own(ext,'sender_role')!=='1'){skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
   if(field(message,'type')!==1000||content==='【卡片消息】'){skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
   if(!id(server)||!id(client)||conversationId!==conv||field(message,'isFakeMessage')!==false||
