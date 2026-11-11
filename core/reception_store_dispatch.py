@@ -485,7 +485,17 @@ class StoreDispatchScheduler:
         previous = self._shops.get(key)
         if previous is not None:
             if previous.active is not None and previous.phase in {"HANDOFF", "HANDOFF_UNVERIFIED"}:
-                return self._out(previous, "PAUSED", "HANDOFF_PENDING")
+                ticket = previous.active
+                event = ticket.request.event if type(ticket) is StoreDispatchTicket else ticket.event
+                if self._fresh(event.observed_at, self.max_event_age):
+                    return self._out(previous, "PAUSED", "HANDOFF_PENDING")
+                # 已提交的派发无法撤回，但其证据已老化：三道闸（会话最新位、
+                # 未回复证明、账本去重）保证不会重复发送，而永久挂起的回合
+                # 会把这个店锁在 HANDOFF_PENDING 里直到重启（2026-11-11 实测：
+                # 两次确认送达后 EXPLICIT_PAUSE 冻结整店、开关禁用、积压
+                # 无法回复）。退役陈旧回合，允许重新武装。
+                self._record(event, status="CANCELLED")
+                previous.active, previous.phase, previous.adapter = None, "", None
             if generation < previous.generation:
                 return self._out(previous, "REJECTED", "STALE_GENERATION")
             if previous.status in {"READY", "BASELINE_PENDING"}:

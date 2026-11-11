@@ -6,7 +6,8 @@ import uuid
 
 from core.reception_ingress import OwnedIngressScope
 from core.reception_store_dispatch import (StoreCohort, StoreDispatchScheduler,
-    StoreFocusProof, StoreInboundEvent, StoreMessageRef, SDK_DELIVERY_CONTRACT, event_delivery_contract)
+    StoreDispatchTicket, StoreFocusProof, StoreInboundEvent, StoreMessageRef,
+    SDK_DELIVERY_CONTRACT, event_delivery_contract)
 
 
 class FakeExistingControllerAdapter:
@@ -283,6 +284,23 @@ class ReceptionStoreDispatchTests(unittest.TestCase):
             account_verified=True, association_verified=True, page_ready=True, observation_complete=True,
             composer_empty=True, attachments_present=False, at_latest=True, is_unreplied=True, manual=False)
         return replace(proof, **changes)
+
+    def test_stale_handoff_turn_is_retired_on_rearm_instead_of_freezing_the_shop(self):
+        """2026-11-11 实测：EXPLICIT_PAUSE 保留 HANDOFF 回合（已提交 IPC 无法
+        撤回），arm() 从此永远 PAUSED/HANDOFF_PENDING——整店锁死、开关禁用、
+        积压无法回复，只能重启。事件证据老化（三道闸防重发）后必须允许
+        退役重武装。"""
+        self.ready()
+        ticket = self.ticket()
+        request = ticket.request
+        self.assertEqual(self.flow.handoff(ticket, self.adapter).status, "DELEGATED")
+        self.flow.pause(self.scope, "EXPLICIT_PAUSE")
+        self.assertEqual(self.flow.arm(self.scope, 2).reason, "HANDOFF_PENDING")
+        # 事件新鲜期过后：退役陈旧回合，重新武装成功。
+        self.now = request.event.observed_at + 301.0
+        self.assertEqual(self.flow.arm(self.scope, 2).status, "BASELINE_PENDING")
+        state = self.flow._shops[(self.scope.platform, self.scope.shop_id)]
+        self.assertIsNone(state.active)
 
     def ticket(self, flow=None, *, name="new-a", target="A", scope=None, generation=1):
         flow, scope = flow or self.flow, scope or self.scope
