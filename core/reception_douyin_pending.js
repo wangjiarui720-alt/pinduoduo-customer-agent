@@ -118,22 +118,25 @@ const latest=model=>{const a=admin(model);if(!a||!has(a,'lastMessage'))return;
  if(!v||!object(v.value)||!deps||deps.value!==0||!busy||busy.value!==false)return;
  return {a,item,model:v.value,stable:()=>admin(model)===a&&get(a,'lastMessage')===item&&
   own(item,'value_')===v.value&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false};};
+let blFail='';
 const businessLatest=(conversation,group,conv)=>{
- const last=latest(conversation);if(!last)return;
+ blFail='';
+ const last=latest(conversation);if(!last){blFail='preview';return;}
  const notice=m=>field(m,'conversationId')===conv&&id(field(m,'serverId'))&&field(m,'isFakeMessage')===false&&knownNotice(m);
  if(!notice(last.model)){
   const a=admin(group);
   if(a&&has(a,'sortedMessages')){
    const item=get(a,'sortedMessages'),data=own(item,'value_');
    if(own(item,'dependenciesState_')!==0||own(item,'isComputing_')!==false||
-    !Array.isArray(data)||!data.length||own(data,String(data.length-1))!==last.model)return;
+    !Array.isArray(data)||!data.length||own(data,String(data.length-1))!==last.model){blFail='tail';return;}
   }
   return last;
  }
- const a=admin(group);if(!a||!has(a,'sortedMessages'))return;
+ const a=admin(group);if(!a||!has(a,'sortedMessages')){blFail='nogroup';return;}
  const item=get(a,'sortedMessages'),data=own(item,'value_');
  if(own(item,'dependenciesState_')!==0||own(item,'isComputing_')!==false||
-  !Array.isArray(data)||!data.length||data.length>1000)return;
+  !Array.isArray(data)||!data.length){blFail='busy';return;}
+ if(data.length>1000){blFail='big';return;}
  const n=data.length,skipped=[];let index=n-1;
  while(index>=0&&notice(own(data,String(index))))skipped.push([index,own(data,String(index--))]);
  // The list preview may point to an earlier notification in the same tail.
@@ -141,12 +144,12 @@ const businessLatest=(conversation,group,conv)=>{
  // duplicates (the platform may insert the same notice twice) previously
  // stranded the whole conversation behind latest_unverified forever. The
  // stability closure still pins every skipped position to the same model.
- if(!skipped.some(([,m])=>m===last.model))return;
- const m=own(data,String(index));if(!object(m))return;
+ if(!skipped.some(([,m])=>m===last.model)){blFail='anchor';return;}
+ const m=own(data,String(index));if(!object(m)){blFail='walk';return;}
  return {model:m,stable:()=>last.stable()&&admin(group)===a&&get(a,'sortedMessages')===item&&
   own(item,'value_')===data&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false&&data.length===n&&
   own(data,String(index))===m&&skipped.every(([i,x])=>own(data,String(i))===x&&notice(x))};
-};
+ };
 const route=()=>location.protocol==='https:'&&location.hostname==='im.jinritemai.com'&&(!location.port||location.port==='443')&&
  location.pathname.replace(/\/$/,'')==='/pc_seller_v2/main/workspace';
 const refs=()=>{const root=path(window,['__monaGlobalStore','data','initContextData','Store','instance']),info=field(root,'conversationsInfo');
@@ -189,7 +192,14 @@ try{
   if(efield(conversation,'closed')!==false||efield(conversation,'chattingWithOther')!==false||
    efield(conversation,'isPullingHistoryMessage')!==false){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
   const ge=get(r.groups,conv),group=stored(ge);
-  const last=businessLatest(model,group,conv);if(!last){skip('latest_unverified','PENDING_LATEST_UNVERIFIED');continue;}
+  const last=businessLatest(model,group,conv);
+  if(!last){
+   // 尾部分析失败的原因码直接进巡查行（r='walk'，t=原因）——"服务态度
+   // 预警"类会话曾因此永不成为候选而无法定位。reason 无客户内容。
+   if(extended&&blFail&&out.watchdog.length<8){const row={c:typeof conv==='string'?conv.slice(0,12):'',
+    r:'walk',t:blFail.slice(0,8),h:''};
+    if(!out.watchdog.some(w=>w.c===row.c))out.watchdog.push(row);}
+   skip('latest_unverified','PENDING_LATEST_UNVERIFIED');continue;}
   const message=last.model,server=field(message,'serverId'),client=field(message,'id'),conversationId=field(message,'conversationId'),
    content=field(message,'content'),ext=field(message,'ext');
   if(own(ext,'sender_role')==='2'){skip('not_buyer');continue;}
