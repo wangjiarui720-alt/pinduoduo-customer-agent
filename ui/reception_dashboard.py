@@ -7,13 +7,25 @@ OneDesk DashboardControl（views__controls__dashboardcontrol.baml.json）结构�
 - 图表（LiveChartsCore CartesianChart）+ 消息排名（MessageRankList）
 - 汇总指标卡：SummaryMetrics（每卡 CornerRadius=8，图标 + 数值）
 
-本页落地欢迎横幅、算力指标卡（QuotaClient 服务端快照）与店铺汇总指标；
-图表与消息排名依赖时间序列/消息聚合数据源，暂以占位保留。
+图表与消息排名本地无服务端消息聚合，改用本地可得的巡查历史
+（runtime/unreplied_watchdog.jsonl：待回复候选按小时聚合趋势）与值班状态
+（runtime/reception_fleet_status.json：各店 fleet 阶段）。
 """
-from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, pyqtSignal
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, QTimer, QPointF, QRectF, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-                             QGridLayout, QWidget, QSizePolicy)
+                             QGridLayout, QWidget, QSizePolicy, QComboBox)
 from qfluentwidgets import BodyLabel, CaptionLabel, PrimaryPushButton
+
+_ROOT = Path(__file__).resolve().parents[1]
+_WATCHDOG_PATH = _ROOT / "runtime" / "unreplied_watchdog.jsonl"
+_FLEET_PATH = _ROOT / "runtime" / "reception_fleet_status.json"
 
 
 class _MetricCard(QFrame):
@@ -48,6 +60,162 @@ class _MetricCard(QFrame):
     def set_subtitle(self, text):
         self.sub_label.setText(text)
         self.sub_label.setVisible(bool(text))
+
+
+def _watchdog_series(now: float | None = None):
+    """按小时聚合待回复候选总数，返回 [(label, value), ...]（按时间升序）。
+
+    巡查历史（runtime/unreplied_watchdog.jsonl）每行 {ts, alias, candidates, ...}；
+    同一小时的 candidates 求和，得到待回复压力趋势。无数据/不可读时返回空列表。
+    """
+    if not _WATCHDOG_PATH.exists():
+        return []
+    rows = []
+    try:
+        for line in _WATCHDOG_PATH.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("ts"), (int, float)):
+                rows.append(row)
+    except OSError:
+        return []
+    if not rows:
+        return []
+    buckets: dict[int, int] = {}
+    for row in rows:
+        hour = int(row["ts"]) // 3600 * 3600
+        buckets[hour] = buckets.get(hour, 0) + int(row.get("candidates", 0) or 0)
+    series = []
+    for hour in sorted(buckets):
+        label = time.strftime("%m-%d %H:00", time.localtime(hour))
+        series.append((label, buckets[hour]))
+    return series
+
+
+def _shop_ranking():
+    """按巡查历史聚合各店待回复峰值，返回 [(alias, peak), ...] 按峰值降序。"""
+    if not _WATCHDOG_PATH.exists():
+        return []
+    peak: dict[str, int] = {}
+    try:
+        for line in _WATCHDOG_PATH.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict) or not isinstance(row.get("alias"), str):
+                continue
+            value = int(row.get("candidates", 0) or 0)
+            peak[row["alias"]] = max(peak.get(row["alias"], 0), value)
+    except OSError:
+        return []
+    return sorted(peak.items(), key=lambda item: item[1], reverse=True)
+
+
+def _fleet_phase_counts():
+    """读车队状态，返回 {"值班中": int, "待核验": int, "离线": int}。"""
+    counts = {"值班中": 0, "待核验": 0, "离线": 0}
+    if not _FLEET_PATH.exists():
+        return counts
+    try:
+        raw = json.loads(_FLEET_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return counts
+    stores = raw.get("stores") if isinstance(raw, dict) else None
+    if not isinstance(stores, list):
+        return counts
+    for store in stores:
+        if not isinstance(store, dict):
+            continue
+        fleet = store.get("fleet") if isinstance(store.get("fleet"), dict) else {}
+        phase = fleet.get("phase")
+        if phase in {"RUNNING", "STARTING", "PARTIAL"}:
+            counts["值班中"] += 1
+        elif phase in {"BLOCKED", "STOP_UNVERIFIED", "PAUSED"}:
+            counts["待核验"] += 1
+        else:
+            counts["离线"] += 1
+    return counts
+
+
+class _LineChart(QFrame):
+    """自绘待回复趋势折线图，对齐 OneDesk CartesianChart（免 QtCharts 依赖）。"""
+
+    def __init__(self, object_name, parent=None):
+        super().__init__(parent)
+        self.setObjectName(object_name)
+        self._points: list[tuple[str, int]] = []
+        self.setMinimumHeight(300)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setStyleSheet(
+            "QFrame#%s { background:#FFFFFF; border:1px solid #E4ECFF; border-radius:8px; }" % object_name
+        )
+
+    def set_series(self, points):
+        self._points = list(points)
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        title_font = painter.font()
+        title_font.setPointSize(10)
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.setPen(QColor("#1F2D3D"))
+        painter.drawText(self.rect().adjusted(16, 14, -16, 0),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, "待回复趋势")
+        if len(self._points) < 2:
+            painter.setFont(QFont("Microsoft YaHei", 9))
+            painter.setPen(QColor("#9AA5B1"))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                             "暂无巡查历史，开始接待后这里展示待回复趋势")
+            return
+        area = QRectF(16, 44, max(self.width() - 32, 10), max(self.height() - 76, 10))
+        values = [value for _, value in self._points]
+        max_v = max(values) or 1
+        axis_pen = QPen(QColor("#E4ECFF"), 1)
+        # y 轴网格与刻度（3 档）
+        painter.setFont(QFont("Microsoft YaHei", 8))
+        for step in (0, 1, 2):
+            y = area.bottom() - area.height() * step / 2
+            painter.setPen(axis_pen)
+            painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
+            tick = int(round(max_v * step / 2))
+            painter.setPen(QColor("#9AA5B1"))
+            painter.drawText(QRectF(area.left() - 34, y - 8, 30, 16),
+                             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(tick))
+        # 折线与渐变填充
+        n = len(self._points)
+        step_x = area.width() / (n - 1)
+        pts = [QPointF(area.left() + step_x * i,
+                       area.bottom() - area.height() * (v / max_v)) for i, (_, v) in enumerate(self._points)]
+        # 填充
+        fill = QPolygonF([QPointF(area.left(), area.bottom())] + pts + [QPointF(area.right(), area.bottom())])
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(78, 110, 242, 28))
+        painter.drawPolygon(fill)
+        # 折线
+        painter.setPen(QPen(QColor("#4E6EF2"), 2))
+        painter.drawPolyline(QPolygonF(pts))
+        # 数据点
+        painter.setBrush(QColor("#FFFFFF"))
+        for point in pts:
+            painter.setPen(QPen(QColor("#4E6EF2"), 1.5))
+            painter.drawEllipse(point, 3, 3)
+        # x 轴标签（首 / 中 / 尾）
+        painter.setPen(QColor("#9AA5B1"))
+        for idx in (0, n // 2, n - 1):
+            label, _ = self._points[idx]
+            x = area.left() + step_x * idx
+            painter.drawText(QRectF(x - 40, area.bottom() + 6, 80, 16),
+                             Qt.AlignmentFlag.AlignCenter, label)
 
 
 class ReceptionDashboard(QFrame):
@@ -120,6 +288,58 @@ class ReceptionDashboard(QFrame):
             power_cards.setColumnStretch(i, 1)
         root.addLayout(power_cards)
 
+        # 筛选行（OneDesk：店铺 / 客服 / 月份；本地以店铺 + 值班状态筛选概览数据）
+        filter_bar = QFrame()
+        filter_bar.setObjectName("dashboardFilterBar")
+        filter_bar.setStyleSheet(
+            "QFrame#dashboardFilterBar { background:#FFFFFF; border:1px solid #E4ECFF; border-radius:8px; }"
+        )
+        filter_layout = QHBoxLayout(filter_bar)
+        filter_layout.setContentsMargins(16, 10, 16, 10)
+        filter_layout.setSpacing(10)
+        filter_layout.addWidget(QLabel("店铺"))
+        self.shop_filter = QComboBox()
+        self.shop_filter.setObjectName("dashboardShopFilter")
+        self.shop_filter.setMinimumWidth(180)
+        self.shop_filter.currentIndexChanged.connect(self._refresh_chart_rank)
+        filter_layout.addWidget(self.shop_filter)
+        filter_layout.addSpacing(8)
+        filter_layout.addWidget(QLabel("值班状态"))
+        self.phase_filter = QComboBox()
+        self.phase_filter.setObjectName("dashboardPhaseFilter")
+        self.phase_filter.setMinimumWidth(140)
+        self.phase_filter.addItems(["全部", "值班中", "待核验", "离线"])
+        self.phase_filter.currentIndexChanged.connect(self._refresh_chart_rank)
+        filter_layout.addWidget(self.phase_filter)
+        filter_layout.addStretch(1)
+        root.addWidget(filter_bar)
+
+        # 图表 + 消息排名（OneDesk Grid MinHeight=380 两列）
+        chart_rank = QGridLayout()
+        chart_rank.setSpacing(12)
+        self.trend_chart = _LineChart("dashboardTrendChart")
+        self.rank_panel = QFrame()
+        self.rank_panel.setObjectName("dashboardRankPanel")
+        self.rank_panel.setMinimumHeight(300)
+        self.rank_panel.setStyleSheet(
+            "QFrame#dashboardRankPanel { background:#FFFFFF; border:1px solid #E4ECFF; border-radius:8px; }"
+        )
+        rank_wrap = QVBoxLayout(self.rank_panel)
+        rank_wrap.setContentsMargins(16, 14, 16, 14)
+        rank_wrap.setSpacing(8)
+        rank_title = QLabel("待回复峰值排名")
+        rank_title.setStyleSheet("font-size:14px;font-weight:600;color:#1F2D3D;border:none;")
+        rank_wrap.addWidget(rank_title)
+        self.rank_rows = QVBoxLayout()
+        self.rank_rows.setSpacing(6)
+        rank_wrap.addLayout(self.rank_rows)
+        rank_wrap.addStretch(1)
+        chart_rank.addWidget(self.trend_chart, 0, 0)
+        chart_rank.addWidget(self.rank_panel, 0, 1)
+        chart_rank.setColumnStretch(0, 3)
+        chart_rank.setColumnStretch(1, 2)
+        root.addLayout(chart_rank)
+
         # 进入客户接待的入口（数据概览与接待同属首页，保留一键跳转）
         actions = QHBoxLayout()
         actions.addStretch(1)
@@ -148,9 +368,70 @@ class ReceptionDashboard(QFrame):
         self.refresh()
 
     def refresh(self):
-        """刷新店铺汇总与算力卡；读失败时保持上次数值并提示。"""
+        """刷新店铺汇总、算力卡、筛选下拉、待回复趋势与峰值排名。"""
         self._refresh_shops()
         self._refresh_power()
+        self._refresh_shop_filter()
+        self._refresh_chart_rank()
+
+    def _refresh_shop_filter(self):
+        """填充店铺下拉（registry 店名），保留当前选择。"""
+        current = self.shop_filter.currentText()
+        self.shop_filter.blockSignals(True)
+        try:
+            self.shop_filter.clear()
+            self.shop_filter.addItem("全部店铺")
+            try:
+                sessions = self._reception.registry.list_sessions()
+            except Exception:  # noqa: BLE001 - registry 不可读时不阻塞页面
+                sessions = []
+            for session in sessions:
+                name = session.get("display_name") or session.get("session_id") or ""
+                if name and self.shop_filter.findText(name) < 0:
+                    self.shop_filter.addItem(name)
+            idx = self.shop_filter.findText(current)
+            self.shop_filter.setCurrentIndex(idx if idx >= 0 else 0)
+        finally:
+            self.shop_filter.blockSignals(False)
+
+    def _refresh_chart_rank(self):
+        """刷新待回复趋势折线图与峰值排名。"""
+        self.trend_chart.set_series(_watchdog_series())
+        self._refresh_rank()
+
+    def _refresh_rank(self):
+        """重建峰值排名行；巡查历史的 alias 为内部店标识，按峰值降序取前 8。"""
+        while self.rank_rows.count():
+            item = self.rank_rows.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        ranking = _shop_ranking()
+        if not ranking:
+            empty = QLabel("暂无待回复巡查数据")
+            empty.setStyleSheet("color:#9AA5B1;border:none;")
+            self.rank_rows.addWidget(empty)
+            return
+        for rank, (alias, peak) in enumerate(ranking[:8], start=1):
+            row = QFrame()
+            row.setObjectName("dashboardRankRow%d" % rank)
+            row.setStyleSheet("QFrame#dashboardRankRow%d { background:#F7FAFF; border-radius:6px; }" % rank)
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(12, 8, 12, 8)
+            row_layout.setSpacing(10)
+            badge = QLabel(str(rank))
+            badge.setFixedSize(22, 22)
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setStyleSheet("background:%s;color:#FFFFFF;border-radius:11px;font-size:12px;font-weight:700;"
+                                % ("#4E6EF2" if rank <= 3 else "#9AA5B1"))
+            row_layout.addWidget(badge)
+            name = QLabel(alias)
+            name.setStyleSheet("font-size:13px;color:#1F2D3D;border:none;font-weight:600;")
+            row_layout.addWidget(name, 1)
+            value = QLabel("%s 条" % peak)
+            value.setStyleSheet("font-size:13px;color:#4E6EF2;border:none;font-weight:700;")
+            row_layout.addWidget(value)
+            self.rank_rows.addWidget(row)
 
     def _refresh_shops(self):
         try:
