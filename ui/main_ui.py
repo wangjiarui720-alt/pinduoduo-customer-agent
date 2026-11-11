@@ -10,7 +10,10 @@ from qfluentwidgets import SubtitleLabel, TeachingTip, TeachingTipTailPosition, 
 from qfluentwidgets import Action, DropDownPushButton, RoundMenu, InfoBar, InfoBarPosition
 from utils.logger_loguru import get_logger
 from ui.theme import apply_theme, get_ui_asset, preferred_font
+from core.version import APP_VERSION
 import time
+import json
+import os
 
 class Widget(QFrame):
 
@@ -160,9 +163,31 @@ class VutideTitleBar(FluentTitleBar):
                                     for height in (12, 14, 16, 24, 36)}
         logo.setPixmap(self._brand_logo_pixmaps[36])
         brand_layout.addWidget(logo)
-        # The placeholder status disc (a blue circle showing "—") carried no
-        # data source; it was removed rather than pretending to be a metric.
+        # OneDesk 风格：logo 旁紧跟值班健康度（fleet JSON 的 ready/total，
+        # 真实数据，随车队状态自动刷新）。版本号在右侧身份区（>=1040 显示）。
+        self._health_label = QLabel("值班中 —/—", brand)
+        self._health_label.setObjectName("main-shell-health")
+        self._health_label.setStyleSheet(
+            "color:#3D9A5C; font-size:12px; font-weight:600; background:transparent;"
+            " padding-top:16px;")
+        brand_layout.addWidget(self._health_label, 0, Qt.AlignmentFlag.AlignBottom)
+        self._health_timer = QTimer(self)
+        self._health_timer.setInterval(10000)
+        self._health_timer.timeout.connect(self._refresh_health)
+        self._health_timer.start()
+        self._refresh_health()
         self.hBoxLayout.insertWidget(0, brand, 0, Qt.AlignmentFlag.AlignVCenter)
+        # OneDesk 风格横幅位（brand 与 shortcuts 之间）：不放营销假文案，
+        # 而是真实车队状态横幅——有店铺未值班时醒目提示，点击直达店铺管理。
+        self._status_banner = QPushButton("", self)
+        self._status_banner.setObjectName("main-shell-banner")
+        self._status_banner.setFlat(True)
+        self._status_banner.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._status_banner.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._status_banner.setFixedHeight(30)
+        self._status_banner.clicked.connect(lambda: parent.open_tool("shop"))
+        self._status_banner.hide()
+        self.hBoxLayout.insertWidget(1, self._status_banner, 0, Qt.AlignmentFlag.AlignVCenter)
 
         shortcuts = QWidget(self)
         self._shortcuts_widget = shortcuts
@@ -295,7 +320,7 @@ class VutideTitleBar(FluentTitleBar):
         user_expiry.setStyleSheet(
             "color: #334155; font-size: 12px; font-weight: 500;"
             " background: transparent;")
-        version_label = QLabel("版本未设置", user_widget)
+        version_label = QLabel(APP_VERSION, user_widget)
         self._version_label = version_label
         version_label.setObjectName("shell-version-label")
         version_label.setStyleSheet(
@@ -334,6 +359,64 @@ class VutideTitleBar(FluentTitleBar):
             QWidget#main-shell-brand QLabel { color: #173353; background: transparent; }
             QWidget#main-shell-user { background: transparent; }
         """)
+
+    def _refresh_health(self):
+        """值班健康度：fleet JSON 的 ready/total，真实数据，10s 周期刷新。
+
+        绿=全部值班中，橙=部分，红=无值班。读取失败静默保持上次值。
+        """
+        try:
+            path = Path(__file__).resolve().parents[1] / "runtime" / "reception_fleet_status.json"
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            fleet = data.get("fleet") or {}
+            ready = int(fleet.get("ready", 0) or 0)
+            total = int(fleet.get("total", 0) or 0)
+            label = getattr(self, "_health_label", None)
+            if label is None:
+                return
+            if total <= 0:
+                label.setText("值班中 —/—")
+                return
+            label.setText("值班中 %d/%d · %d%%" % (ready, total, round(100.0 * ready / total)))
+            color = "#3D9A5C" if ready == total else ("#E6A23C" if ready else "#C45656")
+            label.setStyleSheet(
+                "color:%s; font-size:12px; font-weight:600; background:transparent; padding-top:16px;" % color)
+            label.setToolTip("值班中（fleet ready/total）：%d/%d 家店铺 · 车队 phase=%s" % (
+                ready, total, fleet.get("phase", "?")))
+            self._refresh_banner(ready, total, fleet.get("phase", ""))
+        except Exception:
+            pass  # 状态文件暂不可读时保持上次读数，不打扰运营。
+
+    def _refresh_banner(self, ready, total, phase):
+        banner = getattr(self, "_status_banner", None)
+        if banner is None:
+            return
+        try:
+            if total > 0 and ready < total:
+                off = total - ready
+                banner.setText("  %d 家店铺未值班 · 点击处理  " % off)
+                banner.setStyleSheet(
+                    "QPushButton#main-shell-banner { background:#FDF3E7; color:#B87514;"
+                    " border:1px solid #F3D9A8; border-radius:15px; font-size:12px; padding:0 4px; }"
+                    "QPushButton#main-shell-banner:hover { background:#FBE9CB; }")
+                banner.setToolTip("有 %d 家店铺未值班（fleet phase=%s），点击进入店铺管理处理。" % (off, phase))
+                self._banner_has_data = True
+            elif total > 0:
+                banner.setText("  全部 %d 家值班中  " % total)
+                banner.setStyleSheet(
+                    "QPushButton#main-shell-banner { background:#EAF6EF; color:#2E7D4F;"
+                    " border:1px solid #C6E7D2; border-radius:15px; font-size:12px; padding:0 4px; }"
+                    "QPushButton#main-shell-banner:hover { background:#DDF0E3; }")
+                banner.setToolTip("全部 %d 家店铺值班中（fleet phase=%s）。" % (total, phase))
+                self._banner_has_data = True
+            else:
+                self._banner_has_data = False
+            # 显隐由 _layout_titlebar 按窗口宽度决定，避免横幅挤占窄窗口
+            # 导航/焦点（这是 OneDesk 顶栏的牺牲顺序：横幅最先退场）。
+            self._layout_titlebar(self.width())
+        except Exception:
+            pass
 
     def set_user_status(self, text):
         """Membership panel label (quota snapshot summary or 本地模式)."""
@@ -618,6 +701,9 @@ class VutideTitleBar(FluentTitleBar):
         self._version_label.setVisible(width >= 1040)
         self._quota_badge.setVisible(
             width >= 560 and getattr(self, '_quota_has_data', False))
+        # 值班健康度与横幅同阶退场：窄窗口先隐藏装饰性状态，避免挤占导航。
+        if getattr(self, "_health_label", None) is not None:
+            self._health_label.setVisible(width >= 1400)
         more_min = max(72, self.more_button.fontMetrics().horizontalAdvance("更多") + 24)
         logo_height = ((12 if more_min > 82 else 14 if more_min > 72 else 16)
                        if width < 500 else (24 if narrow else 36))
@@ -628,6 +714,15 @@ class VutideTitleBar(FluentTitleBar):
         self._user_widget.layout().invalidate()
         self._update_user_status_display()
         brand_width = self._brand_widget.minimumSizeHint().width()
+        # OneDesk 风格横幅：最先退场的元素。仅在足够宽的窗口且有真实
+        # 车队数据时显示；其宽度计入布局，避免挤占导航与焦点。
+        banner = getattr(self, "_status_banner", None)
+        banner_visible = bool(banner is not None
+                              and getattr(self, "_banner_has_data", False)
+                              and width >= 1400)
+        if banner is not None:
+            banner.setVisible(banner_visible)
+        banner_width = (banner.sizeHint().width() if banner_visible else 0)
         user_layout = self._user_widget.layout()
         user_margins = user_layout.contentsMargins()
         # Mirrors the visibility breakpoints above: badge 40 + avatar 36 +
@@ -646,7 +741,7 @@ class VutideTitleBar(FluentTitleBar):
         self.more_button.setMaximumWidth(more_min if width < 500 else 16777215)
         more_width = max(self.more_button.minimumWidth(), self.more_button.sizeHint().width())
         more_width = min(more_width, self.more_button.maximumWidth())
-        wide_fixed = 20 + 20 * 4 + brand_width + user_width + controls_width
+        wide_fixed = 20 + 20 * 4 + brand_width + user_width + controls_width + banner_width
         compact = width < wide_fixed + more_width
         margin, spacing = (1, 1) if width < 500 else ((12, 8) if compact else (20, 20))
         self.hBoxLayout.setContentsMargins(margin, 0, 0, 0)
@@ -657,7 +752,7 @@ class VutideTitleBar(FluentTitleBar):
         buttons = list(self.shortcut_buttons.items())
         shortcut_gap = self._shortcuts_widget.layout().spacing()
         fixed = (margin + self.hBoxLayout.contentsMargins().right()
-                 + brand_width + user_width + controls_width
+                 + brand_width + user_width + controls_width + banner_width
                  + self._brand_gap.sizeHint().width() + spacing * 3 + 8)
         available = max(0, width - fixed)
         widths = [max(button.minimumWidth(), button.sizeHint().width())
