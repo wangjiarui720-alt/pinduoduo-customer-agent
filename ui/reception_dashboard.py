@@ -1,11 +1,14 @@
-"""数据概览仪表盘，对齐 OneDesk AI 的 DashboardControl 布局（欢迎横幅 + 汇总指标卡）。
+"""数据概览仪表盘，对齐 OneDesk AI 的 DashboardControl 布局。
 
 OneDesk DashboardControl（views__controls__dashboardcontrol.baml.json）结构：
 - 欢迎横幅：Border CornerRadius=10 高度约 100，WelcomeTitle + WelcomeSubtitle
-- 筛选行：店铺 / 客服 / 月份（本页先以店铺数接入，不做筛选）
+- 筛选行：店铺 / 客服 / 月份
+- 算力指标卡：PowerMetrics（每卡 CornerRadius=8，图标 + 标题 + 数值）
+- 图表（LiveChartsCore CartesianChart）+ 消息排名（MessageRankList）
 - 汇总指标卡：SummaryMetrics（每卡 CornerRadius=8，图标 + 数值）
-图表（LiveChartsCore CartesianChart）与算力卡（PowerMetrics）依赖专门数据源，
-后续按需接入；本页先落地首页最直观的欢迎横幅与店铺汇总指标。
+
+本页落地欢迎横幅、算力指标卡（QuotaClient 服务端快照）与店铺汇总指标；
+图表与消息排名依赖时间序列/消息聚合数据源，暂以占位保留。
 """
 from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, pyqtSignal
 from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -14,7 +17,7 @@ from qfluentwidgets import BodyLabel, CaptionLabel, PrimaryPushButton
 
 
 class _MetricCard(QFrame):
-    """单张汇总指标卡：标题 + 大数字，圆角浅底，对应 OneDesk SummaryMetrics 卡。"""
+    """单张指标卡：标题 + 大数字 + 可选副标题，圆角浅底，对应 OneDesk 指标卡。"""
 
     def __init__(self, title, object_name, parent=None):
         super().__init__(parent)
@@ -31,12 +34,20 @@ class _MetricCard(QFrame):
         self.value_label = QLabel("—")
         self.value_label.setStyleSheet("font-size:26px;font-weight:700;color:#1F2D3D;border:none;")
         self.value_label.setAccessibleName(title)
+        self.sub_label = QLabel("")
+        self.sub_label.setStyleSheet("font-size:12px;color:#9AA5B1;border:none;")
+        self.sub_label.hide()
         layout.addWidget(self.title_label)
         layout.addWidget(self.value_label)
+        layout.addWidget(self.sub_label)
         layout.addStretch(1)
 
     def set_value(self, value):
         self.value_label.setText(str(value))
+
+    def set_subtitle(self, text):
+        self.sub_label.setText(text)
+        self.sub_label.setVisible(bool(text))
 
 
 class ReceptionDashboard(QFrame):
@@ -93,6 +104,22 @@ class ReceptionDashboard(QFrame):
             cards.setColumnStretch(i, 1)
         root.addLayout(cards)
 
+        # 算力指标卡（OneDesk PowerMetrics，数据来自 QuotaClient 服务端快照）
+        section_title = QLabel("算力概览")
+        section_title.setStyleSheet("font-size:15px;font-weight:600;color:#1F2D3D;border:none;")
+        root.addWidget(section_title)
+        power_cards = QGridLayout()
+        power_cards.setSpacing(12)
+        self.power_remaining = _MetricCard("剩余算力", "metricPowerRemaining")
+        self.power_used = _MetricCard("今日用量", "metricPowerUsed")
+        self.power_plan = _MetricCard("套餐", "metricPowerPlan")
+        power_cards.addWidget(self.power_remaining, 0, 0)
+        power_cards.addWidget(self.power_used, 0, 1)
+        power_cards.addWidget(self.power_plan, 0, 2)
+        for i in range(3):
+            power_cards.setColumnStretch(i, 1)
+        root.addLayout(power_cards)
+
         # 进入客户接待的入口（数据概览与接待同属首页，保留一键跳转）
         actions = QHBoxLayout()
         actions.addStretch(1)
@@ -112,16 +139,61 @@ class ReceptionDashboard(QFrame):
         self._refresh_timer.setInterval(10000)
         self._refresh_timer.timeout.connect(self.refresh)
         self._refresh_timer.start()
+        try:
+            from core.quota_client import quota_client
+            self._quota = quota_client()
+            self._quota.add_listener(lambda _snapshot: self._refresh_power())
+        except Exception:  # noqa: BLE001 - 算力数据源可选，缺失不影响店铺汇总
+            self._quota = None
         self.refresh()
 
     def refresh(self):
-        """从接待 registry 汇总店铺与平台数量；读失败时保持上次数值并提示。"""
+        """刷新店铺汇总与算力卡；读失败时保持上次数值并提示。"""
+        self._refresh_shops()
+        self._refresh_power()
+
+    def _refresh_shops(self):
         try:
             sessions = self._reception.registry.list_sessions()
-            platforms = self._reception.registry.platforms()
             self.shop_total.set_value(len(sessions))
             self.shop_verified.set_value(sum(1 for s in sessions if s.get("identity_verified")))
-            self.platform_total.set_value(len(platforms))
+            # 接入平台 = 已添加店铺实际出现的平台种类，不是平台目录总数。
+            self.platform_total.set_value(len({s.get("platform") for s in sessions}))
             self.refresh_note.setText("")
-        except Exception as exc:  # noqa: BLE001 - 页面需在数据源异常时仍可展示
+        except Exception:  # noqa: BLE001 - 页面需在数据源异常时仍可展示
             self.refresh_note.setText("店铺汇总读取失败，稍后自动重试。")
+
+    def _refresh_power(self):
+        """从 QuotaClient 服务端快照刷新算力卡；未登录/不可读时回退占位。"""
+        if self._quota is None:
+            return
+        try:
+            client = self._quota
+            snapshot = client.snapshot() or {}
+            if snapshot:
+                try:
+                    remaining = int(snapshot.get("daily_limit", 0)) - int(snapshot.get("used_today", 0))
+                except (TypeError, ValueError):
+                    remaining = "—"
+                self.power_remaining.set_value(remaining)
+                self.power_remaining.set_subtitle("服务端计费 · 今日上限 %s" % snapshot.get("daily_limit", "—"))
+                self.power_used.set_value("%s / %s" % (
+                    snapshot.get("used_today", "—"), snapshot.get("daily_limit", "—")))
+                self.power_used.set_subtitle("今日已用 / 上限")
+                self.power_plan.set_value(snapshot.get("plan", "—"))
+                self.power_plan.set_subtitle("店铺上限 %s" % snapshot.get("shop_limit", "—"))
+            else:
+                state = "本地模式" if not client.logged_in() else "服务端暂不可读"
+                self.power_remaining.set_value("—")
+                self.power_remaining.set_subtitle(state)
+                self.power_used.set_value("—")
+                self.power_used.set_subtitle("")
+                self.power_plan.set_value("—")
+                self.power_plan.set_subtitle("")
+        except Exception:  # noqa: BLE001 - 算力快照异常回退占位
+            self.power_remaining.set_value("—")
+            self.power_remaining.set_subtitle("算力暂不可读")
+            self.power_used.set_value("—")
+            self.power_used.set_subtitle("")
+            self.power_plan.set_value("—")
+            self.power_plan.set_subtitle("")
