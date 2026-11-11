@@ -100,7 +100,9 @@ class CandidateRuntimeTests(unittest.TestCase):
         self.callback(self.case.focus.proof(self.request))
         self.assertEqual(self.case.controller._store_tickets, {})
         self.assertEqual(len(self.case.focus.requests), 1)
-        self.f.now = self.request.expires_at
+        # 短超时失败进入指数退避（首败 +5s）；下一位客户的领取在退避
+        # 到期后恢复——同一输入框的阻塞对整店生效，等草稿清除即可。
+        self.f.now = max(self.request.expires_at, self.r._runs[self.sid].focus_retry_at)
         self.r.tick()
         second = self.case.focus.requests[-1][0]
         self.assertEqual(second.event.message.message_id, "b")

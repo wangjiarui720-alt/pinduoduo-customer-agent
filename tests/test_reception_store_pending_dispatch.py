@@ -188,6 +188,36 @@ class PendingDispatchTests(unittest.TestCase):
         self.assertEqual(self.flow.observe_pending(self.candidate("other-buyer", "B")).status, "QUEUED")
         self.assertEqual(self.fx.adapter.received, [])
 
+    def test_focus_exhaustion_is_a_long_backoff_not_a_permanent_death(self):
+        """2026-11-11 实测：买家在输入框留有人工草稿时聚焦连续失败，3 次判死
+        把消息永久封在调度器外数小时（扫描器一直看到未回但永远 DUPLICATE）。
+        判死必须退化为 5 分钟长退避：期内 SKIPPED，到期后更新的官方读取
+        重新准入并开新一轮有界预算。"""
+        self.ready()
+        for _ in range(3):
+            self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+            request = self.flow.next_target(self.fx.scope, 1)
+            self.fx.now = request.expires_at
+            self.flow.expire()
+            self.fx.now += 0.001
+        # 退避期内维持 SKIPPED。
+        blocked = self.flow.observe_pending(self.candidate())
+        self.assertEqual((blocked.status, blocked.reason), ("SKIPPED", "PENDING_FOCUS_RETRY_EXHAUSTED"))
+        # 长退避（300s）到期后重新准入，预算重置：下一次失败回到
+        # PENDING_PROOF_EXPIRED 而非立刻再判死。
+        self.fx.now += 300.0
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+        request = self.flow.next_target(self.fx.scope, 1)
+        self.fx.now = request.expires_at
+        self.flow.expire()
+        self.fx.now += 0.001
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+        request = self.flow.next_target(self.fx.scope, 1)
+        self.fx.now = request.expires_at
+        self.flow.expire()
+        self.fx.now += 0.001
+        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
+
 
 if __name__ == "__main__":
     unittest.main()

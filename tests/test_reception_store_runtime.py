@@ -212,6 +212,54 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         self.fixture.host.account_states[self.sid] = "unverified"
         self.assertIsNone(self.runtime.pending_context(self.sid))
 
+    def test_focus_failures_back_off_before_new_pending_selection(self):
+        """聚焦连续失败（主因=输入框人工草稿，"不打扰人工输入"是设计意图）
+        必须指数退避：退避窗口内不领取重新提交的候选，到期自动恢复；连败升级。"""
+        from core.reception_store_dispatch import StoreFocusFailure, StorePendingCandidate
+
+        def submit(ref):
+            scope, generation, run_token, _page = self.runtime.pending_context(self.sid)
+            candidate = StorePendingCandidate(scope, generation, self.case.ref(ref), self.fixture.now,
+                account_verified=True, message_identity_verified=True, association_verified=True,
+                direction_verified=True, generation_verified=True, latest_incoming_verified=True,
+                pending_reply_verified=True, observation_complete=True)
+            return self.runtime.submit_pending(self.sid, run_token, candidate).status
+
+        self.source.capabilities = copy.deepcopy(SOURCE_CAPABILITY_V3)
+        self.source.on_start = self.emit_sdk_cut
+        self.assertTrue(self.runtime.enable(self.sid, True)["ready"])
+        self.assertEqual(submit("pending-sdk"), "QUEUED")
+        self.runtime.tick()
+        self.assertEqual(len(self.focus.requests), 1)
+        request, callback = self.focus.requests[-1]
+        callback(StoreFocusFailure(request, "DEADLINE_EXPIRED"))
+        run = self.runtime._runs[self.sid]
+        self.assertEqual(run.focus_failures, 1)
+        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + 5.0)
+        # 首败退避（5s）短于租约（8s），被租约掩盖；第二次失败后退避
+        # （10s）超过租约，之后的重提交必须被退避挡住。
+        self.fixture.now = request.expires_at + 0.5      # expire 消费本轮
+        self.runtime.tick()
+        self.fixture.now = request.expires_at + 1.0      # 扫描重新提交
+        self.assertEqual(submit("pending-sdk-2"), "QUEUED")
+        self.runtime.tick()
+        self.assertEqual(len(self.focus.requests), 2)
+        request2, callback2 = self.focus.requests[-1]
+        callback2(StoreFocusFailure(request2, "DEADLINE_EXPIRED"))
+        self.assertEqual(run.focus_failures, 2)
+        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + 10.0)
+        # 租约过期、扫描重新提交——仍在退避窗口内，运行时不得领取。
+        self.fixture.now = request2.expires_at + 0.5
+        self.runtime.tick()
+        self.fixture.now = request2.expires_at + 1.0
+        self.assertEqual(submit("pending-sdk-3"), "QUEUED")
+        self.runtime.tick()
+        self.assertEqual(len(self.focus.requests), 2)
+        # 退避到期自动恢复领取。
+        self.fixture.now = run.focus_retry_at + 0.01
+        self.runtime.tick()
+        self.assertEqual(len(self.focus.requests), 3)
+
     def test_pdd_capability_recognizes_contract_and_metadata_delivery_origin(self):
         from core.reception_store_dispatch import PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE
         from ui.reception_store_runtime import SOURCE_CAPABILITY_PDD

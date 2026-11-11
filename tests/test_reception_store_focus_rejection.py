@@ -21,7 +21,7 @@ def _contracts():
              isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
                 and target.id == "FOCUS_REJECTION_REASONS" for target in node.targets)]
     nodes += [node for node in owner.body if isinstance(node, ast.FunctionDef)
-              and node.name in {"_focused", "_pause", "metadata"}]
+              and node.name in {"_focused", "_pause", "metadata", "_focus_backoff"}]
     scope = {"dataclass": dataclass, "StoreFocusFailure": StoreFocusFailure,
              "__name__": __name__, "SDK_DELIVERY_CONTRACT": "sdk",
              "CDP_DELIVERY_CONTRACT": "text", "CDP_BINARY_DELIVERY_CONTRACT": "binary",
@@ -68,6 +68,8 @@ class FocusRejectionDiagnosticTests(unittest.TestCase):
             focus_adapter=NS(cancel=lambda *_: None))
         self.runtime._pause = MethodType(self.contract["_pause"], self.runtime)
         self.runtime.metadata = MethodType(self.contract["metadata"], self.runtime)
+        self.runtime.clock = lambda: 0.0
+        self.runtime._focus_backoff = MethodType(self.contract["_focus_backoff"], self.runtime)
 
     def focused(self):
         self.contract["_focused"](self.runtime, self.run, self.request, self.proof)

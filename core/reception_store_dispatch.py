@@ -643,7 +643,12 @@ class StoreDispatchScheduler:
             if self._records[key][0] != target:
                 return self._pause(state, "MESSAGE_ID_CONFLICT")
             if pending and self._records[key][1] == "PENDING_FOCUS_RETRY_EXHAUSTED":
-                return self._out(state, "SKIPPED", "PENDING_FOCUS_RETRY_EXHAUSTED")
+                # 判死不是永久死亡：聚焦连续失败的主因是输入框人工草稿
+                # （适配器不得打扰人工输入）。长退避（5 分钟）到期后，
+                # 更新的官方读取允许重新准入并开新一轮有界预算；退避期内
+                # 维持 SKIPPED，读取节奏仍有界。
+                if event.observed_at <= self._pending_retry_after.get(key, float("-inf")):
+                    return self._out(state, "SKIPPED", "PENDING_FOCUS_RETRY_EXHAUSTED")
             # A CANCELLED record means the message was queued but its slot was
             # retired (scope change / re-arm / focus timeout) before a send ever
             # ran -- it is genuinely unanswered. The pinduoduo reader re-emits
@@ -661,7 +666,8 @@ class StoreDispatchScheduler:
                 if (pending and event.scope.platform == "douyin" and key in self._pending_retry_after
                         and event.observed_at <= self._pending_retry_after[key]):
                     return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
-            elif not pending or self._records[key][1] not in {"BASELINE", "PENDING_PROOF_EXPIRED"}:
+            elif not pending or self._records[key][1] not in {"BASELINE", "PENDING_PROOF_EXPIRED",
+                    "PENDING_FOCUS_RETRY_EXHAUSTED"}:
                 return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
             if pending and key in self._pending_retry_after and event.observed_at <= self._pending_retry_after[key]:
                 return self._out(state, "REJECTED", "PENDING_PROOF_EXPIRED")
@@ -812,12 +818,17 @@ class StoreDispatchScheduler:
                 if request.event.pending_reply_verified is True:
                     key = self._key(request.event.scope, request.event.message)
                     failures = self._pending_focus_failures.get(key, 0) + 1
-                    self._pending_focus_failures[key] = failures
                     # Bound repeated reads of an unsupported/hidden tail. A
                     # different incoming message has its own identity/budget.
+                    # 判死进入 5 分钟长退避而非永久死亡：主因是输入框人工
+                    # 草稿（会清除），退避到期后更新的官方读取重新准入并
+                    # 获得新一轮有界预算。
                     if failures >= 3:
                         self._record(request.event, status="PENDING_FOCUS_RETRY_EXHAUSTED")
+                        self._pending_retry_after[key] = now + 300.0
+                        self._pending_focus_failures[key] = 0
                     else:
+                        self._pending_focus_failures[key] = failures
                         self._record(request.event, status="PENDING_PROOF_EXPIRED")
                         self._pending_retry_after[key] = now
                 else:

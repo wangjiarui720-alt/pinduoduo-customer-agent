@@ -132,6 +132,12 @@ class _Run:
     cleanup_ok: bool = True
     last_focus_rejection: str | None = None
     last_recheck_failure: str | None = None
+    # 聚焦连续失败退避：常见失败源是人工在输入框留有草稿（"Do not disturb
+    # a human editor" 是设计意图，让位必须继续），但无退避时每 5 秒窗口
+    # 到期就重试一次，永远撞墙还刷 FOCUS_SUPERSEDED_OR_REJECTED。指数退避
+    # 上限 5 分钟；草稿一旦清掉（人工发出或删除），下一轮自动恢复派发。
+    focus_retry_at: float = 0.0
+    focus_failures: int = 0
 
 
 class StoreReceptionRuntime(QObject):
@@ -517,6 +523,7 @@ class StoreReceptionRuntime(QObject):
             # The adapter's shorter read budget cannot shorten the scheduler's
             # registered lease. No further action/proof is accepted for this request.
             run.expired_focus = request
+            self._focus_backoff(run)
             run.reason = "FOCUS_SUPERSEDED_OR_REJECTED"
             self._publish(run)
             return
@@ -534,9 +541,11 @@ class StoreReceptionRuntime(QObject):
                         and reason in FOCUS_REJECTION_REASONS else "FOCUS_REJECTION_UNREPORTED")
                 self._pause(run, "FOCUS_RECHECK_REJECTED")
             elif self._current(run):
+                self._focus_backoff(run)
                 run.reason = "FOCUS_SUPERSEDED_OR_REJECTED"
                 self._publish(run)
             return
+        run.focus_failures = 0
         outcome = self.scheduler.handoff(ticket, self.controller)
         if not self._current(run):
             return
@@ -545,6 +554,17 @@ class StoreReceptionRuntime(QObject):
         else:
             run.reason = "EXISTING_CONTROLLER_OWNS_REPLY"
             self._publish(run)
+
+    def _focus_backoff(self, run):
+        """Exponential stand-down after consecutive focus failures.
+
+        The dominant recurring cause is a human draft in the workbench
+        composer (the focus adapter must not disturb a human editor).
+        Retrying every 5s window against that wall only churns; the queued
+        candidate is dispatched as soon as the draft is gone anyway.
+        """
+        run.focus_failures = min(int(getattr(run, "focus_failures", 0)) + 1, 9)
+        run.focus_retry_at = self.clock() + min(5.0 * (2 ** (run.focus_failures - 1)), 300.0)
 
     def tick(self):
         self._assert_ui()
@@ -580,7 +600,8 @@ class StoreReceptionRuntime(QObject):
             index = (self._cursor + offset) % len(candidates)
             run = self._runs[candidates[index]]
             if (not self._current(run) or run.phase != "RUNNING" or run.source_started is not True
-                    or run.focus is not None or not self.controller.can_accept_target(run.sid)):
+                    or run.focus is not None or not self.controller.can_accept_target(run.sid)
+                    or self.clock() < run.focus_retry_at):
                 continue
             request = self.scheduler.next_target(run.scope, run.generation)
             if request is None:
