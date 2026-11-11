@@ -650,11 +650,46 @@ class OwnedNativeStoreSource:
     MAX_START_RETRIES = 6
     MAX_POLL_RETRIES = 4
 
+    def _request_pristine_reload(self, sid):
+        """Reload once when the preflight proves a stale ingress on the page.
+
+        10-minute cooldown per store; the reload is announced to the fleet
+        coordinator first so the coming epoch change counts as a planned
+        resume, not a hostile scope change.
+        """
+        now = self.clock()
+        if now - getattr(self, "_pristine_reload_at", {}).get(sid, -1e9) < 600.0:
+            return
+        marks = getattr(self, "_pristine_reload_at", None)
+        if marks is None:
+            self._pristine_reload_at = {}
+            marks = self._pristine_reload_at
+        marks[sid] = now
+        fleet = getattr(self.host, "fleet", None)
+        if fleet is not None:
+            try:
+                fleet.capture_page_resume(sid, identity_timeout=True)
+            except Exception:
+                pass  # 没拿到许可也要重载：脏 ingress 只能靠重建页面清掉。
+        browser = self.host.browsers.get(sid)
+        if browser is not None:
+            try:
+                browser.reload()
+                self._trace(sid, "PRISTINE_RELOAD", " stale_ingress_rebuilt")
+            except Exception:
+                pass
+
     def _failed_request(self, sid, request):
         if self._pending.get(sid) is not request:
             return
         self._trace(sid, "REQUEST_FAILED", " action=%s expired=%s" % (
             request.action, self.clock() >= request.deadline))
+        if request.action == "preflight" and getattr(request.context, "preflight_dirty", False):
+            # 预检发现页面上还挂着旧 ingress（active/subscription/handle 任一
+            # 非零）——重试永远撞同一堵墙，准入死循环、运营者看到"策略待核验
+            # /自动回复未开"。唯一解药是受控重载重建全新页面状态。
+            request.context.preflight_dirty = False
+            self._request_pristine_reload(sid)
         try:
             self._drop_request(sid, request)
         except Exception:
@@ -829,6 +864,7 @@ class OwnedNativeStoreSource:
                         or data["handle_verified"] or data["start_acknowledged"]
                         or data["loaded_id_exclusion_verified"] or data["registration_cut"] is not None
                         or data["events"]):
+                    ctx.preflight_dirty = True
                     raise ValueError("native_source_preflight_unverified")
                 if ctx.probing_block:
                     # Preflight is READY with no active subscription: the old

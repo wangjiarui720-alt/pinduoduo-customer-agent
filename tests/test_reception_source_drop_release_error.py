@@ -37,6 +37,20 @@ class ReleaseFailures(unittest.TestCase):
   with patch('ui.reception_native_input.hold_owned_page_active',return_value=release):
    f.source.tick();f.respond('preflight');release.assert_called_once()
   self.assertIsNone(f.source.capability(f.sid));self.assertNotIn('receive_result_unverified',f.source.metadata(f.sid))
+def test_dirty_preflight_failure_triggers_one_controlled_reload(self):
+ """预检证明页面上还挂着旧 ingress 时，重试永远撞墙（准入死循环=
+ 运营者看到的"策略待核验/自动回复未开"）。唯一解药=受控重载，
+ 10 分钟冷却。"""
+ f=self.f;f.source.start_preflight();f.source.tick()
+ request=f.source._pending[f.sid];request.context.preflight_dirty=True
+ browser=Mock();f.host.browsers[f.sid]=browser;f.host.fleet=Mock()
+ f.source._failed_request(f.sid,request)
+ f.host.fleet.capture_page_resume.assert_called_once_with(f.sid,identity_timeout=True)
+ browser.reload.assert_called_once()
+ self.assertFalse(request.context.preflight_dirty)
+ # 冷却期内不重复重载。
+ f.source._request_pristine_reload(f.sid)
+ browser.reload.assert_called_once()
  def test_release_exception_with_new_context_and_pending_preserves_new_work(self):
   self.started();f=self.f;old=f.source._contexts[f.sid];new=type(old)(old.owned,old.generation+1);sentinel=object()
   def release():
