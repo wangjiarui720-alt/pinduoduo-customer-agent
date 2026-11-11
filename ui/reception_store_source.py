@@ -853,6 +853,11 @@ class OwnedNativeStoreSource:
                 if data["status"] != "READY" and waiting:
                     # Page still initializing: keep this context and re-probe on
                     # the normal 5s cadence. Do not retire or touch the page.
+                    if not getattr(ctx, "wait_traced", False):
+                        # 等待循环是静默的：留一次诊断名，防止"永远在等
+                        # 什么"成为新的黑盒（shop-1 曾整晚卡在这里）。
+                        ctx.wait_traced = True
+                        self._trace(sid, "PREFLIGHT_WAIT", " diagnostics=%s" % ",".join(waiting))
                     ctx.last_checked = self.clock()
                     return
             if (self._disposed or not self._same(ctx.owned, self._owned(sid))
