@@ -162,10 +162,8 @@ class ReceptionShopManagerTests(unittest.TestCase):
         for scroll, controls in (
             (self.ui.filter_scroll, (self.ui.platform_filter, self.ui.search_edit,
                                     self.ui.status_filter, self.ui.refresh_button, self.ui.reset_button)),
-            (self.ui.batch_scroll, (self.ui.add_button, self.ui.delete_button,
-                                   self.ui.start_all_button, self.ui.pause_all_button)),
-            (self.ui.actions_scroll, (self.ui.open_button, self.ui.login_button, self.ui.rename_button,
-                                     self.ui.settings_button, self.ui.strategy_button)),
+            (self.ui.actions_scroll, (self.ui.add_button, self.ui.open_button, self.ui.login_button,
+                                     self.ui.rename_button, self.ui.settings_button, self.ui.strategy_button)),
         ):
             for control in controls:
                 scroll.ensureWidgetVisible(control, 0, 0)
@@ -173,9 +171,6 @@ class ReceptionShopManagerTests(unittest.TestCase):
                 rect = control.rect().translated(control.mapTo(scroll.viewport(), QPoint()))
                 self.assertTrue(scroll.viewport().rect().contains(rect), control.text() if hasattr(control, "text") else type(control).__name__)
             self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
-        header = self.ui.table.horizontalHeader().viewport()
-        self.assertIs(self.ui.select_all_check.parentWidget(), header)
-        self.assertTrue(header.rect().contains(self.ui.select_all_check.geometry()))
         # The narrow filter now wraps to show the same controls without scrolling.
         self.assertEqual(self.ui.filter_scroll.horizontalScrollBar().maximum(), 0)
         self.assertEqual(self.ui._selected_sid(), self.a["session_id"])
@@ -236,18 +231,6 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.assertEqual(observed['escape'], QMessageBox.StandardButton.Cancel)
         self.assertEqual(answer, QMessageBox.StandardButton.Cancel)
 
-    def test_delete_cancel_has_no_host_or_registry_side_effect(self):
-        self.host.delete_session = Mock()
-        self.ui._check_visible(True)
-        with patch("ui.reception_shop_manager._confirm_delete", return_value=QMessageBox.StandardButton.Cancel) as question:
-            self.ui.delete_checked()
-        self.assertIn("Store A", question.call_args.args[2])
-        self.assertIn("Store B", question.call_args.args[2])
-        self.assertIn("删除可能暂时无法完成", question.call_args.args[2])
-        self.assertIn("请先核对平台状态", question.call_args.args[2])
-        self.host.delete_session.assert_not_called()
-        self.assert_read_only()
-
     def test_row_strategy_routes_exact_store_without_opening_chat(self):
         self.host.tool_requested = Mock()
         self.ui.table.cellWidget(self.row(self.b["session_id"]), 4).findChild(QPushButton).click()
@@ -278,38 +261,6 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"broken")
         self.assert_read_only()
 
-    def test_batch_delete_excludes_hidden_selection_and_preserves_active_chat(self):
-        self.host.delete_session = Mock()
-        self.ui._check_visible(True)
-        self.host.current_session_id = self.b["session_id"]
-        self.ui.search_edit.setText("Store A")
-        with patch("ui.reception_shop_manager._confirm_delete", return_value=QMessageBox.StandardButton.Yes) as question:
-            self.ui.delete_checked()
-        self.assertNotIn("Store B", question.call_args.args[2])
-        self.host.delete_session.assert_called_once_with(self.a["session_id"])
-        self.assertEqual(self.host.current_session_id, self.b["session_id"])
-        self.assertEqual(self.host.open_calls, [])
-        self.assertEqual(self.registry.path.read_bytes(), self.before)
-        self.assertIn("尚未完成", self.ui.status_label.text())
-
-    def test_batch_delete_skips_account_bound_during_confirmation(self):
-        self.host.delete_session = Mock()
-        self.ui._check_visible(True)
-        original = self.b["session_id"]
-
-        def confirm(*_args):
-            self.registry.bind_verified_identity(original, {
-                "success": True, "platform": "douyin", "shop_id": "new-shop", "user_id": "new-operator",
-            })
-            return QMessageBox.StandardButton.Yes
-
-        with patch("ui.reception_shop_manager._confirm_delete", side_effect=confirm):
-            self.ui.delete_checked()
-        self.host.delete_session.assert_called_once_with(self.a["session_id"])
-        self.assertIn(original, self.ui._checked_sessions)
-        self.assertNotIn(self.a["session_id"], self.ui._checked_sessions)
-        self.assertIn("1 个店铺身份或状态已变化", self.ui.status_label.text())
-
     def test_row_delete_skips_account_bound_during_confirmation(self):
         self.host.delete_session = Mock()
         sid = self.b["session_id"]
@@ -327,20 +278,6 @@ class ReceptionShopManagerTests(unittest.TestCase):
             next(b for b in buttons if b.text() == "删除").click()
         self.host.delete_session.assert_not_called()
         self.assertIn("身份或状态已变化", self.ui.status_label.text())
-
-    def test_delete_binding_read_failure_does_not_submit(self):
-        self.host.delete_session = Mock()
-        self.ui.table.item(self.row(self.a["session_id"]), 0).setCheckState(Qt.CheckState.Checked)
-
-        def confirm(*_args):
-            self.registry.get = Mock(side_effect=OSError("synthetic failure"))
-            return QMessageBox.StandardButton.Yes
-
-        with patch("ui.reception_shop_manager._confirm_delete", side_effect=confirm):
-            self.ui.delete_checked()
-        self.host.delete_session.assert_not_called()
-        self.assertIn(self.a["session_id"], self.ui._checked_sessions)
-        self.assertIn("未完成删除", self.ui.status_label.text())
 
     def test_delete_rechecks_binding_after_reentrant_guard(self):
         self.host.delete_session = Mock()
@@ -360,31 +297,6 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.assertEqual(len(checks), 2)
         self.host.delete_session.assert_not_called()
         self.assertIn("身份或状态已变化", self.ui.status_label.text())
-
-    def test_row_delete_targets_clicked_row_even_when_another_row_checked(self):
-        self.host.delete_session = Mock()
-        self.ui._row_snapshot = None
-        self.ui.refresh_sessions()
-        self.ui.table.item(self.row(self.a["session_id"]), 0).setCheckState(Qt.CheckState.Checked)
-        buttons = self.ui.table.cellWidget(self.row(self.b["session_id"]), 7).findChildren(QPushButton)
-        with patch("ui.reception_shop_manager._confirm_delete", return_value=QMessageBox.StandardButton.Yes):
-            next(b for b in buttons if b.text() == "删除").click()
-        self.host.delete_session.assert_called_once_with(self.b["session_id"])
-        self.assertIn(self.a["session_id"], self.ui._checked_sessions)
-        self.assert_read_only()
-
-    def test_checkbox_survives_row_refresh_and_select_all_only_changes_visible_rows(self):
-        self.ui.table.item(self.row(self.a["session_id"]), 0).setCheckState(Qt.CheckState.Checked)
-        self.host.page_states[self.a["session_id"]] = ("loading", "")
-        self.ui.refresh_sessions()
-        self.assertEqual(self.ui.table.item(self.row(self.a["session_id"]), 0).checkState(), Qt.CheckState.Checked)
-        self.ui.search_edit.setText("Store B")
-        self.ui._check_visible(True)
-        self.ui._check_visible(False)
-        self.assertEqual(self.ui._checked_sessions, {self.a["session_id"]})
-        self.ui.reset_filters()
-        self.assertEqual(self.ui.select_all_check.checkState(), Qt.CheckState.PartiallyChecked)
-        self.assert_read_only()
 
     def test_platform_and_live_status_filters_do_not_open_or_mutate_shops(self):
         self.ui.platform_filter.setCurrentIndex(self.ui.platform_filter.findData("douyin"))

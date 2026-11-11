@@ -261,7 +261,7 @@ class WidePolicyProbe(unittest.TestCase):
         self.assertTrue(self.ui.policy_uncertain_scroll.isVisible())
         self.assertGreater(self.ui.policy_uncertain_scroll.verticalScrollBar().maximum(), 0)
         self.assertGreater(self.ui.table.height(), 0)
-        self.assertGreater(self.ui.start_all_button.height(), 0)
+        self.assertGreater(self.ui.add_button.height(), 0)
 
     def test_setter_returns_after_new_selection_records_original_unknown(self):
         a, b = self.a['session_id'], self.b['session_id']

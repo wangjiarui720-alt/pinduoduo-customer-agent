@@ -129,11 +129,10 @@ class PlatformFilterSyncTests(unittest.TestCase):
                 self.assertEqual(plain_tooltip(show.call_args.args[1]), name)
             combo.hidePopup()
 
-    def test_new_platform_is_selectable_without_losing_selection_or_checked_rows(self):
+    def test_new_platform_is_selectable_without_losing_selection(self):
         self.assertEqual(self.ui.platform_filter.findData(KEY), -1)
         a = self.fx.a['session_id']
         self.ui.table.selectRow(self.fx.row(a))
-        self.ui.table.item(self.fx.row(a), 0).setCheckState(Qt.CheckState.Checked)
         self.ui.search_edit.setText('Store')
         self.ui.platform_filter.setCurrentIndex(self.ui.platform_filter.findData('pinduoduo'))
         new = self.replace_registry(EXTRA)
@@ -143,7 +142,6 @@ class PlatformFilterSyncTests(unittest.TestCase):
         self.assertEqual(self.ui.platform_filter.currentData(), 'pinduoduo')
         self.assertEqual(self.ui.search_edit.text(), 'Store')
         self.assertEqual(self.ui._selected_sid(), a)
-        self.assertIn(a, self.ui._checked_sessions)
         self.ui.search_edit.clear()
         self.ui.platform_filter.setCurrentIndex(self.ui.platform_filter.findData(KEY))
         ids = [self.ui.table.item(i, 0).data(Qt.ItemDataRole.UserRole)
@@ -194,9 +192,6 @@ class PlatformFilterSyncTests(unittest.TestCase):
         self.assertFalse(self.ui._read_failed)
 
     def test_missing_current_choice_does_not_expand_to_all_platforms(self):
-        a = self.fx.a['session_id']
-        self.ui.table.item(self.fx.row(a), 0).setCheckState(Qt.CheckState.Checked)
-        self.host.delete_session = Mock()
         old_rows = self.ui.table.rowCount()
         with QSignalBlocker(self.ui.platform_filter):
             self.ui.platform_filter.setCurrentIndex(-1)
@@ -205,21 +200,16 @@ class PlatformFilterSyncTests(unittest.TestCase):
         self.assertTrue(self.ui._read_failed)
         self.assertEqual(self.ui.table.rowCount(), old_rows)
         self.assertIn('平台筛选选项异常', self.ui.status_label.text())
-        self.ui.delete_checked()
-        self.host.delete_session.assert_not_called()
         self.ui.platform_filter.setCurrentIndex(self.ui.platform_filter.findData(''))
         self.assertFalse(self.ui._read_failed)
         self.assertEqual(self.ui.platform_filter.currentData(), '')
 
     def test_duplicate_option_never_becomes_an_actionable_scope(self):
-        self.host.delete_session = Mock()
         with QSignalBlocker(self.ui.platform_filter):
             self.ui.platform_filter.addItem('重复平台', 'douyin')
         self.ui.refresh_sessions()
         self.assertTrue(self.ui._read_failed)
         self.assertIn('平台筛选选项异常', self.ui.status_label.text())
-        self.ui.delete_checked()
-        self.host.delete_session.assert_not_called()
         self.ui.platform_filter.removeItem(self.ui.platform_filter.count() - 1)
         self.ui.refresh_sessions()
         self.assertFalse(self.ui._read_failed)
@@ -265,33 +255,21 @@ class PlatformFilterSyncTests(unittest.TestCase):
         self.assertFalse(self.ui._read_failed)
 
     def test_registry_replacement_during_row_build_blocks_old_actions(self):
-        a = self.fx.a['session_id']
         old_registry = self.host.registry
         old_partial = [old_registry.get(self.fx.b['session_id'])]
-        self.ui.table.selectRow(self.fx.row(a))
-        self.ui.table.item(self.fx.row(a), 0).setCheckState(Qt.CheckState.Checked)
-        self.host.delete_session = Mock()
         old_row_controls = self.ui._row_controls
-        fleet = SimpleNamespace(start=Mock(), pause=Mock())
         intercepted = []
         def replace_during_row(row, sid):
             if not intercepted:
                 self.replace_registry(EXTRA)
-                self.host.fleet = fleet
                 intercepted.append(self.ui._available())
-                self.ui.delete_checked()
-                self.ui._start_all()
-                self.host.fleet = None
             old_row_controls(row, sid)
         self.ui._row_snapshot = None
         with patch.object(old_registry, 'list_sessions', return_value=old_partial), \
              patch.object(self.ui, '_row_controls', side_effect=replace_during_row):
             self.ui.refresh_sessions()
         self.assertEqual(intercepted, [False])
-        self.host.delete_session.assert_not_called()
-        fleet.start.assert_not_called()
         self.assertTrue(self.ui._read_failed)
-        self.assertIn(a, self.ui._checked_sessions)
         for _ in range(30):
             if not self.ui._read_failed:
                 break
@@ -324,31 +302,22 @@ class PlatformFilterSyncTests(unittest.TestCase):
         finally:
             model.rowsInserted.disconnect(change_selection)
 
-    def test_reentrant_scope_change_blocks_old_rows_and_batch_immediately(self):
+    def test_reentrant_scope_change_blocks_old_rows_immediately(self):
         a = self.fx.a['session_id']
         self.ui.platform_filter.setCurrentIndex(self.ui.platform_filter.findData('pinduoduo'))
         self.ui.table.selectRow(self.fx.row(a))
-        self.ui.table.item(self.fx.row(a), 0).setCheckState(Qt.CheckState.Checked)
-        self.host.delete_session = Mock()
         self.replace_registry(EXTRA)
         intercepted = []
-        fleet = SimpleNamespace(start=Mock(), pause=Mock())
         def change_selection(*_args):
             if intercepted:
                 return
             self.ui.platform_filter.setCurrentIndex(self.ui.platform_filter.findData('douyin'))
-            self.host.fleet = fleet
-            intercepted.append((self.ui._read_failed, self.ui.delete_button.isEnabled()))
-            self.ui.delete_checked()
-            self.ui._start_all()
-            self.host.fleet = None
+            intercepted.append(self.ui._read_failed)
         model = self.ui.platform_filter.model()
         model.rowsInserted.connect(change_selection)
         try:
             self.ui.refresh_sessions()
-            self.assertEqual(intercepted, [(True, False)])
-            self.host.delete_session.assert_not_called()
-            fleet.start.assert_not_called()
+            self.assertEqual(intercepted, [True])
             self.assertEqual(self.ui.platform_filter.currentData(), 'douyin')
             self.assertTrue(self.ui._read_failed)
             for _ in range(30):
@@ -363,34 +332,18 @@ class PlatformFilterSyncTests(unittest.TestCase):
             model.rowsInserted.disconnect(change_selection)
 
     def test_model_callback_cannot_act_before_selection_signal(self):
-        a = self.fx.a['session_id']
-        self.ui.table.selectRow(self.fx.row(a))
-        self.ui.table.item(self.fx.row(a), 0).setCheckState(Qt.CheckState.Checked)
-        self.host.delete_session = Mock()
         self.replace_registry(EXTRA)
-        fleet = SimpleNamespace(start=Mock(), pause=Mock())
         intercepted = []
         def before_insert(*_args):
             if intercepted:
                 return
-            self.host.fleet = fleet
             intercepted.append(self.ui._available())
-            self.ui._check_visible(False)
-            item = self.ui.table.item(self.fx.row(a), 0)
-            item.setCheckState(Qt.CheckState.Unchecked)
-            self.ui.delete_checked()
-            self.ui._start_all()
-            self.host.fleet = None
         model = self.ui.platform_filter.model()
         model.rowsAboutToBeInserted.connect(before_insert)
         try:
             self.ui.refresh_sessions()
             self.assertEqual(intercepted, [False])
-            self.host.delete_session.assert_not_called()
-            fleet.start.assert_not_called()
             self.assertFalse(self.ui._read_failed)
-            self.assertIn(a, self.ui._checked_sessions)
-            self.assertEqual(self.ui.table.item(self.fx.row(a), 0).checkState(), Qt.CheckState.Checked)
         finally:
             model.rowsAboutToBeInserted.disconnect(before_insert)
 
@@ -448,13 +401,6 @@ class PlatformFilterSyncTests(unittest.TestCase):
             self.assertIs(self.app.focusWidget(), self.ui.search_edit)
         finally:
             model.rowsAboutToBeInserted.disconnect(focus_during_insert)
-
-    def test_manual_pause_remains_possible_if_scope_is_unknown(self):
-        fleet = SimpleNamespace(start=Mock(), pause=Mock())
-        self.host.fleet = fleet
-        self.ui._read_failed = True
-        self.ui._pause_all()
-        fleet.pause.assert_called_once_with()
 
 
 if __name__ == '__main__':

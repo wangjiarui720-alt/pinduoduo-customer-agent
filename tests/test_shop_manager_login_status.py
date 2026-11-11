@@ -109,8 +109,6 @@ class ShopManagerLoginStatusTests(unittest.TestCase):
         self.assertEqual(self.ui.table.rowCount(), 1)
         self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole), other['session_id'])
         self.assertEqual(self.ui.status_filter.currentData(), 'pending')
-        self.ui.select_all_check.click()
-        self.assertEqual(self.ui._checked_sessions, {other['session_id']})
         self.assertEqual(self.registry.path.read_bytes(), self.before)
         self.host.fleet.set_enabled.assert_not_called()
 

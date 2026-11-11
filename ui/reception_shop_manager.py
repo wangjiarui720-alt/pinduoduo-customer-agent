@@ -371,7 +371,6 @@ class ReceptionShopManagerUI(QFrame):
         self._status_refresh_epoch = 0
         self._status_bindings = {}
         self._status_proofs = {}
-        self._checked_sessions = set()
         self._local_ids = {}
         self._directory_error = False
         self._compact_mode = False
@@ -464,38 +463,16 @@ class ReceptionShopManagerUI(QFrame):
         self.reset_button.clicked.connect(self.reset_filters)
         toolbar.addWidget(self.reset_button)
         filter_layout.addWidget(self.filter_scroll)
-        root.addWidget(self.filter_card)
-        self.batch_scroll = _HorizontalToolBar()
-        batch = self.batch_scroll.row
-        self.select_all_check = QCheckBox()
-        self.select_all_check.setObjectName("shop-header-select-all")
-        self.select_all_check.setAccessibleName("全选当前列表")
-        self.select_all_check.setToolTip("全选或取消当前筛选列表中的店铺")
-        self.select_all_check.setFixedSize(24, 24)
-        self.select_all_check.clicked.connect(self._check_visible)
+        # OneDesk 对齐（用户要求）：移除批量操作区与全选，新增店铺作为
+        # 单个入口并入操作工具栏（actions_scroll）；单店删除仍保留行内"删除"。
         self.add_button = QPushButton("新增")
         self.add_button.setObjectName("shop-add")
         self.add_button.clicked.connect(self._add_shop)
-        batch.addWidget(self.add_button)
-        self.delete_button = QPushButton("删除")
-        self.delete_button.setObjectName("shop-delete")
-        self.delete_button.clicked.connect(self.delete_checked)
-        batch.addWidget(self.delete_button)
-        batch.addStretch(1)
-        self.start_all_button = QPushButton("全部接待")
-        self.start_all_button.setToolTip("向所有本地店铺请求启动接待，不受当前筛选或勾选限制；具体接待状态请逐店核验。")
-        self.start_all_button.clicked.connect(self._start_all)
-        batch.addWidget(self.start_all_button)
-        self.pause_all_button = QPushButton("全部暂停")
-        self.pause_all_button.setToolTip("请求暂停当前多店接待目标及已打开页面的接待控制器，不受当前筛选或勾选限制；停止结果请逐店核验。")
-        self.pause_all_button.clicked.connect(self._pause_all)
-        batch.addWidget(self.pause_all_button)
-        for button in (self.add_button, self.delete_button, self.start_all_button, self.pause_all_button):
-            button.setMinimumHeight(34)
-            button.setStyleSheet(_PRIMARY_ACTION_STYLE if button is self.add_button else
-                                 _DANGER_ACTION_STYLE if button is self.delete_button else
-                                 "font-size:13px; padding:0 12px;")
-        root.addWidget(self.batch_scroll)
+        self.add_button.setMinimumHeight(32)
+        self.add_button.setStyleSheet(_PRIMARY_ACTION_STYLE)
+        # 不在此直接加入工具栏：arrange() 会 takeAt 清空重排，新增入口在
+        # _arrange_toolbars 的 action_rows 里随操作按钮一起编排。
+        root.addWidget(self.filter_card)
         self.table = QTableWidget(0, 8)
         self.table.setIconSize(QSize(20, 20))
         self.table.setShowGrid(False)
@@ -531,32 +508,19 @@ class ReceptionShopManagerUI(QFrame):
             }
         """)
         self.table.horizontalHeader().setFixedHeight(40)
-        header = self.table.horizontalHeader()
-        self.select_all_check.setParent(header.viewport())
-        self.select_all_check.installEventFilter(self)
-        header.viewport().installEventFilter(self)
-        header.sectionResized.connect(self._position_select_all)
-        header.sectionMoved.connect(self._position_select_all)
-        header.geometriesChanged.connect(self._position_select_all)
-        self.table.horizontalScrollBar().valueChanged.connect(self._position_select_all)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         # Stretch can shrink the name/ID/copy cell to a few pixels on small
         # windows. Preserve its usable width and let the existing table scroll.
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(1, 200)
-        # The selection checkbox remains combined with the 100px platform
-        # column for now. Other widths follow the original resource grid.
         # Leave room for the dot and full “账号不匹配” status; narrower panes
         # retain the table's existing horizontal scrollbar.
         for column, width in ((0, 140), (2, 100), (3, 70), (4, 120), (5, 80), (6, 120), (7, 120)):
             self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(column, width)
         self.table.itemSelectionChanged.connect(self._selection_changed)
-        self.table.itemChanged.connect(self._check_changed)
         self.table.cellDoubleClicked.connect(lambda *_: self.open_selected())
         root.addWidget(self.table, 1)
-        QWidget.setTabOrder(self.pause_all_button, self.select_all_check)
-        QWidget.setTabOrder(self.select_all_check, self.table)
         self.table.installEventFilter(self)
         self.table.viewport().installEventFilter(self)
         self.table.horizontalHeader().sectionResized.connect(self._fit_name_column)
@@ -645,17 +609,13 @@ class ReceptionShopManagerUI(QFrame):
         self.filter_scroll.arrange(filter_rows)
         for first, second in zip(tab_order, tab_order[1:]):
             QWidget.setTabOrder(first, second)
+        # OneDesk 对齐：新增店铺并入操作工具栏（批量区已移除）。
         if wrap_actions:
-            batch_rows = ([(self.add_button, 0), (self.delete_button, 0)],
-                          [(self.start_all_button, 0), (self.pause_all_button, 0)])
-            action_rows = ([(self.open_button, 0), (self.login_button, 0), (self.rename_button, 0)],
+            action_rows = ([(self.add_button, 0), (self.open_button, 0), (self.login_button, 0), (self.rename_button, 0)],
                            [(self.settings_button, 0), (self.strategy_button, 0)])
         else:
-            batch_rows = ([(self.add_button, 0), (self.delete_button, 0),
-                           (self.start_all_button, 0), (self.pause_all_button, 0)], [])
-            action_rows = ([(self.open_button, 0), (self.login_button, 0), (self.rename_button, 0),
+            action_rows = ([(self.add_button, 0), (self.open_button, 0), (self.login_button, 0), (self.rename_button, 0),
                             (self.settings_button, 0), (self.strategy_button, 0)], [])
-        self.batch_scroll.arrange(batch_rows)
         self.actions_scroll.arrange(action_rows)
 
     def resizeEvent(self, event):
@@ -717,55 +677,11 @@ class ReceptionShopManagerUI(QFrame):
             timer = getattr(self, '_platform_filter_refresh_timer', None)
             if timer is not None:
                 timer.start(0)
-        if not hasattr(self, 'table') or not hasattr(self, 'select_all_check'):
+        if not hasattr(self, 'table'):
             return super().eventFilter(watched, event)
         if watched is self.table.viewport() and event.type() == QEvent.Type.Resize:
             self._fit_name_column()
-        if watched is self.table.horizontalHeader().viewport() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.Paint):
-            self._position_select_all()
-        if watched is self.select_all_check and event.type() == QEvent.Type.FocusIn:
-            header = self.table.horizontalHeader()
-            if not header.viewport().rect().contains(self.select_all_check.geometry()):
-                # Scroll only horizontally; selecting row 0 would also move
-                # the merchant's vertically scrolled shop list to the top.
-                bar = self.table.horizontalScrollBar()
-                if self.table.horizontalScrollMode() == QAbstractItemView.ScrollMode.ScrollPerPixel:
-                    bar.setValue(header.sectionPosition(0))
-                else:
-                    target = header.visualIndex(0)
-                    bar.setValue(sum(not header.isSectionHidden(header.logicalIndex(i))
-                                     for i in range(max(0, target))))
-        if watched is self.select_all_check and event.type() == QEvent.Type.KeyPress:
-            # Header viewports can trap Tab inside their child widget. Keep
-            # this control in the same keyboard order as the surrounding UI.
-            if event.key() == Qt.Key.Key_Tab and event.modifiers() == Qt.KeyboardModifier.NoModifier:
-                self.table.setFocus(Qt.FocusReason.TabFocusReason)
-                return True
-            if event.key() == Qt.Key.Key_Backtab and not (event.modifiers() &
-                    (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)):
-                for control in (self.pause_all_button, self.start_all_button, self.delete_button, self.add_button):
-                    if control.isEnabled() and control.isVisible():
-                        control.setFocus(Qt.FocusReason.BacktabFocusReason)
-                        return True
-        if (watched is self.table and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Backtab
-                and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier |
-                                              Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))):
-            index = self.table.currentIndex()
-            if (self.select_all_check.isEnabled() and not self.select_all_check.isHidden()
-                    and (not index.isValid() or (index.row() == 0 and index.column() == 0))):
-                self.select_all_check.setFocus(Qt.FocusReason.BacktabFocusReason)
-                return True
         return super().eventFilter(watched, event)
-
-    def _position_select_all(self, *_):
-        """Keep the single selection control in its scrolling header section."""
-        header = self.table.horizontalHeader()
-        visible = not header.isSectionHidden(0)
-        if self.select_all_check.isHidden() == visible:
-            self.select_all_check.setVisible(visible)
-        if visible:
-            self.select_all_check.move(header.sectionViewportPosition(0) + 8,
-                                       (header.viewport().height() - self.select_all_check.height()) // 2)
 
     def _wide_row_height(self):
         # Three lines remain visible at larger application fonts. The other
@@ -1067,25 +983,6 @@ class ReceptionShopManagerUI(QFrame):
         base_available = self._available() and not self._read_failed
         available = base_available and not getattr(self, "_selecting_shop_navigation", False)
         self.add_button.setEnabled(available)
-        coordinated = available and getattr(self.native_reception, "fleet", None) is not None
-        pilot_only = os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1"
-        self.start_all_button.setEnabled(coordinated and not pilot_only)
-        start_help = ("当前仅允许单店抖音实时试运行；全部接待不可用，历史待回复和拼多多未开放。"
-                      if pilot_only else
-                      "向所有本地店铺请求启动接待，不受当前筛选或勾选限制；具体接待状态请逐店核验。")
-        self.start_all_button.setToolTip(start_help)
-        self.start_all_button.setAccessibleDescription(start_help)
-        self.pause_all_button.setEnabled(base_available and getattr(self.native_reception, "fleet", None) is not None)
-        visible = self._visible_sessions()
-        checked = visible & self._checked_sessions
-        with QSignalBlocker(self.select_all_check):
-            self.select_all_check.setCheckState(
-                Qt.CheckState.Checked if visible and checked == visible else
-                Qt.CheckState.PartiallyChecked if checked else Qt.CheckState.Unchecked)
-        self.select_all_check.setEnabled(available and bool(visible))
-        can_delete = callable(getattr(self.native_reception, "delete_session", None))
-        self.delete_button.setEnabled(available and can_delete and bool(checked))
-        self.delete_button.setText(f"删除（{len(checked)}）" if checked else "删除")
         selected = bool(available and self._selected_sid())
         for button in (self.open_button, self.login_button, self.rename_button, self.settings_button, self.strategy_button):
             button.setEnabled(selected)
@@ -1105,50 +1002,6 @@ class ReceptionShopManagerUI(QFrame):
                 text = item.text() if valid else '状态待核验'
                 status.set_full_text('接待：' + (text or '状态待核验'))
                 status.setToolTip(status._full_text + '\n最近一次读取，状态可能变化；请以当前平台页面和接待状态为准。')
-
-    def _visible_sessions(self):
-        return {self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
-                for row in range(self.table.rowCount()) if self.table.item(row, 0) is not None}
-
-    def _check_changed(self, item):
-        if item.column() != 0:
-            return
-        sid = item.data(Qt.ItemDataRole.UserRole)
-        if not self._available() or self._read_failed:
-            # Do not change the saved selection while rows/filter are stale.
-            with QSignalBlocker(self.table):
-                item.setCheckState(Qt.CheckState.Checked if sid in self._checked_sessions
-                                   else Qt.CheckState.Unchecked)
-            return
-        if item.checkState() == Qt.CheckState.Checked:
-            self._checked_sessions.add(sid)
-        else:
-            self._checked_sessions.discard(sid)
-        self._update_controls()
-
-    def _check_visible(self, checked):
-        if not self._available() or self._read_failed:
-            visible = self._visible_sessions()
-            selected = visible & self._checked_sessions
-            with QSignalBlocker(self.select_all_check):
-                self.select_all_check.setCheckState(
-                    Qt.CheckState.Checked if visible and selected == visible else
-                    Qt.CheckState.PartiallyChecked if selected else Qt.CheckState.Unchecked)
-            return
-        with QSignalBlocker(self.table):
-            for row in range(self.table.rowCount()):
-                item = self.table.item(row, 0)
-                sid = item.data(Qt.ItemDataRole.UserRole)
-                item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-                if checked:
-                    self._checked_sessions.add(sid)
-                else:
-                    self._checked_sessions.discard(sid)
-        self._update_controls()
-
-    def delete_checked(self, *_):
-        # Hidden selections are never included in a destructive operation.
-        self._delete_sessions(self._visible_sessions() & self._checked_sessions)
 
     @staticmethod
     def _delete_target_identity(session):
@@ -1199,10 +1052,8 @@ class ReceptionShopManagerUI(QFrame):
                 requested.append(sid)
         except Exception:
             self.status_label.setText("部分店铺未完成删除，请核对接待状态后重试。")
-            self._checked_sessions.difference_update(requested)
             self._row_snapshot = None
             return
-        self._checked_sessions.difference_update(requested)
         self._row_snapshot = None
         self.refresh_sessions()
         notice = f"已提交 {len(requested)} 个店铺的删除请求；仍在列表中的店铺尚未完成停止或发送结果核验。"
@@ -2124,23 +1975,6 @@ class ReceptionShopManagerUI(QFrame):
         name_layout.addWidget(panel)
         panel.setVisible(self._compact_mode)
 
-    def _start_all(self):
-        if not self._available() or self._read_failed:
-            return
-        if os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
-            self.status_label.setText("当前仅允许单店抖音实时试运行；全部接待不可用，历史待回复和拼多多未开放。")
-            return
-        fleet = getattr(self.native_reception, "fleet", None)
-        if fleet is not None:
-            getattr(self.native_reception, "start_native_auto", fleet.start)()
-            self.refresh_sessions()
-
-    def _pause_all(self):
-        fleet = getattr(self.native_reception, "fleet", None)
-        if self._host_available() and fleet is not None:
-            getattr(self.native_reception, "pause_native_auto", fleet.pause)()
-            self.refresh_sessions()
-
     def refresh_sessions(self, *_):
         focus_guard = [None]
         success = False
@@ -2373,8 +2207,6 @@ class ReceptionShopManagerUI(QFrame):
                             item.setToolTip(_platform_tooltip(value))
                             if column == 0:
                                 item.setData(Qt.ItemDataRole.UserRole, row[0])
-                                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                                item.setCheckState(Qt.CheckState.Checked if row[0] in self._checked_sessions else Qt.CheckState.Unchecked)
                             self.table.setItem(row_index, column, item)
                         self._row_controls(row_index, row[0])
                         if self._platform_registry_changed(registry, epoch):
@@ -2487,9 +2319,6 @@ class ReceptionShopManagerUI(QFrame):
             platform_notice = self._sync_platform_filter(registry, epoch)
             if self._platform_registry_changed(registry, epoch) or platform_notice is None:
                 return
-            # Prune only after the entire registry snapshot and filter update
-            # succeeded; an abandoned old snapshot must not alter selection.
-            self._checked_sessions.intersection_update(s["session_id"] for s in sessions)
         notice = self._login_navigation_notice
         if notice is not None and not self._read_failed and not self._directory_error:
             if self._selected_sid() == notice[0]:

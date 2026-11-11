@@ -78,7 +78,7 @@ class ShopManagerSnapshotRecoveryTests(unittest.TestCase):
         self.assertIn("显示可能不完整", self.ui.status_label.text())
         self.assertIn("操作已禁用", self.ui.status_label.text())
         self.assertIn("刷新重试", self.ui.status_label.text())
-        self.assertFalse(self.ui.start_all_button.isEnabled())
+        self.assertFalse(self.ui.add_button.isEnabled())
         for row in range(2):
             for column in (1, 3, 4, 5, 7):
                 widget = self.ui.table.cellWidget(row, column)
@@ -89,7 +89,7 @@ class ShopManagerSnapshotRecoveryTests(unittest.TestCase):
         self.fail_at = None
         self.ui.refresh_sessions()
         self.assertFalse(self.ui._read_failed)
-        self.assertTrue(self.ui.start_all_button.isEnabled())
+        self.assertTrue(self.ui.add_button.isEnabled())
         self.assertEqual([self.ui.table.item(i, 3).text() for i in range(2)], original)
         self.assertTrue(all(self.switch(i).isChecked() for i in range(2)))
         self.host.fleet.set_enabled.assert_not_called()

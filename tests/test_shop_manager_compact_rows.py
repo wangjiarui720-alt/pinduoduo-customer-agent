@@ -106,7 +106,7 @@ class ShopManagerCompactRowsTests(unittest.TestCase):
         for height in (525, 700):
             self.ui.resize(480, height)
             QTest.qWait(100)
-            for scroll, control in ((self.ui.batch_scroll, self.ui.add_button),
+            for scroll, control in ((self.ui.actions_scroll, self.ui.add_button),
                                     (self.ui.actions_scroll, self.ui.open_button)):
                 r = control.rect().translated(control.mapTo(scroll.viewport(), QPoint()))
                 self.assertGreaterEqual(r.top(), 0)

@@ -155,8 +155,7 @@ class ShopManagerNavigationScopeTests(unittest.TestCase):
         def nested(session):
             if not checked:
                 checked.append(True)
-                self.assertFalse(self.ui.start_all_button.isEnabled())
-                self.assertTrue(self.ui.pause_all_button.isEnabled())
+                self.assertFalse(self.ui.add_button.isEnabled())
                 self.assertIsNone(self.ui._target())
                 self.ui._change_policy(self.a, "ai", False)
                 self.ui._delete_sessions([self.a])

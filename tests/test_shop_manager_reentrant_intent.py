@@ -65,10 +65,6 @@ class ShopManagerReentrantIntentTests(unittest.TestCase):
         self.ui.login_selected()
         self.assertEqual(self.events, [("pause", (self.a,))])
         self.assert_superseded()
-        self.host.pause_native_auto = Mock()
-        self.assertTrue(self.ui.pause_all_button.isEnabled())
-        self.ui._pause_all()
-        self.host.pause_native_auto.assert_called_once()
 
     def test_reentrant_disable_does_not_update_policy_or_login(self):
         def disable(sid, value):

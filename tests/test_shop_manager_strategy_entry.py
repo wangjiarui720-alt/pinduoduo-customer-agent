@@ -79,7 +79,6 @@ class StrategyEntryTests(unittest.TestCase):
     def test_read_failure_disables_entry_and_recovery_preserves_target(self):
         sid = self.ids[1]
         self.ui.table.selectRow(self.row(sid))
-        self.ui.table.item(self.row(sid), 0).setCheckState(Qt.CheckState.Checked)
         self.host.fleet.metadata.side_effect = RuntimeError("synthetic read error")
         self.ui.refresh_sessions()
         self.assertTrue(self.ui._read_failed)
@@ -87,13 +86,11 @@ class StrategyEntryTests(unittest.TestCase):
         self.button(sid).click()
         self.host.tool_requested.emit.assert_not_called()
         self.assertEqual(self.ui._selected_sid(), sid)
-        self.assertIn(sid, self.ui._checked_sessions)
 
         self.host.fleet.metadata.side_effect = None
         self.ui.refresh_sessions()
         self.assertFalse(self.ui._read_failed)
         self.assertEqual(self.ui._selected_sid(), sid)
-        self.assertIn(sid, self.ui._checked_sessions)
         self.assertTrue(self.button(sid).isEnabled())
         self.button(sid).click()
         self.assertEqual(self.host.strategy_session_id, sid)

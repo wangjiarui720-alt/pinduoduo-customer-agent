@@ -132,7 +132,6 @@ class ShopManagerSummaryTruthTests(unittest.TestCase):
                 self.assertNotIn("消息源就绪 9", self.ui.status_label.text())
                 self.assertFalse(self.ui._read_failed)
                 self.assertEqual(self.ui._selected_sid(), self.sid)
-                self.assertIn(self.sid, self.ui._checked_sessions)
 
     def test_absent_or_invalid_total_does_not_invent_counts_or_disable_controls(self):
         for total in (None, True, -1, "1"):
@@ -164,11 +163,7 @@ class ShopManagerSummaryTruthTests(unittest.TestCase):
                 self.assertIn("接待状态读取失败，已保留店铺列表", self.ui.status_label.text())
                 self.assertEqual(self.ui.table.rowCount(), 1)
                 self.assertEqual(self.ui._selected_sid(), self.sid)
-                self.assertIn(self.sid, self.ui._checked_sessions)
                 self.assertFalse(self.ui.add_button.isEnabled())
-                self.assertFalse(self.ui.start_all_button.isEnabled())
-                self.assertFalse(self.ui.pause_all_button.isEnabled())
-                self.assertFalse(self.ui.delete_button.isEnabled())
                 self.assertFalse(self.ui.open_button.isEnabled())
                 for column in (1, 3, 4, 5, 7):
                     widget = self.ui.table.cellWidget(0, column)
@@ -204,7 +199,6 @@ class ShopManagerSummaryTruthTests(unittest.TestCase):
         self.assertTrue(auto.isChecked())
         self.assertFalse(ai.isChecked())
         self.assertEqual(self.ui._selected_sid(), self.sid)
-        self.assertIn(self.sid, self.ui._checked_sessions)
 
     def test_no_fleet_does_not_invent_reception_counts(self):
         self.host.fleet = None
@@ -212,7 +206,6 @@ class ShopManagerSummaryTruthTests(unittest.TestCase):
         self.assertFalse(self.ui._read_failed)
         self.assertIn("共 1 个店铺", self.ui.status_label.text())
         self.assertNotIn("接待状态就绪", self.ui.status_label.text())
-        self.assertFalse(self.ui.start_all_button.isEnabled())
 
     def test_recovery_respects_individually_unavailable_row_actions(self):
         self.host.fleet.metadata.side_effect = RuntimeError("synthetic")
@@ -230,7 +223,6 @@ class ShopManagerSummaryTruthTests(unittest.TestCase):
         self.assertTrue(ai.isEnabled())
         self.assertFalse(delete.isEnabled())
         self.assertEqual(self.ui._selected_sid(), self.sid)
-        self.assertIn(self.sid, self.ui._checked_sessions)
 
 
 if __name__ == "__main__":

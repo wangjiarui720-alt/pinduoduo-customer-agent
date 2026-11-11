@@ -461,8 +461,7 @@ class NativeReceptionTests(unittest.TestCase):
             self.ui.shop_tools_menu.hide()
 
     def test_manual_fleet_actions_and_disposal_cancel_pending_startup(self):
-        from ui.reception_shop_manager import ReceptionShopManagerUI
-        for action in ("automatic", "tools_pause", "manager_pause", "manager_start", "dispose"):
+        for action in ("automatic", "tools_pause", "dispose"):
             with self.subTest(action=action):
                 fleet = Mock()
                 fleet.dispose.return_value = True
@@ -476,15 +475,8 @@ class NativeReceptionTests(unittest.TestCase):
                     self.assertTrue(host._fleet_start_timer.isActive())
                     self.assertIs(host._fleet_start_timer.parent(), host)
                     host._fleet_start_timer.start(40)
-                    manager = SimpleNamespace(native_reception=host,
-                        _available=lambda: True, _host_available=lambda: True,
-                        _read_failed=False, refresh_sessions=Mock())
                     if action == "tools_pause":
                         host.fleet_pause_button.click()
-                    elif action == "manager_pause":
-                        ReceptionShopManagerUI._pause_all(manager)
-                    elif action == "manager_start":
-                        ReceptionShopManagerUI._start_all(manager)
                     elif action == "dispose":
                         host._schedule_refresh()
                         host.dispose()
@@ -499,8 +491,8 @@ class NativeReceptionTests(unittest.TestCase):
                         while not fleet.start_on_launch.called and elapsed.elapsed() < 3000:
                             QTest.qWait(20)
                     self.assertEqual(fleet.start_on_launch.call_count, 1 if action == "automatic" else 0)
-                    self.assertEqual(fleet.start.call_count, 1 if action == "manager_start" else 0)
-                    if action not in ("automatic", "manager_start"):
+                    self.assertEqual(fleet.start.call_count, 0)
+                    if action != "automatic":
                         # 窗口关闭不是运营者关店：dispose 走 explicit=False；
                         # 用户按钮/管理页暂停是显式选择，保持默认 explicit。
                         if action == "dispose":
