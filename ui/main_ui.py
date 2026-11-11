@@ -917,6 +917,10 @@ class MainWindow(FluentWindow):
             self._views_loaded = True
             self.stackedWidget.removeWidget(self._startup_page)
             self._startup_page.deleteLater()
+            # 数据概览菜单项现在指向仪表盘，但启动仍默认进入客户接待页，
+            # 避免 removeWidget 后 QStackedWidget 自动落在第一个注册页（仪表盘）。
+            if self.native_reception_view is not None:
+                self.switchTo(self.native_reception_view)
         except Exception:
             self._views_failed = True
             self.logger.exception("主窗口页面加载失败")
@@ -979,6 +983,9 @@ class MainWindow(FluentWindow):
         from ui.reception_shop_manager import ReceptionShopManagerUI
         self.reception_shop_manager_view = ReceptionShopManagerUI(self.native_reception_view, self)
         self.reception_shop_manager_view.activate_reception.connect(lambda: self.switchTo(self.native_reception_view))
+        from ui.reception_dashboard import ReceptionDashboard
+        self.reception_dashboard_view = ReceptionDashboard(self.native_reception_view, self)
+        self.reception_dashboard_view.enter_reception.connect(lambda: self.switchTo(self.native_reception_view))
         from ui.reception_help import ReceptionHelpUI
         self.reception_help_view = ReceptionHelpUI(self)
         self.reception_help_view.return_requested.connect(lambda: self.switchTo(self.native_reception_view))
@@ -1006,7 +1013,13 @@ class MainWindow(FluentWindow):
         self.logger.info(f"延迟视图初始化耗时: {time.perf_counter() - t0:.2f}s")
 
     def _show_initial_reception(self):
-        """Complete startup only while the user is still on the loading page."""
+        """Complete startup only while the user is still on the loading page.
+
+        The loading page is removed by ``lazy_load_views``, which then switches
+        to the reception page; this timer only catches the case where loading
+        finished late and the user has not navigated anywhere yet. It must not
+        pull the user back from a configuration page they already opened.
+        """
         if (not self._closing
                 and self.stackedWidget.currentWidget() is self._startup_page
                 and self.native_reception_view is not None):
@@ -1068,8 +1081,10 @@ class MainWindow(FluentWindow):
         reception = getattr(self, "native_reception_view", None)
         # 一级菜单与 OneDesk AI 的 AI配置 1:1（用户要求）：数据概览/店铺管理/
         # 回复质检/回复策略/AI产品学习/算力消耗明细/邀请有奖/联系我们。
+        # 数据概览对齐 OneDesk DashboardControl（欢迎横幅 + 汇总指标卡），
+        # 客户接待页由仪表盘"进入客户接待"入口跳转，不再占用一级菜单。
         routes = [
-            (reception, "dashboard", "数据概览", "客户接待与数据概览"),
+            (self.reception_dashboard_view, "dashboard", "数据概览", "今日店铺接待概览"),
             (self.reception_shop_manager_view, "shop", "店铺管理", "统一管理当前接待店铺"),
             (self.review_recovery_view, "record", "回复质检", "回复结果复盘与质检恢复"),
             (self.reception_strategy_editor_view, "sliders", "回复策略", "按店铺与关键词匹配的回复规则"),
@@ -1087,7 +1102,8 @@ class MainWindow(FluentWindow):
         # Internal callers can still open them without exposing old menu items.
         # （review_recovery_view 已升入一级菜单"回复质检"，不再在此重复注册。）
         for page in (self.customer_workspace_view,
-                     self.compensation_policy_view, self.keyword_manager_view):
+                     self.compensation_policy_view, self.keyword_manager_view,
+                     self.native_reception_view):
             self.stackedWidget.addWidget(page)
         # OneDesk 对齐后从一级菜单收编的能力：全部经"更多功能"保持可达。
         folded_routes = [

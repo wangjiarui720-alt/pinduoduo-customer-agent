@@ -170,8 +170,9 @@ class MainNavigationTests(unittest.TestCase):
         self.assertTrue(window.monitor_view.isHidden())
         self.assertIsNone(getattr(window, "user_manager_view", None))
         self.assertIsNotNone(window.reception_shop_manager_view)
-        for attr in ("native_reception_view", "reception_shop_manager_view",
-                     "reception_strategy_editor_view", "knowledge_view", "settingInterface"):
+        for attr in ("reception_dashboard_view", "reception_shop_manager_view",
+                     "review_recovery_view", "reception_strategy_editor_view",
+                     "knowledge_view", "settingInterface"):
             page = getattr(window, attr)
             window.navigationInterface.widget(page.objectName()).click()
             self.assertIs(window.stackedWidget.currentWidget(), page)
@@ -451,7 +452,7 @@ class MainNavigationTests(unittest.TestCase):
     def test_more_menu_excludes_obsolete_login_and_shop_pages(self):
         window = self.window
         pages = [getattr(window, name) for name in (
-            "native_reception_view", "reception_shop_manager_view", "auto_reply_policy_view",
+            "reception_dashboard_view", "reception_shop_manager_view", "auto_reply_policy_view",
             "reception_strategy_editor_view", "reception_pacing_view",
             "reception_shop_settings_view", "knowledge_view", "chat_learning_view",
             "learning_workspace_view", "reception_help_view", "settingInterface")]
@@ -471,9 +472,11 @@ class MainNavigationTests(unittest.TestCase):
             actions[page.objectName()].trigger()
             self.app.processEvents()
             self.assertIs(window.stackedWidget.currentWidget(), page)
-            self.assertEqual(window.navigationInterface.isHidden(), page is window.native_reception_view)
-        actions[window.native_reception_view.objectName()].trigger()
+            self.assertFalse(window.navigationInterface.isHidden())
+        # 客户接待页从"数据概览"仪表盘的"进入客户接待"入口进入，导航栏隐藏。
+        window.reception_dashboard_view.enter_reception.emit()
         self.app.processEvents()
+        self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
         self.assertTrue(window.navigationInterface.isHidden())
 
     def test_contact_menu_preserves_current_page_and_anchors_to_visible_header(self):

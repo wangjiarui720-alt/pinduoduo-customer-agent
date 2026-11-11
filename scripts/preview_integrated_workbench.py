@@ -158,6 +158,9 @@ class PreviewWindow(MainWindow):
         self.native_reception_view._restored = True
         self.reception_shop_manager_view = ReceptionShopManagerUI(self.native_reception_view, self)
         self.reception_shop_manager_view.activate_reception.connect(lambda: self.switchTo(self.native_reception_view))
+        from ui.reception_dashboard import ReceptionDashboard
+        self.reception_dashboard_view = ReceptionDashboard(self.native_reception_view, self)
+        self.reception_dashboard_view.enter_reception.connect(lambda: self.switchTo(self.native_reception_view))
         from ui.reception_help import ReceptionHelpUI
         self.reception_help_view = ReceptionHelpUI(self)
         self.reception_help_view.return_requested.connect(lambda: self.switchTo(self.native_reception_view))
