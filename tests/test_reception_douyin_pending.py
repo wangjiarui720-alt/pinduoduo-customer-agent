@@ -95,6 +95,17 @@ if(mode==='refundResultTail'||mode==='assistWarningCardTail'){
  messages.set('notice',wrap(notice));computed.value_=notice;
  values.get(group).set('sortedMessages',{value_:[message,notice],dependenciesState_:0,isComputing_:false});
 }
+if(mode==='staleAnchorTail'){
+ // 预览指向较早的通知，尾部还有后到的买家消息：锚点失配不得否决。
+ const noticeA=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'[用户正在浏览订单卡片]',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ const newer=model({id:'buyer-client-2',serverId:'message-two',conversationId:'conv-one',sender:'buyer-one',
+  content:'还在吗',type:1000,isFakeMessage:false,ext:{sender_role:'1',shop_id:'shop-one',
+  security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'}});
+ messages.set('notice',wrap(noticeA));computed.value_=noticeA;
+ messages.set('cache-newer',wrap(newer));
+ values.get(group).set('sortedMessages',{value_:[message,noticeA,newer],dependenciesState_:0,isComputing_:false});
+}
 if(mode==='rehydratedAnchorTail'){
  // 2026-11-11 实测（'anchor' 卡死 5 小时）：页面重水合后同一消息在
  // 数组里是另一实例，对象身份比较永远失败。须按 会话ID+服务端ID 匹配。
@@ -272,6 +283,13 @@ class PendingReaderTests(unittest.TestCase):
         self.assertEqual(len(raw["candidates"]), 1)
         self.assertEqual(raw["candidates"][0]["message_id"], "message-one")
         self.assertEqual(raw["skipped"]["latest_unverified"], 0)
+
+    def test_stale_anchor_no_longer_strands_the_conversation(self):
+        """预览锚点指向比尾部更早的通知（尾部还有后到的买家消息）时，
+        锚点失配只记录、不再否决——走查落点仍是最后一条业务消息。"""
+        raw = self.read("staleAnchorTail")
+        self.assertEqual(len(raw["candidates"]), 1)
+        self.assertEqual(raw["candidates"][0]["message_id"], "message-two")
 
     def test_rehydrated_anchor_instance_is_matched_by_message_identity(self):
         """'anchor' 卡死 5 小时的根因：页面重水合后数组里是另一实例，

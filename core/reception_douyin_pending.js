@@ -149,8 +149,10 @@ const businessLatest=(conversation,group,conv)=>{
  // duplicates (the platform may insert the same notice twice) previously
  // stranded the whole conversation behind latest_unverified forever. The
  // stability closure still pins every skipped position to the same model.
- const anchorKey=msgKey(last.model);
-if(!anchorKey||!skipped.some(([,m])=>msgKey(m)===anchorKey)){blFail='anchor';return;}
+ // 预览锚点可能指向比真正尾部更早的通知（尾部还有后到的消息）。此时
+// 走查落点仍是最后一条业务消息，读取是安全的——锚点失配只记原因码
+// （blFail），不再一票否决整条会话（'anchor' 曾卡死会话 5+ 小时）。
+blFail=msgKey(last.model)&&skipped.some(([,m])=>msgKey(m)===msgKey(last.model))?blFail:'anchor';
  const m=own(data,String(index));if(!object(m)){blFail='walk';return;}
  return {model:m,stable:()=>last.stable()&&admin(group)===a&&get(a,'sortedMessages')===item&&
   own(item,'value_')===data&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false&&data.length===n&&
@@ -229,7 +231,9 @@ try{
   for(let j=0;j<n;j++){const current=next(mi);if(current.done)throw BAD;const e=entity(current.value[1]);
    if(efield(e,'id')===client)clientMatches++;
    if(efield(e,'serverId')===server){matches++;held={key:current.value[0],e};
-    if(e.model!==message||efield(e,'id')!==client||efield(e,'conversationId')!==conv)throw BAD;}}
+    // 消息实体与 sortedMessages 数组元素在水合后可能是不同实例：
+    // 身份按 会话ID+客户端ID+服务端ID 字段判定，不做对象全等。
+    if(efield(e,'id')!==client||efield(e,'conversationId')!==conv)throw BAD;}}
   if(!next(mi).done||size(messages)!==n)throw BAD;if(matches!==1||clientMatches!==1){skip('message_ambiguous','PENDING_MESSAGE_AMBIGUOUS');continue;}
   const check=()=>get(r.conversations,conv)===ce&&stableEntity(conversation)&&efield(conversation,'id')===conv&&
    efield(conversation,'buyerId')===buyer&&efield(conversation,'closed')===false&&efield(conversation,'chattingWithOther')===false&&
