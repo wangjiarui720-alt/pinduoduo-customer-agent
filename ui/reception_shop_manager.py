@@ -476,6 +476,12 @@ class ReceptionShopManagerUI(QFrame):
         self.table = QTableWidget(0, 8)
         self.table.setIconSize(QSize(20, 20))
         self.table.setShowGrid(False)
+        # OneDesk 卡片式行列表：圆角容器 + 行间分隔线（核查自 OneDesk
+        # ShopManageControl 的 BAML：列表区 CornerRadius=8，每行底部 1px 分隔）。
+        self.table.setStyleSheet("""
+            QTableWidget { border: 1px solid #E4ECFF; border-radius: 8px; background: #FFFFFF; }
+            QTableWidget::item { border-bottom: 1px solid #F0F3F8; padding: 0; }
+        """)
         from utils.runtime_path import get_resource_path
         self._platform_icons = {
             name: QIcon(str(get_resource_path(f"resources/onedesk_ref/images_{name}.png")))
@@ -1665,11 +1671,23 @@ class ReceptionShopManagerUI(QFrame):
         name_layout = QVBoxLayout(name_box)
         name_layout.setContentsMargins(10, 6, 10, 6)
         name_layout.setSpacing(2)
+        # OneDesk 卡片式行：店名前加圆形平台头像（ShopManageControl 列1 为
+        # 头像+店名；拼多多登录已带回 shop_logo，此处先以平台图标统一占位）。
+        header_row = QHBoxLayout()
+        header_row.setSpacing(8)
+        avatar = QLabel()
+        avatar.setFixedSize(28, 28)
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar.setStyleSheet("background:#F0F4FA; border-radius:14px;")
+        avatar.setPixmap(self._platform_icons.get(session.get("platform"), QIcon()).pixmap(18, 18))
+        avatar.setAccessibleName("平台头像：" + str(session.get("platform") or ""))
+        header_row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignVCenter)
         name = QLabel(session["display_name"])
         name.setTextFormat(Qt.TextFormat.PlainText)
         name.setToolTip(_platform_tooltip(session["display_name"]))
         name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        name_layout.addWidget(name)
+        header_row.addWidget(name, 1)
+        name_layout.addLayout(header_row)
         local_id = self._local_ids.get(sid)
         number_row = QHBoxLayout()
         number_row.setSpacing(6)
