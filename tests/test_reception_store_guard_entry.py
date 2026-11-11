@@ -116,6 +116,23 @@ class StoreGuardEntryTests(unittest.TestCase):
         fleet.start(["s"])
         self.assertTrue("s" in fleet._pending or fleet.store_metadata("s").get("requested") is True)
 
+    def test_boot_guard_block_recovers_without_restart_once_guard_clears(self):
+        """2026-11-11 实测：启动准入被守卫挡下的店从未走过启用路径，
+        _ever_enabled 为空——守卫解除后重准入扫描因成员检查永远跳过，
+        只能靠重启。守卫解除后 _tick_restore 必须补记并重新准入。"""
+        fleet = fleet_fixtures.PureCoordinatorHarness({"s": fleet_fixtures.coordinator_record("s")})
+        guard = Mock(return_value=True)
+        fleet.host.auto_controller = SimpleNamespace(core=SimpleNamespace(store_guarded=guard))
+        fleet.start(["s"])
+        self.assertEqual(fleet._blocked["s"], "STORE_DELIVERY_UNVERIFIED")
+        self.assertNotIn("s", fleet._ever_enabled)
+        # 核心结算了陈旧守卫行：无需重启，自愈扫描应重新准入。
+        guard.return_value = False
+        fleet._tick_restore()
+        self.assertNotIn("s", fleet._blocked)
+        self.assertIn("s", fleet._ever_enabled)
+        self.assertTrue("s" in fleet._pending or fleet.store_metadata("s").get("requested") is True)
+
 
 class ControllerGuardEntryTests(unittest.TestCase):
     @classmethod

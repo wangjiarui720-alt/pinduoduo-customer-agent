@@ -1360,6 +1360,12 @@ class ReceptionFleetCoordinator(QObject):
                 # the block lifts so the normal re-admission below proceeds.
                 if self._store_guard(sid) == "":
                     self._blocked.pop(sid, None)
+                    # 启动准入被守卫挡下的店从未走过启用路径，_ever_enabled
+                    # 为空：解除后 L1371 的成员检查会让重准入扫描永远跳过
+                    # （L1316 同类问题的又一实例——"only a restart could
+                    # cure it"）。该店仍在 _targets（准入意图存在），守卫
+                    # 既已清空，补记以恢复自愈资格。
+                    self._ever_enabled.add(sid)
             # A finished recovery keeps its intent row (desired=False) for
             # metadata only. Blocking on membership let a cancelled
             # PAGE_RELOADING intent lock a douyin store out of this scan for
