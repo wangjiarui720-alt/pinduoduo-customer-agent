@@ -525,6 +525,10 @@ class StoreReceptionRuntime(QObject):
             run.expired_focus = request
             self._focus_backoff(run)
             run.reason = "FOCUS_SUPERSEDED_OR_REJECTED"
+            store_trace("_focus_runtime_trace.log",
+                        "FAIL sid=%s reason=%s failures=%s retry_in=%.0fs" % (
+                            run.sid[:8], proof.reason, run.focus_failures,
+                            run.focus_retry_at - self.clock()))
             self._publish(run)
             return
         run.focus, run.expired_focus = None, None
@@ -543,6 +547,10 @@ class StoreReceptionRuntime(QObject):
             elif self._current(run):
                 self._focus_backoff(run)
                 run.reason = "FOCUS_SUPERSEDED_OR_REJECTED"
+                store_trace("_focus_runtime_trace.log",
+                            "REJECT sid=%s failures=%s retry_in=%.0fs" % (
+                                run.sid[:8], run.focus_failures,
+                                run.focus_retry_at - self.clock()))
                 self._publish(run)
             return
         run.focus_failures = 0
