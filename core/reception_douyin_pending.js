@@ -40,7 +40,7 @@ const watch=(conv,message)=>{
  const ext=field(message,'ext')||{},role=own(ext,'sender_role'),content=field(message,'content');
  const row={c:typeof conv==='string'?conv.slice(0,12):'',
   r:String(role||'').slice(0,4),t:String(field(message,'type')??'').slice(0,8),
-  h:(role==='4'||role===undefined)&&typeof content==='string'?content.slice(0,16):''};
+  h:(role==='4'||role==null)&&typeof content==='string'?content.slice(0,16):''};
  if(!out.watchdog.some(w=>w.c===row.c))out.watchdog.push(row);};
 // 平台侧积压铁证：被 closed/chattingWithOther 跳过、但尾部仍是买家消息
 // （平台可见未回）的会话。只记标记，不记任何内容。
