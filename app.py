@@ -107,8 +107,18 @@ def main(*, store_runtime_factory=None):
         # env overrides win in both directions.
         remote = os.environ.get("SESSIONNAME", "Console").strip().upper().startswith("RDP")
         gpu_choice = os.environ.get("VUTIDE_WEBENGINE_GPU", "").strip().lower()
+        flags = []
         if gpu_choice in ("0", "false", "no") or (remote and gpu_choice not in ("1", "true", "yes")):
-            os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+            flags.append("--disable-gpu")
+        # 每个店页都承载接收与 SDK，但它们几乎总在后台标签里。Chromium 对
+        # 隐藏页的定时器节流（5 分钟后降到每分钟一次）会让页内聚焦/发送
+        # 窗口永远超时——这正是"运营者在电脑前发送正常、一离开就停摆"
+        # 的形态。自动化驱动多隐藏页必须豁免三件套。
+        flags += ["--disable-background-timer-throttling",
+                  "--disable-backgrounding-occluded-windows",
+                  "--disable-renderer-backgrounding"]
+        if flags:
+            os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", " ".join(flags))
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("观潮客服助手 · Vutide")
