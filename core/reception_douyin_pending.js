@@ -2,11 +2,11 @@
 (function(cfg,readAccount){
 "use strict";
 const out={schema_version:1,platform:'douyin',source:'official_pending_reply_snapshot',readonly:true,
- can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],next_cursor:0,scanned_count:0,total_count:0,
+ can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],next_cursor:0,scanned_count:0,total_count:0,
  skipped:{inactive:0,conversation_unverified:0,latest_unverified:0,not_buyer:0,system_tail_unverified:0,unsupported_type:0,message_unverified:0,history_unverified:0,history_limit:0,message_ambiguous:0}};
 const L={ops:300000,cacheEntries:1000000,messages:16384,perGroup:4096,candidates:32,symbols:8};
 const extended=cfg!==null&&typeof cfg==='object'&&cfg.diagnosticsVersion===1;
-const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,...legacy}=out;
+const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,stuck,...legacy}=out;
  legacy.diagnostics=out.diagnostics.filter(code=>['PENDING_ACCOUNT_UNVERIFIED','PENDING_CACHE_NOT_READY',
   'PENDING_LATEST_UNVERIFIED','PENDING_BATCH_LIMIT','PENDING_BUDGET_EXCEEDED','PENDING_STATE_CHANGED'].includes(code));return legacy;};
 const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
@@ -32,15 +32,22 @@ const systemCard=(ext,content)=>{
  if(!out.system_cards.some(c=>JSON.stringify(c)===key))out.system_cards.push(row);};
 // 超时未回复巡查：买家消息确实存在、平台也计入回复率，但本扫描器无法
 // 作为候选的会话（图片/未核验消息/平台卡封尾）。只记录消息形态
-// （角色/类型；内容头仅限 role-4 平台文案，与 systemCard 同纪律——
-// 买家内容一个字都不出页面）。同一会话只记一次。
+// （角色/类型；内容头仅限平台文案——role-4 或完全缺角色的系统文本，
+// 买家恒为 role-1、客服恒为 role-2，与 systemCard 同纪律：买家内容
+// 一个字都不出页面）。同一会话只记一次。
 const watch=(conv,message)=>{
  if(!extended||out.watchdog.length>=8)return;step();
  const ext=field(message,'ext')||{},role=own(ext,'sender_role'),content=field(message,'content');
  const row={c:typeof conv==='string'?conv.slice(0,12):'',
   r:String(role||'').slice(0,4),t:String(field(message,'type')??'').slice(0,8),
-  h:role==='4'&&typeof content==='string'?content.slice(0,16):''};
+  h:(role==='4'||role===undefined)&&typeof content==='string'?content.slice(0,16):''};
  if(!out.watchdog.some(w=>w.c===row.c))out.watchdog.push(row);};
+// 平台侧积压铁证：被 closed/chattingWithOther 跳过、但尾部仍是买家消息
+// （平台可见未回）的会话。只记标记，不记任何内容。
+const stuck=(conv,kind)=>{
+ if(!extended||out.stuck.length>=16)return;step();
+ const row={c:typeof conv==='string'?conv.slice(0,12):'',s:kind==='chatting'?'chatting':'closed'};
+ if(!out.stuck.some(w=>w.c===row.c))out.stuck.push(row);};
 const object=o=>o!==null&&typeof o==='object',step=()=>{if(++operations>L.ops)throw HALT;};
 const rawDesc=(o,k)=>{step();return object(o)?Object.getOwnPropertyDescriptor(o,k):undefined;};
 const desc=(o,k)=>{const d=rawDesc(o,k);return d&&Object.hasOwn(d,'value')?d:undefined;};
@@ -167,7 +174,15 @@ try{
   if(!id(conv)||efield(conversation,'id')!==conv||!model){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
   const buyer=efield(conversation,'buyerId');
   if(!id(buyer)){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
-  if(efield(conversation,'closed')===true||efield(conversation,'chattingWithOther')===true){skip('inactive');continue;}
+  if(efield(conversation,'closed')===true||efield(conversation,'chattingWithOther')===true){
+   // 平台超时关闭/他人接待的会话也会出现在"当前会话"列表里并被计入
+   // 回复率。只记录"尾部仍是买家消息"（=平台可见未回）的这类会话的
+   // 标记，为积压排查提供铁证；身份之外零内容。
+   const _ge=get(r.groups,conv),_group=stored(_ge),_last=_group?businessLatest(model,_group,conv):null;
+   const _m=_last?_last.model:null;
+   if(_m&&own(field(_m,'ext'),'sender_role')==='1')
+    stuck(conv,efield(conversation,'closed')===true?'closed':'chatting');
+   skip('inactive');continue;}
   if(efield(conversation,'closed')!==false||efield(conversation,'chattingWithOther')!==false||
    efield(conversation,'isPullingHistoryMessage')!==false){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
   const ge=get(r.groups,conv),group=stored(ge);

@@ -95,6 +95,14 @@ if(mode==='refundResultTail'||mode==='assistWarningCardTail'){
  messages.set('notice',wrap(notice));computed.value_=notice;
  values.get(group).set('sortedMessages',{value_:[message,notice],dependenciesState_:0,isComputing_:false});
 }
+if(mode==='noRoleTextTail'){
+ // 平台文本可能完全缺 sender_role（如“服务态度预警”）：买家恒为 role-1、
+ // 客服恒为 role-2，缺角色即平台文本，内容头允许进巡查行。
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'本会话涉及服务态度问题，请及时回复以避免进一步升级',type:1000,isFakeMessage:false,ext:{}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ values.get(group).set('sortedMessages',{value_:[message,notice],dependenciesState_:0,isComputing_:false});
+}
 if(mode.startsWith('freight')){
  const header={cardSourceScene:'privilege_card_freight_guarantee_new',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'};
  if(mode==='freightWrongScene')header.cardSourceScene='other';
@@ -221,6 +229,23 @@ class PendingReaderTests(unittest.TestCase):
         for mode in ("account", "closed", "otherAgent", "pulling"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.read(mode)["candidates"], [])
+
+    def test_closed_sessions_with_buyer_tails_leave_stuck_marks(self):
+        """平台超时关闭/他人接待的会话仍出现在“当前会话”并计入回复率；
+        尾部仍是买家消息（平台可见未回）时必须留下标记供积压排查。"""
+        self.assertEqual(self.read("closed")["stuck"], [{"c": "conv-one", "s": "closed"}])
+        self.assertEqual(self.read("otherAgent")["stuck"], [{"c": "conv-one", "s": "chatting"}])
+        for mode in ("account", "pulling"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.read(mode)["stuck"], [])
+
+    def test_roleless_platform_text_tail_is_recorded_with_head(self):
+        """缺 sender_role 的平台文本（如“服务态度预警”）曾让整条会话静默
+        跳过；巡查行必须带内容头（平台文案），否则无从加白名单。"""
+        raw = self.read("noRoleTextTail")
+        self.assertEqual(raw["candidates"], [])
+        self.assertEqual(raw["watchdog"], [{"c": "conv-one", "r": "", "t": "1000",
+                                            "h": "本会话涉及服务态度问题，请及时回"}])
 
     def test_direction_buyer_text_fake_and_shop_are_all_required(self):
         for mode in ("buyer", "outbound", "fake", "media", "wrongShop", "bothMissing", "bizAccessor"):

@@ -69,6 +69,16 @@ class WatchdogRowValidationTests(unittest.TestCase):
         self.assertTrue(_watchdog_ok([{"c": "conv12345678901", "r": "1", "t": "1000", "h": "什么时候发货"}]))
         self.assertTrue(_watchdog_ok([]))
 
+    def test_stuck_rows_are_bounded_flags_only(self):
+        from ui.reception_pending import _stuck_ok
+        self.assertTrue(_stuck_ok([{"c": "conv12345678901", "s": "closed"}, {"c": "conv2", "s": "chatting"}]))
+        self.assertTrue(_stuck_ok([]))
+        self.assertFalse(_stuck_ok([{"c": "conv", "s": "closed", "h": "x"}]))  # 多键
+        self.assertFalse(_stuck_ok([{"c": "conv", "s": "evil"}]))  # 非法标记
+        self.assertFalse(_stuck_ok([{"c": "", "s": "closed"}]))  # 空前缀
+        self.assertFalse(_stuck_ok([{"c": "c" * 17, "s": "closed"}]))  # 超长
+        self.assertFalse(_stuck_ok([{"c": "conv", "s": "closed"}] * 17))  # 超上限
+
     def test_rejects_oversized_or_foreign_shapes(self):
         self.assertFalse(_watchdog_ok([{"c": "c" * 17, "r": "1", "t": "1000", "h": "h"}]))  # 会话前缀过长
         self.assertFalse(_watchdog_ok([{"c": "c", "r": "1", "t": "1000", "h": "字" * 25}]))  # 内容头过长
