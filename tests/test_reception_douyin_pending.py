@@ -307,9 +307,15 @@ class PendingReaderTests(unittest.TestCase):
         self.assertTrue(all(row["r"] != "walk" for row in raw["watchdog"]))
 
     def test_direction_buyer_text_fake_and_shop_are_all_required(self):
-        for mode in ("buyer", "outbound", "fake", "media", "wrongShop", "bothMissing", "bizAccessor"):
+        for mode in ("buyer", "outbound", "fake", "media", "wrongShop", "bizAccessor"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.read(mode)["candidates"], [])
+
+    def test_both_security_namespaces_missing_falls_back_to_model_identity(self):
+        """历史买家消息可能两个 security 命名空间都缺失（实测馨之蔓等店的
+        较早消息曾被误判卡死）；此时回退到已强制校验的 model 层
+        conversationId 作为归属证据，放行为候选。敌意形态仍必拒。"""
+        self.assertEqual(len(self.read("bothMissing")["candidates"]), 1)
 
     def test_official_single_present_namespace_is_exact_and_missing_is_not_an_accessor(self):
         for mode in ("missingBiz", "missingSecurity"):

@@ -104,10 +104,15 @@ class PendingSnapshotReviewTests(unittest.TestCase):
                 self.assertEqual(self.read(case)["candidates"], 1)
 
     def test_present_security_axes_must_be_data_and_at_least_one_must_match(self):
-        for case in ("bothMissing", "accessorSecurity", "accessorBiz", "undefinedSecurity", "undefinedBiz",
+        # bothMissing（双命名空间都缺失）不再属于敌意形态：回退到 model 层
+        # conversationId 归属证据（历史买家消息实测曾被误判卡死），见下。
+        for case in ("accessorSecurity", "accessorBiz", "undefinedSecurity", "undefinedBiz",
             "conflictingSecurity", "conflictingBiz", "missingSecurityChangedToAccessor", "missingBizChangedToAccessor"):
             with self.subTest(case=case):
                 self.assertEqual(self.read(case)["candidates"], 0)
+
+    def test_both_namespaces_missing_falls_back_to_model_conversation_identity(self):
+        self.assertEqual(self.read("bothMissing")["candidates"], 1)
 
     def test_server_and_client_identity_conflicts_are_rejected(self):
         for case in ("duplicateServer", "duplicateClient"):

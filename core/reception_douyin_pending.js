@@ -233,7 +233,10 @@ try{
   // an accessor, undefined value or conflicting present namespace is not.
   const securityRaw=rawDesc(ext,'security_conversation_id'),
    bizRaw=rawDesc(ext,'security_biz_conversation_id');
-  if((securityRaw&&(!security||security.value!==conv))||(bizRaw&&(!biz||biz.value!==conv))||(!security&&!biz)){
+  if((securityRaw&&(!security||security.value!==conv))||(bizRaw&&(!biz||biz.value!==conv))||
+   // 历史买家消息可能两个 security 命名空间都缺失（实测馨之蔓等店的较早消息）；
+   // 此时回退到第228行已强制校验的 model 层 conversationId 作为归属证据，不再误判。
+   (!security&&!biz&&conversationId!==conv)){
    skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
   const messages=nativeMap(field(group,'map'));if(!messages){skip('history_unverified','PENDING_HISTORY_UNVERIFIED');continue;}
   const n=size(messages);if(n>L.perGroup||examined+n>L.messages){if(!extended)throw HALT;
