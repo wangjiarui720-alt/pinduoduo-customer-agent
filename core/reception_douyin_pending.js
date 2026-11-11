@@ -72,14 +72,19 @@ const knownNotice=m=>{
  if(role!=='4')return false;
  if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&(text.startsWith('当前会话长时间未回复')||
   /^(?:消费者|用户)正在(?:查看|浏览)了?(?:商品|订单)/.test(text)||
-  /^因买家.{0,24}系统自动同意/.test(text))||
+  /^因买家.{0,24}系统自动同意/.test(text)||/^同意退款|退款成功/.test(text))||
   text==='当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。')return true;
  if(text!=='【卡片消息】'||own(ext,'type')!=='template_card'||own(ext,'im_sender_role')!=='4'||
   own(ext,'systemHint')!=='1'||own(ext,'houston_unread_type')!=='0')return false;
  const raw=own(ext,'card_header');if(typeof raw!=='string'||!raw.length||raw.length>4096)return false;
  let header;try{header=JSON.parse(raw);}catch(_){return false;}
- return object(header)&&!Array.isArray(header)&&own(header,'cardSourceScene')==='privilege_card_freight_guarantee_new'&&
-  own(header,'templateType')==='pigeon_guarantee_card'&&own(header,'cardEntityType')==='plan_button_dynamic';
+ if(!object(header)||Array.isArray(header))return false;
+ const scene=own(header,'cardSourceScene'),tpl=own(header,'templateType');
+ if(scene==='privilege_card_freight_guarantee_new'&&tpl==='pigeon_guarantee_card')
+  return own(header,'cardEntityType')==='plan_button_dynamic';
+ // 2026-11-11 实测：售后/平台协助提示卡（pigeon_system_card）也是事件通知，
+ // 不得封住下方的买家消息。
+ return scene==='assist_solution_warning_tip'&&tpl==='pigeon_system_card';
 };
 const nativeMap=value=>{try{has(value,null);return value;}catch(e){if(e===HALT)throw e;}
  const b=own(value,'data_');try{has(b,null);return b;}catch(e){if(e===HALT)throw e;}};

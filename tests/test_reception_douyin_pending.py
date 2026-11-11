@@ -87,6 +87,14 @@ if(mode==='productBrowseTail'||mode==='productBrowseOnly'||mode==='productBrowse
  const rows=mode==='productBrowseOnly'?[notice]:[message,notice];
  values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:0,isComputing_:false});
 }
+if(mode==='refundResultTail'||mode==='assistWarningCardTail'){
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:mode==='refundResultTail'?'同意退款，退款成功':'【卡片消息】',type:1000,isFakeMessage:false,
+  ext:mode==='refundResultTail'?{sender_role:'4'}:{sender_role:'4',type:'template_card',im_sender_role:'4',
+   systemHint:'1',houston_unread_type:'0',card_header:JSON.stringify({cardSourceScene:'assist_solution_warning_tip',templateType:'pigeon_system_card'})}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ values.get(group).set('sortedMessages',{value_:[message,notice],dependenciesState_:0,isComputing_:false});
+}
 if(mode.startsWith('freight')){
  const header={cardSourceScene:'privilege_card_freight_guarantee_new',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'};
  if(mode==='freightWrongScene')header.cardSourceScene='other';
@@ -180,6 +188,13 @@ class PendingReaderTests(unittest.TestCase):
         """2026-11-11 实测：“因买家已有效举证…系统自动同意买家退款”平台通知
         （role 4）不得封住下方的买家消息。"""
         self.assertEqual(self.read('afterSalesAutoAgreeTail')['candidates'][0]['message_id'], 'message-one')
+
+    def test_refund_result_text_and_assist_warning_card_stay_whitelisted(self):
+        """2026-11-11 实测：“同意退款，退款成功”文本通知与
+        assist_solution_warning_tip/pigeon_system_card 模板卡（role 4）均为
+        事件通知，不得封住下方的买家消息。"""
+        self.assertEqual(self.read('refundResultTail')['candidates'][0]['message_id'], 'message-one')
+        self.assertEqual(self.read('assistWarningCardTail')['candidates'][0]['message_id'], 'message-one')
 
     def test_exact_freight_guarantee_card_and_elapsed_notice_unmask_only_buyer_tail(self):
         for mode in ('freightTail', 'freightWithTimeout'):
