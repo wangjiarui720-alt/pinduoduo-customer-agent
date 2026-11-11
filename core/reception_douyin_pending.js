@@ -88,6 +88,7 @@ const knownNotice=m=>{
    own(ext,'houston_unread_type')==='0'&&own(ext,'ticktock_ignore')==='true')return scoped();
  }
  if(role!=='4')return false;
+ if(typeof text==='string'&&/^\[[^[\]]{1,14}卡片\]$/.test(text))return true;
  if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&(text.startsWith('当前会话长时间未回复')||
   /^(?:消费者|用户)正在(?:查看|浏览)了?(?:商品|订单)/.test(text)||
   /^因买家.{0,24}系统自动同意/.test(text)||/^同意退款|退款成功/.test(text))||
