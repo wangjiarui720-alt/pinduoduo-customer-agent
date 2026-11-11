@@ -5,6 +5,7 @@ platform owns login, conversations, uploads, orders, and work-order UI.
 """
 from pathlib import Path
 import math
+import time
 from PyQt6.QtCore import QEvent, QUrl, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QDialog, QFileDialog, QApplication
@@ -139,7 +140,7 @@ class PlatformBrowser(QWidget):
         self.view.loadStarted.connect(self._load_started)
         self.view.loadFinished.connect(self._load_finished)
         self.view.urlChanged.connect(self._url_changed)
-        self.view.renderProcessTerminated.connect(lambda *_: self.page_state.emit("error", "平台页面进程已退出，请刷新重试"))
+        self.view.renderProcessTerminated.connect(self._render_process_terminated)
         self.view.titleChanged.connect(self.page_title)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -319,6 +320,23 @@ class PlatformBrowser(QWidget):
         self._handoff.reset()
         self.view.load(QUrl(self.session["entry_url"]))
 
+    def _wave_trace(self, event, detail=""):
+        """波源捕捉：全店同秒的页面事件波（SCOPE_CHANGED/停接）日志无痕，
+        这里把页面级原始信号（导航去向、加载、渲染进程退出）落盘，等下一波
+        来对照——是谁在导航、导航去了哪、还是渲染进程崩了。"""
+        try:
+            from pathlib import Path as _Path
+            log = _Path(__file__).resolve().parents[1] / "temp" / "_wave_trace.log"
+            sid = str((self.session or {}).get("session_id", ""))[:8]
+            with open(log, "a", encoding="utf-8") as handle:
+                handle.write(f"{time.strftime('%H:%M:%S')} sid={sid} {event} {detail}\n")
+        except Exception:
+            pass
+
+    def _render_process_terminated(self, status, code):
+        self._wave_trace("render_dead", f"status={status} exit={code}")
+        self.page_state.emit("error", "平台页面进程已退出，请刷新重试")
+
     def _load_started(self):
         if self._disposed:
             return
@@ -327,11 +345,13 @@ class PlatformBrowser(QWidget):
         PlatformBrowser._schedule_page_zoom(self, reset=True)
         self._handoff.cancel(self._page)
         self.current_route_kind = reception_page_kind(self.session, self.view.url().toString())
+        self._wave_trace("load_start", self.view.url().toString()[:160])
         self.page_state.emit("loading", "正在加载平台页面…")
 
     def _url_changed(self, url):
         if not self._disposed:
             self._avatar_page_epoch = getattr(self, '_avatar_page_epoch', 0) + 1
+            self._wave_trace("url_changed", url.toString()[:160])
             # pushState/replaceState routes do not emit loadFinished.
             self._observe_main_location(url.toString())
 
