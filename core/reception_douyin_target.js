@@ -43,6 +43,11 @@
    (a===undefined||a===conv)&&(b===undefined||b===conv);};
  if(text==='[用户正在查看订单]'&&role===''&&kind==='user_enter_from_order'&&
   own(ext,'s:do_not_increase_unread')==='true'&&own(ext,'displayType')==='0')return scoped();
+ // Symmetric goods-page browse notice (user_enter_from_goods). Same role-empty,
+ // no-unread, displayType 0 shape as the order notice; without this the tail
+ // walk stops on the browse card and never reaches the buyer's real question.
+ if(text==='[用户正在查看商品]'&&role===''&&kind==='user_enter_from_goods'&&
+  own(ext,'s:do_not_increase_unread')==='true'&&own(ext,'displayType')==='0')return scoped();
  if(role==='3'&&own(ext,'is_allocated_event')==='1'){
   if(kind==='allocated_service'&&own(ext,'displayType')==='1'&&
    ['1','4'].includes(own(ext,'im_sender_role')))return scoped();
@@ -50,14 +55,22 @@
    own(ext,'houston_unread_type')==='0'&&own(ext,'ticktock_ignore')==='true')return scoped();
  }
  if(role!=='4')return false;
-     if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&text.startsWith('当前会话长时间未回复')||
-      text==='当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。')return true;
-     if(text!=='【卡片消息】'||own(ext,'type')!=='template_card'||own(ext,'im_sender_role')!=='4'||
-      own(ext,'systemHint')!=='1'||own(ext,'houston_unread_type')!=='0')return false;
-     const raw=own(ext,'card_header');if(typeof raw!=='string'||!raw.length||raw.length>4096)return false;
-     let header;try{header=JSON.parse(raw);}catch(_){return false;}
-     return object(header)&&!Array.isArray(header)&&own(header,'cardSourceScene')==='privilege_card_freight_guarantee_new'&&
-      own(header,'templateType')==='pigeon_guarantee_card'&&own(header,'cardEntityType')==='plan_button_dynamic';
+ if(typeof text==='string'&&/^\[[^[\]]{1,14}卡片\]$/.test(text))return true;
+ if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&(text.startsWith('当前会话长时间未回复')||
+  /^(?:消费者|用户)正在(?:查看|浏览)了?(?:商品|订单)/.test(text)||
+  /^因买家.{0,24}系统自动同意/.test(text)||/^同意退款|退款成功/.test(text))||
+  text==='当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。')return true;
+ if(text!=='【卡片消息】'||own(ext,'type')!=='template_card'||own(ext,'im_sender_role')!=='4'||
+  own(ext,'systemHint')!=='1'||own(ext,'houston_unread_type')!=='0')return false;
+ const raw=own(ext,'card_header');if(typeof raw!=='string'||!raw.length||raw.length>4096)return false;
+ let header;try{header=JSON.parse(raw);}catch(_){return false;}
+ if(!object(header)||Array.isArray(header))return false;
+ const scene=own(header,'cardSourceScene'),tpl=own(header,'templateType');
+ if(scene==='privilege_card_freight_guarantee_new'&&tpl==='pigeon_guarantee_card')
+  return own(header,'cardEntityType')==='plan_button_dynamic';
+ // 2026-11-11 实测：售后/平台协助提示卡（pigeon_system_card）也是事件通知，
+ // 不得封住下方的买家消息。
+ return scene==='assist_solution_warning_tip'&&tpl==='pigeon_system_card';
     };
     const computed=(o,k)=>{const c=get(admin(o),k);
         if(own(c,'dependenciesState_')!==0||own(c,'isComputing_')!==false)bad('SDK_TARGET_MODEL_PENDING');
