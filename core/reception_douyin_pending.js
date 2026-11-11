@@ -58,6 +58,11 @@ const knownNotice=m=>{
    (a===undefined||a===conv)&&(b===undefined||b===conv);};
  if(text==='[用户正在查看订单]'&&role===''&&kind==='user_enter_from_order'&&
   own(ext,'s:do_not_increase_unread')==='true'&&own(ext,'displayType')==='0')return scoped();
+ // Symmetric goods-page browse notice (user_enter_from_goods). Same role-empty,
+ // no-unread, displayType 0 shape as the order notice; without this the tail
+ // walk stops on the browse card and never reaches the buyer's real question.
+ if(text==='[用户正在查看商品]'&&role===''&&kind==='user_enter_from_goods'&&
+  own(ext,'s:do_not_increase_unread')==='true'&&own(ext,'displayType')==='0')return scoped();
  if(role==='3'&&own(ext,'is_allocated_event')==='1'){
   if(kind==='allocated_service'&&own(ext,'displayType')==='1'&&
    ['1','4'].includes(own(ext,'im_sender_role')))return scoped();
@@ -66,7 +71,8 @@ const knownNotice=m=>{
  }
  if(role!=='4')return false;
  if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&(text.startsWith('当前会话长时间未回复')||
-  /^(?:消费者|用户)正在(?:查看|浏览)了?(?:商品|订单)/.test(text))||
+  /^(?:消费者|用户)正在(?:查看|浏览)了?(?:商品|订单)/.test(text)||
+  /^因买家.{0,24}系统自动同意/.test(text))||
   text==='当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。')return true;
  if(text!=='【卡片消息】'||own(ext,'type')!=='template_card'||own(ext,'im_sender_role')!=='4'||
   own(ext,'systemHint')!=='1'||own(ext,'houston_unread_type')!=='0')return false;

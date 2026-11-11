@@ -80,9 +80,9 @@ if(mode==='unknownCardTail'||mode==='unknownTextTail'){
  messages.set('card',wrap(card));computed.value_=card;
  values.get(group).set('sortedMessages',{value_:[message,card],dependenciesState_:0,isComputing_:false});
 }
-if(mode==='productBrowseTail'||mode==='productBrowseOnly'||mode==='productBrowseTextTail'){
+if(mode==='productBrowseTail'||mode==='productBrowseOnly'||mode==='productBrowseTextTail'||mode==='afterSalesAutoAgreeTail'){
  const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
-  content:mode==='productBrowseTextTail'?'用户正在查看商品69312675350576460936':'消费者正在查看了商品69312675350576460936',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+  content:mode==='productBrowseTextTail'?'用户正在查看商品69312675350576460936':(mode==='afterSalesAutoAgreeTail'?'因买家已有效举证商品存在品质问题，系统自动同意买家退款申请':'消费者正在查看了商品69312675350576460936'),type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
  messages.set('notice',wrap(notice));computed.value_=notice;
  const rows=mode==='productBrowseOnly'?[notice]:[message,notice];
  values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:0,isComputing_:false});
@@ -175,6 +175,11 @@ class PendingReaderTests(unittest.TestCase):
         """2026-11-11 实测（“用户正在查看商品”）之后同族变体一起泛化：
         (消费者|用户)×(查看|浏览)×了?×(商品|订单) 都不得再封买家消息。"""
         self.assertEqual(self.read('productBrowseTextTail')['candidates'][0]['message_id'], 'message-one')
+
+    def test_after_sales_auto_agree_notice_stays_whitelisted(self):
+        """2026-11-11 实测：“因买家已有效举证…系统自动同意买家退款”平台通知
+        （role 4）不得封住下方的买家消息。"""
+        self.assertEqual(self.read('afterSalesAutoAgreeTail')['candidates'][0]['message_id'], 'message-one')
 
     def test_exact_freight_guarantee_card_and_elapsed_notice_unmask_only_buyer_tail(self):
         for mode in ('freightTail', 'freightWithTimeout'):

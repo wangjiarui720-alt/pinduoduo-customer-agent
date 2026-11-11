@@ -240,6 +240,36 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
         ReceptionFleetCoordinator._tick_restore(subject)
         self.assertEqual(subject._blocked[sid], "STORE_DELIVERY_UNVERIFIED")
 
+    def test_restore_tick_settles_aged_sends_every_five_minutes(self):
+        """过期守卫的结算不能依赖“该店恰好再走一次准入”——预检一直失败就
+        永远轮不到守卫检查，运营者的开关会一直禁用。恢复扫描承担周期结算。"""
+        settles = []
+        core = SimpleNamespace(settle_stale_sends=lambda: settles.append(1))
+        subject = SimpleNamespace(host=SimpleNamespace(
+                registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"}),
+                auto_controller=SimpleNamespace(core=core)),
+            adapters={"douyin": Mock()}, _blocked={}, _targets=set(),
+            _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
+            _pending_tokens={}, _explicit_pause=set(), _ever_enabled=set(), _restore_at={},
+            clock=lambda: 0.0, _restore_launch_policy=Mock(), _store_guard=lambda _sid: "",
+            fleet=Mock())
+        ReceptionFleetCoordinator._tick_restore(subject)
+        ReceptionFleetCoordinator._tick_restore(subject)
+        self.assertEqual(len(settles), 1)  # 5 分钟冷却内只结一次
+        subject.clock = lambda: 301.0
+        ReceptionFleetCoordinator._tick_restore(subject)
+        self.assertEqual(len(settles), 2)
+
+    def test_restore_tick_survives_a_core_without_settlement(self):
+        subject = SimpleNamespace(host=SimpleNamespace(
+                registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
+            adapters={"douyin": Mock()}, _blocked={}, _targets=set(),
+            _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
+            _pending_tokens={}, _explicit_pause=set(), _ever_enabled=set(), _restore_at={},
+            clock=lambda: 0.0, _restore_launch_policy=Mock(), _store_guard=lambda _sid: "",
+            fleet=Mock())
+        ReceptionFleetCoordinator._tick_restore(subject)  # 无 core/无方法时不抛
+
     def test_backend_baseline_wait_is_bounded(self):
         """A runtime that never reports ready must not hold the recovery
         intent in PREPARING for the rest of the process; the wait is bounded

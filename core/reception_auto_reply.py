@@ -1151,6 +1151,23 @@ class ReceptionAutoReply:
             pass
         return self._ledger.store_guarded(platform, shop_id)
 
+    def settle_stale_sends(self):
+        """Periodic settlement of aged unverified sends.
+
+        Same TTL semantics as the boot settle and the guard read path, but
+        driven by the fleet tick: an aged guard must not depend on the affected
+        store happening to re-run an admission — a preflight that keeps failing
+        upstream never reaches the guard check, and the operator's enable
+        toggle stays disabled until restart.
+        """
+        ttl = _sent_unverified_ttl_seconds()
+        if ttl <= 0:
+            return
+        try:
+            self._ledger.settle_stale_unverified(ttl)
+        except sqlite3.Error:
+            pass
+
     def enable_douyin_pilot(self, sid, shop_id, operator_id, authority):
         """Opt in to a process-local, bound trial; never persist this choice.
 

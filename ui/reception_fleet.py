@@ -91,7 +91,9 @@ RECOVERY_REASONS = TRANSIENT_RETIRE_REASONS | frozenset({"OFF", "EXPLICIT_START"
     "RECOVERY_BINDING_CHANGED", "RECOVERY_IDENTITY_REJECTED", "RECOVERY_STOP_UNVERIFIED",
     "RECOVERY_CLEANUP_UNCONFIRMED", "RECOVERY_CAUSE_REJECTED", "RECOVERY_BACKEND_STOPPED",
     "RECOVERY_RETRY_FAILED", "SHOP_ALREADY_ACTIVE", "DUPLICATE_ACCOUNT", "SHOP_REMOVAL_PENDING",
-    "PDD_TITAN_STREAM_ENDED", "PDD_TITAN_CONNECTION_CLOSED", "START_CACHE_NOT_READY"})
+    "PDD_TITAN_STREAM_ENDED", "PDD_TITAN_CONNECTION_CLOSED", "START_CACHE_NOT_READY",
+    "BACKEND_BASELINE_PENDING", "RECOVERY_BACKEND_STALLED",
+    "STORE_DELIVERY_UNVERIFIED", "STOP_UNVERIFIED"})
 PDD_TRANSIENT_RETIRE_REASONS = frozenset({"PDD_TITAN_STREAM_ENDED", "PDD_TITAN_CONNECTION_CLOSED"})
 
 
@@ -1322,6 +1324,20 @@ class ReceptionFleetCoordinator(QObject):
         return self._publish()
 
     def _tick_restore(self):
+        # Aged unverified sends must not depend on the affected store happening
+        # to re-run an admission: a preflight that keeps failing upstream never
+        # reaches its guard check, and the operator's enable toggle stays
+        # disabled until restart. Settle on the fleet tick instead (TTL shared
+        # with the boot settle; bounded here to every 5 minutes).
+        core = getattr(getattr(self.host, "auto_controller", None), "core", None)
+        if core is not None and hasattr(core, "settle_stale_sends"):
+            now = self.clock()
+            if now - getattr(self, "_settles_at", -1e9) >= 300.0:
+                self._settles_at = now
+                try:
+                    core.settle_stale_sends()
+                except Exception:
+                    pass
         # Self-heal transient page/source faults that paused a still-wanted
         # store. pause() discards _targets, so a store that the user explicitly
         # stopped stays out; a transient source fault leaves it admitted. Once
