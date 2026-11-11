@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from ui.theme import preferred_font
 from qfluentwidgets import (
     CardWidget,
     CaptionLabel,
@@ -698,10 +699,12 @@ class SettingUI(QFrame):
         content_row.setContentsMargins(0, 0, 0, 0)
         content_row.setSpacing(12)
         self._settings_content_row = content_row
-        self._settings_navigation = self._create_section_navigation()
+        # _create_section_navigation 返回带固定标题的面板；滚动区本体
+        # 存在 self._settings_navigation（ensureWidgetVisible 等仍指向它）。
+        settings_nav_panel = self._create_section_navigation()
         self._settings_navigation_narrow = None
         self._settings_navigation_integrated = False
-        content_row.addWidget(self._settings_navigation)
+        content_row.addWidget(settings_nav_panel)
         content_row.addWidget(content_widget, 1)
 
         self.save_btn.clicked.connect(self.onSaveConfig)
@@ -780,14 +783,23 @@ class SettingUI(QFrame):
         from ui.membership_panel import MembershipAccountCard
         self.membership_card = MembershipAccountCard()
 
-        content_layout.addWidget(self.llm_config_card)
-        content_layout.addWidget(self.llm_fallback_config_card)
+        # 分组顺序与 OneDesk AI 通用设置菜单 1:1（用户要求）：
+        # 每个菜单项锚定到该组第一张卡，其余卡同组随滚动展示。
+        from ui.onedesk_settings_cards import NetworkDiagnosticsCard, MyOrdersCard, QuotaPurchaseCard
+        self.network_diagnostics_card = NetworkDiagnosticsCard()
+        self.quota_purchase_card = QuotaPurchaseCard()
+        self.my_orders_card = MyOrdersCard()
+        content_layout.addWidget(self.membership_card)          # 用户信息设置
+        content_layout.addWidget(self.night_mode_card)          # 消息提醒
+        content_layout.addWidget(self.network_diagnostics_card)  # 网络诊断
+        content_layout.addWidget(self.business_hours_card)      # 通用设置
+        content_layout.addWidget(self.shipping_policy_card)
+        content_layout.addWidget(self.llm_config_card)          # AI设置
         content_layout.addWidget(self.prompt_config_card)
         content_layout.addWidget(self.scene_prompt_config_card)
-        content_layout.addWidget(self.business_hours_card)
-        content_layout.addWidget(self.night_mode_card)
-        content_layout.addWidget(self.shipping_policy_card)
-        content_layout.addWidget(self.membership_card)
+        content_layout.addWidget(self.llm_fallback_config_card)  # 全局兜底设置
+        content_layout.addWidget(self.quota_purchase_card)      # AI算力购买
+        content_layout.addWidget(self.my_orders_card)           # 我的订单
         content_layout.addStretch()
 
         content_container.setStyleSheet("""
@@ -810,18 +822,20 @@ class SettingUI(QFrame):
         content = QWidget(nav)
         content.setStyleSheet("background:transparent;")
         row = QBoxLayout(QBoxLayout.Direction.TopToBottom, content)
-        row.setContentsMargins(4, 4, 4, 4)
+        row.setContentsMargins(8, 8, 8, 8)
         row.setSpacing(3)
         self._settings_navigation_row = row
+        # 菜单名与顺序 = OneDesk AI 通用设置 1:1（用户要求）；每项锚定
+        # 该组第一张卡，同组其余卡在滚动页上紧随其后。
         self._settings_sections = (
-            ("模型配置", self.llm_config_card),
-            ("超时与备用模型", self.llm_fallback_config_card),
-            ("客服 Prompt", self.prompt_config_card),
-            ("场景 Prompt", self.scene_prompt_config_card),
-            ("工作时间", self.business_hours_card),
-            ("夜间设置", self.night_mode_card),
-            ("发货规则", self.shipping_policy_card),
-            ("会员账户", self.membership_card),
+            ("用户信息设置", self.membership_card),
+            ("消息提醒", self.night_mode_card),
+            ("网络诊断", self.network_diagnostics_card),
+            ("通用设置", self.business_hours_card),
+            ("AI设置", self.llm_config_card),
+            ("全局兜底设置", self.llm_fallback_config_card),
+            ("AI算力购买", self.quota_purchase_card),
+            ("我的订单", self.my_orders_card),
         )
         self._settings_nav_group = QButtonGroup(self)
         self._settings_nav_group.setExclusive(True)
@@ -831,13 +845,16 @@ class SettingUI(QFrame):
             button.setObjectName("settingsSectionButton")
             button.setAccessibleName("定位到" + name)
             button.setCheckable(True)
-            button.setMinimumHeight(36)
+            button.setMinimumHeight(40)
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            font = preferred_font(10)
+            font.setPixelSize(14)
+            button.setFont(font)
             button.setStyleSheet("""
-                QPushButton#settingsSectionButton { text-align:left; padding:0 12px; color:#52647D;
-                    background:transparent; border:1px solid transparent; border-radius:4px; }
-                QPushButton#settingsSectionButton:hover { background:#EDF3FF; }
-                QPushButton#settingsSectionButton:checked { color:#205BFF; background:#E7F0FF; }
+                QPushButton#settingsSectionButton { text-align:left; padding:0 14px; color:#42536C;
+                    background:transparent; border:1px solid transparent; border-radius:8px; }
+                QPushButton#settingsSectionButton:hover { background:#EDF3FF; color:#2864E8; }
+                QPushButton#settingsSectionButton:checked { color:#205BFF; background:#E7F0FF; font-weight:600; }
                 QPushButton#settingsSectionButton:focus { border:1px solid #205BFF; }
             """)
             self._settings_nav_group.addButton(button, index)
@@ -849,12 +866,29 @@ class SettingUI(QFrame):
         nav.setWidget(content)
         self._settings_nav_buttons[0].setChecked(True)
         self._settings_scroll.verticalScrollBar().valueChanged.connect(self._sync_settings_section)
-        return nav
+        # 标题固定在菜单滚动区上方（OneDesk 同款格局），不随菜单滚动。
+        panel = QWidget(self)
+        panel.setStyleSheet("background:#F4F7FC; border:0;")
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.setSpacing(0)
+        panel_title = StrongBodyLabel("通用设置")
+        panel_title.setFont(QFont("Microsoft YaHei", 16, QFont.Weight.DemiBold))
+        panel_title.setStyleSheet("color:#1F2D3D; padding:14px 16px 10px 16px; background:transparent;")
+        panel_title.setObjectName("settingsPanelTitle")
+        self._settings_section_panel_title = panel_title
+        panel_layout.addWidget(panel_title)
+        panel_layout.addWidget(nav, 1)
+        self._settings_navigation = nav
+        self._settings_section_panel = panel
+        return panel
 
     def set_shell_integrated_navigation(self, integrated):
         """Use the host's section rail while keeping standalone navigation."""
         self._settings_navigation_integrated = bool(integrated)
-        self._settings_navigation.setVisible(not self._settings_navigation_integrated)
+        panel = getattr(self, "_settings_section_panel", None)
+        (panel if panel is not None else self._settings_navigation).setVisible(
+            not self._settings_navigation_integrated)
         self._settings_content_row.invalidate()
         self._settings_content_row.activate()
 
@@ -868,6 +902,12 @@ class SettingUI(QFrame):
         # Last cards may not reach the top when the scrollbar is at its end.
         self._settings_nav_buttons[index].setChecked(True)
         self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[index], 4, 4)
+
+    def focus_orders_section(self):
+        """外部入口（AI配置·算力消耗明细）：定位到"我的订单"。"""
+        names = [name for name, _card in self._settings_sections]
+        if "我的订单" in names:
+            self._show_settings_section(names.index("我的订单"))
 
     def _sync_settings_section(self, _value):
         viewport = self._settings_scroll.viewport()
@@ -918,13 +958,15 @@ class SettingUI(QFrame):
         self._settings_navigation.setMinimumSize(0, 0)
         self._settings_navigation.setMaximumSize(16777215, 16777215)
         if narrow:
-            self._settings_navigation.setFixedHeight(52)
+            self._settings_navigation.setFixedHeight(58)
             self._settings_navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
             self._settings_navigation.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self._settings_section_panel_title.setVisible(False)
         else:
             self._settings_navigation.setFixedWidth(164)
             self._settings_navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self._settings_navigation.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self._settings_section_panel_title.setVisible(True)
         # If a navigation button already owns focus, no new FocusIn event is
         # generated when the layout changes direction. Activate the layout and
         # expose that same button synchronously, without a delayed scroll.
@@ -1023,7 +1065,7 @@ class SettingUI(QFrame):
             if not scene_card.validatePrompts():
                 QMessageBox.warning(self, "场景 Prompt 需要处理",
                                     "为避免覆盖原文件，请检查读取失败或文件变更提示后再保存。")
-                self._focus_settings_field(3, scene_card.retry_read_btn)
+                self._focus_settings_field(4, scene_card.retry_read_btn)
                 return
             llm_config = self.llm_config_card.getConfig()
             llm_config.update(self.llm_fallback_config_card.getConfig())
@@ -1034,11 +1076,11 @@ class SettingUI(QFrame):
 
             if not llm_config.get("api_key"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM API Key")
-                self._focus_settings_field(0, self.llm_config_card.api_key_edit)
+                self._focus_settings_field(4, self.llm_config_card.api_key_edit)
                 return
             if not llm_config.get("model_name"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM模型名称")
-                self._focus_settings_field(0, self.llm_config_card.model_name_edit)
+                self._focus_settings_field(4, self.llm_config_card.model_name_edit)
                 return
             fallback_card = self.llm_fallback_config_card
             missing_fallback = fallback_card.missing_fallback_fields()
@@ -1059,21 +1101,21 @@ class SettingUI(QFrame):
                          self.shipping_policy_card.dispatch_hours_edit if not 1 <= policy["dispatch_hours"] <= 720 else
                          self.shipping_policy_card.presale_rule_edit if not policy["presale_rule"] else
                          self.shipping_policy_card.carrier_edit)
-                self._focus_settings_field(6, field)
+                self._focus_settings_field(3, field)
                 return
 
             start_time = self.business_hours_card.start_time_picker.getTime()
             end_time = self.business_hours_card.end_time_picker.getTime()
             if start_time >= end_time:
                 QMessageBox.warning(self, "时间设置错误", "开始时间必须早于结束时间！")
-                self._focus_settings_field(4, self.business_hours_card.start_time_picker)
+                self._focus_settings_field(3, self.business_hours_card.start_time_picker)
                 return
 
             night_start_time = self.night_mode_card.start_time_picker.getTime()
             night_end_time = self.night_mode_card.end_time_picker.getTime()
             if night_start_time == night_end_time:
                 QMessageBox.warning(self, "夜间模式时间错误", "夜间模式开始时间和结束时间不能相同！")
-                self._focus_settings_field(5, self.night_mode_card.start_time_picker)
+                self._focus_settings_field(1, self.night_mode_card.start_time_picker)
                 return
 
             new_config = {

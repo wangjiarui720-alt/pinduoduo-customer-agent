@@ -971,17 +971,14 @@ class MainWindow(FluentWindow):
             return icons[name].icon(color=QColor("#60779D"))
 
         reception = getattr(self, "native_reception_view", None)
+        # 一级菜单与 OneDesk AI 的 AI配置 1:1（用户要求）：数据概览/店铺管理/
+        # 回复质检/回复策略/AI产品学习/算力消耗明细/邀请有奖/联系我们。
         routes = [
-            (reception, "dashboard", "客户接待", "客户接待"),
+            (reception, "dashboard", "数据概览", "客户接待与数据概览"),
             (self.reception_shop_manager_view, "shop", "店铺管理", "统一管理当前接待店铺"),
+            (self.review_recovery_view, "record", "回复质检", "回复结果复盘与质检恢复"),
             (self.reception_strategy_editor_view, "sliders", "回复策略", "按店铺与关键词匹配的回复规则"),
-            (self.reception_shop_settings_view, "chat", "AI配置", "按已核验店铺配置 AI 回复要求与事实"),
-            (self.auto_reply_policy_view, "sliders", "回复范围", "全局自动回复范围"),
-            (self.reception_pacing_view, "sliders", "回复节奏", "高风险复核、等待延时与未答超时兜底"),
-            (self.knowledge_view, "book", "知识库", "知识库"),
-            (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
-            (self.learning_workspace_view, "record", "学习工作台", "学习候选、发送对账、备注建议与售后动作"),
-            (self.reception_help_view, "book", "使用说明", "使用说明书：店铺接入与日常接待"),
+            (self.knowledge_view, "book", "AI产品学习", "知识库：产品资料与问答学习"),
         ]
         menu_entries = []
         for view, icon, label, tooltip in routes:
@@ -993,9 +990,43 @@ class MainWindow(FluentWindow):
                 menu_entries.append((view.objectName(), label, callback, alias))
         # Register these after reception so they cannot become the startup page.
         # Internal callers can still open them without exposing old menu items.
-        for page in (self.customer_workspace_view, self.review_recovery_view,
+        # （review_recovery_view 已升入一级菜单"回复质检"，不再在此重复注册。）
+        for page in (self.customer_workspace_view,
                      self.compensation_policy_view, self.keyword_manager_view):
             self.stackedWidget.addWidget(page)
+        # OneDesk 对齐后从一级菜单收编的能力：全部经"更多功能"保持可达。
+        folded_routes = [
+            (self.reception_shop_settings_view, "chat", "AI配置", "按已核验店铺配置 AI 回复要求与事实"),
+            (self.auto_reply_policy_view, "sliders", "回复范围", "全局自动回复范围"),
+            (self.reception_pacing_view, "sliders", "回复节奏", "高风险复核、等待延时与未答超时兜底"),
+            (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
+            (self.learning_workspace_view, "record", "学习工作台", "学习候选、发送对账、备注建议与售后动作"),
+            (self.reception_help_view, "book", "使用说明", "使用说明书：店铺接入与日常接待"),
+        ]
+        for view, icon, label, tooltip in folded_routes:
+            if view is None:
+                continue
+            self.stackedWidget.addWidget(view)
+            alias = "help" if view is self.reception_help_view else None
+            callback = (lambda: self.open_tool("help")) if alias else (lambda page=view: self.switchTo(page))
+            menu_entries.append((view.objectName(), label, callback, alias))
+        # OneDesk 菜单里的轻项：算力消耗明细（跳设置·订单卡）、邀请有奖（二维码）。
+        def _open_quota_detail():
+            self.open_tool("settings")
+            section = getattr(self.settingInterface, "focus_orders_section", None)
+            if callable(section):
+                section()
+
+        navigation.addItem(
+            routeKey="quota_detail", icon=solid_nav_icon("star"), text="算力消耗明细",
+            onClick=_open_quota_detail, selectable=False, position=NavigationItemPosition.SCROLL,
+        )
+        menu_entries.append(("quota_detail", "算力消耗明细", lambda: self.open_tool("settings"), None))
+        navigation.addItem(
+            routeKey="invite_reward", icon=solid_nav_icon("gift"), text="邀请有奖",
+            onClick=self.showQRCode, selectable=False, position=NavigationItemPosition.SCROLL,
+        )
+        menu_entries.append(("invite_reward", "邀请有奖", self.showQRCode, None))
         self.addSubInterface(self.settingInterface, solid_nav_icon("gear"), "设置", NavigationItemPosition.BOTTOM)
         navigation.addItem(
             routeKey="contact_us", icon=solid_nav_icon("contact"), text="联系我们",

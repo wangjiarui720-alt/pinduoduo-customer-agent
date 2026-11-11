@@ -170,32 +170,46 @@ class MainNavigationTests(unittest.TestCase):
         self.assertTrue(window.monitor_view.isHidden())
         self.assertIsNone(getattr(window, "user_manager_view", None))
         self.assertIsNotNone(window.reception_shop_manager_view)
-        for attr in ("native_reception_view", "reception_shop_manager_view", "auto_reply_policy_view",
-                     "reception_strategy_editor_view",
-                     "reception_shop_settings_view",
-                     "knowledge_view", "chat_learning_view", "settingInterface"):
+        for attr in ("native_reception_view", "reception_shop_manager_view",
+                     "reception_strategy_editor_view", "knowledge_view", "settingInterface"):
             page = getattr(window, attr)
             window.navigationInterface.widget(page.objectName()).click()
+            self.assertIs(window.stackedWidget.currentWidget(), page)
+        # OneDesk 对齐（2026-11-12）后从一级菜单收编的页面：经"更多功能"
+        # 菜单路由保持可达（switchTo 回调仍在 more_actions 里）。
+        for attr in ("auto_reply_policy_view", "reception_shop_settings_view",
+                     "chat_learning_view"):
+            page = getattr(window, attr)
+            self.assertNotIn(page.objectName(), window.navigationInterface.panel.items)
+            entry = window.titleBar.more_actions.get(page.objectName())
+            self.assertIsNotNone(entry, page.objectName() + " 必须保留菜单路由")
+            window.switchTo(page)
             self.assertIs(window.stackedWidget.currentWidget(), page)
 
     def test_reply_pacing_tooltip_describes_review_not_platform_transfer(self):
         window = self.window
         pacing = window.reception_pacing_view
-        entry = window.navigationInterface.widget(pacing.objectName())
-        self.assertEqual(entry.toolTip(), "高风险复核、等待延时与未答超时兜底")
-        self.assertNotIn("转人工", entry.toolTip())
-        entry.click()
+        # OneDesk 对齐后回复节奏收进"更多功能"：菜单路由保持可达，
+        # 菜单文案仍不得出现"转人工"。
+        entry = window.titleBar.more_actions.get(pacing.objectName())
+        self.assertIsNotNone(entry)
+        self.assertNotIn("转人工", entry.text())
+        window.switchTo(pacing)
         self.assertIs(window.stackedWidget.currentWidget(), pacing)
         self.store_factory.assert_not_called()
 
     def test_legacy_entries_hidden_but_internal_workspace_remains_registered(self):
         window = self.window
-        for name in ("customer_workspace_view", "review_recovery_view",
+        # OneDesk 对齐（2026-11-12）：review_recovery_view 升入一级菜单
+        # "回复质检"；其余遗留页保持隐藏但仍注册可达。
+        for name in ("customer_workspace_view",
                      "compensation_policy_view", "keyword_manager_view"):
             page = getattr(window, name)
             self.assertNotIn(page.objectName(), window.navigationInterface.panel.items)
             self.assertNotIn(page.objectName(), window.titleBar.more_actions)
             self.assertGreaterEqual(window.stackedWidget.indexOf(page), 0)
+        self.assertIn(window.review_recovery_view.objectName(),
+                      window.navigationInterface.panel.items)
         window.switchTo(window.customer_workspace_view)
         self.assertIs(window.stackedWidget.currentWidget(), window.customer_workspace_view)
         window.switchTo(window.native_reception_view)
@@ -442,7 +456,11 @@ class MainNavigationTests(unittest.TestCase):
             "reception_shop_settings_view", "knowledge_view", "chat_learning_view",
             "learning_workspace_view", "reception_help_view", "settingInterface")]
         actions = window.titleBar.more_actions
-        self.assertEqual(set(actions), {page.objectName() for page in pages} | {"contact_us"})
+        # OneDesk 对齐（2026-11-12）：收编页与轻项（算力消耗明细/邀请有奖/
+        # 回复质检）也进入路由清单；邀请有奖/算力消耗明细为 onClick 项。
+        self.assertEqual(set(actions), {page.objectName() for page in pages}
+                         | {"contact_us", "quota_detail", "invite_reward",
+                            window.review_recovery_view.objectName()})
         self.assertNotIn(window.monitor_view.objectName(), actions)
         self.assertNotIn("旧版账号", [action.text() for action in actions.values()])
         self.assertIn("店铺管理", [action.text() for action in actions.values()])

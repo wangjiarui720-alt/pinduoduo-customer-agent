@@ -45,12 +45,12 @@ class SettingSectionNavigationTests(unittest.TestCase):
         page.scene_prompt_config_card.presale_edit.setPlainText("未保存的场景草稿")
         page.scene_prompt_config_card.read_warning.setText("模拟读取失败")
         page.scene_prompt_config_card.read_warning.show()
-        page._settings_nav_buttons[3].click()
+        page._settings_nav_buttons[4].click()  # AI设置（锚定模型配置卡）
         self.app.processEvents()
-        self.assertEqual(page._settings_nav_group.checkedId(), 3)
-        self.assertTrue(page.scene_prompt_config_card.rect().translated(
-            page.scene_prompt_config_card.mapTo(page._settings_scroll.viewport(),
-                                               page.scene_prompt_config_card.rect().topLeft())
+        self.assertEqual(page._settings_nav_group.checkedId(), 4)
+        self.assertTrue(page.llm_config_card.rect().translated(
+            page.llm_config_card.mapTo(page._settings_scroll.viewport(),
+                                       page.llm_config_card.rect().topLeft())
         ).intersects(page._settings_scroll.viewport().rect()))
         self.assertEqual(cards, tuple(card for _name, card in page._settings_sections))
         self.assertEqual(page.llm_config_card.api_base_edit.text(), "https://example.invalid/draft")
@@ -68,7 +68,8 @@ class SettingSectionNavigationTests(unittest.TestCase):
                                                      page.scene_prompt_config_card.rect().topLeft()).y()
         scroll.verticalScrollBar().setValue(target)
         self.app.processEvents()
-        self.assertEqual(page._settings_nav_group.checkedId(), 3)
+        # 场景 Prompt 卡属于"AI设置"组（新菜单 index 4）。
+        self.assertEqual(page._settings_nav_group.checkedId(), 4)
         value = scroll.verticalScrollBar().value()
         QTest.qWait(150)
         self.assertEqual(scroll.verticalScrollBar().value(), value)
@@ -86,7 +87,7 @@ class SettingSectionNavigationTests(unittest.TestCase):
             self.assertEqual(page._settings_nav_group.checkedId(),
                              len(page._settings_sections) - 1)
 
-        page.resize(320, 400)
+        page.resize(320, 700)
         page.llm_config_card.model_name_edit.setFocus()
         self.app.processEvents()
         bar = page._settings_scroll.verticalScrollBar()
@@ -100,7 +101,7 @@ class SettingSectionNavigationTests(unittest.TestCase):
 
     def test_narrow_keyboard_navigation_and_wide_restoration(self):
         page = self.page
-        card = page.membership_card
+        card = page.my_orders_card
         page.llm_config_card.model_name_edit.setText("draft model")
         for width in (320, 480, 1050, 320):
             page.resize(width, 500)
@@ -144,7 +145,7 @@ class SettingSectionNavigationTests(unittest.TestCase):
             retry_rect = retry.rect().translated(retry.mapTo(scroll.viewport(), retry.rect().topLeft()))
             self.assertTrue(scroll.viewport().rect().contains(retry_rect))
             self.assertTrue(retry.hasFocus())
-            self.assertEqual(page._settings_nav_group.checkedId(), 3)
+            self.assertEqual(page._settings_nav_group.checkedId(), 4)  # AI设置
 
         scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
         fallback = page.llm_fallback_config_card
@@ -178,21 +179,21 @@ class SettingSectionNavigationTests(unittest.TestCase):
                 page.night_mode_card.start_time_picker.setTime(QTime(23, 0))
                 page.night_mode_card.end_time_picker.setTime(QTime(8, 0))
                 if which == "api_key":
-                    field, expected = page.llm_config_card.api_key_edit, 0
+                    field, expected = page.llm_config_card.api_key_edit, 4  # AI设置
                     field.clear()
                 elif which == "model":
-                    field, expected = page.llm_config_card.model_name_edit, 0
+                    field, expected = page.llm_config_card.model_name_edit, 4
                     field.clear()
                 elif which in ("origin", "hours", "presale", "carrier"):
                     field = getattr(page.shipping_policy_card, {"origin": "origin_edit", "hours": "dispatch_hours_edit",
                                     "presale": "presale_rule_edit", "carrier": "carrier_edit"}[which])
-                    expected = 6
+                    expected = 3  # 通用设置
                     field.clear()
                 elif which == "business":
-                    field, expected = page.business_hours_card.start_time_picker, 4
+                    field, expected = page.business_hours_card.start_time_picker, 3
                     page.business_hours_card.end_time_picker.setTime(QTime(8, 0))
                 else:
-                    field, expected = page.night_mode_card.start_time_picker, 5
+                    field, expected = page.night_mode_card.start_time_picker, 1  # 消息提醒
                     page.night_mode_card.end_time_picker.setTime(QTime(23, 0))
                 page._settings_scroll.verticalScrollBar().setValue(0)
                 with patch.object(scene, "validatePrompts", return_value=True), \
