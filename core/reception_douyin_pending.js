@@ -88,7 +88,9 @@ const knownNotice=m=>{
    own(ext,'houston_unread_type')==='0'&&own(ext,'ticktock_ignore')==='true')return scoped();
  }
  if(role!=='4')return false;
- if(typeof text==='string'&&/^\[[^[\]]{1,14}卡片\]$/.test(text))return true;
+ // 2026-11-11 实测：平台同款卡出现全角括号变体（【邀请下单卡片】），
+ // 半角白名单曾把 KAYGUM 的会话封在尾部。
+ if(typeof text==='string'&&/^[\[【][^[\]【】]{1,14}卡片[\]】]$/.test(text))return true;
  if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&(text.startsWith('当前会话长时间未回复')||
   /^(?:消费者|用户)正在(?:查看|浏览)了?(?:商品|订单)/.test(text)||
   /^因买家.{0,24}系统自动同意/.test(text)||/^同意退款|退款成功/.test(text))||
@@ -237,7 +239,7 @@ try{
    // 历史买家消息可能两个 security 命名空间都缺失（实测馨之蔓等店的较早消息）；
    // 此时回退到第228行已强制校验的 model 层 conversationId 作为归属证据，不再误判。
    (!security&&!biz&&conversationId!==conv)){
-   skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
+   watch(conv,message);skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
   const messages=nativeMap(field(group,'map'));if(!messages){skip('history_unverified','PENDING_HISTORY_UNVERIFIED');continue;}
   const n=size(messages);if(n>L.perGroup||examined+n>L.messages){if(!extended)throw HALT;
    skip('history_limit','PENDING_HISTORY_LIMIT');continue;}examined+=n;

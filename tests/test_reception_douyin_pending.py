@@ -73,6 +73,14 @@ if(['noticeTail','robotTail','dirtyNoticeTail','timeoutNotice','timeoutWithSyste
  values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:mode==='dirtyNoticeTail'?1:0,isComputing_:false});
 }
 let freightExt=null;
+if(mode==='wideCardTail'){
+ // 2026-11-11 实测（KAYGUM）：平台同款卡出现全角括号变体【邀请下单卡片】，
+ // 半角白名单曾把会话封在尾部。
+ const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:'platform',
+  content:'【邀请下单卡片】',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ messages.set('card',wrap(card));computed.value_=card;
+ values.get(group).set('sortedMessages',{value_:[message,card],dependenciesState_:0,isComputing_:false});
+}
 if(mode==='unknownCardTail'||mode==='unknownTextTail'){
  const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:'platform',
   content:mode==='unknownCardTail'?'【卡片消息】':'消费者刚刚查看了商品69312675350576460936',type:1000,isFakeMessage:false,
@@ -204,6 +212,12 @@ class PendingReaderTests(unittest.TestCase):
         self.assertEqual(raw['skipped']['system_tail_unverified'], 1)
         self.assertEqual(raw['system_cards'],
                          [{'t': 'card', 'scene': 'product_browse_other', 'tpl': 'pigeon_browse_card'}])
+
+    def test_fullwidth_bracket_card_variant_is_a_known_notice(self):
+        raw = self.read('wideCardTail')
+        self.assertEqual(len(raw['candidates']), 1)
+        self.assertEqual(raw['candidates'][0]['message_id'], 'message-one')
+        self.assertEqual(raw['skipped']['system_tail_unverified'], 0)
         raw = self.read('unknownTextTail')
         self.assertEqual(raw['skipped']['system_tail_unverified'], 1)
         self.assertEqual(raw['system_cards'], [{'t': 'text', 'head': '消费者刚刚查看了商品69312675350576'}])
