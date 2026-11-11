@@ -431,7 +431,7 @@ class ReceptionShopManagerUI(QFrame):
         toolbar.addWidget(self._shop_name_label)
         self.search_edit = QLineEdit()
         self.search_edit.setMinimumSize(120, 32)
-        self.search_edit.setPlaceholderText("搜索店铺名称、平台或本地 ID")
+        self.search_edit.setPlaceholderText("搜索店铺")
         self.search_edit.setMaxLength(256)
         self.search_edit.textChanged.connect(self.refresh_sessions)
         toolbar.addWidget(self.search_edit, 1)
