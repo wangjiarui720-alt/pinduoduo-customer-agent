@@ -137,8 +137,11 @@ const businessLatest=(conversation,group,conv)=>{
  const n=data.length,skipped=[];let index=n-1;
  while(index>=0&&notice(own(data,String(index))))skipped.push([index,own(data,String(index--))]);
  // The list preview may point to an earlier notification in the same tail.
- // It must occur exactly once inside the fully verified ignored suffix.
- if(skipped.filter(([,m])=>m===last.model).length!==1)return;
+ // It must occur at least once inside the fully verified ignored suffix;
+ // duplicates (the platform may insert the same notice twice) previously
+ // stranded the whole conversation behind latest_unverified forever. The
+ // stability closure still pins every skipped position to the same model.
+ if(!skipped.some(([,m])=>m===last.model))return;
  const m=own(data,String(index));if(!object(m))return;
  return {model:m,stable:()=>last.stable()&&admin(group)===a&&get(a,'sortedMessages')===item&&
   own(item,'value_')===data&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false&&data.length===n&&

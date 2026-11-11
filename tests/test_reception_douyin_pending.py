@@ -95,6 +95,14 @@ if(mode==='refundResultTail'||mode==='assistWarningCardTail'){
  messages.set('notice',wrap(notice));computed.value_=notice;
  values.get(group).set('sortedMessages',{value_:[message,notice],dependenciesState_:0,isComputing_:false});
 }
+if(mode==='duplicateNoticeTail'){
+ // 2026-11-11 实测：平台可能把同一张通知模型插入两次，恰好一次的校验
+ // 曾让整条会话永远 latest_unverified（永不成为候选）。
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'[用户正在浏览订单卡片]',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ values.get(group).set('sortedMessages',{value_:[message,notice,notice],dependenciesState_:0,isComputing_:false});
+}
 if(mode==='noRoleTextTail'){
  // 平台文本可能完全缺 sender_role（如“服务态度预警”）：买家恒为 role-1、
  // 客服恒为 role-2，缺角色即平台文本，内容头允许进巡查行。
@@ -246,6 +254,14 @@ class PendingReaderTests(unittest.TestCase):
         self.assertEqual(raw["candidates"], [])
         self.assertEqual(raw["watchdog"], [{"c": "conv-one", "r": "", "t": "1000",
                                             "h": "本会话涉及服务态度问题，请及时回"}])
+
+    def test_duplicated_notice_model_no_longer_strands_the_conversation(self):
+        """平台把同一张通知模型插入尾部两次时，“恰好一次”校验曾让会话
+        永远 latest_unverified。改为至少一次+逐位置稳定性复核。"""
+        raw = self.read("duplicateNoticeTail")
+        self.assertEqual(len(raw["candidates"]), 1)
+        self.assertEqual(raw["candidates"][0]["message_id"], "message-one")
+        self.assertEqual(raw["skipped"]["latest_unverified"], 0)
 
     def test_direction_buyer_text_fake_and_shop_are_all_required(self):
         for mode in ("buyer", "outbound", "fake", "media", "wrongShop", "bothMissing", "bizAccessor"):
