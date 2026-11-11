@@ -127,7 +127,17 @@ const msgKey=m=>{if(!object(m))return '';const c=field(m,'conversationId'),s=fie
 const businessLatest=(conversation,group,conv)=>{
  blFail='';
  const last=latest(conversation);if(!last){blFail='preview';return;}
- const notice=m=>field(m,'conversationId')===conv&&id(field(m,'serverId'))&&field(m,'isFakeMessage')===false&&knownNotice(m);
+ // 无角色（''/null/undefined）纯文本是平台事件文本（如"服务态度预警"，
+ // 实测曾把会话封在 message_unverified 里数小时）：记入 system_cards
+ // （头 16 字，平台文案同纪律）并在走查中跳过。买家恒 role-1、客服恒
+ // role-2，缺角色即平台文本。
+ const notice=m=>{
+  if(field(m,'conversationId')!==conv||!id(field(m,'serverId'))||field(m,'isFakeMessage')!==false)return false;
+  if(knownNotice(m))return true;
+  const ext=field(m,'ext')||{},role=own(ext,'sender_role'),content=field(m,'content');
+  if((role==null||role==='')&&field(m,'type')===1000&&typeof content==='string'&&content){
+   systemCard(ext,content);return true;}
+  return false;};
  if(!notice(last.model)){
   const a=admin(group);
   if(a&&has(a,'sortedMessages')){

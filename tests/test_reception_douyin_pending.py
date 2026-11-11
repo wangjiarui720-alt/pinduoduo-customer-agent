@@ -268,13 +268,15 @@ class PendingReaderTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(self.read(mode)["stuck"], [])
 
-    def test_roleless_platform_text_tail_is_recorded_with_head(self):
-        """缺 sender_role 的平台文本（如“服务态度预警”）曾让整条会话静默
-        跳过；巡查行必须带内容头（平台文案），否则无从加白名单。"""
+    def test_roleless_platform_text_tail_is_skipped_and_recorded(self):
+        """缺 sender_role 的平台文本（如“服务态度预警”）曾把整条会话封在
+        message_unverified 里数小时：现在走查跳过它并留痕（头 16 字），
+        下方的买家消息重新成为候选。"""
         raw = self.read("noRoleTextTail")
-        self.assertEqual(raw["candidates"], [])
-        self.assertEqual(raw["watchdog"], [{"c": "conv-one", "r": "", "t": "1000",
-                                            "h": "本会话涉及服务态度问题，请及时回"}])
+        self.assertEqual(len(raw["candidates"]), 1)
+        self.assertEqual(raw["candidates"][0]["message_id"], "message-one")
+        self.assertEqual(raw["skipped"]["message_unverified"], 0)
+        self.assertEqual(raw["system_cards"], [{"t": "text", "head": "本会话涉及服务态度问题，请及时回复以避免进一步升"}])
 
     def test_duplicated_notice_model_no_longer_strands_the_conversation(self):
         """平台把同一张通知模型插入尾部两次时，“恰好一次”校验曾让会话
