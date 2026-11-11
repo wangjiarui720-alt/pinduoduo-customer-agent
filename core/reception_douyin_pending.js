@@ -2,11 +2,11 @@
 (function(cfg,readAccount){
 "use strict";
 const out={schema_version:1,platform:'douyin',source:'official_pending_reply_snapshot',readonly:true,
- can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],next_cursor:0,scanned_count:0,total_count:0,
+ can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],next_cursor:0,scanned_count:0,total_count:0,
  skipped:{inactive:0,conversation_unverified:0,latest_unverified:0,not_buyer:0,system_tail_unverified:0,unsupported_type:0,message_unverified:0,history_unverified:0,history_limit:0,message_ambiguous:0}};
 const L={ops:300000,cacheEntries:1000000,messages:16384,perGroup:4096,candidates:32,symbols:8};
 const extended=cfg!==null&&typeof cfg==='object'&&cfg.diagnosticsVersion===1;
-const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,...legacy}=out;
+const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,...legacy}=out;
  legacy.diagnostics=out.diagnostics.filter(code=>['PENDING_ACCOUNT_UNVERIFIED','PENDING_CACHE_NOT_READY',
   'PENDING_LATEST_UNVERIFIED','PENDING_BATCH_LIMIT','PENDING_BUDGET_EXCEEDED','PENDING_STATE_CHANGED'].includes(code));return legacy;};
 const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
@@ -30,6 +30,17 @@ const systemCard=(ext,content)=>{
  else row={t:'text',head:typeof content==='string'?content.slice(0,24):''};
  const key=JSON.stringify(row);
  if(!out.system_cards.some(c=>JSON.stringify(c)===key))out.system_cards.push(row);};
+// 超时未回复巡查：买家消息确实存在、平台也计入回复率，但本扫描器无法
+// 作为候选的会话（图片/未核验消息/平台卡封尾）。只记录消息形态
+// （角色/类型；内容头仅限 role-4 平台文案，与 systemCard 同纪律——
+// 买家内容一个字都不出页面）。同一会话只记一次。
+const watch=(conv,message)=>{
+ if(!extended||out.watchdog.length>=8)return;step();
+ const ext=field(message,'ext')||{},role=own(ext,'sender_role'),content=field(message,'content');
+ const row={c:typeof conv==='string'?conv.slice(0,12):'',
+  r:String(role||'').slice(0,4),t:String(field(message,'type')??'').slice(0,8),
+  h:role==='4'&&typeof content==='string'?content.slice(0,16):''};
+ if(!out.watchdog.some(w=>w.c===row.c))out.watchdog.push(row);};
 const object=o=>o!==null&&typeof o==='object',step=()=>{if(++operations>L.ops)throw HALT;};
 const rawDesc=(o,k)=>{step();return object(o)?Object.getOwnPropertyDescriptor(o,k):undefined;};
 const desc=(o,k)=>{const d=rawDesc(o,k);return d&&Object.hasOwn(d,'value')?d:undefined;};
@@ -164,9 +175,9 @@ try{
   const message=last.model,server=field(message,'serverId'),client=field(message,'id'),conversationId=field(message,'conversationId'),
    content=field(message,'content'),ext=field(message,'ext');
   if(own(ext,'sender_role')==='2'){skip('not_buyer');continue;}
-  if(own(ext,'sender_role')==='4'){systemCard(ext,content);skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
-  if(own(ext,'sender_role')!=='1'){skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
-  if(field(message,'type')!==1000||content==='【卡片消息】'){skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
+  if(own(ext,'sender_role')==='4'){systemCard(ext,content);watch(conv,message);skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
+  if(own(ext,'sender_role')!=='1'){watch(conv,message);skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
+  if(field(message,'type')!==1000||content==='【卡片消息】'){watch(conv,message);skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
   if(!id(server)||!id(client)||conversationId!==conv||field(message,'isFakeMessage')!==false||
    !buyerMatches(message,ext,buyer)||typeof content!=='string'||!content.trim()||content.length>8000||
    own(ext,'shop_id')!==cfg.shopId){skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}

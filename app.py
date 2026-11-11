@@ -223,6 +223,15 @@ def main(*, store_runtime_factory=None):
     except Exception as e:
         logger.warning(f"案例池巡检启动失败: {e}")
 
+    # 超时未回复巡查（daemon 线程，每 3 分钟读车队状态，把平台计入回复率
+    # 但扫描器无法候选的会话快照落盘，保证始终可见、可追溯）
+    try:
+        from core.reception_watchdog import start_watchdog
+        if start_watchdog():
+            logger.info("超时未回复巡查已启动（每 3 分钟）")
+    except Exception as e:
+        logger.warning(f"超时未回复巡查启动失败: {e}")
+
     # 运行 Qt 事件循环
     sys.exit(app.exec())
 

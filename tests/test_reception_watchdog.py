@@ -1,0 +1,82 @@
+"""超时未回复巡查：fleet 快照→落盘行 与 watchdog 行校验。"""
+import json
+import sys
+import unittest
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from core.reception_watchdog import sweep_once
+from ui.reception_pending import _watchdog_ok
+
+
+def fleet_json(stores):
+    return json.dumps({"host_state": "running", "stores": stores}, ensure_ascii=False)
+
+
+def douyin_store(alias, pending):
+    return {"alias": alias, "platform": "douyin",
+            "runtime": {"phase": "RUNNING", "pending_replies": pending}}
+
+
+class WatchdogSweepTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.fleet = Path(self._tmp.name) / "fleet.json"
+        self.out = Path(self._tmp.name) / "watchdog.jsonl"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_writes_rows_only_for_stores_with_pending_work(self):
+        self.fleet.write_text(fleet_json([
+            douyin_store("shop-1", {"phase": "PARTIAL", "candidate_count": 1, "queued_total": 0,
+                "system_tail_unverified": 0, "watchdog": [{"c": "conv123", "r": "1", "t": "1000", "h": "什么时候发货"}]}),
+            douyin_store("shop-6", {"phase": "READY", "candidate_count": 0, "queued_total": 0,
+                "system_tail_unverified": 0, "watchdog": []}),
+            {"alias": "shop-2", "platform": "pinduoduo", "runtime": {"pending_replies": {"candidate_count": 5}}},
+        ]), encoding="utf-8")
+        written = sweep_once(self.fleet, self.out, now=1794400000.0)
+        self.assertEqual(written, 1)  # 只有 shop-1 有关注点；pdd 不入巡查
+        row = json.loads(self.out.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(row["alias"], "shop-1")
+        self.assertEqual(row["candidates"], 1)
+        self.assertEqual(row["watchdog"][0]["h"], "什么时候发货")
+
+    def test_silent_when_nothing_pending(self):
+        self.fleet.write_text(fleet_json([
+            douyin_store("shop-1", {"phase": "READY", "candidate_count": 0, "queued_total": 0,
+                "system_tail_unverified": 0, "watchdog": []}),
+        ]), encoding="utf-8")
+        self.assertEqual(sweep_once(self.fleet, self.out, now=1794400000.0), 0)
+        self.assertFalse(self.out.exists())
+
+    def test_missing_fleet_file_is_quiet(self):
+        self.assertEqual(sweep_once(Path(self._tmp.name) / "nope.json", self.out), 0)
+
+    def test_appends_across_sweeps(self):
+        self.fleet.write_text(fleet_json([
+            douyin_store("shop-3", {"phase": "PARTIAL", "candidate_count": 2, "queued_total": 1,
+                "system_tail_unverified": 2, "watchdog": []})]), encoding="utf-8")
+        sweep_once(self.fleet, self.out, now=1.0)
+        sweep_once(self.fleet, self.out, now=181.0)
+        self.assertEqual(len(self.out.read_text(encoding="utf-8").splitlines()), 2)
+
+
+class WatchdogRowValidationTests(unittest.TestCase):
+    def test_accepts_bounded_shape_rows(self):
+        self.assertTrue(_watchdog_ok([{"c": "conv12345678901", "r": "1", "t": "1000", "h": "什么时候发货"}]))
+        self.assertTrue(_watchdog_ok([]))
+
+    def test_rejects_oversized_or_foreign_shapes(self):
+        self.assertFalse(_watchdog_ok([{"c": "c" * 17, "r": "1", "t": "1000", "h": "h"}]))  # 会话前缀过长
+        self.assertFalse(_watchdog_ok([{"c": "c", "r": "1", "t": "1000", "h": "字" * 25}]))  # 内容头过长
+        self.assertFalse(_watchdog_ok([{"c": "c", "r": "1", "t": "1000"}]))  # 缺键
+        self.assertFalse(_watchdog_ok([{"c": "c", "r": "1", "t": "1000", "h": "h", "x": 1}]))  # 多键
+        self.assertFalse(_watchdog_ok([{"c": 1, "r": "1", "t": "1000", "h": "h"}]))  # 非字符串
+        self.assertFalse(_watchdog_ok([{"c": "c", "r": "1", "t": "1000", "h": "h"}] * 9))  # 超上限
+
+
+if __name__ == "__main__":
+    unittest.main()
