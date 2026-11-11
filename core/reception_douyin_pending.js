@@ -119,6 +119,10 @@ const latest=model=>{const a=admin(model);if(!a||!has(a,'lastMessage'))return;
  return {a,item,model:v.value,stable:()=>admin(model)===a&&get(a,'lastMessage')===item&&
   own(item,'value_')===v.value&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false};};
 let blFail='';
+// 对象身份在水合/重取后会更换实例（实测 'anchor' 卡死 5 小时的根因）：
+// 预览锚点与数组元素一律按 会话ID+服务端ID 匹配，不按 === 。
+const msgKey=m=>{if(!object(m))return '';const c=field(m,'conversationId'),s=field(m,'serverId');
+ return typeof c==='string'&&typeof s==='string'?c+'\u0000'+s:'';};
 const businessLatest=(conversation,group,conv)=>{
  blFail='';
  const last=latest(conversation);if(!last){blFail='preview';return;}
@@ -127,8 +131,9 @@ const businessLatest=(conversation,group,conv)=>{
   const a=admin(group);
   if(a&&has(a,'sortedMessages')){
    const item=get(a,'sortedMessages'),data=own(item,'value_');
+   const anchorKey=msgKey(last.model);
    if(own(item,'dependenciesState_')!==0||own(item,'isComputing_')!==false||
-    !Array.isArray(data)||!data.length||own(data,String(data.length-1))!==last.model){blFail='tail';return;}
+    !Array.isArray(data)||!data.length||!anchorKey||msgKey(own(data,String(data.length-1)))!==anchorKey){blFail='tail';return;}
   }
   return last;
  }
@@ -144,7 +149,8 @@ const businessLatest=(conversation,group,conv)=>{
  // duplicates (the platform may insert the same notice twice) previously
  // stranded the whole conversation behind latest_unverified forever. The
  // stability closure still pins every skipped position to the same model.
- if(!skipped.some(([,m])=>m===last.model)){blFail='anchor';return;}
+ const anchorKey=msgKey(last.model);
+if(!anchorKey||!skipped.some(([,m])=>msgKey(m)===anchorKey)){blFail='anchor';return;}
  const m=own(data,String(index));if(!object(m)){blFail='walk';return;}
  return {model:m,stable:()=>last.stable()&&admin(group)===a&&get(a,'sortedMessages')===item&&
   own(item,'value_')===data&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false&&data.length===n&&

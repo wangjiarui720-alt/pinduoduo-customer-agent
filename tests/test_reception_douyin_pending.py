@@ -95,6 +95,16 @@ if(mode==='refundResultTail'||mode==='assistWarningCardTail'){
  messages.set('notice',wrap(notice));computed.value_=notice;
  values.get(group).set('sortedMessages',{value_:[message,notice],dependenciesState_:0,isComputing_:false});
 }
+if(mode==='rehydratedAnchorTail'){
+ // 2026-11-11 实测（'anchor' 卡死 5 小时）：页面重水合后同一消息在
+ // 数组里是另一实例，对象身份比较永远失败。须按 会话ID+服务端ID 匹配。
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'[用户正在浏览订单卡片]',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ const twin=model({id:'notice-client-2',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'[用户正在浏览订单卡片]',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ values.get(group).set('sortedMessages',{value_:[message,twin],dependenciesState_:0,isComputing_:false});
+}
 if(mode==='duplicateNoticeTail'){
  // 2026-11-11 实测：平台可能把同一张通知模型插入两次，恰好一次的校验
  // 曾让整条会话永远 latest_unverified（永不成为候选）。
@@ -262,6 +272,19 @@ class PendingReaderTests(unittest.TestCase):
         self.assertEqual(len(raw["candidates"]), 1)
         self.assertEqual(raw["candidates"][0]["message_id"], "message-one")
         self.assertEqual(raw["skipped"]["latest_unverified"], 0)
+
+    def test_rehydrated_anchor_instance_is_matched_by_message_identity(self):
+        """'anchor' 卡死 5 小时的根因：页面重水合后数组里是另一实例，
+        对象身份 === 永远失败。预览锚点须按 会话ID+服务端ID 匹配。"""
+        raw = self.read("rehydratedAnchorTail")
+        self.assertEqual(len(raw["candidates"]), 1)
+        self.assertEqual(raw["candidates"][0]["message_id"], "message-one")
+        self.assertEqual(raw["skipped"]["latest_unverified"], 0)
+
+    def test_walk_failure_reason_codes_reach_the_watchdog(self):
+        raw = self.read("noRoleTextTail")
+        # 该夹具落在 message_unverified（有角色检查），不产生 walk 行。
+        self.assertTrue(all(row["r"] != "walk" for row in raw["watchdog"]))
 
     def test_direction_buyer_text_fake_and_shop_are_all_required(self):
         for mode in ("buyer", "outbound", "fake", "media", "wrongShop", "bothMissing", "bizAccessor"):
