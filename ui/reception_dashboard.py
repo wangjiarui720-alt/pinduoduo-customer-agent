@@ -191,6 +191,26 @@ class _LineChart(QFrame):
         self._points = list(points)
         self.update()
 
+    def mouseMoveEvent(self, event):
+        """悬停数据点时以 tooltip 显示该小时的时间与候选数。"""
+        if len(self._points) < 2:
+            self.setToolTip("")
+            super().mouseMoveEvent(event)
+            return
+        area = QRectF(16, 44, max(self.width() - 32, 10), max(self.height() - 76, 10))
+        pos = event.position()
+        if not area.contains(pos):
+            self.setToolTip("")
+            super().mouseMoveEvent(event)
+            return
+        n = len(self._points)
+        step_x = area.width() / (n - 1)
+        idx = round((pos.x() - area.left()) / step_x)
+        idx = max(0, min(n - 1, idx))
+        label, value = self._points[idx]
+        self.setToolTip("%s\n待回复候选 %s 条" % (label, value))
+        super().mouseMoveEvent(event)
+
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -248,10 +268,47 @@ class _LineChart(QFrame):
                              Qt.AlignmentFlag.AlignCenter, label)
 
 
+class _RankRow(QFrame):
+    """可点击的峰值排名行：点击发出进入该店接待的信号。"""
+
+    def __init__(self, rank, name, peak, on_click, parent=None):
+        super().__init__(parent)
+        self.setObjectName("dashboardRankRow")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setStyleSheet(
+            "QFrame#dashboardRankRow { background:#F7FAFF; border-radius:6px; }"
+            "QFrame#dashboardRankRow:hover { background:#E9F0FF; }"
+        )
+        row_layout = QHBoxLayout(self)
+        row_layout.setContentsMargins(12, 8, 12, 8)
+        row_layout.setSpacing(10)
+        badge = QLabel(str(rank))
+        badge.setFixedSize(22, 22)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setStyleSheet("background:%s;color:#FFFFFF;border-radius:11px;font-size:12px;font-weight:700;"
+                            % ("#4E6EF2" if rank <= 3 else "#9AA5B1"))
+        row_layout.addWidget(badge)
+        name_label = QLabel(name)
+        name_label.setStyleSheet("font-size:13px;color:#1F2D3D;border:none;font-weight:600;")
+        row_layout.addWidget(name_label, 1)
+        value_label = QLabel("%s 条" % peak)
+        value_label.setStyleSheet("font-size:13px;color:#4E6EF2;border:none;font-weight:700;")
+        row_layout.addWidget(value_label)
+        self._on_click = on_click
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._on_click is not None:
+            self._on_click()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 class ReceptionDashboard(QFrame):
     """数据概览首页：欢迎横幅 + 店铺汇总指标。"""
 
     enter_reception = pyqtSignal()
+    open_shop = pyqtSignal(str)
 
     def __init__(self, native_reception_view, parent=None):
         super().__init__(parent)
@@ -438,6 +495,16 @@ class ReceptionDashboard(QFrame):
         """真实店名 -> 内部别名（shop-N）反向映射。"""
         return {name: alias for alias, name in self._alias_names().items()}
 
+    def _alias_to_session(self):
+        """fleet 内部别名 shop-N -> registry session_id（与 status reporter 同序）。"""
+        try:
+            sessions = sorted(self._reception.registry.list_sessions(),
+                              key=lambda row: (row["created_at"], row["session_id"]))
+        except Exception:  # noqa: BLE001
+            return {}
+        return {f"shop-{i}": session.get("session_id")
+                for i, session in enumerate(sessions, start=1) if session.get("session_id")}
+
     def _refresh_chart_rank(self):
         """刷新待回复趋势折线图与峰值排名（按店铺筛选联动）。"""
         selected = self.shop_filter.currentText()
@@ -464,25 +531,11 @@ class ReceptionDashboard(QFrame):
             empty.setStyleSheet("color:#9AA5B1;border:none;")
             self.rank_rows.addWidget(empty)
             return
+        session_by_alias = self._alias_to_session()
         for rank, (alias, peak) in enumerate(ranking[:8], start=1):
-            row = QFrame()
-            row.setObjectName("dashboardRankRow%d" % rank)
-            row.setStyleSheet("QFrame#dashboardRankRow%d { background:#F7FAFF; border-radius:6px; }" % rank)
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(12, 8, 12, 8)
-            row_layout.setSpacing(10)
-            badge = QLabel(str(rank))
-            badge.setFixedSize(22, 22)
-            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            badge.setStyleSheet("background:%s;color:#FFFFFF;border-radius:11px;font-size:12px;font-weight:700;"
-                                % ("#4E6EF2" if rank <= 3 else "#9AA5B1"))
-            row_layout.addWidget(badge)
-            name = QLabel(names.get(alias, alias))
-            name.setStyleSheet("font-size:13px;color:#1F2D3D;border:none;font-weight:600;")
-            row_layout.addWidget(name, 1)
-            value = QLabel("%s 条" % peak)
-            value.setStyleSheet("font-size:13px;color:#4E6EF2;border:none;font-weight:700;")
-            row_layout.addWidget(value)
+            session_id = session_by_alias.get(alias)
+            on_click = (lambda sid=session_id: self.open_shop.emit(sid)) if session_id else None
+            row = _RankRow(rank, names.get(alias, alias), peak, on_click)
             self.rank_rows.addWidget(row)
 
     def _refresh_shops(self):

@@ -986,6 +986,7 @@ class MainWindow(FluentWindow):
         from ui.reception_dashboard import ReceptionDashboard
         self.reception_dashboard_view = ReceptionDashboard(self.native_reception_view, self)
         self.reception_dashboard_view.enter_reception.connect(lambda: self.switchTo(self.native_reception_view))
+        self.reception_dashboard_view.open_shop.connect(self._open_dashboard_shop)
         from ui.reception_help import ReceptionHelpUI
         self.reception_help_view = ReceptionHelpUI(self)
         self.reception_help_view.return_requested.connect(lambda: self.switchTo(self.native_reception_view))
@@ -1024,6 +1025,13 @@ class MainWindow(FluentWindow):
                 and self.stackedWidget.currentWidget() is self._startup_page
                 and self.native_reception_view is not None):
             self.switchTo(self.native_reception_view)
+
+    def _open_dashboard_shop(self, session_id):
+        """从数据概览排名行点击进入该店客户接待。"""
+        if not session_id or self.native_reception_view is None:
+            return
+        self.switchTo(self.native_reception_view)
+        self.native_reception_view.open_session(session_id)
 
     # 初始化导航栏
     def initNavigation(self):
