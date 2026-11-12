@@ -1128,9 +1128,12 @@ class NativeReceptionUI(QFrame):
         # Keep the original control visible even when the detail is folded.
         # The switch requests reception; the status below reports its result.
         summary_layout.addWidget(self.auto_reply_button)
-        self.reception_pending_notice = QLabel("请核对平台待回复", self.reception_status_summary)
+        self.reception_pending_notice = QLabel("待回复情况以平台页面为准", self.reception_status_summary)
         self.reception_pending_notice.setObjectName("receptionPendingNotice")
         self.reception_pending_notice.setWordWrap(True)
+        # 2026-11-12 用户截图「这里优化一下」：原占位文案「请核对平台待回复」
+        # 语义生硬且默认 10px 黑字突兀；改为 12px 灰的辅助说明，弱于按钮主体。
+        self.reception_pending_notice.setStyleSheet("color:#66758A; font-size:12px; border:none;")
         summary_layout.addWidget(self.reception_pending_notice)
         self.reception_press_warning = QLabel("", self.reception_status_summary)
         self.reception_press_warning.setTextFormat(Qt.TextFormat.PlainText)
