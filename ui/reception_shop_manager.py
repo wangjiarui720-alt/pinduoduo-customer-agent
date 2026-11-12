@@ -11,6 +11,7 @@ from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLayout, QScrollArea,
     QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QComboBox, QCheckBox, QWidget, QMessageBox, QApplication, QSizePolicy, QToolTip,
+    QStyledItemDelegate, QStyleOptionViewItem, QStyle,
 )
 from ui.reception_visual import ReceptionSwitch
 
@@ -225,6 +226,32 @@ def _reception_status_proof(state):
             return None
         result.append(value)
     return tuple(result)
+
+
+class _WidgetCellDelegate(QStyledItemDelegate):
+    """有内嵌控件的单元格不再绘制 item 文本。
+
+    行选中时 Qt 用 HighlightedText 调色板色绘制 item 文本并忽略
+    透明前景（setForeground(QColor(transparent)) 只对非选中态生效），
+    导致底层数据文本以蓝色透出、与上层内嵌控件文字重叠。这里沿用
+    Knowledge_ui 委托的模式：控件存在的单元格置空 opt.text 后交给
+    基类绘制（保留选中背景与焦点框）。
+    """
+
+    def __init__(self, table, parent=None):
+        super().__init__(parent)
+        self._table = table
+
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        if self._table.cellWidget(index.row(), index.column()) is not None:
+            opt.text = ''
+            opt.icon = QIcon()
+        # 手动 drawControl：QStyledItemDelegate.paint 会重新 initStyleOption
+        # 从而覆盖 opt.text，必须绕过它才能隐藏底层数据文本。
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
 
 
 class _ElidingLabel(QLabel):
@@ -476,6 +503,10 @@ class ReceptionShopManagerUI(QFrame):
         self.table = QTableWidget(0, 8)
         self.table.setIconSize(QSize(20, 20))
         self.table.setShowGrid(False)
+        # 修复（2026-11-12 用户截图）：选中行文字重叠。行选中时 Qt 用
+        # HighlightedText 重绘 item 文本并忽略透明前景，数据文本透出到
+        # 内嵌控件之下；委托让有控件的单元格不再绘制 item 文本。
+        self.table.setItemDelegate(_WidgetCellDelegate(self.table, self.table))
         # OneDesk 卡片式行列表：圆角容器 + 行间分隔线（核查自 OneDesk
         # ShopManageControl 的 BAML：列表区 CornerRadius=8，每行底部 1px 分隔）。
         self.table.setStyleSheet("""
