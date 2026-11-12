@@ -2,11 +2,11 @@
 (function(cfg,readAccount){
 "use strict";
 const out={schema_version:1,platform:'douyin',source:'official_pending_reply_snapshot',readonly:true,
- can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],next_cursor:0,scanned_count:0,total_count:0,
+ can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],card_replies:[],next_cursor:0,scanned_count:0,total_count:0,
  skipped:{inactive:0,conversation_unverified:0,latest_unverified:0,not_buyer:0,system_tail_unverified:0,unsupported_type:0,message_unverified:0,history_unverified:0,history_limit:0,message_ambiguous:0}};
 const L={ops:300000,cacheEntries:1000000,messages:16384,perGroup:4096,candidates:32,symbols:8};
 const extended=cfg!==null&&typeof cfg==='object'&&cfg.diagnosticsVersion===1;
-const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,stuck,...legacy}=out;
+const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,stuck,card_replies,...legacy}=out;
  legacy.diagnostics=out.diagnostics.filter(code=>['PENDING_ACCOUNT_UNVERIFIED','PENDING_CACHE_NOT_READY',
   'PENDING_LATEST_UNVERIFIED','PENDING_BATCH_LIMIT','PENDING_BUDGET_EXCEEDED','PENDING_STATE_CHANGED'].includes(code));return legacy;};
 const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
@@ -224,7 +224,15 @@ try{
   const message=last.model,server=field(message,'serverId'),client=field(message,'id'),conversationId=field(message,'conversationId'),
    content=field(message,'content'),ext=field(message,'ext');
   if(own(ext,'sender_role')==='2'){skip('not_buyer');continue;}
-  if(own(ext,'sender_role')==='4'){systemCard(ext,content);watch(conv,message);skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
+  if(own(ext,'sender_role')==='4'){
+   // 系统卡尾会话：飞鸽把「平台卡结尾」也计入回复率考核，但扫描器不能把
+   // 系统卡当候选（AI 无法生成有意义回复）。输出会话级收尾候选，交给上层
+   // 用轻量收尾语兜底——保证每个会话的最后一条是客服发出。同一会话只记一次。
+   systemCard(ext,content);watch(conv,message);
+   if(extended&&out.card_replies.length<8){
+    const row={conversation_id:conv,buyer_id:buyer,message_id:id(server)?server:''};
+    if(!out.card_replies.some(r=>r.conversation_id===conv))out.card_replies.push(row);}
+   skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
   if(own(ext,'sender_role')!=='1'){watch(conv,message);skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
   if(field(message,'type')!==1000||content==='【卡片消息】'){watch(conv,message);skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
   if(!id(server)||!id(client)||conversationId!==conv||field(message,'isFakeMessage')!==false||

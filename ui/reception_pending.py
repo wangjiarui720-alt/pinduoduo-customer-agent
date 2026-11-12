@@ -20,7 +20,7 @@ from core.reception_store_dispatch import StorePendingCandidate, StoreMessageRef
 SOURCE = Path(__file__).resolve().parents[1] / "core/reception_douyin_pending.js"
 _RESULT = frozenset({"schema_version", "platform", "source", "readonly", "can_send", "status",
                      "account_verified", "document_matches", "candidates", "diagnostics", "system_cards",
-                     "watchdog", "stuck", "next_cursor", "scanned_count", "total_count", "skipped"})
+                     "watchdog", "stuck", "card_replies", "next_cursor", "scanned_count", "total_count", "skipped"})
 _REF = frozenset({"shop_id", "buyer_id", "conversation_id", "message_id"})
 _READ_DIAGNOSTICS = frozenset({"PENDING_LATEST_UNVERIFIED", "PENDING_CONVERSATION_UNVERIFIED",
     "PENDING_UNSUPPORTED_TYPE", "PENDING_MESSAGE_UNVERIFIED", "PENDING_HISTORY_UNVERIFIED",
@@ -82,6 +82,21 @@ def _stuck_ok(rows):
         if type(row["c"]) is not str or not row["c"] or len(row["c"]) > 16:
             return False
         if row["s"] not in {"closed", "chatting"}:
+            return False
+    return True
+
+
+def _card_replies_ok(rows):
+    """系统卡尾收尾候选：会话级身份（会话/买家 id 恒合法），message_id 取
+    系统卡 serverId（缺省为空串）。只做身份与形态校验，不承载客户内容。"""
+    if type(rows) is not list or len(rows) > 8:
+        return False
+    for row in rows:
+        if type(row) is not dict or set(row) != {"conversation_id", "buyer_id", "message_id"}:
+            return False
+        if (not _identifier(row["conversation_id"]) or not _identifier(row["buyer_id"])
+                or type(row["message_id"]) is not str
+                or (row["message_id"] and not _identifier(row["message_id"]))):
             return False
     return True
 
@@ -169,7 +184,8 @@ class PendingReplyScanner:
     def metadata(self, sid):
         return copy.deepcopy(self._metadata.get(sid, {"phase": "OFF", "candidate_count": 0, "queued_total": 0,
             "read_count": 0, "blocked_count": 0, "last_blocked_count": None, "scanned_count": 0, "can_send": False,
-            "diagnostics": [], "skipped": {}, "system_cards": [], "watchdog": [], "stuck": [], "total_count": 0}))
+            "diagnostics": [], "skipped": {}, "system_cards": [], "watchdog": [], "stuck": [],
+            "card_replies": [], "total_count": 0}))
 
     def _state(self, sid, phase, **fields):
         if self._disposed:
@@ -348,7 +364,8 @@ class PendingReplyScanner:
                 or any(type(code) is not str or code not in _READ_DIAGNOSTICS for code in raw["diagnostics"])
                 or not _system_cards_ok(raw["system_cards"])
                 or not _watchdog_ok(raw["watchdog"])
-                or not _stuck_ok(raw["stuck"])):
+                or not _stuck_ok(raw["stuck"])
+                or not _card_replies_ok(raw["card_replies"])):
             codes = raw.get("diagnostics") if type(raw) is dict else None
             codes = ([code for code in codes[:len(PENDING_DIAGNOSTICS)]
                       if type(code) is str and code in PENDING_DIAGNOSTICS] if type(codes) is list else [])
@@ -397,7 +414,7 @@ class PendingReplyScanner:
         self._state(sid, "PARTIAL" if incomplete else "READY", candidate_count=len(refs), scanned_count=raw["scanned_count"],
                     total_count=raw["total_count"], skipped=dict(raw["skipped"]), diagnostics=list(raw["diagnostics"]),
                     system_cards=list(raw["system_cards"]), watchdog=list(raw["watchdog"]),
-                    stuck=list(raw["stuck"]),
+                    stuck=list(raw["stuck"]), card_replies=list(raw["card_replies"]),
                     queued_total=state["queued_total"] + queued,
                     blocked_count=state["blocked_count"] + blocked, last_blocked_count=blocked, read_count=state["read_count"] + 1)
 
