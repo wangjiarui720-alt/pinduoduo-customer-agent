@@ -286,8 +286,9 @@ class VutideTitleBar(FluentTitleBar):
         user_avatar = MemberAvatar(user_widget)
         self._user_avatar = user_avatar
         user_avatar.setAccessibleName("会员头像")
-        # 本地模式下点击头像弹出内置头像选择器（2026-11-12 用户需求：内置一批可改头像）。
-        user_avatar.clicked.connect(self._pick_avatar)
+        # 点击头像弹出账号菜单面板（2026-11-12 用户截图「账号改到这里」）：
+        # 面板内含头像（可点换内置头像）、账号/到期、套餐配额、充值/切换/退出。
+        user_avatar.clicked.connect(self._open_account_menu)
         self._custom_avatar = self._load_custom_avatar()
         self._apply_local_avatar()
         # Quota ring badge (membership): remaining daily quota as a
@@ -521,8 +522,24 @@ class VutideTitleBar(FluentTitleBar):
         avatar.set_placeholder("客")
         avatar.setToolTip("点击更换客服头像")
 
-    def _pick_avatar(self):
-        """点击头像：弹出内置头像选择器，选完即生效并持久化。"""
+    def _open_account_menu(self):
+        """点击头像：弹出账号菜单面板（头像/套餐/充值/切换/退出）。"""
+        from ui.account_menu import AccountMenu
+        menu = AccountMenu(
+            parent=self,
+            on_change_avatar=self._change_avatar,
+            on_switch_account=self._switch_account)
+        menu.identity_changed.connect(self._refresh_identity_display)
+        # 弹在头像正下方（标题栏内）。
+        avatar = getattr(self, "_user_avatar", None)
+        if avatar is not None:
+            pos = avatar.mapToGlobal(avatar.rect().bottomLeft())
+            menu.adjustSize()
+            menu.move(pos.x() - 10, pos.y() + 8)
+        menu.exec()
+
+    def _change_avatar(self):
+        """弹出内置头像选择器（账号菜单头像触发），选完即生效并持久化。"""
         from PyQt6.QtWidgets import QDialog
         from ui.avatar_picker import AvatarPicker
         picker = AvatarPicker(current_name=getattr(self, "_custom_avatar", None), parent=self)
@@ -530,6 +547,40 @@ class VutideTitleBar(FluentTitleBar):
             self._custom_avatar = picker.result_name()
             self._save_custom_avatar(self._custom_avatar)
             self._apply_local_avatar()
+
+    def _switch_account(self):
+        """退出当前会话并重新弹出登录对话框（切换账号）。"""
+        try:
+            from core.quota_client import quota_client
+            quota_client().logout()
+        except Exception:
+            pass
+        try:
+            from ui.membership_login import ensure_membership_login
+            ensure_membership_login(self)
+        except Exception:
+            pass
+        self._refresh_identity_display()
+
+    def _refresh_identity_display(self):
+        """按当前登录态刷新顶栏身份（会员/本地）与配额环。"""
+        try:
+            from core.quota_client import quota_client
+            client = quota_client()
+            info = client.profile_info() or {}
+            if client.logged_in():
+                self.set_member_profile(
+                    phone=client.phone(), plan=info.get("plan", ""),
+                    expires_at=info.get("expires_at", 0),
+                    expires_text="", cached=bool(info.get("cached")))
+                self.set_quota_usage(info.get("used_today"), info.get("daily_limit"),
+                                     plan=info.get("plan", ""))
+            else:
+                self.set_member_profile()
+                self.set_quota_usage(0, None)
+        except Exception:
+            self.set_member_profile()
+            self.set_quota_usage(0, None)
 
     @staticmethod
     def _membership_expiry_text(expires_at):
