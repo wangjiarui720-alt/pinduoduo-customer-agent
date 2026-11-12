@@ -799,17 +799,23 @@ class StoreDispatchScheduler:
             return "SCOPE_CHANGED"
         if proof.manual is not False or proof.composer_empty is not True or proof.attachments_present is not False:
             return "MANUAL_INTERVENTION"
+        # 系统卡收尾候选（kind='card'）聚焦的是「尾部是系统卡」的会话：快照的
+        # at_latest/is_unreplied 天然为 False（尾部不是买家消息、买家消息已回复），
+        # 这是预期状态而非「候选已变化」。故只按聚焦锚点 message 是否变化判定；
+        # 尾部是否确为系统卡由 controller 层 _snapshot 兜底校验。
+        card = request.event.kind == "card"
         if (proof.association_verified is True
                 and proof.page_ready is True and proof.observation_complete is True
                 and _target(proof.message) == _target(request.event.message)
                 and self._fresh(proof.observed_at, self.max_focus_age)
                 and proof.observed_at >= request.event.observed_at
-                and (proof.message != request.event.message or proof.is_unreplied is False
-                     or request.event.pending_reply_verified is True and proof.at_latest is False)):
+                and (proof.message != request.event.message
+                     or (not card and proof.is_unreplied is False)
+                     or (not card and request.event.pending_reply_verified is True and proof.at_latest is False))):
             return "PENDING_CANDIDATE_CHANGED" if request.event.pending_reply_verified is True else "FOCUS_SUPERSEDED"
         if (proof.association_verified is not True
                 or proof.page_ready is not True or proof.observation_complete is not True
-                or proof.at_latest is not True or proof.is_unreplied is not True):
+                or (not card and (proof.at_latest is not True or proof.is_unreplied is not True))):
             return "FOCUS_CHANGED"
         if (not self._fresh(proof.observed_at, self.max_focus_age)
                 or proof.observed_at < request.event.observed_at):

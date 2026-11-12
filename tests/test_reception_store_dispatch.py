@@ -336,6 +336,30 @@ class ReceptionStoreDispatchTests(unittest.TestCase):
             observation_complete=True, kind="card")
         self.assertEqual(self.flow.observe_pending(card).status, "QUEUED")
 
+    def test_card_focus_accepts_system_tail_proof_but_plain_reply_still_rejects(self):
+        """收尾候选聚焦的系统卡尾快照 at_latest/is_unreplied 天然为 False，聚焦
+        必须接受；普通候选仍要求 at_latest/is_unreplied 为 True（不放宽）。"""
+        self.ready()
+        card = StorePendingCandidate(self.scope, 1, self.message("new-a"), self.now,
+            source="verified_official_pending_snapshot", account_verified=True,
+            message_identity_verified=True, association_verified=True, direction_verified=True,
+            generation_verified=True, latest_incoming_verified=True, pending_reply_verified=True,
+            observation_complete=True, kind="card")
+        self.assertEqual(self.flow.observe_pending(card).status, "QUEUED")
+        request = self.flow.next_target(self.scope, 1)
+        self.assertIsNotNone(request)
+        ticket = self.flow.focus_complete(request, self.proof(request, at_latest=False, is_unreplied=False))
+        self.assertIsNotNone(ticket)
+
+    def test_plain_reply_focus_still_rejects_system_tail_proof(self):
+        """普通候选的聚焦 proof 若 at_latest/is_unreplied 为 False（系统卡尾特征），
+        仍必须被拒绝，避免把系统卡尾误当普通回复聚焦。"""
+        self.ready()
+        self.assertEqual(self.flow.observe(self.event("new-a")).status, "QUEUED")
+        request = self.flow.next_target(self.scope, 1)
+        self.assertIsNotNone(request)
+        self.assertIsNone(self.flow.focus_complete(request, self.proof(request, at_latest=False, is_unreplied=False)))
+
     def test_default_off_and_complete_cohort_required_cache_sweep_is_not_baseline(self):
         self.assertEqual(self.flow.observe(self.event()).status, "OFF")
         self.assertEqual(self.flow.arm(self.scope, 1).status, "BASELINE_PENDING")
