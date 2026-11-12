@@ -1711,6 +1711,9 @@ class NativeReceptionUI(QFrame):
                 if self._identity_pending.get(sid) is not token:
                     return
                 self._identity_pending.pop(sid, None)
+                # 探针回调里只有店铺状态真正变化才重建列表，避免每 15 秒
+                # 一次的全量重建与用户切店产生 selection 竞争（抖音店回弹）。
+                state_before = (self.account_states.get(sid), self.page_states.get(sid))
                 try:
                     if not current():
                         return
@@ -1725,7 +1728,8 @@ class NativeReceptionUI(QFrame):
                             self._probe_identity_unverified(sid)
                         if self.cache_observer:
                             self.cache_observer.invalidate(sid)
-                        self.refresh_sessions()
+                        if (self.account_states.get(sid), self.page_states.get(sid)) != state_before:
+                            self.refresh_sessions()
                         return
                     stored = self.registry.get(sid)
                     if (type(stored) is not dict or stored.get("identity_verified") is not session.get("identity_verified")
@@ -1734,7 +1738,8 @@ class NativeReceptionUI(QFrame):
                         self._probe_identity_unverified(sid)
                         if self.cache_observer:
                             self.cache_observer.invalidate(sid)
-                        self.refresh_sessions()
+                        if (self.account_states.get(sid), self.page_states.get(sid)) != state_before:
+                            self.refresh_sessions()
                         return
                     identity = normalize_account_identity(raw, session["platform"])
                     try:
@@ -1821,18 +1826,21 @@ class NativeReceptionUI(QFrame):
                             self._restore_auto_controls()
                         else:
                             self.status.setText("当前平台账号状态待核验，请以原生接待页为准")
-                    self.refresh_sessions()
+                    if (self.account_states.get(sid), self.page_states.get(sid)) != state_before:
+                        self.refresh_sessions()
                 except Exception:
                     self._probe_identity_unverified(sid)
                     if self.cache_observer:
                         self.cache_observer.invalidate(sid)
-                    self.refresh_sessions()
+                    if (self.account_states.get(sid), self.page_states.get(sid)) != state_before:
+                        self.refresh_sessions()
 
             def expired():
                 if self._identity_pending.get(sid) is token:
                     self._identity_pending.pop(sid, None)
                     if not current():
                         return
+                    expired_state_before = (self.account_states.get(sid), self.page_states.get(sid))
                     # OneDesk 稳定对齐：单次探针超时不掉线，连续两次才判账号
                     # 失效并降级（与 received() 里的迟到响应宽限保持一致）。
                     streak = self._identity_fail_streak.get(sid, 0) + 1
@@ -1843,7 +1851,8 @@ class NativeReceptionUI(QFrame):
                         self._probe_identity_unverified(sid)
                     if self.cache_observer:
                         self.cache_observer.invalidate(sid)
-                    if not self._disposed:
+                    if (not self._disposed
+                            and (self.account_states.get(sid), self.page_states.get(sid)) != expired_state_before):
                         self.refresh_sessions()
 
             source = build_account_identity_script(session["platform"])
