@@ -163,16 +163,9 @@ class VutideTitleBar(FluentTitleBar):
                                     for height in (12, 14, 16, 24, 36)}
         logo.setPixmap(self._brand_logo_pixmaps[36])
         brand_layout.addWidget(logo)
-        # OneDesk 风格：logo 旁紧跟值班健康度（fleet JSON 的 ready/total，
-        # 真实数据，随车队状态自动刷新）。版本号在右侧身份区（>=1040 显示）。
-        self._health_label = QLabel("值班中 —/—", brand)
-        self._health_label.setObjectName("main-shell-health")
-        # 与右侧「未值班提醒」胶囊统一视觉语言（2026-11-12 用户截图）：
-        # 同圆角、同字号、按状态配底色，不再是裸彩色文字。
-        self._health_label.setStyleSheet(
-            "color:#647A90; font-size:12px; font-weight:600; background:#F2F6FA;"
-            " border:1px solid #DDE6F0; border-radius:15px; padding:2px 12px;")
-        brand_layout.addWidget(self._health_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        # 值班状态只保留右侧横幅一处（2026-11-12 用户截图「这两个为什么会在这个位置」）：
+        # 原 logo 旁的「值班中 X/Y·Z%」与右上角横幅读同一份 fleet 数据、画了两遍，
+        # 信息重复且分散两端；合并后由 _status_banner 独自承担（可点击、三态配色）。
         self._health_timer = QTimer(self)
         self._health_timer.setInterval(10000)
         self._health_timer.timeout.connect(self._refresh_health)
@@ -374,25 +367,6 @@ class VutideTitleBar(FluentTitleBar):
             fleet = data.get("fleet") or {}
             ready = int(fleet.get("ready", 0) or 0)
             total = int(fleet.get("total", 0) or 0)
-            label = getattr(self, "_health_label", None)
-            if label is None:
-                return
-            if total <= 0:
-                label.setText("值班中 —/—")
-                return
-            label.setText("值班中 %d/%d · %d%%" % (ready, total, round(100.0 * ready / total)))
-            # 胶囊三态与右侧横幅（_refresh_banner）的配色语义一致：
-            # 绿=全部值班、黄=部分值班、红=无值班。
-            if ready == total:
-                tone = ("background:#EAF6EF; color:#2E7D4F; border:1px solid #C6E7D2;")
-            elif ready:
-                tone = ("background:#FDF3E7; color:#B87514; border:1px solid #F3D9A8;")
-            else:
-                tone = ("background:#FDECEC; color:#C45656; border:1px solid #F5C6C6;")
-            label.setStyleSheet(
-                "font-size:12px; font-weight:600; border-radius:15px; padding:2px 12px; " + tone)
-            label.setToolTip("值班中（fleet ready/total）：%d/%d 家店铺 · 车队 phase=%s" % (
-                ready, total, fleet.get("phase", "?")))
             self._refresh_banner(ready, total, fleet.get("phase", ""))
         except Exception:
             pass  # 状态文件暂不可读时保持上次读数，不打扰运营。
@@ -404,7 +378,7 @@ class VutideTitleBar(FluentTitleBar):
         try:
             if total > 0 and ready < total:
                 off = total - ready
-                banner.setText("  %d 家店铺未值班 · 点击处理  " % off)
+                banner.setText("  值班中 %d/%d · %d 家未值班 · 点击处理  " % (ready, total, off))
                 banner.setStyleSheet(
                     "QPushButton#main-shell-banner { background:#FDF3E7; color:#B87514;"
                     " border:1px solid #F3D9A8; border-radius:15px; font-size:12px; padding:0 4px; }"
@@ -710,9 +684,7 @@ class VutideTitleBar(FluentTitleBar):
         self._version_label.setVisible(width >= 1040)
         self._quota_badge.setVisible(
             width >= 560 and getattr(self, '_quota_has_data', False))
-        # 值班健康度与横幅同阶退场：窄窗口先隐藏装饰性状态，避免挤占导航。
-        if getattr(self, "_health_label", None) is not None:
-            self._health_label.setVisible(width >= 1400)
+        # 横幅（唯一值班状态位）窄窗口先退场，避免挤占导航。
         more_min = max(72, self.more_button.fontMetrics().horizontalAdvance("更多") + 24)
         logo_height = ((12 if more_min > 82 else 14 if more_min > 72 else 16)
                        if width < 500 else (24 if narrow else 36))
