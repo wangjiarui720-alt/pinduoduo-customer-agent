@@ -287,7 +287,7 @@ class CustomerWorkspaceUI(QFrame):
             QSplitter::handle:hover { background: #E4B15A; }
             QPushButton { min-height: 30px; border-radius: 7px; padding: 0 12px; color: #455468; background: #F7F9FC; border: 1px solid #DCE3ED; }
             QPushButton:hover { background: #FFF4DF; border-color: #E8B45D; color: #7A4707; }
-            QPushButton:disabled { color: #AAB4C1; background: #F5F7FA; border-color: #E7EBF0; }
+            QPushButton:disabled { color: #AAB4C1; background: #F3F7FC; border-color: #E7EBF0; }
             QLabel#muted { color: #667085; }
             QLabel#summary { color: #35618F; background: rgba(255,255,255,0.54); border: 1px solid rgba(201,221,243,0.82); border-radius: 9px; padding: 7px 11px; }
             QLabel#profile-name { color: #123766; font-size: 17px; font-weight: 750; }

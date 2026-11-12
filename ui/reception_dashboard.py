@@ -36,15 +36,15 @@ class _MetricCard(QFrame):
         self.setObjectName(object_name)
         self.setMinimumHeight(96)
         self.setStyleSheet(
-            "QFrame#%s { background:#FFFFFF; border:1px solid #E4ECFF; border-radius:8px; }" % object_name
+            "QFrame#%s { background:#FFFFFF; border:1px solid #D7E3F0; border-radius:8px; }" % object_name
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 14, 18, 14)
         layout.setSpacing(4)
         self.title_label = QLabel(title)
-        self.title_label.setStyleSheet("font-size:13px;color:#7F8C8D;border:none;")
+        self.title_label.setStyleSheet("font-size:13px;color:#66758A;border:none;")
         self.value_label = QLabel("—")
-        self.value_label.setStyleSheet("font-size:26px;font-weight:700;color:#1F2D3D;border:none;")
+        self.value_label.setStyleSheet("font-size:26px;font-weight:700;color:#142235;border:none;")
         self.value_label.setAccessibleName(title)
         self.sub_label = QLabel("")
         self.sub_label.setStyleSheet("font-size:12px;color:#9AA5B1;border:none;")
@@ -184,7 +184,7 @@ class _LineChart(QFrame):
         self.setMinimumHeight(300)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setStyleSheet(
-            "QFrame#%s { background:#FFFFFF; border:1px solid #E4ECFF; border-radius:8px; }" % object_name
+            "QFrame#%s { background:#FFFFFF; border:1px solid #D7E3F0; border-radius:8px; }" % object_name
         )
 
     def set_series(self, points):
@@ -218,7 +218,7 @@ class _LineChart(QFrame):
         title_font.setPointSize(10)
         title_font.setBold(True)
         painter.setFont(title_font)
-        painter.setPen(QColor("#1F2D3D"))
+        painter.setPen(QColor("#142235"))
         painter.drawText(self.rect().adjusted(16, 14, -16, 0),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, "待回复趋势")
         if len(self._points) < 2:
@@ -230,7 +230,7 @@ class _LineChart(QFrame):
         area = QRectF(16, 44, max(self.width() - 32, 10), max(self.height() - 76, 10))
         values = [value for _, value in self._points]
         max_v = max(values) or 1
-        axis_pen = QPen(QColor("#E4ECFF"), 1)
+        axis_pen = QPen(QColor("#D7E3F0"), 1)
         # y 轴网格与刻度（3 档）
         painter.setFont(QFont("Microsoft YaHei", 8))
         for step in (0, 1, 2):
@@ -249,15 +249,15 @@ class _LineChart(QFrame):
         # 填充
         fill = QPolygonF([QPointF(area.left(), area.bottom())] + pts + [QPointF(area.right(), area.bottom())])
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(78, 110, 242, 28))
+        painter.setBrush(QColor(66, 101, 245, 28))
         painter.drawPolygon(fill)
         # 折线
-        painter.setPen(QPen(QColor("#4E6EF2"), 2))
+        painter.setPen(QPen(QColor("#4265F5"), 2))
         painter.drawPolyline(QPolygonF(pts))
         # 数据点
         painter.setBrush(QColor("#FFFFFF"))
         for point in pts:
-            painter.setPen(QPen(QColor("#4E6EF2"), 1.5))
+            painter.setPen(QPen(QColor("#4265F5"), 1.5))
             painter.drawEllipse(point, 3, 3)
         # x 轴标签（首 / 中 / 尾）
         painter.setPen(QColor("#9AA5B1"))
@@ -276,8 +276,8 @@ class _RankRow(QFrame):
         self.setObjectName("dashboardRankRow")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet(
-            "QFrame#dashboardRankRow { background:#F7FAFF; border-radius:6px; }"
-            "QFrame#dashboardRankRow:hover { background:#E9F0FF; }"
+            "QFrame#dashboardRankRow { background:#FDFEFF; border-radius:6px; }"
+            "QFrame#dashboardRankRow:hover { background:#DCEBFF; }"
         )
         row_layout = QHBoxLayout(self)
         row_layout.setContentsMargins(12, 8, 12, 8)
@@ -286,13 +286,13 @@ class _RankRow(QFrame):
         badge.setFixedSize(22, 22)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge.setStyleSheet("background:%s;color:#FFFFFF;border-radius:11px;font-size:12px;font-weight:700;"
-                            % ("#4E6EF2" if rank <= 3 else "#9AA5B1"))
+                            % ("#4265F5" if rank <= 3 else "#9AA5B1"))
         row_layout.addWidget(badge)
         name_label = QLabel(name)
-        name_label.setStyleSheet("font-size:13px;color:#1F2D3D;border:none;font-weight:600;")
+        name_label.setStyleSheet("font-size:13px;color:#142235;border:none;font-weight:600;")
         row_layout.addWidget(name_label, 1)
         value_label = QLabel("%s 条" % peak)
-        value_label.setStyleSheet("font-size:13px;color:#4E6EF2;border:none;font-weight:700;")
+        value_label.setStyleSheet("font-size:13px;color:#4265F5;border:none;font-weight:700;")
         row_layout.addWidget(value_label)
         self._on_click = on_click
 
@@ -317,7 +317,7 @@ class ReceptionDashboard(QFrame):
         self.setStyleSheet("""
             QFrame#receptionDashboard {
                 background:qlineargradient(x1:0,y1:0,x2:1,y2:1,
-                    stop:0 #EFF7FF,stop:0.55 #F7FAFF,stop:1 #EEF2FF);
+                    stop:0 #F3F7FC,stop:0.55 #FDFEFF,stop:1 #E8F1FB);
             }
         """)
         root = QVBoxLayout(self)
@@ -331,7 +331,7 @@ class ReceptionDashboard(QFrame):
         banner.setStyleSheet("""
             QFrame#dashboardWelcomeBanner {
                 background:qlineargradient(x1:0,y1:0,x2:1,y2:0,
-                    stop:0 #4E6EF2,stop:1 #3F78E8);
+                    stop:0 #4265F5,stop:1 #2D82EE);
                 border-radius:10px;
             }
         """)
@@ -361,7 +361,7 @@ class ReceptionDashboard(QFrame):
 
         # 算力指标卡（OneDesk PowerMetrics，数据来自 QuotaClient 服务端快照）
         section_title = QLabel("算力概览")
-        section_title.setStyleSheet("font-size:15px;font-weight:600;color:#1F2D3D;border:none;")
+        section_title.setStyleSheet("font-size:15px;font-weight:600;color:#142235;border:none;")
         root.addWidget(section_title)
         power_cards = QGridLayout()
         power_cards.setSpacing(12)
@@ -379,7 +379,7 @@ class ReceptionDashboard(QFrame):
         filter_bar = QFrame()
         filter_bar.setObjectName("dashboardFilterBar")
         filter_bar.setStyleSheet(
-            "QFrame#dashboardFilterBar { background:#FFFFFF; border:1px solid #E4ECFF; border-radius:8px; }"
+            "QFrame#dashboardFilterBar { background:#FFFFFF; border:1px solid #D7E3F0; border-radius:8px; }"
         )
         filter_layout = QHBoxLayout(filter_bar)
         filter_layout.setContentsMargins(16, 10, 16, 10)
@@ -409,13 +409,13 @@ class ReceptionDashboard(QFrame):
         self.rank_panel.setObjectName("dashboardRankPanel")
         self.rank_panel.setMinimumHeight(300)
         self.rank_panel.setStyleSheet(
-            "QFrame#dashboardRankPanel { background:#FFFFFF; border:1px solid #E4ECFF; border-radius:8px; }"
+            "QFrame#dashboardRankPanel { background:#FFFFFF; border:1px solid #D7E3F0; border-radius:8px; }"
         )
         rank_wrap = QVBoxLayout(self.rank_panel)
         rank_wrap.setContentsMargins(16, 14, 16, 14)
         rank_wrap.setSpacing(8)
         rank_title = QLabel("待回复峰值排名")
-        rank_title.setStyleSheet("font-size:14px;font-weight:600;color:#1F2D3D;border:none;")
+        rank_title.setStyleSheet("font-size:15px;font-weight:600;color:#142235;border:none;")
         rank_wrap.addWidget(rank_title)
         self.rank_rows = QVBoxLayout()
         self.rank_rows.setSpacing(6)
@@ -438,7 +438,7 @@ class ReceptionDashboard(QFrame):
 
         self.refresh_note = CaptionLabel("")
         self.refresh_note.setWordWrap(True)
-        self.refresh_note.setStyleSheet("color:#7F8C8D;")
+        self.refresh_note.setStyleSheet("color:#66758A;")
         root.addWidget(self.refresh_note)
         root.addStretch(1)
 

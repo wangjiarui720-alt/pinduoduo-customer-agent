@@ -18,7 +18,7 @@ from PyQt6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, Qt, QVariantAnim
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPen, QConicalGradient
 from PyQt6.QtWidgets import QGraphicsDropShadowEffect, QWidget
 
-_BRAND = QColor("#4E6EF2")        # matches title-bar brand accents
+_BRAND = QColor("#4265F5")        # matches title-bar brand accents
 _BRAND_LIGHT = QColor("#6E8BFF")
 _TRACK = QColor(78, 110, 242, 46)  # translucent brand for the ring track
 

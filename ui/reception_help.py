@@ -27,7 +27,7 @@ class ReceptionHelpUI(QFrame):
         header = QHBoxLayout()
         title = QLabel("使用说明书 · 从店铺登录到日常接待")
         title.setWordWrap(True)
-        title.setStyleSheet("font-size:16px;font-weight:600;color:#2C3E50")
+        title.setStyleSheet("font-size:16px;font-weight:600;color:#142235")
         header.addWidget(title, 1)
         self.back_button = QPushButton("返回聊天")
         self.back_button.clicked.connect(self.return_requested.emit)
@@ -51,7 +51,7 @@ class ReceptionHelpUI(QFrame):
         directory.addWidget(QLabel("快速目录"))
         self.document = QTextBrowser()
         self.document.setOpenExternalLinks(False)
-        self.document.setStyleSheet("background:white;border:1px solid #E4E7ED;padding:20px;color:#2C3E50;font-size:14px")
+        self.document.setStyleSheet("background:white;border:1px solid #D7E3F0;padding:20px;color:#142235;font-size:14px")
         content = []
         for index, (name, text) in enumerate(SECTIONS):
             key = f"chapter-{index}"

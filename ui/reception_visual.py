@@ -36,7 +36,7 @@ class ReceptionSwitch(QCheckBox):
             painter.setPen(QColor(PALETTE['BrandDarkColor']))
             painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, height - 1), radius, radius)
 
-PALETTE = {'BrandColor': '#4E6EF2', 'BrandLightColor': '#7B93F5', 'BrandDarkColor': '#3A54CC', 'BgPrimary': '#F5F7FA', 'BgSecondary': '#FFFFFF', 'BgSidebar': '#FFFFFF', 'BgTopBar': '#FFFFFF', 'BgHover': '#ECF5FF', 'BgSelected': '#D6E4FF', 'BgPlatformHover': '#EBF8F2', 'TextPlatformHover': '#3DBD7D', 'BorderDivider': '#F0F0F0', 'TextPrimary': '#2C3E50', 'TextSecondary': '#7F8C8D', 'TextMuted': '#B0B8C1', 'StatusOnline': '#52C41A', 'StatusDuty': '#FAAD14', 'StatusOffline': '#BFBFBF', 'StatusError': '#F5222D', 'BorderColor': '#E4E7ED'}
+PALETTE = {'BrandColor': '#4265F5', 'BrandLightColor': '#7489F7', 'BrandDarkColor': '#3D5BD6', 'BgPrimary': '#F3F7FC', 'BgSecondary': '#FFFFFF', 'BgSidebar': '#FFFFFF', 'BgTopBar': '#FFFFFF', 'BgHover': '#E8F1FB', 'BgSelected': '#D6E7F8', 'BgPlatformHover': '#EBF8F2', 'TextPlatformHover': '#3DBD7D', 'BorderDivider': '#F0F0F0', 'TextPrimary': '#142235', 'TextSecondary': '#66758A', 'TextMuted': '#9AA5B1', 'StatusOnline': '#52C41A', 'StatusDuty': '#FAAD14', 'StatusOffline': '#BFBFBF', 'StatusError': '#F5222D', 'BorderColor': '#D7E3F0'}
 
 def apply_reception_palette(widget):
     p = PALETTE

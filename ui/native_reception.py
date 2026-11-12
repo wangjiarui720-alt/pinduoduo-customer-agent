@@ -700,8 +700,8 @@ class _SessionFilterTabs(QTabBar):
             # full selected/hover shape above.
             painter.save()
             painter.setFont(self.font())
-            label_color = ("#B0B8C1" if not self.isEnabled() else
-                           "#4E6EF2" if index == self.currentIndex() else "#7F8C8D")
+            label_color = ("#9AA5B1" if not self.isEnabled() else
+                           "#4265F5" if index == self.currentIndex() else "#66758A")
             painter.setPen(QColor(label_color))
             painter.drawText(QRect(left, option.rect.top(), text_width, option.rect.height()),
                              int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
@@ -875,7 +875,7 @@ class NativeReceptionUI(QFrame):
             QLabel#reception-reply-flow { color:#175BB2; background:#EDF4FE; border-radius:6px; padding:6px 10px; }
             QListWidget { background:transparent; border:0; color:#20374F; outline:none; }
             QListWidget::item { padding:0; border-bottom:1px solid #EEF0F3; border-radius:0; }
-            QWidget#receptionPlatformGroup { background:#F5F7FA; border-radius:9px; }
+            QWidget#receptionPlatformGroup { background:#F3F7FC; border-radius:9px; }
             QWidget#receptionGroupChevron { background:transparent; }
             QLabel#receptionGroupName { color:#1F2329; font-size:14px; font-weight:600; background:transparent; }
             QLabel#receptionGroupCount { background:#EEF2FF; color:#4F5BF7; border-radius:12px; font-size:12px; font-weight:600; }
@@ -887,7 +887,7 @@ class NativeReceptionUI(QFrame):
             QPushButton:hover { background:#EDF4FE; }
             QPushButton:checked { background:#EDF3FF; border-color:#4E6EFF; color:#3159F5; }
             QPushButton:focus { border-color:#4265F5; }
-            QPushButton:disabled { color:#8494A5; background:#F5F7FA; }
+            QPushButton:disabled { color:#8494A5; background:#F3F7FC; }
             QPushButton#receptionAddShop { background:#4D6AFF; border-color:#4D6AFF; }
             QPushButton#receptionAddShop:hover { background:#3B59ED; }
             QPushButton#receptionShopTools { padding:0; border-color:#D9E2EE; background:#FFFFFF; color:#5A6B80; font-size:17px; }
@@ -1016,7 +1016,7 @@ class NativeReceptionUI(QFrame):
         self.search.setStyleSheet(
             "QLineEdit#receptionShopSearch { background:#F0F0F0; color:#213B58; "
             "border:1px solid transparent; border-radius:6px; padding:0 6px; }"
-            "QLineEdit#receptionShopSearch:focus { border:1px solid #4E6EF2; }"
+            "QLineEdit#receptionShopSearch:focus { border:1px solid #4265F5; }"
         )
         self.search.setPlaceholderText("搜索店铺名称")
         self.search.setAccessibleName("搜索店铺")
@@ -1063,7 +1063,7 @@ class NativeReceptionUI(QFrame):
         self.platform_filter.setFixedHeight(26)
         self.platform_filter.setToolTip("按平台筛选店铺；平台多时用来快速定位")
         self.platform_filter.setStyleSheet(
-            "QComboBox{background:#F5F7FA;border:1px solid #E6EAF2;border-radius:6px;"
+            "QComboBox{background:#F3F7FC;border:1px solid #E6EAF2;border-radius:6px;"
             "padding:0 8px;font-size:12px;color:#42536C;}"
             "QComboBox::drop-down{border:0;width:16px;}")
         self.platform_filter.installEventFilter(self)
@@ -6780,11 +6780,11 @@ class NativeReceptionUI(QFrame):
         panel.setStyleSheet("""
             QWidget#receptionAddShopSidebar { background:#FFFFFF; }
             QPushButton#addShopSidebarPlatform { text-align:left; padding:0 14px;
-                background:#F5F7FA; border:1px solid #E6EAF2; border-radius:8px;
+                background:#F3F7FC; border:1px solid #E6EAF2; border-radius:8px;
                 color:#243B58; font-size:14px; min-height:62px; max-height:62px; }
             QPushButton#addShopSidebarPlatform:hover { background:#EDF3FF; border-color:#A6BAFF; }
             QPushButton#addShopSidebarPlatform:focus { border:1px solid #3B6CFF; }
-            QPushButton#addShopSidebarPlatform:disabled { color:#9CA6B4; background:#F5F7FA; }
+            QPushButton#addShopSidebarPlatform:disabled { color:#9CA6B4; background:#F3F7FC; }
         """)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(12, 12, 12, 12)

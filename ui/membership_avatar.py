@@ -111,7 +111,7 @@ class MemberAvatar(QWidget):
         rect = QRectF(s * 0.02, s * 0.02, s * 0.96, s * 0.96)
         grad = QLinearGradient(QPointF(s * 0.2, s * 0.15), QPointF(s * 0.8, s * 0.85))
         grad.setColorAt(0.0, QColor("#E8F0FF"))
-        grad.setColorAt(1.0, QColor("#D6E4FF"))
+        grad.setColorAt(1.0, QColor("#D6E7F8"))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(grad)
         painter.drawEllipse(rect)
@@ -119,7 +119,7 @@ class MemberAvatar(QWidget):
         font.setPixelSize(int(s * 0.36))
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
-        painter.setPen(QColor("#4E6EF2"))
+        painter.setPen(QColor("#4265F5"))
         painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, self._glyph[:1])
 
     def _paint_ears(self, painter, ears, cx, cy, r, color):

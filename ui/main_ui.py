@@ -225,9 +225,9 @@ class VutideTitleBar(FluentTitleBar):
                 background-color: transparent;
             }
             QPushButton[shellActive="true"] {
-                background-color: #ECF5FF;
-                color: #4E6EF2;
-                border-bottom: 3px solid #4E6EF2;
+                background-color: #E8F1FB;
+                color: #4265F5;
+                border-bottom: 3px solid #4265F5;
                 font-weight: 600;
             }
         """
@@ -835,7 +835,7 @@ class MainWindow(FluentWindow):
         # self._fix_tool_timer.start(2000)
         apply_theme(self)
         self.setMicaEffectEnabled(False)
-        self.setCustomBackgroundColor("#F5F7FA", "#F5F7FA")
+        self.setCustomBackgroundColor("#F3F7FC", "#F3F7FC")
         # QMessageBox 弹窗白底黑字，避免深色主题下文字看不见
         self.setStyleSheet(self.styleSheet() + """
             QMessageBox { background-color: #FFFFFF; color: #1B2938; }
@@ -1056,7 +1056,7 @@ class MainWindow(FluentWindow):
         panel.bottomLayout.setSpacing(4)
         self.configuration_heading = QLabel("AI配置", panel)
         self.configuration_heading.setObjectName("configuration-heading")
-        self.configuration_heading.setStyleSheet("font-size:18px;font-weight:600;color:#2C3E50;padding:24px 0 20px 20px;")
+        self.configuration_heading.setStyleSheet("font-size:18px;font-weight:600;color:#142235;padding:24px 0 20px 20px;")
         panel.topLayout.insertWidget(0, self.configuration_heading)
         self.settings_sections_return = QPushButton("返回设置分区", panel)
         self.settings_sections_return.setObjectName("settings-sections-return")
@@ -1068,7 +1068,7 @@ class MainWindow(FluentWindow):
         self.return_to_chat_button.setObjectName("return-to-chat")
         self.return_to_chat_button.setIcon(QIcon(str(Path(__file__).resolve().parents[1] / "icon/onedesk_icons/back.png")))
         self.return_to_chat_button.setFixedHeight(36)
-        self.return_to_chat_button.setStyleSheet("font-size:14px;background:transparent;border:0;color:#2C3E50;")
+        self.return_to_chat_button.setStyleSheet("font-size:14px;background:transparent;border:0;color:#142235;")
         self.return_to_chat_button.clicked.connect(lambda: self.switchTo(self.native_reception_view))
         panel.bottomLayout.addWidget(self.return_to_chat_button)
 
@@ -1182,8 +1182,8 @@ class MainWindow(FluentWindow):
         """)
         self.stackedWidget.setObjectName("main-shell-pages")
         self.stackedWidget.view.setObjectName("main-shell-page-view")
-        self.stackedWidget.setStyleSheet("QFrame#main-shell-pages { background: #F5F7FA; border: none; border-radius: 0; }")
-        self.stackedWidget.view.setStyleSheet("QStackedWidget#main-shell-page-view { background: #F5F7FA; border: none; }")
+        self.stackedWidget.setStyleSheet("QFrame#main-shell-pages { background: #F3F7FC; border: none; border-radius: 0; }")
+        self.stackedWidget.view.setStyleSheet("QStackedWidget#main-shell-page-view { background: #F3F7FC; border: none; }")
         self._tune_navigation_colors()
 
     def _install_settings_shell_navigation(self):
@@ -1202,7 +1202,7 @@ class MainWindow(FluentWindow):
         layout.setContentsMargins(12, 20, 12, 14)
         layout.setSpacing(6)
         heading = QLabel("通用设置", rail)
-        heading.setStyleSheet("font-size:18px;font-weight:600;color:#2C3E50;padding:4px 0 12px 8px;")
+        heading.setStyleSheet("font-size:18px;font-weight:600;color:#142235;padding:4px 0 12px 8px;")
         layout.addWidget(heading)
         scroll = QScrollArea(rail)
         scroll.setWidgetResizable(True)
@@ -1336,16 +1336,16 @@ class MainWindow(FluentWindow):
             menu_font.setPixelSize(14)
             item.setFont(menu_font)
             item.itemWidget.setFont(menu_font)
-            item.itemWidget.setIndicatorColor(QColor("#4E6EF2"), QColor("#4E6EF2"))
-            item.setTextColor(QColor("#2C3E50"), QColor("#2C3E50"))
+            item.itemWidget.setIndicatorColor(QColor("#4265F5"), QColor("#4265F5"))
+            item.setTextColor(QColor("#142235"), QColor("#142235"))
             item.selectedChanged.connect(
                 lambda selected, target=item: target.setTextColor(
-                    QColor("#4E6EF2" if selected else "#2C3E50"),
-                    QColor("#4E6EF2" if selected else "#2C3E50"),
+                    QColor("#4265F5" if selected else "#142235"),
+                    QColor("#4265F5" if selected else "#142235"),
                 )
             )
             if item.isSelected:
-                item.setTextColor(QColor("#4E6EF2"), QColor("#4E6EF2"))
+                item.setTextColor(QColor("#4265F5"), QColor("#4265F5"))
 
     def switchTo(self, interface):
         # All ordinary management navigation, including the side navigation

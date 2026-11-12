@@ -43,9 +43,9 @@ class ReplyQualityUI(QFrame):
         self._try_bind_registry()
         self.setStyleSheet("""
             QFrame#回复质检 { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,
-                stop:0 #EFF7FF,stop:0.55 #F7FAFF,stop:1 #EEF2FF); }
-            QFrame#qualityFilterBar { background:#FFFFFF; border:1px solid #E4ECFF; border-radius:8px; }
-            QTableWidget { background:#FFFFFF; border:1px solid #E4ECFF; border-radius:8px; }
+                stop:0 #F3F7FC,stop:0.55 #FDFEFF,stop:1 #E8F1FB); }
+            QFrame#qualityFilterBar { background:#FFFFFF; border:1px solid #D7E3F0; border-radius:8px; }
+            QTableWidget { background:#FFFFFF; border:1px solid #D7E3F0; border-radius:8px; }
             QTableWidget::item { border-bottom:1px solid #F0F3F8; }
         """)
         root = QVBoxLayout(self)
@@ -115,7 +115,7 @@ class ReplyQualityUI(QFrame):
 
         self.status_note = CaptionLabel("")
         self.status_note.setWordWrap(True)
-        self.status_note.setStyleSheet("color:#7F8C8D;")
+        self.status_note.setStyleSheet("color:#66758A;")
         root.addWidget(self.status_note)
 
         self._timer = QTimer(self)
@@ -263,14 +263,14 @@ class ReplyQualityUI(QFrame):
             if item.get("status") == "done":
                 done_label = QLabel("已处理")
                 done_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                done_label.setStyleSheet("color:#3AA76D;font-size:12px;border:none;")
+                done_label.setStyleSheet("color:#197A67;font-size:12px;border:none;")
                 self.table.setCellWidget(row_idx, 5, done_label)
             else:
                 done_button = QPushButton("标记已处理")
                 done_button.setStyleSheet(
-                    "QPushButton { background:#E9F0FF; color:#4E6EF2; border:1px solid #D6E4FF;"
+                    "QPushButton { background:#DCEBFF; color:#4265F5; border:1px solid #C8DDF4;"
                     " border-radius:6px; padding:4px 10px; font-size:12px; }"
-                    "QPushButton:hover { background:#DCE9FF; }"
+                    "QPushButton:hover { background:#DCEBFF; }"
                 )
                 done_button.clicked.connect(lambda _checked, k=key: self._mark_done(k))
                 self.table.setCellWidget(row_idx, 5, done_button)

@@ -42,13 +42,13 @@ class ReceptionMultiSelect(QWidget):
         self.popup.setObjectName("receptionMultiSelectPopup")
         self.popup.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.popup.setStyleSheet("""
-            QFrame#receptionMultiSelectPopup {background:#FFFFFF;border:1px solid #E4E7ED;border-radius:4px;}
-            QLabel {background:transparent;color:#2C3E50;font-size:13px;}
-            QLineEdit {background:white;color:#2C3E50;padding:6px;border:1px solid #E4E7ED;}
-            QListWidget {background:white;color:#2C3E50;border:0;}
+            QFrame#receptionMultiSelectPopup {background:#FFFFFF;border:1px solid #D7E3F0;border-radius:4px;}
+            QLabel {background:transparent;color:#142235;font-size:13px;}
+            QLineEdit {background:white;color:#142235;padding:6px;border:1px solid #D7E3F0;}
+            QListWidget {background:white;color:#142235;border:0;}
             QListWidget::item {padding:7px 4px;}
-            QListWidget::item:selected {background:#D6E4FF;color:#3A54CC;}
-            QPushButton {background:white;color:#3A54CC;border:1px solid #E4E7ED;padding:6px 10px;}
+            QListWidget::item:selected {background:#D6E7F8;color:#3D5BD6;}
+            QPushButton {background:white;color:#3D5BD6;border:1px solid #D7E3F0;padding:6px 10px;}
         """)
         panel = QVBoxLayout(self.popup)
         panel.setContentsMargins(10, 10, 10, 10)

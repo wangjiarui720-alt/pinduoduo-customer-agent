@@ -146,7 +146,7 @@ class _SetupStepButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         active = self.index <= self.progress
-        blue, muted = QColor('#4E6EF2'), QColor('#C8D3E2')
+        blue, muted = QColor('#4265F5'), QColor('#C8D3E2')
         center_x, center_y = self.width() / 2, 22.0
         painter.setPen(QPen(blue if self.index <= self.progress else muted, 1.5))
         if self.index > 0:
@@ -157,18 +157,18 @@ class _SetupStepButton(QPushButton):
             painter.drawLine(QRectF(center_x + 15, center_y, self.width() - center_x - 15, 0).topLeft(),
                              QRectF(center_x + 15, center_y, self.width() - center_x - 15, 0).topRight())
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(blue if active else QColor('#E4E7ED'))
+        painter.setBrush(blue if active else QColor('#D7E3F0'))
         painter.drawEllipse(QRectF(center_x - 15, center_y - 15, 30, 30))
         font = QFont(self.font()); font.setPixelSize(14); font.setBold(self.index == self.progress)
         painter.setFont(font)
         painter.setPen(QColor('#FFFFFF') if active else QColor('#52647D'))
         painter.drawText(QRectF(center_x - 15, center_y - 15, 30, 30), Qt.AlignmentFlag.AlignCenter, str(self.index + 1))
         font.setPixelSize(13); painter.setFont(font)
-        painter.setPen(blue if self.index == self.progress else QColor('#2C3E50'))
+        painter.setPen(blue if self.index == self.progress else QColor('#142235'))
         painter.drawText(QRectF(0, 43, self.width(), 22), Qt.AlignmentFlag.AlignCenter, self.label)
         if self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor('#3A54CC'), 1, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor('#3D5BD6'), 1, Qt.PenStyle.DashLine))
             painter.drawRoundedRect(QRectF(2, 2, self.width() - 4, self.height() - 4), 4, 4)
 
 
@@ -240,7 +240,7 @@ class ReceptionShopSetupDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         palette = self.palette()
-        palette.setColor(QPalette.ColorRole.Window, QColor("#F5F7FA"))
+        palette.setColor(QPalette.ColorRole.Window, QColor("#F3F7FC"))
         self.setPalette(palette)
         self.setAutoFillBackground(True)
         available = self._available_screen_rect()
@@ -259,21 +259,21 @@ class ReceptionShopSetupDialog(QDialog):
             self.resize(960, 680)
         apply_reception_palette(self)
         self.setStyleSheet(self.styleSheet() + """
-            QDialog#shopSetupWizard {background:#F5F7FA;color:#2C3E50;}
+            QDialog#shopSetupWizard {background:#F3F7FC;color:#142235;}
             QFrame#setup-heading-bar {background:#EDF3FC;border:0;border-radius:4px;}
             QScrollArea#setup-step-scroll, QScrollArea#setup-footer-scroll,
             QWidget#setup-step-content, QWidget#setup-footer-content {background:transparent;border:0;}
-            QLabel {color:#2C3E50;font-size:14px;background:transparent;}
+            QLabel {color:#142235;font-size:14px;background:transparent;}
             QScrollArea, QWidget#setupPage {background:#FFFFFF;}
             QLineEdit,QPlainTextEdit,QComboBox {font-size:14px;}
             QPushButton {font-size:13px;}
-            QPushButton:checked {background:#D6E4FF;color:#3A54CC;border-color:#4E6EF2;}
-            QPushButton#setup-save {background:#4E6EF2;color:#FFFFFF;border:1px solid #4E6EF2;}
-            QPushButton#setup-save:hover {background:#3A54CC;}
+            QPushButton:checked {background:#D6E7F8;color:#3D5BD6;border-color:#4265F5;}
+            QPushButton#setup-save {background:#4265F5;color:#FFFFFF;border:1px solid #4265F5;}
+            QPushButton#setup-save:hover {background:#3D5BD6;}
             QPushButton#setup-save:focus {border:2px solid #A8C5FF;}
-            QPushButton#setup-save:disabled {background:#E4E7ED;color:#7F8C8D;border-color:#E4E7ED;}
-            QFrame#setup-summary-card {background:#F5F7FA;border:1px solid #E4E7ED;border-radius:6px;}
-            QPlainTextEdit#setup-summary-text {background:#F5F7FA;border:none;color:#2C3E50;}
+            QPushButton#setup-save:disabled {background:#D7E3F0;color:#66758A;border-color:#D7E3F0;}
+            QFrame#setup-summary-card {background:#F3F7FC;border:1px solid #D7E3F0;border-radius:6px;}
+            QPlainTextEdit#setup-summary-text {background:#F3F7FC;border:none;color:#142235;}
         """)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 20, 24, 20)
@@ -286,7 +286,7 @@ class ReceptionShopSetupDialog(QDialog):
         heading_layout.setContentsMargins(14, 10, 14, 10)
         heading_layout.setSpacing(4)
         heading = QLabel("店铺信息助手")
-        heading.setStyleSheet("font-size:20px;font-weight:600;color:#2C3E50")
+        heading.setStyleSheet("font-size:20px;font-weight:600;color:#142235")
         heading_layout.addWidget(heading)
         shop = _PlainWrapLabel(shop_label)
         shop.setObjectName("setup-shop-label")
@@ -318,7 +318,7 @@ class ReceptionShopSetupDialog(QDialog):
             page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             layout = QVBoxLayout(page)
             label = QLabel(title)
-            label.setStyleSheet("font-size:16px;font-weight:600;color:#2C3E50")
+            label.setStyleSheet("font-size:16px;font-weight:600;color:#142235")
             layout.addWidget(label)
             form = QFormLayout()
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -373,7 +373,7 @@ class ReceptionShopSetupDialog(QDialog):
         card_layout = QVBoxLayout(self.summary_card)
         card_layout.setContentsMargins(20, 16, 20, 16)
         summary_title = QLabel("你的店铺信息摘要：")
-        summary_title.setStyleSheet("font-size:16px;font-weight:600;color:#2C3E50;")
+        summary_title.setStyleSheet("font-size:16px;font-weight:600;color:#142235;")
         card_layout.addWidget(summary_title)
         self.summary = QPlainTextEdit()
         self.summary.setObjectName("setup-summary-text")
@@ -538,8 +538,8 @@ class ReceptionShopSetupDialog(QDialog):
             button.setStyleSheet("""
                 QPushButton {background:#FFFFFF;border:1px solid #DCE4EF;border-radius:6px;padding:0;}
                 QPushButton:hover {background:#F3F6FF;border-color:#8599F8;}
-                QPushButton:checked {background:#EAF0FF;border:2px solid #4E6EF2;}
-                QPushButton:focus {border:2px solid #3A54CC;}
+                QPushButton:checked {background:#EAF0FF;border:2px solid #4265F5;}
+                QPushButton:focus {border:2px solid #3D5BD6;}
             """)
             contents = QVBoxLayout(button)
             contents.setContentsMargins(10, 8, 10, 8)
@@ -625,13 +625,13 @@ class ReceptionShopSetupDialog(QDialog):
         avatar = QLabel(initials)
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         avatar.setFixedSize(28, 28)
-        avatar.setStyleSheet("font-size:11px;color:#3A54CC;background:#E3EBFF;border-radius:14px")
+        avatar.setStyleSheet("font-size:11px;color:#3D5BD6;background:#E3EBFF;border-radius:14px")
         bubble = QLabel(text)
         bubble.setTextFormat(Qt.TextFormat.PlainText)
         bubble.setWordWrap(True)
         bubble.setMaximumWidth(150)
         bubble.setStyleSheet("font-size:12px;background:" + ("#E3EBFF" if outgoing else "#FFFFFF")
-                            + ";color:#2C3E50;padding:10px 8px;border-radius:10px")
+                            + ";color:#142235;padding:10px 8px;border-radius:10px")
         if outgoing:
             row.addStretch(1)
             row.addWidget(bubble)

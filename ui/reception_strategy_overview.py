@@ -380,10 +380,10 @@ class ReceptionStrategyOverview(QWidget):
         self.table.setColumnWidth(1, 68)
         self.table.update_font_metrics()
         self.table.setStyleSheet('''
-            QTableWidget {background:#FFFFFF; color:#2C3E50; border:0;
-                selection-background-color:#D6E4FF; selection-color:#2C3E50;}
+            QTableWidget {background:#FFFFFF; color:#142235; border:0;
+                selection-background-color:#D6E7F8; selection-color:#142235;}
             QTableWidget::item {border-bottom:1px solid #E8EDF3;}
-            QHeaderView::section {background:#ECF4FF; color:#2C3E50; border:0; padding:8px;}
+            QHeaderView::section {background:#ECF4FF; color:#142235; border:0; padding:8px;}
             QWidget#strategy-enabled-cell, QWidget#strategy-actions-cell {
                 border-bottom:1px solid #E8EDF3; background:transparent;
             }
@@ -392,7 +392,7 @@ class ReceptionStrategyOverview(QWidget):
         layout.addWidget(self.table, 1)
         self.empty = QLabel('暂无可显示的策略，可调整筛选条件或新增规则。')
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty.setStyleSheet('color:#7F8C8D;')
+        self.empty.setStyleSheet('color:#66758A;')
         layout.addWidget(self.empty)
 
     def _edit_row(self, row, _column):

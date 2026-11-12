@@ -146,8 +146,8 @@ class ReceptionPacingUI(QFrame):
             QFrame#回复节奏, QWidget#pacing-content { background:#FFFFFF; color:#19365B; }
             QFrame#pacing-separator { background:#E6ECF4; border:0; }
             QLabel#pacing-section-title { color:#172D4D; }
-            QComboBox, QSpinBox, QPlainTextEdit { background:#FFFFFF; color:#2C3E50;
-                border:1px solid #E4E7ED; border-radius:4px; padding:6px; }
+            QComboBox, QSpinBox, QPlainTextEdit { background:#FFFFFF; color:#142235;
+                border:1px solid #D7E3F0; border-radius:4px; padding:6px; }
         """)
 
         risk_title = SubtitleLabel("高风险复核")

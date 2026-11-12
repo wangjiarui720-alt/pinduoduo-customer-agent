@@ -145,12 +145,12 @@ class _ScopedCompactPolicySwitch(_ScopedWidePolicySwitch):
 # Apply their visual roles on the controls themselves so nested styles do not
 # replace the intended primary and destructive states.
 _PRIMARY_ACTION_STYLE = """
-    QPushButton { font-size:13px; padding:0 12px; background:#4E6EF2;
-                  border:1px solid #4E6EF2; border-radius:4px; color:white; }
-    QPushButton:hover { background:#3A54CC; border-color:#3A54CC; }
+    QPushButton { font-size:13px; padding:0 12px; background:#4265F5;
+                  border:1px solid #4265F5; border-radius:4px; color:white; }
+    QPushButton:hover { background:#3D5BD6; border-color:#3D5BD6; }
     QPushButton:pressed { background:#304ABF; border-color:#304ABF; }
     QPushButton:focus { border:1px solid #1B45B5; }
-    QPushButton:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
+    QPushButton:disabled { background:#F3F7FC; color:#9AA5B1; border-color:#D7E3F0; }
 """
 _DANGER_ACTION_STYLE = """
     QPushButton { font-size:13px; padding:0 12px; background:white;
@@ -158,7 +158,7 @@ _DANGER_ACTION_STYLE = """
     QPushButton:hover { background:#FFF1F0; }
     QPushButton:pressed { background:#FFE2E1; }
     QPushButton:focus { border:1px solid #B91C27; }
-    QPushButton:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
+    QPushButton:disabled { background:#F3F7FC; color:#9AA5B1; border-color:#D7E3F0; }
 """
 _SECONDARY_ACTION_STYLE = """
     QPushButton { font-size:13px; padding:0 12px; background:#E9F2FD;
@@ -166,21 +166,21 @@ _SECONDARY_ACTION_STYLE = """
     QPushButton:hover { background:#DCEBFC; border-color:#DCEBFC; }
     QPushButton:pressed { background:#D0E2FA; border-color:#D0E2FA; }
     QPushButton:focus { border:1px solid #315FCE; }
-    QPushButton:disabled { background:#F5F7FA; color:#B0B8C1; border-color:#E4E7ED; }
+    QPushButton:disabled { background:#F3F7FC; color:#9AA5B1; border-color:#D7E3F0; }
 """
 _ROW_ACTION_STYLE = """
     QPushButton { padding:0; border:1px solid transparent; border-radius:4px;
                   background:transparent; color:#52647D; }
-    QPushButton:hover { background:#ECF5FF; color:#2864E8; }
+    QPushButton:hover { background:#E8F1FB; color:#2864E8; }
     QPushButton:focus { border:1px solid #315FCE; }
-    QPushButton:disabled { background:transparent; color:#B0B8C1; border-color:transparent; }
+    QPushButton:disabled { background:transparent; color:#9AA5B1; border-color:transparent; }
 """
 _ROW_DELETE_ACTION_STYLE = """
     QPushButton { padding:0; border:1px solid transparent; border-radius:4px;
                   background:transparent; color:#F5222D; }
     QPushButton:hover { background:#FFF1F0; }
     QPushButton:focus { border:1px solid #B42318; }
-    QPushButton:disabled { background:transparent; color:#B0B8C1; border-color:transparent; }
+    QPushButton:disabled { background:transparent; color:#9AA5B1; border-color:transparent; }
 """
 
 _STATUS_PROOF_FIELDS = ('phase', 'reason', 'enabled', 'ready', 'desired', 'in_flight',
@@ -396,7 +396,7 @@ class ReceptionShopManagerUI(QFrame):
         self.filter_card.setObjectName("shop-manager-filter-card")
         self.filter_card.setStyleSheet("""
             QFrame#shop-manager-filter-card {background:#F4F5F8; border-radius:8px;}
-            QLabel {font-size:13px; color:#2C3E50;}
+            QLabel {font-size:13px; color:#142235;}
             QLineEdit, QComboBox {font-size:13px; padding:0 8px;}
             QPushButton {font-size:13px; padding:0 12px;}
         """)
@@ -1693,12 +1693,12 @@ class ReceptionShopManagerUI(QFrame):
         number_row.setSpacing(6)
         if local_id is not None:
             number_label = QLabel(f"本地ID：{local_id}")
-            number_label.setStyleSheet("font-size:12px;color:#7F8C8D")
+            number_label.setStyleSheet("font-size:12px;color:#66758A")
             number_row.addWidget(number_label)
             copy = QPushButton("复制")
             copy.setAccessibleName("复制本地店铺ID")
             copy.setToolTip("复制本机店铺编号，用于回复规则中的本地 ID 定位；不是平台店铺 ID，也不是 OneDesk 的原编号。")
-            copy.setStyleSheet("QPushButton {font-size:11px; min-height:18px; padding:0 4px; border:0; color:#4E6EF2; background:transparent;}")
+            copy.setStyleSheet("QPushButton {font-size:11px; min-height:18px; padding:0 4px; border:0; color:#4265F5; background:transparent;}")
             copy.clicked.connect(lambda _=False, sid=sid, number=local_id: self._copy_local_id(sid, number))
             number_row.addWidget(copy)
         status = _ElidingLabel('接待：状态待核验')

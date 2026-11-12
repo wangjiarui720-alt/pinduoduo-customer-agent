@@ -28,11 +28,13 @@ class ThemeTokens:
     panel_glass: str = "rgba(255, 255, 255, 0.68)"
     text: str = "#142235"
     muted: str = "#66758A"
+    subtle: str = "#9AA5B1"  # 最浅副文本 / 空态占位 / 图表刻度
     border: str = "#D7E3F0"
     cyan: str = "#2D82EE"  # 兼容旧 token 名称，视觉统一蓝色。
     blue: str = "#4265F5"
     violet: str = "#7668E8"
     online: str = "#197A67"
+    success: str = "#197A67"  # 成功 / 已处理 / 已学习（与在线态同源）
     pending: str = "#B87916"
     # Operational warnings use a calm amber rather than alarm red.  The
     # wording/state still carries severity, while the dashboard remains

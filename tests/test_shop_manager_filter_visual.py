@@ -47,7 +47,7 @@ class ShopManagerFilterVisualTests(unittest.TestCase):
                 reset = self.ui.reset_button.grab().toImage().pixelColor(8, self.ui.reset_button.height() // 2)
                 search = self.ui.refresh_button.grab().toImage().pixelColor(8, self.ui.refresh_button.height() // 2)
                 self.assertEqual(reset.name(), '#e9f2fd')
-                self.assertEqual(search.name(), '#4e6ef2')
+                self.assertEqual(search.name(), '#4265f5')
                 self.ui.table.selectRow(next(i for i in range(self.ui.table.rowCount())
                     if self.ui.table.item(i, 0).data(Qt.ItemDataRole.UserRole) == self.first['session_id']))
                 self.ui.platform_filter.setCurrentIndex(self.ui.platform_filter.findData('douyin'))

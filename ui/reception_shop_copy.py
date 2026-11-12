@@ -54,15 +54,15 @@ class ReceptionShopCopyDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         palette = self.palette()
-        palette.setColor(QPalette.ColorRole.Window, QColor("#F5F7FA"))
+        palette.setColor(QPalette.ColorRole.Window, QColor("#F3F7FC"))
         self.setPalette(palette)
         self.setAutoFillBackground(True)
         apply_reception_palette(self)
         self.setStyleSheet(self.styleSheet() + """
-            QDialog#shopCopyDialog {background:#F5F7FA;}
-            QScrollArea#copy-body-scroll, QWidget#copy-body-content {background:#F5F7FA;border:0;}
+            QDialog#shopCopyDialog {background:#F3F7FC;}
+            QScrollArea#copy-body-scroll, QWidget#copy-body-content {background:#F3F7FC;border:0;}
             QScrollArea#copy-footer-scroll, QWidget#copy-footer-content {background:transparent;border:0;}
-            QLabel {color:#2C3E50;background:transparent;font-size:14px;}
+            QLabel {color:#142235;background:transparent;font-size:14px;}
             QListWidget::item {padding:12px;}
         """)
         layout = QVBoxLayout(self)
@@ -82,7 +82,7 @@ class ReceptionShopCopyDialog(QDialog):
         self.body_scroll.setWidget(body)
         layout.addWidget(self.body_scroll, 1)
         heading = QLabel("复制基础配置")
-        heading.setStyleSheet("font-size:20px;font-weight:600;color:#2C3E50")
+        heading.setStyleSheet("font-size:20px;font-weight:600;color:#142235")
         body_layout.addWidget(heading)
         source = _CopyReadableLabel("复制来源：" + source_label)
         source.setObjectName("copy-source-label")
