@@ -858,6 +858,7 @@ class NativeReceptionTests(unittest.TestCase):
         self.ui.refresh_sessions()
         self.assertEqual(self.ui.session_filter.tabText(1), "已登录 1")
         self.ui._page_state_changed(sid, "loading", "正在加载")
+        self.ui._flush_scheduled_refresh()
         self.assertEqual(self.ui.session_filter.tabText(1), "已登录 0")
 
     def test_page_resume_intent_captured_before_identity_invalidation(self):
@@ -997,15 +998,18 @@ class NativeReceptionTests(unittest.TestCase):
         browser = self.ui.browsers[self.a["session_id"]]
         browser.current_route_kind = "login"
         self.ui._page_state_changed(self.a["session_id"], "ready", "登录页")
+        self.ui._flush_scheduled_refresh()
         item = next(self.ui.shop_list.item(i) for i in range(self.ui.shop_list.count())
                     if self.ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole) == self.a["session_id"])
         self.assertIn("待扫码登录", item.data(Qt.ItemDataRole.AccessibleTextRole))
         browser.current_route_kind = "chat_url"
         self.ui._page_state_changed(self.a["session_id"], "ready", "聊天地址")
+        self.ui._flush_scheduled_refresh()
         item = self.ui.shop_list.currentItem()
         self.assertIn("聊天页面 · 待核验", item.data(Qt.ItemDataRole.AccessibleTextRole))
         self.assertNotIn("已登录", item.data(Qt.ItemDataRole.AccessibleTextRole))
         self.ui._page_state_changed(self.a["session_id"], "error", "进程退出")
+        self.ui._flush_scheduled_refresh()
         self.assertIn("页面异常", self.ui.shop_list.currentItem().data(Qt.ItemDataRole.AccessibleTextRole))
 
     def test_background_page_event_retains_shop_scroll_and_draft(self):

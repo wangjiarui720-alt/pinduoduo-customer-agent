@@ -1707,6 +1707,24 @@ class NativeReceptionUI(QFrame):
                     and (url is None or (page.url().toString() == url and reception_page_kind(session, url) == "chat_url"))
                     and getattr(browser, "current_route_kind", "") == "chat_url")
 
+            def pilot_strict():
+                """pilot 试点守卫期间保持探针失败立即降级。
+
+                试运行是发送前的保守模式，探针失败必须立刻停 pilot；
+                连续失败宽限只服务于普通接待的稳定性（网络抖动不掉线）。
+                三种 pilot 守卫都算：guard token、pilot_active、一次性 once。
+                """
+                guarded = (getattr(self, "_pilot_guard_sid", "") == sid
+                           and getattr(self, "_pilot_guard_token", None) is not None)
+                once = getattr(self, "_pilot_once", None)
+                try:
+                    core = self._pilot_core()
+                    active = getattr(core, "pilot_active", None)
+                    pilot = callable(active) and active(sid) is True
+                except Exception:
+                    pilot = False
+                return guarded or pilot or (once is not None and getattr(once, "sid", None) == sid)
+
             def received(raw):
                 if self._identity_pending.get(sid) is not token:
                     return
@@ -1719,9 +1737,13 @@ class NativeReceptionUI(QFrame):
                         return
                     if time.monotonic() - requested_at >= 8.0:
                         # OneDesk 稳定对齐：一次瞬态探针超时不掉线，连续两次
-                        # 超时才判账号失效。单次网络抖动只宽限，等下一轮探针。
-                        streak = self._identity_fail_streak.get(sid, 0) + 1
-                        self._identity_fail_streak[sid] = streak
+                        # 超时才判账号失效。单次网络抖动只宽限，等下一轮探针；
+                        # pilot 试点守卫期间保持立即降级（保守安全）。
+                        if pilot_strict():
+                            streak = self._identity_fail_streak[sid] = 2
+                        else:
+                            streak = self._identity_fail_streak.get(sid, 0) + 1
+                            self._identity_fail_streak[sid] = streak
                         if streak >= 2:
                             if self.fleet is not None:
                                 self.fleet.capture_page_resume(sid, identity_timeout=True)
@@ -1729,7 +1751,7 @@ class NativeReceptionUI(QFrame):
                         if self.cache_observer:
                             self.cache_observer.invalidate(sid)
                         if (self.account_states.get(sid), self.page_states.get(sid)) != state_before:
-                            self.refresh_sessions()
+                            self._schedule_refresh()
                         return
                     stored = self.registry.get(sid)
                     if (type(stored) is not dict or stored.get("identity_verified") is not session.get("identity_verified")
@@ -1739,7 +1761,7 @@ class NativeReceptionUI(QFrame):
                         if self.cache_observer:
                             self.cache_observer.invalidate(sid)
                         if (self.account_states.get(sid), self.page_states.get(sid)) != state_before:
-                            self.refresh_sessions()
+                            self._schedule_refresh()
                         return
                     identity = normalize_account_identity(raw, session["platform"])
                     try:
@@ -1761,9 +1783,13 @@ class NativeReceptionUI(QFrame):
                         pass
                     if identity.get("verified") is not True:
                         # 探针返回「未核验」也做宽限：连续两次才降级，避免
-                        # 页面/脚本瞬态失败导致的抖动掉线。
-                        streak = self._identity_fail_streak.get(sid, 0) + 1
-                        self._identity_fail_streak[sid] = streak
+                        # 页面/脚本瞬态失败导致的抖动掉线；pilot 守卫期间
+                        # 保持立即降级。
+                        if pilot_strict():
+                            streak = self._identity_fail_streak[sid] = 2
+                        else:
+                            streak = self._identity_fail_streak.get(sid, 0) + 1
+                            self._identity_fail_streak[sid] = streak
                         if streak >= 2:
                             self._probe_identity_unverified(sid)
                     else:
@@ -1827,13 +1853,13 @@ class NativeReceptionUI(QFrame):
                         else:
                             self.status.setText("当前平台账号状态待核验，请以原生接待页为准")
                     if (self.account_states.get(sid), self.page_states.get(sid)) != state_before:
-                        self.refresh_sessions()
+                        self._schedule_refresh()
                 except Exception:
                     self._probe_identity_unverified(sid)
                     if self.cache_observer:
                         self.cache_observer.invalidate(sid)
                     if (self.account_states.get(sid), self.page_states.get(sid)) != state_before:
-                        self.refresh_sessions()
+                        self._schedule_refresh()
 
             def expired():
                 if self._identity_pending.get(sid) is token:
@@ -1842,9 +1868,13 @@ class NativeReceptionUI(QFrame):
                         return
                     expired_state_before = (self.account_states.get(sid), self.page_states.get(sid))
                     # OneDesk 稳定对齐：单次探针超时不掉线，连续两次才判账号
-                    # 失效并降级（与 received() 里的迟到响应宽限保持一致）。
-                    streak = self._identity_fail_streak.get(sid, 0) + 1
-                    self._identity_fail_streak[sid] = streak
+                    # 失效并降级（与 received() 里的迟到响应宽限保持一致）；
+                    # pilot 守卫期间保持立即降级。
+                    if pilot_strict():
+                        streak = self._identity_fail_streak[sid] = 2
+                    else:
+                        streak = self._identity_fail_streak.get(sid, 0) + 1
+                        self._identity_fail_streak[sid] = streak
                     if streak >= 2:
                         if self.fleet is not None:
                             self.fleet.capture_page_resume(sid, identity_timeout=True)
@@ -1853,7 +1883,7 @@ class NativeReceptionUI(QFrame):
                         self.cache_observer.invalidate(sid)
                     if (not self._disposed
                             and (self.account_states.get(sid), self.page_states.get(sid)) != expired_state_before):
-                        self.refresh_sessions()
+                        self._schedule_refresh()
 
             source = build_account_identity_script(session["platform"])
             script = "(()=>{try{const r=" + source + ";if(!r||typeof r!=='object')return null;" \
@@ -6212,8 +6242,8 @@ class NativeReceptionUI(QFrame):
         # 缓存头像 URL，并落盘，重启后直接复用
         self._avatar_cache[session_id] = url
         self._remember_avatar(session_id, url)
-        # 刷新店铺列表
-        self.refresh_sessions()
+        # 头像就绪是后台异步回调（多店可同时到达），合并刷新，避免与切店竞争。
+        self._schedule_refresh()
 
     def _invalidate_pilot_navigation(self, session_id, observed_url=None):
         """Revoke only this store when its bound page URL is no longer proven.
@@ -6391,7 +6421,11 @@ class NativeReceptionUI(QFrame):
             self.status.setText(text)
         if interrupted_pilot:
             self._show_pilot_page_interruption(session_id)
-        self.refresh_sessions()
+        # 页面 loading/ready/error 跳变是高频信号（切店激活页面、平台重定向、
+        # WebView 崩溃重载都会连发），直接全量重建列表会与用户切店竞争
+        # selection（拼多多/抖音切店「回弹」来源之一）。改走 300ms 合并刷新，
+        # 连续跳变合并成一次重建，也不在信号关键路径上阻塞切店。
+        self._schedule_refresh()
         if kind == "ready" and self._identity_probe_enabled:
             browser = self.browsers.get(session_id)
             if browser is not None:

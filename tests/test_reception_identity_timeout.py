@@ -22,6 +22,7 @@ class IdentityTimeoutTests(unittest.TestCase):
         # The synthetic host calls the real UI probe method without building a
         # widget; bind its new pilot-aware identity transition method too.
         self.host._pilot_core = lambda: None
+        self.host._schedule_refresh = lambda: None
         self.host._probe_identity_unverified = MethodType(NativeReceptionUI._probe_identity_unverified, self.host)
         self.host.fleet.capture_page_resume.side_effect = lambda *a, **kw: self.assertEqual(
             self.host.account_states['a'], 'verified')
