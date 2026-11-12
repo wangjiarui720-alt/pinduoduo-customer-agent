@@ -973,6 +973,8 @@ class KnowledgeUI(QWidget):
         self._shop_identities = {}
         # 店铺缓存 {shop_id: shop_name}
         self._shop_cache: Dict[int, str] = {}
+        # OneDesk 对齐（2026-11-12）：任务进度抽屉（productlearncontrol TaskDrawer）
+        self._task_drawer = None
 
         # 懒加载标志：只在首次切换到对应标签页时加载数据
         self._product_loaded = False
@@ -1300,6 +1302,33 @@ class KnowledgeUI(QWidget):
                 self._refresh_scene_products()
                 self._scene_loaded = True
 
+    def _shop_name_platform_map(self):
+        """任务抽屉数据源：{shop_db_id: (店铺名称, 平台名)}。"""
+        try:
+            with self.knowledge_service.get_session() as session:
+                from sqlalchemy import select
+                from sqlalchemy.orm import joinedload
+                rows = session.execute(
+                    select(Shop).options(joinedload(Shop.channel))).scalars().all()
+                return {
+                    shop.id: (shop.shop_name,
+                              getattr(getattr(shop, 'channel', None), 'channel_name', '') or '')
+                    for shop in rows
+                }
+        except Exception:
+            return {}
+
+    def _open_task_drawer(self):
+        """打开任务进度抽屉（OneDesk TaskDrawer 对齐）。"""
+        from ui.sync_task_drawer import SyncTaskDrawer
+        if self._task_drawer is None or sip.isdeleted(self._task_drawer):
+            self._task_drawer = SyncTaskDrawer(
+                self, shop_lookup=self._shop_name_platform_map)
+        self._task_drawer.load_tasks()
+        self._task_drawer.show()
+        self._task_drawer.raise_()
+        self._task_drawer.activateWindow()
+
     def _init_product_tab(self):
         """初始化产品知识标签页"""
         self.product_tab = QWidget()
@@ -1336,6 +1365,13 @@ class KnowledgeUI(QWidget):
         self._product_filters = filters
         self._product_filters_wide = False
         layout.addLayout(filters)
+        # OneDesk 对齐（2026-11-12）：任务进度入口（TaskDrawer）。
+        task_row = QHBoxLayout()
+        task_row.addStretch(1)
+        self.task_progress_btn = PushButton("任务进度")
+        self.task_progress_btn.clicked.connect(self._open_task_drawer)
+        task_row.addWidget(self.task_progress_btn)
+        layout.addLayout(task_row)
         self._arrange_product_filters()
         self._product_search_timer = QTimer(self)
         self._product_search_timer.setSingleShot(True)
