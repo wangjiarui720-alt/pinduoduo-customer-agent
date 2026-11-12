@@ -129,6 +129,20 @@ class TargetReaderTests(unittest.TestCase):
                 self.assertEqual(raw['baseline']['ignored_notification_tail_ids'], ['notice-server'])
                 self.assertEqual(raw['baseline']['business_tail_server_id'], 'card-server')
 
+    def test_card_reply_mark_only_releases_real_system_tail(self):
+        """card_reply 标记（store 控制器按 kind='card' 注入）只对真实系统卡尾放行：
+        尾部 direction=system 才放行，买家伪造卡（direction=inbound）不放行。"""
+        for mode in ('timeoutWithSystemCard', 'nearTimeoutNotice'):
+            raw = self.read(mode)['before']
+            self.assertFalse(normalize_snapshot(raw, 'douyin')['replyable'])
+            marked = dict(raw)
+            marked['card_reply'] = True
+            self.assertTrue(normalize_snapshot(marked, 'douyin')['replyable'])
+        # 买家伪造的系统卡（role=1，direction=inbound）：card_reply 也不放行。
+        forged = self.read('freightRole1')['before']
+        forged['card_reply'] = True
+        self.assertFalse(normalize_snapshot(forged, 'douyin')['replyable'])
+
     def test_exact_freight_notice_signature_is_shared_by_pending_and_precommit_reader(self):
         for mode in ('freightTail', 'freightWithTimeout'):
             raw = self.read(mode)['before']

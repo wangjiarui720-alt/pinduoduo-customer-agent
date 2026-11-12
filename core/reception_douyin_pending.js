@@ -167,10 +167,18 @@ const businessLatest=(conversation,group,conv)=>{
 // （blFail），不再一票否决整条会话（'anchor' 曾卡死会话 5+ 小时）。
 blFail=msgKey(last.model)&&skipped.some(([,m])=>msgKey(m)===msgKey(last.model))?blFail:'anchor';
  const m=own(data,String(index));if(!object(m)){blFail='walk';return;}
- return {model:m,stable:()=>last.stable()&&admin(group)===a&&get(a,'sortedMessages')===item&&
+ // 系统卡尾时向上找最后一条买家消息，作为收尾聚焦锚点：pending 候选的
+ // message_id 必须能被快照定位为「最后 inbound 买家消息」，系统卡 serverId
+ // 无法作为该锚点（快照只会把最后买家消息当作 message_id）。
+ let buyerId='';
+ for(let j=index;j>=0;j--){
+  const mm=own(data,String(j));
+  if(object(mm)&&own(field(mm,'ext')||{},'sender_role')==='1'&&id(field(mm,'serverId'))){buyerId=field(mm,'serverId');break;}
+ }
+ return {model:m,buyerId,stable:()=>last.stable()&&admin(group)===a&&get(a,'sortedMessages')===item&&
   own(item,'value_')===data&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false&&data.length===n&&
   own(data,String(index))===m&&skipped.every(([i,x])=>own(data,String(i))===x&&notice(x))};
- };
+};
 const route=()=>location.protocol==='https:'&&location.hostname==='im.jinritemai.com'&&(!location.port||location.port==='443')&&
  location.pathname.replace(/\/$/,'')==='/pc_seller_v2/main/workspace';
 const refs=()=>{const root=path(window,['__monaGlobalStore','data','initContextData','Store','instance']),info=field(root,'conversationsInfo');
@@ -229,8 +237,10 @@ try{
    // 系统卡当候选（AI 无法生成有意义回复）。输出会话级收尾候选，交给上层
    // 用轻量收尾语兜底——保证每个会话的最后一条是客服发出。同一会话只记一次。
    systemCard(ext,content);watch(conv,message);
-   if(extended&&out.card_replies.length<8){
-    const row={conversation_id:conv,buyer_id:buyer,message_id:id(server)?server:''};
+   // 收尾候选的 message_id 指向最后一条买家消息（聚焦锚点），而非系统卡。
+   // 无买家消息的系统卡尾会话（纯平台通知）不产生收尾候选。
+   if(extended&&out.card_replies.length<8&&id(last.buyerId)){
+    const row={conversation_id:conv,buyer_id:buyer,message_id:last.buyerId};
     if(!out.card_replies.some(r=>r.conversation_id===conv))out.card_replies.push(row);}
    skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
   if(own(ext,'sender_role')!=='1'){watch(conv,message);skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}

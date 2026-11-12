@@ -87,16 +87,15 @@ def _stuck_ok(rows):
 
 
 def _card_replies_ok(rows):
-    """系统卡尾收尾候选：会话级身份（会话/买家 id 恒合法），message_id 取
-    系统卡 serverId（缺省为空串）。只做身份与形态校验，不承载客户内容。"""
+    """系统卡尾收尾候选：会话级身份恒合法，message_id 指向最后一条买家消息
+    （聚焦锚点，恒为合法 id）。只做身份与形态校验，不承载客户内容。"""
     if type(rows) is not list or len(rows) > 8:
         return False
     for row in rows:
         if type(row) is not dict or set(row) != {"conversation_id", "buyer_id", "message_id"}:
             return False
         if (not _identifier(row["conversation_id"]) or not _identifier(row["buyer_id"])
-                or type(row["message_id"]) is not str
-                or (row["message_id"] and not _identifier(row["message_id"]))):
+                or not _identifier(row["message_id"])):
             return False
     return True
 
@@ -381,9 +380,14 @@ class PendingReplyScanner:
                 return
             seen.add(row["message_id"])
             refs.append(StoreMessageRef(row["buyer_id"], row["conversation_id"], row["message_id"]))
+        # 系统卡尾收尾候选：message_id 指向最后一条买家消息（聚焦锚点），仅以
+        # kind='card' 标记「用收尾语而非 AI 生成」；普通候选 kind 为空串。
+        jobs = [(ref, "") for ref in refs]
+        for row in raw["card_replies"]:
+            jobs.append((StoreMessageRef(row["buyer_id"], row["conversation_id"], row["message_id"]), "card"))
         state = self.metadata(sid)
         queued, blocked = 0, 0
-        for ref in refs:
+        for ref, kind in jobs:
             # An earlier admission can synchronously pause/change this run.
             if not self._still_current(sid, pending):
                 if self._response_owns_cursor(sid, pending):
@@ -396,7 +400,7 @@ class PendingReplyScanner:
             candidate = StorePendingCandidate(scope, generation, ref, pending["started"],
                 account_verified=True, message_identity_verified=True, association_verified=True,
                 direction_verified=True, generation_verified=True, latest_incoming_verified=True,
-                pending_reply_verified=True, observation_complete=True)
+                pending_reply_verified=True, observation_complete=True, kind=kind)
             outcome = self.runtime.submit_pending(sid, run_token, candidate)
             queued += int(getattr(outcome, "status", None) == "QUEUED")
             blocked += int(getattr(outcome, "status", None) not in {"QUEUED", "DUPLICATE"})

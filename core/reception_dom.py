@@ -329,10 +329,21 @@ def normalize_snapshot(raw: Any, platform: str) -> dict:
     data["account_diagnostics"] = sorted(set(str(error) for error in account_errors))
     data["account_identity_verified"] = bool(data.get("account_identity_verified") is True and not account_errors)
     data["diagnostics"] = sorted(set(str(error) for error in errors))
-    data["replyable"] = bool(not data["diagnostics"] and data.get("replyable") is True
-        and data.get("at_latest") is True and data.get("composer_empty") is True
-        and data.get("send_enabled") is True and latest and inbound == latest
-        and latest.get("kind") in {"text", "image"} and _text(latest.get("text"), 20000))
+    # card_reply 是「系统卡尾收尾」的显式标记（由 store 控制器按 kind 注入）。
+    # 收尾放行与「回复买家消息」不同：尾部是平台系统卡时，JS 层 replyable 与
+    # inbound==latest 天然为 False，故收尾只用「会话打开 + 可发送 + 尾部确为
+    # 系统卡 + 有买家消息」判定，不污染普通回复（伪造/变体卡仍是 blocked）。
+    if data.get("card_reply") is True:
+        data["replyable"] = bool(not data["diagnostics"]
+            and data.get("composer_empty") is True and data.get("send_enabled") is True
+            and latest is not None and latest.get("direction") == "system"
+            and inbound is not None and inbound.get("kind") in {"text", "image"}
+            and _text(inbound.get("text"), 20000))
+    else:
+        data["replyable"] = bool(not data["diagnostics"] and data.get("replyable") is True
+            and data.get("at_latest") is True and data.get("composer_empty") is True
+            and data.get("send_enabled") is True and latest and inbound == latest
+            and latest.get("kind") in {"text", "image"} and _text(latest.get("text"), 20000))
     return data
 
 

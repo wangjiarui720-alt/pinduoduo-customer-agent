@@ -306,16 +306,30 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         pending = ticket.baseline_kind == PENDING_REPLY_BASELINE_KIND
         if pending != (event_delivery_contract(ticket.request.event) == PENDING_REPLY_CONTRACT):
             raise ValueError("store_pending_ticket_unverified")
+        kind = ticket.request.event.kind
+        if kind not in {"", "card"}:
+            raise ValueError("store_target_kind_unverified")
+        if kind == "card":
+            # 注入收尾标记：normalize_snapshot 检测到 card_reply 才对系统卡尾放行
+            # （replyable 单独重算）。data 会随发送链路再次 normalize，标记透传。
+            data = dict(data)
+            data["card_reply"] = True
         return data, replace(snapshot, route_mode="target", target_proof=True,
                              baseline_message_ids=ticket.baseline_message_ids,
-                             pending_reply_authorized=pending)
+                             pending_reply_authorized=pending, kind=kind)
 
     def _snapshot(self, sid, raw):
         data, snapshot = self._target_snapshot(sid, raw)
         ticket = self._store_tickets[sid]
+        card = ticket.request.event.kind == "card"
+        # 系统卡收尾候选：message_id 指向最后买家消息，snapshot.direction 仍是
+        # incoming；is_latest/is_unreplied 因「尾部是系统卡」天然为 False，故对
+        # card 候选不再要求，改为要求尾部确为系统卡（买家若又发新消息则拒绝，
+        # 回到普通回复路径）。
         if (snapshot.message_id != ticket.request.event.message.message_id
-                or snapshot.direction != "incoming" or snapshot.is_latest is not True
-                or snapshot.is_unreplied is not True):
+                or snapshot.direction != "incoming"
+                or (card and (data.get("latest_message") or {}).get("direction") != "system")
+                or (not card and (snapshot.is_latest is not True or snapshot.is_unreplied is not True))):
             raise ValueError("store_target_source_changed")
         if ticket.baseline_kind in {"nonreplaying_registration_cut", PENDING_REPLY_BASELINE_KIND}:
             # The cut covers only callbacks after registration, not any history

@@ -209,13 +209,16 @@ class PendingReaderTests(unittest.TestCase):
     def test_unknown_system_card_tail_emits_bounded_card_reply_candidate(self):
         """系统卡尾会话（role-4，如『商品描述不符』平台卡）不成为回复候选，但
         输出会话级收尾候选（card_replies），供上层用轻量收尾语兜底——保证每个
-        会话最后一条是客服发出。"""
+        会话最后一条是客服发出。message_id 指向最后一条买家消息（聚焦锚点）。"""
         raw = self.read('timeoutWithSystemCard')
         self.assertEqual(raw['candidates'], [])
         self.assertEqual(raw['card_replies'],
-                         [{'conversation_id': 'conv-one', 'buyer_id': 'buyer-one', 'message_id': 'card-server'}])
+                         [{'conversation_id': 'conv-one', 'buyer_id': 'buyer-one', 'message_id': 'message-one'}])
         # 普通买家消息尾不产生收尾候选。
         self.assertEqual(self.read('valid')['card_replies'], [])
+        # 无买家消息的纯系统卡尾（如商品浏览卡）不产生收尾候选：没有买家
+        # 交互，收尾语无处可发。
+        self.assertEqual(self.read('unknownCardTail')['card_replies'], [])
 
     def test_unknown_system_tail_records_bounded_template_descriptor(self):
         raw = self.read('unknownCardTail')

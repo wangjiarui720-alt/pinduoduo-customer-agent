@@ -77,6 +77,8 @@ class ReceptionSnapshot:
     # Recognition text is supplied separately to the reply engine.
     source_kind: str = "text"
     image_url: str = field(default="", repr=False)
+    # 候选类型："" 普通回复 / "card" 系统卡尾收尾（走收尾语而非 AI 生成）。
+    kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -190,6 +192,11 @@ def _message_key(snapshot, *, message_id=None):
     identity = (snapshot.platform, snapshot.shop_id, snapshot.customer_uid,
                 snapshot.conversation_id, snapshot.message_id if message_id is None else message_id)
     return hashlib.sha256(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+# 系统卡尾收尾语：平台系统卡（退款通知/描述不符提醒等）本身无需回复，但飞鸽
+# 把它们计入「超时未回复」考核。发一条轻量收尾语让客服成为会话最后一条即可。
+CARD_SIGNOFF = "好的，收到～"
 
 
 def _load_timing(platform, shop_id):
@@ -1057,7 +1064,8 @@ class ReceptionAutoReply:
                 return "baseline_incomplete"
             if snapshot.sender_is_automated is not False or snapshot.suppress_auto_reply is not False:
                 return "automated_or_suppressed_message"
-            if snapshot.direction != "incoming" or snapshot.is_latest is not True or snapshot.is_unreplied is not True:
+            if (snapshot.direction != "incoming"
+                    or (snapshot.kind != "card" and (snapshot.is_latest is not True or snapshot.is_unreplied is not True))):
                 return "message_not_eligible"
             if any(not isinstance(value, str) or not value.strip() for value in _source(snapshot)):
                 return "invalid_source"
@@ -1372,7 +1380,11 @@ class ReceptionAutoReply:
         if not allow_new_job or shop in self._active_shops:
             self._outcome(snapshot.session_id, "SKIPPED", "shop_worker_busy")
             return None
-        key = _message_key(snapshot)
+        # 系统卡收尾用会话级独立去重键（message_id 固定标记），不复用买家消息
+        # 的 claim 键：系统卡尾的「最后买家消息」通常已回复（status=SENT），复用
+        # 会被 duplicate 拦截而永远不收尾。同一会话的系统卡尾只收尾一次。
+        key = (_message_key(snapshot) if snapshot.kind != "card"
+               else _message_key(snapshot, message_id="__card_tail__"))
         job_id = uuid.uuid4().hex
         pilot = self._douyin_pilots.get(snapshot.session_id)
         ticket = None
@@ -1401,7 +1413,8 @@ class ReceptionAutoReply:
             self._outcome(snapshot.session_id, "SKIPPED", "duplicate_message")
             return None
         generation = state.target_epoch_generation if target is not None else state.generation
-        fallback = self._consume_fallback(snapshot, key)
+        # 系统卡收尾直接用固定收尾语（跳过 AI）；普通候选仍走超时兜底。
+        fallback = CARD_SIGNOFF if snapshot.kind == "card" else self._consume_fallback(snapshot, key)
         job = AutoReplyJob(job_id, snapshot, self.clock(), generation, key,
                            target.generation if target is not None else 0,
                            {"fallback_text": fallback} if fallback else None)

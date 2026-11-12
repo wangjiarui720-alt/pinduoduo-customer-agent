@@ -117,6 +117,7 @@ class StoreInboundEvent(_Private):
     cdp_delivery_verified: bool = False
     cdp_binary_delivery_verified: bool = False
     pending_reply_verified: bool = False
+    kind: str = ""
     can_send: bool = field(default=False, init=False)
 
 
@@ -141,6 +142,7 @@ class StorePendingCandidate(_Private):
     latest_incoming_verified: bool = False
     pending_reply_verified: bool = False
     observation_complete: bool = False
+    kind: str = ""
     can_send: bool = field(default=False, init=False)
 
 
@@ -592,7 +594,7 @@ class StoreDispatchScheduler:
         event = StoreInboundEvent(candidate.scope, candidate.generation, candidate.message,
             candidate.observed_at, source="verified_official_pending_reply", message_identity_verified=True,
             association_verified=True, direction_verified=True, generation_verified=True, direction="buyer",
-            delivery_contract=PENDING_REPLY_CONTRACT, pending_reply_verified=True)
+            delivery_contract=PENDING_REPLY_CONTRACT, pending_reply_verified=True, kind=candidate.kind)
         return self._observe(event, pending=True)
 
     def observe(self, event):
