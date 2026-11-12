@@ -167,10 +167,12 @@ class VutideTitleBar(FluentTitleBar):
         # 真实数据，随车队状态自动刷新）。版本号在右侧身份区（>=1040 显示）。
         self._health_label = QLabel("值班中 —/—", brand)
         self._health_label.setObjectName("main-shell-health")
+        # 与右侧「未值班提醒」胶囊统一视觉语言（2026-11-12 用户截图）：
+        # 同圆角、同字号、按状态配底色，不再是裸彩色文字。
         self._health_label.setStyleSheet(
-            "color:#3D9A5C; font-size:12px; font-weight:600; background:transparent;"
-            " padding-top:16px;")
-        brand_layout.addWidget(self._health_label, 0, Qt.AlignmentFlag.AlignBottom)
+            "color:#647A90; font-size:12px; font-weight:600; background:#F2F6FA;"
+            " border:1px solid #DDE6F0; border-radius:15px; padding:2px 12px;")
+        brand_layout.addWidget(self._health_label, 0, Qt.AlignmentFlag.AlignVCenter)
         self._health_timer = QTimer(self)
         self._health_timer.setInterval(10000)
         self._health_timer.timeout.connect(self._refresh_health)
@@ -379,9 +381,16 @@ class VutideTitleBar(FluentTitleBar):
                 label.setText("值班中 —/—")
                 return
             label.setText("值班中 %d/%d · %d%%" % (ready, total, round(100.0 * ready / total)))
-            color = "#3D9A5C" if ready == total else ("#E6A23C" if ready else "#C45656")
+            # 胶囊三态与右侧横幅（_refresh_banner）的配色语义一致：
+            # 绿=全部值班、黄=部分值班、红=无值班。
+            if ready == total:
+                tone = ("background:#EAF6EF; color:#2E7D4F; border:1px solid #C6E7D2;")
+            elif ready:
+                tone = ("background:#FDF3E7; color:#B87514; border:1px solid #F3D9A8;")
+            else:
+                tone = ("background:#FDECEC; color:#C45656; border:1px solid #F5C6C6;")
             label.setStyleSheet(
-                "color:%s; font-size:12px; font-weight:600; background:transparent; padding-top:16px;" % color)
+                "font-size:12px; font-weight:600; border-radius:15px; padding:2px 12px; " + tone)
             label.setToolTip("值班中（fleet ready/total）：%d/%d 家店铺 · 车队 phase=%s" % (
                 ready, total, fleet.get("phase", "?")))
             self._refresh_banner(ready, total, fleet.get("phase", ""))
