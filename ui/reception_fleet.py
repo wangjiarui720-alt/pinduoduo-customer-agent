@@ -1396,6 +1396,19 @@ class ReceptionFleetCoordinator(QObject):
                     continue
             except Exception:
                 continue
+            # 重新准入必须从全新 intent 开始（2026-11-12 用户「自动回复老是掉线」
+            # 定位）：已取消的旧 intent 仍保留 admitted=True 与重载前的旧
+            # owner（旧 page 对象与 epoch），tick() 里的 _intent_valid 会把
+            # 每一轮重试判成 RECOVERY_BINDING_CHANGED，_reject_intent 再
+            # fleet.disable 掉运行时（这就是运行时莫名 EXPLICIT_PAUSE 的来源），
+            # 30 秒一轮无限循环，抖音店只能重启才恢复。start() 走 _new_intent，
+            # 这里却直接塞 _pending，曾是不对称的死角。
+            if record.get("platform") == "douyin":
+                binding = self._binding(sid)
+                if self._desired_conflict(sid, binding):
+                    continue
+                if not self._intents.get(sid, {}).get("desired"):
+                    self._new_intent(sid, binding)
             self._pending[sid] = self.clock()
             self._pending_tokens[sid] = object()
             self._restore_at[sid] = self.clock() + 30.0

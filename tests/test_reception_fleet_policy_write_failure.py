@@ -223,7 +223,9 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
             adapters={"douyin": Mock()}, _blocked={sid: "STORE_DELIVERY_UNVERIFIED"}, _targets={sid},
             _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
             _pending_tokens={}, _explicit_pause=set(), _ever_enabled={sid}, _restore_at={},
-            clock=lambda: 0.0, _restore_launch_policy=Mock(), _store_guard=guard, fleet=fleet)
+            clock=lambda: 0.0, _restore_launch_policy=Mock(), _store_guard=guard, fleet=fleet,
+            _binding=lambda _s: None, _desired_conflict=lambda _s, _b: "",
+            _new_intent=Mock(return_value={"desired": True}))
         ReceptionFleetCoordinator._tick_restore(subject)
         self.assertTrue(guards)
         self.assertNotIn(sid, subject._blocked)
@@ -303,6 +305,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
         fleet = Mock()
         fleet.metadata.return_value = {"stores": {sid: {"requested": False, "enabled": False}}}
         fleet._inspect.return_value = (None, None, "")
+        new_intent = Mock(return_value={"desired": True, "phase": "ACTIVE"})
         subject = SimpleNamespace(host=SimpleNamespace(
                 registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
             adapters={"douyin": Mock()}, _blocked={}, _targets={sid},
@@ -310,9 +313,65 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
             _intents={sid: {"desired": False, "phase": "PREPARING"}}, _pdd_intents={},
             _pending_tokens={},
             _explicit_pause=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
-            _restore_launch_policy=Mock(), fleet=fleet)
+            _restore_launch_policy=Mock(), fleet=fleet,
+            _binding=lambda _s: ("douyin", "shop", "user"), _desired_conflict=lambda _s, _b: "",
+            _new_intent=new_intent)
         ReceptionFleetCoordinator._tick_restore(subject)
         self.assertIn(sid, subject._pending)
+        # 重准入必须从全新 intent 开始，而不是复用已取消那行。
+        new_intent.assert_called_once_with(sid, ("douyin", "shop", "user"))
+
+    def test_self_heal_readmits_with_a_fresh_intent_after_a_page_reload(self):
+        """用户报「自动回复老是掉线」：页面重载后旧 intent 仍带 admitted=True
+        与旧 owner（旧 page/epoch），tick() 的 _intent_valid 把每一轮重试判成
+        RECOVERY_BINDING_CHANGED，_reject_intent 再 disable 运行时，30 秒循环
+        永远起不来。自愈扫描必须换一行干净 intent 才可能恢复。
+
+        这里复现该循环：旧 intent 的 owner 与当前 owner 不同，_intent_valid
+        判定失效；若扫描不重置 intent，重准入永远失败。
+        """
+        sid = "synthetic"
+        fleet = Mock()
+        fleet.metadata.return_value = {"stores": {sid: {"requested": False, "enabled": False}}}
+        fleet._inspect.return_value = (None, None, "")
+        stale_owner = (object(), object(), object(), 0, 0)
+        old_intent = {"desired": False, "admitted": True, "binding": ("douyin", "shop", "user"),
+                      "owner": stale_owner, "phase": "BLOCKED", "reason": "RECOVERY_BINDING_CHANGED",
+                      "attempts": 0, "next_retry": 0.0, "recovering": False}
+        new_intent = Mock(return_value={"desired": True, "admitted": False,
+                                        "owner": None, "phase": "ACTIVE"})
+        subject = SimpleNamespace(host=SimpleNamespace(
+                registry=SimpleNamespace(get=lambda _s: {
+                    "platform": "douyin", "session_id": sid, "identity_verified": True,
+                    "shop_id": "shop", "user_id": "user", "profile_dir": "profile"})),
+            adapters={"douyin": Mock()}, _blocked={}, _targets={sid},
+            _page_resumes={}, _pending={}, _preflights={},
+            _intents={sid: old_intent}, _pdd_intents={}, _pending_tokens={},
+            _explicit_pause=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
+            _restore_launch_policy=Mock(), fleet=fleet,
+            _binding=lambda _s: ("douyin", "shop", "user"), _desired_conflict=lambda _s, _b: "",
+            _new_intent=new_intent)
+        ReceptionFleetCoordinator._tick_restore(subject)
+        self.assertIn(sid, subject._pending)
+        new_intent.assert_called_once_with(sid, ("douyin", "shop", "user"))
+
+    def test_self_heal_does_not_readmit_a_conflicting_binding(self):
+        sid = "synthetic"
+        fleet = Mock()
+        fleet.metadata.return_value = {"stores": {sid: {"requested": False, "enabled": False}}}
+        fleet._inspect.return_value = (None, None, "")
+        new_intent = Mock()
+        subject = SimpleNamespace(host=SimpleNamespace(
+                registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
+            adapters={"douyin": Mock()}, _blocked={}, _targets={sid},
+            _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
+            _pending_tokens={}, _explicit_pause=set(), _ever_enabled={sid}, _restore_at={},
+            clock=lambda: 0.0, _restore_launch_policy=Mock(), fleet=fleet,
+            _binding=lambda _s: ("douyin", "shop", "user"),
+            _desired_conflict=lambda _s, _b: "DUPLICATE_ACCOUNT", _new_intent=new_intent)
+        ReceptionFleetCoordinator._tick_restore(subject)
+        self.assertNotIn(sid, subject._pending)
+        new_intent.assert_not_called()
 
     def test_self_heal_still_yields_to_a_live_recovery(self):
         sid = "synthetic"
