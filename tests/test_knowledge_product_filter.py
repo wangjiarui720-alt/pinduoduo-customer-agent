@@ -41,8 +41,8 @@ class KnowledgeProductFilterTests(unittest.TestCase):
 
     def test_filters_are_debounced_and_only_read_existing_page_data(self):
         self.assertEqual(self.page.product_table.rowCount(), 2)
-        self.assertEqual(self.page.product_table.item(0, 4).text(), '已有内容')
-        self.assertEqual(self.page.product_table.item(1, 4).text(), '暂无内容')
+        self.assertEqual(self.page.product_table.item(0, 4).text(), '已学习')
+        self.assertEqual(self.page.product_table.item(1, 4).text(), '未学习')
         before = self.service.list_products_by_shop.call_count
         self.assertEqual(self.page._product_search_timer.interval(), 300)
         self.assertTrue(self.page._product_search_timer.isSingleShot())
@@ -73,20 +73,20 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         self.page._render_product_table()
         table = self.page.product_table
         self.assertEqual([table.item(i, 0).data(Qt.ItemDataRole.UserRole) for i in range(2)], [101, 102])
-        self.assertEqual([table.item(i, 4).text() for i in range(2)], ['已有内容', '暂无内容'])
+        self.assertEqual([table.item(i, 4).text() for i in range(2)], ['已学习', '未学习'])
         self.assertEqual(table.item(0, 4).background().color().name(), '#e7f7ef')
         self.assertEqual(table.item(1, 4).foreground().color().name(), '#66758a')
         self.assertEqual(table.item(1, 4).background().color().name(), '#f2f4f7')
-        self.assertIn('并非平台学习状态', table.item(0, 4).toolTip())
+        self.assertIn('知识内容', table.item(0, 4).toolTip())
         self.page.product_content_filter.setCurrentIndex(2)
         self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 102)
-        self.assertEqual(table.item(0, 4).text(), '暂无内容')
+        self.assertEqual(table.item(0, 4).text(), '未学习')
         self.page.product_content_filter.setCurrentIndex(0)
         self.page.product_name_search.clear()
         self.page._product_search_timer.stop()
         self.page.shop_combo.setCurrentIndex(1)
         self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 102)
-        self.assertEqual(table.item(0, 4).text(), '已有内容')
+        self.assertEqual(table.item(0, 4).text(), '已学习')
         self.assertEqual(table.item(0, 4).foreground().color().name(), '#13835a')
 
     def test_filtered_detail_uses_correct_id_and_current_shop(self):

@@ -32,7 +32,7 @@ class KnowledgeHeaderVisualTests(unittest.TestCase):
 
     def test_all_four_headers_keep_columns_and_item_ids(self):
         tables = (
-            (self.page.product_tab, self.page.product_table, ['商品ID', '商品信息', '价格', '同步时间', '内容状态', '操作']),
+            (self.page.product_tab, self.page.product_table, ['商品ID', '产品信息', '价格', '创建时间', '学习状态', '操作']),
             (self.page.cs_tab, self.page.cs_table, ['标题', '内容', '标签', '状态', '更新时间', '操作']),
             (self.page.scene_tab, self.page.scene_product_table, ['商品ID', '商品名称', '价格', '售前', '售中', '售后']),
             (self.page.base_rules_tab, self.page.base_rules_table, ['场景', '买家问法', '处理口径', '状态']),

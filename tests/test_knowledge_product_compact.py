@@ -117,7 +117,7 @@ class ProductCompactTests(unittest.TestCase):
         self.app.processEvents()
         table = page.product_table
         self.assertTrue(table.isColumnHidden(0))
-        self.assertEqual(table.horizontalHeaderItem(1).text(), '商品信息')
+        self.assertEqual(table.horizontalHeaderItem(1).text(), '产品信息')
         self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 1001)
         cell = table.cellWidget(0, 1)
         name = cell.findChild(QLabel, 'compact-product-name')
@@ -126,7 +126,7 @@ class ProductCompactTests(unittest.TestCase):
         self.assertTrue(all(child.isVisible() for child in (name, image, identifier)))
         self.assertEqual(identifier.accessibleName(), '123456789123456789')
         self.assertEqual(tooltip_text(identifier), '123456789123456789')
-        self.assertEqual(table.item(0, 4).text(), '已有内容')
+        self.assertEqual(table.item(0, 4).text(), '已学习')
         self.assertEqual(table.item(0, 2).text(), self.products[1][0].price)
         short_cell = table.cellWidget(1, 1)
         short_id = short_cell.findChild(QLabel, 'compact-product-id')

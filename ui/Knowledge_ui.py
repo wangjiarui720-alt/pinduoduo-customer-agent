@@ -1316,13 +1316,14 @@ class KnowledgeUI(QWidget):
         self.product_name_search.setPlaceholderText("输入商品名称")
         self.product_name_search.setClearButtonEnabled(True)
         self.product_content_filter = ComboBox()
-        for label, value in (("全部", "all"), ("已有内容", "present"), ("暂无内容", "empty")):
+        # OneDesk 对齐（2026-11-12）：学习状态筛选文案与商品列表徽章一致。
+        for label, value in (("全部", "all"), ("已学习", "present"), ("未学习", "empty")):
             self.product_content_filter.addItem(label, userData=value)
         self.product_hint_label = QLabel("")
         self.product_hint_label.setWordWrap(True)
         self._product_id_label = QLabel("商品 ID")
         self._product_name_label = QLabel("商品名称")
-        self._product_content_label = QLabel("内容状态")
+        self._product_content_label = QLabel("学习状态")
         filters.addWidget(self._product_id_label, 0, 0)
         filters.addWidget(self.product_id_search, 0, 1)
         filters.addWidget(self._product_name_label, 0, 2)
@@ -1393,7 +1394,7 @@ class KnowledgeUI(QWidget):
         self.product_table.setIconSize(QSize(38, 38))
         self.product_table.viewportChanged.connect(self._schedule_product_thumbnails)
         self.product_table.setColumnCount(6)
-        self.product_table.setHorizontalHeaderLabels(["商品ID", "商品信息", "价格", "同步时间", "内容状态", "操作"])
+        self.product_table.setHorizontalHeaderLabels(["商品ID", "产品信息", "价格", "创建时间", "学习状态", "操作"])
         self.product_table.setItemDelegateForColumn(0, ProductIdDelegate(self.product_table))
         self.product_table.setItemDelegateForColumn(1, ProductNameDelegate(self.product_table))
         self.product_table._compact_products = False
@@ -1959,7 +1960,7 @@ class KnowledgeUI(QWidget):
                          '商品图片等待加载' if valid_product_thumbnail_url(url) else '商品图片不可用或来源未验证')
             sync_time = product.last_extracted_at.strftime("%Y-%m-%d %H:%M") if product.last_extracted_at else "未记录"
             item.setToolTip(_literal_product_tooltip(
-                f"商品 ID：{product.goods_id}\n价格：{product.price or '未记录'}\n同步时间：{sync_time}"))
+                f"商品 ID：{product.goods_id}\n价格：{product.price or '未记录'}\n创建时间：{sync_time}"))
             self.product_table.setItem(row, 1, item)
 
             # 价格
@@ -1968,18 +1969,19 @@ class KnowledgeUI(QWidget):
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.product_table.setItem(row, 2, item)
 
-            # 同步时间
+            # 创建时间（OneDesk 列文案）
             dt_str = product.last_extracted_at.strftime("%Y-%m-%d %H:%M") if product.last_extracted_at else ""
             item = QTableWidgetItem(dt_str)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.product_table.setItem(row, 3, item)
 
+            # 学习状态徽章（OneDesk 文案：已学习 / 未学习）
             has_content = bool((product.extracted_content or '').strip())
-            item = QTableWidgetItem("已有内容" if has_content else "暂无内容")
+            item = QTableWidgetItem("已学习" if has_content else "未学习")
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             item.setForeground(QColor("#13835A" if has_content else "#66758A"))
             item.setBackground(QColor("#E7F7EF" if has_content else "#F2F4F7"))
-            item.setToolTip("表示是否保存了产品知识内容，并非平台学习状态。")
+            item.setToolTip("表示本店是否已抓取保存该商品的知识内容。")
             self.product_table.setItem(row, 4, item)
 
             # 操作按钮 - 详情/编辑 删除
@@ -2054,10 +2056,10 @@ class KnowledgeUI(QWidget):
                              self._copy_product_id(sid, shop_identity, gid, pid, epoch, generation))
         bottom.addWidget(copy)
         has_content = bool((product.extracted_content or '').strip())
-        status = QLabel('有内容' if has_content else '无内容')
+        status = QLabel('已学习' if has_content else '未学习')
         status.setObjectName('compact-product-status')
-        status.setToolTip('表示是否保存了产品知识内容，并非平台学习状态。')
-        status.setAccessibleName('已有内容' if has_content else '暂无内容')
+        status.setToolTip('表示本店是否已抓取保存该商品的知识内容。')
+        status.setAccessibleName('已学习' if has_content else '未学习')
         status.setStyleSheet('color:#13835A;' if has_content else 'color:#66758A;')
         container._compact_status = status
         bottom.addWidget(status)
@@ -2130,7 +2132,7 @@ class KnowledgeUI(QWidget):
             table.setColumnHidden(column, compact)
         if not current_layout():
             return
-        table.horizontalHeaderItem(1).setText('商品信息')
+        table.horizontalHeaderItem(1).setText('产品信息')
         if not current_layout():
             return
         table.verticalHeader().setDefaultSectionSize(62)
