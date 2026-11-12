@@ -355,7 +355,7 @@ class StoreFocusAdapterTests(unittest.TestCase):
 
     def test_deadline_and_unknown_action_do_not_trigger_snapshot_or_second_action(self):
         self.start()
-        self.f.now += 6
+        self.f.now += 11
         self.page.respond(ACTION_RESULT)
         self.adapter.tick()
         self.assertEqual(len(self.page.commands), 1)
@@ -457,7 +457,7 @@ class StoreFocusAdapterTests(unittest.TestCase):
             for _ in range(20):
                 self.f.now += 0.01
                 self.adapter.tick()
-            self.f.now += 6
+            self.f.now += 11
             self.adapter.tick()
         metadata = self.adapter.metadata(self.sid)
         self.assertEqual(metadata["fresh_capture_checks"], before)
@@ -520,7 +520,7 @@ class StoreFocusAdapterTests(unittest.TestCase):
 
         def slow_capture(sid):
             result = original(sid)
-            self.f.now += 6
+            self.f.now += 11
             return result
 
         with patch.object(self.adapter, "_capture", side_effect=slow_capture):
@@ -561,7 +561,7 @@ class StoreFocusAdapterTests(unittest.TestCase):
 
         def slow_snapshot(controller, sid, raw):
             result = original(controller, sid, raw)
-            self.f.now += 6
+            self.f.now += 11
             return result
 
         with patch.object(NativeAutoReplyController, "_snapshot", slow_snapshot):

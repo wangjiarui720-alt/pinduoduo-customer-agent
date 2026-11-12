@@ -383,11 +383,14 @@ class OwnedStoreFocusAdapter(QObject):
                 return False
             if len(self._attempted) >= 4096:
                 return False
-            # Pinduoduo embedded page loads messages asynchronously after a
-            # row click; give the read loop up to 10s for the active conversation
-            # to settle. Douyin's native setCurrentTalkingBuyer switches
-            # synchronously and keeps the 5s window.
-            focus_window = 10.0 if request.event.scope.platform == "pinduoduo" else 5.0
+            # Both platforms need the full window: pinduoduo loads messages
+            # asynchronously after a row click, and douyin's SDK target read
+            # surfaces SDK_TARGET_MODEL_PENDING while the conversation list and
+            # history are still being pulled (isPullingConversations /
+            # isPullingHistoryMessage). A 5s window exhausts the retry loop
+            # before the pull settles. The scheduler's focus_timeout caps the
+            # effective deadline, so a 10s window never collides with the lease.
+            focus_window = 10.0
             pending = _Pending(request, callback, held, copy.deepcopy(profile),
                 min(request.expires_at, self.clock() + focus_window), diagnostics=self._diagnostics.get(sid))
             lease_ms = min(5000, int((pending.deadline - self.clock()) * 1000))

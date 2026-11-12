@@ -377,7 +377,7 @@ class StoreDispatchScheduler:
     """
 
     def __init__(self, *, clock=time.monotonic, max_queue=128, max_records=4096,
-                 max_shops=16, max_event_age=15.0, focus_timeout=8.0, max_focus_age=5.0):
+                 max_shops=16, max_event_age=15.0, focus_timeout=12.0, max_focus_age=5.0):
         for value, upper in ((max_queue, 4096), (max_records, 65536), (max_shops, 256)):
             if type(value) is not int or not 1 <= value <= upper:
                 raise ValueError("invalid_dispatch_limit")
