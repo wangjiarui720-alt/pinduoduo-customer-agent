@@ -171,7 +171,7 @@ class MainNavigationTests(unittest.TestCase):
         self.assertIsNone(getattr(window, "user_manager_view", None))
         self.assertIsNotNone(window.reception_shop_manager_view)
         for attr in ("reception_dashboard_view", "reception_shop_manager_view",
-                     "review_recovery_view", "reception_strategy_editor_view",
+                     "reply_quality_view", "reception_strategy_editor_view",
                      "knowledge_view", "settingInterface"):
             page = getattr(window, attr)
             window.navigationInterface.widget(page.objectName()).click()
@@ -179,7 +179,7 @@ class MainNavigationTests(unittest.TestCase):
         # OneDesk 对齐（2026-11-12）后从一级菜单收编的页面：经"更多功能"
         # 菜单路由保持可达（switchTo 回调仍在 more_actions 里）。
         for attr in ("auto_reply_policy_view", "reception_shop_settings_view",
-                     "chat_learning_view"):
+                     "chat_learning_view", "review_recovery_view"):
             page = getattr(window, attr)
             self.assertNotIn(page.objectName(), window.navigationInterface.panel.items)
             entry = window.titleBar.more_actions.get(page.objectName())
@@ -201,15 +201,15 @@ class MainNavigationTests(unittest.TestCase):
 
     def test_legacy_entries_hidden_but_internal_workspace_remains_registered(self):
         window = self.window
-        # OneDesk 对齐（2026-11-12）：review_recovery_view 升入一级菜单
-        # "回复质检"；其余遗留页保持隐藏但仍注册可达。
+        # OneDesk 对齐（2026-11-12）：reply_quality_view 升入一级菜单
+        # "回复质检"；评价恢复收进"更多功能"；其余遗留页保持隐藏但仍注册可达。
         for name in ("customer_workspace_view",
                      "compensation_policy_view", "keyword_manager_view"):
             page = getattr(window, name)
             self.assertNotIn(page.objectName(), window.navigationInterface.panel.items)
             self.assertNotIn(page.objectName(), window.titleBar.more_actions)
             self.assertGreaterEqual(window.stackedWidget.indexOf(page), 0)
-        self.assertIn(window.review_recovery_view.objectName(),
+        self.assertIn(window.reply_quality_view.objectName(),
                       window.navigationInterface.panel.items)
         window.switchTo(window.customer_workspace_view)
         self.assertIs(window.stackedWidget.currentWidget(), window.customer_workspace_view)
@@ -452,13 +452,13 @@ class MainNavigationTests(unittest.TestCase):
     def test_more_menu_excludes_obsolete_login_and_shop_pages(self):
         window = self.window
         pages = [getattr(window, name) for name in (
-            "reception_dashboard_view", "reception_shop_manager_view", "auto_reply_policy_view",
-            "reception_strategy_editor_view", "reception_pacing_view",
+            "reception_dashboard_view", "reception_shop_manager_view", "reply_quality_view",
+            "auto_reply_policy_view", "reception_strategy_editor_view", "reception_pacing_view",
             "reception_shop_settings_view", "knowledge_view", "chat_learning_view",
             "learning_workspace_view", "reception_help_view", "settingInterface")]
         actions = window.titleBar.more_actions
-        # OneDesk 对齐（2026-11-12）：收编页与轻项（算力消耗明细/邀请有奖/
-        # 回复质检）也进入路由清单；邀请有奖/算力消耗明细为 onClick 项。
+        # OneDesk 对齐（2026-11-12）：一级菜单与收编页（评价恢复）、轻项
+        # （算力消耗明细/邀请有奖）都进入路由清单；轻项为 onClick 项。
         self.assertEqual(set(actions), {page.objectName() for page in pages}
                          | {"contact_us", "quota_detail", "invite_reward",
                             window.review_recovery_view.objectName()})

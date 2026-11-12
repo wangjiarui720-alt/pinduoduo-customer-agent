@@ -146,6 +146,7 @@ class PreviewWindow(MainWindow):
         for attribute, name in (
             ("monitor_view", "自动回复"), ("customer_workspace_view", "AI辅助记录"),
             ("auto_reply_policy_view", "自动回复策略"), ("review_recovery_view", "评价恢复任务"),
+            ("reply_quality_view", "回复质检"),
             ("compensation_policy_view", "补偿策略"), ("keyword_manager_view", "关键词管理"),
             ("user_manager_view", "账号管理"), ("knowledge_view", "KnowledgeUI"),
             ("chat_learning_view", "聊天学习"), ("settingInterface", "设置"),
