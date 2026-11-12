@@ -40,7 +40,7 @@ DEFAULT_TIMING = {
     "first_reply_delay_seconds": 1,
     "followup_reply_delay_seconds": 0,
     "timeout_fallback_enabled": False,
-    "timeout_fallback_seconds": 300,
+    "timeout_fallback_seconds": 120,
     "fallback_text": "",
 }
 _FIELDS = set(DEFAULT_TIMING)

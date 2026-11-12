@@ -251,10 +251,12 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
                 job, current = self.job(flow)
                 prepared = await flow.prepare(job)
                 allowed = values.get("may_auto_send") is True
-                self.assertEqual(prepared.status, "PREPARED" if allowed else "DRAFT_REVIEW")
+                # may_auto_send=False（引擎不放行）→ 兜底先回复，而非 DRAFT_REVIEW。
+                self.assertEqual(prepared.status, "PREPARED")
+                self.assertEqual(prepared.candidate_text, "自动回复文案" if allowed else "好的，收到～")
                 reservation = flow.reserve_send(prepared, current)
-                self.assertIsInstance(reservation, SendReservation if allowed else ReplyOutcome)
-                self.assertEqual(reservation.candidate_text, "自动回复文案")
+                self.assertIsInstance(reservation, SendReservation)
+                self.assertEqual(reservation.candidate_text, "自动回复文案" if allowed else "好的，收到～")
 
     async def test_text_generator_without_jev_still_prepares_and_reserves(self):
         flow = ReceptionAutoReply(ledger_path=self.path.with_name("no-gate.db"), generator=AsyncMock(return_value="自动回复文案"), clock=lambda: self.now)
@@ -337,12 +339,15 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(reservation, SendReservation)
         self.assertFalse(self.flow.validate_reservation(reservation, replace(current, auto_reply_enabled=False))[0])
 
-    async def test_non_jve_engine_failure_is_not_bypassed_as_advice(self):
+    async def test_non_jve_engine_failure_falls_back_to_default_reply(self):
         self.engine.return_value = {"text": "自动回复文案", "jev_available": True, "may_auto_send": True, "reason": "strategy_unavailable"}
         prepared, current = await self.prepared()
-        self.assertFalse(prepared.may_auto_send)
-        self.assertEqual(prepared.status, "DRAFT_REVIEW")
-        self.assertEqual(self.flow.reserve_send(prepared, current).status, "DRAFT_REVIEW")
+        # 引擎策略不可用（非转人工）→ 兜底先回复，保证 3 分钟回复率。
+        self.assertTrue(prepared.may_auto_send)
+        self.assertEqual(prepared.status, "PREPARED")
+        self.assertEqual(prepared.reason, "fallback")
+        self.assertEqual(prepared.candidate_text, "好的，收到～")
+        self.assertIsInstance(self.flow.reserve_send(prepared, current), SendReservation)
 
     async def test_intervening_changed_observation_cannot_be_hidden_by_old_snapshot(self):
         prepared, current = await self.prepared()
@@ -443,25 +448,42 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.flow.reserve_send(forged, current).status, "CANCELLED")
         self.assertEqual(self.flow.status_for(current), "GENERATING")
 
-    async def test_invalid_candidate_or_engine_failure_never_reserves(self):
+    async def test_invalid_candidate_or_engine_failure_falls_back_to_default_reply(self):
         for index, result in enumerate(({"text": "", "jev_available": True, "may_auto_send": True},
                                          {"text": object(), "jev_available": True, "may_auto_send": True},
                                          {"text": "x" * 12001, "jev_available": True, "may_auto_send": True})):
             flow = ReceptionAutoReply(ledger_path=self.path.with_name(f"bad-engine-{index}.db"), reply_engine=AsyncMock(return_value=result), clock=lambda: self.now)
             prepared, current = await self.prepared(flow)
-            self.assertEqual(prepared.status, "ERROR")
-            self.assertEqual(flow.reserve_send(prepared, current).status, "CANCELLED")
+            # 无效候选/引擎失败 → 兜底先回复，而非 ERROR/CANCELLED。
+            self.assertEqual(prepared.status, "PREPARED")
+            self.assertEqual(prepared.reason, "fallback")
+            self.assertIsInstance(flow.reserve_send(prepared, current), SendReservation)
 
-    async def test_known_empty_block_reasons_are_skipped_and_release_shop_worker(self):
-        reasons = ("ai_disabled", "auto_reply_disabled", "strategy_unavailable", "llm_unavailable", "empty_candidate")
+    async def test_auto_reply_disabled_block_reason_is_skipped_and_releases_shop_worker(self):
+        # auto_reply_disabled 是商家关闭自动回复，兜底也不应代答。
+        engine = AsyncMock(return_value={"text": "", "jev_available": False, "may_auto_send": False, "reason": "auto_reply_disabled"})
+        flow = ReceptionAutoReply(ledger_path=self.path.with_name("blocked-disabled.db"), reply_engine=engine, clock=lambda: self.now)
+        prepared, current = await self.prepared(flow)
+        self.assertEqual((prepared.status, prepared.reason, prepared.candidate_text), ("SKIPPED", "auto_reply_disabled", ""))
+        self.assertFalse(prepared.may_auto_send)
+        self.assertEqual(flow.status_for(current), "SKIPPED")
+        self.assertIsNotNone(flow.observe(replace(current, message_id="next-after-blocked")))
+
+    async def test_technical_block_reasons_fall_back_to_default_reply_and_release_shop_worker(self):
+        reasons = ("ai_disabled", "strategy_unavailable", "llm_unavailable", "empty_candidate")
         for index, reason in enumerate(reasons):
             with self.subTest(reason=reason):
                 engine = AsyncMock(return_value={"text": "", "jev_available": False, "may_auto_send": False, "reason": reason})
-                flow = ReceptionAutoReply(ledger_path=self.path.with_name(f"blocked-{index}.db"), reply_engine=engine, clock=lambda: self.now)
+                flow = ReceptionAutoReply(ledger_path=self.path.with_name(f"fallback-{index}.db"), reply_engine=engine, clock=lambda: self.now)
                 prepared, current = await self.prepared(flow)
-                self.assertEqual((prepared.status, prepared.reason, prepared.candidate_text), ("SKIPPED", reason, ""))
-                self.assertFalse(prepared.may_auto_send)
-                self.assertEqual(flow.status_for(current), "SKIPPED")
+                # 技术性失败 → 兜底先回复，保证 3 分钟回复率。
+                self.assertEqual((prepared.status, prepared.reason, prepared.candidate_text), ("PREPARED", "fallback", "好的，收到～"))
+                self.assertTrue(prepared.may_auto_send)
+                self.assertEqual(flow.status_for(current), "PREPARED")
+                # 兜底回复照常发送完成后释放 worker，下一条消息可继续处理。
+                reservation = flow.reserve_send(prepared, current)
+                self.assertIsInstance(reservation, SendReservation)
+                flow.complete_send(reservation)
                 self.assertIsNotNone(flow.observe(replace(current, message_id="next-after-blocked")))
 
     async def test_ledger_stores_hashes_and_states_without_original_text_or_identities(self):

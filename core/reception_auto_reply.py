@@ -32,6 +32,9 @@ _ENGINE_REASONS = {"ready", "empty_source", "invalid_context", "llm_unavailable"
                    "ai_disabled", "auto_reply_disabled", "strategy_unavailable", "policy_rejected", "shop_settings_unavailable",
                    "unverified_action_claim", "image_reference_unverified", "image_download_failed",
                    "image_recognition_unavailable", "risk_handoff", "human_handoff"}
+# 这些 reason 表示商家明确不自动回复，兜底也不应代答：
+# human_handoff=商家规则转人工；auto_reply_disabled=商家关闭自动回复。
+_NO_FALLBACK_REASONS = {"human_handoff", "auto_reply_disabled"}
 
 
 @dataclass(frozen=True)
@@ -954,6 +957,22 @@ class ReceptionAutoReply:
         except sqlite3.Error:
             return ""
 
+    def _fallback_reply(self, snapshot):
+        """AI 失败/不放行时的兜底文案：店铺配置的优先，否则默认确认语。
+
+        保证「先回复」：任何技术性失败（LLM/JEV/知识库/策略不可用）都不应
+        让买家消息沉默超时，先回一句确认，回复质量与人工提醒后续再优化。
+        """
+        try:
+            from core.reception_reply_timing import fallback_text
+            timing = self.timing_loader(snapshot.platform, snapshot.shop_id)
+            text = fallback_text(timing)
+            if isinstance(text, str) and text.strip():
+                return text.strip()
+        except Exception:
+            pass
+        return CARD_SIGNOFF
+
     def _job_latest(self, job):
         if job.snapshot.route_mode == "target":
             return self._target_latest.get(_target_key(job.snapshot))
@@ -1094,6 +1113,20 @@ class ReceptionAutoReply:
         reason = self._observation_reason(current)
         if reason:
             return reason
+        # 系统卡收尾候选（kind='card'）：尾部系统卡 + 聚焦锚点 message 由
+        # controller 层 _snapshot 兜底校验。这里只保身份/策略/时间一致性，
+        # 容忍 page_epoch / target_key / 文本源因飞鸽页面刷新而变化——否则
+        # 页面刷新会让 before_send 复核的 _freshness_reason 返回 page_changed，
+        # 触发 _observe_target 的 target.generation bump，令收尾 job 被
+        # context_invalidated，收尾语永远发不出。
+        if job.snapshot.kind == "card":
+            if _identity(current) != _identity(job.snapshot):
+                return "identity_changed"
+            if current.ai_enabled != job.snapshot.ai_enabled or current.auto_reply_enabled != job.snapshot.auto_reply_enabled:
+                return "policy_changed"
+            if current.observed_at < job.snapshot.observed_at:
+                return "snapshot_stale"
+            return ""
         if current.route_mode != job.snapshot.route_mode:
             return "route_changed"
         if current.pending_reply_authorized is not job.snapshot.pending_reply_authorized:
@@ -1638,20 +1671,27 @@ class ReceptionAutoReply:
                         summary = advisory if isinstance(advisory, str) else ""
                     except Exception:
                         available, summary = False, "jve_advisory=unavailable"
+            # AI 失败/不放行（除转人工）→ 兜底先回复，保证 3 分钟回复率不沉默。
             if (isinstance(text, str) and not text.strip() and isinstance(supplied_reason, str)
                     and supplied_reason in _ENGINE_REASONS and supplied_reason != "ready"):
-                text, available, allowed, status, reason = "", False, False, "SKIPPED", supplied_reason
+                if supplied_reason in _NO_FALLBACK_REASONS:
+                    text, available, allowed, status, reason = "", False, False, "SKIPPED", supplied_reason
+                else:
+                    text, available, allowed, status, reason = self._fallback_reply(job.snapshot), True, True, "PREPARED", "fallback"
             elif not isinstance(text, str) or not text.strip() or len(text) > 12000:
-                text, available, allowed, status, reason = "", False, False, "ERROR", "empty_or_invalid_candidate"
+                text, available, allowed, status, reason = self._fallback_reply(job.snapshot), True, True, "PREPARED", "fallback"
             else:
                 text = text.strip()
                 # The engine already separates JVE advice from identity,
                 # knowledge, configured scope and unperformed-action checks.
-                status = "PREPARED" if allowed is True else "DRAFT_REVIEW"
+                if allowed is not True and reason not in _NO_FALLBACK_REASONS:
+                    text, allowed, status, reason = self._fallback_reply(job.snapshot), True, "PREPARED", "fallback"
+                else:
+                    status = "PREPARED" if allowed is True else "DRAFT_REVIEW"
         except asyncio.CancelledError:
             available, allowed, status, reason = False, False, "CANCELLED", "generation_cancelled"
         except Exception:
-            available, allowed, status, reason = False, False, "ERROR", "reply_engine_unavailable"
+            text, available, allowed, status, reason = self._fallback_reply(job.snapshot), True, True, "PREPARED", "fallback"
         finally:
             with self._lock:
                 self._preparing.discard(job.job_id)
