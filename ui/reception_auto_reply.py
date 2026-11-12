@@ -1339,10 +1339,10 @@ class NativeAutoReplyController(QObject):
                                 reason=getattr(reserved, "reason", "?"))
                     self._status(sid, reserved.status, "候选保留待核对，当前条件未允许自动发送")
                     return
-                valid, _ = self.core.validate_reservation(reserved, snapshot)
+                valid, reason = self.core.validate_reservation(reserved, snapshot)
                 if not valid or not self._scope_permits(reserved):
                     self._trace("pre_send_cancel", sid=sid, valid=valid,
-                                scope=self._scope_permits(reserved))
+                                scope=self._scope_permits(reserved), reason=reason)
                     outcome = self.core.complete_send(reserved, SendAdapterResult(status="NOT_SENT",
                         reservation_id=reserved.reservation_id, side_effect_started=False))
                     if outcome.status == "CANCELLED":

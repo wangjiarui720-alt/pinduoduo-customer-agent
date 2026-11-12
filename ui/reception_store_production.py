@@ -368,13 +368,18 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             return
         if (pending["kind"] in {"observe", "before_send"}
                 and sid in self._store_tickets and self._context_valid(sid, pending)):
+            card = self._store_tickets[sid].request.event.kind == "card"
             try:
                 data, fresh = self._target_snapshot(sid, raw)
                 old = self._store_tickets[sid].request.event.message
                 # Same-customer follow-ups cancel the old core generation but
                 # never admit the replacement here. Its separately verified
                 # event must get its own scheduler ticket and real fresh read.
-                if fresh.message_id != old.message_id or not fresh.is_latest or not fresh.is_unreplied:
+                # 系统卡收尾候选（kind='card'）的 is_latest/is_unreplied 天然为
+                # False（尾部是系统卡，不是买家新消息），不能当作 followup 信号；
+                # 只按聚焦锚点 message 是否变化判定，尾部是否仍为系统卡由
+                # _snapshot 的 card 校验兜底。
+                if fresh.message_id != old.message_id or (not card and (not fresh.is_latest or not fresh.is_unreplied)):
                     self._pending.pop(sid, None)
                     self.core.observe(fresh, allow_new_job=False)
                     self._discard_prepared(sid)
