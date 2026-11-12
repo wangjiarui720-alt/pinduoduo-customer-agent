@@ -75,7 +75,7 @@ class ProductCompactTests(unittest.TestCase):
                 child = cell.findChild(QLabel, name)
                 self.assertTrue(child.isVisible(), name)
                 self.assertTrue(cell.rect().contains(child.geometry()), name)
-            for text in ('复制', '详情', '删除'):
+            for text in ('复制商品', '查看学习信息', '删除'):
                 button = self.button(cell, text)
                 self.assertTrue(button.isVisible())
                 self.assertTrue(cell.rect().contains(button.geometry()), text)
@@ -90,7 +90,7 @@ class ProductCompactTests(unittest.TestCase):
         self.assertTrue(page.product_table.isColumnHidden(0))
         self.assertTrue(cell.findChild(QLabel, 'compact-product-id').isVisible())
         self.assertFalse(cell._compact_status.isVisible())
-        self.assertTrue(self.button(cell, '复制').isVisible())
+        self.assertTrue(self.button(cell, '复制商品').isVisible())
         self.assertTrue(all(not action.isVisible() for action in cell._compact_actions))
         self.assertTrue(page.product_table.cellWidget(0, 5).isVisible())
         self.assertEqual(page.product_table.item(0, 0).text(), '123456789123456789')
@@ -98,7 +98,7 @@ class ProductCompactTests(unittest.TestCase):
     def test_compact_keyboard_copy_and_old_rows_reject_actions(self):
         page = self.page
         cell = page.product_table.cellWidget(0, 1)
-        old_copy = self.button(cell, '复制')
+        old_copy = self.button(cell, '复制商品')
         clipboard = Mock()
         clipboard.text.return_value = '123456789123456789'
         with patch('ui.Knowledge_ui.QApplication.clipboard', return_value=clipboard):
@@ -130,7 +130,7 @@ class ProductCompactTests(unittest.TestCase):
         self.assertEqual(table.item(0, 2).text(), self.products[1][0].price)
         short_cell = table.cellWidget(1, 1)
         short_id = short_cell.findChild(QLabel, 'compact-product-id')
-        short_copy = self.button(short_cell, '复制')
+        short_copy = self.button(short_cell, '复制商品')
         right = short_id.mapTo(short_cell, short_id.rect().topRight()).x()
         left = short_copy.mapTo(short_cell, short_copy.rect().topLeft()).x()
         self.assertGreaterEqual(left - right, 0)
@@ -140,7 +140,7 @@ class ProductCompactTests(unittest.TestCase):
         self.assertEqual(table.currentRow(), 0)
         QTest.mouseDClick(image, Qt.MouseButton.LeftButton)
         self.assertEqual(table.currentRow(), 0)
-        copy = self.button(cell, '复制')
+        copy = self.button(cell, '复制商品')
         clipboard = Mock()
         clipboard.text.return_value = '123456789123456789'
         with patch('ui.Knowledge_ui.QApplication.clipboard', return_value=clipboard):
@@ -169,7 +169,7 @@ class ProductCompactTests(unittest.TestCase):
             self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
             self.assertEqual(label.accessibleName(), name)
             self.assertEqual(tooltip_text(label), name)
-            for action in ('详情', '删除'):
+            for action in ('查看学习信息', '删除'):
                 button = self.button(cell, action)
                 self.assertEqual(tooltip_text(button), button.accessibleName())
                 self.assertIn(name, button.accessibleName())
@@ -180,7 +180,7 @@ class ProductCompactTests(unittest.TestCase):
         with patch.object(self.page, '_view_product_identity') as view, \
              patch.object(self.page, '_delete_product_identity') as delete:
             cell = table.cellWidget(1, 1)
-            self.button(cell, '详情').click()
+            self.button(cell, '查看学习信息').click()
             self.button(cell, '删除').click()
             view.assert_called_once_with(1, self.products[1][1].goods_id, self.products[1][1].id)
             delete.assert_called_once_with(1, self.products[1][1].goods_id, self.products[1][1].id)

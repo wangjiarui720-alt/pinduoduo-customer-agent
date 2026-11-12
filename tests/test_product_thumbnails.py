@@ -394,7 +394,7 @@ class ThumbnailUITests(unittest.TestCase):
         with patch('ui.Knowledge_ui.ProductDetailDialog') as dialog:
             dialog.return_value.exec.return_value = QDialog.DialogCode.Rejected
             buttons = table.cellWidget(0, 5).findChildren(PushButton)
-            next(button for button in buttons if button.text() == '详情').click()
+            next(button for button in buttons if button.text() == '查看学习信息').click()
         self.service.get_product_by_goods_id.assert_called_once_with(1, 101)
         self.service.delete_product.assert_not_called()
 

@@ -44,9 +44,9 @@ class ProductActionVisualTests(unittest.TestCase):
         table = self.page.product_table
         self.assertEqual(table.item(1, 0).data(Qt.ItemDataRole.UserRole), 102)
         actions = table.cellWidget(1, 5).findChildren(ProductActionIconButton)
-        self.assertEqual([button.text() for button in actions], ['详情', '删除'])
-        for button, expected in zip(actions, ('查看商品详情：同名商品（商品 ID：p102）',
-                                               '删除商品知识：同名商品（商品 ID：p102）')):
+        self.assertEqual([button.text() for button in actions], ['查看学习信息', '删除'])
+        for button, expected in zip(actions, ('查看学习信息：同名商品（商品 ID：p102）',
+                                              '删除商品知识：同名商品（商品 ID：p102）')):
             self.assertEqual(button.accessibleName(), expected)
             document = QTextDocument()
             document.setHtml(button.toolTip())

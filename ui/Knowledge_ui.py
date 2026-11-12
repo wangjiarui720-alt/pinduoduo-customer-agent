@@ -1972,7 +1972,7 @@ class KnowledgeUI(QWidget):
             id_label.setTextFormat(Qt.TextFormat.PlainText)
             id_label.setStyleSheet('background: transparent;')
             id_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            copy_btn = ProductActionIconButton('复制', copy_icon, f'复制商品 ID：{product.goods_id}')
+            copy_btn = ProductActionIconButton('复制商品', copy_icon, f'复制商品 ID：{product.goods_id}')
             copy_btn.setFixedSize(26, 28)
             copy_btn.setEnabled(product.goods_id is not None and bool(str(product.goods_id).strip()))
             copy_btn.clicked.connect(lambda _, sid=self.current_shop_id, shop_identity=self._current_shop_identity,
@@ -2027,8 +2027,8 @@ class KnowledgeUI(QWidget):
             btn_layout.setContentsMargins(4, 4, 4, 4)
             btn_layout.setSpacing(4)
 
-            detail_btn = ProductActionIconButton("详情", view_icon,
-                                                 f"查看商品详情：{product.goods_name}（商品 ID：{product.goods_id}）")
+            detail_btn = ProductActionIconButton("查看学习信息", view_icon,
+                                                 f"查看学习信息：{product.goods_name}（商品 ID：{product.goods_id}）")
             detail_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id,
                                        generation=self._thumbnail_generation:
                                        self._product_page_action('detail', sid, gid, pid, generation))
@@ -2084,7 +2084,7 @@ class KnowledgeUI(QWidget):
         # short IDs instead of stretching it to the far edge of a wide row.
         identifier.setMaximumWidth(identifier.fontMetrics().horizontalAdvance(goods_text) + 4)
         bottom.addWidget(identifier, 1)
-        copy = ProductActionIconButton('复制', copy_icon, f'复制商品 ID：{goods_text}')
+        copy = ProductActionIconButton('复制商品', copy_icon, f'复制商品 ID：{goods_text}')
         copy.setFixedSize(24, 24)
         copy.setEnabled(bool(goods_text.strip()))
         copy.clicked.connect(lambda _, sid=identity[0], shop_identity=identity[1], gid=identity[3],
@@ -2105,8 +2105,8 @@ class KnowledgeUI(QWidget):
         actions = QVBoxLayout()
         actions.setSpacing(0)
         container._compact_actions = []
-        for text, icon, action in (('详情', view_icon, 'detail'), ('删除', delete_icon, 'delete')):
-            button = ProductActionIconButton(text, icon, f'{text}商品：{product.goods_name}（商品 ID：{goods_text}）')
+        for text, icon, action in (('查看学习信息', view_icon, 'detail'), ('删除', delete_icon, 'delete')):
+            button = ProductActionIconButton(text, icon, f'{text}：{product.goods_name}（商品 ID：{goods_text}）')
             button.setFixedSize(28, 26)
             button.clicked.connect(lambda _, act=action, sid=identity[0], gid=identity[3], pid=identity[2],
                                    generation=identity[6]: self._product_page_action(act, sid, gid, pid, generation))

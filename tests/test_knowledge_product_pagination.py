@@ -117,7 +117,7 @@ class ProductPaginationTests(unittest.TestCase):
         p = self.page
         old_identity = p._thumbnail_rows[0]
         buttons = p.product_table.cellWidget(0, 5).findChildren(PushButton)
-        old_detail = next(b for b in buttons if b.text() == '详情')
+        old_detail = next(b for b in buttons if b.text() == '查看学习信息')
         old_delete = next(b for b in buttons if b.text() == '删除')
         p.product_next_page_button.click()
         before = p.product_table.item(0, 1).icon().cacheKey()

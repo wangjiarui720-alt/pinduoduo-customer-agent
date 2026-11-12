@@ -45,7 +45,7 @@ class ProductIdCopyTests(unittest.TestCase):
 
     def button(self):
         return next(button for button in self.page.product_table.cellWidget(0, 0).findChildren(PushButton)
-                    if button.text() == '复制')
+                    if button.text() == '复制商品')
 
     def test_copy_goods_id_and_preserve_table_record_id(self):
         p = self.page
@@ -126,7 +126,7 @@ class ProductIdCopyTests(unittest.TestCase):
                 self.assertEqual(label.accessibleName(), '123456789123456789')
                 if width == 1400:
                     self.assertEqual(label.text(), '123456789123456789')
-                button = next(button for button in cell.findChildren(PushButton) if button.text() == '复制')
+                button = next(button for button in cell.findChildren(PushButton) if button.text() == '复制商品')
                 self.assertTrue(button.isVisible(), f'host width {width}')
                 self.assertTrue(cell.rect().contains(button.geometry()), f'host width {width}')
         finally:
