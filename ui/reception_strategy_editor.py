@@ -65,7 +65,7 @@ class ReceptionStrategyEditorUI(QFrame):
             QListWidget { background:#FFFFFF; border:1px solid #E1E7EF; border-radius:4px; outline:none; }
             QListWidget::item { padding:12px 10px; border-bottom:1px solid #EFF2F7; }
             QListWidget::item:selected { background:#EAF1FF; color:#245ECD; }
-            QPushButton { background:#FFFFFF; color:#2B4B71; border:1px solid #CCD7E4; border-radius:4px; min-height:30px; padding:0 12px; }
+            QPushButton { background:#FFFFFF; color:#2B4B71; border:1px solid #CCD7E4; border-radius:8px; min-height:30px; padding:0 12px; }
             QPushButton:hover { background:#ECF2FF; border-color:#8EACED; }
             QPushButton:disabled { color:#98A2B3; background:#F3F5F8; }
             QPushButton#new-reception-rule { background:#0757F8; color:white; border:1px solid #0757F8; }

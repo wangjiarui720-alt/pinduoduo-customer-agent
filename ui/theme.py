@@ -136,7 +136,7 @@ QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{
 }}
 QPushButton {{
     color: #1F5EA8; background: #EAF3FF;
-    border: 1px solid #A7C7EB; border-radius: 8px; padding: 7px 12px;
+    border: 1px solid #A7C7EB; border-radius: 8px; padding: 7px 12px; font-size: 13px;
 }}
 QPushButton:hover {{ color: #164D8F; background: #DCEBFF; border-color: #6FA5E3; }}
 QPushButton:pressed {{ background: #C7DEFA; border-color: #4F8ED4; }}
@@ -144,13 +144,13 @@ QPushButton:disabled {{ color: #A7B4C3; background: #F1F4F8; border-color: #E2E8
 /* QFluentWidgets 的具体控件类需要单独声明，确保主操作按钮稳定呈蓝色。 */
 PushButton, PushButton#pushButton {{
     color: #1F5EA8; background: #EAF3FF;
-    border: 1px solid #A7C7EB; border-radius: 9px; padding: 7px 12px;
+    border: 1px solid #A7C7EB; border-radius: 8px; padding: 7px 12px; font-size: 13px;
 }}
 PushButton:hover {{ color: #164D8F; background: #DCEBFF; border-color: #6FA5E3; }}
 PushButton:pressed {{ background: #C7DEFA; border-color: #4F8ED4; }}
 PrimaryPushButton {{
     color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2675D8, stop:1 #216BD6); border: 1px solid #216BD6;
-    border-radius: 9px; padding: 7px 14px; font-weight: 650;
+    border-radius: 8px; padding: 7px 14px; font-weight: 650; font-size: 13px;
 }}
 PrimaryPushButton:hover {{ color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #5AA2F8, stop:1 #2C78DE); border-color: #2C78DE; }}
 PrimaryPushButton:pressed {{ color: #FFFFFF; background: #1D5EBE; border-color: #1D5EBE; }}
@@ -178,7 +178,7 @@ QFrame#聊天学习 QTableWidget, QFrame#关键词管理 QTableWidget {{
 }}
 QFrame#补偿策略 QPushButton, QFrame#自动回复策略 QPushButton,
 QFrame#关键词管理 QPushButton, QFrame#聊天学习 QPushButton,
-QFrame#设置 QPushButton {{ min-height: 32px; border-radius: 9px; }}
+QFrame#设置 QPushButton {{ min-height: 32px; border-radius: 8px; }}
 """
 
 

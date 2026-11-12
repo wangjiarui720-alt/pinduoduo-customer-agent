@@ -1453,6 +1453,7 @@ class KnowledgeUI(QWidget):
         pagination.setHorizontalSpacing(8)
         self.product_page_label = QLabel()
         self.product_page_label.setWordWrap(True)
+        self.product_page_label.setStyleSheet('font-size:12px; color:#66758A; border:none;')
         self.product_page_label.setToolTip('仅对当前店铺已加载的商品缓存筛选和分页；不代表平台商品总数。')
         self.product_previous_page_button = PushButton('上一页')
         self.product_next_page_button = PushButton('下一页')

@@ -536,7 +536,7 @@ class ReceptionShopSetupDialog(QDialog):
             button.setMinimumHeight(60)
             button.setAccessibleName(style + "，" + _STYLE_SAMPLES[style][0])
             button.setStyleSheet("""
-                QPushButton {background:#FFFFFF;border:1px solid #DCE4EF;border-radius:6px;padding:0;}
+                QPushButton {background:#FFFFFF;border:1px solid #DCE4EF;border-radius:8px;padding:0;}
                 QPushButton:hover {background:#F3F6FF;border-color:#8599F8;}
                 QPushButton:checked {background:#EAF0FF;border:2px solid #4265F5;}
                 QPushButton:focus {border:2px solid #3D5BD6;}

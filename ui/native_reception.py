@@ -883,7 +883,7 @@ class NativeReceptionUI(QFrame):
             QListWidget::item:hover { background:#F4F7FD; }
             QTabBar::tab { color:#7A8393; background:transparent; padding:8px 4px; border-bottom:2px solid transparent; font-size:11px; }
             QTabBar::tab:selected { color:#4265F5; border-bottom:2px solid #4265F5; }
-            QPushButton { min-height:30px; padding:0 9px; border:1px solid #CBD8E7; border-radius:6px; background:#FFFFFF; color:#244C78; }
+            QPushButton { min-height:30px; padding:0 9px; border:1px solid #CBD8E7; border-radius:8px; background:#FFFFFF; color:#244C78; }
             QPushButton:hover { background:#EDF4FE; }
             QPushButton:checked { background:#EDF3FF; border-color:#4E6EFF; color:#3159F5; }
             QPushButton:focus { border-color:#4265F5; }

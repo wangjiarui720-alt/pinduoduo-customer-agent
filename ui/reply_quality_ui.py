@@ -106,6 +106,7 @@ class ReplyQualityUI(QFrame):
         self.prev_button.clicked.connect(lambda: self._turn_page(-1))
         pager.addWidget(self.prev_button)
         self.page_label = CaptionLabel("第 1 / 1 页")
+        self.page_label.setStyleSheet("font-size:12px; color:#66758A;")
         pager.addWidget(self.page_label)
         self.next_button = PushButton("下一页")
         self.next_button.clicked.connect(lambda: self._turn_page(1))
