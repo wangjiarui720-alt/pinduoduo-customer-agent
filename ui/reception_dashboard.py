@@ -62,11 +62,12 @@ class _MetricCard(QFrame):
         self.sub_label.setVisible(bool(text))
 
 
-def _watchdog_series(now: float | None = None):
+def _watchdog_series(alias_filter=None):
     """按小时聚合待回复候选总数，返回 [(label, value), ...]（按时间升序）。
 
     巡查历史（runtime/unreplied_watchdog.jsonl）每行 {ts, alias, candidates, ...}；
-    同一小时的 candidates 求和，得到待回复压力趋势。无数据/不可读时返回空列表。
+    同一小时的 candidates 求和，得到待回复压力趋势。alias_filter 非空时只统计该店。
+    无数据/不可读时返回空列表。
     """
     if not _WATCHDOG_PATH.exists():
         return []
@@ -80,6 +81,8 @@ def _watchdog_series(now: float | None = None):
             except json.JSONDecodeError:
                 continue
             if isinstance(row, dict) and isinstance(row.get("ts"), (int, float)):
+                if alias_filter and row.get("alias") != alias_filter:
+                    continue
                 rows.append(row)
     except OSError:
         return []
@@ -142,6 +145,33 @@ def _fleet_phase_counts():
         else:
             counts["离线"] += 1
     return counts
+
+
+def _fleet_phase_by_alias():
+    """读车队状态，返回 {alias: phase_category}，供值班状态筛选联动。"""
+    result: dict[str, str] = {}
+    if not _FLEET_PATH.exists():
+        return result
+    try:
+        raw = json.loads(_FLEET_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return result
+    stores = raw.get("stores") if isinstance(raw, dict) else None
+    if not isinstance(stores, list):
+        return result
+    for store in stores:
+        if not isinstance(store, dict) or not isinstance(store.get("alias"), str):
+            continue
+        fleet = store.get("fleet") if isinstance(store.get("fleet"), dict) else {}
+        phase = fleet.get("phase")
+        if phase in {"RUNNING", "STARTING", "PARTIAL"}:
+            category = "值班中"
+        elif phase in {"BLOCKED", "STOP_UNVERIFIED", "PAUSED"}:
+            category = "待核验"
+        else:
+            category = "离线"
+        result[store["alias"]] = category
+    return result
 
 
 class _LineChart(QFrame):
@@ -394,19 +424,41 @@ class ReceptionDashboard(QFrame):
         finally:
             self.shop_filter.blockSignals(False)
 
+    def _alias_names(self):
+        """fleet 内部别名 shop-N -> 真实店名（与 status reporter 同序：created_at, session_id）。"""
+        try:
+            sessions = sorted(self._reception.registry.list_sessions(),
+                              key=lambda row: (row["created_at"], row["session_id"]))
+        except Exception:  # noqa: BLE001 - registry 不可读时回退空映射
+            return {}
+        return {f"shop-{i}": session.get("display_name") or session.get("session_id") or f"shop-{i}"
+                for i, session in enumerate(sessions, start=1)}
+
+    def _name_to_alias(self):
+        """真实店名 -> 内部别名（shop-N）反向映射。"""
+        return {name: alias for alias, name in self._alias_names().items()}
+
     def _refresh_chart_rank(self):
-        """刷新待回复趋势折线图与峰值排名。"""
-        self.trend_chart.set_series(_watchdog_series())
+        """刷新待回复趋势折线图与峰值排名（按店铺筛选联动）。"""
+        selected = self.shop_filter.currentText()
+        alias_filter = self._name_to_alias().get(selected) if selected and selected != "全部店铺" else None
+        self.trend_chart.set_series(_watchdog_series(alias_filter))
         self._refresh_rank()
 
     def _refresh_rank(self):
-        """重建峰值排名行；巡查历史的 alias 为内部店标识，按峰值降序取前 8。"""
+        """重建峰值排名行；别名显示为真实店名，按峰值降序取前 8，支持值班状态筛选。"""
+        names = self._alias_names()
         while self.rank_rows.count():
             item = self.rank_rows.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
         ranking = _shop_ranking()
+        phase_selected = self.phase_filter.currentText()
+        if phase_selected and phase_selected != "全部":
+            phase_by_alias = _fleet_phase_by_alias()
+            ranking = [(alias, peak) for alias, peak in ranking
+                       if phase_by_alias.get(alias) == phase_selected]
         if not ranking:
             empty = QLabel("暂无待回复巡查数据")
             empty.setStyleSheet("color:#9AA5B1;border:none;")
@@ -425,7 +477,7 @@ class ReceptionDashboard(QFrame):
             badge.setStyleSheet("background:%s;color:#FFFFFF;border-radius:11px;font-size:12px;font-weight:700;"
                                 % ("#4E6EF2" if rank <= 3 else "#9AA5B1"))
             row_layout.addWidget(badge)
-            name = QLabel(alias)
+            name = QLabel(names.get(alias, alias))
             name.setStyleSheet("font-size:13px;color:#1F2D3D;border:none;font-weight:600;")
             row_layout.addWidget(name, 1)
             value = QLabel("%s 条" % peak)
