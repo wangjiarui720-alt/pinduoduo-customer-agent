@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from core.reception_auto_reply import (PreparedReply, ReceptionAutoReply, ReceptionSnapshot,
+from core.reception_auto_reply import (CARD_SIGNOFF, PreparedReply, ReceptionAutoReply, ReceptionSnapshot,
                                        ReplyOutcome, SendAdapterResult, SendReservation)
 
 
@@ -53,6 +53,24 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.flow.last_outcomes["session-private"].status, "BASELINE")
         self.assertIsNotNone(self.flow.observe(self.snapshot(message_id="after-enable")))
         self.engine.assert_not_called()
+
+    def test_card_kind_signoff_reply_uses_session_dedup_and_skips_engine(self):
+        """系统卡收尾候选（kind='card'）走固定收尾语（跳过 AI），并按会话级去重：
+        claim 键基于固定 __card_tail__ 而非锚点 message_id，故同一会话不同锚点
+        （系统卡再次出现）也映射到同一去重键。"""
+        from core.reception_auto_reply import _message_key
+        self.flow.set_enabled("session-private", True)
+        self.assertIsNone(self.flow.observe(self.snapshot()))  # 建立基线
+        card = self.snapshot(message_id="card-anchor", kind="card",
+                             is_latest=False, is_unreplied=False)
+        job = self.flow.observe(card)
+        self.assertIsNotNone(job)
+        self.assertEqual(job.metadata.get("fallback_text"), CARD_SIGNOFF)
+        self.engine.assert_not_called()
+        # 会话级去重键：固定 __card_tail__，与锚点 message_id 无关。
+        self.assertEqual(job.message_key, _message_key(card, message_id="__card_tail__"))
+        self.assertEqual(job.message_key,
+                         _message_key(replace(card, message_id="card-anchor-2"), message_id="__card_tail__"))
 
     def test_first_complete_page_frame_and_repeated_history_are_never_processed(self):
         self.flow.set_enabled("session-private", True)
