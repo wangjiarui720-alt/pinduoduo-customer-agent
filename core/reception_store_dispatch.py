@@ -411,13 +411,24 @@ class StoreDispatchScheduler:
                                     self._count(state), state.active is not None)
 
     @staticmethod
-    def _key(scope, message):
+    def _key(scope, message, kind=""):
+        # 系统卡收尾候选（kind='card'）与普通回复共享「最后买家消息」作聚焦锚点，
+        # 但去重键必须独立：买家消息一旦被普通回复处理（SENT/COMPLETED），复用
+        # message_id 会被 MESSAGE_ALREADY_OBSERVED 永久拦截。会话级 key 以
+        # conversation_id 区分，不复用 message_id；同会话自然只收尾一次。
+        if kind == "card":
+            return scope.platform, scope.shop_id, "__card_tail__", message.conversation_id
         return scope.platform, scope.shop_id, message.message_id
 
     def _record(self, event_or_scope, message=None, status="QUEUED"):
-        scope = event_or_scope.scope if message is None else event_or_scope
-        message = event_or_scope.message if message is None else message
-        key = self._key(scope, message)
+        if message is None:
+            scope = event_or_scope.scope
+            message = event_or_scope.message
+            kind = getattr(event_or_scope, "kind", "")
+        else:
+            scope = event_or_scope
+            kind = ""
+        key = self._key(scope, message, kind)
         previous = self._records.get(key)
         self._transitions.append((_shop_key(scope), {"status": status,
             "previous": previous[1] if previous else None,
@@ -430,7 +441,7 @@ class StoreDispatchScheduler:
         """Require a new read after expiry, without changing PDD replay."""
         self._record(event, status="PENDING_PROOF_EXPIRED" if event.pending_reply_verified is True else "CANCELLED")
         if event.scope.platform == "douyin":
-            self._pending_retry_after[self._key(event.scope, event.message)] = now
+            self._pending_retry_after[self._key(event.scope, event.message, event.kind)] = now
 
     def _pause(self, state, reason):
         state.status, state.reason = "PAUSED", reason
@@ -629,7 +640,7 @@ class StoreDispatchScheduler:
                 type(event.registration_sequence) is not int
                 or not state.registration_sequence < event.registration_sequence <= 2147483647):
             return self._out(state, "REJECTED", "REGISTRATION_SEQUENCE_UNVERIFIED")
-        key, target = self._key(event.scope, event.message), _target(event.message)
+        key, target = self._key(event.scope, event.message, event.kind), _target(event.message)
         if not pending and state.baseline_kind == "nonreplaying_registration_cut":
             watermark = state.target_sequences.get(target)
             if watermark is not None:
@@ -828,7 +839,7 @@ class StoreDispatchScheduler:
                 # pending read may retry selection; the expired observation
                 # and late callback must never revive this request.
                 if request.event.pending_reply_verified is True:
-                    key = self._key(request.event.scope, request.event.message)
+                    key = self._key(request.event.scope, request.event.message, request.event.kind)
                     failures = self._pending_focus_failures.get(key, 0) + 1
                     # Bound repeated reads of an unsupported/hidden tail. A
                     # different incoming message has its own identity/budget.
@@ -846,7 +857,7 @@ class StoreDispatchScheduler:
                 else:
                     self._record(request.event, status="CANCELLED")
                     if request.event.scope.platform == "douyin":
-                        key = self._key(request.event.scope, request.event.message)
+                        key = self._key(request.event.scope, request.event.message, request.event.kind)
                         self._pending_retry_after[key] = now
                 state.active, state.phase, state.adapter = None, "", None
                 state.reason = "FOCUS_CANDIDATE_EXPIRED"

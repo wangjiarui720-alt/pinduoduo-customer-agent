@@ -7,7 +7,7 @@ import uuid
 from core.reception_ingress import OwnedIngressScope
 from core.reception_store_dispatch import (StoreCohort, StoreDispatchScheduler,
     StoreDispatchTicket, StoreFocusProof, StoreInboundEvent, StoreMessageRef,
-    SDK_DELIVERY_CONTRACT, event_delivery_contract)
+    StorePendingCandidate, SDK_DELIVERY_CONTRACT, event_delivery_contract)
 
 
 class FakeExistingControllerAdapter:
@@ -310,6 +310,31 @@ class ReceptionStoreDispatchTests(unittest.TestCase):
         ticket = flow.focus_complete(request, self.proof(request))
         self.assertIsNotNone(ticket)
         return ticket
+
+    def test_card_kind_uses_session_level_key(self):
+        message = self.message("new-a")
+        self.assertEqual(StoreDispatchScheduler._key(self.scope, message),
+                         ("douyin", "official-shop", "new-a"))
+        self.assertEqual(StoreDispatchScheduler._key(self.scope, message, "card"),
+                         ("douyin", "official-shop", "__card_tail__", "conversation-A"))
+
+    def test_card_candidate_not_duplicated_by_processed_buyer_message(self):
+        """系统卡收尾候选复用「最后买家消息」作聚焦锚点，但去重键必须独立：
+        买家消息已被普通回复处理（COMPLETED）后，同 message_id 的收尾候选
+        仍要能准入，否则收尾语会被 MESSAGE_ALREADY_OBSERVED 永久拦截。"""
+        self.ready()
+        ticket = self.ticket()
+        self.assertEqual(self.flow.handoff(ticket, self.adapter).status, "DELEGATED")
+        self.flow.complete(ticket, "COMPLETED")
+        # 普通回复 key 已 COMPLETED，普通重复观察仍 DUPLICATE。
+        self.assertEqual(self.flow.observe(self.event("new-a")).status, "DUPLICATE")
+        # kind='card' 收尾候选（同一 message_id）用会话级 key，不被拦截。
+        card = StorePendingCandidate(self.scope, 1, self.message("new-a"), self.now,
+            source="verified_official_pending_snapshot", account_verified=True,
+            message_identity_verified=True, association_verified=True, direction_verified=True,
+            generation_verified=True, latest_incoming_verified=True, pending_reply_verified=True,
+            observation_complete=True, kind="card")
+        self.assertEqual(self.flow.observe_pending(card).status, "QUEUED")
 
     def test_default_off_and_complete_cohort_required_cache_sweep_is_not_baseline(self):
         self.assertEqual(self.flow.observe(self.event()).status, "OFF")
