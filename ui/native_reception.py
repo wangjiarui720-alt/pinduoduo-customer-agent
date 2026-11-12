@@ -6098,8 +6098,13 @@ class NativeReceptionUI(QFrame):
                 from pathlib import Path as _P
                 _marks["refresh"] = time.perf_counter() - _t0
                 _lp = _P(__file__).resolve().parents[1] / "temp" / "_switch_trace.log"
+                import traceback as _tb
+                _frames = _tb.extract_stack()[:-1]
+                _callers = "<-".join("%s:%s" % (f.filename.replace("\\", "/").rsplit("/", 1)[-1], f.lineno)
+                                     for f in _frames[-4:])
                 _parts = [time.strftime("%H:%M:%S"), "switch", str(session_id)[:8],
-                          "total=%.0fms" % (_marks["refresh"] * 1000)] + \
+                          "total=%.0fms" % (_marks["refresh"] * 1000),
+                          "via=" + _callers] + \
                          ["%s=%.0fms" % (k, v * 1000) for k, v in sorted(_marks.items())]
                 with open(_lp, "a", encoding="utf-8") as _f:
                     _f.write(" ".join(_parts) + "\n")
@@ -6128,11 +6133,29 @@ class NativeReceptionUI(QFrame):
             restored = restored and not getattr(self, "_shop_switch_faulted", False)
             self.status.setText("平台接待内核不可用，请联系维护人员安装接待内核" if restored else
                                 "平台接待内核不可用；页面与草稿操作已暂停，请联系维护人员。")
+            self._trace_switch_fault(session_id, old, "ImportError")
         except Exception:
             restored = self._rollback_failed_shop_open(old, previous_page, previous_editors, previous_stop)
             restored = restored and not getattr(self, "_shop_switch_faulted", False)
             self.status.setText("店铺页面暂无法打开，请重试；原登录资料已保留" if restored else
                                 "店铺页面切换失败，页面与草稿操作已暂停；请重新选择店铺。")
+            self._trace_switch_fault(session_id, old, "rollback")
+
+    def _trace_switch_fault(self, session_id, old, tag):
+        """切换失败/回滚也留痕：回弹（切走又弹回旧店）可能经由此路径。"""
+        try:
+            import traceback as _tb
+            from pathlib import Path as _P
+            _lp = _P(__file__).resolve().parents[1] / "temp" / "_switch_trace.log"
+            _frames = _tb.extract_stack()[:-1]
+            _callers = "<-".join("%s:%s" % (f.filename.replace("\\", "/").rsplit("/", 1)[-1], f.lineno)
+                                 for f in _frames[-4:])
+            with open(_lp, "a", encoding="utf-8") as _f:
+                _f.write("%s FAULT %s from=%s tag=%s restored=%s via=%s\n"
+                         % (time.strftime("%H:%M:%S"), str(session_id)[:8], str(old)[:8], tag,
+                            getattr(self, "_shop_switch_faulted", False), _callers))
+        except Exception:
+            pass
 
     def ensure_session_browser(self, session_id):
         """Create an owned background page without moving selection or drafts."""
