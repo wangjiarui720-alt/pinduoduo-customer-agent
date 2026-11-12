@@ -220,8 +220,8 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         page = SimpleNamespace(runJavaScript=lambda *_args: None)
         self.page.view = SimpleNamespace(page=lambda: page)
 
-        def uncertain_pause(ids):
-            self.calls.append(("pause", list(ids)))
+        def uncertain_pause(ids, *, explicit=False):
+            self.calls.append(("pause", list(ids), explicit))
             self.fleet.rows[self.sid].update(phase="STOP_UNVERIFIED", enabled=True, ready=False)
             return {"phase": "STOP_UNVERIFIED"}
 
@@ -233,7 +233,7 @@ class ReconnectNativeIntentTests(unittest.TestCase):
              patch("ui.reception_native_input.run_owned_page_script",
                    side_effect=lambda _page, _script, callback, **_kw: callback({})):
             self.ui._probe_account_identity(self.sid, self.page)
-        self.fleet.pause.assert_called_once_with([self.sid])
+        self.fleet.pause.assert_called_once_with([self.sid], explicit=False)
         self.ui._set_auto_enabled.assert_called_once_with(self.sid, False)
         self.assertEqual(self.ui.account_states[self.sid], "mismatch")
         self.assertIn("自动回复状态待核验", self.ui.status.text())

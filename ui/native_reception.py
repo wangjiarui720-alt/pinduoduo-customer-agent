@@ -841,6 +841,9 @@ class NativeReceptionUI(QFrame):
         self._identity_pending = {}
         self._identity_epochs = {}
         self._identity_probe_enabled = enable_identity_probe
+        # 身份探针连续失败计数（{sid: streak}）：一次瞬态超时/失败不立即
+        # 判账号失效并掉线，连续两次失败才降级（OneDesk「稳定不掉线」宽限）。
+        self._identity_fail_streak = {}
         self._restored = False
         # 平台分组折叠状态（内存内保持；刷新列表不清空）
         self._collapsed_platforms = set()
@@ -1712,9 +1715,14 @@ class NativeReceptionUI(QFrame):
                     if not current():
                         return
                     if time.monotonic() - requested_at >= 8.0:
-                        if self.fleet is not None:
-                            self.fleet.capture_page_resume(sid, identity_timeout=True)
-                        self._probe_identity_unverified(sid)
+                        # OneDesk 稳定对齐：一次瞬态探针超时不掉线，连续两次
+                        # 超时才判账号失效。单次网络抖动只宽限，等下一轮探针。
+                        streak = self._identity_fail_streak.get(sid, 0) + 1
+                        self._identity_fail_streak[sid] = streak
+                        if streak >= 2:
+                            if self.fleet is not None:
+                                self.fleet.capture_page_resume(sid, identity_timeout=True)
+                            self._probe_identity_unverified(sid)
                         if self.cache_observer:
                             self.cache_observer.invalidate(sid)
                         self.refresh_sessions()
@@ -1747,17 +1755,27 @@ class NativeReceptionUI(QFrame):
                     except Exception:
                         pass
                     if identity.get("verified") is not True:
-                        self._probe_identity_unverified(sid)
+                        # 探针返回「未核验」也做宽限：连续两次才降级，避免
+                        # 页面/脚本瞬态失败导致的抖动掉线。
+                        streak = self._identity_fail_streak.get(sid, 0) + 1
+                        self._identity_fail_streak[sid] = streak
+                        if streak >= 2:
+                            self._probe_identity_unverified(sid)
                     else:
+                        # 探针成功，清连续失败计数。
+                        self._identity_fail_streak.pop(sid, None)
                         mismatch = ((stored.get("shop_id") and stored["shop_id"] != identity["shop_id"])
                                     or (stored.get("user_id") and stored["user_id"] != identity["user_id"]))
                         if mismatch:
                             self.account_states[sid] = "mismatch"
                             if self.fleet is not None:
-                                self.fleet.pause([sid])
+                                # 身份不一致是故障而非用户操作（账号被顶/换号/
+                                # 探针瞬态误差）：只停运行时、保留「想自动回复」的
+                                # 偏好，账号重新登录正确后自愈扫描会自动恢复，
+                                # 不再把偏好写死 False 导致永久锁死（OneDesk 对齐）。
+                                self.fleet.pause([sid], explicit=False)
                             if self.auto_controller:
                                 self._set_auto_enabled(sid, False)
-                            self.registry.set_reply_policy(sid, auto_reply_enabled=False)
                         elif self.page_states.get(sid, ("", ""))[0] == "loading":
                             if (stored.get("identity_verified") is True
                                     and (stored.get("shop_id"), stored.get("user_id")) == (identity["shop_id"], identity["user_id"])
@@ -1815,9 +1833,14 @@ class NativeReceptionUI(QFrame):
                     self._identity_pending.pop(sid, None)
                     if not current():
                         return
-                    if self.fleet is not None:
-                        self.fleet.capture_page_resume(sid, identity_timeout=True)
-                    self._probe_identity_unverified(sid)
+                    # OneDesk 稳定对齐：单次探针超时不掉线，连续两次才判账号
+                    # 失效并降级（与 received() 里的迟到响应宽限保持一致）。
+                    streak = self._identity_fail_streak.get(sid, 0) + 1
+                    self._identity_fail_streak[sid] = streak
+                    if streak >= 2:
+                        if self.fleet is not None:
+                            self.fleet.capture_page_resume(sid, identity_timeout=True)
+                        self._probe_identity_unverified(sid)
                     if self.cache_observer:
                         self.cache_observer.invalidate(sid)
                     if not self._disposed:
@@ -6303,7 +6326,11 @@ class NativeReceptionUI(QFrame):
                 interrupted_pilot = callable(active) and active(session_id) is True
             except Exception:
                 interrupted_pilot = False
-        if kind == "loading":
+        if kind in ("loading", "error"):
+            # OneDesk 稳定对齐：WebView 崩溃（error）也记录恢复许可，这样
+            # 崩溃→自动重载→loading→ready 全链路都能走 permit 快速恢复，
+            # 而不是等 30 秒自愈扫描。error 必须先于下方 pop(account_states)
+            # 记录，否则随后的 loading 会因账号态已清空而记不到 permit。
             capture = getattr(getattr(self, "fleet", None), "capture_page_resume", None)
             if callable(capture):
                 capture(session_id)
@@ -7155,9 +7182,10 @@ class NativeReceptionUI(QFrame):
             return
         if reason in {"PDD_EXISTING_BINDING_MISMATCH", "PDD_OFFICIAL_SHOP_MISMATCH"}:
             if self.fleet is not None:
-                self.fleet.pause([sid])
+                # 绑定不一致是故障而非用户操作：保留「想自动回复」偏好，
+                # 重新扫码登录正确后自愈恢复，不再写死偏好（OneDesk 对齐）。
+                self.fleet.pause([sid], explicit=False)
             self._set_auto_enabled(sid, False)
-            self.registry.set_reply_policy(sid, auto_reply_enabled=False)
         if sid == self.current_session_id:
             text = {"PDD_AUTH_COOKIE_MISSING": "请先在平台页面完成扫码登录",
                     "PDD_EXISTING_BINDING_MISMATCH": "登录的店铺或客服与原绑定不同，请添加新店铺",

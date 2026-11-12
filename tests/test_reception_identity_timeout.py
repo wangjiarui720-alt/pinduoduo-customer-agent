@@ -14,7 +14,8 @@ class IdentityTimeoutTests(unittest.TestCase):
         self.browser = NS(_disposed=False, current_route_kind='chat_url', view=NS(page=lambda: self.page))
         self.record = dict(platform='douyin', identity_verified=True, shop_id='shop-one', user_id='user-one')
         self.host = NS(_disposed=False, _deleting_sessions=set(), _host_lock_failed=False,
-            _identity_probe_enabled=True, _identity_pending={}, browsers={'a': self.browser},
+            _identity_probe_enabled=True, _identity_pending={}, _identity_fail_streak={},
+            browsers={'a': self.browser},
             page_states={'a': ('ready', '')}, account_states={'a': 'verified'}, _identity_epochs={'a': 1},
             registry=NS(get=lambda sid: self.record), fleet=Mock(), cache_observer=None,
             shop_labels=None, current_session_id='other', refresh_sessions=Mock())
@@ -38,27 +39,33 @@ class IdentityTimeoutTests(unittest.TestCase):
     def probe(self):
         NativeReceptionUI._probe_account_identity(self.host, 'a', self.browser)
 
-    def test_timer_timeout_captures_before_invalidation_and_next_probe_notifies(self):
+    def test_timer_timeout_needs_two_consecutive_failures_to_invalidate(self):
+        # OneDesk 稳定对齐：一次瞬态探针超时不掉线，连续两次才降级。
         self.probe()
         self.now += 8
-        self.expirations[-1]()
+        self.expirations[-1]()  # 第一次超时：宽限，保持 verified
+        self.host.fleet.capture_page_resume.assert_not_called()
+        self.assertEqual(self.host.account_states['a'], 'verified')
+        self.probe()
+        self.now += 8
+        self.expirations[-1]()  # 第二次超时：降级
         self.host.fleet.capture_page_resume.assert_called_once_with('a', identity_timeout=True)
         self.assertEqual(self.host.account_states['a'], 'unverified')
-        self.callbacks[0]({})  # Late result of expired request cannot verify.
-        self.host.fleet.identity_probe_verified.assert_not_called()
+        # 下一次成功探针恢复并通知。
         self.probe()
         self.callbacks[-1]({})
         self.assertEqual(self.host.account_states['a'], 'verified')
         self.host.fleet.identity_probe_verified.assert_called_once_with('a')
 
-    def test_late_response_captures_once_but_does_not_count_as_fresh_identity(self):
+    def test_late_response_needs_two_failures_before_invalidation(self):
+        # 迟到响应（>8s）同样只做宽限，不立即判失效。
         self.probe()
         self.now += 9
         self.callbacks[0]({})
-        self.expirations[0]()
-        self.host.fleet.capture_page_resume.assert_called_once_with('a', identity_timeout=True)
+        self.expirations[0]()  # pending 已被 received 弹出，返回
+        self.host.fleet.capture_page_resume.assert_not_called()
         self.host.fleet.identity_probe_verified.assert_not_called()
-        self.assertEqual(self.host.account_states['a'], 'unverified')
+        self.assertEqual(self.host.account_states['a'], 'verified')
 
     def test_stale_document_timeout_cannot_invalidate_new_account_state(self):
         self.probe()

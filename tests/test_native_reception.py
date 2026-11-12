@@ -1169,9 +1169,12 @@ class NativeReceptionTests(unittest.TestCase):
             callbacks[0]({})
         stored = self.registry.get(sid)
         self.assertEqual(stored["shop_id"], "official-shop-123")
-        self.assertFalse(stored["auto_reply_enabled"])
+        # OneDesk 对齐：身份不一致是故障而非用户操作，保留「想自动回复」偏好，
+        # 运行时停掉，账号重新登录正确后自愈恢复；不再写死偏好 False。
+        self.assertTrue(stored["auto_reply_enabled"])
         self.assertFalse(self.ui.auto_controller.is_enabled(sid))
         self.assertEqual(self.ui.account_states[sid], "mismatch")
+        self.assertNotIn(sid, getattr(self.ui.fleet, "_explicit_pause", set()))
 
 
 if __name__ == "__main__":
