@@ -286,6 +286,10 @@ class VutideTitleBar(FluentTitleBar):
         user_avatar = MemberAvatar(user_widget)
         self._user_avatar = user_avatar
         user_avatar.setAccessibleName("会员头像")
+        # 本地模式下点击头像弹出内置头像选择器（2026-11-12 用户需求：内置一批可改头像）。
+        user_avatar.clicked.connect(self._pick_avatar)
+        self._custom_avatar = self._load_custom_avatar()
+        self._apply_local_avatar()
         # Quota ring badge (membership): remaining daily quota as a
         # conical-gradient arc with the percentage centered; hidden until
         # a quota snapshot arrives so local mode keeps the old look.
@@ -445,10 +449,10 @@ class VutideTitleBar(FluentTitleBar):
                 return
             digits = ''.join(ch for ch in str(phone or '') if ch.isdigit())
             if not digits:
-                # Local mode: neutral placeholder identity.
-                avatar.set_placeholder('客')
+                # Local mode: neutral placeholder identity (or a chosen built-in avatar).
+                self._apply_local_avatar()
                 expiry.setText('本地模式')
-                self._user_widget.setToolTip('当前未接入工作台账户信息')
+                self._user_widget.setToolTip('当前未接入工作台账户信息；点击头像可更换内置头像')
                 self._user_widget.setAccessibleName('本地工作台，账户信息未接入')
                 self._layout_titlebar(self.width())
                 return
@@ -462,6 +466,70 @@ class VutideTitleBar(FluentTitleBar):
             self._layout_titlebar(self.width())
         except Exception:
             pass
+
+    # ---- 内置客服头像 -----------------------------------------------------
+
+    def _user_profile_path(self):
+        return Path(__file__).resolve().parents[1] / "runtime" / "user_profile.json"
+
+    def _load_custom_avatar(self):
+        """读取已选内置头像文件名；无效/未选返回 None。"""
+        try:
+            path = self._user_profile_path()
+            if not path.is_file():
+                return None
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            name = data.get("avatar") if isinstance(data, dict) else None
+            from ui.avatar_picker import avatar_path
+            return name if (isinstance(name, str) and avatar_path(name)) else None
+        except Exception:
+            return None
+
+    def _save_custom_avatar(self, name):
+        try:
+            path = self._user_profile_path()
+            data = {}
+            if path.is_file():
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        loaded = json.load(fh)
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:
+                    data = {}
+            data["avatar"] = name
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+        except Exception:
+            pass  # 头像偏好写入失败不影响使用，下次重启回退默认。
+
+    def _apply_local_avatar(self):
+        """本地模式下应用已选头像；无选择则回退「客」字占位。"""
+        avatar = getattr(self, "_user_avatar", None)
+        if avatar is None:
+            return
+        name = getattr(self, "_custom_avatar", None)
+        if name:
+            from ui.avatar_picker import avatar_path
+            path = avatar_path(name)
+            if path:
+                avatar.set_image(path)
+                avatar.setToolTip("客服头像：" + name + "（点击更换）")
+                return
+            self._custom_avatar = None
+        avatar.set_placeholder("客")
+        avatar.setToolTip("点击更换客服头像")
+
+    def _pick_avatar(self):
+        """点击头像：弹出内置头像选择器，选完即生效并持久化。"""
+        from PyQt6.QtWidgets import QDialog
+        from ui.avatar_picker import AvatarPicker
+        picker = AvatarPicker(current_name=getattr(self, "_custom_avatar", None), parent=self)
+        if picker.exec() == QDialog.DialogCode.Accepted:
+            self._custom_avatar = picker.result_name()
+            self._save_custom_avatar(self._custom_avatar)
+            self._apply_local_avatar()
 
     @staticmethod
     def _membership_expiry_text(expires_at):

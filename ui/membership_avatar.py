@@ -9,9 +9,9 @@ neutral placeholder is a plain disc with the old glyph.
 """
 import hashlib
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import (QColor, QFont, QLinearGradient, QPainter, QPainterPath,
-                         QPen)
+                         QPen, QPixmap)
 from PyQt6.QtWidgets import QGraphicsDropShadowEffect, QWidget
 
 # (bg_top, bg_bottom, ears, eyes, mouth, blush)
@@ -42,11 +42,15 @@ def _character_for(seed):
 class MemberAvatar(QWidget):
     """Character avatar; grows/shrinks with its fixed size."""
 
+    # 点击（本地模式下用于弹出内置头像选择器，2026-11-12 用户需求）。
+    clicked = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._char = None
         self._glyph = "客"
         self._member = False
+        self._image = None  # QPixmap，选中内置头像后优先绘制
         self.setFixedSize(64, 64)
         halo = QGraphicsDropShadowEffect(self)
         halo.setBlurRadius(8)
@@ -60,6 +64,7 @@ class MemberAvatar(QWidget):
         self._char = _character_for(phone)
         self._member = True
         self._glyph = glyph or "会"
+        self._image = None
         self.setToolTip("会员：" + self._glyph)
         self.update()
 
@@ -67,8 +72,24 @@ class MemberAvatar(QWidget):
         self._char = None
         self._glyph = glyph or "客"
         self._member = False
+        self._image = None
         self.setToolTip("")
         self.update()
+
+    def set_image(self, path):
+        """显示内置图片头像（圆形裁剪）；path 为 None 时回退到占位/会员样式。"""
+        if not path:
+            self._image = None
+            self.update()
+            return
+        try:
+            self._image = QPixmap(path)
+        except Exception:
+            self._image = None
+        self.update()
+
+    def current_image(self):
+        return self._image
 
     # ---- painting ---------------------------------------------------------
 
@@ -76,6 +97,9 @@ class MemberAvatar(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         s = float(min(self.width(), self.height()))
+        if self._image is not None and not self._image.isNull():
+            self._paint_image(painter, s)
+            return
         if self._char is None:
             self._paint_placeholder(painter, s)
             return
@@ -106,6 +130,28 @@ class MemberAvatar(QWidget):
             painter.setBrush(QColor(255, 120, 140, 70))
             painter.drawEllipse(QRectF(cx - r * 0.72, cy + r * 0.10, r * 0.30, r * 0.20))
             painter.drawEllipse(QRectF(cx + r * 0.42, cy + r * 0.10, r * 0.30, r * 0.20))
+
+    def _paint_image(self, painter, s):
+        """圆形裁剪绘制内置头像；原图等比缩放覆盖圆形区域。"""
+        target = int(s)
+        scaled = self._image.scaled(
+            target, target,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation)
+        clip = QPainterPath()
+        clip.addEllipse(QRectF(0, 0, s, s))
+        painter.save()
+        painter.setClipPath(clip)
+        # 居中绘制，让裁掉的是边缘而非主体。
+        x = (scaled.width() - target) / 2.0
+        y = (scaled.height() - target) / 2.0
+        painter.drawPixmap(int(-x), int(-y), scaled)
+        painter.restore()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
 
     def _paint_placeholder(self, painter, s):
         rect = QRectF(s * 0.02, s * 0.02, s * 0.96, s * 0.96)
