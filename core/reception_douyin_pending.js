@@ -147,10 +147,11 @@ const businessLatest=(conversation,group,conv)=>{
      const anchorKey=msgKey(last.model);
      if(own(item,'dependenciesState_')!==0||own(item,'isComputing_')!==false||
       !Array.isArray(data)||!data.length||!anchorKey||msgKey(own(data,String(data.length-1)))!==anchorKey){blFail='tail';return;}
-     // 仅客服尾（role-2）需要向上找最后买家消息作主动收尾的聚焦锚点。
-     // 买家尾（role-1）直接成为候选、浏览卡尾（role-4 但非 knownNotice）
-     // 不产生收尾，均无需 buyerId——否则 unknownCardTail 会被误产出收尾候选。
-     if(own(field(last.model,'ext')||{},'sender_role')==='2'){
+     // 客服尾（role-2 → agent_tails）与系统卡尾（role-4 → card_replies）
+     // 都需要向上找最后一条买家消息作聚焦锚点；买家尾（role-1）直接成为
+     // 候选，无需 buyerId。
+     const tailRole=own(field(last.model,'ext')||{},'sender_role');
+     if(tailRole==='2'||tailRole==='4'){
       for(let j=data.length-1;j>=0;j--){
        const mm=own(data,String(j));
        if(object(mm)&&own(field(mm,'ext')||{},'sender_role')==='1'&&id(field(mm,'serverId'))){buyerId=field(mm,'serverId');break;}
@@ -258,9 +259,17 @@ try{
    // 系统卡当候选（AI 无法生成有意义回复）。输出会话级收尾候选，交给上层
    // 用轻量收尾语兜底——保证每个会话的最后一条是客服发出。同一会话只记一次。
    systemCard(ext,content);watch(conv,message);
-   // 收尾候选的 message_id 指向最后一条买家消息（聚焦锚点），而非系统卡。
-   // 无买家消息的系统卡尾会话（纯平台通知）不产生收尾候选。
-   if(extended&&out.card_replies.length<8&&id(last.buyerId)){
+   // 浏览类通知（买家主动查看商品/订单）代表买家行为而非待回复，不收尾；
+   // 其余系统卡尾（售后小助手自动同意、平台超时警告等）飞鸽计入回复率
+   // 考核，输出收尾候选让客服成为最后一条。无买家锚点（纯通知会话）
+   // 同样不收尾。
+   let browse=false;
+   if(typeof content==='string'&&/^(?:消费者|用户)(?:正在|刚刚)(?:查看|浏览)了?(?:商品|订单)/.test(content))browse=true;
+   else if(content==='【卡片消息】'&&own(ext,'type')==='template_card'){
+    const raw=own(ext,'card_header');
+    if(typeof raw==='string'&&raw.length<=4096){try{const h=JSON.parse(raw);
+     browse=object(h)&&own(h,'cardSourceScene')==='product_browse_other';}catch(_){}}}
+   if(extended&&out.card_replies.length<8&&!browse&&id(last.buyerId)){
     const row={conversation_id:conv,buyer_id:buyer,message_id:last.buyerId};
     if(!out.card_replies.some(r=>r.conversation_id===conv))out.card_replies.push(row);}
    skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}

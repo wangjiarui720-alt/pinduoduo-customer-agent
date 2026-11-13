@@ -81,6 +81,14 @@ if(mode==='wideCardTail'){
  messages.set('card',wrap(card));computed.value_=card;
  values.get(group).set('sortedMessages',{value_:[message,card],dependenciesState_:0,isComputing_:false});
 }
+if(mode==='afterSalesAssistantTail'){
+ // 2026-11-13 实测：售后小助手自动同意申请（role-4 平台文本卡，不匹配
+ // 白名单）也计入飞鸽回复率考核，有买家锚点时必须产出收尾候选。
+ const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:'platform',
+  content:'售后小助手自动同意申请',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ messages.set('card',wrap(card));computed.value_=card;
+ values.get(group).set('sortedMessages',{value_:[message,card],dependenciesState_:0,isComputing_:false});
+}
 if(mode==='unknownCardTail'||mode==='unknownTextTail'){
  const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:'platform',
   content:mode==='unknownCardTail'?'【卡片消息】':'消费者刚刚查看了商品69312675350576460936',type:1000,isFakeMessage:false,
@@ -219,6 +227,18 @@ class PendingReaderTests(unittest.TestCase):
         # 无买家消息的纯系统卡尾（如商品浏览卡）不产生收尾候选：没有买家
         # 交互，收尾语无处可发。
         self.assertEqual(self.read('unknownCardTail')['card_replies'], [])
+
+    def test_after_sales_assistant_card_tail_emits_signoff_candidate(self):
+        """售后小助手自动同意申请（role-4 平台文本卡，不匹配白名单，走
+        未识别系统卡路径）也计入飞鸽回复率考核：有买家锚点时必须产出
+        收尾候选（card_replies），否则该会话永远显示「等待回复」。"""
+        raw = self.read('afterSalesAssistantTail')
+        self.assertEqual(raw['candidates'], [])
+        self.assertEqual(raw['card_replies'],
+                         [{'conversation_id': 'conv-one', 'buyer_id': 'buyer-one', 'message_id': 'message-one'}])
+        # 浏览类通知（买家主动行为）即使有买家锚点也不收尾。
+        self.assertEqual(self.read('unknownCardTail')['card_replies'], [])
+        self.assertEqual(self.read('unknownTextTail')['card_replies'], [])
 
     def test_unknown_system_tail_records_bounded_template_descriptor(self):
         raw = self.read('unknownCardTail')
