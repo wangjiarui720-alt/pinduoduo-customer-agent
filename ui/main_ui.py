@@ -1802,14 +1802,14 @@ class MainWindow(FluentWindow):
             # （store_binding_requested）触发（OneDesk ShopReplyStrategyDialogWindow）。
             view.show_shop_rules(getattr(self.native_reception_view, "strategy_session_id", ""))
         if tool == "model_settings":
-            # AI configuration already lives in SettingUI. Reveal its actual
-            # model card instead of introducing a second configuration page.
-            card = getattr(view, "llm_config_card", None)
-            if card is not None:
-                for scroll in view.findChildren(QAbstractScrollArea):
-                    if hasattr(scroll, "ensureWidgetVisible") and scroll.isAncestorOf(card):
-                        scroll.ensureWidgetVisible(card, 0, 20)
-                        break
+            # AI configuration lives in the AI设置 independent page of
+            # SettingUI（多页面结构 2026-11-14）：整页切换到该分区。
+            show_section = getattr(view, "show_settings_section", None)
+            names = getattr(view, "_settings_sections", ()) or ()
+            index = next((i for i, (name, _c) in enumerate(names)
+                          if name == "AI设置"), None)
+            if callable(show_section) and index is not None:
+                show_section(index)
         return True
 
     def resizeEvent(self, event):

@@ -61,38 +61,41 @@ class SettingSectionNavigationTests(unittest.TestCase):
         self.load_mock.assert_called_once_with()
 
     def test_manual_scroll_updates_highlight_without_later_reposition(self):
+        # 多页面结构（2026-11-14）：分区 = 独立页面；切页即选中，页内
+        # 滚动不再改变选中分区，也没有后续重定位回调。
         page = self.page
-        page._settings_nav_buttons[1].click()
-        scroll = page._settings_scroll
-        target = page.scene_prompt_config_card.mapTo(scroll.widget(),
-                                                     page.scene_prompt_config_card.rect().topLeft()).y()
-        scroll.verticalScrollBar().setValue(target)
+        page._settings_nav_buttons[4].click()
         self.app.processEvents()
-        # 场景 Prompt 卡属于"AI设置"组（新菜单 index 4）。
         self.assertEqual(page._settings_nav_group.checkedId(), 4)
-        value = scroll.verticalScrollBar().value()
+        self.assertEqual(page._settings_stack.currentIndex(), 4)
+        scroll = page._settings_scroll  # AI设置 独立页滚动区
+        self.assertTrue(scroll.isAncestorOf(page.scene_prompt_config_card))
+        bar = scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        self.app.processEvents()
+        self.assertEqual(page._settings_nav_group.checkedId(), 4)
+        value = bar.value()
         QTest.qWait(150)
-        self.assertEqual(scroll.verticalScrollBar().value(), value)
+        self.assertEqual(bar.value(), value)
 
     def test_manual_scroll_to_bottom_selects_last_section(self):
+        # 原滚动到底自动选中末分区语义已由「点击末分区切换整页」替代；
+        # 保留窗口尺寸循环与窄布局下导航按钮完整可见的契约。
         page = self.page
         for height in (400, 1000):
             page.resize(1050, height)
             self.app.processEvents()
-            bar = page._settings_scroll.verticalScrollBar()
-            self.assertGreater(bar.maximum(), 0)
-            bar.setValue(0)
-            bar.setValue(bar.maximum())
+            page._settings_nav_buttons[-1].click()
             self.app.processEvents()
             self.assertEqual(page._settings_nav_group.checkedId(),
+                             len(page._settings_sections) - 1)
+            self.assertEqual(page._settings_stack.currentIndex(),
                              len(page._settings_sections) - 1)
 
         page.resize(320, 700)
         page.llm_config_card.model_name_edit.setFocus()
         self.app.processEvents()
-        bar = page._settings_scroll.verticalScrollBar()
-        bar.setValue(0)
-        bar.setValue(bar.maximum())
+        page._settings_nav_buttons[-1].click()
         self.app.processEvents()
         selected = page._settings_nav_buttons[-1]
         top_left = selected.mapTo(page._settings_navigation.viewport(), selected.rect().topLeft())
@@ -117,7 +120,10 @@ class SettingSectionNavigationTests(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(page._settings_nav_group.checkedId(),
                              len(page._settings_sections) - 1)
-            self.assertGreater(page._settings_scroll.verticalScrollBar().value(), 0)
+            # 多页面结构：Space 激活 = 切到末分区整页（滚动值断言随锚点
+            # 语义移除，改为当前页索引）。
+            self.assertEqual(page._settings_stack.currentIndex(),
+                             len(page._settings_sections) - 1)
             self.assertIs(page._settings_sections[-1][1], card)
             self.assertEqual(page.llm_config_card.model_name_edit.text(), "draft model")
 
@@ -139,15 +145,16 @@ class SettingSectionNavigationTests(unittest.TestCase):
                 REAL_SAVE(page)
             update.assert_not_called()
             save_prompts.assert_not_called()
-            self.assertGreater(scroll.verticalScrollBar().value(), 0)
+            # 多页面结构：校验聚焦 = 切到 AI设置 独立页 + 页内定位字段。
+            self.assertEqual(page._settings_stack.currentIndex(), 4)
+            page_scroll = page._settings_scroll  # 当前页（AI设置）
             retry = scene.retry_read_btn
             self.app.processEvents()
-            retry_rect = retry.rect().translated(retry.mapTo(scroll.viewport(), retry.rect().topLeft()))
-            self.assertTrue(scroll.viewport().rect().contains(retry_rect))
+            retry_rect = retry.rect().translated(retry.mapTo(page_scroll.viewport(), retry.rect().topLeft()))
+            self.assertTrue(page_scroll.viewport().rect().contains(retry_rect))
             self.assertTrue(retry.hasFocus())
             self.assertEqual(page._settings_nav_group.checkedId(), 4)  # AI设置
 
-        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
         fallback = page.llm_fallback_config_card
         fallback.setConfig({"fallback": {"enabled": False, "api_key": "", "model_name": ""}})
         fallback.fallback_enabled_combo.setCurrentIndex(1)
@@ -159,8 +166,10 @@ class SettingSectionNavigationTests(unittest.TestCase):
         update.assert_not_called()
         save_prompts.assert_not_called()
         field = fallback.fallback_api_key_edit
-        point = field.mapTo(scroll.viewport(), field.rect().topLeft())
-        self.assertTrue(field.rect().translated(point).intersects(scroll.viewport().rect()))
+        fallback_scroll = page._settings_scroll  # 聚焦后已切到 全局兜底设置 页
+        self.assertEqual(page._settings_stack.currentIndex(), 5)
+        point = field.mapTo(fallback_scroll.viewport(), field.rect().topLeft())
+        self.assertTrue(field.rect().translated(point).intersects(fallback_scroll.viewport().rect()))
         self.assertTrue(field.hasFocus())
 
     def test_save_validation_focuses_existing_invalid_field_without_writes(self):

@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -754,25 +755,13 @@ class SettingUI(QFrame):
         return header_widget
 
     def createContentWidget(self):
-        scroll_area = ScrollArea()
-        scroll_area.setWidgetResizable(True)
-        # Some settings cards have wide form labels; keep every field reachable
-        # when the available width is narrower than their minimum size.
-        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll_area.setStyleSheet("""
-            ScrollArea {
-                border: none;
-                background-color: transparent;
-            }
-        """)
+        """每个分区一个独立页面（QStackedWidget 切换），不再是单滚动页。
 
-        content_container = QWidget()
-        content_layout = QVBoxLayout(content_container)
-        content_layout.setSpacing(20)
-        content_layout.setContentsMargins(20, 20, 20, 20)
-        content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-
+        多页面结构（2026-11-14 用户要求）：左侧分区导航从「锚点滚动」
+        升级为「整页切换」，每个子分页拥有完整的页头、内容卡片与独立
+        滚动区；页面间跳转 = 导航点击 / show_settings_section(index) /
+        校验聚焦 (_focus_settings_field) / main_ui open_tool。
+        """
         self.llm_config_card = LLMConfigCard()
         self.llm_fallback_config_card = LLMFallbackConfigCard()
         self.prompt_config_card = PromptConfigCard()
@@ -783,34 +772,84 @@ class SettingUI(QFrame):
         from ui.membership_panel import MembershipAccountCard
         self.membership_card = MembershipAccountCard()
 
-        # 分组顺序与 OneDesk AI 通用设置菜单 1:1（用户要求）：
-        # 每个菜单项锚定到该组第一张卡，其余卡同组随滚动展示。
+        # 分区顺序与 OneDesk AI 通用设置菜单 1:1（用户要求）；每页 =
+        # 分区页头（16px 标题 + 12px 描述）+ 该组全部卡片。
         from ui.onedesk_settings_cards import NetworkDiagnosticsCard, MyOrdersCard, QuotaPurchaseCard
         self.network_diagnostics_card = NetworkDiagnosticsCard()
         self.quota_purchase_card = QuotaPurchaseCard()
         self.my_orders_card = MyOrdersCard()
-        content_layout.addWidget(self.membership_card)          # 用户信息设置
-        content_layout.addWidget(self.night_mode_card)          # 消息提醒
-        content_layout.addWidget(self.network_diagnostics_card)  # 网络诊断
-        content_layout.addWidget(self.business_hours_card)      # 通用设置
-        content_layout.addWidget(self.shipping_policy_card)
-        content_layout.addWidget(self.llm_config_card)          # AI设置
-        content_layout.addWidget(self.prompt_config_card)
-        content_layout.addWidget(self.scene_prompt_config_card)
-        content_layout.addWidget(self.llm_fallback_config_card)  # 全局兜底设置
-        content_layout.addWidget(self.quota_purchase_card)      # AI算力购买
-        content_layout.addWidget(self.my_orders_card)           # 我的订单
-        content_layout.addStretch()
 
-        content_container.setStyleSheet("""
-            QWidget {
-                background-color: transparent;
-                border: none;
-            }
-        """)
-        scroll_area.setWidget(content_container)
-        self._settings_scroll = scroll_area
-        return scroll_area
+        self._section_pages = (
+            ("用户信息设置", "会员账户、登录状态与额度对账。",
+             (self.membership_card,)),
+            ("消息提醒", "夜间不转人工等提醒策略。",
+             (self.night_mode_card,)),
+            ("网络诊断", "服务端连通性与各店铺页面状态体检。",
+             (self.network_diagnostics_card,)),
+            ("通用设置", "工作时间与发货规则。",
+             (self.business_hours_card, self.shipping_policy_card)),
+            ("AI设置", "模型、客服 Prompt 与场景 Prompt。",
+             (self.llm_config_card, self.prompt_config_card,
+              self.scene_prompt_config_card)),
+            ("全局兜底设置", "生成超时与备用模型。",
+             (self.llm_fallback_config_card,)),
+            ("AI算力购买", "套餐购买入口与剩余额度。",
+             (self.quota_purchase_card,)),
+            ("我的订单", "套餐用量对账与订单入口。",
+             (self.my_orders_card,)),
+        )
+
+        stack = QStackedWidget()
+        stack.setObjectName("settingsSectionStack")
+        self._page_scrolls = []
+        for name, description, cards in self._section_pages:
+            scroll_area = ScrollArea()
+            scroll_area.setWidgetResizable(True)
+            # Some settings cards have wide form labels; keep every field
+            # reachable when the available width is narrower than their size.
+            scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            scroll_area.setStyleSheet("""
+                ScrollArea {
+                    border: none;
+                    background-color: transparent;
+                }
+            """)
+            container = QWidget()
+            layout = QVBoxLayout(container)
+            layout.setSpacing(20)
+            layout.setContentsMargins(20, 20, 20, 20)
+            layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+            # 分区页头：与整页头（系统设置）同风格的层级（16px/600 + 12px）。
+            heading = StrongBodyLabel(name)
+            heading.setStyleSheet(
+                "font-size:16px;font-weight:600;color:#142235;border:none;")
+            layout.addWidget(heading)
+            note = QLabel(description)
+            note.setStyleSheet("font-size:12px;color:#66758A;border:none;")
+            layout.addWidget(note)
+
+            for card in cards:
+                layout.addWidget(card)
+            layout.addStretch()
+            container.setStyleSheet("""
+                QWidget {
+                    background-color: transparent;
+                    border: none;
+                }
+            """)
+            scroll_area.setWidget(container)
+            stack.addWidget(scroll_area)
+            self._page_scrolls.append(scroll_area)
+
+        self._settings_stack = stack
+        return stack
+
+    @property
+    def _settings_scroll(self):
+        """兼容属性：指向当前分区页的滚动区（main_ui 与测试契约）。"""
+        return self._page_scrolls[self._settings_stack.currentIndex()]
 
     def _create_section_navigation(self):
         """Navigate the existing editors without rebuilding or saving them."""
@@ -865,7 +904,7 @@ class SettingUI(QFrame):
         row.addStretch(1)
         nav.setWidget(content)
         self._settings_nav_buttons[0].setChecked(True)
-        self._settings_scroll.verticalScrollBar().valueChanged.connect(self._sync_settings_section)
+        # 多页面结构：分区 = 独立页面，不再有滚动位置同步（每页自带滚动区）。
         # 标题固定在菜单滚动区上方（OneDesk 同款格局），不随菜单滚动。
         panel = QWidget(self)
         panel.setStyleSheet("background:#F4F7FC; border:0;")
@@ -893,54 +932,41 @@ class SettingUI(QFrame):
         self._settings_content_row.activate()
 
     def _show_settings_section(self, index):
+        """切换到分区独立页面（多页面结构：整页切换，非锚点滚动）。"""
         if not 0 <= index < len(self._settings_sections):
             return
-        card = self._settings_sections[index][1]
-        content = self._settings_scroll.widget()
-        point = card.mapTo(content, card.rect().topLeft())
-        self._settings_scroll.verticalScrollBar().setValue(max(0, point.y() - 8))
-        # Last cards may not reach the top when the scrollbar is at its end.
+        self._settings_stack.setCurrentIndex(index)
         self._settings_nav_buttons[index].setChecked(True)
         self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[index], 4, 4)
 
+    def show_settings_section(self, index):
+        """公开跳转入口（main_ui open_tool / 外部工具路由）。"""
+        self._show_settings_section(index)
+
     def focus_orders_section(self):
-        """外部入口（AI配置·算力消耗明细）：定位到"我的订单"。"""
+        """外部入口（AI配置·算力消耗明细）：跳转到"我的订单"页。"""
         names = [name for name, _card in self._settings_sections]
         if "我的订单" in names:
             self._show_settings_section(names.index("我的订单"))
 
-    def _sync_settings_section(self, _value):
-        viewport = self._settings_scroll.viewport()
-        bar = self._settings_scroll.verticalScrollBar()
-        if bar.maximum() > 0 and bar.value() == bar.maximum():
-            self._settings_nav_buttons[-1].setChecked(True)
-            self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[-1], 4, 4)
-            return
-        current = 0
-        for index, (_name, card) in enumerate(self._settings_sections):
-            if card.mapTo(viewport, card.rect().topLeft()).y() <= 24:
-                current = index
-            else:
-                break
-        self._settings_nav_buttons[current].setChecked(True)
-        self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[current], 4, 4)
-
     def _focus_settings_field(self, index, field):
         """Reveal a field after the existing validation message is dismissed."""
+        # 先切到该分区独立页面，再在页内滚动定位字段。
+        self._show_settings_section(index)
         # Validation may reveal an error or retry button immediately before
         # this call. Resolve its layout before calculating scroll geometry.
+        scroll = self._settings_scroll
         current = field.parentWidget()
         while current is not None:
             if current.layout() is not None:
                 current.layout().activate()
-            if current is self._settings_scroll.widget():
+            if current is scroll.widget():
                 break
             current = current.parentWidget()
-        content = self._settings_scroll.widget()
-        self._settings_scroll.verticalScrollBar().setValue(
+        content = scroll.widget()
+        scroll.verticalScrollBar().setValue(
             max(0, field.mapTo(content, field.rect().topLeft()).y() - 20))
-        self._settings_scroll.ensureWidgetVisible(field, 0, 0)
-        self._settings_nav_buttons[index].setChecked(True)
+        scroll.ensureWidgetVisible(field, 0, 0)
         self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[index], 4, 4)
         field.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -1087,12 +1113,10 @@ class SettingUI(QFrame):
             if missing_fallback and fallback_card.fallback_changed():
                 field = (fallback_card.fallback_api_key_edit if "API Key" in missing_fallback
                          else fallback_card.fallback_model_name_edit)
-                scroll = self.findChild(ScrollArea)
-                if scroll is not None:
-                    scroll.ensureWidgetVisible(field)
+                # 多页面结构：切到「全局兜底设置」独立页再定位字段。
+                self._focus_settings_field(5, field)
                 QMessageBox.warning(self, "兜底模型配置未完成",
                                     "请补全兜底 " + "、".join(missing_fallback) + "，或关闭兜底后保存。")
-                field.setFocus()
                 return
             if not self.shipping_policy_card.isComplete():
                 QMessageBox.warning(self, "发货规则未完成", "请完整填写发货地、现货发出时限、预售规则和默认快递。")

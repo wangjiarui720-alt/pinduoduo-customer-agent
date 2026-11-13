@@ -252,12 +252,16 @@ class SettingsShellIntegrationTests(unittest.TestCase):
 
     def test_manual_content_scroll_updates_single_selected_section(self):
         w, page = self.window, self.window.settingInterface
-        bar = page._settings_scroll.verticalScrollBar()
-        bar.setValue(bar.maximum())
+        # 多页面结构（2026-11-14）：分区 = 独立页面，滚动同步语义已由
+        # 「点击末分区切换整页」替代；保留 shell 按钮选中契约与页内
+        # 滚动位置不被后续重定位回调改写。
+        page._settings_nav_buttons[-1].click()
         self.app.processEvents()
-        # 9d6231a 起设置页追加"会员账户"分区（index 7），滚动到底应选中最后分区
         self.assertEqual(page._settings_nav_group.checkedId(),
                          len(page._settings_sections) - 1)
+        self.assertEqual(page._settings_stack.currentIndex(),
+                         len(page._settings_sections) - 1)
+        bar = page._settings_scroll.verticalScrollBar()
         # 顶栏 shell 按钮数量随导航页增长（学习工作台/会员面板等），
         # 断言"仅当前项选中"而不写死数量。
         self.assertEqual([button.isChecked() for button in w._settings_shell_buttons],
