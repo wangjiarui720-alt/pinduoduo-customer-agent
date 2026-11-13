@@ -197,9 +197,14 @@ def _message_key(snapshot, *, message_id=None):
     return hashlib.sha256(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-# 系统卡尾收尾语：平台系统卡（退款通知/描述不符提醒等）本身无需回复，但飞鸽
-# 把它们计入「超时未回复」考核。发一条轻量收尾语让客服成为会话最后一条即可。
-CARD_SIGNOFF = "好的，收到～"
+# 收尾语：系统卡尾（card_replies）与客服尾（agent_tails）会话本身无需再回复，
+# 但飞鸽把它们计入「超时未回复」考核。发一条玫瑰花表情让客服成为会话最后一条
+# 即可。emoji 属纯文本，走抖店 sendText 通道可直接发送。
+CARD_SIGNOFF = "🌹"
+
+# AI 失败/不放行时的默认确认语：区别于收尾语，需要明确的「收到」语义，
+# 让买家知道消息已被接收、正在处理，而非一个表情。
+DEFAULT_FALLBACK_REPLY = "好的，收到～"
 
 
 def _load_timing(platform, shop_id):
@@ -973,7 +978,7 @@ class ReceptionAutoReply:
                 return text.strip()
         except Exception:
             pass
-        return CARD_SIGNOFF
+        return DEFAULT_FALLBACK_REPLY
 
     def _job_latest(self, job):
         if job.snapshot.route_mode == "target":
