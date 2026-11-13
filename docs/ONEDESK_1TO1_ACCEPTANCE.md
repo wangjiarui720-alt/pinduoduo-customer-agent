@@ -143,3 +143,33 @@
 - 恢复相关12模块225项通过（11.305秒，退出0），包括新增12项启动恢复测试及多条件子用例；原生界面47项通过（23.765秒，退出0）。225项为本轮工具输出（session55953/chunk c98697），未另存原始测试日志，不能以重新拼接文本冒充日志。测试命令：`.venv/Scripts/python.exe -X utf8 -m unittest tests.test_reception_fleet_startup_retry tests.test_reception_fleet_reconnect tests.test_reception_fleet_delivery_pending tests.test_reception_fleet tests.test_reception_fleet_ui tests.test_reception_source_retirement tests.test_reception_store_binary_source tests.test_reception_store_dual_source tests.test_reception_store_binary_transport tests.test_reception_store_cdp_transport tests.test_reception_store_dual_transport tests.test_reception_store_composite_source -q`。
 - 已正常关闭旧主窗口，确认单实例锁与店铺资料锁释放，再从 `start_local.ps1` 启动一次新版。18:25真实状态：两家抖音与一家拼多多均为 `RUNNING / BACKEND_READY`，三个账号核验通过；抖音为 `BASELINE_READY / CDP_DUAL_DELIVERY_READY`，拼多多为 `SDK_NEW_DELIVERY_READY`，无在途发送、等待确认或停止未核验。当前客户端PID50952，唯一主窗口8394596。匿名状态证据：`temp/onedesk-rea/visual-20261026/runtime-before-cache-recovery.json` 与 `runtime-after-cache-recovery.json`。
 - 本次重启未再次触发该特定缓存竞态（两家抖音的恢复重试计数均0），因此自动恢复分支的证据是离线测试；实连证明为三个店铺重新建立接待。未要求买家补发测试消息，也不把本次监听就绪宣称为新增消息送达验收。
+
+
+## 全量 1:1 八步对齐最终审计（2026-11-13）
+
+本轮以「DeepSeek+JVE 决策内核不动、其余 1:1」为原则，按八个步骤完成对齐。逐页三列核对（BAML 证据 ↔ 实现 ↔ 测试）：
+
+| # | 步骤 / 页面 | BAML 证据 | 实现落点 | 测试 | 状态 |
+|---|---|---|---|---|---|
+| 1 | 全局视觉令牌 | colorresources/textstyles 等 19 语义色 | theme.py TOKENS + reception_visual.PALETTE（2026-11-13 统一为 TOKENS 单源） | test_onedesk_theme | 已对齐（第123轮） |
+| 2 | 主窗导航壳 | managecontrol 菜单顺序 AI配置→数据概览→…→我的订单 | ui/main_ui.py routes 重排 + onedesk_icons 15 个 MenuIcon | test_main_navigation 17 项 | 已对齐 |
+| 3 | 聊天主界面 | sessionlistcontrol/sessiontemplates；消息区=内嵌平台页（架构一致） | ui/native_reception.py 侧栏（搜索/过滤tab/分组头「N 在线」徽标/头像圆角） | 接待 UI 131 项 | 已对齐 |
+| 4 | 登录页 | loginwindow PhoneTab/AccountTab + loginsupportwindow | ui/membership_login.py Tab 分段（验证码登录/账号登录）+ 登录支持链接 | test_membership_login_tabs 8 项 | 已对齐 |
+| 5 | 店铺管理 | shopmanagecontrol 列名/tooltip/策略列三态文案 | ui/reception_shop_manager.py（在线状态列、复制 tooltip、_strategy_cell_text 三态+mtime缓存） | 店铺管理 49 项 | 已对齐 |
+| 6 | 回复策略页 | replystrategycontrol + ShopReplyStrategyDialogWindow | ui/reception_strategy_editor.py 文案 1:1（新增策略/策略名称/匹配关键词/策略 / 范围列头）；ui/shop_strategy_binding.py 绑定对话框（420×520 结构、普通策略勾选绑定、已关联只读、生效提示） | 策略套件 68 项 + 绑定 5 项 | 已对齐（决策内核零改动） |
+| 7 | 轻页面 ×3 | aipowerusage/invitereward/contactuscontrol | ui/onedesk_light_pages.py（算力消耗明细 7 列+五统计卡 / 邀请有奖+提现表 / 联系我们三卡）；导航切页，顶栏联系保留二维码提示 | test_onedesk_light_pages 3 项 | 已对齐（服务端聚合数据以 1:1 空态呈现，不编造） |
+| 8 | 最终审计 | 本节 | — | 全量相关套件全绿 | 完成 |
+
+### 明确保留的自有实现（非差距，用户约束）
+
+- 回复决策链路：DeepSeek AI + JEV 兜底、候选识别与调度发送全链路不动。
+- 会员体系：套餐 50% 定价、轻享版全勾、店铺 10 个；我的订单/套餐购买页为会员体系页面。
+- 策略模型增强字段保留：排除词/优先级/匹配方式/轮次/转人工（原程序无此粒度）。
+- 文案差异项：AI 美化卖点对应本项目「回复方式」双通道语义。
+
+### 已知差距（记录待办）
+
+- 店铺卡「店铺专属兜底/兜底未开启」徽标：需先建 shopfallbackdialog 功能域配置数据模型（UI/数据层均缺）。
+- 商品绑定分页选择器（productstrategywindow 编辑对话框内的商品分页选择）：当前编辑表单以 goods_ids 文本承载。
+- 附加图片上传、闲鱼回复页（xianyureply）：原程序为平台限定功能，本项目未接入闲鱼平台。
+- 算力明细/邀请奖励的服务端逐条记录：结构已就位，数据待服务端接口。
