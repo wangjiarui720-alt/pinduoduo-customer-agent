@@ -339,7 +339,11 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             if (type(ids) not in (tuple, list) or not 1 <= len(ids) <= 1000
                     or not all(_identifier(value) for value in ids) or len(set(ids)) != len(ids)
                     or snapshot.message_id not in ids
-                    or (data.get("latest_message") or {}).get("message_id") != snapshot.message_id
+                    # 系统卡收尾候选（card）的聚焦锚点是「最后买家消息」，而页面
+                    # 最新消息（latest_message）是尾部系统卡，两者天然不相等；此时
+                    # 只需 latest_inbound 与锚点一致（下一行校验），latest_message
+                    # 的相等约束仅对普通买家尾成立。
+                    or (not card and (data.get("latest_message") or {}).get("message_id") != snapshot.message_id)
                     or (data.get("latest_inbound") or {}).get("message_id") != snapshot.message_id):
                 raise ValueError("store_target_cut_baseline_unverified")
             snapshot = replace(snapshot, baseline_message_ids=tuple(value for value in ids if value != snapshot.message_id))
