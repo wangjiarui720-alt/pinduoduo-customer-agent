@@ -568,11 +568,19 @@ class StoreReceptionRuntime(QObject):
 
         The dominant recurring cause is a human draft in the workbench
         composer (the focus adapter must not disturb a human editor).
-        Retrying every 5s window against that wall only churns; the queued
+        Retrying every window against that wall only churns; the queued
         candidate is dispatched as soon as the draft is gone anyway.
+
+        The stand-down is measured in focus-lease periods so it always
+        outlives the registered lease: a backoff shorter than ``focus_timeout``
+        would expire while the failed request still owns the lease, so the
+        lease alone gates the retry and the stand-down never actually delays
+        anything (this bit when focus_timeout grew from 8s to 12s, making the
+        second-failure 10s backoff shorter than the lease).
         """
+        lease = getattr(self.scheduler, "focus_timeout", 12.0)
         run.focus_failures = min(int(getattr(run, "focus_failures", 0)) + 1, 9)
-        run.focus_retry_at = self.clock() + min(5.0 * (2 ** (run.focus_failures - 1)), 300.0)
+        run.focus_retry_at = self.clock() + min(lease * (2 ** (run.focus_failures - 1)), 300.0)
 
     def tick(self):
         self._assert_ui()

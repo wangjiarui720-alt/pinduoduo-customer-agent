@@ -235,9 +235,9 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         callback(StoreFocusFailure(request, "DEADLINE_EXPIRED"))
         run = self.runtime._runs[self.sid]
         self.assertEqual(run.focus_failures, 1)
-        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + 5.0)
-        # 首败退避（5s）短于租约（8s），被租约掩盖；第二次失败后退避
-        # （10s）超过租约，之后的重提交必须被退避挡住。
+        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + 12.0)
+        # 首败退避（12s）等于租约（12s），不额外延迟；第二次失败后退避
+        # （24s）超过租约，之后的重提交必须被退避挡住。
         self.fixture.now = request.expires_at + 0.5      # expire 消费本轮
         self.runtime.tick()
         self.fixture.now = request.expires_at + 1.0      # 扫描重新提交
@@ -247,7 +247,7 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         request2, callback2 = self.focus.requests[-1]
         callback2(StoreFocusFailure(request2, "DEADLINE_EXPIRED"))
         self.assertEqual(run.focus_failures, 2)
-        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + 10.0)
+        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + 24.0)
         # 租约过期、扫描重新提交——仍在退避窗口内，运行时不得领取。
         self.fixture.now = request2.expires_at + 0.5
         self.runtime.tick()
