@@ -124,9 +124,10 @@ class QuotaPurchaseCard(CardWidget):
             self._quota_label.setText("剩余算力：暂时不可读（服务端不可达）")
 
     def _open_purchase(self):
-        from ui.membership_login import MembershipLoginDialog
-        dialog = MembershipLoginDialog(self.window())
+        from ui.membership_plans import MembershipPlansDialog
+        dialog = MembershipPlansDialog(self.window())
         dialog.exec()
+        self.refresh()
 
 
 class MyOrdersCard(CardWidget):
