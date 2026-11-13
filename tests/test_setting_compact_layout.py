@@ -25,8 +25,17 @@ class SettingCompactLayoutTests(unittest.TestCase):
         self.reset_mock = self.reset.start()
         self.widget = SettingUI()
         self.widget.show()
-        self.scroll = self.widget.findChild(ScrollArea)
+        # 多页面结构（2026-11-14）：每个分页独立滚动区，findChild 只会
+        # 命中第一页；默认取 AI设置 页（llm_config_card 所在分页）。
+        self.scroll = self._page_scroll(self.widget.llm_config_card)
         self.app.processEvents()
+
+    @staticmethod
+    def _page_scroll(card):
+        current = card
+        while current is not None and not isinstance(current, ScrollArea):
+            current = current.parentWidget()
+        return current
 
     def tearDown(self):
         self.widget.close()
@@ -64,11 +73,14 @@ class SettingCompactLayoutTests(unittest.TestCase):
                 self.assertGreaterEqual(right.x(), 0)
 
     def test_save_and_reset_buttons_still_dispatch(self):
+        # 底部固定按钮条（OneDesk 1:1，2026-11-14）：保存并生效 →
+        # onSaveConfig；取消 → 直接 loadConfig 放弃未保存修改（无
+        # 确认框，非破坏性）——onResetConfig 保留但不再有按钮引用。
         self.widget.save_btn.click()
         self.widget.reset_btn.click()
         self.save_mock.assert_called_once_with(False)
-        self.reset_mock.assert_called_once_with(False)
-        self.load_mock.assert_called_once_with()
+        # loadConfig：__init__ 1 次 + 取消按钮 1 次
+        self.assertEqual(self.load_mock.call_count, 2)
 
     def test_each_configuration_field_can_be_reached_by_scrolling(self):
         self.widget.resize(320, 400)
@@ -85,14 +97,15 @@ class SettingCompactLayoutTests(unittest.TestCase):
         self.app.processEvents()
         for card_name, names in cards_and_fields:
             card = getattr(self.widget, card_name)
+            scroll = self._page_scroll(card)  # 字段所属分页的独立滚动区
             for name in names:
                 with self.subTest(field=f"{card_name}.{name}"):
                     field = getattr(card, name)
-                    self.scroll.ensureWidgetVisible(field, 0, 0)
+                    scroll.ensureWidgetVisible(field, 0, 0)
                     self.app.processEvents()
-                    point = field.mapTo(self.scroll.viewport(), field.rect().topLeft())
+                    point = field.mapTo(scroll.viewport(), field.rect().topLeft())
                     rect = field.rect().translated(point)
-                    self.assertTrue(rect.intersects(self.scroll.viewport().rect()))
+                    self.assertTrue(rect.intersects(scroll.viewport().rect()))
 
 
 if __name__ == "__main__":

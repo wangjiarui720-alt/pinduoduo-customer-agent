@@ -32,7 +32,6 @@ from qfluentwidgets import (
     PushButton,
     ScrollArea,
     StrongBodyLabel,
-    SubtitleLabel,
     TimePicker,
     LineEdit,
 )
@@ -694,7 +693,8 @@ class SettingUI(QFrame):
         main_layout.setContentsMargins(16, 16, 16, 16)
         main_layout.setSpacing(12)
 
-        header_widget = self.createHeaderWidget()
+        header_widget = self.createHeaderWidget()  # 整页头已移除（空壳）
+        footer_bar = self.createFooterBar()
         content_widget = self.createContentWidget()
         content_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         content_row.setContentsMargins(0, 0, 0, 0)
@@ -709,50 +709,45 @@ class SettingUI(QFrame):
         content_row.addWidget(content_widget, 1)
 
         self.save_btn.clicked.connect(self.onSaveConfig)
-        self.reset_btn.clicked.connect(self.onResetConfig)
+        # 取消 = 放弃未保存修改（直接重读配置文件），无需确认框。
+        self.reset_btn.clicked.connect(self.loadConfig)
 
         main_layout.addWidget(header_widget)
         main_layout.addLayout(content_row, 1)
+        main_layout.addWidget(footer_bar)
         self._arrange_section_navigation()
 
     def createHeaderWidget(self):
-        header_widget = QWidget()
-        header_layout = QVBoxLayout(header_widget)
-        header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(10)
+        """整页头（系统设置标题 + 重置/保存行）已按用户要求移除。
 
-        title_label = SubtitleLabel("系统设置")
-        title_label.setFont(QFont("Microsoft YaHei", 18, QFont.Weight.Bold))
+        保存功能下移为右下角固定按钮条（OneDesk 原程序 1:1：底部
+        「取消」「保存并生效」），见 createFooterBar。方法保留空实现
+        以防外部残留引用。
+        """
+        return QWidget()
 
-        description_label = CaptionLabel("配置AI客服的基本参数、Prompt和工作时间")
-        description_label.setStyleSheet("color: #666;")
+    def createFooterBar(self):
+        """右下角固定按钮条（OneDesk 1:1）：取消 / 保存并生效。
 
-        title_area = QWidget()
-        title_layout = QVBoxLayout(title_area)
-        title_layout.setContentsMargins(0, 0, 0, 0)
-        title_layout.setSpacing(5)
-        title_layout.addWidget(title_label)
-        title_layout.addWidget(description_label)
+        取消 = 放弃未保存修改，重新从配置文件加载（直接 loadConfig，
+        无确认框——非破坏性操作）；保存并生效 = onSaveConfig（含
+        校验聚焦与场景 Prompt 写入）。
+        """
+        bar = QWidget()
+        bar.setObjectName("settingsFooterBar")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        layout.addStretch(1)
 
-        buttons_widget = QWidget()
-        buttons_layout = QHBoxLayout(buttons_widget)
-        buttons_layout.setContentsMargins(0, 0, 0, 0)
-        buttons_layout.setSpacing(10)
-
-        self.reset_btn = PushButton("重置")
-        self.reset_btn.setIcon(FIF.UPDATE)
+        self.reset_btn = PushButton("取消")
         self.reset_btn.setFixedSize(80, 40)
-
-        self.save_btn = PrimaryPushButton("保存")
+        self.save_btn = PrimaryPushButton("保存并生效")
         self.save_btn.setIcon(FIF.SAVE)
-        self.save_btn.setFixedSize(100, 40)
-
-        buttons_layout.addWidget(self.reset_btn)
-        buttons_layout.addWidget(self.save_btn)
-
-        header_layout.addWidget(title_area)
-        header_layout.addWidget(buttons_widget)
-        return header_widget
+        self.save_btn.setFixedSize(110, 40)
+        layout.addWidget(self.reset_btn)
+        layout.addWidget(self.save_btn)
+        return bar
 
     def createContentWidget(self):
         """每个分区一个独立页面（QStackedWidget 切换），不再是单滚动页。
@@ -829,7 +824,7 @@ class SettingUI(QFrame):
             layout.setContentsMargins(20, 20, 20, 20)
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-            # 分区页头：与整页头（系统设置）同风格的层级（16px/600 + 12px）。
+            # 分区页头（16px/600 + 12px）：每个分页独立的标题层级。
             heading = StrongBodyLabel(name)
             heading.setStyleSheet(
                 "font-size:16px;font-weight:600;color:#142235;border:none;")
