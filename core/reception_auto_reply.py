@@ -756,13 +756,15 @@ def _sent_unverified_ttl_seconds():
     """TTL（秒）用于老化超时的 SENT_UNVERIFIED 结算；0 表示关闭。
 
     启动结算与 store_guarded 读取路径共用同一口径，env 改动即时生效。
-    默认 15 分钟：守卫期间整店暂停扫描，每多一分钟都是漏回的买家消息。
-    重复发送由三道闸兜底——会话最新位、未回复证明（我方回复一旦落到
-    页面尾部，扫描器不再产生候选）、账本去重——因此模糊确认的观望期
+    默认 3 分钟：守卫期间整店暂停扫描，每多一分钟都是漏回的买家消息；
+    15 分钟的观望期会让一次 SDK 发送 unsettled 就锁店 15 分钟，直接打穿
+    3 分钟回复率。重复发送由三道闸兜底——会话最新位、未回复证明（我方
+    回复一旦落到页面尾部，扫描器不再产生候选）、账本去重——因此模糊
+    确认的观望期
     不需要按小时计。
     """
     try:
-        ttl_hours = float(os.environ.get("PDD_SENT_UNVERIFIED_TTL_HOURS", "0.25"))
+        ttl_hours = float(os.environ.get("PDD_SENT_UNVERIFIED_TTL_HOURS", "0.05"))
     except ValueError:
         ttl_hours = 0.25
     return ttl_hours * 3600.0 if ttl_hours > 0 else 0.0
