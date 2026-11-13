@@ -518,7 +518,8 @@ class ReceptionShopManagerUI(QFrame):
             name: QIcon(str(get_resource_path(f"resources/onedesk_ref/images_{name}.png")))
             for name in ("douyin", "pinduoduo")
         }
-        self.table.setHorizontalHeaderLabels(["平台", "店铺名称", "隶属客服", "自动回复", "自动回复策略", "AI自动回复", "登录状态", "操作"])
+        # OneDesk 1:1（shopmanagecontrol L3324）：第 7 列「在线状态」。
+        self.table.setHorizontalHeaderLabels(["平台", "店铺名称", "隶属客服", "自动回复", "自动回复策略", "AI自动回复", "在线状态", "操作"])
         # Name and operator are text columns; align their headers with the
         # corresponding row content as in the reference shop-management page.
         for column in (1, 2):
@@ -1204,8 +1205,46 @@ class ReceptionShopManagerUI(QFrame):
         ai = "开启（偏好）" if session.get("ai_enabled") is True else "关闭（偏好）"
         return (sid, str(session.get("platform_name") or session.get("platform") or ""),
                 str(session.get("display_name") or "") + (f"\n本地ID：{self._local_ids[sid]}" if sid in self._local_ids else ""), str(session.get("user_id") or "尚未核验"),
-                preference if fleet is not None else self._controller_reception_text(session), "查看回复策略", ai,
+                preference if fleet is not None else self._controller_reception_text(session),
+                self._strategy_cell_text(session), ai,
                 page + " · " + verification + " · " + account_status, "双击进入接待", desired, proof)
+
+    def _strategy_cell_text(self, session):
+        """自动回复策略列三态（OneDesk 1:1，shopmanagecontrol L5550/5984/6015）：
+        未设置 / 匹配策略，自动回复 / 未匹配时，按 AI 与兜底设置处理。"""
+        store = getattr(self.reception_strategy_editor_view, "store", None) if hasattr(
+            self, "reception_strategy_editor_view") else None
+        if store is None:
+            try:
+                store = getattr(self.native_reception, "_strategy_store", None)
+            except Exception:
+                store = None
+        if store is None:
+            return "未匹配时，按 AI 与兜底设置处理。"
+        try:
+            from pathlib import Path as _Path
+            path = _Path(store.path)
+            mtime = path.stat().st_mtime
+            if getattr(self, "_strategy_cache_key", None) != mtime:
+                self._strategy_cache_key = mtime
+                self._strategy_cache_rules = list(store.list_rules())
+            rules = self._strategy_cache_rules
+        except Exception:
+            return "未匹配时，按 AI 与兜底设置处理。"
+        if not rules:
+            return "未设置"
+        shop_key = str(session.get("shop_id") or "")
+        platform_key = str(session.get("platform") or "")
+        for rule in rules:
+            if rule.get("enabled") is not True:
+                continue
+            rule_shop = str(rule.get("shop_id") or "")
+            rule_platform = str(rule.get("platform") or "all")
+            if rule_shop and rule_shop == shop_key:
+                return "匹配策略，自动回复"
+            if not rule_shop and (rule_platform == "all" or rule_platform == platform_key):
+                return "匹配策略，自动回复"
+        return "未匹配时，按 AI 与兜底设置处理。"
 
     def _account_status(self, session):
         """Show login evidence separately from automatic reception readiness."""
@@ -1728,7 +1767,8 @@ class ReceptionShopManagerUI(QFrame):
             number_row.addWidget(number_label)
             copy = QPushButton("复制")
             copy.setAccessibleName("复制本地店铺ID")
-            copy.setToolTip("复制本机店铺编号，用于回复规则中的本地 ID 定位；不是平台店铺 ID，也不是 OneDesk 的原编号。")
+            # OneDesk 1:1（shopmanagecontrol L5296-5303）：复制按钮 tooltip。
+            copy.setToolTip("点击复制本地店铺ID，用于当前客户端策略模板的店铺ID列；不是平台店铺ID")
             copy.setStyleSheet("QPushButton {font-size:11px; min-height:18px; padding:0 4px; border:0; color:#4265F5; background:transparent;}")
             copy.clicked.connect(lambda _=False, sid=sid, number=local_id: self._copy_local_id(sid, number))
             number_row.addWidget(copy)
