@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-套餐选择页（OneDesk「选择适合您的套餐」1:1，价格为其 50%）
+套餐购买页（OneDesk「选择适合您的套餐」1:1，价格为其 50%）
 ==========================================================
 
-四列卡片：轻享版 / 专业版（推荐）/ 企业版 / 自定义额度。
+内置导航页（不弹窗）：轻享版 / 专业版（推荐）/ 企业版 / 自定义额度
+四列卡片，风格与软件 QFluentWidgets 卡片一致。
 
 定价（原 OneDesk 标价 × 50%）：
 - 轻享版 ¥198/月  → ¥99/月
@@ -13,16 +14,14 @@
   （¥1699/25W ≈ ¥68/万）与企业版（¥3399/75W ≈ ¥45.3/万）之间取整，
   用户可按需充值任意万次数量，总价 = 数量 × ¥50。
 
-购买动作：未登录先走会员登录；已登录向服务端提交订单
-（POST /api/orders，服务端实现就绪前失败时提示联系客服）。
+购买动作：未登录先跳登录（登录框是必要交互，保留）；已登录向服务端
+提交订单（POST /api/orders），结果用 InfoBar 页面内浮动通知反馈。
 """
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QDialog, QFrame, QGridLayout, QHBoxLayout,
-                             QLabel, QScrollArea, QSpinBox, QVBoxLayout,
-                             QWidget)
+from PyQt6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget,
-                            PrimaryPushButton, PushButton, StrongBodyLabel,
-                            SubtitleLabel)
+                            InfoBar, PrimaryPushButton, PushButton,
+                            StrongBodyLabel, SubtitleLabel)
 
 # 原程序套餐功能清单（views__dialogs 套餐页截图转录，仅前 3 个套餐）
 PLAN_FEATURES = {
@@ -94,8 +93,8 @@ PLANS = [
 CUSTOM_UNIT_PRICE = 50      # ¥ / 1 万次回复（换算见模块 docstring）
 CUSTOM_MAX_UNITS = 1000     # 单笔上限：1000 万次
 
-_CHECK_SVG = ("QLabel { color:#13835A; font-size:13px; font-weight:700; }")
-_CROSS_SVG = ("QLabel { color:#B8C0CC; font-size:13px; }")
+_CHECK_STYLE = "QLabel { color:#13835A; font-size:13px; font-weight:700; }"
+_CROSS_STYLE = "QLabel { color:#B8C0CC; font-size:13px; }"
 _FEATURE_OK = "QLabel { color:#33415C; font-size:12px; }"
 _FEATURE_NO = "QLabel { color:#B8C0CC; font-size:12px; }"
 
@@ -107,7 +106,7 @@ class _PlanCard(CardWidget):
                  on_buy=None, parent=None):
         super().__init__(parent)
         self.setMinimumWidth(210)
-        self.setMaximumWidth(260)
+        self.setMaximumWidth(280)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(8)
@@ -139,7 +138,7 @@ class _PlanCard(CardWidget):
             row = QHBoxLayout()
             row.setSpacing(6)
             mark = QLabel("✓" if ok else "✕")
-            mark.setStyleSheet(_CHECK_SVG if ok else _CROSS_SVG)
+            mark.setStyleSheet(_CHECK_STYLE if ok else _CROSS_STYLE)
             row.addWidget(mark)
             body = QLabel(text)
             body.setStyleSheet(_FEATURE_OK if ok else _FEATURE_NO)
@@ -160,8 +159,9 @@ class _CustomQuotaCard(CardWidget):
 
     def __init__(self, on_buy, parent=None):
         super().__init__(parent)
+        from qfluentwidgets import SpinBox
         self.setMinimumWidth(210)
-        self.setMaximumWidth(260)
+        self.setMaximumWidth(280)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(8)
@@ -180,7 +180,7 @@ class _CustomQuotaCard(CardWidget):
 
         row = QHBoxLayout()
         row.addWidget(BodyLabel("购买"))
-        self._units = QSpinBox()
+        self._units = SpinBox()
         self._units.setRange(1, CUSTOM_MAX_UNITS)
         self._units.setValue(10)
         self._units.setSuffix(" 万次")
@@ -211,28 +211,23 @@ class _CustomQuotaCard(CardWidget):
                  "unit_price": CUSTOM_UNIT_PRICE})
 
 
-class MembershipPlansDialog(QDialog):
-    """「选择适合您的套餐」：3 个会员 + 1 个自定义额度，四列。"""
+class MembershipPlansView(QWidget):
+    """「选择适合您的套餐」内置页：3 个会员 + 1 个自定义额度，四列。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("选择适合您的套餐")
-        self.resize(1080, 720)
+        self.setObjectName("membershipPlansView")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setContentsMargins(28, 20, 28, 20)
         layout.setSpacing(10)
 
         header = QHBoxLayout()
-        back_button = PushButton("← 返回")
-        back_button.clicked.connect(self.reject)
-        header.addWidget(back_button)
-        header.addStretch(1)
         title = SubtitleLabel("选择适合您的套餐")
         title.setStyleSheet("font-size:20px; font-weight:700;")
         header.addWidget(title)
         header.addStretch(1)
         orders_button = PushButton("我的订单")
-        orders_button.clicked.connect(self._show_orders_hint)
+        orders_button.clicked.connect(self._open_orders)
         header.addWidget(orders_button)
         layout.addLayout(header)
 
@@ -240,11 +235,8 @@ class MembershipPlansDialog(QDialog):
         hint.setStyleSheet("QLabel { color:#8A94A6; }")
         layout.addWidget(hint)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        inner = QWidget()
-        grid = QGridLayout(inner)
+        grid_host = QFrame()
+        grid = QGridLayout(grid_host)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(14)
         for index, (key, name, price, subtitle, recommended) in enumerate(PLANS):
@@ -256,8 +248,8 @@ class MembershipPlansDialog(QDialog):
             grid.setColumnStretch(index, 1)
         grid.addWidget(_CustomQuotaCard(self._buy), 0, 3)
         grid.setColumnStretch(3, 1)
-        scroll.setWidget(inner)
-        layout.addWidget(scroll, 1)
+        layout.addWidget(grid_host)
+        layout.addStretch(1)
 
         note = CaptionLabel(
             "以上价格仅为原版 50%%（限时优惠）；自定义额度 ¥%d/万次，多买多惠。"
@@ -265,11 +257,14 @@ class MembershipPlansDialog(QDialog):
         note.setStyleSheet("QLabel { color:#8A94A6; }")
         layout.addWidget(note)
 
-    def _buy(self, plan_key, plan_name, plan_price, payload=None):
-        """立即购买：未登录先登录；已登录确认后提交订单。
+    def _open_orders(self):
+        window = self.window()
+        view = getattr(window, "membership_orders_view", None)
+        if view is not None:
+            window.switchTo(view)
 
-        服务端订单接口（POST /api/orders）就绪前提交失败仅提示，不影响浏览。
-        """
+    def _buy(self, plan_key, plan_name, plan_price, payload=None):
+        """立即购买：未登录先跳登录；已登录确认后提交订单。"""
         from core.quota_client import quota_client
         client = quota_client()
         if not client.logged_in():
@@ -279,25 +274,22 @@ class MembershipPlansDialog(QDialog):
                 return
         if payload is None:
             payload = {"kind": "plan", "plan": plan_key}
-        summary = (plan_name, plan_price, payload)
-        self._submit_order(*summary)
+        self._submit_order(plan_name, plan_price, payload)
 
     def _submit_order(self, name, price, payload):
         """提交订单（QuotaClient 统一凭证）；成功后服务端计费生效并由
-        refresh_quota 联动刷新余额卡/徽章；接口未就绪时提示联系客服。"""
+        refresh_quota 联动刷新余额卡与徽章。"""
         from core.quota_client import quota_client
         order = quota_client().create_order(name, price, payload)
         if order is not None:
-            self._show_result("订单已提交，请按提示完成支付；额度到账后自动刷新。")
+            self._notify("订单已提交，请按提示完成支付；额度到账后自动刷新。", success=True)
         else:
-            self._show_result(
-                "订单信息已生成：%s（%s）。支付通道开通前，请联系客服完成购买。"
-                % (name, price))
+            self._notify("订单信息已生成：%s（%s）。支付通道开通前，请联系客服完成购买。"
+                         % (name, price), success=False)
 
-    def _show_orders_hint(self):
-        from ui.membership_orders import MembershipOrdersDialog
-        MembershipOrdersDialog(self.window()).exec()
-
-    def _show_result(self, text):
-        from PyQt6.QtWidgets import QMessageBox
-        QMessageBox.information(self, "购买", text)
+    def _notify(self, text, success=True):
+        """页面内浮动通知（软件 UI 同款 InfoBar，不用弹窗）。"""
+        factory = InfoBar.success if success else InfoBar.warning
+        factory(title="购买", content=text, orient=Qt.Orientation.Horizontal,
+                isClosable=True, position=InfoBar.Position.TOP,
+                duration=5000, parent=self.window())

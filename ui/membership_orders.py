@@ -3,12 +3,11 @@
 我的订单（OneDesk 套餐页「我的订单」入口 1:1）
 ================================================
 
-GET /api/orders 列出当前账号订单（套餐名/价格/状态/时间）；服务端
-接口就绪前显示「暂无订单 + 接口未就绪」空状态，不阻塞页面。
+内置导航页（不弹窗）：GET /api/orders 列出当前账号订单（套餐名/价格/
+状态/时间）；服务端接口就绪前显示「接口未就绪」空状态，不阻塞页面。
 """
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QScrollArea,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget,
                             PrimaryPushButton, StrongBodyLabel, SubtitleLabel)
 
@@ -65,22 +64,17 @@ class _OrderRow(CardWidget):
         layout.addWidget(price_label)
 
 
-class MembershipOrdersDialog(QDialog):
-    """「我的订单」：当前账号的订单列表。"""
+class MembershipOrdersView(QWidget):
+    """「我的订单」内置页：当前账号的订单列表。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("我的订单")
-        self.resize(560, 520)
+        self.setObjectName("membershipOrdersView")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setContentsMargins(28, 20, 28, 20)
         layout.setSpacing(10)
 
         header = QHBoxLayout()
-        back_button = PrimaryPushButton("← 返回")
-        back_button.clicked.connect(self.reject)
-        header.addWidget(back_button)
-        header.addStretch(1)
         title = SubtitleLabel("我的订单")
         title.setStyleSheet("font-size:20px; font-weight:700;")
         header.addWidget(title)
@@ -95,9 +89,10 @@ class MembershipOrdersDialog(QDialog):
         self._empty_label.setStyleSheet("QLabel { color:#8A94A6; }")
         self._empty_label.setWordWrap(True)
 
+        from PyQt6.QtWidgets import QScrollArea, QFrame
         self._scroll = QScrollArea()
         self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._list_host = QWidget()
         self._list_layout = QVBoxLayout(self._list_host)
         self._list_layout.setContentsMargins(0, 0, 0, 0)

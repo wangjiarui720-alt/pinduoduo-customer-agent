@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from core.quota_client import QuotaClient  # noqa: E402
-from ui.membership_orders import MembershipOrdersDialog  # noqa: E402
+from ui.membership_orders import MembershipOrdersView  # noqa: E402
 
 
 class QuotaOrderApiTests(unittest.TestCase):
@@ -81,16 +81,16 @@ class OrdersDialogTests(unittest.TestCase):
 
     def test_not_logged_in_empty_state(self):
         with patch.object(QuotaClient, "logged_in", return_value=False):
-            dialog = MembershipOrdersDialog()
-        self.assertIn("尚未登录", dialog._empty_label.text())
+            view = MembershipOrdersView()
+        self.assertIn("尚未登录", view._empty_label.text())
 
     def test_orders_rendered(self):
         data = [{"item": "专业版", "price": "¥1699", "status": "paid",
                  "created_at": 1764000000}]
         with patch.object(QuotaClient, "logged_in", return_value=True), \
              patch.object(QuotaClient, "orders", return_value=data):
-            dialog = MembershipOrdersDialog()
-        rows = [w for w in dialog.findChildren(object)
+            view = MembershipOrdersView()
+        rows = [w for w in view.findChildren(object)
                 if w.__class__.__name__ == "_OrderRow"]
         self.assertEqual(len(rows), 1)
 

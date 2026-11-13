@@ -1097,6 +1097,11 @@ class MainWindow(FluentWindow):
         self.review_recovery_view = ReviewRecoveryUI(self)
         from ui.reply_quality_ui import ReplyQualityUI
         self.reply_quality_view = ReplyQualityUI(self)
+        # 会员购买闭环（内置导航页，不弹窗）：套餐购买 + 我的订单
+        from ui.membership_plans import MembershipPlansView
+        from ui.membership_orders import MembershipOrdersView
+        self.membership_plans_view = MembershipPlansView(self)
+        self.membership_orders_view = MembershipOrdersView(self)
         self.compensation_policy_view = CompensationPolicyUI(self)
         self.auto_reply_policy_view = AutoReplyPolicyUI(self)
         from ui.reception_pacing_ui import ReceptionPacingUI
@@ -1199,6 +1204,8 @@ class MainWindow(FluentWindow):
             (self.reply_quality_view, "record", "回复质检", "人工复核 AI 回复质量"),
             (self.reception_strategy_editor_view, "sliders", "回复策略", "按店铺与关键词匹配的回复规则"),
             (self.knowledge_view, "book", "AI产品学习", "知识库：产品资料与问答学习"),
+            (self.membership_plans_view, "star", "套餐购买", "选择适合您的套餐与自定义额度"),
+            (self.membership_orders_view, "shop", "我的订单", "购买记录与支付状态"),
         ]
         menu_entries = []
         for view, icon, label, tooltip in routes:

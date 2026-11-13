@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from ui.membership_plans import (  # noqa: E402
     CUSTOM_UNIT_PRICE, CUSTOM_MAX_UNITS, PLANS, PLAN_FEATURES,
-    MembershipPlansDialog,
+    MembershipPlansView,
 )
 
 
@@ -21,13 +21,13 @@ class MembershipPlansTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_four_columns(self):
-        """3 个会员 + 1 个自定义额度，共四列。"""
+        """3 个会员 + 1 个自定义额度，共四列（内置导航页，不弹窗）。"""
         self.assertEqual(len(PLANS), 3)
-        dialog = MembershipPlansDialog()
-        cards = [w for w in dialog.findChildren(type(PLANS) and object)
+        view = MembershipPlansView()
+        cards = [w for w in view.findChildren(object)
                  if w.__class__.__name__ == "_PlanCard"]
         self.assertEqual(len(cards), 3)
-        customs = [w for w in dialog.findChildren(object)
+        customs = [w for w in view.findChildren(object)
                    if w.__class__.__name__ == "_CustomQuotaCard"]
         self.assertEqual(len(customs), 1)
 
@@ -53,8 +53,8 @@ class MembershipPlansTests(unittest.TestCase):
                              if t == "自动转接客服"))
 
     def test_custom_quota_pricing(self):
-        dialog = MembershipPlansDialog()
-        customs = [w for w in dialog.findChildren(object)
+        view = MembershipPlansView()
+        customs = [w for w in view.findChildren(object)
                    if w.__class__.__name__ == "_CustomQuotaCard"]
         card = customs[0]
         self.assertEqual(CUSTOM_UNIT_PRICE, 50)
