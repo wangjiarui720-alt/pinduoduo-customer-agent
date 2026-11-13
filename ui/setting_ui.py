@@ -1,7 +1,7 @@
 import hashlib
 import os
 
-from PyQt6.QtCore import Qt, QEvent, QTime
+from PyQt6.QtCore import Qt, QEvent, QSize, QTime
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QFrame,
@@ -681,6 +681,12 @@ class ShippingPolicyCard(CardWidget):
 
 
 class SettingUI(QFrame):
+    # OneDesk 菜单图标名（settingscontrol BAML MenuIcon_*，按分区顺序），
+    # 类属性：createContentWidget（页头）早于 _create_section_navigation 使用。
+    _SETTINGS_MENU_ICONS = (
+        "user", "bell", "network", "settings", "ai",
+        "fallback", "power", "order")
+
     def __init__(self, parent=None):
         super().__init__(parent=parent)
         self.logger = get_logger("SettingUI")
@@ -706,15 +712,20 @@ class SettingUI(QFrame):
         self._settings_navigation_narrow = None
         self._settings_navigation_integrated = False
         content_row.addWidget(settings_nav_panel)
-        content_row.addWidget(content_widget, 1)
+        # OneDesk 1:1：底部按钮条只在内容区（右列）下方右对齐，不横跨
+        # 左导航；整页头空壳不再加入布局（消除顶部多余空隙）。
+        right_column = QVBoxLayout()
+        right_column.setContentsMargins(0, 0, 0, 0)
+        right_column.setSpacing(8)
+        right_column.addWidget(content_widget, 1)
+        right_column.addWidget(footer_bar)
+        content_row.addLayout(right_column, 1)
 
         self.save_btn.clicked.connect(self.onSaveConfig)
         # 取消 = 放弃未保存修改（直接重读配置文件），无需确认框。
         self.reset_btn.clicked.connect(self.loadConfig)
 
-        main_layout.addWidget(header_widget)
         main_layout.addLayout(content_row, 1)
-        main_layout.addWidget(footer_bar)
         self._arrange_section_navigation()
 
     def createHeaderWidget(self):
@@ -727,7 +738,9 @@ class SettingUI(QFrame):
         return QWidget()
 
     def createFooterBar(self):
-        """右下角固定按钮条（OneDesk 1:1）：取消 / 保存并生效。
+        """右下角固定按钮条（OneDesk 1:1，settingscontrol BAML）：
+        「取消」「保存并生效」右对齐，MinHeight 36 / Padding 24,10 /
+        14px / 自适应宽 / 无图标。
 
         取消 = 放弃未保存修改，重新从配置文件加载（直接 loadConfig，
         无确认框——非破坏性操作）；保存并生效 = onSaveConfig（含
@@ -735,16 +748,20 @@ class SettingUI(QFrame):
         """
         bar = QWidget()
         bar.setObjectName("settingsFooterBar")
+        bar.setStyleSheet("QWidget#settingsFooterBar { background:transparent; border:none; }")
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         layout.addStretch(1)
 
+        font = preferred_font(10)
+        font.setPixelSize(14)
         self.reset_btn = PushButton("取消")
-        self.reset_btn.setFixedSize(80, 40)
+        self.reset_btn.setFont(font)
+        self.reset_btn.setMinimumHeight(36)
         self.save_btn = PrimaryPushButton("保存并生效")
-        self.save_btn.setIcon(FIF.SAVE)
-        self.save_btn.setFixedSize(110, 40)
+        self.save_btn.setFont(font)
+        self.save_btn.setMinimumHeight(36)
         layout.addWidget(self.reset_btn)
         layout.addWidget(self.save_btn)
         return bar
@@ -805,7 +822,7 @@ class SettingUI(QFrame):
         stack = QStackedWidget()
         stack.setObjectName("settingsSectionStack")
         self._page_scrolls = []
-        for name, description, cards in self._section_pages:
+        for page_index, (name, description, cards) in enumerate(self._section_pages):
             scroll_area = ScrollArea()
             scroll_area.setWidgetResizable(True)
             # Some settings cards have wide form labels; keep every field
@@ -819,29 +836,40 @@ class SettingUI(QFrame):
                 }
             """)
             container = QWidget()
+            container.setObjectName("settingsPageContainer")
             layout = QVBoxLayout(container)
             layout.setSpacing(20)
             layout.setContentsMargins(20, 20, 20, 20)
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-            # 分区页头（16px/600 + 12px）：每个分页独立的标题层级。
+            # OneDesk 1:1（settingscontrol L1490-1560）：分页页头 =
+            # 菜单图标 + 分区标题（水平排布、垂直居中）。
+            from pathlib import Path
+            from PyQt6.QtGui import QPixmap
+            header_row = QHBoxLayout()
+            header_row.setSpacing(8)
+            icon_label = QLabel()
+            icon_path = (Path(__file__).resolve().parents[1] / "icon" / "onedesk"
+                         / f"menu_{self._SETTINGS_MENU_ICONS[page_index]}.png")
+            if icon_path.is_file():
+                icon_label.setPixmap(QPixmap(str(icon_path)).scaled(
+                    18, 18, Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation))
+            header_row.addWidget(icon_label)
             heading = StrongBodyLabel(name)
             heading.setStyleSheet(
-                "font-size:16px;font-weight:600;color:#142235;border:none;")
-            layout.addWidget(heading)
-            note = QLabel(description)
-            note.setStyleSheet("font-size:12px;color:#66758A;border:none;")
-            layout.addWidget(note)
+                "font-size:16px;font-weight:600;color:#142235;border:none;background:transparent;")
+            header_row.addWidget(heading)
+            header_row.addStretch(1)
+            layout.addLayout(header_row)
 
             for card in cards:
                 layout.addWidget(card)
             layout.addStretch()
-            container.setStyleSheet("""
-                QWidget {
-                    background-color: transparent;
-                    border: none;
-                }
-            """)
+            # objectName 限定：QWidget 类型选择器会匹配全部后代（曾把
+            # CardWidget 自绘背景透明化），只清容器自身。
+            container.setStyleSheet(
+                "QWidget#settingsPageContainer { background-color: transparent; border: none; }")
             scroll_area.setWidget(container)
             stack.addWidget(scroll_area)
             self._page_scrolls.append(scroll_area)
@@ -879,9 +907,17 @@ class SettingUI(QFrame):
             ("AI算力购买", self.quota_purchase_card),
             ("我的订单", self.my_orders_card),
         )
+        # 双源防御：_section_pages（页面）与 _settings_sections（导航）
+        # 必须同名同序，失序会切错页/越界。
+        assert [name for name, _card in self._settings_sections] == [
+            name for name, _desc, _cards in self._section_pages], \
+            "settings section lists out of sync"
         self._settings_nav_group = QButtonGroup(self)
         self._settings_nav_group.setExclusive(True)
         self._settings_nav_buttons = []
+        # OneDesk 1:1（settingscontrol BAML）：每分区一项带 MenuIcon 图标
+        # （选中态换 -active 变体），图标资源已从原程序复制到 icon/onedesk/。
+        self._settings_menu_icons = self._SETTINGS_MENU_ICONS
         for index, (name, card) in enumerate(self._settings_sections):
             button = QPushButton(name, content)
             button.setObjectName("settingsSectionButton")
@@ -892,6 +928,9 @@ class SettingUI(QFrame):
             font = preferred_font(10)
             font.setPixelSize(14)
             button.setFont(font)
+            button.setIcon(self._menu_icon(self._settings_menu_icons[index]))
+            button.setIconSize(QSize(16, 16))
+            button.setProperty("menuIcon", self._settings_menu_icons[index])
             button.setStyleSheet("""
                 QPushButton#settingsSectionButton { text-align:left; padding:0 14px; color:#42536C;
                     background:transparent; border:1px solid transparent; border-radius:8px; }
@@ -914,9 +953,11 @@ class SettingUI(QFrame):
         panel_layout = QVBoxLayout(panel)
         panel_layout.setContentsMargins(0, 0, 0, 0)
         panel_layout.setSpacing(0)
+        # OneDesk 1:1（settingscontrol L683-715）：18px SemiBold，
+        # Margin 20,0,0,20。
         panel_title = StrongBodyLabel("通用设置")
-        panel_title.setFont(QFont("Microsoft YaHei", 16, QFont.Weight.DemiBold))
-        panel_title.setStyleSheet("color:#1F2D3D; padding:14px 16px 10px 16px; background:transparent;")
+        panel_title.setFont(QFont("Microsoft YaHei", 18, QFont.Weight.DemiBold))
+        panel_title.setStyleSheet("color:#1F2D3D; padding:14px 16px 10px 20px; background:transparent;")
         panel_title.setObjectName("settingsPanelTitle")
         self._settings_section_panel_title = panel_title
         panel_layout.addWidget(panel_title)
@@ -934,12 +975,28 @@ class SettingUI(QFrame):
         self._settings_content_row.invalidate()
         self._settings_content_row.activate()
 
+    def _menu_icon(self, name, active=False):
+        """OneDesk 菜单图标（icon/onedesk/menu_<name>[-active].png）。"""
+        from pathlib import Path
+        from PyQt6.QtGui import QIcon
+        path = (Path(__file__).resolve().parents[1] / "icon" / "onedesk"
+                / f"menu_{name}{'-active' if active else ''}.png")
+        return QIcon(str(path)) if path.is_file() else QIcon()
+
+    def _refresh_menu_icons(self, current):
+        """选中分区换 -active 图标（OneDesk RadioCheckConverter 语义）。"""
+        for i, button in enumerate(self._settings_nav_buttons):
+            name = button.property("menuIcon")
+            if name:
+                button.setIcon(self._menu_icon(name, active=(i == current)))
+
     def _show_settings_section(self, index):
         """切换到分区独立页面（多页面结构：整页切换，非锚点滚动）。"""
         if not 0 <= index < len(self._settings_sections):
             return
         self._settings_stack.setCurrentIndex(index)
         self._settings_nav_buttons[index].setChecked(True)
+        self._refresh_menu_icons(index)
         self._settings_navigation.ensureWidgetVisible(self._settings_nav_buttons[index], 4, 4)
 
     def show_settings_section(self, index):
