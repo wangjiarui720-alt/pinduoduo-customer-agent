@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -15,6 +16,21 @@ import uuid
 from typing import Any
 
 SCHEMA_VERSION = 1
+
+
+def dispatch_lease_ms() -> int:
+    """抖音 SDK 发送脚本的租约时长（毫秒）。
+
+    租约约束「脚本生成后多久内必须执行」，防旧脚本在页面上下文变化后
+    仍被注入。默认 5 秒；但页面冷启动慢（大量积压会话）时，脚本从生成到
+    被 Qt 队列真正执行常超过 5 秒，导致第一次发送就被 SDK_SEND_LEASE_EXPIRED
+    拦下、店铺进入 STOP_UNVERIFIED 锁死。可经 PDD_DISPATCH_LEASE_MS 延长；
+    脚本内还有 same(snapshot) 内容校验兜底，延长租约不降低安全性。
+    """
+    try:
+        return max(5000, int(os.environ.get("PDD_DISPATCH_LEASE_MS", "60000")))
+    except ValueError:
+        return 60000
 IDENTITY_FIELDS = ("shop_id", "operator_id", "customer_id", "conversation_id")
 PLATFORM_ROUTES = {
     "pinduoduo": {"host": "mms.pinduoduo.com", "path": "/chat-merchant/index.html"},
@@ -418,8 +434,9 @@ def _sdk_script(platform: str, mode: str, payload: Any, text: str, profile: dict
     if mode == "send" and send_protocol(platform, verified) != "native_sdk_v1":
         return _blocked_script("SDK_SEND_NOT_APPROVED")
     now_ms = int(time.time() * 1000)
+    lease_ms = dispatch_lease_ms()
     config = {"platform": platform, "profile": verified, "schema_version": SCHEMA_VERSION,
-              "issued_ms": now_ms, "expires_ms": now_ms + 5000}
+              "issued_ms": now_ms, "expires_ms": now_ms + lease_ms, "lease_ms": lease_ms}
     arguments = ",".join(json.dumps(value, ensure_ascii=True, allow_nan=False)
                          for value in (config, mode, payload, text))
     source = _SOURCE.with_name("reception_douyin_sdk_send.js").read_text(encoding="utf-8")

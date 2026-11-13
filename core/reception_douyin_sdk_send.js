@@ -55,7 +55,7 @@ function (cfg, mode, payload, candidate, readSnapshot) {
     if(mode==="send"&&!approved)return blocked("SDK_SEND_NOT_APPROVED");
     const leaseOK=()=>payload&&typeof payload.nonce==="string"&&/^[0-9a-f]{32}$/.test(payload.nonce)&&
         Number.isSafeInteger(cfg.issued_ms)&&Number.isSafeInteger(cfg.expires_ms)&&
-        cfg.expires_ms-cfg.issued_ms===5000&&Date.now()>=cfg.issued_ms-1000&&Date.now()<=cfg.expires_ms;
+        cfg.expires_ms-cfg.issued_ms===(cfg.lease_ms??5000)&&Date.now()>=cfg.issued_ms-1000&&Date.now()<=cfg.expires_ms;
     const fields=["shop_id","operator_id","customer_id","conversation_id"];
     const validId=value=>typeof value==="string"&&value.length>0&&value.length<=256&&
         value===value.trim()&&!/[\x00-\x1f]/.test(value)&&!/^(?:0|null|undefined|unknown|none)$/i.test(value);
