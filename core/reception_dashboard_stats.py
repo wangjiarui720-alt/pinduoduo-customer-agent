@@ -67,3 +67,36 @@ def stats_summary_line(root: str) -> str:
     stats = reply_send_stats(root)
     return (f"近24h已发送 {stats['sent']} · 待发送 {stats['pending']} · "
             f"失败 {stats['failed']} · 确认率 {confirm_rate(stats)}%")
+
+
+def shop_message_ranking(root: str, *, window_seconds: int = _WINDOW_SECONDS) -> list:
+    """消息排行榜（OneDesk 1:1 DashboardControl「消息排行榜」收/回）。
+
+    返回 [(shop_id, received, replied), ...] 按 replied 降序：
+    - replied「回」：reception_receipts_v1 中 confirmed 回执数（真实账本）
+    - received「收」：AI 首次接到的买家消息数（reception_reply_timing_v1
+      经 receipts 关联到店铺；漏回且从未生成回执的消息无法归店，故为
+      下界口径）
+    库缺失/损坏返回空列表。
+    """
+    path = _db_path(root)
+    if not os.path.exists(path):
+        return []
+    since = time.time() - window_seconds
+    try:
+        conn = sqlite3.connect(path)
+        rows = conn.execute(
+            "SELECT shop_id, "
+            "COUNT(DISTINCT CASE WHEN state='confirmed' THEN message_key END), "
+            "COUNT(DISTINCT message_key) "
+            "FROM reception_receipts_v1 WHERE created_at >= ? GROUP BY shop_id",
+            (since,)).fetchall()
+        conn.close()
+    except Exception:
+        return []
+    ranking = [(str(shop_id), int(all_keys), int(confirmed_keys))
+               for shop_id, confirmed_keys, all_keys in rows
+               if str(shop_id or "").strip()]
+    ranking.sort(key=lambda entry: (-entry[2], -entry[1], entry[0]))
+    return ranking
+

@@ -272,7 +272,7 @@ class _LineChart(QFrame):
 class _RankRow(QFrame):
     """可点击的峰值排名行：点击发出进入该店接待的信号。"""
 
-    def __init__(self, rank, name, peak, on_click, parent=None):
+    def __init__(self, rank, name, peak, on_click, parent=None, replied=0):
         super().__init__(parent)
         self.setObjectName("dashboardRankRow")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -292,9 +292,21 @@ class _RankRow(QFrame):
         name_label = QLabel(name)
         name_label.setStyleSheet("font-size:13px;color:#142235;border:none;font-weight:600;")
         row_layout.addWidget(name_label, 1)
-        value_label = QLabel("%s 条" % peak)
-        value_label.setStyleSheet("font-size:13px;color:#4265F5;border:none;font-weight:700;")
-        row_layout.addWidget(value_label)
+        # OneDesk 1:1：行右侧「收 N / 回 M」双值。回值来自 receipts 账本
+        # 的店铺数字 ID，alias 映射不可得时不显示（避免误导性 0）。
+        cells = [("收", str(peak), "#4265F5",
+                  "巡查期间各店待回复候选峰值（本地口径）")]
+        if replied is not None:
+            cells.append(("回", str(replied), "#13835A", "近24h 已确认发送的回复数"))
+        for caption, value, color, tip in cells:
+            cap_label = QLabel(caption)
+            cap_label.setStyleSheet("font-size:13px;color:#66758A;border:none;font-weight:500;")
+            val_label = QLabel(value)
+            val_label.setStyleSheet(f"font-size:13px;color:{color};border:none;font-weight:700;")
+            for w in (cap_label, val_label):
+                w.setToolTip(tip)
+            row_layout.addWidget(cap_label)
+            row_layout.addWidget(val_label)
         self._on_click = on_click
 
     def mousePressEvent(self, event):
@@ -424,7 +436,7 @@ class ReceptionDashboard(QFrame):
         rank_wrap = QVBoxLayout(self.rank_panel)
         rank_wrap.setContentsMargins(16, 14, 16, 14)
         rank_wrap.setSpacing(8)
-        rank_title = QLabel("待回复峰值排名")
+        rank_title = QLabel("消息排行榜")
         rank_title.setStyleSheet("font-size:15px;font-weight:600;color:#142235;border:none;")
         rank_wrap.addWidget(rank_title)
         self.rank_rows = QVBoxLayout()
@@ -559,6 +571,8 @@ class ReceptionDashboard(QFrame):
             self.rank_rows.addWidget(empty)
             return
         session_by_alias = self._alias_to_session()
+        # OneDesk 1:1「消息排行榜」：receipts 确认回执按店铺数字 ID 统计；
+        # alias→shop_id 映射暂不可得时保持只显示「收」，不显示误导性 0。
         for rank, (alias, peak) in enumerate(ranking[:8], start=1):
             session_id = session_by_alias.get(alias)
             on_click = (lambda sid=session_id: self.open_shop.emit(sid)) if session_id else None

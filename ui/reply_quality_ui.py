@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButt
 from qfluentwidgets import SubtitleLabel, CaptionLabel, BodyLabel, ComboBox, LineEdit, PushButton, PrimaryPushButton
 
 _PAGE_SIZE = 20
-_COLUMNS = ("平台", "店铺", "买家", "客户消息", "AI 回复", "操作")
+_COLUMNS = ("平台", "店铺", "买家昵称", "买家对话", "AI 回复", "操作")
 
 
 class ReplyQualityUI(QFrame):
@@ -284,7 +284,7 @@ class ReplyQualityUI(QFrame):
                 cell_layout = QHBoxLayout(cell)
                 cell_layout.setContentsMargins(4, 2, 4, 2)
                 cell_layout.setSpacing(6)
-                edit_button = QPushButton("编辑回复")
+                edit_button = QPushButton("修改")
                 edit_button.setStyleSheet(
                     "QPushButton { background:#EFE9FF; color:#6938EF; border:1px solid #D9CCFF;"
                     " border-radius:6px; padding:4px 10px; font-size:12px; }"
@@ -303,28 +303,43 @@ class ReplyQualityUI(QFrame):
                 self.table.setCellWidget(row_idx, 5, cell)
 
     def _edit_reply(self, key, item):
-        """编辑复核弹窗（OneDesk 1:1 ReplyQuality EditAsync）：修正 AI 回复。
+        """修改回复内容弹窗（OneDesk 1:1 ReplyQualityEditDialogWindow）。
 
-        展示买家消息（只读）、AI 回复（可编辑）与自动质检问题摘要；
-        「保存并结案」一步完成修正回写与转存（status=done）。
+        原程序结构：买家问题（只读）→ 当前回复（只读）→ 修改后的回复
+        （可编辑）→「添加到策略知识库，下次遇到类似问题使用此回复」复选框
+        → 取消/保存。保存即结案转存（原程序 Save 等价于本项目的
+        update_reply(mark_done=True)）。自动质检摘要为本项目增强，置于
+        修改栏上方。
         """
-        from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QPlainTextEdit,
-                                     QTextEdit, QVBoxLayout)
+        from PyQt6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout,
+                                     QPlainTextEdit, QPushButton, QTextEdit,
+                                     QVBoxLayout)
         from core.reply_quality_check import check_reply, dedupe_terms
 
         dialog = QDialog(self)
-        dialog.setWindowTitle("编辑回复（人工复核）")
-        dialog.resize(620, 520)
+        dialog.setWindowTitle("修改回复内容")
+        dialog.resize(560, 520)
         layout = QVBoxLayout(dialog)
 
-        source_label = QLabel("买家消息：")
+        question_label = QLabel("买家问题")
+        question_label.setStyleSheet("font-size:13px;")
+        layout.addWidget(question_label)
         source_view = QTextEdit(str(item.get("source_text") or ""))
         source_view.setReadOnly(True)
-        source_view.setMaximumHeight(96)
-        layout.addWidget(source_label)
+        source_view.setPlaceholderText("QuestionBox")
+        source_view.setMaximumHeight(82)
         layout.addWidget(source_view)
 
         reply_text = str(item.get("reply_text") or "")
+        current_label = QLabel("当前回复")
+        current_label.setStyleSheet("font-size:13px;")
+        layout.addWidget(current_label)
+        current_view = QTextEdit(reply_text)
+        current_view.setReadOnly(True)
+        current_view.setPlaceholderText("CurrentReplyBox")
+        current_view.setMaximumHeight(96)
+        layout.addWidget(current_view)
+
         issues = dedupe_terms(check_reply(reply_text))
         if issues:
             summary = "；".join(
@@ -334,20 +349,29 @@ class ReplyQualityUI(QFrame):
             issues_label.setStyleSheet("color:#B42318;font-size:12px;")
             layout.addWidget(issues_label)
 
-        reply_label = QLabel("AI 回复（可修改）：")
+        modified_label = QLabel("修改后的回复")
+        modified_label.setStyleSheet("font-size:13px;")
+        layout.addWidget(modified_label)
         reply_edit = QPlainTextEdit(reply_text)
-        layout.addWidget(reply_label)
+        reply_edit.setPlaceholderText("请输入修改后的回复内容")
         layout.addWidget(reply_edit, 1)
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Save
-            | QDialogButtonBox.StandardButton.Close)
-        save_close = buttons.button(QDialogButtonBox.StandardButton.Save)
-        if save_close is not None:
-            save_close.setText("保存并结案")
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
+        add_to_strategy = QCheckBox(
+            "添加到策略知识库，下次遇到类似问题使用此回复")
+        layout.addWidget(add_to_strategy)
+
+        buttons_row = QHBoxLayout()
+        buttons_row.addStretch(1)
+        cancel_button = QPushButton("取消")
+        cancel_button.setFixedHeight(36)
+        cancel_button.clicked.connect(dialog.reject)
+        save_button = QPushButton("保存")
+        save_button.setFixedHeight(36)
+        save_button.setDefault(True)
+        save_button.clicked.connect(dialog.accept)
+        buttons_row.addWidget(cancel_button)
+        buttons_row.addWidget(save_button)
+        layout.addLayout(buttons_row)
 
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -358,14 +382,38 @@ class ReplyQualityUI(QFrame):
         if self._store is None:
             self.status_note.setText("数据源不可用，未保存。")
             return
+        strategy_note = ""
+        if add_to_strategy.isChecked():
+            strategy_note = self._add_reply_to_strategy(item, new_text)
         try:
             if self._store.update_reply(key, new_text, mark_done=True):
-                self.status_note.setText("修正已保存，记录已结案。")
+                saved_note = "修正已保存，记录已结案。"
+                if strategy_note:
+                    saved_note = strategy_note + "，" + saved_note
+                self.status_note.setText(saved_note)
                 self.reload()
             else:
                 self.status_note.setText("保存未生效，请核对记录后重试。")
         except Exception:  # noqa: BLE001
             self.status_note.setText("保存失败，请稍后重试。")
+
+    def _add_reply_to_strategy(self, item, reply_text):
+        """原程序 AddToStrategyBox：人工修正的回复存入策略知识库。
+
+        下次遇到类似问题由回复引擎检索复用（知识文本与客服知识同表）。
+        失败不阻断保存主流程，返回结果提示（空串表示失败）。
+        """
+        shop_id = item.get("shop_id")
+        question = str(item.get("source_text") or "").strip()
+        title = (question[:40] + "…") if len(question) > 40 else (question or "质检修正回复")
+        try:
+            from database.knowledge_service import KnowledgeService
+            KnowledgeService().add_customer_service(
+                shop_id=int(shop_id) if shop_id is not None else None,
+                title=title, content=reply_text)
+            return "已加入策略知识库"
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _mark_done(self, key):
         if self._store is None or not key:
