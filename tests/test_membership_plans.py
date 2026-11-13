@@ -40,17 +40,27 @@ class MembershipPlansTests(unittest.TestCase):
         self.assertEqual([k for k, _, _, _, r in PLANS if r], ["pro"])
 
     def test_feature_lists_match_original(self):
-        """功能清单 1:1 转录原程序（数量 + 推荐位打勾数）。"""
-        self.assertEqual(len(PLAN_FEATURES["light"]), 16)
-        self.assertEqual(len(PLAN_FEATURES["pro"]), 17)
-        self.assertEqual(len(PLAN_FEATURES["enterprise"]), 17)
+        """功能清单：删深度驻场后 15/16/16 条；轻享版仅高级配置师未勾。"""
+        self.assertEqual(len(PLAN_FEATURES["light"]), 15)
+        self.assertEqual(len(PLAN_FEATURES["pro"]), 16)
+        self.assertEqual(len(PLAN_FEATURES["enterprise"]), 16)
+        for key, features in PLAN_FEATURES.items():
+            self.assertFalse(any(t == "深度驻场" for _, t in features),
+                             "%s 不应再展示深度驻场" % key)
+        # 轻享版：仅高级配置师未勾选，其余全勾（含自动转接客服）；店铺 10 个
+        self.assertTrue(all(ok for ok, t in PLAN_FEATURES["light"]
+                            if t != "高级配置师"))
+        self.assertFalse(any(ok for ok, t in PLAN_FEATURES["light"]
+                             if t == "高级配置师"))
+        self.assertTrue(any(ok for ok, t in PLAN_FEATURES["light"]
+                            if t == "自动转接客服"))
+        self.assertTrue(any(t == "店铺数量：10 个"
+                            for _, t in PLAN_FEATURES["light"]))
         # 企业版高级配置师为勾选；专业版有该条目但为灰 ✗（原程序同款）
         self.assertTrue(any(ok for ok, t in PLAN_FEATURES["enterprise"]
                             if t == "高级配置师"))
         self.assertFalse(any(ok for ok, t in PLAN_FEATURES["pro"]
                              if t == "高级配置师"))
-        self.assertFalse(any(ok for ok, t in PLAN_FEATURES["light"]
-                             if t == "自动转接客服"))
 
     def test_custom_quota_pricing(self):
         view = MembershipPlansView()

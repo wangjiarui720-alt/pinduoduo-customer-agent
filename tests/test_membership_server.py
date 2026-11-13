@@ -147,7 +147,7 @@ class MembershipServerTests(unittest.TestCase):
         data = self.client.get("/api/quota", headers=headers).json()
         self.assertEqual(data["plan"], "专业版")
         self.assertEqual(data["daily_limit"], 685)
-        self.assertEqual(data["shop_limit"], 99)
+        self.assertEqual(data["shop_limit"], 99)  # 专业版无限店铺用 99 表示
         # 订单列表可见且状态 paid；重复确认幂等
         orders = self.client.get("/api/orders", headers=headers).json()["orders"]
         self.assertEqual(orders[0]["status"], "paid")

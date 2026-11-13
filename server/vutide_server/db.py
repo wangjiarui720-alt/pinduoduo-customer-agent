@@ -84,7 +84,7 @@ _DEFAULT_PLANS = [
 # daily_reply_limit 按订阅时长摊总量：轻享 1W 次/30天≈333/日；专业 25W 次
 # /365天≈685/日；企业 75W 次/365天≈2055/日。
 _PLAN_CATALOG = {
-    "light": ("light", "轻享版", 333, 8, 99.0),
+    "light": ("light", "轻享版", 333, 10, 99.0),
     "pro": ("pro_plus", "专业版", 685, 99, 1699.0),
     "enterprise": ("enterprise", "企业版", 2055, 99, 3399.0),
 }

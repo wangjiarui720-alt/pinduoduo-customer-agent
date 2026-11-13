@@ -23,25 +23,25 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget,
                             InfoBar, PrimaryPushButton, PushButton,
                             StrongBodyLabel, SubtitleLabel)
 
-# 原程序套餐功能清单（views__dialogs 套餐页截图转录，仅前 3 个套餐）
+# 套餐功能清单（原程序套餐页转录后按运营要求调整：删「深度驻场」；
+# 轻享版除高级配置师外全部勾选；店铺数量 10 个）
 PLAN_FEATURES = {
     "light": [
         (True, "全自动接待"),
         (True, "店铺 1W 算力，预计 1W 次回复"),
-        (True, "店铺数量：8 个"),
+        (True, "店铺数量：10 个"),
         (True, "上下文记忆识别、情绪识别"),
         (True, "边回复边搭建知识库"),
         (True, "约 3 分钟完成训练"),
         (True, "AI 自动学习商品：100 个"),
-        (False, "自动转接客服"),
-        (False, "商品参数自动学习"),
-        (False, "买家图片识别"),
+        (True, "自动转接客服"),
+        (True, "商品参数自动学习"),
+        (True, "买家图片识别"),
         (True, "添加订单备注"),
         (True, "抽线自动登录"),
         (True, "专属客服服务群，AI 配置无忧"),
-        (False, "专员 1V1 深度配置"),
+        (True, "专员 1V1 深度配置"),
         (False, "高级配置师"),
-        (False, "深度驻场"),
     ],
     "pro": [
         (True, "全自动接待"),
@@ -60,7 +60,6 @@ PLAN_FEATURES = {
         (True, "专属客服服务群，AI 配置无忧"),
         (True, "专员 1V1 深度配置"),
         (False, "高级配置师"),
-        (False, "深度驻场"),
     ],
     "enterprise": [
         (True, "全自动接待"),
@@ -79,7 +78,6 @@ PLAN_FEATURES = {
         (True, "专属客服服务群，AI 配置无忧"),
         (True, "专员 1V1 深度配置"),
         (True, "高级配置师"),
-        (False, "深度驻场"),
     ],
 }
 
