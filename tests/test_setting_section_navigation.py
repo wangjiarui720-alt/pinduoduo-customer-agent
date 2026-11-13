@@ -45,12 +45,13 @@ class SettingSectionNavigationTests(unittest.TestCase):
         page.scene_prompt_config_card.presale_edit.setPlainText("未保存的场景草稿")
         page.scene_prompt_config_card.read_warning.setText("模拟读取失败")
         page.scene_prompt_config_card.read_warning.show()
-        page._settings_nav_buttons[4].click()  # AI设置（锚定模型配置卡）
+        page._settings_nav_buttons[4].click()  # AI设置（锚定自动回复标识卡）
         self.app.processEvents()
         self.assertEqual(page._settings_nav_group.checkedId(), 4)
-        self.assertTrue(page.llm_config_card.rect().translated(
-            page.llm_config_card.mapTo(page._settings_scroll.viewport(),
-                                       page.llm_config_card.rect().topLeft())
+        first_card = page.auto_reply_mark_card
+        self.assertTrue(first_card.rect().translated(
+            first_card.mapTo(page._settings_scroll.viewport(),
+                             first_card.rect().topLeft())
         ).intersects(page._settings_scroll.viewport().rect()))
         self.assertEqual(cards, tuple(card for _name, card in page._settings_sections))
         self.assertEqual(page.llm_config_card.api_base_edit.text(), "https://example.invalid/draft")

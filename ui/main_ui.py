@@ -945,6 +945,7 @@ class MainWindow(FluentWindow):
         for name in ("knowledge_view", "chat_learning_view", "monitor_view", "keyword_manager_view",
                      "user_manager_view", "log_view", "settingInterface", "customer_workspace_view",
                      "native_reception_view", "reception_shop_manager_view", "reception_help_view",
+                     "manual_view",
                      "reception_strategy_editor_view", "reception_shop_settings_view", "review_recovery_view",
                      "compensation_policy_view", "auto_reply_policy_view", "reception_pacing_view",
                      "learning_workspace_view"):
@@ -1107,6 +1108,13 @@ class MainWindow(FluentWindow):
         self.power_usage_view = PowerUsageView(self)
         self.invite_reward_view = InviteRewardView(self)
         self.contact_us_view = ContactUsView(self)
+        # 使用说明书（OneDesk helpcentercontrol 1:1，12 章目录+详情）。
+        from ui.manual_page import ManualPage
+        self.manual_view = ManualPage(self)
+        back_btn = getattr(self.manual_view, "back_btn", None)
+        if back_btn is not None:
+            back_btn.clicked.connect(
+                lambda: self.switchTo(self.native_reception_view))
         self.compensation_policy_view = CompensationPolicyUI(self)
         self.auto_reply_policy_view = AutoReplyPolicyUI(self)
         from ui.reception_pacing_ui import ReceptionPacingUI
@@ -1229,7 +1237,7 @@ class MainWindow(FluentWindow):
             if view is not None:
                 item = self.addSubInterface(view, solid_nav_icon(icon), label, NavigationItemPosition.SCROLL)
                 item.setToolTip(tooltip)
-                alias = "help" if view is self.reception_help_view else None
+                alias = "help" if view is self.manual_view else None
                 callback = (lambda: self.open_tool("help")) if alias else (lambda page=view: self.switchTo(page))
                 menu_entries.append((view.objectName(), label, callback, alias))
         # Register these after reception so they cannot become the startup page.
@@ -1237,7 +1245,8 @@ class MainWindow(FluentWindow):
         # （reply_quality_view 已升入一级菜单"回复质检"，评价恢复收进"更多功能"。）
         for page in (self.customer_workspace_view,
                      self.compensation_policy_view, self.keyword_manager_view,
-                     self.native_reception_view):
+                     self.native_reception_view,
+                     self.reception_help_view):
             self.stackedWidget.addWidget(page)
         # OneDesk 对齐后从一级菜单收编的能力：全部经"更多功能"保持可达。
         # （reception_shop_settings_view/AI配置已按原程序菜单升为一级第 1 项。）
@@ -1247,13 +1256,13 @@ class MainWindow(FluentWindow):
             (self.reception_pacing_view, "sliders", "回复节奏", "高风险复核、等待延时与未答超时兜底"),
             (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
             (self.learning_workspace_view, "record", "学习工作台", "学习候选、发送对账、备注建议与售后动作"),
-            (self.reception_help_view, "book", "使用说明", "使用说明书：店铺接入与日常接待"),
+            (self.manual_view, "book", "使用说明", "使用说明书：注册登录 + 11 个功能章节"),
         ]
         for view, icon, label, tooltip in folded_routes:
             if view is None:
                 continue
             self.stackedWidget.addWidget(view)
-            alias = "help" if view is self.reception_help_view else None
+            alias = "help" if view is self.manual_view else None
             callback = (lambda: self.open_tool("help")) if alias else (lambda page=view: self.switchTo(page))
             menu_entries.append((view.objectName(), label, callback, alias))
         # 原程序菜单第 6-9 位：算力消耗明细 → 邀请有奖 → 联系我们 →（我的订单
@@ -1450,7 +1459,7 @@ class MainWindow(FluentWindow):
         section = None
         if reception is not None and not reception_selected and current is not getattr(self, "_startup_page", None):
             section = ("settings" if current is self.settingInterface else
-                       "help" if current is self.reception_help_view else "ai_management")
+                       "help" if current is self.manual_view else "ai_management")
         self.titleBar.set_active_section(section)
         heading = getattr(self, "configuration_heading", None)
         if heading is not None:
@@ -1757,7 +1766,7 @@ class MainWindow(FluentWindow):
             "strategy": self.reception_strategy_editor_view,
             "shop_strategy": self.reception_strategy_editor_view,
             "shop_manager": self.reception_shop_manager_view,
-            "help": self.reception_help_view,
+            "help": self.manual_view,
             "ai_management": self.reception_shop_manager_view,
             "scope": self.auto_reply_policy_view,
         }.get(tool)
@@ -1801,13 +1810,20 @@ class MainWindow(FluentWindow):
             view.show_shop_rules(getattr(self.native_reception_view, "strategy_session_id", ""))
         if tool == "model_settings":
             # AI configuration lives in the AI设置 independent page of
-            # SettingUI（多页面结构 2026-11-14）：整页切换到该分区。
-            show_section = getattr(view, "show_settings_section", None)
+            # SettingUI（多页面结构 2026-11-14）：整页切换后再页内定位
+            # 模型卡（AI设置页含多个原程序卡，模型卡位于页下方）。
             names = getattr(view, "_settings_sections", ()) or ()
             index = next((i for i, (name, _c) in enumerate(names)
                           if name == "AI设置"), None)
-            if callable(show_section) and index is not None:
-                show_section(index)
+            card = getattr(view, "llm_config_card", None)
+            if index is not None and card is not None:
+                focus = getattr(view, "_focus_settings_field", None)
+                if callable(focus):
+                    focus(index, card.model_name_edit)
+                else:
+                    show_section = getattr(view, "show_settings_section", None)
+                    if callable(show_section):
+                        show_section(index)
         return True
 
     def resizeEvent(self, event):

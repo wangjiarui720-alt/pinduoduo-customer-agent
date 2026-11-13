@@ -784,45 +784,63 @@ class SettingUI(QFrame):
         from ui.membership_panel import MembershipAccountCard
         self.membership_card = MembershipAccountCard()
 
-        # 分区顺序与 OneDesk AI 通用设置菜单 1:1（用户要求）；每页 =
-        # 分区页头（16px 标题 + 12px 描述）+ 该组全部卡片。
-        from ui.onedesk_settings_cards import NetworkDiagnosticsCard, MyOrdersCard, QuotaPurchaseCard
+        # OneDesk 1:1（settingscontrol BAML 实拍 + 文案提取）：分区顺序 =
+        # 原程序通用设置菜单；每页 = 可选分区页头 + 原程序卡片 + 自有功能
+        # 卡（追加页尾，核心能力不丢）。
+        from ui.onedesk_settings_cards import (
+            AutoReplyMarkCard, CacheManageCard, CrossShopNoticeCard,
+            GlobalFallbackCard, HandoffNotifyCard, HumanCoopCard,
+            KeywordHandoffCard, MyOrdersCard, NetworkDiagnosticsCard,
+            QuotaPurchaseCard, ReplyTimeCard)
+        self.cross_shop_notice_card = CrossShopNoticeCard()
         self.network_diagnostics_card = NetworkDiagnosticsCard()
+        self.cache_manage_card = CacheManageCard()
+        self.auto_reply_mark_card = AutoReplyMarkCard()
+        self.reply_time_card = ReplyTimeCard()
+        self.human_coop_card = HumanCoopCard()
+        self.keyword_handoff_card = KeywordHandoffCard()
+        self.handoff_notify_card = HandoffNotifyCard()
+        self.global_fallback_card = GlobalFallbackCard()
         self.quota_purchase_card = QuotaPurchaseCard()
         self.my_orders_card = MyOrdersCard()
 
-        # OneDesk 1:1（用户信息设置页截图，2026-11-14）：用户信息卡
-        # （头像/昵称/绑定手机号）+ 设置密码卡；会员账户卡（本项目会员
-        # 体系）保留在页尾。
+        # OneDesk 1:1（用户信息设置页）：用户信息卡 + 设置密码卡；会员
+        # 账户卡（本项目会员体系）保留页尾。
         from ui.setting_profile_cards import PasswordChangeCard, UserProfileCard
         self.user_profile_card = UserProfileCard()
         self.password_change_card = PasswordChangeCard()
 
+        # _section_pages = (导航名, 页头标题或None, 页头描述或"", 卡片元组)
         self._section_pages = (
-            ("用户信息设置", "会员账户、登录状态与额度对账。",
+            ("用户信息设置", None, "",
              (self.user_profile_card, self.password_change_card,
               self.membership_card)),
-            ("消息提醒", "夜间不转人工等提醒策略。",
-             (self.night_mode_card,)),
-            ("网络诊断", "服务端连通性与各店铺页面状态体检。",
+            ("消息提醒", "跨店铺消息提醒", "开启后可同步接收其他店铺消息",
+             (self.cross_shop_notice_card, self.night_mode_card)),
+            ("网络诊断", "网络诊断", "检测各平台网络连通性",
              (self.network_diagnostics_card,)),
-            ("通用设置", "工作时间与发货规则。",
-             (self.business_hours_card, self.shipping_policy_card)),
-            ("AI设置", "模型、客服 Prompt 与场景 Prompt。",
-             (self.llm_config_card, self.prompt_config_card,
-              self.scene_prompt_config_card)),
-            ("全局兜底设置", "生成超时与备用模型。",
-             (self.llm_fallback_config_card,)),
-            ("AI算力购买", "套餐购买入口与剩余额度。",
+            ("通用设置", None, "",
+             (self.cache_manage_card, self.business_hours_card,
+              self.shipping_policy_card)),
+            ("AI设置", "AI设置", "设置回复时间、人机协作、自动回复标识和关键词转人工。",
+             (self.auto_reply_mark_card, self.reply_time_card,
+              self.human_coop_card, self.keyword_handoff_card,
+              self.handoff_notify_card, self.llm_config_card,
+              self.prompt_config_card, self.scene_prompt_config_card)),
+            ("全局兜底设置", "全局兜底回复设置",
+             "配置全局自动兜底回复，当客服未及时回复时自动响应客户消息",
+             (self.global_fallback_card, self.llm_fallback_config_card)),
+            ("AI算力购买", None, "",
              (self.quota_purchase_card,)),
-            ("我的订单", "套餐用量对账与订单入口。",
+            ("我的订单", "我的订单",
+             "查看套餐购买和算力购买记录。未支付订单可再次打开支付二维码，支付后请联系客服确认。",
              (self.my_orders_card,)),
         )
 
         stack = QStackedWidget()
         stack.setObjectName("settingsSectionStack")
         self._page_scrolls = []
-        for page_index, (name, description, cards) in enumerate(self._section_pages):
+        for page_index, (name, header_title, description, cards) in enumerate(self._section_pages):
             scroll_area = ScrollArea()
             scroll_area.setWidgetResizable(True)
             # Some settings cards have wide form labels; keep every field
@@ -842,26 +860,19 @@ class SettingUI(QFrame):
             layout.setContentsMargins(20, 20, 20, 20)
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-            # OneDesk 1:1（settingscontrol L1490-1560）：分页页头 =
-            # 菜单图标 + 分区标题（水平排布、垂直居中）。
-            from pathlib import Path
-            from PyQt6.QtGui import QPixmap
-            header_row = QHBoxLayout()
-            header_row.setSpacing(8)
-            icon_label = QLabel()
-            icon_path = (Path(__file__).resolve().parents[1] / "icon" / "onedesk"
-                         / f"menu_{self._SETTINGS_MENU_ICONS[page_index]}.png")
-            if icon_path.is_file():
-                icon_label.setPixmap(QPixmap(str(icon_path)).scaled(
-                    18, 18, Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation))
-            header_row.addWidget(icon_label)
-            heading = StrongBodyLabel(name)
-            heading.setStyleSheet(
-                "font-size:16px;font-weight:600;color:#142235;border:none;background:transparent;")
-            header_row.addWidget(heading)
-            header_row.addStretch(1)
-            layout.addLayout(header_row)
+            # OneDesk 1:1：分区页头 = 标题(16px/600) + 描述(12px)，无图标；
+            # header_title 为 None 的分区（用户信息设置/通用设置/AI算力购买）
+            # 不渲染页头，内容卡片直接顶格。
+            if header_title:
+                heading = StrongBodyLabel(header_title)
+                heading.setStyleSheet(
+                    "font-size:16px;font-weight:600;color:#142235;border:none;background:transparent;")
+                layout.addWidget(heading)
+                note = QLabel(description)
+                note.setStyleSheet(
+                    "font-size:12px;color:#66758A;border:none;background:transparent;")
+                note.setWordWrap(True)
+                layout.addWidget(note)
 
             for card in cards:
                 layout.addWidget(card)
@@ -888,7 +899,7 @@ class SettingUI(QFrame):
         nav.setObjectName("settingsSectionNavigation")
         nav.setWidgetResizable(True)
         nav.setFrameShape(QFrame.Shape.NoFrame)
-        nav.setStyleSheet("QScrollArea#settingsSectionNavigation { background:#F4F7FC; border:0; }")
+        nav.setStyleSheet("QScrollArea#settingsSectionNavigation { background:#FFFFFF; border:0; }")
         content = QWidget(nav)
         content.setStyleSheet("background:transparent;")
         row = QBoxLayout(QBoxLayout.Direction.TopToBottom, content)
@@ -898,19 +909,19 @@ class SettingUI(QFrame):
         # 菜单名与顺序 = OneDesk AI 通用设置 1:1（用户要求）；每项锚定
         # 该组第一张卡，同组其余卡在滚动页上紧随其后。
         self._settings_sections = (
-            ("用户信息设置", self.membership_card),
-            ("消息提醒", self.night_mode_card),
+            ("用户信息设置", self.user_profile_card),
+            ("消息提醒", self.cross_shop_notice_card),
             ("网络诊断", self.network_diagnostics_card),
-            ("通用设置", self.business_hours_card),
-            ("AI设置", self.llm_config_card),
-            ("全局兜底设置", self.llm_fallback_config_card),
+            ("通用设置", self.cache_manage_card),
+            ("AI设置", self.auto_reply_mark_card),
+            ("全局兜底设置", self.global_fallback_card),
             ("AI算力购买", self.quota_purchase_card),
             ("我的订单", self.my_orders_card),
         )
         # 双源防御：_section_pages（页面）与 _settings_sections（导航）
         # 必须同名同序，失序会切错页/越界。
         assert [name for name, _card in self._settings_sections] == [
-            name for name, _desc, _cards in self._section_pages], \
+            name for name, _ht, _desc, _cards in self._section_pages], \
             "settings section lists out of sync"
         self._settings_nav_group = QButtonGroup(self)
         self._settings_nav_group.setExclusive(True)
@@ -949,7 +960,8 @@ class SettingUI(QFrame):
         # 多页面结构：分区 = 独立页面，不再有滚动位置同步（每页自带滚动区）。
         # 标题固定在菜单滚动区上方（OneDesk 同款格局），不随菜单滚动。
         panel = QWidget(self)
-        panel.setStyleSheet("background:#F4F7FC; border:0;")
+        # OneDesk 1:1：左栏白底 + 右侧浅分隔线（非蓝灰底）。
+        panel.setStyleSheet("background:#FFFFFF; border:0; border-right:1px solid #EDF0F4;")
         panel_layout = QVBoxLayout(panel)
         panel_layout.setContentsMargins(0, 0, 0, 0)
         panel_layout.setSpacing(0)
@@ -1144,6 +1156,12 @@ class SettingUI(QFrame):
         self.business_hours_card.setConfig({"business_hours": business_hours})
         self.night_mode_card.setConfig({"night_mode": night_mode})
         self.shipping_policy_card.setConfig({"shipping_policy": validated_config["shipping_policy"]})
+        # OneDesk 1:1 新卡（配置键见各卡 getConfig/setConfig）。
+        for card in (self.cross_shop_notice_card, self.auto_reply_mark_card,
+                     self.reply_time_card, self.human_coop_card,
+                     self.keyword_handoff_card, self.handoff_notify_card,
+                     self.global_fallback_card):
+            card.setConfig(config_data)
 
     def onSaveConfig(self):
         try:
@@ -1210,6 +1228,11 @@ class SettingUI(QFrame):
                 "shipping_policy": shipping_config["shipping_policy"],
                 "db_path": config.get("db_path", ""),
             }
+            for card in (self.cross_shop_notice_card, self.auto_reply_mark_card,
+                         self.reply_time_card, self.human_coop_card,
+                         self.keyword_handoff_card, self.handoff_notify_card,
+                         self.global_fallback_card):
+                new_config.update(card.getConfig())
             config.update(new_config, save=True)
             try:
                 scene_card.savePrompts()

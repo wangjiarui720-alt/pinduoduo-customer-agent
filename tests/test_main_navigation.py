@@ -99,6 +99,9 @@ _FAKES = {
     # OneDesk 轻页（算力消耗明细/邀请有奖/联系我们）在壳测试中同样 stub，
     # 避免 PowerUsageView 构造时真实 quota_client 初始化（凭据/线程）。
     "ui.onedesk_light_pages": ("PowerUsageView,InviteRewardView,ContactUsView", None),
+    # 使用说明书（helpcentercontrol 1:1）在壳测试同样 stub，避免真模块
+    # 初始化 qfluentwidgets 触发原生崩溃；main_ui 用 getattr 防御 back_btn。
+    "ui.manual_page": ("ManualPage", None),
 }
 
 
@@ -279,7 +282,7 @@ class MainNavigationTests(unittest.TestCase):
     def test_header_shortcuts_and_native_tool_requests_use_actual_pages(self):
         window = self.window
         targets = {"settings": window.settingInterface, "ai_management": window.reception_shop_manager_view,
-                   "help": window.reception_help_view}
+                   "help": window.manual_view}
         for key, page in targets.items():
             button = window.titleBar.shortcut_buttons[key]
             self.assertTrue(button.isEnabled())
@@ -377,7 +380,7 @@ class MainNavigationTests(unittest.TestCase):
         manager.select_current_shop.side_effect = navigate_during_selection
         window.open_tool("shop_manager")
         self.assertEqual(calls, ["shop-A"])
-        self.assertIs(window.stackedWidget.currentWidget(), window.reception_help_view)
+        self.assertIs(window.stackedWidget.currentWidget(), window.manual_view)
         self.assertEqual(reception.management_session_id, "")
         self.assertIsNone(window._shop_manager_navigation_target)
 
@@ -386,7 +389,7 @@ class MainNavigationTests(unittest.TestCase):
         for page, key in ((window.knowledge_view, "ai_management"),
                           (window.reception_shop_manager_view, "ai_management"),
                           (window.settingInterface, "settings"),
-                          (window.reception_help_view, "help"),
+                          (window.manual_view, "help"),
                           (window.native_reception_view, None)):
             window.switchTo(page)
             self.app.processEvents()
@@ -464,7 +467,7 @@ class MainNavigationTests(unittest.TestCase):
             "reception_dashboard_view", "reception_shop_manager_view", "reply_quality_view",
             "auto_reply_policy_view", "reception_strategy_editor_view", "reception_pacing_view",
             "knowledge_view", "chat_learning_view",
-            "learning_workspace_view", "reception_help_view", "settingInterface",
+            "learning_workspace_view", "manual_view", "settingInterface",
             "membership_plans_view", "membership_orders_view")]
         actions = window.titleBar.more_actions
         # OneDesk 对齐（2026-11-12）：一级菜单与收编页（评价恢复）、轻项
