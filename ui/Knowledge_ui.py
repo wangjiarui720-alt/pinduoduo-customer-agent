@@ -22,7 +22,8 @@ from PyQt6.QtWidgets import (
     QPushButton, QMessageBox, QDialog, QDialogButtonBox,
     QLineEdit, QTextEdit, QCheckBox, QProgressBar, QFrame, QFileDialog, QSpinBox, QGridLayout,
     QApplication, QListWidget, QBoxLayout, QSizePolicy, QStyledItemDelegate,
-    QStyleOptionViewItem, QStyle, QStyleOptionButton, QStylePainter, QScrollArea
+    QStyleOptionViewItem, QStyle, QStyleOptionButton, QStylePainter, QScrollArea,
+    QProgressDialog
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize, QBuffer, QIODevice, QItemSelectionModel
 from PyQt6.QtGui import QColor, QBrush, QIcon, QPainter, QPen, QImageReader, QPixmap
@@ -423,6 +424,66 @@ class LearnWorker(QThread):
             self.learn_finished.emit(goods_id, False, f"{type(exc).__name__}: {exc}")
 
 
+class BatchLearnWorker(QThread):
+    """批量学习线程（OneDesk 1:1 E03）：逐商品子进程浏览器提取。
+
+    每个商品复用 --goods-id 单商品模式（商家后台接口要求 anti-content，
+    必须走浏览器子进程），顺序执行以避免并发占用登录态；学习状态由
+    线程直接落库，UI 通过信号同步行内徽章。
+    """
+    item_started = pyqtSignal(int)            # goods_id
+    item_finished = pyqtSignal(int, bool)     # goods_id, success
+    batch_finished = pyqtSignal(int, int, int, int, bool)  # total, done, success, failed, cancelled
+
+    def __init__(self, shop_db_id: int, items, parent=None):
+        super().__init__(parent)
+        self.shop_db_id = shop_db_id
+        self.items = list(items)
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        from database.learning_service import (ProductLearningService,
+                                               LEARN_STATUS_LEARNING,
+                                               LEARN_STATUS_FAILED)
+        service = ProductLearningService()
+        total = len(self.items)
+        done = success = failed = 0
+        cancelled = False
+        for item in self.items:
+            if self._cancelled:
+                cancelled = True
+                break
+            goods_id = item['goods_id']
+            self.item_started.emit(goods_id)
+            try:
+                service.set_learn_status(self.shop_db_id, goods_id, LEARN_STATUS_LEARNING)
+            except Exception:
+                pass
+            try:
+                command = build_extract_command(self.shop_db_id, 1) + ["--goods-id", str(goods_id)]
+                process = subprocess.run(command, capture_output=True, text=True,
+                                         encoding="utf-8", timeout=900)
+                output = (process.stdout or "") + (process.stderr or "")
+                ok = process.returncode == 0 and f"{goods_id} OK" in output
+            except Exception:
+                ok = False
+            if not ok:
+                try:
+                    service.set_learn_status(self.shop_db_id, goods_id, LEARN_STATUS_FAILED)
+                except Exception:
+                    pass
+            self.item_finished.emit(goods_id, ok)
+            done += 1
+            if ok:
+                success += 1
+            else:
+                failed += 1
+        self.batch_finished.emit(total, done, success, failed, cancelled)
+
+
 def _product_thumbnail_placeholder_icon():
     pixmap = QPixmap(38, 38)
     pixmap.fill(QColor('#F1F4F8'))
@@ -484,6 +545,21 @@ class ProductDetailDialog(QDialog):
         summary_layout.addLayout(product_facts, 1)
         layout.addWidget(summary)
 
+        # OneDesk 1:1（E03）：学习卖点展示（AI 学习产出的 key_points，只读）
+        self.learn_points_label = QLabel("")
+        self.learn_points_label.setObjectName("product-summary-caption")
+        self.learn_points_label.setWordWrap(True)
+        self.learn_points_frame = QFrame()
+        self.learn_points_frame.setObjectName("product-summary")
+        learn_points_layout = QVBoxLayout(self.learn_points_frame)
+        learn_points_layout.setContentsMargins(14, 10, 14, 10)
+        points_heading = QLabel("学习卖点")
+        points_heading.setObjectName("product-knowledge-heading")
+        learn_points_layout.addWidget(points_heading)
+        learn_points_layout.addWidget(self.learn_points_label)
+        self._load_learning_points()
+        layout.addWidget(self.learn_points_frame)
+
         # 提取内容
         self.content_label = QLabel("商品知识")
         self.content_label.setObjectName("product-knowledge-heading")
@@ -511,6 +587,24 @@ class ProductDetailDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _load_learning_points(self):
+        """解析 AI 学习产出的卖点（OneDesk 1:1 E03），无产物时隐藏整块区域。"""
+        import json as _json
+        raw = getattr(self.product, 'selling_points', None)
+        points = []
+        if raw:
+            try:
+                parsed = _json.loads(raw)
+                if isinstance(parsed, list):
+                    points = [str(p).strip() for p in parsed if str(p).strip()]
+            except Exception:
+                points = []
+        if not points:
+            self.learn_points_frame.hide()
+            return
+        self.learn_points_label.setText("、".join(points))
+        self.learn_points_label.setAccessibleName("学习卖点")
 
     def set_product_thumbnail(self, icon):
         available = isinstance(icon, QIcon) and not icon.isNull()
@@ -1418,6 +1512,10 @@ class KnowledgeUI(QWidget):
         self.sync_btn = PrimaryPushButton("同步产品知识")
         self.sync_btn.setToolTip("现有同步流程使用拼多多商家后台；其他平台尚未验证。")
         self.sync_btn.clicked.connect(self._on_sync_clicked)
+        # OneDesk 1:1（E03）：批量学习按钮（原 BatchLearn，逐商品浏览器提取）
+        self.batch_learn_btn = PushButton("批量学习")
+        self.batch_learn_btn.setToolTip("对本店全部未学习的商品逐个执行 AI 学习；每个商品约 1-3 分钟。")
+        self.batch_learn_btn.clicked.connect(self._on_batch_learn_clicked)
         self.clear_btn = PushButton("清空全部")
         self.clear_btn.clicked.connect(self._on_clear_clicked)
 
@@ -2967,6 +3065,73 @@ class KnowledgeUI(QWidget):
             self._show_message("success", f"已清空，共删除 {total_deleted} 条记录")
             self._refresh_product_table()
 
+    def _on_batch_learn_clicked(self):
+        """批量学习（OneDesk 1:1 E03）：对本店未学习商品逐个执行 AI 学习。"""
+        if self.current_shop_id is None:
+            self._show_message('warning', '请先选择店铺')
+            return
+        shop_id = self.current_shop_id
+        if getattr(self, '_batch_learn_worker', None) is not None:
+            self._show_message('warning', '批量学习正在进行中。')
+            return
+        products = getattr(self, '_product_cache', None) or []
+        items = []
+        for product in products:
+            if getattr(product, 'shop_id', None) != shop_id:
+                continue
+            status = getattr(product, 'learn_status', None) or (
+                'learned' if bool((product.extracted_content or '').strip()) else 'pending')
+            if status in ('learned', 'learning'):
+                continue
+            items.append({'goods_id': product.goods_id, 'goods_name': product.goods_name})
+        if not items:
+            self._show_message('info', '本店没有待学习的商品（未学习或学习失败为空）。')
+            return
+        answer = QMessageBox.question(
+            self, '批量学习',
+            f'将对 {len(items)} 个未学习商品逐个执行 AI 学习。\n'
+            '每个商品需要 1-3 分钟（浏览器提取），期间请勿关闭页面。\n\n是否开始？',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        progress = QProgressDialog('准备开始…', '取消', 0, len(items), self)
+        progress.setWindowTitle('批量学习')
+        progress.setMinimumDuration(0)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.canceled.connect(lambda: worker.cancel())
+
+        worker = BatchLearnWorker(shop_id, items, self)
+        self._batch_learn_worker = worker
+
+        def on_started(goods_id):
+            self._learning_goods_ids.add(goods_id)
+            self._render_product_table()
+
+        def on_finished_item(goods_id, ok):
+            self._learning_goods_ids.discard(goods_id)
+            self._render_product_table()
+
+        def on_canceled():
+            worker.cancel()
+
+        def on_finished(total, done, success, failed, cancelled):
+            self._batch_learn_worker = None
+            progress.reset()
+            progress.deleteLater()
+            summary = (f'批量学习已取消：完成 {done}/{total}（成功 {success}，失败 {failed}）。'
+                       if cancelled else
+                       f'批量学习完成：{success}/{total} 成功，{failed} 失败。')
+            self._show_message('info' if not failed else 'warning', summary)
+            self._refresh_product_table()
+
+        worker.item_started.connect(on_started)
+        worker.item_finished.connect(on_finished_item)
+        worker.batch_finished.connect(on_finished)
+        progress.canceled.connect(on_canceled)
+        progress.show()
+        worker.start()
+
     def _on_sync_clicked(self):
         """点击同步按钮，弹出选择同步模式"""
         if self.current_shop_id is None:
@@ -3505,7 +3670,7 @@ class KnowledgeUI(QWidget):
     def _arrange_product_toolbar(self):
         if not hasattr(self, '_product_toolbar'):
             return
-        buttons = (self.sync_btn, self.clear_btn, self.product_retry_btn, self.product_drafts_btn)
+        buttons = (self.sync_btn, self.batch_learn_btn, self.clear_btn, self.product_retry_btn, self.product_drafts_btn)
         visible = [button for button in buttons if not button.isHidden()]
         required = sum(button.sizeHint().width() for button in visible)
         required += max(0, len(visible) - 1) * self._product_toolbar.horizontalSpacing()
