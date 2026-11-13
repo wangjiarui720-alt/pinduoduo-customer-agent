@@ -1083,6 +1083,13 @@ class MainWindow(FluentWindow):
         from ui.reception_shop_manager import ReceptionShopManagerUI
         self.reception_shop_manager_view = ReceptionShopManagerUI(self.native_reception_view, self)
         self.reception_shop_manager_view.activate_reception.connect(lambda: self.switchTo(self.native_reception_view))
+        # OneDesk 1:1：店铺卡「策略」先弹绑定对话框（在切换到列表页之前）。
+        # getattr 防御：壳测试的 stub shop_manager 无该信号时不连。
+        binding_signal = getattr(self.reception_shop_manager_view,
+                                 "store_binding_requested", None)
+        if binding_signal is not None:
+            binding_signal.connect(
+                lambda sid: self.reception_strategy_editor_view.open_shop_binding_dialog(sid))
         from ui.reception_dashboard import ReceptionDashboard
         self.reception_dashboard_view = ReceptionDashboard(self.native_reception_view, self)
         self.reception_dashboard_view.enter_reception.connect(lambda: self.switchTo(self.native_reception_view))
@@ -1102,6 +1109,12 @@ class MainWindow(FluentWindow):
         from ui.membership_orders import MembershipOrdersView
         self.membership_plans_view = MembershipPlansView(self)
         self.membership_orders_view = MembershipOrdersView(self)
+        # OneDesk 三个轻页面 1:1（算力消耗明细/邀请有奖/联系我们）
+        from ui.onedesk_light_pages import (ContactUsView, InviteRewardView,
+                                            PowerUsageView)
+        self.power_usage_view = PowerUsageView(self)
+        self.invite_reward_view = InviteRewardView(self)
+        self.contact_us_view = ContactUsView(self)
         self.compensation_policy_view = CompensationPolicyUI(self)
         self.auto_reply_policy_view = AutoReplyPolicyUI(self)
         from ui.reception_pacing_ui import ReceptionPacingUI
@@ -1246,33 +1259,41 @@ class MainWindow(FluentWindow):
             callback = (lambda: self.open_tool("help")) if alias else (lambda page=view: self.switchTo(page))
             menu_entries.append((view.objectName(), label, callback, alias))
         # 原程序菜单第 6-9 位：算力消耗明细 → 邀请有奖 → 联系我们 →（我的订单
-        # 已在 routes）。轻项暂以跳转承载，真页面在 dialogs-light-pages 步骤
-        # 建成后替换 onClick。
+        # 已在 routes）。dialogs-light-pages 步骤已建三个真实内置页面
+        # （aipowerusage/invitereward/contactuscontrol 1:1），onClick 切页。
         def _open_quota_detail():
-            self.open_tool("settings")
-            section = getattr(self.settingInterface, "focus_orders_section", None)
-            if callable(section):
-                section()
+            self.switchTo(self.power_usage_view)
 
+        self.stackedWidget.addWidget(self.power_usage_view)
+        self.stackedWidget.addWidget(self.invite_reward_view)
+        self.stackedWidget.addWidget(self.contact_us_view)
         navigation.addItem(
             routeKey="quota_detail", icon=solid_nav_icon("power"), text="算力消耗明细",
-            onClick=_open_quota_detail, selectable=False, position=NavigationItemPosition.SCROLL,
+            onClick=_open_quota_detail, selectable=True, position=NavigationItemPosition.SCROLL,
         )
-        menu_entries.append(("quota_detail", "算力消耗明细", lambda: self.open_tool("settings"), None))
+        menu_entries.append(("quota_detail", "算力消耗明细",
+                             lambda: self.switchTo(self.power_usage_view), None))
         navigation.addItem(
             routeKey="invite_reward", icon=solid_nav_icon("invite"), text="邀请有奖",
-            onClick=self.showQRCode, selectable=False, position=NavigationItemPosition.SCROLL,
+            onClick=lambda: self.switchTo(self.invite_reward_view), selectable=True,
+            position=NavigationItemPosition.SCROLL,
         )
-        menu_entries.append(("invite_reward", "邀请有奖", self.showQRCode, None))
+        menu_entries.append(("invite_reward", "邀请有奖",
+                             lambda: self.switchTo(self.invite_reward_view), None))
         navigation.addItem(
             routeKey="contact_us", icon=solid_nav_icon("contact"), text="联系我们",
-            onClick=self.showQRCode, selectable=False, position=NavigationItemPosition.SCROLL,
+            onClick=lambda: self.switchTo(self.contact_us_view), selectable=True,
+            position=NavigationItemPosition.SCROLL,
         )
+        menu_entries.append(("contact_us", "联系我们",
+                             lambda: self.switchTo(self.contact_us_view), None))
         self.addSubInterface(self.settingInterface, solid_nav_icon("gear"), "设置", NavigationItemPosition.BOTTOM)
 
         menu_entries.extend([
             (self.settingInterface.objectName(), "设置", lambda: self.open_tool("settings"), "settings"),
-            ("contact_us", "联系我们", lambda: self.open_tool("contact"), "contact"),
+            # 顶栏「联系我们」保持二维码提示（不切页）；导航轻项才是
+            # contactuscontrol 内置页面。
+            ("contact_qr", "联系我们", self.showQRCode, "contact"),
         ])
         self.titleBar.set_menu_entries(menu_entries)
         mount_sidebar = getattr(reception, "mount_shared_shop_sidebar", None)
@@ -1777,10 +1798,9 @@ class MainWindow(FluentWindow):
         if tool == "shop_settings":
             view.select_current_shop(getattr(self.native_reception_view, "settings_session_id", ""))
         if tool == "shop_strategy":
-            # OneDesk 1:1：先弹店铺绑定对话框（ShopReplyStrategyDialogWindow），
-            # 再进入规则列表（show_shop_rules 由 open_shop_binding_dialog 收尾）。
-            view.open_shop_binding_dialog(
-                getattr(self.native_reception_view, "strategy_session_id", ""))
+            # 保持进入规则列表；店铺绑定对话框由店铺管理的「策略」按钮
+            # （store_binding_requested）触发（OneDesk ShopReplyStrategyDialogWindow）。
+            view.show_shop_rules(getattr(self.native_reception_view, "strategy_session_id", ""))
         if tool == "model_settings":
             # AI configuration already lives in SettingUI. Reveal its actual
             # model card instead of introducing a second configuration page.

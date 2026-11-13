@@ -378,6 +378,8 @@ class _HorizontalToolBar(QScrollArea):
 
 class ReceptionShopManagerUI(QFrame):
     activate_reception = pyqtSignal()
+    # OneDesk 1:1（ShopReplyStrategyDialogWindow）：店铺卡「策略」→ 先弹绑定对话框
+    store_binding_requested = pyqtSignal(str)
 
     def __init__(self, native_reception, parent=None):
         super().__init__(parent)
@@ -1293,6 +1295,9 @@ class ReceptionShopManagerUI(QFrame):
         if session is None or (_scope_guard is not None and not _scope_guard()):
             return
         self.native_reception.strategy_session_id = session["session_id"]
+        # OneDesk 1:1：点店铺卡「策略」先弹绑定对话框（勾选普通策略绑定
+        # 本店），再进入规则列表。信号由 main_ui 接到策略编辑器。
+        self.store_binding_requested.emit(session["session_id"])
         self.native_reception.tool_requested.emit("shop_strategy")
 
     def _copy_local_id(self, sid, local_id):

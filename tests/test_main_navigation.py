@@ -96,6 +96,9 @@ _FAKES = {
     "ui.review_recovery_ui": ("ReviewRecoveryUI", None),
     "ui.compensation_policy_ui": ("CompensationPolicyUI", None),
     "ui.auto_reply_policy_ui": ("AutoReplyPolicyUI", None),
+    # OneDesk 轻页（算力消耗明细/邀请有奖/联系我们）在壳测试中同样 stub，
+    # 避免 PowerUsageView 构造时真实 quota_client 初始化（凭据/线程）。
+    "ui.onedesk_light_pages": ("PowerUsageView,InviteRewardView,ContactUsView", None),
 }
 
 
@@ -117,7 +120,8 @@ class MainNavigationTests(unittest.TestCase):
         modules = {}
         for module_name, (class_name, cls) in _FAKES.items():
             module = types.ModuleType(module_name)
-            setattr(module, class_name, cls or type(class_name, (_View,), {}))
+            for name in class_name.split(","):
+                setattr(module, name, cls or type(name, (_View,), {}))
             modules[module_name] = module
         # Keep this shell test independent of live store/config initialization.
         factory_module = types.ModuleType("ui.reception_store_factory")
@@ -466,7 +470,8 @@ class MainNavigationTests(unittest.TestCase):
         # OneDesk 对齐（2026-11-12）：一级菜单与收编页（评价恢复）、轻项
         # （算力消耗明细/邀请有奖）都进入路由清单；轻项为 onClick 项。
         self.assertEqual(set(actions), {page.objectName() for page in pages}
-                         | {"contact_us", "quota_detail", "invite_reward",
+                         | {"contact_qr", "contact_us", "quota_detail",
+                            "invite_reward",
                             window.review_recovery_view.objectName()})
         self.assertNotIn(window.monitor_view.objectName(), actions)
         self.assertNotIn("旧版账号", [action.text() for action in actions.values()])
@@ -488,12 +493,12 @@ class MainNavigationTests(unittest.TestCase):
     def test_contact_menu_preserves_current_page_and_anchors_to_visible_header(self):
         window = self.window
         with patch("ui.main_ui.TeachingTip.create") as create:
-            window.titleBar.more_actions["contact_us"].trigger()
+            window.titleBar.more_actions["contact_qr"].trigger()
         self.assertIs(create.call_args.kwargs["target"], window.titleBar)
         self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
         window.switchTo(window.knowledge_view)
         with patch("ui.main_ui.TeachingTip.create") as create:
-            window.titleBar.more_actions["contact_us"].trigger()
+            window.titleBar.more_actions["contact_qr"].trigger()
         self.assertIs(create.call_args.kwargs["target"], window.navigationInterface)
 
     def test_delayed_startup_does_not_replace_selected_configuration_page(self):
