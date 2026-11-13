@@ -63,11 +63,12 @@ class _MetricCard(QFrame):
         self.sub_label.setVisible(bool(text))
 
 
-def _watchdog_series(alias_filter=None):
+def _watchdog_series(alias_filter=None, window=None):
     """按小时聚合待回复候选总数，返回 [(label, value), ...]（按时间升序）。
 
     巡查历史（runtime/unreplied_watchdog.jsonl）每行 {ts, alias, candidates, ...}；
     同一小时的 candidates 求和，得到待回复压力趋势。alias_filter 非空时只统计该店。
+    window=(start_ts, end_ts) 时只统计该时间窗（OneDesk「今天/昨天/近7天」口径）。
     无数据/不可读时返回空列表。
     """
     if not _WATCHDOG_PATH.exists():
@@ -84,6 +85,8 @@ def _watchdog_series(alias_filter=None):
             if isinstance(row, dict) and isinstance(row.get("ts"), (int, float)):
                 if alias_filter and row.get("alias") != alias_filter:
                     continue
+                if window and not (window[0] <= row["ts"] <= window[1]):
+                    continue
                 rows.append(row)
     except OSError:
         return []
@@ -98,6 +101,20 @@ def _watchdog_series(alias_filter=None):
         label = time.strftime("%m-%d %H:00", time.localtime(hour))
         series.append((label, buckets[hour]))
     return series
+
+
+def _day_range(key):
+    """OneDesk TimeRange 三档的日历日窗口（本地时区 0 点边界）。
+
+    返回 (start_ts, end_ts)：今天=当天 0 点起；昨天=昨日 0 点至 24 点；
+    近7天=7 天前 0 点至今。
+    """
+    midnight = int(time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))
+    if key == "today":
+        return (midnight, time.time() + 1)
+    if key == "yesterday":
+        return (midnight - 86400, midnight)
+    return (midnight - 6 * 86400, time.time() + 1)
 
 
 def _shop_ranking():
@@ -426,7 +443,35 @@ class ReceptionDashboard(QFrame):
         # 图表 + 消息排名（OneDesk Grid MinHeight=380 两列）
         chart_rank = QGridLayout()
         chart_rank.setSpacing(12)
+        # OneDesk 1:1「会话趋势」卡：标题 + 今天/昨天/近7天三档切换
+        trend_panel = QFrame()
+        trend_panel.setObjectName("dashboardTrendPanel")
+        trend_panel.setStyleSheet(
+            "QFrame#dashboardTrendPanel { background:#FFFFFF; border:1px solid #D7E3F0; border-radius:8px; }"
+        )
+        trend_wrap = QVBoxLayout(trend_panel)
+        trend_wrap.setContentsMargins(16, 14, 16, 14)
+        trend_wrap.setSpacing(8)
+        trend_header = QHBoxLayout()
+        trend_title = QLabel("会话趋势")
+        trend_title.setStyleSheet("font-size:15px;font-weight:600;color:#142235;border:none;")
+        trend_header.addWidget(trend_title)
+        trend_header.addStretch(1)
+        self.trend_range = "today"
+        self.trend_range_buttons = []
+        for key, label in (("today", "今天"), ("yesterday", "昨天"), ("week", "近7天")):
+            button = QPushButton(label)
+            button.setCheckable(True)
+            button.setChecked(key == self.trend_range)
+            button.setFixedHeight(26)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, k=key: self._on_trend_range(k))
+            self.trend_range_buttons.append((key, button))
+            trend_header.addWidget(button)
+        self._style_trend_range_buttons()
+        trend_wrap.addLayout(trend_header)
         self.trend_chart = _LineChart("dashboardTrendChart")
+        trend_wrap.addWidget(self.trend_chart, 1)
         self.rank_panel = QFrame()
         self.rank_panel.setObjectName("dashboardRankPanel")
         self.rank_panel.setMinimumHeight(300)
@@ -443,7 +488,7 @@ class ReceptionDashboard(QFrame):
         self.rank_rows.setSpacing(6)
         rank_wrap.addLayout(self.rank_rows)
         rank_wrap.addStretch(1)
-        chart_rank.addWidget(self.trend_chart, 0, 0)
+        chart_rank.addWidget(trend_panel, 0, 0)
         chart_rank.addWidget(self.rank_panel, 0, 1)
         chart_rank.setColumnStretch(0, 3)
         chart_rank.setColumnStretch(1, 2)
@@ -544,12 +589,38 @@ class ReceptionDashboard(QFrame):
         return {f"shop-{i}": session.get("session_id")
                 for i, session in enumerate(sessions, start=1) if session.get("session_id")}
 
+    def _alias_shop_ids(self):
+        """fleet 内部别名 shop-N -> 店铺数字 ID（receipts 账本同键，与 status reporter 同序）。"""
+        try:
+            sessions = sorted(self._reception.registry.list_sessions(),
+                              key=lambda row: (row["created_at"], row["session_id"]))
+        except Exception:  # noqa: BLE001
+            return {}
+        return {f"shop-{i}": str(session.get("shop_id"))
+                for i, session in enumerate(sessions, start=1) if session.get("shop_id")}
+
     def _refresh_chart_rank(self):
-        """刷新待回复趋势折线图与峰值排名（按店铺筛选联动）。"""
+        """刷新待回复趋势折线图与峰值排名（按店铺筛选与时间档联动）。"""
         selected = self.shop_filter.currentText()
         alias_filter = self._name_to_alias().get(selected) if selected and selected != "全部店铺" else None
-        self.trend_chart.set_series(_watchdog_series(alias_filter))
+        self.trend_chart.set_series(
+            _watchdog_series(alias_filter, window=_day_range(self.trend_range)))
         self._refresh_rank()
+
+    def _on_trend_range(self, key):
+        """OneDesk TimeRange 三档切换（今天/昨天/近7天）。"""
+        self.trend_range = key
+        self._style_trend_range_buttons()
+        self._refresh_chart_rank()
+
+    def _style_trend_range_buttons(self):
+        for key, button in self.trend_range_buttons:
+            checked = key == self.trend_range
+            button.setStyleSheet(
+                "QPushButton { background:%s; color:%s; border:1px solid #C8DDF4;"
+                " border-radius:6px; padding:2px 12px; font-size:12px; }"
+                % ("#4265F5" if checked else "#F2F7FF",
+                   "#FFFFFF" if checked else "#4265F5"))
 
     def _refresh_rank(self):
         """重建峰值排名行；别名显示为真实店名，按峰值降序取前 8，支持值班状态筛选。"""
@@ -571,12 +642,24 @@ class ReceptionDashboard(QFrame):
             self.rank_rows.addWidget(empty)
             return
         session_by_alias = self._alias_to_session()
-        # OneDesk 1:1「消息排行榜」：receipts 确认回执按店铺数字 ID 统计；
-        # alias→shop_id 映射暂不可得时保持只显示「收」，不显示误导性 0。
+        # OneDesk 1:1「消息排行榜」：receipts 确认回执经店铺数字 ID 对齐别名；
+        # 无法对齐的行只显示「收」，不显示误导性 0。
+        replied_by_shop = {}
+        try:
+            from core.reception_dashboard_stats import shop_message_ranking
+            import os as _os
+            _root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+            replied_by_shop = {shop_id: replied for shop_id, _received, replied
+                               in shop_message_ranking(_root)}
+        except Exception:  # noqa: BLE001
+            replied_by_shop = {}
+        alias_shops = self._alias_shop_ids()
         for rank, (alias, peak) in enumerate(ranking[:8], start=1):
             session_id = session_by_alias.get(alias)
             on_click = (lambda sid=session_id: self.open_shop.emit(sid)) if session_id else None
-            row = _RankRow(rank, names.get(alias, alias), peak, on_click)
+            shop_id = alias_shops.get(alias)
+            replied = replied_by_shop.get(shop_id) if shop_id else None
+            row = _RankRow(rank, names.get(alias, alias), peak, on_click, replied=replied)
             self.rank_rows.addWidget(row)
 
     def _refresh_shops(self):
