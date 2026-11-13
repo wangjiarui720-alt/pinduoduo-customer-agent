@@ -4651,9 +4651,10 @@ class NativeReceptionUI(QFrame):
                        or self._shop_icon(platform).pixmap(28, 28))
         title = QLabel(name)
         title.setObjectName("receptionGroupName")
-        badge = QLabel(str(count))
+        # OneDesk 1:1（SessionPaneHost.VisibleCount）：分组头右侧「N 在线」
+        badge = QLabel(f"{count} 在线")
         badge.setObjectName("receptionGroupCount")
-        badge.setFixedSize(24, 24)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(chevron)
         row.addWidget(icon)
