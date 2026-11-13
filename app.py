@@ -122,13 +122,10 @@ def main(*, store_runtime_factory=None):
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("观潮客服助手 · Vutide")
-    # QMessageBox 全局白底黑字，避免深色主题下文字看不见
-    app.setStyleSheet("""
-        QMessageBox { background-color: #FFFFFF; color: #1B2938; }
-        QMessageBox QLabel { color: #1B2938; background: transparent; }
-        QMessageBox QPushButton { background: #2C87F2; color: white; border: none; padding: 6px 16px; border-radius: 4px; min-width: 60px; }
-        QMessageBox QPushButton:hover { background: #1A75E0; }
-    """)
+    # OneDesk 1:1 视觉令牌（BAML 证据提取）全局应用：QMessageBox 白底
+    # 约定保留、基础控件 OneDesk 化、滚动条/工具提示统一。
+    from ui.onedesk_theme import apply_onedesk_theme
+    apply_onedesk_theme(app)
 
     # 创建主窗口
     logger = _get_logger("App")
