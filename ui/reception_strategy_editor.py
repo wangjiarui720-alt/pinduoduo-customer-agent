@@ -111,7 +111,9 @@ class ReceptionStrategyEditorUI(QFrame):
         search_layout = QHBoxLayout(search_group)
         search_layout.setContentsMargins(0, 0, 0, 0)
         search_layout.setSpacing(8)
-        self.search_label = QLabel("搜索")
+        # OneDesk 1:1（replystrategycontrol BAML 证据）：筛选标签「策略名称」；
+        # 占位符保留本项目更宽的搜索范围（名称/关键词/回复内容）。
+        self.search_label = QLabel("策略名称")
         self.search_label.setBuddy(self.search)
         search_layout.addWidget(self.search_label)
         search_layout.addWidget(self.search, 1)
@@ -125,7 +127,7 @@ class ReceptionStrategyEditorUI(QFrame):
         tools = QHBoxLayout(tools_widget)
         tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(8)
-        self.new_button = QPushButton("新增规则")
+        self.new_button = QPushButton("新增策略")  # OneDesk 1:1（AddStrategyCommand）
         self.new_button.setObjectName("new-reception-rule")
         self.import_button = QPushButton("导入")
         self.import_button.setToolTip("导入 JSON 规则或商家表格模板（.csv/.xlsx）；表格导入按模板校验，整批生效。")
@@ -203,7 +205,7 @@ class ReceptionStrategyEditorUI(QFrame):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.name_edit = QLineEdit()
         self.name_edit.setMaxLength(80)
-        form.addRow("规则名称 *", self.name_edit)
+        form.addRow("策略名称", self.name_edit)  # OneDesk 1:1（策略名称字段）
         self.enabled_check = QCheckBox("启用此规则（仅保存后生效）")
         form.addRow("启用状态", self.enabled_check)
         self.scope_combo = QComboBox()
@@ -230,7 +232,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.keywords_edit = QPlainTextEdit()
         self.keywords_edit.setPlaceholderText("至少一个；每行一个关键词，按上方匹配方式判定")
         self.keywords_edit.setMaximumHeight(84)
-        form.addRow("触发关键词 *", self.keywords_edit)
+        form.addRow("匹配关键词", self.keywords_edit)  # OneDesk 1:1（匹配关键词字段）
         self.excluded_edit = QPlainTextEdit()
         self.excluded_edit.setPlaceholderText("每行一个；任一出现即排除")
         self.excluded_edit.setMaximumHeight(72)
@@ -704,6 +706,30 @@ class ReceptionStrategyEditorUI(QFrame):
             return True
         finally:
             self._mutation_in_flight = False
+
+    def open_shop_binding_dialog(self, sid):
+        """OneDesk 1:1（ShopReplyStrategyDialogWindow）：店铺卡「策略」入口
+        先弹绑定对话框（勾选普通策略绑定本店），再展示规则列表。"""
+        session = self._resolve_strategy_session(sid)
+        if session is not None:
+            try:
+                from ui.shop_strategy_binding import (BIND_SAVED_NOTE,
+                                                      ShopReplyStrategyDialog)
+                dialog = ShopReplyStrategyDialog(self.store, session, self)
+                dialog.exec()
+                if dialog.created:
+                    self.status.setText(BIND_SAVED_NOTE % dialog.created)
+                    self.reload()
+            except Exception:
+                pass  # 对话框失败不阻断既有只读列表流程
+        self.show_shop_rules(sid)
+
+    def _resolve_strategy_session(self, sid):
+        try:
+            return next((s for s in self.native_host.registry.list_sessions()
+                         if s.get("session_id") == sid), None)
+        except (AttributeError, ValueError, OSError):
+            return None
 
     def show_shop_rules(self, sid):
         """Read-only list context. Never rewrite the scope of an open draft."""

@@ -1777,7 +1777,10 @@ class MainWindow(FluentWindow):
         if tool == "shop_settings":
             view.select_current_shop(getattr(self.native_reception_view, "settings_session_id", ""))
         if tool == "shop_strategy":
-            view.show_shop_rules(getattr(self.native_reception_view, "strategy_session_id", ""))
+            # OneDesk 1:1：先弹店铺绑定对话框（ShopReplyStrategyDialogWindow），
+            # 再进入规则列表（show_shop_rules 由 open_shop_binding_dialog 收尾）。
+            view.open_shop_binding_dialog(
+                getattr(self.native_reception_view, "strategy_session_id", ""))
         if tool == "model_settings":
             # AI configuration already lives in SettingUI. Reveal its actual
             # model card instead of introducing a second configuration page.

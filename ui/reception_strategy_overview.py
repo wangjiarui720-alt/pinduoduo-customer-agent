@@ -254,7 +254,8 @@ class _StrategyTable(QTableWidget):
                                                       QItemSelectionModel.SelectionFlag.NoUpdate)
             self.setColumnHidden(2, compact)
             self.setColumnHidden(3, compact)
-            self.horizontalHeaderItem(0).setText('策略信息' if compact else '策略名称')
+            # OneDesk 1:1（replystrategycontrol 首列「策略 / 范围」两行结构）
+            self.horizontalHeaderItem(0).setText('策略 / 范围')
             if compact:
                 self.setColumnWidth(0, max(66, self.viewport().width() - self.columnWidth(1) - self.columnWidth(4)))
             else:
@@ -356,7 +357,7 @@ class ReceptionStrategyOverview(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.table = _StrategyTable()
-        self.table.setHorizontalHeaderLabels(['策略名称', '启用', '匹配条件', '回复内容', '操作'])
+        self.table.setHorizontalHeaderLabels(['策略 / 范围', '启用', '匹配条件', '回复内容', '操作'])
         self.table.setItemDelegateForColumn(0, _StrategyNameDelegate(self.table))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
