@@ -17,7 +17,8 @@ from pathlib import Path
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "runtime" / "reception_risk_reviews.json"
 MAX_ITEMS = 500
 _FIELDS = ("key", "platform", "shop_id", "session_id", "customer_uid",
-           "source_text", "reply_text", "sent_at", "send_status", "status", "note")
+           "source_text", "reply_text", "sent_at", "send_status", "status", "note",
+           "edited_reply")
 # "status" is the review lifecycle (pending/done); "send_status" records how the
 # platform acknowledged the reply (SENT/SENT_UNVERIFIED/ANSWER_PRESENT).
 
@@ -107,4 +108,29 @@ class RiskReviewStore:
                 if item.get("key") == key.strip() and item.get("status") != "done":
                     item["status"] = "done"
                     changed = True
+            return self._save(items) and changed
+
+    def update_reply(self, key, reply_text, *, mark_done=False):
+        """编辑复核（OneDesk 1:1 ReplyQuality）：人工修正 AI 回复后回写。
+
+        mark_done=True 时编辑与结案一步完成（转存策略：人工确认后的修正
+        文本即为最终口径）。key 未命中返回 False；reply_text 为空字符串
+        时拒绝（空回复不可转存）。
+        """
+        if not isinstance(key, str) or not key.strip():
+            return False
+        if not isinstance(reply_text, str) or not reply_text.strip():
+            return False
+        with self._lock:
+            items = self._load()
+            changed = False
+            for item in items:
+                if item.get("key") != key.strip():
+                    continue
+                item["reply_text"] = reply_text.strip()[:4000]
+                if item.get("edited_reply") is not True:
+                    item["edited_reply"] = True
+                if mark_done:
+                    item["status"] = "done"
+                changed = True
             return self._save(items) and changed

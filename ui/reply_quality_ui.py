@@ -275,11 +275,22 @@ class ReplyQualityUI(QFrame):
             self.table.setItem(row_idx, 4, reply_item)
             key = item.get("key")
             if item.get("status") == "done":
-                done_label = QLabel("已处理")
+                done_label = QLabel("已修正" if item.get("edited_reply") else "已处理")
                 done_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 done_label.setStyleSheet("color:#197A67;font-size:12px;border:none;")
                 self.table.setCellWidget(row_idx, 5, done_label)
             else:
+                cell = QFrame()
+                cell_layout = QHBoxLayout(cell)
+                cell_layout.setContentsMargins(4, 2, 4, 2)
+                cell_layout.setSpacing(6)
+                edit_button = QPushButton("编辑回复")
+                edit_button.setStyleSheet(
+                    "QPushButton { background:#EFE9FF; color:#6938EF; border:1px solid #D9CCFF;"
+                    " border-radius:6px; padding:4px 10px; font-size:12px; }"
+                    "QPushButton:hover { background:#EFE9FF; }"
+                )
+                edit_button.clicked.connect(lambda _checked, k=key, it=item: self._edit_reply(k, it))
                 done_button = QPushButton("标记已处理")
                 done_button.setStyleSheet(
                     "QPushButton { background:#DCEBFF; color:#4265F5; border:1px solid #C8DDF4;"
@@ -287,7 +298,74 @@ class ReplyQualityUI(QFrame):
                     "QPushButton:hover { background:#DCEBFF; }"
                 )
                 done_button.clicked.connect(lambda _checked, k=key: self._mark_done(k))
-                self.table.setCellWidget(row_idx, 5, done_button)
+                cell_layout.addWidget(edit_button)
+                cell_layout.addWidget(done_button)
+                self.table.setCellWidget(row_idx, 5, cell)
+
+    def _edit_reply(self, key, item):
+        """编辑复核弹窗（OneDesk 1:1 ReplyQuality EditAsync）：修正 AI 回复。
+
+        展示买家消息（只读）、AI 回复（可编辑）与自动质检问题摘要；
+        「保存并结案」一步完成修正回写与转存（status=done）。
+        """
+        from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QPlainTextEdit,
+                                     QTextEdit, QVBoxLayout)
+        from core.reply_quality_check import check_reply, dedupe_terms
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("编辑回复（人工复核）")
+        dialog.resize(620, 520)
+        layout = QVBoxLayout(dialog)
+
+        source_label = QLabel("买家消息：")
+        source_view = QTextEdit(str(item.get("source_text") or ""))
+        source_view.setReadOnly(True)
+        source_view.setMaximumHeight(96)
+        layout.addWidget(source_label)
+        layout.addWidget(source_view)
+
+        reply_text = str(item.get("reply_text") or "")
+        issues = dedupe_terms(check_reply(reply_text))
+        if issues:
+            summary = "；".join(
+                f"{i['kind_label']}「{i['term']}」——{i['advice']}" for i in issues)
+            issues_label = QLabel(f"⚠ 自动质检：{summary}")
+            issues_label.setWordWrap(True)
+            issues_label.setStyleSheet("color:#B42318;font-size:12px;")
+            layout.addWidget(issues_label)
+
+        reply_label = QLabel("AI 回复（可修改）：")
+        reply_edit = QPlainTextEdit(reply_text)
+        layout.addWidget(reply_label)
+        layout.addWidget(reply_edit, 1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Close)
+        save_close = buttons.button(QDialogButtonBox.StandardButton.Save)
+        if save_close is not None:
+            save_close.setText("保存并结案")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_text = reply_edit.toPlainText().strip()
+        if not new_text:
+            self.status_note.setText("回复不能为空，未保存。")
+            return
+        if self._store is None:
+            self.status_note.setText("数据源不可用，未保存。")
+            return
+        try:
+            if self._store.update_reply(key, new_text, mark_done=True):
+                self.status_note.setText("修正已保存，记录已结案。")
+                self.reload()
+            else:
+                self.status_note.setText("保存未生效，请核对记录后重试。")
+        except Exception:  # noqa: BLE001
+            self.status_note.setText("保存失败，请稍后重试。")
 
     def _mark_done(self, key):
         if self._store is None or not key:

@@ -1,6 +1,7 @@
 """OneDesk 1:1（E10）回复质检检查器单元测试。"""
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -8,6 +9,41 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.reply_quality_check import (  # noqa: E402
     check_reply, dedupe_terms, quality_markdown_label,
 )
+from core.reception_risk_review import RiskReviewStore  # noqa: E402
+
+
+class RiskReviewUpdateReplyTests(unittest.TestCase):
+    """编辑复核转存语义（OneDesk ReplyQuality EditAsync）。"""
+
+    def _store(self):
+        path = os.path.join(tempfile.mkdtemp(), "risk_review.json")
+        store = RiskReviewStore(path)
+        store.append({"key": "k1", "platform": "douyin", "shop_id": "s",
+                      "source_text": "买家消息", "reply_text": "用保证有效",
+                      "sent_at": 1234567890})
+        return store
+
+    def test_update_reply_edits_and_closes(self):
+        store = self._store()
+        self.assertTrue(store.update_reply("k1", "多数情况下有效", mark_done=True))
+        item = store.list_items()[0]
+        self.assertEqual(item["reply_text"], "多数情况下有效")
+        self.assertTrue(item["edited_reply"])
+        self.assertEqual(item["status"], "done")
+
+    def test_update_reply_without_close(self):
+        store = self._store()
+        self.assertTrue(store.update_reply("k1", "修正文本"))
+        item = store.list_items()[0]
+        self.assertEqual(item["reply_text"], "修正文本")
+        self.assertEqual(item["status"], "pending")
+
+    def test_update_reply_rejects_empty_and_unknown(self):
+        store = self._store()
+        self.assertFalse(store.update_reply("k1", "   "))
+        self.assertFalse(store.update_reply("nope", "文本"))
+
+
 
 
 class ReplyQualityCheckTests(unittest.TestCase):
