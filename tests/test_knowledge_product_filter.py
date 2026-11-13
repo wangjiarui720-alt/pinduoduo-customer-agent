@@ -77,7 +77,7 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         self.assertEqual(table.item(0, 4).background().color().name(), '#e7f7ef')
         self.assertEqual(table.item(1, 4).foreground().color().name(), '#66758a')
         self.assertEqual(table.item(1, 4).background().color().name(), '#f2f4f7')
-        self.assertIn('知识内容', table.item(0, 4).toolTip())
+        self.assertIn('学习状态', table.item(0, 4).toolTip())
         self.page.product_content_filter.setCurrentIndex(2)
         self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 102)
         self.assertEqual(table.item(0, 4).text(), '未学习')

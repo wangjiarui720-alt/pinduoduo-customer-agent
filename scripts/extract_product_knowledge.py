@@ -164,6 +164,16 @@ def extract_one(page, svc, shop_db_id: int, gid: int) -> dict | None:
     svc.add_or_update_product(shop_id=shop_db_id, goods_id=gid,
                               goods_name=goods_name, specifications=None,
                               extracted_content=knowledge)
+    try:
+        # OneDesk 1:1（E03 商品学习）：知识落库成功即视为已学习。
+        conn = sqlite3.connect(str(DB_PATH))
+        conn.execute(
+            "UPDATE product_knowledge SET learn_status='learned' "
+            "WHERE shop_id=? AND goods_id=?", (shop_db_id, gid))
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass  # 旧库未迁移 learn_status 列时忽略，知识内容仍已保存
     print(f"  {gid} OK {goods_name[:24]} 知识{len(knowledge)}字")
     return {"goods_id": gid, "goods_name": goods_name, "knowledge_len": len(knowledge)}
 
@@ -174,6 +184,8 @@ def main() -> None:
     parser.add_argument("max_goods", type=int, nargs="?", default=20, help="本次最多处理多少商品")
     parser.add_argument("--dry", action="store_true", help="只列出待处理 goods_id")
     parser.add_argument("--all", action="store_true", help="忽略已存在的商品知识，全部重抓")
+    parser.add_argument("--goods-id", type=int, default=None,
+                        help="只学习指定商品（跳过商品列表扫描；对应知识库页的「学习」按钮）")
     args = parser.parse_args()
 
     official_id, user_id, cookies = load_account(args.shop_db_id)
@@ -197,7 +209,12 @@ def main() -> None:
             except Exception:
                 pass
         page = ctx.new_page()
-        gids = collect_goods_ids(page, existing, args.max_goods, args.all)
+        if args.goods_id is not None:
+            # 单商品学习模式（OneDesk 1:1「学习」按钮）：跳过列表页扫描，
+            # 直接打开该商品详情页提取知识并标记已学习。
+            gids = [int(args.goods_id)]
+        else:
+            gids = collect_goods_ids(page, existing, args.max_goods, args.all)
         print(f"待处理 goods_id: {len(gids)} -> {gids[:30]}")
         if args.dry or not gids:
             ctx.close()

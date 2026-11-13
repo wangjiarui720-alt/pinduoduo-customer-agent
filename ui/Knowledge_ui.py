@@ -34,7 +34,7 @@ from qfluentwidgets import (
 
 from core.di_container import container
 from database.knowledge_service import KnowledgeService
-from database.product_sync import ProductSyncService, SyncProgress
+from database.product_sync import ProductSyncService, SyncProgress, build_extract_command
 from database.models import ProductKnowledge, CustomerServiceKnowledge, KnowledgeMetaEntry, Shop
 from utils.logger_loguru import get_logger
 from ui.knowledge_visual import apply_knowledge_dialog
@@ -393,6 +393,34 @@ class SyncWorker(QThread):
         except Exception as exc:  # 子进程/环境异常也要把 UI 状态收回
             logger.error(f"商品知识同步失败: {type(exc).__name__}: {exc}")
             self.sync_finished.emit(0, 1, False)
+
+
+class LearnWorker(QThread):
+    """单商品学习工作线程：子进程执行浏览器提取脚本（--goods-id 模式）。
+
+    与同步链路一致走 Playwright 子进程（商家后台接口要求 anti-content），
+    本线程只做进程封装与结果判定，不在 Qt 线程内使用 Playwright。
+    """
+    learn_finished = pyqtSignal(int, bool, str)  # goods_id, success, message
+
+    def __init__(self, shop_db_id: int, goods_id: int, parent=None):
+        super().__init__(parent)
+        self.shop_db_id = shop_db_id
+        self.goods_id = goods_id
+
+    def run(self):
+        goods_id = self.goods_id
+        try:
+            command = build_extract_command(self.shop_db_id, 1) + ["--goods-id", str(goods_id)]
+            process = subprocess.run(command, capture_output=True, text=True,
+                                     encoding="utf-8", timeout=900)
+            output = (process.stdout or "") + (process.stderr or "")
+            success = process.returncode == 0 and f"{goods_id} OK" in output
+            lines = [line.strip() for line in output.splitlines() if line.strip()]
+            message = lines[-1] if lines else f"退出码 {process.returncode}"
+            self.learn_finished.emit(goods_id, success, message)
+        except Exception as exc:
+            self.learn_finished.emit(goods_id, False, f"{type(exc).__name__}: {exc}")
 
 
 def _product_thumbnail_placeholder_icon():
@@ -1009,6 +1037,8 @@ class KnowledgeUI(QWidget):
         self._thumbnail_retry_timer.timeout.connect(self._schedule_product_thumbnails)
         self._product_read_failed = False
         self._scene_read_failed = False
+        # OneDesk 1:1（E03 商品学习）：正在学习的商品 ID 集合（学习按钮去抖）。
+        self._learning_goods_ids: set = set()
         # 标签缓存，避免重复重建下拉框
         self._last_cs_tags: tuple = ()
         self._cs_drafts = []
@@ -1346,7 +1376,7 @@ class KnowledgeUI(QWidget):
         self.product_name_search.setClearButtonEnabled(True)
         self.product_content_filter = ComboBox()
         # OneDesk 对齐（2026-11-12）：学习状态筛选文案与商品列表徽章一致。
-        for label, value in (("全部", "all"), ("已学习", "present"), ("未学习", "empty")):
+        for label, value in (("全部", "all"), ("已学习", "learned"), ("未学习", "unlearned")):
             self.product_content_filter.addItem(label, userData=value)
         self.product_hint_label = QLabel("")
         self.product_hint_label.setWordWrap(True)
@@ -1925,7 +1955,11 @@ class KnowledgeUI(QWidget):
                 continue
             if name_query and name_query not in (product.goods_name or '').casefold():
                 continue
-            if (state == 'present' and not has_content) or (state == 'empty' and has_content):
+            status = getattr(product, 'learn_status', None) or (
+                'learned' if bool((product.extracted_content or '').strip()) else 'pending')
+            if state == 'learned' and status not in ('learned', 'learning'):
+                continue
+            if state == 'unlearned' and status in ('learned', 'learning'):
                 continue
             products.append(product)
         key = (self.current_shop_id, self._current_shop_identity, id_query, name_query, state)
@@ -1951,6 +1985,7 @@ class KnowledgeUI(QWidget):
         from pathlib import Path
         view_icon = FluentIcon.VIEW.icon()
         copy_icon = FluentIcon.COPY.icon()
+        learn_icon = FluentIcon.LEARN.icon() if hasattr(FluentIcon, 'LEARN') else FluentIcon.EDUCATION.icon()
         delete_asset = Path(__file__).resolve().parents[1] / 'icon' / 'onedesk_icons' / 'delete-danger.png'
         delete_icon = QIcon(str(delete_asset)) if delete_asset.is_file() else FluentIcon.DELETE.icon()
         if self._thumbnail_placeholder_icon is None:
@@ -2012,13 +2047,19 @@ class KnowledgeUI(QWidget):
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.product_table.setItem(row, 3, item)
 
-            # 学习状态徽章（OneDesk 文案：已学习 / 未学习）
-            has_content = bool((product.extracted_content or '').strip())
-            item = QTableWidgetItem("已学习" if has_content else "未学习")
+            # 学习状态徽章（OneDesk 1:1 E03：真实学习状态机，2026-11-13）
+            status = getattr(product, 'learn_status', None) or (
+                'learned' if bool((product.extracted_content or '').strip()) else 'pending')
+            status_text, status_fg, status_bg = {
+                'learned': ("已学习", "#13835A", "#E7F7EF"),
+                'learning': ("学习中", "#155EEF", "#EAF1FF"),
+                'failed': ("学习失败", "#B42318", "#FEECEB"),
+            }.get(status, ("未学习", "#66758A", "#F2F4F7"))
+            item = QTableWidgetItem(status_text)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            item.setForeground(QColor("#13835A" if has_content else "#66758A"))
-            item.setBackground(QColor("#E7F7EF" if has_content else "#F2F4F7"))
-            item.setToolTip("表示本店是否已抓取保存该商品的知识内容。")
+            item.setForeground(QColor(status_fg))
+            item.setBackground(QColor(status_bg))
+            item.setToolTip("表示本店商品知识的学习状态（学习按钮触发 AI 提取）。")
             self.product_table.setItem(row, 4, item)
 
             # 操作按钮 - 详情/编辑 删除
@@ -2033,12 +2074,20 @@ class KnowledgeUI(QWidget):
             detail_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id,
                                        generation=self._thumbnail_generation:
                                        self._product_page_action('detail', sid, gid, pid, generation))
+            learning = product.goods_id in getattr(self, '_learning_goods_ids', set())
+            learn_btn = ProductActionIconButton("学习中" if learning else "学习", learn_icon,
+                                                f"AI 学习商品：{product.goods_name}（商品 ID：{product.goods_id}）")
+            learn_btn.setEnabled(not learning)
+            learn_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id,
+                                      generation=self._thumbnail_generation:
+                                      self._product_page_action('learn', sid, gid, pid, generation))
             delete_btn = ProductActionIconButton("删除", delete_icon,
                                                  f"删除商品知识：{product.goods_name}（商品 ID：{product.goods_id}）")
             delete_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id,
                                        generation=self._thumbnail_generation:
                                        self._product_page_action('delete', sid, gid, pid, generation))
 
+            btn_layout.addWidget(learn_btn)
             btn_layout.addWidget(detail_btn)
             btn_layout.addWidget(delete_btn)
             cell_widget.setLayout(btn_layout)
@@ -2093,11 +2142,18 @@ class KnowledgeUI(QWidget):
                              self._copy_product_id(sid, shop_identity, gid, pid, epoch, generation))
         bottom.addWidget(copy)
         has_content = bool((product.extracted_content or '').strip())
-        status = QLabel('已学习' if has_content else '未学习')
+        learn_status = getattr(product, 'learn_status', None) or (
+            'learned' if has_content else 'pending')
+        status_text, status_color = {
+            'learned': ('已学习', '#13835A'),
+            'learning': ('学习中', '#155EEF'),
+            'failed': ('学习失败', '#B42318'),
+        }.get(learn_status, ('未学习', '#66758A'))
+        status = QLabel(status_text)
         status.setObjectName('compact-product-status')
-        status.setToolTip('表示本店是否已抓取保存该商品的知识内容。')
-        status.setAccessibleName('已学习' if has_content else '未学习')
-        status.setStyleSheet('color:#13835A;' if has_content else 'color:#66758A;')
+        status.setToolTip('表示本店商品知识的学习状态（学习按钮触发 AI 提取）。')
+        status.setAccessibleName(status_text)
+        status.setStyleSheet(f'color:{status_color};')
         container._compact_status = status
         bottom.addWidget(status)
         bottom.addStretch(1)
@@ -2249,8 +2305,43 @@ class KnowledgeUI(QWidget):
             return
         if action == 'detail':
             self._view_product_identity(shop_id, goods_id, product_id)
+        elif action == 'learn':
+            self._learn_product_identity(shop_id, goods_id, product_id, generation)
         elif action == 'delete':
             self._delete_product_identity(shop_id, goods_id, product_id)
+
+    def _learn_product_identity(self, shop_id, goods_id, product_id, generation):
+        """AI 学习单个商品（OneDesk 1:1 E03）：置学习中 → 子进程提取 → 回写状态。"""
+        if goods_id is None or not str(goods_id).strip():
+            self._show_message('warning', '商品 ID 不可用，请刷新后重试。')
+            return
+        if goods_id in self._learning_goods_ids:
+            self._show_message('warning', '该商品正在学习中，请稍候。')
+            return
+        self._learning_goods_ids.add(goods_id)
+        try:
+            from database.learning_service import ProductLearningService
+            ProductLearningService().set_learn_status(shop_id, goods_id, 'learning')
+        except Exception as exc:
+            logger.warning(f"学习状态预置失败（继续学习流程）: {exc}")
+        self._render_product_table()
+
+        worker = LearnWorker(shop_id, goods_id, self)
+        self._learn_worker = worker  # 持引用，防 GC
+
+        def on_finished(gid, ok, message):
+            self._learning_goods_ids.discard(gid)
+            if ok:
+                self._show_message('success', f'商品 {gid} 学习完成。')
+            else:
+                self._show_message('warning', f'商品 {gid} 学习失败：{message}')
+            if generation == self._thumbnail_generation:
+                self._render_product_table()
+            worker.deleteLater()
+
+        worker.learn_finished.connect(on_finished)
+        worker.start()
+        self._show_message('info', f'商品 {goods_id} 学习已开始（浏览器提取，通常需要 1-3 分钟）。')
 
     def _copy_product_id(self, shop_id, identity, goods_id, product_id, epoch, generation):
         def current():

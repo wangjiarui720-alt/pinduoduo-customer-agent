@@ -44,8 +44,9 @@ class ProductActionVisualTests(unittest.TestCase):
         table = self.page.product_table
         self.assertEqual(table.item(1, 0).data(Qt.ItemDataRole.UserRole), 102)
         actions = table.cellWidget(1, 5).findChildren(ProductActionIconButton)
-        self.assertEqual([button.text() for button in actions], ['查看学习信息', '删除'])
-        for button, expected in zip(actions, ('查看学习信息：同名商品（商品 ID：p102）',
+        self.assertEqual([button.text() for button in actions], ['学习', '查看学习信息', '删除'])
+        for button, expected in zip(actions, ('AI 学习商品：同名商品（商品 ID：p102）',
+                                              '查看学习信息：同名商品（商品 ID：p102）',
                                               '删除商品知识：同名商品（商品 ID：p102）')):
             self.assertEqual(button.accessibleName(), expected)
             document = QTextDocument()
@@ -53,11 +54,13 @@ class ProductActionVisualTests(unittest.TestCase):
             self.assertEqual(document.toPlainText(), expected)
             self.assertFalse(button._product_icon.isNull())
             self.assertEqual((button.width(), button.height()), (40, 32))
-        with patch.object(self.page, '_view_product_identity') as view, \
+        with patch.object(self.page, '_learn_product_identity') as learn, \
+             patch.object(self.page, '_view_product_identity') as view, \
              patch.object(self.page, '_delete_product_identity') as delete:
             for button in actions:
                 button.setFocus()
                 QTest.keyClick(button, Qt.Key.Key_Space)
+            learn.assert_called_once_with(1, 'p102', 102, self.page._thumbnail_generation)
             view.assert_called_once_with(1, 'p102', 102)
             delete.assert_called_once_with(1, 'p102', 102)
 

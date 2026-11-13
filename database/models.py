@@ -97,6 +97,12 @@ class ProductKnowledge(Base):
     thumb_url = Column(String(500), nullable=True, comment='商品缩略图URL')
     specifications = Column(Text, nullable=True, comment='规格信息（JSON格式）')
     extracted_content = Column(Text, nullable=True, comment='LLM提取的详细产品知识')
+    # OneDesk 1:1（E03 商品学习）：显式学习状态与结构化学习产物，区别于
+    # 「extracted_content 是否有内容」的旧徽章语义。
+    learn_status = Column(String(20), nullable=False, default='pending',
+                          comment='学习状态: pending/learning/learned/failed')
+    learning_result = Column(Text, nullable=True, comment='学习结果（LLM 结构化 JSON：brand/origin/key_points/faq 等）')
+    selling_points = Column(Text, nullable=True, comment='商品卖点（JSON 字符串数组）')
     created_at = Column(DateTime, default=datetime.now, comment='创建时间')
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment='更新时间')
     last_extracted_at = Column(DateTime, default=datetime.now, comment='上次提取时间')

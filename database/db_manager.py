@@ -32,10 +32,36 @@ class DatabaseManager:
 
         # 创建表结构
         Base.metadata.create_all(self.engine)
+        self._migrate_columns()
 
         self.logger = get_logger()
         # 初始化数据库
         self.init_db()
+
+    def _migrate_columns(self):
+        """轻量幂等列迁移：SQLite 的 create_all 不会给已存在的表补新列。
+
+        2026-11-13（OneDesk 1:1 商品学习 E03）：product_knowledge 新增
+        learn_status / learning_result / selling_points 三列。
+        """
+        from sqlalchemy import text
+        wanted = {
+            'product_knowledge': {
+                'learn_status': "VARCHAR(20) NOT NULL DEFAULT 'pending'",
+                'learning_result': 'TEXT',
+                'selling_points': 'TEXT',
+            },
+        }
+        with self.engine.connect() as conn:
+            for table, columns in wanted.items():
+                existing = {row[1] for row in conn.execute(
+                    text(f'PRAGMA table_info({table})'))}
+                if not existing:
+                    continue
+                for column, ddl in columns.items():
+                    if column not in existing:
+                        conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {column} {ddl}'))
+            conn.commit()
 
     def init_db(self):
         """初始化渠道信息"""
