@@ -474,34 +474,21 @@ class VutideTitleBar(FluentTitleBar):
         return Path(__file__).resolve().parents[1] / "runtime" / "user_profile.json"
 
     def _load_custom_avatar(self):
-        """读取已选内置头像文件名；无效/未选返回 None。"""
+        """读取已选内置头像文件名；无效/未选返回 None。
+
+        2026-11-14 起走 ui/avatar_prefs.py 共享模块（设置页「用户信息」
+        卡与顶栏共用同一份 user_profile.json，含 nickname 键）。
+        """
         try:
-            path = self._user_profile_path()
-            if not path.is_file():
-                return None
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
-            name = data.get("avatar") if isinstance(data, dict) else None
-            from ui.avatar_picker import avatar_path
-            return name if (isinstance(name, str) and avatar_path(name)) else None
+            from ui.avatar_prefs import load_custom_avatar
+            return load_custom_avatar()
         except Exception:
             return None
 
     def _save_custom_avatar(self, name):
         try:
-            path = self._user_profile_path()
-            data = {}
-            if path.is_file():
-                try:
-                    with open(path, encoding="utf-8") as fh:
-                        loaded = json.load(fh)
-                    if isinstance(loaded, dict):
-                        data = loaded
-                except Exception:
-                    data = {}
-            data["avatar"] = name
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False, indent=2)
+            from ui.avatar_prefs import save_custom_avatar
+            save_custom_avatar(name)
         except Exception:
             pass  # 头像偏好写入失败不影响使用，下次重启回退默认。
 
@@ -547,6 +534,11 @@ class VutideTitleBar(FluentTitleBar):
             self._custom_avatar = picker.result_name()
             self._save_custom_avatar(self._custom_avatar)
             self._apply_local_avatar()
+
+    def _sync_avatar_from_profile(self):
+        """设置页「用户信息」卡更换头像/恢复默认后同步顶栏头像。"""
+        self._custom_avatar = self._load_custom_avatar()
+        self._apply_local_avatar()
 
     def _switch_account(self):
         """退出当前会话并重新弹出登录对话框（切换账号）。"""
@@ -1122,6 +1114,12 @@ class MainWindow(FluentWindow):
         self.logger.info(f"  KnowledgeUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
         self.settingInterface = SettingUI(self)
+        # 设置页「用户信息」卡更换头像/恢复默认 → 同步顶栏头像（头像
+        # 方法族在 VutideTitleBar 上，MainWindow 经 titleBar 转发）。
+        profile_card = getattr(self.settingInterface, "user_profile_card", None)
+        sync_avatar = getattr(self.titleBar, "_sync_avatar_from_profile", None)
+        if profile_card is not None and callable(sync_avatar):
+            profile_card.avatar_changed.connect(sync_avatar)
         self.logger.info(f"  SettingUI: {time.perf_counter()-t:.2f}s")
 
         # 初始化导航

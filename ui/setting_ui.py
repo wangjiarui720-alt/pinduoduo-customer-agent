@@ -779,9 +779,17 @@ class SettingUI(QFrame):
         self.quota_purchase_card = QuotaPurchaseCard()
         self.my_orders_card = MyOrdersCard()
 
+        # OneDesk 1:1（用户信息设置页截图，2026-11-14）：用户信息卡
+        # （头像/昵称/绑定手机号）+ 设置密码卡；会员账户卡（本项目会员
+        # 体系）保留在页尾。
+        from ui.setting_profile_cards import PasswordChangeCard, UserProfileCard
+        self.user_profile_card = UserProfileCard()
+        self.password_change_card = PasswordChangeCard()
+
         self._section_pages = (
             ("用户信息设置", "会员账户、登录状态与额度对账。",
-             (self.membership_card,)),
+             (self.user_profile_card, self.password_change_card,
+              self.membership_card)),
             ("消息提醒", "夜间不转人工等提醒策略。",
              (self.night_mode_card,)),
             ("网络诊断", "服务端连通性与各店铺页面状态体检。",

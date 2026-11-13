@@ -68,6 +68,41 @@ class MembershipServerTests(unittest.TestCase):
         r = self.client.post("/api/auth/login", json={"phone": "13800000001", "password": "wrong-password"})
         self.assertEqual(r.status_code, 401)
 
+    def test_change_password_flow(self):
+        # OneDesk 1:1（设置密码卡）：旧密码校验 + 新密码生效 + 首次可不填
+        token = self._register(phone="13800000005", password="password123")
+        auth = self._auth(token)
+        # 有密码时必须携带旧密码
+        r = self.client.post("/api/auth/change_password",
+                             json={"old_password": "", "new_password": "newpassword9"},
+                             headers=auth)
+        self.assertEqual(r.status_code, 401)
+        # 旧密码错误
+        r = self.client.post("/api/auth/change_password",
+                             json={"old_password": "wrongpass1", "new_password": "newpassword9"},
+                             headers=auth)
+        self.assertEqual(r.status_code, 401)
+        # 正确修改 → 新密码可登录、旧密码失效
+        r = self.client.post("/api/auth/change_password",
+                             json={"old_password": "password123", "new_password": "newpassword9"},
+                             headers=auth)
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()["ok"])
+        r = self.client.post("/api/auth/login",
+                             json={"phone": "13800000005", "password": "newpassword9"})
+        self.assertEqual(r.status_code, 200)
+        r = self.client.post("/api/auth/login",
+                             json={"phone": "13800000005", "password": "password123"})
+        self.assertEqual(r.status_code, 401)
+        # 新密码过短被模型校验拒绝
+        r = self.client.post("/api/auth/change_password",
+                             json={"old_password": "newpassword9", "new_password": "short"},
+                             headers=self._auth(
+                                 self.client.post("/api/auth/login",
+                                                  json={"phone": "13800000005",
+                                                        "password": "newpassword9"}).json()["token"]))
+        self.assertEqual(r.status_code, 422)
+
     def test_usage_idempotent_and_exhaustion(self):
         token = self._register()
         headers = self._auth(token)

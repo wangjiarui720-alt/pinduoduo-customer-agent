@@ -45,6 +45,13 @@ class LoginRequest(CodeRequest):
     password: str = Field(min_length=1, max_length=64)
 
 
+class ChangePasswordRequest(BaseModel):
+    # OneDesk 1:1（设置密码卡）：旧密码「首次设置可不填」——账号历史上
+    # 无密码（password_hash 为空）时允许留空；有密码则必须校验。
+    old_password: str = Field(default="", max_length=64)
+    new_password: str = Field(min_length=8, max_length=64)
+
+
 class UsageRequest(BaseModel):
     client_msg_id: str = Field(min_length=8, max_length=64)
     count: int = Field(default=1, ge=1, le=8)
@@ -120,6 +127,30 @@ def login(body: LoginRequest):
             raise HTTPException(403, "account_disabled")
         token, expires_at = security.issue_token(row["id"])
         return {"token": token, "expires_at": expires_at}
+    finally:
+        con.close()
+
+
+@app.post("/api/auth/change_password")
+def change_password(body: ChangePasswordRequest, user=Depends(current_user)):
+    con = db.connect()
+    try:
+        row = con.execute("SELECT password_hash FROM users WHERE id=?",
+                          (user["id"],)).fetchone()
+        if row is None:
+            raise HTTPException(401, "token_unverified")
+        stored = row["password_hash"] or ""
+        if stored and not body.old_password:
+            raise HTTPException(401, "old_password_required")
+        if stored and not security.verify_password(body.old_password, stored):
+            raise HTTPException(401, "old_password_unverified")
+        con.execute("UPDATE users SET password_hash=? WHERE id=?",
+                    (security.hash_password(body.new_password), user["id"]))
+        con.commit()
+        return {"ok": True}
+    except HTTPException:
+        con.rollback()
+        raise
     finally:
         con.close()
 

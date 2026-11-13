@@ -136,6 +136,24 @@ class QuotaClient:
                 pass
         self._notify()
 
+    def change_password(self, old_password, new_password):
+        """设置页「设置密码卡」：修改账号密码（OneDesk 1:1）。
+
+        服务端语义：旧密码「首次设置可不填」——账号已有密码时必须校验
+        旧密码（old_password_required / old_password_unverified）。
+        """
+        if httpx is None:
+            raise RuntimeError("httpx_unavailable")
+        response = httpx.post(
+            _base_url() + "/api/auth/change_password",
+            headers=self._auth_headers(),
+            json={"old_password": old_password or "", "new_password": new_password},
+            timeout=_REQUEST_TIMEOUT)
+        if response.status_code != 200:
+            detail = self._detail_text(response, "password_update_failed")
+            raise ValueError(str(detail))
+        return True
+
     # ---- registration ----------------------------------------------------
 
     @staticmethod
