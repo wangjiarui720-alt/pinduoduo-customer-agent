@@ -477,3 +477,54 @@ class PendingScannerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     build_pending_script(scope(), cursor=cursor, reader_source="function(){}", account_script="({})")
 
+    def test_agent_tail_reaches_round_threshold_before_card_submit(self):
+        """主动收尾候选必须连续扫描满阈值轮才补发收尾语，避免客服刚回复就
+        立即补发打扰买家。达到阈值后以 kind='card' 提交（走固定收尾语）。"""
+        self.scanner._agent_tail_threshold = 3
+        tail = {"conversation_id": "conv-tail", "buyer_id": "buyer-tail", "message_id": "tail-message"}
+
+        def scan_with_tail():
+            raw = result()
+            raw["agent_tails"] = [dict(tail)]
+            self.read()(raw)
+            self.runtime.now += 15  # 推进到下一次扫描到期
+
+        # 第 1、2 轮：计数累加但未达阈值，不得提交。
+        scan_with_tail()
+        scan_with_tail()
+        self.assertEqual(self.runtime.accepted, [])
+        self.assertEqual(self.scanner._agent_tail_counts["conv-tail"], 2)
+        # 第 3 轮：达阈值，提交为收尾语。
+        scan_with_tail()
+        self.assertEqual(len(self.runtime.accepted), 1)
+        self.assertEqual(self.runtime.accepted[0].kind, "card")
+        self.assertEqual(self.runtime.accepted[0].message.message_id, "tail-message")
+
+    def test_agent_tail_count_resets_when_conversation_stops_being_tail(self):
+        """「连续」语义：会话一旦退出 agent_tails（如买家回复、尾部变化），
+        累计轮次清空；重新成为客服尾时从 1 重新计数，避免跨次隔很久的两次
+        沉默被累加成一次收尾。"""
+        self.scanner._agent_tail_threshold = 3
+        tail = {"conversation_id": "conv-tail", "buyer_id": "buyer-tail", "message_id": "tail-message"}
+
+        def scan_with_tail():
+            raw = result()
+            raw["agent_tails"] = [dict(tail)]
+            self.read()(raw)
+            self.runtime.now += 15  # 推进到下一次扫描到期
+
+        scan_with_tail()  # 计数=1
+        scan_with_tail()  # 计数=2
+        self.assertEqual(self.runtime.accepted, [])
+        # 会话退出 agent_tails（agent_tails=[]），计数清空。
+        self.read()(result())
+        self.runtime.now += 15
+        self.assertNotIn("conv-tail", self.scanner._agent_tail_counts)
+        # 重新成为客服尾：从 1 重新计数，仍不达阈值。
+        scan_with_tail()  # 计数=1
+        scan_with_tail()  # 计数=2
+        self.assertEqual(self.runtime.accepted, [])
+        scan_with_tail()  # 计数=3，达阈值提交
+        self.assertEqual(len(self.runtime.accepted), 1)
+        self.assertEqual(self.runtime.accepted[0].kind, "card")
+
