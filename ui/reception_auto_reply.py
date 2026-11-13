@@ -1273,7 +1273,8 @@ class NativeAutoReplyController(QObject):
                     # ages out into SENT_UNVERIFIED. Record whether the page
                     # produced a new platform message id.
                     self._trace("send_confirm_result", sid=sid[:8], confirmed=confirmed,
-                                has_id=bool(result.get("platform_message_id")))
+                                has_id=bool(result.get("platform_message_id")),
+                                diagnostics=result.get("diagnostics"))
                     if confirmed:
                         self._sdk_unsettled.pop(sid, None)
                         self._finish_send(sid, "SENT", result["platform_message_id"])
