@@ -716,6 +716,15 @@ class ReceptionFleetCoordinator(QObject):
                         or owner is None or any(owner[i] is not permit["owner"][i] for i in range(3))
                         or account in {"mismatch", "expired", "auth_failed", "login_expired", "failed"}):
                     self._page_resumes.pop(sid, None)
+                    # 许可终止时必须把自愈资格交还重准入扫描（2026-11-13
+                    # 「只能重启才恢复」第二例）：准入成功后 _restore_at 已
+                    # 被 pop，页面重载许可（发放时 _cancel_intent）是恢复
+                    # 的唯一载体；许可到期/失效若不重新排队，重准入扫描
+                    # （for sid in self._restore_at）永远看不到该店，intent
+                    # 又已 desired=False——页面哪怕 10 分钟后恢复也没人再
+                    # 去准入，店铺只能重启才能恢复。被删除/显式暂停的店铺
+                    # 由扫描自身的跳过条件拦住，不会误恢复。
+                    self._restore_at[sid] = self.clock() + 30.0
                     continue
                 shutdown = self.host.auto_controller.shutdown_state(sid)
                 backend = self.adapters["douyin"].metadata(sid)
@@ -1393,6 +1402,8 @@ class ReceptionFleetCoordinator(QObject):
                     continue
                 _adapter, _identity, reason = self.fleet._inspect(sid)
                 if reason:
+                    # 预检失败（页面未 ready 等）不终止自愈：_restore_at 保留
+                    # 过期值，下一轮扫描继续重试 _inspect，页面恢复后自然准入。
                     continue
             except Exception:
                 continue

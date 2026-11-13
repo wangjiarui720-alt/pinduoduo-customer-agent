@@ -421,6 +421,43 @@ class FleetReconnectTests(unittest.TestCase):
         self.assertEqual(h.adapter.runs["a"], 2)
         self.assertTrue(h.c.desired("a"))
 
+    def test_page_resume_expiry_returns_self_heal_to_restore_scan(self):
+        """页面重载许可到期必须把自愈资格交还重准入扫描（2026-11-13
+        「只能重启才恢复」第二例）：准入成功后 _restore_at 已 pop，页面
+        重载许可（发放时 _cancel_intent）是恢复的唯一载体；许可到期若
+        不重新排队 _restore_at，重准入扫描（for sid in self._restore_at）
+        永远看不到该店，intent 又已 desired=False——页面哪怕 10 分钟后
+        恢复也没人再去准入，店铺只能重启才能恢复。"""
+        h = Harness()
+        h.start()
+        self.assertEqual(h.adapter.runs["a"], 1)
+        # 死锁现场：页面重载许可已发放（intent 被取消 desired=False，
+        # runtime 已暂停），_restore_at 已被准入成功时清空，许可 deadline
+        # 即将到期，页面尚未恢复（inspect ready=False）。
+        h.adapter.ready["a"] = False
+        h.adapter.states["a"].update(enabled=False, ready=False,
+            phase="PAUSED", reason="EXPLICIT_PAUSE")
+        h.c._page_resumes["a"] = dict(
+            binding=h.c._binding("a"), owner=h.c._owner_signature("a"),
+            document="9", deadline=h.now + 120.0,
+            identity_timeout=False, identity_refreshed=False)
+        h.c._cancel_intent("a", "PAGE_RELOADING", phase="PREPARING")
+        h.c._restore_at.pop("a", None)
+        h.now += 130.0  # 许可 deadline（120s）到期
+        h.c.tick()
+        # 修复后：许可到期终止时必须重新排队自愈重试。
+        self.assertNotIn("a", h.c._page_resumes)
+        self.assertIn("a", h.c._restore_at)
+        self.assertAlmostEqual(h.c._restore_at["a"], h.now + 30.0)
+        # 页面恢复 ready：重准入扫描 30s 后自然准入。
+        h.adapter.ready["a"] = True
+        h.now += 30.0
+        h.c.tick()
+        for _ in range(4):
+            h.now += 2.0
+            h.c.tick()
+        self.assertGreater(h.adapter.runs.get("a", 0), 1)
+
     def test_same_shop_standby_cannot_steal_offline_desired_seat(self):
         h = Harness([record("a", "same", "first"), record("b", "same", "backup")])
         h.start()
