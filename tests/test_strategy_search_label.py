@@ -41,7 +41,7 @@ class StrategySearchLabelTests(unittest.TestCase):
         QTest.keyClicks(self.ui.search, 'abc')
         self.assertEqual(self.ui.search.text(), 'abc')
         self.assertIs(self.ui.search_label.buddy(), self.ui.search)
-        self.assertEqual(self.ui.search.accessibleName(), '搜索规则名称、关键词或回复内容')
+        self.assertEqual(self.ui.search.accessibleName(), '搜索策略名称、关键词或回复内容')
         for width in (500, 1100, 500):
             self.ui.resize(width, 700)
             QTest.qWait(30)

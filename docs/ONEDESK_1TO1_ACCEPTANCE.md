@@ -173,3 +173,25 @@
 - 商品绑定分页选择器（productstrategywindow 编辑对话框内的商品分页选择）：当前编辑表单以 goods_ids 文本承载。
 - 附加图片上传、闲鱼回复页（xianyureply）：原程序为平台限定功能，本项目未接入闲鱼平台。
 - 算力明细/邀请奖励的服务端逐条记录：结构已就位，数据待服务端接口。
+
+
+## 视觉与文字规范不一致清单（2026-11-13 审计，同轮修复）
+
+扫描方式：正则扫描 ui/*.py 全部内联 QSS 的 hex 色值（约 180 个独立色）/ font-size / border-radius。统一目标规范 = ui/theme.py TOKENS 唯一真源：blue #4265F5 / text #142235 / muted #66758A / subtle #9AA5B1 / border #D7E3F0 / mist #F3F7FC / mist_blue #E8F1FB / pending #B87916 / danger #9A6414 / hover 深蓝 #3D5BD6；字号层级 = 页标题 18 / 对话框标题 16 / 区块头 13 / 正文 13 / 辅助 12 / 微注 11；按钮 = 13px、圆角 8px、主蓝底白字 / 次白底描边、disabled 灰底 #F3F7FC + #9AA5B1 字；焦点环统一 #3D5BD6。
+
+| # | 位置 | 当前差异 | 统一后目标 | 状态 |
+|---|---|---|---|---|
+| 1 | reception_strategy_editor.py（规则编辑对话框 QSS 整块） | 主蓝 #346CFA/#245ECD、hover #064BD9、正文 #2B4B71/#23374E、边框 #CCD7E4/#D9E0E9/#EFF2F7/#E1E7EF、选中 #EAF1FF/#ECF2FF、容器底 #F2F6FC/#F7F9FC、副文本 #52647D、禁用灰 #8A96A6/#98A2B3/#F3F5F8/#E6EAF0、焦点环 #93B6FF | blue/#3D5BD6/#142235/#D7E3F0/#E8F1FB/#F3F7FC/#66758A/#9AA5B1 + disabled 目标规范 | 已修复 |
+| 2 | reception_strategy_overview.py | 文本 #27466B、边框 #CBD8E9、hover 底 #DFEBFA、焦点环 #315FCE | #142235/#D7E3F0/#E8F1FB/#3D5BD6 | 已修复 |
+| 3 | membership_login.py | 标题 17px #173353、提示 #6B7A90、链接 #2C87F2、错误 #D54343 | 16px/#142235/#66758A/#4265F5/#9A6414 | 已修复 |
+| 4 | membership_plans.py | 卡名 17px | 16px（对话框/卡标题层） | 已修复 |
+| 5 | Knowledge_ui.py / native_reception.py / reception_shop_manager.py | 焦点环/虚线笔 #315FCE（6 处两套焦点样式并存） | #3D5BD6 统一焦点环 | 已修复 |
+| 6 | reception_strategy_editor.py 输入框/列表/工具栏/卡片 | border-radius:4px ×4 | 8px（全站按钮/容器基准） | 已修复 |
+| 7 | reception_shop_setup.py | 散点浅蓝底 #E9F3FC/#E7F0FC/#EDF3FC/#C8D3E2/#A8C5FF/#F3F6FF/#8599F8/#F5F7FB/#F8FAFE | 映射表统一（见替换脚本） | 已修复 |
+| 8 | review_recovery_ui.py | 散点 #EFF7FF/#F7FAFF/#E5F1FF/#3F78E8 | #E8F1FB/#F3F7FC/#4265F5 | 已修复 |
+| 9 | reply_quality_ui.py | 紫色徽标 #6938EF/#D9CCFF | 保留（状态徽标语义色，非旧色板残留） | 保留 |
+| 10 | customer_workspace.py | profile 区 17px/750 字重体系 #123766/#102A72/#2164A8 等 | 保留（整页独立字号体系，同 knowledge_visual 14px 处理原则） | 保留 |
+| 11 | 语义红 #B42318/#F5222D/#D93025、语义绿 #3DBD7D/#7EE787 | 与 danger #9A6414 并存 | 保留（错误/成功状态色语义明确，#D93025 仅 1 处行删除按钮，不合并非语义棕） | 保留 |
+| 12 | native_reception.py #3B6CFF（文字头像/兜底胶囊）、theme.py 契约色（#2864E8/#E2EBFF/#A7C7EB 标题栏）、platform_brand 平台品牌色 | — | 保留（既有像素测试与视觉契约锁定） | 保留 |
+
+替换执行：temp/_unify_colors2.py（Python write_text utf-8，大小写不敏感，全 ui/*.py）；圆角 4px→8px 仅限 reception_strategy_editor.py 四处容器；17px→16px 仅限 membership_login/membership_plans（customer_workspace 17px/750 体系刻意保留）。

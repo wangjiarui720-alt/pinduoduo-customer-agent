@@ -166,14 +166,14 @@ _SECONDARY_ACTION_STYLE = """
                   border:1px solid #E9F2FD; border-radius:4px; color:#263A57; }
     QPushButton:hover { background:#DCEBFC; border-color:#DCEBFC; }
     QPushButton:pressed { background:#D0E2FA; border-color:#D0E2FA; }
-    QPushButton:focus { border:1px solid #315FCE; }
+    QPushButton:focus { border:1px solid #3D5BD6; }
     QPushButton:disabled { background:#F3F7FC; color:#9AA5B1; border-color:#D7E3F0; }
 """
 _ROW_ACTION_STYLE = """
     QPushButton { padding:0; border:1px solid transparent; border-radius:4px;
-                  background:transparent; color:#52647D; }
+                  background:transparent; color:#66758A; }
     QPushButton:hover { background:#E8F1FB; color:#2864E8; }
-    QPushButton:focus { border:1px solid #315FCE; }
+    QPushButton:focus { border:1px solid #3D5BD6; }
     QPushButton:disabled { background:transparent; color:#9AA5B1; border-color:transparent; }
 """
 _ROW_DELETE_ACTION_STYLE = """
@@ -406,10 +406,10 @@ class ReceptionShopManagerUI(QFrame):
         self._updating_table_layout = False
         self.setObjectName("原生店铺管理")
         self.setStyleSheet("""
-            QFrame#原生店铺管理 { background:#F7F9FC; color:#263A57; }
-            QTableWidget { background:white; alternate-background-color:#F9FBFF; border:1px solid #E1E7EF; border-radius:8px; gridline-color:#EDF0F6; selection-background-color:#E8F0FF; selection-color:#275BDD; }
-            QHeaderView::section { background:#F1F5FC; color:#52647D; border:0; border-bottom:1px solid #E1E7EF; padding:10px 4px; font-size:12px; font-weight:500; }
-            QTableWidget::item { padding:0; border:0; border-bottom:1px solid #EBEEF2; }
+            QFrame#原生店铺管理 { background:#F3F7FC; color:#263A57; }
+            QTableWidget { background:white; alternate-background-color:#F9FBFF; border:1px solid #D7E3F0; border-radius:8px; gridline-color:#EDF0F6; selection-background-color:#E8F0FF; selection-color:#275BDD; }
+            QHeaderView::section { background:#F1F5FC; color:#66758A; border:0; border-bottom:1px solid #D7E3F0; padding:10px 4px; font-size:12px; font-weight:500; }
+            QTableWidget::item { padding:0; border:0; border-bottom:1px solid #F3F7FC; }
         """)
         root = QVBoxLayout(self)
         from ui.reception_visual import apply_reception_palette
@@ -424,7 +424,7 @@ class ReceptionShopManagerUI(QFrame):
         self.filter_card = QFrame()
         self.filter_card.setObjectName("shop-manager-filter-card")
         self.filter_card.setStyleSheet("""
-            QFrame#shop-manager-filter-card {background:#F4F5F8; border-radius:8px;}
+            QFrame#shop-manager-filter-card {background:#F3F7FC; border-radius:8px;}
             QLabel {font-size:13px; color:#142235;}
             QLineEdit, QComboBox {font-size:13px; padding:0 8px;}
             QPushButton {font-size:13px; padding:0 12px;}
@@ -540,7 +540,7 @@ class ReceptionShopManagerUI(QFrame):
         self.table.horizontalHeader().setStyleSheet("""
             QHeaderView::section {
                 background-color: #EFF6FE;
-                color: #52647D;
+                color: #66758A;
                 padding: 8px 12px;
                 border: none;
                 border-bottom: 1px solid #E4ECFF;
@@ -1753,7 +1753,7 @@ class ReceptionShopManagerUI(QFrame):
         avatar = QLabel()
         avatar.setFixedSize(28, 28)
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        avatar.setStyleSheet("background:#F0F4FA; border-radius:14px;")
+        avatar.setStyleSheet("background:#F3F7FC; border-radius:14px;")
         avatar.setPixmap(self._platform_icons.get(session.get("platform"), QIcon()).pixmap(18, 18))
         avatar.setAccessibleName("平台头像：" + str(session.get("platform") or ""))
         header_row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -1779,7 +1779,7 @@ class ReceptionShopManagerUI(QFrame):
             number_row.addWidget(copy)
         status = _ElidingLabel('接待：状态待核验')
         status.setObjectName('wide-shop-reception-status')
-        status.setStyleSheet('font-size:12px;color:#52647D;')
+        status.setStyleSheet('font-size:12px;color:#66758A;')
         if local_id is not None:
             name_layout.addLayout(number_row)
         name_layout.addWidget(status)
@@ -2017,13 +2017,13 @@ class ReceptionShopManagerUI(QFrame):
         status = _ElidingLabel(f"接待：{state_text or '状态待核验'}")
         status.setObjectName('compact-shop-status')
         status.setToolTip(details)
-        status.setStyleSheet('font-size:12px; color:#52647D;')
+        status.setStyleSheet('font-size:12px; color:#66758A;')
         panel_layout.addWidget(status)
         account = _ElidingLabel(f"账号：{account_status}")
         account.setObjectName('compact-shop-account')
         account.setToolTip(details + '\n' + _LOGIN_STATUS_EXPLANATION)
         account.setAccessibleDescription(_LOGIN_STATUS_EXPLANATION)
-        account.setStyleSheet('font-size:12px; color:#52647D;')
+        account.setStyleSheet('font-size:12px; color:#66758A;')
         panel_layout.addWidget(account)
         toolbar = _HorizontalToolBar(panel)
         switches = toolbar.row

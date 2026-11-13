@@ -58,24 +58,24 @@ class ReceptionStrategyEditorUI(QFrame):
         self._verified_scopes = set()
         self._list_shop_scope = None
         self.setStyleSheet("""
-            QFrame#接待回复规则 { background:#F7F9FC; color:#23374E; }
-            QWidget#rule-editor-body { background:#FFFFFF; border-radius:4px; }
-            QWidget#strategy-toolbar { background:#F2F6FC; border-radius:4px; }
-            QLineEdit, QPlainTextEdit, QComboBox, QSpinBox { background:#FFFFFF; color:#23374E; border:1px solid #CCD7E4; border-radius:4px; padding:6px; }
-            QListWidget { background:#FFFFFF; border:1px solid #E1E7EF; border-radius:4px; outline:none; }
-            QListWidget::item { padding:12px 10px; border-bottom:1px solid #EFF2F7; }
-            QListWidget::item:selected { background:#EAF1FF; color:#245ECD; }
-            QPushButton { background:#FFFFFF; color:#2B4B71; border:1px solid #CCD7E4; border-radius:8px; min-height:30px; padding:0 12px; }
-            QPushButton:hover { background:#ECF2FF; border-color:#8EACED; }
-            QPushButton:disabled { color:#98A2B3; background:#F3F5F8; }
+            QFrame#接待回复规则 { background:#F3F7FC; color:#142235; }
+            QWidget#rule-editor-body { background:#FFFFFF; border-radius: 8px; }
+            QWidget#strategy-toolbar { background:#F3F7FC; border-radius: 8px; }
+            QLineEdit, QPlainTextEdit, QComboBox, QSpinBox { background:#FFFFFF; color:#142235; border:1px solid #D7E3F0; border-radius: 8px; padding:6px; }
+            QListWidget { background:#FFFFFF; border:1px solid #D7E3F0; border-radius: 8px; outline:none; }
+            QListWidget::item { padding:12px 10px; border-bottom:1px solid #D7E3F0; }
+            QListWidget::item:selected { background:#E8F1FB; color:#4265F5; }
+            QPushButton { background:#FFFFFF; color:#142235; border:1px solid #D7E3F0; border-radius:8px; min-height:30px; padding:0 12px; }
+            QPushButton:hover { background:#E8F1FB; border-color:#D7E3F0; }
+            QPushButton:disabled { color:#9AA5B1; background:#F3F7FC; }
             QPushButton#new-reception-rule { background:#0757F8; color:white; border:1px solid #0757F8; }
-            QPushButton#new-reception-rule:hover { background:#064BD9; border-color:#064BD9; }
-            QPushButton#new-reception-rule:focus { border:2px solid #93B6FF; }
-            QPushButton#new-reception-rule:disabled { background:#E6EAF0; border:1px solid #D9E0E9; color:#66758A; }
-            QPushButton#save-reception-rule { background:#346CFA; color:white; border-color:#346CFA; }
-            QPushButton#save-reception-rule:hover { background:#245BE2; }
-            QPushButton#save-reception-rule:disabled { background:#E6EAF0; border-color:#D9E0E9; color:#8A96A6; }
-            QLabel#rule-status { color:#52647D; }
+            QPushButton#new-reception-rule:hover { background:#3D5BD6; border-color:#3D5BD6; }
+            QPushButton#new-reception-rule:focus { border:2px solid #3D5BD6; }
+            QPushButton#new-reception-rule:disabled { background:#E6EAF0; border:1px solid #D7E3F0; color:#66758A; }
+            QPushButton#save-reception-rule { background:#4265F5; color:white; border-color:#4265F5; }
+            QPushButton#save-reception-rule:hover { background:#3D5BD6; }
+            QPushButton#save-reception-rule:disabled { background:#E6EAF0; border-color:#D7E3F0; color:#9AA5B1; }
+            QLabel#rule-status { color:#66758A; }
         """)
         root = QVBoxLayout(self)
         font = QFont(self.font())
@@ -105,8 +105,8 @@ class ReceptionStrategyEditorUI(QFrame):
         self.details_button.toggled.connect(lambda opened: self.details_button.setArrowType(
             Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow))
         self.search = QLineEdit()
-        self.search.setPlaceholderText("搜索规则名称、关键词或回复内容")
-        self.search.setAccessibleName("搜索规则名称、关键词或回复内容")
+        self.search.setPlaceholderText("搜索策略名称、关键词或回复内容")
+        self.search.setAccessibleName("搜索策略名称、关键词或回复内容")
         search_group = QWidget()
         search_layout = QHBoxLayout(search_group)
         search_layout.setContentsMargins(0, 0, 0, 0)
@@ -166,7 +166,7 @@ class ReceptionStrategyEditorUI(QFrame):
         root.addWidget(self.toolbar)
         self.template_warning = QLabel("模板写入结果待核验，所选文件可能不完整；请先检查文件。当前页面暂不重复写入。")
         self.template_warning.setWordWrap(True)
-        self.template_warning.setStyleSheet("color:#A34809;")
+        self.template_warning.setStyleSheet("color:#B87916;")
         self.template_warning.hide()
         root.addWidget(self.template_warning)
         context = QHBoxLayout()
@@ -435,7 +435,7 @@ class ReceptionStrategyEditorUI(QFrame):
             self.new_rule()
         else:
             self._load_selected(self.rule_list.currentItem())
-        self.status.setText((f"已读取 {len(self._rules)} 条本地规则。" if self._rules else "尚无规则。点击新增规则，填写后保存；新规则默认关闭。")
+        self.status.setText((f"已读取 {len(self._rules)} 条本地策略。" if self._rules else "尚无策略。点击新增策略，填写后保存；新策略默认关闭。")
                             + ("当前未保存草稿仍保留，尚未生效。" if self._current_id in self._drafts else ""))
         return True
 
@@ -877,7 +877,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self._scope_changed()
         if not self._read_error:
             self.status.setText("已恢复未保存的新规则草稿，请保存后生效。" if None in self._drafts
-                                else "正在新增规则；默认停用，保存后才会写入本地。")
+                                else "正在新增策略；默认停用，保存后才会写入本地。")
 
     def _selected_rule(self):
         return next((rule for rule in self._rules if rule["id"] == self._current_id), None)

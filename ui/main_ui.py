@@ -216,7 +216,7 @@ class VutideTitleBar(FluentTitleBar):
                 color: #245ACE;
             }
             QPushButton:disabled {
-                color: #98A2B3;
+                color: #9AA5B1;
                 background-color: transparent;
             }
             QPushButton[shellActive="true"] {
@@ -324,7 +324,7 @@ class VutideTitleBar(FluentTitleBar):
         self._version_label = version_label
         version_label.setObjectName("shell-version-label")
         version_label.setStyleSheet(
-            "color: #98A2B3; font-size: 10px; background: transparent;")
+            "color: #9AA5B1; font-size: 10px; background: transparent;")
         identity_layout = QVBoxLayout()
         identity_layout.setContentsMargins(0, 0, 0, 0)
         identity_layout.setSpacing(2)
@@ -356,7 +356,7 @@ class VutideTitleBar(FluentTitleBar):
         self.setStyleSheet("""
             VutideTitleBar#main-shell-titlebar { background: #FFFFFF; border-bottom: 1px solid #E2E7EF; }
             QWidget#main-shell-brand { background: transparent; }
-            QWidget#main-shell-brand QLabel { color: #173353; background: transparent; }
+            QWidget#main-shell-brand QLabel { color: #142235; background: transparent; }
             QWidget#main-shell-user { background: transparent; }
         """)
 
@@ -940,7 +940,7 @@ class MainWindow(FluentWindow):
         self.setStyleSheet(self.styleSheet() + """
             QMessageBox { background-color: #FFFFFF; color: #1B2938; }
             QMessageBox QLabel { color: #1B2938; background: transparent; }
-            QMessageBox QPushButton { background: #2C87F2; color: white; border: none; padding: 6px 16px; border-radius: 4px; min-width: 60px; }
+            QMessageBox QPushButton { background: #4265F5; color: white; border: none; padding: 6px 16px; border-radius: 4px; min-width: 60px; }
             QMessageBox QPushButton:hover { background: #1A75E0; }
         """)
         # Fluent's window/theme setup may replace the title-bar stylesheet.
@@ -1333,7 +1333,7 @@ class MainWindow(FluentWindow):
         rail = QFrame(self)
         rail.setObjectName("settings-shell-navigation")
         rail.setFixedWidth(200)
-        rail.setStyleSheet("QFrame#settings-shell-navigation {background:#F4F7FC;border-right:1px solid #E1E7EF;}")
+        rail.setStyleSheet("QFrame#settings-shell-navigation {background:#F4F7FC;border-right:1px solid #D7E3F0;}")
         layout = QVBoxLayout(rail)
         layout.setContentsMargins(12, 20, 12, 14)
         layout.setSpacing(6)
@@ -1368,7 +1368,7 @@ class MainWindow(FluentWindow):
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             shell_group.addButton(button, index)
             button.setStyleSheet("""QPushButton#settings-shell-section {text-align:left;padding:0 12px;
-                color:#52647D;background:transparent;border:1px solid transparent;border-radius:4px;}
+                color:#66758A;background:transparent;border:1px solid transparent;border-radius:4px;}
                 QPushButton#settings-shell-section:hover {background:#EDF3FF;}
                 QPushButton#settings-shell-section:checked {color:#205BFF;background:#E7F0FF;}
                 QPushButton#settings-shell-section:focus {border:1px solid #205BFF;}""")

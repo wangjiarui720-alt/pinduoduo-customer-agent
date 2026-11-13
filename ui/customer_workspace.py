@@ -285,7 +285,7 @@ class CustomerWorkspaceUI(QFrame):
             QFrame#order-card { background: rgba(255,255,255,0.38); border: 1px solid rgba(255,255,255,0.76); border-radius: 9px; }
             QSplitter::handle { background: #D6E7F8; width: 6px; margin: 14px 0; border-radius: 3px; }
             QSplitter::handle:hover { background: #E4B15A; }
-            QPushButton { min-height: 30px; border-radius: 8px; padding: 0 12px; color: #455468; background: #F7F9FC; border: 1px solid #DCE3ED; }
+            QPushButton { min-height: 30px; border-radius: 8px; padding: 0 12px; color: #455468; background: #F3F7FC; border: 1px solid #DCE3ED; }
             QPushButton:hover { background: #FFF4DF; border-color: #E8B45D; color: #7A4707; }
             QPushButton:disabled { color: #AAB4C1; background: #F3F7FC; border-color: #E7EBF0; }
             QLabel#muted { color: #667085; }

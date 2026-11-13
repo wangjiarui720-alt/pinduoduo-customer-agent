@@ -13,7 +13,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget,
 
 _STATUS_COLORS = {
     "paid": ("已支付", "#13835A"),
-    "pending": ("待支付", "#B25E02"),
+    "pending": ("待支付", "#B87916"),
     "cancelled": ("已取消", "#8A94A6"),
     "refunded": ("已退款", "#B42318"),
 }

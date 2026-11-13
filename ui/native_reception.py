@@ -721,7 +721,7 @@ class _SessionFilterTabs(QTabBar):
                 # The stylesheet-selected underline conveys selection, not
                 # keyboard focus. Keep a separate focus outline above it.
                 painter.save()
-                painter.setPen(QPen(QColor("#315FCE"), 1, Qt.PenStyle.DotLine))
+                painter.setPen(QPen(QColor("#3D5BD6"), 1, Qt.PenStyle.DotLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(option.rect.adjusted(3, 2, -3, -4))
                 painter.restore()
@@ -1112,8 +1112,8 @@ class NativeReceptionUI(QFrame):
         self.reception_status_summary = QFrame(self.shop_sidebar_list)
         self.reception_status_summary.setObjectName("receptionVisibleStatus")
         self.reception_status_summary.setStyleSheet(
-            "QFrame#receptionVisibleStatus {background:#F2F6FC; border:1px solid #E3EBF6; border-radius:5px;}"
-            "QLabel {color:#52647D; font-size:12px;}"
+            "QFrame#receptionVisibleStatus {background:#F3F7FC; border:1px solid #E3EBF6; border-radius:5px;}"
+            "QLabel {color:#66758A; font-size:12px;}"
             "QToolButton {color:#263A57; border:0; background:transparent; text-align:left; font-size:12px;}"
         )
         summary_layout = QVBoxLayout(self.reception_status_summary)
@@ -1143,7 +1143,7 @@ class NativeReceptionUI(QFrame):
         self.reception_press_warning.setWordWrap(True)
         self.reception_press_warning.setMinimumWidth(0)
         self.reception_press_warning.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        self.reception_press_warning.setStyleSheet("color:#A34809; font-size:12px;")
+        self.reception_press_warning.setStyleSheet("color:#B87916; font-size:12px;")
         self.reception_press_warning.hide()
         self.reception_warning_scroll = QScrollArea(self.reception_status_summary)
         self.reception_warning_scroll.setWidgetResizable(True)
@@ -1166,12 +1166,12 @@ class NativeReceptionUI(QFrame):
         self._reception_result_warnings = {}
         self.reception_scope_warning = QLabel("", self.reception_status_summary)
         self.reception_scope_warning.setWordWrap(True)
-        self.reception_scope_warning.setStyleSheet("color:#A34809; font-size:12px;")
+        self.reception_scope_warning.setStyleSheet("color:#B87916; font-size:12px;")
         self.reception_scope_warning.hide()
         summary_layout.addWidget(self.reception_scope_warning)
         self.shop_action_warning = QLabel("", self.reception_status_summary)
         self.shop_action_warning.setWordWrap(True)
-        self.shop_action_warning.setStyleSheet("color:#A34809; font-size:12px;")
+        self.shop_action_warning.setStyleSheet("color:#B87916; font-size:12px;")
         self.shop_action_warning.hide()
         summary_layout.addWidget(self.shop_action_warning)
         self.reception_status_scroll = _ReceptionStatusScrollArea(self.reception_status_summary)
@@ -1363,7 +1363,7 @@ class NativeReceptionUI(QFrame):
         self.pilot_notice = QLabel("抖音试运行：可能重投旧消息或重复回复；历史待回复和拼多多未开放。", shops)
         self.pilot_notice.setObjectName("receptionPilotNotice")
         self.pilot_notice.setWordWrap(True)
-        self.pilot_notice.setStyleSheet("color:#A34809;background:#FFF2E4;border-radius:4px;padding:5px;")
+        self.pilot_notice.setStyleSheet("color:#B87916;background:#FFF2E4;border-radius:4px;padding:5px;")
         self.pilot_notice.hide()
         # 试运行开关与提示并入店铺工具菜单，侧栏底部保持留白。
         tools_layout.addWidget(self.pilot_button)
@@ -6915,7 +6915,7 @@ class NativeReceptionUI(QFrame):
         subtitle = QLabel("选择平台类型", panel)
         subtitle.setObjectName("addShopSidebarSubtitle")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle.setStyleSheet("font-size:13px;color:#52647D;")
+        subtitle.setStyleSheet("font-size:13px;color:#66758A;")
         layout.addWidget(subtitle)
         self.add_shop_sidebar_note = QLineEdit(panel)
         self.add_shop_sidebar_note.setAccessibleName("新店铺备注，可留空")
@@ -6939,7 +6939,7 @@ class NativeReceptionUI(QFrame):
         layout.addWidget(scroll, 1)
         self.add_shop_sidebar_status = QLabel("选择平台后请求打开官方接待页，登录由平台完成。", panel)
         self.add_shop_sidebar_status.setWordWrap(True)
-        self.add_shop_sidebar_status.setStyleSheet("color:#52647D;font-size:12px;")
+        self.add_shop_sidebar_status.setStyleSheet("color:#66758A;font-size:12px;")
         layout.addWidget(self.add_shop_sidebar_status)
         self.add_shop_sidebar = panel
         self._add_shop_sidebar_busy = False

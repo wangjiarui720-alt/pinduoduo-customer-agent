@@ -222,7 +222,7 @@ class ProductActionIconButton(PushButton):
         self.setStyleSheet('''
             QPushButton { background:transparent; border:1px solid transparent; border-radius:4px; padding:0; }
             QPushButton:hover { background:#ECF4FF; }
-            QPushButton:focus { border:1px solid #315FCE; }
+            QPushButton:focus { border:1px solid #3D5BD6; }
             QPushButton:disabled { background:transparent; }
         ''')
 
@@ -2150,7 +2150,7 @@ class KnowledgeUI(QWidget):
                 'learned' if bool((product.extracted_content or '').strip()) else 'pending')
             status_text, status_fg, status_bg = {
                 'learned': ("已学习", "#13835A", "#E7F7EF"),
-                'learning': ("学习中", "#155EEF", "#EAF1FF"),
+                'learning': ("学习中", "#155EEF", "#E8F1FB"),
                 'failed': ("学习失败", "#B42318", "#FEECEB"),
             }.get(status, ("未学习", "#66758A", "#F2F4F7"))
             item = QTableWidgetItem(status_text)

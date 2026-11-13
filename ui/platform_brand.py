@@ -16,7 +16,7 @@ def pinduoduo_logo(parent=None):
     label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     label.setToolTip("拼多多")
     label.setStyleSheet(
-        "QLabel#pinduoduo-logo { background: #FFFFFF; border: 1px solid #E1E7EF; "
+        "QLabel#pinduoduo-logo { background: #FFFFFF; border: 1px solid #D7E3F0; "
         "border-radius: 7px; padding: 2px; color: #E02D36; font-weight: 700; }"
     )
     asset = Path(__file__).resolve().parents[1] / "icon" / "PddWorkbench.ico"

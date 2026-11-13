@@ -33,11 +33,11 @@ class ReviewRecoveryUI(QFrame):
         super().__init__(parent)
         self.setObjectName("评价恢复任务")
         self.setStyleSheet("""
-        QFrame#评价恢复任务 { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #EFF7FF,stop:0.55 #F7FAFF,stop:1 #EEF2FF); }
+        QFrame#评价恢复任务 { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #F3F7FC,stop:0.55 #F3F7FC,stop:1 #EEF2FF); }
         QFrame#task-panel { background:rgba(255,255,255,0.92); border:1px solid #D7E3F0; border-radius:15px; }
         QListWidget { border:0; background:transparent; }
         QListWidget::item { padding:10px; border-radius:8px; }
-        QListWidget::item:selected { background:#E5F1FF; color:#174D91; border-left:3px solid #3F78E8; }
+        QListWidget::item:selected { background:#E8F1FB; color:#174D91; border-left:3px solid #4265F5; }
         QTextEdit,QLineEdit { border:1px solid #D7E3F0; border-radius:9px; padding:8px; background:rgba(255,255,255,0.94); }
         """)
         root = QVBoxLayout(self); root.setContentsMargins(24,20,24,20); root.setSpacing(14)

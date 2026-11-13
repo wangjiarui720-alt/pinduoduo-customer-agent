@@ -124,7 +124,7 @@ class ShopReplyStrategyDialog(QDialog):
 
         footer = QLabel(FOOTER_NOTE)
         footer.setWordWrap(True)
-        footer.setStyleSheet("font-size:11px;color:#B25E02;border:none;")
+        footer.setStyleSheet("font-size:11px;color:#B87916;border:none;")
         layout.addWidget(footer)
 
         buttons = QHBoxLayout()

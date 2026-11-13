@@ -58,7 +58,7 @@ class _StrategyCheckBox(CheckBox):
     """Keep the existing Fluent interaction while lightening the idle outline."""
     def _borderColor(self):
         if self.isEnabled() and not self.isChecked() and not self.isHover and not self.isPressed:
-            return QColor('#CBD8E9')
+            return QColor('#D7E3F0')
         return super()._borderColor()
 
     def paintEvent(self, event):
@@ -66,7 +66,7 @@ class _StrategyCheckBox(CheckBox):
         if self.hasFocus() or getattr(self, '_table_current_focus', False):
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(QPen(QColor('#315FCE'), 1, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor('#3D5BD6'), 1, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 3, 3)
 
@@ -391,7 +391,7 @@ class ReceptionStrategyOverview(QWidget):
         ''')
         self.table.cellDoubleClicked.connect(self._edit_row)
         layout.addWidget(self.table, 1)
-        self.empty = QLabel('暂无可显示的策略，可调整筛选条件或新增规则。')
+        self.empty = QLabel('暂无可显示的策略，可调整筛选条件或新增策略。')
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setStyleSheet('color:#66758A;')
         layout.addWidget(self.empty)
@@ -441,7 +441,7 @@ class ReceptionStrategyOverview(QWidget):
         table._generation = generation
         blocker = QSignalBlocker(table)
         self.table.setRowCount(len(rules))
-        self.empty.setText('暂无可显示的策略，可调整筛选条件或新增规则。')
+        self.empty.setText('暂无可显示的策略，可调整筛选条件或新增策略。')
         self.empty.setVisible(not rules)
         for row, rule in enumerate(rules):
             rule_id = rule['id']
@@ -521,11 +521,11 @@ class ReceptionStrategyOverview(QWidget):
             edit._strategy_focus_scope = (row, rule_id, generation)
             edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
             edit.installEventFilter(self.table)
-            edit.setStyleSheet('''QPushButton {color:#27466B;background:#EAF3FF;
+            edit.setStyleSheet('''QPushButton {color:#142235;background:#EAF3FF;
                                                border:1px solid transparent;border-radius:4px;padding:0 6px;}
-                                   QPushButton:hover {background:#DFEBFA;}
-                                   QPushButton:focus {border:1px solid #315FCE;}
-                                   QPushButton:disabled {color:#9AA6B4;background:#F3F5F8;border-color:transparent;}''')
+                                   QPushButton:hover {background:#E8F1FB;}
+                                   QPushButton:focus {border:1px solid #3D5BD6;}
+                                   QPushButton:disabled {color:#9AA6B4;background:#F3F7FC;border-color:transparent;}''')
             edit.clicked.connect(lambda _checked=False, rid=rule_id, r=row, gen=generation:
                                  self._emit_current(self.edit_requested, r, rid, gen))
             delete = QPushButton('删除')
@@ -539,7 +539,7 @@ class ReceptionStrategyOverview(QWidget):
                                                  border:1px solid transparent;border-radius:4px;padding:0 6px;}
                                      QPushButton:hover {background:#FFE7E7;}
                                      QPushButton:focus {border:1px solid #B42318;}
-                                     QPushButton:disabled {color:#9AA6B4;background:#F3F5F8;border-color:transparent;}''')
+                                     QPushButton:disabled {color:#9AA6B4;background:#F3F7FC;border-color:transparent;}''')
             delete.clicked.connect(lambda _checked=False, rid=rule_id, r=row, gen=generation:
                                    self._emit_current(self.delete_requested, r, rid, gen))
             action_layout.addWidget(edit)

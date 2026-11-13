@@ -51,12 +51,12 @@ class MembershipLoginDialog(QDialog):
         layout.setSpacing(10)
 
         self.title_label = QLabel("登录会员账户")
-        self.title_label.setStyleSheet("font-size: 17px; font-weight: 600; color: #173353;")
+        self.title_label.setStyleSheet("font-size: 16px; font-weight: 600; color: #142235;")
         layout.addWidget(self.title_label)
 
         self.hint_label = QLabel("登录后按套餐额度自动接待；跳过则以本地模式运行（不限制额度）。")
         self.hint_label.setWordWrap(True)
-        self.hint_label.setStyleSheet("font-size: 12px; color: #6B7A90;")
+        self.hint_label.setStyleSheet("font-size: 12px; color: #66758A;")
         layout.addWidget(self.hint_label)
 
         # OneDesk 1:1（loginstyles PhoneTab/AccountTab）：验证码登录 / 账号登录
@@ -92,7 +92,7 @@ class MembershipLoginDialog(QDialog):
         layout.addWidget(self.password_edit)
 
         self.message_label = QLabel("")
-        self.message_label.setStyleSheet("font-size: 12px; color: #D54343;")
+        self.message_label.setStyleSheet("font-size: 12px; color: #9A6414;")
         self.message_label.setWordWrap(True)
         layout.addWidget(self.message_label)
 
@@ -107,7 +107,7 @@ class MembershipLoginDialog(QDialog):
         # 服务端就绪前提示联系客服）。
         self.support_label = PushButton("遇到问题？获取登录支持", self)
         self.support_label.setStyleSheet(
-            "font-size: 12px; color: #2C87F2; border: none; background: transparent;")
+            "font-size: 12px; color: #4265F5; border: none; background: transparent;")
         self.support_label.clicked.connect(self._show_support)
         layout.addWidget(self.support_label)
 

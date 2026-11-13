@@ -102,8 +102,8 @@ class _SetupFinishPage(QWidget):
             # Published builds may not include the optional reference image.
             # Draw a quiet local equivalent; it contains no shop data.
             width, height = self.width(), self.height()
-            painter.fillRect(self.rect(), QColor('#F8FAFE'))
-            painter.setPen(QPen(QColor('#E9F3FC'), max(4.0, min(12.0, width * 0.012)),
+            painter.fillRect(self.rect(), QColor('#F3F7FC'))
+            painter.setPen(QPen(QColor('#F3F7FC'), max(4.0, min(12.0, width * 0.012)),
                                 Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             center_x, center_y = width * 0.13, height * 0.93
             unit = float(min(width, height))
@@ -112,7 +112,7 @@ class _SetupFinishPage(QWidget):
                 painter.drawArc(QRectF(center_x - diameter / 2, center_y - diameter / 2,
                                        diameter, diameter), 0, 155 * 16)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor('#E7F0FC'))
+            painter.setBrush(QColor('#F3F7FC'))
             for x, y, radius in ((0.08, 0.78, 0.04), (0.73, 0.31, 0.055), (0.93, 0.70, 0.035)):
                 r = unit * radius
                 painter.drawEllipse(QRectF(width * x - r, height * y - r, 2 * r, 2 * r))
@@ -146,7 +146,7 @@ class _SetupStepButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         active = self.index <= self.progress
-        blue, muted = QColor('#4265F5'), QColor('#C8D3E2')
+        blue, muted = QColor('#4265F5'), QColor('#D7E3F0')
         center_x, center_y = self.width() / 2, 22.0
         painter.setPen(QPen(blue if self.index <= self.progress else muted, 1.5))
         if self.index > 0:
@@ -161,7 +161,7 @@ class _SetupStepButton(QPushButton):
         painter.drawEllipse(QRectF(center_x - 15, center_y - 15, 30, 30))
         font = QFont(self.font()); font.setPixelSize(14); font.setBold(self.index == self.progress)
         painter.setFont(font)
-        painter.setPen(QColor('#FFFFFF') if active else QColor('#52647D'))
+        painter.setPen(QColor('#FFFFFF') if active else QColor('#66758A'))
         painter.drawText(QRectF(center_x - 15, center_y - 15, 30, 30), Qt.AlignmentFlag.AlignCenter, str(self.index + 1))
         font.setPixelSize(13); painter.setFont(font)
         painter.setPen(blue if self.index == self.progress else QColor('#142235'))
@@ -260,7 +260,7 @@ class ReceptionShopSetupDialog(QDialog):
         apply_reception_palette(self)
         self.setStyleSheet(self.styleSheet() + """
             QDialog#shopSetupWizard {background:#F3F7FC;color:#142235;}
-            QFrame#setup-heading-bar {background:#EDF3FC;border:0;border-radius:4px;}
+            QFrame#setup-heading-bar {background:#F3F7FC;border:0;border-radius:4px;}
             QScrollArea#setup-step-scroll, QScrollArea#setup-footer-scroll,
             QWidget#setup-step-content, QWidget#setup-footer-content {background:transparent;border:0;}
             QLabel {color:#142235;font-size:14px;background:transparent;}
@@ -270,7 +270,7 @@ class ReceptionShopSetupDialog(QDialog):
             QPushButton:checked {background:#D6E7F8;color:#3D5BD6;border-color:#4265F5;}
             QPushButton#setup-save {background:#4265F5;color:#FFFFFF;border:1px solid #4265F5;}
             QPushButton#setup-save:hover {background:#3D5BD6;}
-            QPushButton#setup-save:focus {border:2px solid #A8C5FF;}
+            QPushButton#setup-save:focus {border:2px solid #4265F5;}
             QPushButton#setup-save:disabled {background:#D7E3F0;color:#66758A;border-color:#D7E3F0;}
             QFrame#setup-summary-card {background:#F3F7FC;border:1px solid #D7E3F0;border-radius:6px;}
             QPlainTextEdit#setup-summary-text {background:#F3F7FC;border:none;color:#142235;}
@@ -537,7 +537,7 @@ class ReceptionShopSetupDialog(QDialog):
             button.setAccessibleName(style + "，" + _STYLE_SAMPLES[style][0])
             button.setStyleSheet("""
                 QPushButton {background:#FFFFFF;border:1px solid #DCE4EF;border-radius:8px;padding:0;}
-                QPushButton:hover {background:#F3F6FF;border-color:#8599F8;}
+                QPushButton:hover {background:#F3F6FF;border-color:#4265F5;}
                 QPushButton:checked {background:#EAF0FF;border:2px solid #4265F5;}
                 QPushButton:focus {border:2px solid #3D5BD6;}
             """)
@@ -595,7 +595,7 @@ class ReceptionShopSetupDialog(QDialog):
         self.style_preview = QFrame()
         self.style_preview.setObjectName("stylePreview")
         self.style_preview.setMaximumWidth(480)
-        self.style_preview.setStyleSheet("QFrame#stylePreview {background:#F5F7FB;border:1px solid #DCE4EF;border-radius:8px;}")
+        self.style_preview.setStyleSheet("QFrame#stylePreview {background:#F3F7FC;border:1px solid #DCE4EF;border-radius:8px;}")
         preview = QVBoxLayout(self.style_preview)
         preview.setContentsMargins(12, 8, 12, 14)
         preview.setSpacing(12)

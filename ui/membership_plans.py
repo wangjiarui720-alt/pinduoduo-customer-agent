@@ -111,7 +111,7 @@ class _PlanCard(CardWidget):
 
         top = QHBoxLayout()
         name_label = SubtitleLabel(name)
-        name_label.setStyleSheet("font-size:17px;")
+        name_label.setStyleSheet("font-size:16px;")
         top.addWidget(name_label)
         top.addStretch(1)
         if recommended:
@@ -165,7 +165,7 @@ class _CustomQuotaCard(CardWidget):
         layout.setSpacing(8)
 
         name_label = SubtitleLabel("自定义额度")
-        name_label.setStyleSheet("font-size:17px;")
+        name_label.setStyleSheet("font-size:16px;")
         layout.addWidget(name_label)
         self._price_label = QLabel("¥%d /万次" % CUSTOM_UNIT_PRICE)
         self._price_label.setStyleSheet("QLabel { color:#4265F5; font-size:22px; font-weight:800; }")

@@ -104,7 +104,7 @@ NavigationInterface NavigationPanel {{
 }}
 NavigationInterface NavigationTreeWidget {{ background: transparent; }}
 NavigationInterface NavigationTreeWidget::item {{
-    color: #52647D; border-radius: 5px; margin: 3px 6px; padding: 8px 6px;
+    color: #66758A; border-radius: 5px; margin: 3px 6px; padding: 8px 6px;
 }}
 NavigationInterface NavigationTreeWidget::item:hover {{
     background: #E6EDFC; color: #2864E8;
@@ -122,7 +122,7 @@ QMessageBox {{
 }}
 QMessageBox QLabel {{ color: #1B2938; background: transparent; }}
 QMessageBox QPushButton {{
-    background: #2C87F2; color: white; border: none;
+    background: #4265F5; color: white; border: none;
     padding: 6px 16px; border-radius: 4px; min-width: 60px;
 }}
 QMessageBox QPushButton:hover {{ background: #1A75E0; }}
