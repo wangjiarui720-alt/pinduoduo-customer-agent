@@ -14,6 +14,25 @@ def active_subscription(con: sqlite3.Connection, user_id: int) -> sqlite3.Row | 
         " ORDER BY s.expires_at DESC LIMIT 1", (user_id, now)).fetchone()
 
 
+def _pack_daily_bonus(con: sqlite3.Connection, user_id: int) -> int:
+    """已支付自定义额度包的日摊提叠加（orders 表即额度包账本）。
+
+    购买 N 万次回复 = 30 天内每日 +N万/30 次（总量≈N 万次）；包过期后
+    未用完的部分不再有效，与订阅时长语义一致。无有效订阅时不叠加。
+    """
+    now = time.time()
+    window_start = now - db.CUSTOM_DURATION_DAYS * 86400
+    row = con.execute(
+        "SELECT COALESCE(SUM(quota_units),0) AS units FROM orders"
+        " WHERE user_id=? AND kind='custom_quota' AND status='paid'"
+        " AND paid_at >= ? AND paid_at <= ?",
+        (user_id, window_start, now)).fetchone()
+    total_wan = int(row["units"])
+    if total_wan <= 0:
+        return 0
+    return max(1, round(total_wan * 10000 / db.CUSTOM_DURATION_DAYS))
+
+
 def quota_snapshot(con: sqlite3.Connection, user_id: int) -> dict:
     sub = active_subscription(con, user_id)
     if sub is None:
@@ -24,7 +43,7 @@ def quota_snapshot(con: sqlite3.Connection, user_id: int) -> dict:
         "SELECT COALESCE(SUM(ai_replies_used),0) AS used FROM usage_daily WHERE user_id=? AND date=?",
         (user_id, db.today())).fetchone()
     used = int(row["used"])
-    limit = int(sub["daily_reply_limit"])
+    limit = int(sub["daily_reply_limit"]) + _pack_daily_bonus(con, user_id)
     return {"plan": sub["plan_name"], "daily_limit": limit, "shop_limit": int(sub["shop_limit"]),
             "used_today": used, "exhausted": used >= limit, "expired": False,
             "expires_at": sub["expires_at"]}

@@ -122,6 +122,71 @@ class MembershipServerTests(unittest.TestCase):
         r = self.client.get("/api/quota", headers=self._auth("not-a-token"))
         self.assertEqual(r.status_code, 401)
 
+    def test_plan_order_full_flow(self):
+        """套餐订单：创建（服务端价目）→ 列表 → 支付生效 → 额度快照升级。"""
+        token = self._register()
+        headers = self._auth(token)
+        r = self.client.post("/api/orders",
+                             json={"kind": "plan", "plan": "pro"}, headers=headers)
+        self.assertEqual(r.status_code, 200)
+        order = r.json()
+        self.assertEqual(order["item"], "专业版")
+        self.assertEqual(order["price"], "¥1699")   # 服务端价目，50% 价
+        self.assertEqual(order["status"], "pending")
+        # 客户端报价不可信：kind=plan 不接受任意 price 字段
+        # 支付前额度不变（仍试用版）
+        self.assertEqual(self.client.get("/api/quota", headers=headers).json()["plan"], "试用版")
+        # 错误 admin key 不能确认支付
+        r = self.client.post("/api/orders/%d/confirm_pay" % order["id"],
+                             headers={**headers, "X-Admin-Key": "bad"})
+        self.assertEqual(r.status_code, 401)
+        # 确认支付 → 订单 paid → 订阅生效（专业版 50% 价目）
+        r = self.client.post("/api/orders/%d/confirm_pay" % order["id"],
+                             headers={**headers, "X-Admin-Key": "dev-admin-key"})
+        self.assertEqual(r.status_code, 200)
+        data = self.client.get("/api/quota", headers=headers).json()
+        self.assertEqual(data["plan"], "专业版")
+        self.assertEqual(data["daily_limit"], 685)
+        self.assertEqual(data["shop_limit"], 99)
+        # 订单列表可见且状态 paid；重复确认幂等
+        orders = self.client.get("/api/orders", headers=headers).json()["orders"]
+        self.assertEqual(orders[0]["status"], "paid")
+        r = self.client.post("/api/orders/%d/confirm_pay" % order["id"],
+                             headers={**headers, "X-Admin-Key": "dev-admin-key"})
+        self.assertTrue(r.json()["already_paid"])
+
+    def test_custom_quota_order_flow(self):
+        """自定义额度订单：金额 = 万次 × 50；支付后按 30 天摊日限额。"""
+        token = self._register()
+        headers = self._auth(token)
+        r = self.client.post("/api/orders",
+                             json={"kind": "custom_quota", "units_wan": 3}, headers=headers)
+        self.assertEqual(r.status_code, 200)
+        order = r.json()
+        self.assertEqual(order["item"], "自定义额度 3 万次回复")
+        self.assertEqual(order["price"], "¥150")
+        # 非法数量拒绝
+        r = self.client.post("/api/orders",
+                             json={"kind": "custom_quota", "units_wan": 0}, headers=headers)
+        self.assertEqual(r.status_code, 422)
+        r = self.client.post("/api/orders",
+                             json={"kind": "custom_quota", "units_wan": 2000}, headers=headers)
+        self.assertEqual(r.status_code, 422)
+        # 支付生效：不替换订阅，额度包在订阅上限上叠加（3 万次/30 天 = +1000/日）
+        r = self.client.post("/api/orders/%d/confirm_pay" % order["id"],
+                             headers={**headers, "X-Admin-Key": "dev-admin-key"})
+        self.assertEqual(r.status_code, 200)
+        data = self.client.get("/api/quota", headers=headers).json()
+        self.assertEqual(data["plan"], "试用版")
+        self.assertEqual(data["daily_limit"], 50 + 1000)
+
+    def test_unknown_plan_rejected(self):
+        token = self._register()
+        r = self.client.post("/api/orders",
+                             json={"kind": "plan", "plan": "vip_gold"},
+                             headers=self._auth(token))
+        self.assertEqual(r.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

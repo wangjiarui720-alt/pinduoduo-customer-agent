@@ -56,6 +56,18 @@ CREATE TABLE IF NOT EXISTS verification_codes (
     expires_at REAL NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    item TEXT NOT NULL,
+    price REAL NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'plan',
+    plan_id TEXT,
+    quota_units INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at REAL NOT NULL,
+    paid_at REAL
+);
 """
 
 _DEFAULT_PLANS = [
@@ -67,6 +79,19 @@ _DEFAULT_PLANS = [
     ("unlimited", "内部测试", 1000000, 50, 0.0),
 ]
 
+# 客户端套餐页（ui/membership_plans.py 50% 定价）对应的服务端价目。
+# 新 id 不覆盖既有 pro 行——老用户订阅引用 plans.pro，价格/限额不能漂移。
+# daily_reply_limit 按订阅时长摊总量：轻享 1W 次/30天≈333/日；专业 25W 次
+# /365天≈685/日；企业 75W 次/365天≈2055/日。
+_PLAN_CATALOG = {
+    "light": ("light", "轻享版", 333, 8, 99.0),
+    "pro": ("pro_plus", "专业版", 685, 99, 1699.0),
+    "enterprise": ("enterprise", "企业版", 2055, 99, 3399.0),
+}
+_PLAN_DURATION_MONTHS = {"light": 1, "pro": 12, "enterprise": 12}
+CUSTOM_UNIT_PRICE = 50.0  # ¥/万次（custom_quota 按 30 天摊日限额）
+CUSTOM_DURATION_DAYS = 30
+
 
 def connect() -> sqlite3.Connection:
     path = Path(config.db_path())
@@ -76,6 +101,10 @@ def connect() -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(_SCHEMA)
     for plan in _DEFAULT_PLANS:
+        con.execute(
+            "INSERT OR REPLACE INTO plans(id,name,daily_reply_limit,shop_limit,price_monthly)"
+            " VALUES(?,?,?,?,?)", plan)
+    for plan in _PLAN_CATALOG.values():
         con.execute(
             "INSERT OR REPLACE INTO plans(id,name,daily_reply_limit,shop_limit,price_monthly)"
             " VALUES(?,?,?,?,?)", plan)

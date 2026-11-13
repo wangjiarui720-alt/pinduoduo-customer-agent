@@ -55,6 +55,12 @@ class ShopBindRequest(BaseModel):
     shop_id: str = Field(min_length=4, max_length=64)
 
 
+class OrderRequest(BaseModel):
+    kind: str = Field(pattern=r"^(plan|custom_quota)$")
+    plan: str | None = None          # kind=plan: light/pro/enterprise
+    units_wan: int | None = Field(default=None, ge=1, le=1000)  # 万次
+
+
 class GrantRequest(BaseModel):
     phone: str = Field(min_length=11, max_length=11)
     # "unlimited" is the internal-testing plan (owner's own shops).
@@ -182,6 +188,99 @@ def unbind_shop(platform: str, shop_id: str, user=Depends(current_user)):
                     (user["id"], platform, shop_id))
         con.commit()
         return {"ok": True}
+    finally:
+        con.close()
+
+
+def _order_row_payload(row) -> dict:
+    return {
+        "id": int(row["id"]), "item": row["item"],
+        "price": "¥%.0f" % float(row["price"]),
+        "kind": row["kind"], "status": row["status"],
+        "created_at": float(row["created_at"]),
+        "paid_at": row["paid_at"],
+    }
+
+
+@app.post("/api/orders")
+def create_order(body: OrderRequest, user=Depends(current_user)):
+    """创建订单（价格以服务端价目为准，不信任客户端报价）。"""
+    now = time.time()
+    if body.kind == "plan":
+        catalog = db._PLAN_CATALOG.get(body.plan or "")
+        if catalog is None:
+            raise HTTPException(404, "plan_not_found")
+        plan_id, name, _daily, _shops, price = catalog
+        item = name
+        plan_db_id, quota_units = plan_id, None
+    else:
+        units = body.units_wan or 0
+        if not 1 <= units <= 1000:
+            raise HTTPException(422, "units_out_of_range")
+        price = units * db.CUSTOM_UNIT_PRICE
+        item = "自定义额度 %d 万次回复" % units
+        plan_db_id, quota_units = "quota_pack", units
+    con = db.connect()
+    try:
+        cur = con.execute(
+            "INSERT INTO orders(user_id,item,price,kind,plan_id,quota_units,status,created_at)"
+            " VALUES(?,?,?,?,?,?, 'pending', ?)",
+            (user["id"], item, price, body.kind, plan_db_id, quota_units, now))
+        con.commit()
+        row = con.execute("SELECT * FROM orders WHERE id=?", (cur.lastrowid,)).fetchone()
+        return _order_row_payload(row)
+    finally:
+        con.close()
+
+
+@app.get("/api/orders")
+def list_orders(user=Depends(current_user)):
+    con = db.connect()
+    try:
+        rows = con.execute(
+            "SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 100",
+            (user["id"],)).fetchall()
+        return {"orders": [_order_row_payload(r) for r in rows]}
+    finally:
+        con.close()
+
+
+def _activate_order(con, row) -> None:
+    """订单支付生效：套餐插订阅；额度包不插订阅——quota_snapshot 直接从
+    orders 表摊提叠加（orders 本身就是额度包账本，避免订阅替换语义）。"""
+    if row["kind"] != "plan":
+        return
+    now = time.time()
+    months = db._PLAN_DURATION_MONTHS.get(row["plan_id"], 1)
+    con.execute("INSERT INTO subscriptions(user_id,plan_id,starts_at,expires_at,status)"
+                " VALUES(?,?,?,?, 'active')", (row["user_id"], row["plan_id"], now,
+                                               now + months * 30 * 86400))
+
+
+@app.post("/api/orders/{order_id}/confirm_pay")
+def confirm_pay(order_id: int, user=Depends(current_user), x_admin_key: str = Header(default="")):
+    """支付确认。真实支付网关接入前由管理端模拟回调（admin key 验证）；
+    网关接入后换成网关签名校验，订单归属与幂等由 orders 表保证。"""
+    _require_admin(x_admin_key)
+    con = db.connect()
+    try:
+        row = con.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "order_not_found")
+        if row["status"] == "paid":
+            return {"ok": True, "already_paid": True}
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("UPDATE orders SET status='paid', paid_at=? WHERE id=? AND status='pending'",
+                    (time.time(), order_id))
+        _activate_order(con, row)
+        con.commit()
+        return {"ok": True}
+    except HTTPException:
+        con.rollback()
+        raise
+    except Exception:
+        con.rollback()
+        raise
     finally:
         con.close()
 
