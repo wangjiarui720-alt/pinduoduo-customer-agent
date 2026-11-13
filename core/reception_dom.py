@@ -535,9 +535,12 @@ def confirm_outbound(after: Any, expected_snapshot: dict, text: str) -> dict:
     expected = normalize_snapshot(expected_snapshot, platform)
     current = normalize_snapshot(after, platform)
     invalid = {error for error in current["diagnostics"] if error != "MANUAL_INPUT_PRESENT"}
+    # 会话一致性由 identity（含 conversation_id）保证；document_epoch 变化
+    # 才是真正的上下文失效（页面刷新/重载）。latest_inbound_id 变化只表示
+    # 买家又发了新消息（追问），我方消息早已发出，不应据此判为上下文变化
+    # ——否则积压会话里买家持续追问会让确认永远失败，店铺反复 STOP_UNVERIFIED。
     if (not expected["replyable"] or invalid or current["identity"] != expected["identity"]
-            or current["baseline"].get("document_epoch") != expected["baseline"].get("document_epoch")
-            or current["baseline"].get("latest_inbound_id") != expected["baseline"].get("latest_inbound_id")):
+            or current["baseline"].get("document_epoch") != expected["baseline"].get("document_epoch")):
         return {"confirmed": False, "status": "SENT_UNVERIFIED", "diagnostics": ["CONFIRMATION_CONTEXT_CHANGED"]}
     baseline_ids = set(expected["baseline"].get("message_ids", []))
     # A recycled historical bubble can appear after dispatch without being new.
@@ -547,7 +550,10 @@ def confirm_outbound(after: Any, expected_snapshot: dict, text: str) -> dict:
                   and message.get("message_id") not in baseline_ids and message.get("id_kind") == "platform"
                   and message.get("direction") == "outbound" and message.get("kind") == "text"
                   and message.get("text") == text]
-    if len(candidates) != 1 or current.get("latest_message") != candidates[0]:
+    # 唯一性（len==1）已足够：message_id 不在发送前 baseline、方向 outbound、
+    # 文本精确匹配。我方消息发出后买家可能已追问（latest_message 变成买家
+    # 消息），这正是送达的强证据，不该判 OUTBOUND_ECHO_UNVERIFIED。
+    if len(candidates) != 1:
         return {"confirmed": False, "status": "SENT_UNVERIFIED", "diagnostics": ["OUTBOUND_ECHO_UNVERIFIED"]}
     if platform == "pinduoduo":
         proof = current.get("delivery_evidence")
