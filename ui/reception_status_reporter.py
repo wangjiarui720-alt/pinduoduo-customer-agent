@@ -256,7 +256,7 @@ def _fixed_state(raw, *, aggregate=False):
             target["last_blocked_count"] = last_blocked
         if "skipped" in pending or "diagnostics" in pending:
             from ui.reception_pending import (PENDING_DIAGNOSTICS, PENDING_SKIP_COUNTS,
-                _system_cards_ok, _watchdog_ok, _stuck_ok, _card_replies_ok)
+                _system_cards_ok, _watchdog_ok, _stuck_ok, _card_replies_ok, _agent_tails_ok)
             skipped, diagnostics = pending.get("skipped"), pending.get("diagnostics")
             if type(skipped) is dict:
                 target["skipped"] = {key: skipped[key] for key in PENDING_SKIP_COUNTS
@@ -281,6 +281,10 @@ def _fixed_state(raw, *, aggregate=False):
             if type(replies) is list:
                 # 系统卡尾收尾候选（会话级身份，非客户内容），同样二次校验。
                 target["card_replies"] = [row for row in replies[:8] if _card_replies_ok([row])]
+            tails = pending.get("agent_tails")
+            if type(tails) is list:
+                # 客服尾主动收尾候选（会话级身份，非客户内容），同样二次校验。
+                target["agent_tails"] = [row for row in tails[:8] if _agent_tails_ok([row])]
         for key in ("io_busy", "armed", "running", "disposed"):
             if type(pending.get(key)) is bool:
                 target[key] = pending[key]
