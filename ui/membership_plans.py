@@ -283,25 +283,20 @@ class MembershipPlansDialog(QDialog):
         self._submit_order(*summary)
 
     def _submit_order(self, name, price, payload):
-        try:
-            import httpx
-            from core.quota_client import _base_url
-            client = quota_client()
-            response = httpx.post(_base_url() + "/api/orders", json={
-                "item": name, "price": price, **payload,
-            }, headers=client.auth_headers() if hasattr(client, "auth_headers") else None,
-                timeout=10)
-            if response.status_code in (200, 201):
-                self._show_result("订单已提交，请按提示完成支付。")
-                return
-        except Exception:
-            pass
-        self._show_result(
-            "订单信息已生成：%s（%s）。支付通道开通前，请联系客服完成购买。"
-            % (name, price))
+        """提交订单（QuotaClient 统一凭证）；成功后服务端计费生效并由
+        refresh_quota 联动刷新余额卡/徽章；接口未就绪时提示联系客服。"""
+        from core.quota_client import quota_client
+        order = quota_client().create_order(name, price, payload)
+        if order is not None:
+            self._show_result("订单已提交，请按提示完成支付；额度到账后自动刷新。")
+        else:
+            self._show_result(
+                "订单信息已生成：%s（%s）。支付通道开通前，请联系客服完成购买。"
+                % (name, price))
 
     def _show_orders_hint(self):
-        self._show_result("订单列表将在服务端订单接口就绪后开放。")
+        from ui.membership_orders import MembershipOrdersDialog
+        MembershipOrdersDialog(self.window()).exec()
 
     def _show_result(self, text):
         from PyQt6.QtWidgets import QMessageBox

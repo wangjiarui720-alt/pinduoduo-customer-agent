@@ -230,6 +230,47 @@ class QuotaClient:
         self._notify()
         return data
 
+    def _auth_headers(self):
+        headers = {}
+        if self._token:
+            headers["Authorization"] = "Bearer " + self._token
+        return headers
+
+    def create_order(self, item, price, payload=None):
+        """POST /api/orders 提交套餐/额度订单（服务端就绪前返回 None）。
+
+        成功后刷新额度快照并广播（购买额度/套餐即时联动余额卡与徽章）。
+        """
+        if httpx is None or not self.logged_in():
+            return None
+        try:
+            response = httpx.post(_base_url() + "/api/orders",
+                                  json={"item": item, "price": price, **(payload or {})},
+                                  headers=self._auth_headers(), timeout=_REQUEST_TIMEOUT)
+            if response.status_code not in (200, 201):
+                return None
+            order = response.json() if response.content else {}
+        except Exception:
+            return None
+        self.refresh_quota()
+        return order if isinstance(order, dict) else {}
+
+    def orders(self):
+        """GET /api/orders 订单列表；接口未就绪/失败返回 None。"""
+        if httpx is None or not self.logged_in():
+            return None
+        try:
+            response = httpx.get(_base_url() + "/api/orders?_=" + str(int(time.time() * 1000)),
+                                 headers=self._auth_headers(), timeout=_REQUEST_TIMEOUT)
+            if response.status_code != 200:
+                return None
+            data = response.json()
+        except Exception:
+            return None
+        if isinstance(data, dict):
+            return data.get("orders") if isinstance(data.get("orders"), list) else []
+        return data if isinstance(data, list) else []
+
     def snapshot(self):
         with self._lock:
             return dict(self._snapshot) if self._snapshot else None

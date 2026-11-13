@@ -150,6 +150,18 @@ class MyOrdersCard(CardWidget):
         self._note = CaptionLabel("对账口径：本机发送账本 vs 服务端计费计数。")
         self._note.setStyleSheet("color:#8A94A6;")
         layout.addWidget(self._note)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self._orders_btn = PrimaryPushButton("查看订单")
+        self._orders_btn.clicked.connect(self._open_orders)
+        row.addWidget(self._orders_btn)
+        layout.addLayout(row)
+        self.refresh()
+
+    def _open_orders(self):
+        from ui.membership_orders import MembershipOrdersDialog
+        dialog = MembershipOrdersDialog(self.window())
+        dialog.exec()
         self.refresh()
 
     def refresh(self):
