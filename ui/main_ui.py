@@ -1178,18 +1178,19 @@ class MainWindow(FluentWindow):
         panel.bottomLayout.addWidget(self.return_to_chat_button)
 
         def solid_nav_icon(name: str):
-            # The old asset set contains white-only paths for the dark rail.
-            # Reuse Fluent's existing icon library with an explicit light-rail
-            # color rather than changing those shared assets for other pages.
-            resource = {"shop": "shop", "sliders": "strategy", "learn": "learn",
-                        "gear": "settings", "contact": "contact", "chat": "ai"}.get(name)
+            # 原程序 MenuIcon_* 图标资产齐备（icons.baml 证据：dashboard/shop/
+            # quality/strategy/learn/power/invite/contact/order/user/bell/
+            # network/settings/ai/fallback），优先用原程序图标保持视觉 1:1。
+            resource = {"dashboard": "dashboard", "shop": "shop", "record": "quality",
+                        "sliders": "strategy", "book": "learn", "learn": "learn",
+                        "power": "power", "invite": "invite", "contact": "contact",
+                        "order": "order", "gear": "settings", "chat": "ai",
+                        "ai": "ai", "fallback": "fallback", "user": "user",
+                        "bell": "bell", "network": "network"}.get(name)
             if resource:
                 return QIcon(str(Path(__file__).resolve().parents[1] / "icon/onedesk_icons" / (resource + ".png")))
             icons = {
-                "dashboard": FIF.CHAT, "chat": FIF.ROBOT, "record": FIF.DOCUMENT,
-                "sliders": FIF.FILTER, "star": FIF.HEART, "gift": FIF.MARKET,
-                "tag": FIF.TAG, "shop": FIF.SHOPPING_CART, "book": FIF.LIBRARY,
-                "learn": FIF.EDUCATION, "gear": FIF.SETTING, "contact": FIF.PEOPLE,
+                "star": FIF.HEART, "gift": FIF.MARKET, "tag": FIF.TAG,
             }
             return icons[name].icon(color=QColor("#60779D"))
 
@@ -1198,14 +1199,19 @@ class MainWindow(FluentWindow):
         # 回复质检/回复策略/AI产品学习/算力消耗明细/邀请有奖/联系我们。
         # 数据概览对齐 OneDesk DashboardControl（欢迎横幅 + 汇总指标卡），
         # 客户接待页由仪表盘"进入客户接待"入口跳转，不再占用一级菜单。
+        # 原程序一级菜单顺序 1:1（managecontrol BAML 证据）：AI配置 →
+        # 数据概览 → 店铺管理 → 回复质检 → 回复策略 → AI产品学习 →
+        # （套餐购买/我的订单为本项目会员体系，邻接放置）→ 算力消耗明细
+        # → 邀请有奖 → 联系我们 → 我的订单尾部锚点由下方 addItem 补齐。
         routes = [
+            (self.reception_shop_settings_view, "ai", "AI配置", "按已核验店铺配置 AI 回复要求与事实"),
             (self.reception_dashboard_view, "dashboard", "数据概览", "今日店铺接待概览"),
             (self.reception_shop_manager_view, "shop", "店铺管理", "统一管理当前接待店铺"),
             (self.reply_quality_view, "record", "回复质检", "人工复核 AI 回复质量"),
             (self.reception_strategy_editor_view, "sliders", "回复策略", "按店铺与关键词匹配的回复规则"),
             (self.knowledge_view, "book", "AI产品学习", "知识库：产品资料与问答学习"),
             (self.membership_plans_view, "star", "套餐购买", "选择适合您的套餐与自定义额度"),
-            (self.membership_orders_view, "shop", "我的订单", "购买记录与支付状态"),
+            (self.membership_orders_view, "order", "我的订单", "购买记录与支付状态"),
         ]
         menu_entries = []
         for view, icon, label, tooltip in routes:
@@ -1223,9 +1229,9 @@ class MainWindow(FluentWindow):
                      self.native_reception_view):
             self.stackedWidget.addWidget(page)
         # OneDesk 对齐后从一级菜单收编的能力：全部经"更多功能"保持可达。
+        # （reception_shop_settings_view/AI配置已按原程序菜单升为一级第 1 项。）
         folded_routes = [
             (self.review_recovery_view, "record", "评价恢复", "评价恢复任务：识别风险 · 人工审核"),
-            (self.reception_shop_settings_view, "chat", "AI配置", "按已核验店铺配置 AI 回复要求与事实"),
             (self.auto_reply_policy_view, "sliders", "回复范围", "全局自动回复范围"),
             (self.reception_pacing_view, "sliders", "回复节奏", "高风险复核、等待延时与未答超时兜底"),
             (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
@@ -1239,7 +1245,9 @@ class MainWindow(FluentWindow):
             alias = "help" if view is self.reception_help_view else None
             callback = (lambda: self.open_tool("help")) if alias else (lambda page=view: self.switchTo(page))
             menu_entries.append((view.objectName(), label, callback, alias))
-        # OneDesk 菜单里的轻项：算力消耗明细（跳设置·订单卡）、邀请有奖（二维码）。
+        # 原程序菜单第 6-9 位：算力消耗明细 → 邀请有奖 → 联系我们 →（我的订单
+        # 已在 routes）。轻项暂以跳转承载，真页面在 dialogs-light-pages 步骤
+        # 建成后替换 onClick。
         def _open_quota_detail():
             self.open_tool("settings")
             section = getattr(self.settingInterface, "focus_orders_section", None)
@@ -1247,20 +1255,20 @@ class MainWindow(FluentWindow):
                 section()
 
         navigation.addItem(
-            routeKey="quota_detail", icon=solid_nav_icon("star"), text="算力消耗明细",
+            routeKey="quota_detail", icon=solid_nav_icon("power"), text="算力消耗明细",
             onClick=_open_quota_detail, selectable=False, position=NavigationItemPosition.SCROLL,
         )
         menu_entries.append(("quota_detail", "算力消耗明细", lambda: self.open_tool("settings"), None))
         navigation.addItem(
-            routeKey="invite_reward", icon=solid_nav_icon("gift"), text="邀请有奖",
+            routeKey="invite_reward", icon=solid_nav_icon("invite"), text="邀请有奖",
             onClick=self.showQRCode, selectable=False, position=NavigationItemPosition.SCROLL,
         )
         menu_entries.append(("invite_reward", "邀请有奖", self.showQRCode, None))
-        self.addSubInterface(self.settingInterface, solid_nav_icon("gear"), "设置", NavigationItemPosition.BOTTOM)
         navigation.addItem(
             routeKey="contact_us", icon=solid_nav_icon("contact"), text="联系我们",
-            onClick=self.showQRCode, selectable=False, position=NavigationItemPosition.BOTTOM,
+            onClick=self.showQRCode, selectable=False, position=NavigationItemPosition.SCROLL,
         )
+        self.addSubInterface(self.settingInterface, solid_nav_icon("gear"), "设置", NavigationItemPosition.BOTTOM)
 
         menu_entries.extend([
             (self.settingInterface.objectName(), "设置", lambda: self.open_tool("settings"), "settings"),

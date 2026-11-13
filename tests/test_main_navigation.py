@@ -178,7 +178,11 @@ class MainNavigationTests(unittest.TestCase):
             self.assertIs(window.stackedWidget.currentWidget(), page)
         # OneDesk 对齐（2026-11-12）后从一级菜单收编的页面：经"更多功能"
         # 菜单路由保持可达（switchTo 回调仍在 more_actions 里）。
-        for attr in ("auto_reply_policy_view", "reception_shop_settings_view",
+        # （reception_shop_settings_view/AI配置 2026-11-13 按原程序菜单
+        # 升为一级第 1 项，改为断言它在导航面板。）
+        self.assertIn(window.reception_shop_settings_view.objectName(),
+                      window.navigationInterface.panel.items)
+        for attr in ("auto_reply_policy_view",
                      "chat_learning_view", "review_recovery_view"):
             page = getattr(window, attr)
             self.assertNotIn(page.objectName(), window.navigationInterface.panel.items)
@@ -452,10 +456,12 @@ class MainNavigationTests(unittest.TestCase):
     def test_more_menu_excludes_obsolete_login_and_shop_pages(self):
         window = self.window
         pages = [getattr(window, name) for name in (
+            "reception_shop_settings_view",
             "reception_dashboard_view", "reception_shop_manager_view", "reply_quality_view",
             "auto_reply_policy_view", "reception_strategy_editor_view", "reception_pacing_view",
-            "reception_shop_settings_view", "knowledge_view", "chat_learning_view",
-            "learning_workspace_view", "reception_help_view", "settingInterface")]
+            "knowledge_view", "chat_learning_view",
+            "learning_workspace_view", "reception_help_view", "settingInterface",
+            "membership_plans_view", "membership_orders_view")]
         actions = window.titleBar.more_actions
         # OneDesk 对齐（2026-11-12）：一级菜单与收编页（评价恢复）、轻项
         # （算力消耗明细/邀请有奖）都进入路由清单；轻项为 onClick 项。
