@@ -18,6 +18,7 @@ from __future__ import annotations
 import time
 
 from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                              QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
                              QWidget, QSizePolicy, QMessageBox)
@@ -253,8 +254,20 @@ class ReplyQualityUI(QFrame):
             buyer_item = QTableWidgetItem(str(item.get("customer_uid") or "—"))
             source_item = QTableWidgetItem(str(item.get("source_text") or ""))
             source_item.setToolTip(str(item.get("source_text") or ""))
-            reply_item = QTableWidgetItem(str(item.get("reply_text") or ""))
-            reply_item.setToolTip(str(item.get("reply_text") or ""))
+            reply_text = str(item.get("reply_text") or "")
+            reply_item = QTableWidgetItem(reply_text)
+            reply_item.setToolTip(reply_text)
+            # OneDesk 1:1（E10）：内容自动质检标注（广告法/承诺/夸大/长度）
+            try:
+                from core.reply_quality_check import check_reply, dedupe_terms
+                issues = dedupe_terms(check_reply(reply_text))
+            except Exception:
+                issues = []
+            if issues:
+                summary = "；".join(f"{i['kind_label']}「{i['term']}」" for i in issues)
+                reply_item.setText(f"⚠ {reply_text}")
+                reply_item.setToolTip(f"质检问题：{summary}\n\n{reply_text}")
+                reply_item.setForeground(QColor("#B42318"))
             self.table.setItem(row_idx, 0, platform_item)
             self.table.setItem(row_idx, 1, shop_item)
             self.table.setItem(row_idx, 2, buyer_item)

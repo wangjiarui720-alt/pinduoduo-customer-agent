@@ -14,6 +14,7 @@ OneDesk DashboardControl（views__controls__dashboardcontrol.baml.json）结构�
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -357,6 +358,15 @@ class ReceptionDashboard(QFrame):
         cards.addWidget(self.platform_total, 0, 2)
         for i in range(3):
             cards.setColumnStretch(i, 1)
+        # OneDesk 1:1（DataOverview）：近 24h 回复发送统计（真实账本口径）
+        self.reply_sent = _MetricCard("近24h已发送", "metricReplySent")
+        self.reply_pending = _MetricCard("待发送", "metricReplyPending")
+        self.reply_failed = _MetricCard("发送失败", "metricReplyFailed")
+        self.reply_confirm = _MetricCard("回复确认率", "metricReplyConfirm")
+        cards.addWidget(self.reply_sent, 1, 0)
+        cards.addWidget(self.reply_pending, 1, 1)
+        cards.addWidget(self.reply_failed, 1, 2)
+        cards.addWidget(self.reply_confirm, 1, 3)
         root.addLayout(cards)
 
         # 算力指标卡（OneDesk PowerMetrics，数据来自 QuotaClient 服务端快照）
@@ -460,6 +470,23 @@ class ReceptionDashboard(QFrame):
         self._refresh_power()
         self._refresh_shop_filter()
         self._refresh_chart_rank()
+        self._refresh_reply_stats()
+
+    def _refresh_reply_stats(self):
+        """近 24h 回复发送统计（reception_messages 账本，OneDesk DataOverview）。"""
+        try:
+            from core.reception_dashboard_stats import confirm_rate, reply_send_stats
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            stats = reply_send_stats(root)
+            self.reply_sent.set_value(stats["sent"])
+            self.reply_pending.set_value(stats["pending"])
+            self.reply_failed.set_value(stats["failed"])
+            self.reply_confirm.set_value(f"{confirm_rate(stats)}%")
+        except Exception:
+            self.reply_sent.set_value(0)
+            self.reply_pending.set_value(0)
+            self.reply_failed.set_value(0)
+            self.reply_confirm.set_value("—")
 
     def _refresh_shop_filter(self):
         """填充店铺下拉（registry 店名），保留当前选择。"""
