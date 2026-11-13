@@ -287,7 +287,8 @@ class MembershipPlansView(QWidget):
 
     def _notify(self, text, success=True):
         """页面内浮动通知（软件 UI 同款 InfoBar，不用弹窗）。"""
+        from qfluentwidgets import InfoBarPosition
         factory = InfoBar.success if success else InfoBar.warning
         factory(title="购买", content=text, orient=Qt.Orientation.Horizontal,
-                isClosable=True, position=InfoBar.Position.TOP,
+                isClosable=True, position=InfoBarPosition.TOP,
                 duration=5000, parent=self.window())

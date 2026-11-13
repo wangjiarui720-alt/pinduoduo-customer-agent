@@ -12,7 +12,7 @@ English details never reach the user.
 import os
 import re
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout
 from qfluentwidgets import PrimaryPushButton, PushButton
 
@@ -59,12 +59,23 @@ class MembershipLoginDialog(QDialog):
         self.hint_label.setStyleSheet("font-size: 12px; color: #6B7A90;")
         layout.addWidget(self.hint_label)
 
+        # OneDesk 1:1（loginstyles PhoneTab/AccountTab）：验证码登录 / 账号登录
+        # 分段切换。验证码 Tab 承载注册+登录（服务端验证码语义），账号 Tab
+        # 为密码登录。
+        from PyQt6.QtWidgets import QTabBar
+        self.mode_tabs = QTabBar(self)
+        self.mode_tabs.addTab("验证码登录")
+        self.mode_tabs.addTab("账号登录")
+        self.mode_tabs.setCurrentIndex(0)
+        self.mode_tabs.currentChanged.connect(self._on_tab_changed)
+        layout.addWidget(self.mode_tabs)
+
         self.phone_edit = QLineEdit(self)
         self.phone_edit.setPlaceholderText("手机号")
         self.phone_edit.setMaxLength(11)
         layout.addWidget(self.phone_edit)
 
-        # Register-only widgets (hidden in login state).
+        # Code-tab widgets (账号登录 Tab 下隐藏)。
         self.code_row = QHBoxLayout()
         self.code_edit = QLineEdit(self)
         self.code_edit.setPlaceholderText("验证码")
@@ -76,7 +87,7 @@ class MembershipLoginDialog(QDialog):
         layout.addLayout(self.code_row)
 
         self.password_edit = QLineEdit(self)
-        self.password_edit.setPlaceholderText("密码")
+        self.password_edit.setPlaceholderText("设置密码（8-64 位）")
         self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
         layout.addWidget(self.password_edit)
 
@@ -86,46 +97,61 @@ class MembershipLoginDialog(QDialog):
         layout.addWidget(self.message_label)
 
         buttons = QHBoxLayout()
-        self.login_button = PrimaryPushButton("登录", self)
+        self.login_button = PrimaryPushButton("注册并登录", self)
         self.skip_button = PushButton("暂不登录", self)
         buttons.addWidget(self.login_button, 1)
         buttons.addWidget(self.skip_button, 1)
         layout.addLayout(buttons)
 
-        self.switch_label = PushButton("没有账号？注册", self)
-        self.switch_label.setStyleSheet("font-size: 12px; color: #2C87F2; border: none; background: transparent;")
-        layout.addWidget(self.switch_label)
+        # OneDesk 1:1（loginsupportwindow）：登录支持链接（找回/协议通道
+        # 服务端就绪前提示联系客服）。
+        self.support_label = PushButton("遇到问题？获取登录支持", self)
+        self.support_label.setStyleSheet(
+            "font-size: 12px; color: #2C87F2; border: none; background: transparent;")
+        self.support_label.clicked.connect(self._show_support)
+        layout.addWidget(self.support_label)
 
         self.login_button.clicked.connect(self._on_primary)
         self.skip_button.clicked.connect(self._on_skip)
-        self.switch_label.clicked.connect(self._toggle_mode)
         self.password_edit.returnPressed.connect(self._on_primary)
 
         enforce = os.environ.get("VUTIDE_MEMBERSHIP_ENFORCE", "0") == "1"
         self.skip_button.setVisible(not enforce)
 
-        self._register_mode = False
-        self._show(self.code_row, False)
+        self._register_mode = True
+        self._apply_mode()
 
     # ---- state switching ---------------------------------------------------
 
-    def _toggle_mode(self):
-        self._register_mode = not self._register_mode
+    def _on_tab_changed(self, index):
+        self._register_mode = index == 0
+        self._apply_mode()
+
+    def _apply_mode(self):
+        """OneDesk loginstyles PhoneTab/AccountTab：两 Tab 字段与文案切换。"""
         if self._register_mode:
             self.title_label.setText("注册会员账户")
             self.hint_label.setText("注册即赠 7 天试用：每日 50 条 AI 回复、可绑 1 家店铺。")
             self.password_edit.setPlaceholderText("设置密码（8-64 位）")
+            self.password_edit.setVisible(True)
             self._show(self.code_row, True)
-            self.login_button.setText("注册")
-            self.switch_label.setText("已有账号？返回登录")
+            self.login_button.setText("注册并登录")
         else:
             self.title_label.setText("登录会员账户")
             self.hint_label.setText("登录后按套餐额度自动接待；跳过则以本地模式运行（不限制额度）。")
             self.password_edit.setPlaceholderText("密码")
+            self.password_edit.setVisible(True)
             self._show(self.code_row, False)
             self.login_button.setText("登录")
-            self.switch_label.setText("没有账号？注册")
         self.message_label.setText("")
+
+    def _show_support(self):
+        """登录支持（loginsupportwindow）：找回/协议通道就绪前提示联系客服。"""
+        from qfluentwidgets import InfoBar, InfoBarPosition
+        InfoBar.info(title="登录支持",
+                     content="找回密码与账户申诉请联系客服处理；注册问题请先用「验证码登录」自助完成。",
+                     orient=Qt.Orientation.Horizontal, isClosable=True,
+                     position=InfoBarPosition.TOP, duration=5000, parent=self)
 
     def _show(self, widget_layout, visible):
         for i in range(widget_layout.count()):
