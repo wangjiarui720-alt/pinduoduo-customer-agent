@@ -2,11 +2,11 @@
 (function(cfg,readAccount){
 "use strict";
 const out={schema_version:1,platform:'douyin',source:'official_pending_reply_snapshot',readonly:true,
- can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],card_replies:[],next_cursor:0,scanned_count:0,total_count:0,
+ can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],card_replies:[],agent_tails:[],next_cursor:0,scanned_count:0,total_count:0,
  skipped:{inactive:0,conversation_unverified:0,latest_unverified:0,not_buyer:0,system_tail_unverified:0,unsupported_type:0,message_unverified:0,history_unverified:0,history_limit:0,message_ambiguous:0}};
 const L={ops:300000,cacheEntries:1000000,messages:16384,perGroup:4096,candidates:32,symbols:8};
 const extended=cfg!==null&&typeof cfg==='object'&&cfg.diagnosticsVersion===1;
-const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,stuck,card_replies,...legacy}=out;
+const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,stuck,card_replies,agent_tails,...legacy}=out;
  legacy.diagnostics=out.diagnostics.filter(code=>['PENDING_ACCOUNT_UNVERIFIED','PENDING_CACHE_NOT_READY',
   'PENDING_LATEST_UNVERIFIED','PENDING_BATCH_LIMIT','PENDING_BUDGET_EXCEEDED','PENDING_STATE_CHANGED'].includes(code));return legacy;};
 const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
@@ -141,14 +141,23 @@ const businessLatest=(conversation,group,conv)=>{
    systemCard(ext,content);return true;}
   return false;};
  if(!notice(last.model)){
-  const a=admin(group);
-  if(a&&has(a,'sortedMessages')){
-   const item=get(a,'sortedMessages'),data=own(item,'value_');
-   const anchorKey=msgKey(last.model);
-   if(own(item,'dependenciesState_')!==0||own(item,'isComputing_')!==false||
-    !Array.isArray(data)||!data.length||!anchorKey||msgKey(own(data,String(data.length-1)))!==anchorKey){blFail='tail';return;}
-  }
-  return last;
+   const a=admin(group);let buyerId='';
+   if(a&&has(a,'sortedMessages')){
+     const item=get(a,'sortedMessages'),data=own(item,'value_');
+     const anchorKey=msgKey(last.model);
+     if(own(item,'dependenciesState_')!==0||own(item,'isComputing_')!==false||
+      !Array.isArray(data)||!data.length||!anchorKey||msgKey(own(data,String(data.length-1)))!==anchorKey){blFail='tail';return;}
+     // 仅客服尾（role-2）需要向上找最后买家消息作主动收尾的聚焦锚点。
+     // 买家尾（role-1）直接成为候选、浏览卡尾（role-4 但非 knownNotice）
+     // 不产生收尾，均无需 buyerId——否则 unknownCardTail 会被误产出收尾候选。
+     if(own(field(last.model,'ext')||{},'sender_role')==='2'){
+      for(let j=data.length-1;j>=0;j--){
+       const mm=own(data,String(j));
+       if(object(mm)&&own(field(mm,'ext')||{},'sender_role')==='1'&&id(field(mm,'serverId'))){buyerId=field(mm,'serverId');break;}
+      }
+     }
+   }
+   return {model:last.model,buyerId,stable:last.stable};
  }
  const a=admin(group);if(!a||!has(a,'sortedMessages')){blFail='nogroup';return;}
  const item=get(a,'sortedMessages'),data=own(item,'value_');
@@ -231,7 +240,19 @@ try{
    skip('latest_unverified','PENDING_LATEST_UNVERIFIED');continue;}
   const message=last.model,server=field(message,'serverId'),client=field(message,'id'),conversationId=field(message,'conversationId'),
    content=field(message,'content'),ext=field(message,'ext');
-  if(own(ext,'sender_role')==='2'){skip('not_buyer');continue;}
+  if(own(ext,'sender_role')==='2'){
+   // 客服尾（已回复，买家未再发消息）：主动收尾候选，消除飞鸽面板把
+   // 「长时间无新回复」计入待回复的口径差。message_id 指向最后一条买家
+   // 消息（聚焦锚点）。收尾语发出后尾部文本变为 signoff_text，下次扫描
+   // 文本判断跳过，天然去重；超时判定（连续 N 轮）由 Python 层计数完成。
+   if(extended&&out.agent_tails.length<8&&id(last.buyerId)){
+    const tailText=field(message,'content');
+    const signoff=typeof cfg.signoff_text==='string'?cfg.signoff_text.trim():'';
+    if(typeof tailText==='string'&&tailText.trim()!==''&&tailText.trim()!==signoff){
+     const row={conversation_id:conv,buyer_id:buyer,message_id:last.buyerId};
+     if(!out.agent_tails.some(r=>r.conversation_id===conv))out.agent_tails.push(row);}
+   }
+   skip('not_buyer');continue;}
   if(own(ext,'sender_role')==='4'){
    // 系统卡尾会话：飞鸽把「平台卡结尾」也计入回复率考核，但扫描器不能把
    // 系统卡当候选（AI 无法生成有意义回复）。输出会话级收尾候选，交给上层

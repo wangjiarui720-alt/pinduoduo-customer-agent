@@ -15,12 +15,13 @@ import time
 from loguru import logger
 
 from core.reception_ingress import _identifier, _scope_reason
+from core.reception_auto_reply import CARD_SIGNOFF
 from core.reception_store_dispatch import StorePendingCandidate, StoreMessageRef
 
 SOURCE = Path(__file__).resolve().parents[1] / "core/reception_douyin_pending.js"
 _RESULT = frozenset({"schema_version", "platform", "source", "readonly", "can_send", "status",
                      "account_verified", "document_matches", "candidates", "diagnostics", "system_cards",
-                     "watchdog", "stuck", "card_replies", "next_cursor", "scanned_count", "total_count", "skipped"})
+                     "watchdog", "stuck", "card_replies", "agent_tails", "next_cursor", "scanned_count", "total_count", "skipped"})
 _REF = frozenset({"shop_id", "buyer_id", "conversation_id", "message_id"})
 _READ_DIAGNOSTICS = frozenset({"PENDING_LATEST_UNVERIFIED", "PENDING_CONVERSATION_UNVERIFIED",
     "PENDING_UNSUPPORTED_TYPE", "PENDING_MESSAGE_UNVERIFIED", "PENDING_HISTORY_UNVERIFIED",
@@ -100,7 +101,21 @@ def _card_replies_ok(rows):
     return True
 
 
-def build_pending_script(scope, *, cursor=0, reader_source=None, account_script=None):
+def _agent_tails_ok(rows):
+    """客服尾主动收尾候选：会话级身份恒合法，message_id 指向最后一条买家消息
+    （聚焦锚点，恒为合法 id）。只做身份与形态校验，不承载客户内容。"""
+    if type(rows) is not list or len(rows) > 8:
+        return False
+    for row in rows:
+        if type(row) is not dict or set(row) != {"conversation_id", "buyer_id", "message_id"}:
+            return False
+        if (not _identifier(row["conversation_id"]) or not _identifier(row["buyer_id"])
+                or not _identifier(row["message_id"])):
+            return False
+    return True
+
+
+def build_pending_script(scope, *, cursor=0, reader_source=None, account_script=None, signoff_text=CARD_SIGNOFF):
     if type(cursor) is not int or not 0 <= cursor < _MAX_CACHE_ENTRIES:
         raise ValueError("pending_cursor_unverified")
     if _scope_reason(scope) or scope.platform != "douyin":
@@ -112,7 +127,7 @@ def build_pending_script(scope, *, cursor=0, reader_source=None, account_script=
         from core.reception_dom import build_account_identity_script
         account_script = build_account_identity_script("douyin")
     cfg = {"shopId": scope.shop_id, "operatorId": scope.operator_id, "documentEpoch": document,
-           "cursor": cursor, "diagnosticsVersion": 1}
+           "cursor": cursor, "diagnosticsVersion": 1, "signoff_text": signoff_text}
     source = SOURCE.read_text("utf-8") if reader_source is None else reader_source
     return "/* current_official_pending_reply */(" + source + ")(" + json.dumps(cfg, ensure_ascii=True) + ",()=>" + account_script + ");"
 
@@ -152,6 +167,13 @@ class PendingReplyScanner:
         self._cursors, self._cursor_contexts = {}, {}
         self._read_versions = {}
         self._disposed, self._next_tick = False, 0.0
+        # 主动收尾：客服尾连续扫描轮次计数（会话级）。达到阈值才补发收尾语，
+        # 避免客服刚回复就立即补发。默认 120 轮 × 15s ≈ 30 分钟。
+        self._agent_tail_counts = {}
+        try:
+            self._agent_tail_threshold = max(1, int(os.environ.get("PDD_AGENT_TAIL_ROUNDS", "120")))
+        except ValueError:
+            self._agent_tail_threshold = 120
         # A sampled request gets an anonymous process-local serial, never a
         # platform/session identifier. Logging is best effort and rate limited.
         self._diag_serial = 0
@@ -184,7 +206,7 @@ class PendingReplyScanner:
         return copy.deepcopy(self._metadata.get(sid, {"phase": "OFF", "candidate_count": 0, "queued_total": 0,
             "read_count": 0, "blocked_count": 0, "last_blocked_count": None, "scanned_count": 0, "can_send": False,
             "diagnostics": [], "skipped": {}, "system_cards": [], "watchdog": [], "stuck": [],
-            "card_replies": [], "total_count": 0}))
+            "card_replies": [], "agent_tails": [], "total_count": 0}))
 
     def _state(self, sid, phase, **fields):
         if self._disposed:
@@ -364,7 +386,8 @@ class PendingReplyScanner:
                 or not _system_cards_ok(raw["system_cards"])
                 or not _watchdog_ok(raw["watchdog"])
                 or not _stuck_ok(raw["stuck"])
-                or not _card_replies_ok(raw["card_replies"])):
+                or not _card_replies_ok(raw["card_replies"])
+                or not _agent_tails_ok(raw["agent_tails"])):
             codes = raw.get("diagnostics") if type(raw) is dict else None
             codes = ([code for code in codes[:len(PENDING_DIAGNOSTICS)]
                       if type(code) is str and code in PENDING_DIAGNOSTICS] if type(codes) is list else [])
@@ -385,6 +408,20 @@ class PendingReplyScanner:
         jobs = [(ref, "") for ref in refs]
         for row in raw["card_replies"]:
             jobs.append((StoreMessageRef(row["buyer_id"], row["conversation_id"], row["message_id"]), "card"))
+        # 主动收尾：客服尾候选按「连续扫描轮次」计数，达到阈值才补发收尾语，
+        # 避免客服刚回复就立即补发打扰买家。收尾语发出后尾部文本变为
+        # signoff_text，JS 层文本判断不再产出该会话，计数随之在下一次扫描被
+        # 清空，形成闭环（每个会话只补发一次）。submit_pending 的 DUPLICATE
+        # 去重兜底并发下的重复提交。
+        tail_seen = {row["conversation_id"]: row for row in raw["agent_tails"]}
+        for conversation_id in tail_seen:
+            self._agent_tail_counts[conversation_id] = self._agent_tail_counts.get(conversation_id, 0) + 1
+        for conversation_id in list(self._agent_tail_counts):
+            if conversation_id not in tail_seen:
+                self._agent_tail_counts.pop(conversation_id, None)
+        for conversation_id, row in tail_seen.items():
+            if self._agent_tail_counts.get(conversation_id, 0) >= self._agent_tail_threshold:
+                jobs.append((StoreMessageRef(row["buyer_id"], row["conversation_id"], row["message_id"]), "card"))
         state = self.metadata(sid)
         queued, blocked = 0, 0
         for ref, kind in jobs:
@@ -419,6 +456,7 @@ class PendingReplyScanner:
                     total_count=raw["total_count"], skipped=dict(raw["skipped"]), diagnostics=list(raw["diagnostics"]),
                     system_cards=list(raw["system_cards"]), watchdog=list(raw["watchdog"]),
                     stuck=list(raw["stuck"]), card_replies=list(raw["card_replies"]),
+                    agent_tails=list(raw["agent_tails"]),
                     queued_total=state["queued_total"] + queued,
                     blocked_count=state["blocked_count"] + blocked, last_blocked_count=blocked, read_count=state["read_count"] + 1)
 

@@ -18,7 +18,7 @@ def scope():
 def result(*ids):
     return {"schema_version": 1, "platform": "douyin", "source": "official_pending_reply_snapshot", "readonly": True,
         "can_send": False, "status": "READ", "account_verified": True, "document_matches": True, "diagnostics": [],
-        "system_cards": [], "watchdog": [], "stuck": [], "card_replies": [],
+        "system_cards": [], "watchdog": [], "stuck": [], "card_replies": [], "agent_tails": [],
         "next_cursor": 0, "scanned_count": len(ids), "total_count": len(ids),
         "skipped": dict.fromkeys(PENDING_SKIP_COUNTS, 0),
         "candidates": [{"shop_id": "shop-one", "buyer_id": "buyer-" + mid,
