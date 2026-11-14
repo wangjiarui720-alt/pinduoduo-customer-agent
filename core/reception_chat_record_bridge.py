@@ -91,6 +91,93 @@ class ReceptionChatRecordBridge:
                             customer_uid=getattr(snapshot, "customer_uid", "") or "",
                             content=content, platform=platform)
 
+    def record_sent_id(self, message_key: str, outgoing_message_id: str,
+                       platform: str = "") -> bool:
+        """AI 回复平台确认送达时，占位 (outgoing_id, 'assistant_out')。
+
+        人工采集判别器：扫描到的客服尾消息若 serverId 已在此占位，说明是
+        本系统发的（record_reply 的幂等键基于买家消息 ID，不含 AI 回复自身
+        的 serverId，单靠 assistant 占位区分不了人工/AI）。
+        """
+        if self.session_factory is None:
+            return False
+        key = (outgoing_message_id or "").strip()
+        if not (message_key and key):
+            return False
+        try:
+            with self.session_factory() as session:
+                connection = session.connection()
+                connection.exec_driver_sql(_INGEST_TABLE_SQL)
+                connection.exec_driver_sql(
+                    "INSERT OR IGNORE INTO reception_ingest_v1 "
+                    "(message_key, role, platform) VALUES (?, 'assistant_out', ?)",
+                    (key, platform or ""))
+                session.commit()
+            return True
+        except Exception as exc:
+            logger.warning(f"AI 发送占位跳过（{type(exc).__name__}）: {exc}")
+            return False
+
+    def record_assistant_message(self, *, shop_key: str, shop_name: str = "",
+                                 customer_uid: str = "", content: str,
+                                 server_id: str, platform: str = "") -> bool:
+        """人工客服在平台页面直接发出的回复采集入库（role=assistant）。
+
+        判别：serverId 已有 'assistant_out' 占位 = 本系统 AI 发的，跳过；
+        否则视为人工回复，幂等键 (serverId, 'assistant') 保证重复扫描不
+        重复入库。入 chat_records 后由既有自动学习管线（is_learned=False
+        → chat_learning）自然消费——人工回复进入学习闭环。
+        """
+        if self.session_factory is None:
+            return False
+        server = (server_id or "").strip()
+        content = (content or "").strip()
+        if not (server and content and shop_key):
+            return False
+        try:
+            from database.models import Base, ChatRecord
+            with self.session_factory() as session:
+                connection = session.connection()
+                Base.metadata.create_all(bind=connection)
+                connection.exec_driver_sql(_INGEST_TABLE_SQL)
+                _ensure_platform_columns(connection)
+                session.flush()
+                # AI 发送占位在前：占位已存在说明是本系统发的，跳过。
+                connection.exec_driver_sql(
+                    "INSERT OR IGNORE INTO reception_ingest_v1 "
+                    "(message_key, role, platform) VALUES (?, 'assistant_out', ?)",
+                    (server, platform or ""))
+                session.flush()
+                marked_ai = connection.exec_driver_sql(
+                    "SELECT changes()").fetchone()[0] == 0
+                if marked_ai:
+                    session.rollback()
+                    return False
+                try:
+                    connection.exec_driver_sql(
+                        "INSERT INTO reception_ingest_v1 "
+                        "(message_key, role, platform) VALUES (?, 'assistant', ?)",
+                        (server, platform or ""))
+                    session.flush()
+                except Exception:
+                    session.rollback()
+                    return False
+                record = ChatRecord(
+                    shop_key=str(shop_key),
+                    shop_name=shop_name or None,
+                    customer_uid=str(customer_uid) if customer_uid else None,
+                    role="assistant",
+                    content=content,
+                    platform=platform,
+                    is_learned=False,
+                )
+                session.add(record)
+                session.commit()
+            return True
+        except Exception as exc:
+            logger.warning(f"人工回复采集跳过（{type(exc).__name__}）: {exc}")
+            return False
+
     # ---------- 实现 ----------
 
     def _record(self, *, message_key: str, role: str, shop_key: str,

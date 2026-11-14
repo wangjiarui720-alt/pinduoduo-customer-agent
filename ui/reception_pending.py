@@ -21,7 +21,8 @@ from core.reception_store_dispatch import StorePendingCandidate, StoreMessageRef
 SOURCE = Path(__file__).resolve().parents[1] / "core/reception_douyin_pending.js"
 _RESULT = frozenset({"schema_version", "platform", "source", "readonly", "can_send", "status",
                      "account_verified", "document_matches", "candidates", "diagnostics", "system_cards",
-                     "watchdog", "stuck", "card_replies", "agent_tails", "next_cursor", "scanned_count", "total_count", "skipped"})
+                     "watchdog", "stuck", "card_replies", "agent_tails", "human_replies",
+                     "next_cursor", "scanned_count", "total_count", "skipped"})
 _REF = frozenset({"shop_id", "buyer_id", "conversation_id", "message_id"})
 _READ_DIAGNOSTICS = frozenset({"PENDING_LATEST_UNVERIFIED", "PENDING_CONVERSATION_UNVERIFIED",
     "PENDING_UNSUPPORTED_TYPE", "PENDING_MESSAGE_UNVERIFIED", "PENDING_HISTORY_UNVERIFIED",
@@ -115,6 +116,23 @@ def _agent_tails_ok(rows):
     return True
 
 
+def _human_replies_ok(rows):
+    """人工回复采集行（2026-11-14）：客服尾消息的 serverId+文本。只做形态
+    校验（身份 id + 有界文本），AI/人工判别与入库在桥（幂等占位）。"""
+    if type(rows) is not list or len(rows) > 16:
+        return False
+    for row in rows:
+        if type(row) is not dict or set(row) != {"conversation_id", "message_id", "content"}:
+            return False
+        if not _identifier(row["conversation_id"]) or not _identifier(row["message_id"]):
+            return False
+        if type(row["content"]) is not str or not row["content"].strip():
+            return False
+        if len(row["content"]) > 2000:
+            return False
+    return True
+
+
 def build_pending_script(scope, *, cursor=0, reader_source=None, account_script=None, signoff_text=CARD_SIGNOFF):
     if type(cursor) is not int or not 0 <= cursor < _MAX_CACHE_ENTRIES:
         raise ValueError("pending_cursor_unverified")
@@ -151,7 +169,8 @@ class PendingReplyScanner:
     # UNVERIFIED and which marks the store receive-unverified -- a process-level
     # mark with no clearing path. Keep the budget clear of the measured
     # duration; the check below only requires a positive finite value.
-    def __init__(self, runtime, *, clock=time.monotonic, interval=None, read_timeout=20.0):
+    def __init__(self, runtime, *, clock=time.monotonic, interval=None, read_timeout=20.0,
+                 chat_bridge=None):
         # 15s suits a normally loaded machine. On a host where page probes
         # stretch out, the gap between scans can be widened without a code
         # change; the shipped default must stay exactly the measured one.
@@ -163,6 +182,8 @@ class PendingReplyScanner:
         if not all(callable(getattr(runtime, name, None)) for name in ("pending_context", "submit_pending")):
             raise ValueError("pending_runtime_contract_required")
         self.runtime, self.clock, self.interval, self.read_timeout = runtime, clock, interval, read_timeout
+        # 人工回复采集桥（2026-11-14）：None 时采集为空操作，不影响扫描。
+        self.chat_bridge = chat_bridge
         self._pending, self._next, self._metadata = {}, {}, {}
         self._cursors, self._cursor_contexts = {}, {}
         self._read_versions = {}
@@ -387,13 +408,28 @@ class PendingReplyScanner:
                 or not _watchdog_ok(raw["watchdog"])
                 or not _stuck_ok(raw["stuck"])
                 or not _card_replies_ok(raw["card_replies"])
-                or not _agent_tails_ok(raw["agent_tails"])):
+                or not _agent_tails_ok(raw["agent_tails"])
+                or not _human_replies_ok(raw["human_replies"])):
             codes = raw.get("diagnostics") if type(raw) is dict else None
             codes = ([code for code in codes[:len(PENDING_DIAGNOSTICS)]
                       if type(code) is str and code in PENDING_DIAGNOSTICS] if type(codes) is list else [])
             self._state(sid, "UNVERIFIED", candidate_count=0,
                         diagnostics=codes or ["PENDING_RESULT_UNVERIFIED"])
             return
+        # 人工回复采集（2026-11-14）：快照校验通过后，把客服尾消息交给桥——
+        # 桥凭 AI 发送占位判别人工/AI，人工的入库 chat_records 进学习闭环。
+        # 任何异常都不影响扫描主链（旁路原则）。
+        if raw["human_replies"] and self.chat_bridge is not None:
+            try:
+                shop_name = str(getattr(scope, "shop_name", "") or "")
+                for row in raw["human_replies"]:
+                    self.chat_bridge.record_assistant_message(
+                        shop_key=str(scope.shop_id), shop_name=shop_name,
+                        customer_uid=str(row["conversation_id"]),
+                        content=row["content"], server_id=row["message_id"],
+                        platform="douyin")
+            except Exception:
+                pass
         refs, seen = [], set()
         for row in raw["candidates"]:
             if (type(row) is not dict or set(row) != _REF or row["shop_id"] != scope.shop_id
@@ -456,7 +492,7 @@ class PendingReplyScanner:
                     total_count=raw["total_count"], skipped=dict(raw["skipped"]), diagnostics=list(raw["diagnostics"]),
                     system_cards=list(raw["system_cards"]), watchdog=list(raw["watchdog"]),
                     stuck=list(raw["stuck"]), card_replies=list(raw["card_replies"]),
-                    agent_tails=list(raw["agent_tails"]),
+                    agent_tails=list(raw["agent_tails"]), human_replies=list(raw["human_replies"]),
                     queued_total=state["queued_total"] + queued,
                     blocked_count=state["blocked_count"] + blocked, last_blocked_count=blocked, read_count=state["read_count"] + 1)
 

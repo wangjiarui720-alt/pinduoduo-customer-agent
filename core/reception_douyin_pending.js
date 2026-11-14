@@ -2,11 +2,11 @@
 (function(cfg,readAccount){
 "use strict";
 const out={schema_version:1,platform:'douyin',source:'official_pending_reply_snapshot',readonly:true,
- can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],card_replies:[],agent_tails:[],next_cursor:0,scanned_count:0,total_count:0,
+ can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],card_replies:[],agent_tails:[],human_replies:[],next_cursor:0,scanned_count:0,total_count:0,
  skipped:{inactive:0,conversation_unverified:0,latest_unverified:0,not_buyer:0,system_tail_unverified:0,unsupported_type:0,message_unverified:0,history_unverified:0,history_limit:0,message_ambiguous:0}};
 const L={ops:300000,cacheEntries:1000000,messages:16384,perGroup:4096,candidates:32,symbols:8};
 const extended=cfg!==null&&typeof cfg==='object'&&cfg.diagnosticsVersion===1;
-const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,stuck,card_replies,agent_tails,...legacy}=out;
+const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,stuck,card_replies,agent_tails,human_replies,...legacy}=out;
  legacy.diagnostics=out.diagnostics.filter(code=>['PENDING_ACCOUNT_UNVERIFIED','PENDING_CACHE_NOT_READY',
   'PENDING_LATEST_UNVERIFIED','PENDING_BATCH_LIMIT','PENDING_BUDGET_EXCEEDED','PENDING_STATE_CHANGED'].includes(code));return legacy;};
 const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
@@ -258,6 +258,17 @@ try{
     if(typeof tailText==='string'&&tailText.trim()!==''&&tailText.trim()!==signoff){
      const row={conversation_id:conv,buyer_id:buyer,message_id:last.buyerId};
      if(!out.agent_tails.some(r=>r.conversation_id===conv))out.agent_tails.push(row);}
+   }
+   // 2026-11-14 人工回复采集：客服尾消息输出 serverId+文本，Python 侧
+   // 凭 AI 发送占位判别人工/AI 后入库 chat_records——人工介入的回复进
+   // 入学习闭环（此前只有 AI 自己的回复被学习）。AI 回复与收尾语的
+   // serverId 在平台确认送达时已占位，天然被排除，无需文本比对。
+   if(extended&&out.human_replies.length<16){
+    const humanServer=field(message,'serverId');
+    const humanText=field(message,'content');
+    if(id(humanServer)&&typeof humanText==='string'&&humanText.trim()!==''){
+     const humanRow={conversation_id:conv,message_id:String(humanServer),content:humanText.trim()};
+     if(!out.human_replies.some(r=>r.message_id===humanRow.message_id))out.human_replies.push(humanRow);}
    }
    skip('not_buyer');continue;}
   if(own(ext,'sender_role')==='4'){

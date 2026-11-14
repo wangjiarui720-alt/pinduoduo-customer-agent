@@ -70,6 +70,32 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(disabled.record_buyer_message(snapshot()))
         self.assertFalse(disabled.record_reply(snapshot(), "文本"))
 
+    def test_human_reply_collected_once_and_ai_sent_id_skipped(self):
+        # 2026-11-14 人工回复学习闭环：AI 确认占位 serverId 后，采集扫描判
+        # 定该客服消息是本系统发的，跳过；无占位的客服消息视为人工回复，
+        # 幂等入库 chat_records（role=assistant, is_learned=False），由既有
+        # 自动学习管线消费。
+        self.assertTrue(self.bridge.record_sent_id("key-1", "ai-server-1", PLATFORM))
+        self.assertFalse(self.bridge.record_assistant_message(
+            shop_key=SHOP, content="AI 生成的回复", server_id="ai-server-1", platform=PLATFORM))
+        self.assertTrue(self.bridge.record_assistant_message(
+            shop_key=SHOP, shop_name="美姿女装服饰", customer_uid="buyer-1",
+            content="人工已为您处理售后问题", server_id="human-server-1", platform=PLATFORM))
+        self.assertFalse(self.bridge.record_assistant_message(
+            shop_key=SHOP, content="人工已为您处理售后问题",
+            server_id="human-server-1", platform=PLATFORM))
+        self.assertEqual(self.rows(),
+                         [("assistant", SHOP, "buyer-1", "人工已为您处理售后问题")])
+
+    def test_human_reply_requires_server_content_and_enabled_bridge(self):
+        self.assertFalse(self.bridge.record_assistant_message(
+            shop_key=SHOP, content="  ", server_id="s1", platform=PLATFORM))
+        self.assertFalse(self.bridge.record_assistant_message(
+            shop_key=SHOP, content="文本", server_id="", platform=PLATFORM))
+        self.assertFalse(ReceptionChatRecordBridge().record_assistant_message(
+            shop_key=SHOP, content="文本", server_id="s2", platform=PLATFORM))
+        self.assertEqual(self.rows(), [])
+
     def test_broken_session_factory_returns_false_without_raising(self):
         def broken():
             raise RuntimeError("db down")

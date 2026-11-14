@@ -47,7 +47,15 @@ if(mode.startsWith('secureSender')){
  if(mode==='secureSenderAccessor')Object.defineProperty(ext,'security_sender_id',{get(){getters++;throw Error('forbidden');}});
  else if(mode!=='secureSenderMissing')ext.security_sender_id=mode==='secureSenderWrong'?'other-buyer':'buyer-one';
 }
-if(mode==='outbound')store(message,'ext',{sender_role:'2',shop_id:'shop-one',security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'});
+if(mode==='outbound'){
+ // 客服发出的消息（2026-11-14 human_replies 采集后合法记录客服文本）：
+ // 不能复用买家哨兵文本 PRIVATE_TEXT——换专属客服文本，保留"不当候选"
+ // 断言语义。
+ const outbound=model({id:'outbound-client',serverId:'outbound-server-1',conversationId:'conv-one',sender:'operator',
+  content:'客服已回复，此文本供 human_replies 断言',type:1000,isFakeMessage:false,ext:{sender_role:'2',shop_id:'shop-one',security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'}});
+ messages.set('outbound',wrap(outbound));computed.value_=outbound;
+ values.get(group).set('sortedMessages',{value_:[outbound],dependenciesState_:0,isComputing_:false});
+}
 if(mode==='closed')store(conversation,'closed',true);
 if(mode==='otherAgent')store(conversation,'chattingWithOther',true);
 if(mode==='pulling')store(info,'isPullingConversations',true);
@@ -165,6 +173,14 @@ if(mode==='walkHoleTail'){
  messages.set('notice',wrap(notice));computed.value_=notice;
  values.get(group).set('sortedMessages',{value_:[message,'corrupted-hole'],dependenciesState_:0,isComputing_:false});
 }
+if(mode==='humanReplyTail'){
+ // 2026-11-14 人工回复采集：人工客服（role-2）尾消息输出 serverId+文本，
+ // Python 侧凭 AI 发送占位判别人工/AI 后入库学习闭环。
+ const human=model({id:'human-client',serverId:'human-server-1',conversationId:'conv-one',sender:'operator',
+  content:'人工已为您处理售后问题',type:1000,isFakeMessage:false,ext:{sender_role:'2'}});
+ messages.set('human',wrap(human));computed.value_=human;
+ values.get(group).set('sortedMessages',{value_:[message,human],dependenciesState_:0,isComputing_:false});
+}
 if(mode.startsWith('freight')){
  const header={cardSourceScene:'privilege_card_freight_guarantee_new',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'};
  if(mode==='freightWrongScene')header.cardSourceScene='other';
@@ -275,6 +291,16 @@ class PendingReaderTests(unittest.TestCase):
         raw = self.read('walkHoleTail')
         self.assertEqual(raw['candidates'], [{'shop_id': 'shop-one', 'buyer_id': 'buyer-one',
             'conversation_id': 'conv-one', 'message_id': 'message-one'}])
+
+    def test_human_reply_tail_is_collected_with_server_id_and_text(self):
+        """2026-11-14 人工回复学习闭环：客服（role-2）尾消息输出 serverId+
+        文本到 human_replies（判别与入库在桥），不进入 AI 候选。"""
+        raw = self.read('humanReplyTail')
+        self.assertEqual(raw['candidates'], [])
+        self.assertEqual(raw['human_replies'], [{'conversation_id': 'conv-one',
+            'message_id': 'human-server-1', 'content': '人工已为您处理售后问题'}])
+        # 老客户端契约：human_replies 与其他扩展字段一样不暴露。
+        self.assertNotIn('human_replies', self.read('humanReplyTail', extended=False))
 
     def test_unknown_system_tail_records_bounded_template_descriptor(self):
         raw = self.read('unknownCardTail')

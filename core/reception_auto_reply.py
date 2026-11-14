@@ -1892,6 +1892,15 @@ class ReceptionAutoReply:
                                             message_key=job.message_key)
                     except Exception:
                         pass
+                    # 人工回复采集判别（2026-11-14）：占位 AI 回复自身的
+                    # serverId——record_reply 的幂等键基于买家消息 ID，扫描
+                    # 侧人工采集无法靠它区分 AI/人工。占位失败无害。
+                    try:
+                        bridge.record_sent_id(job.message_key,
+                                              result.outgoing_message_id,
+                                              job.snapshot.platform)
+                    except Exception:
+                        pass
             try:
                 advanced = self._ledger.complete_owned_store(job.message_key, job.job_id, reservation.reservation_id,
                                                              job.snapshot.platform, job.snapshot.shop_id, status)

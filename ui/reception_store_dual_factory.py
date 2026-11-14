@@ -44,7 +44,14 @@ def create_dual_store_reception_bundle(host, config, *, node_executable, preload
         focus = OwnedStoreFocusAdapter(host, controller=controller, scope_provider=composite.current_scope)
         runtime = StoreReceptionRuntime(host, scheduler=scheduler, controller=controller,
             source=composite, focus_adapter=focus)
-        runtime.pending_scanner = PendingReplyScanner(runtime)
+        # 人工回复采集桥（2026-11-14）：与 core controller 的 chat_record
+        # 桥同一全局装配（幂等表共享判别占位）；装配失败则采集为空操作。
+        try:
+            from core.reception_chat_record_bridge import default_bridge
+            scanner_bridge = default_bridge()
+        except Exception:
+            scanner_bridge = None
+        runtime.pending_scanner = PendingReplyScanner(runtime, chat_bridge=scanner_bridge)
         return SimpleNamespace(controller=controller, source=composite, focus=focus, runtime=runtime,
                                decoder=decoder, fleet_factory=create_reception_fleet)
     except Exception:
