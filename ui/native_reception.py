@@ -4847,6 +4847,26 @@ class NativeReceptionUI(QFrame):
             active_filter = self.session_filter.tabData(self.session_filter.currentIndex()) or "all"
             focus_scope = (self.platform_filter.currentData(), self.search.text(),
                            self.session_filter.tabData(self.session_filter.currentIndex()))
+            # 2026-11-14 切换卡顿/回弹优化：切换会话不改变任何卡片内容，
+            # 但此前的全量 clear+逐卡重建（每店十几个 widget + 头像磁盘
+            # 读取）既造成掉帧，又让列表瞬间清空再逐卡长回——操作者感知
+            # 为列表跳动（回弹感）。签名覆盖卡片全部动态来源（过滤范围 +
+            # 各店完整状态行 + 当前会话），无变化时跳过重建；选中项已由
+            # open_session 的 setCurrentItem 就位。重建失败后签名必须作废
+            # （见 except），保证下次恢复重建。
+            list_signature = (focus_scope, self.current_session_id,
+                              tuple((session["session_id"], tuple(sorted(session.items())),
+                                     tuple(sorted(flags[session["session_id"]].items())),
+                                     self.page_states.get(session["session_id"], ("", "")),
+                                     self.account_states.get(session["session_id"], ""),
+                                     getattr(self.browsers.get(session["session_id"]),
+                                             "current_route_kind", "other"))
+                                    for session in sessions))
+            if (list_signature == getattr(self, "_shop_list_signature", None)
+                    and not self._shop_list_read_failed):
+                return
+            # 先记签名再重建：重建中途失败会在 except 里作废签名。
+            self._shop_list_signature = list_signature
             scroll_before_parking = self.shop_list.verticalScrollBar().value()
             focus_guard = self._park_shop_card_focus(sessions, focus_scope, revision)
             scroll_after_parking = self.shop_list.verticalScrollBar().value()
@@ -5156,6 +5176,8 @@ class NativeReceptionUI(QFrame):
             self.shop_list.verticalScrollBar().setValue(scroll)
         except Exception:
             self.shop_list.blockSignals(False)
+            # 重建中断：签名作废，下次必须恢复完整重建。
+            self._shop_list_signature = None
             if (not self._shop_list_read_failed or self._shop_list_failed_scroll is None
                     or self._shop_list_failed_scroll[0] != scope):
                 self._shop_list_failed_scroll = (scope, scroll)
@@ -5298,16 +5320,26 @@ class NativeReceptionUI(QFrame):
                 # live identity stayed "unverified" even though login was valid.
                 # open() is a no-op when the page already has a URL, so this is
                 # safe to call alongside the foreground open_session above.
-                for s in sessions:
-                    if s["session_id"] == selected["session_id"]:
-                        continue
+                # 2026-11-14 切换卡顿优化：PlatformBrowser 构造在 UI 线程，
+                # 多店串行预热会让启动后的首次交互卡顿数秒；改为逐帧调度，
+                # 每帧只建一店，余店让出事件循环。
+                _warm_queue = [s["session_id"] for s in sessions
+                               if s["session_id"] != selected["session_id"]]
+
+                def _warm_next():
+                    if self._disposed or not _warm_queue:
+                        return
+                    sid = _warm_queue.pop(0)
                     try:
-                        self.ensure_session_browser(s["session_id"])
-                        br = self.browsers.get(s["session_id"])
+                        self.ensure_session_browser(sid)
+                        br = self.browsers.get(sid)
                         if br is not None:
                             br.open()
                     except Exception:
                         pass
+                    QTimer.singleShot(50, _warm_next)
+
+                QTimer.singleShot(50, _warm_next)
 
     def _toggle_platform_group(self, platform):
         if platform in self._collapsed_platforms:

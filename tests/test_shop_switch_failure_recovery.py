@@ -37,6 +37,30 @@ class ShopSwitchFailureTests(unittest.TestCase):
         self.assertEqual(self.ui.draft_text.toPlainText(), "A unsent draft")
         self.assertIn("暂无法打开", self.ui.status.text())
 
+    def test_unchanged_list_state_skips_full_rebuild(self):
+        # 2026-11-14 切换卡顿/回弹优化：切换会话不改变任何卡片内容——签名
+        # 相同时跳过全量 clear+逐卡重建（掉帧与列表瞬间清空再长回的跳动
+        # 感是「回弹」的主要来源）；选中项已由 open_session 就位。过滤范
+        # 围或店铺状态变化时签名失配，恢复正常重建。
+        self.ui.open_session(self.bid)
+        first_item = self.ui.shop_list.item(0)
+        with patch.object(self.ui, "_park_shop_card_focus") as park:
+            self.ui.refresh_sessions()
+        park.assert_not_called()
+        self.assertIs(self.ui.shop_list.item(0), first_item)
+        self.ui.search.blockSignals(True)
+        self.ui.search.setText("b")
+        self.ui.search.blockSignals(False)
+        try:
+            with patch.object(self.ui, "_park_shop_card_focus") as park:
+                self.ui.refresh_sessions()
+            park.assert_called()
+        finally:
+            self.ui.search.blockSignals(True)
+            self.ui.search.setText("")
+            self.ui.search.blockSignals(False)
+            self.ui.refresh_sessions()
+
     def test_early_restore_failure_rolls_back_and_retry_preserves_both_drafts(self):
         self.ui.draft_states[self.bid] = {"revision": 0, "source": "B question", "draft": "B draft"}
         with patch.object(self.ui, "_restore_ai_state", side_effect=RuntimeError("injected")):
