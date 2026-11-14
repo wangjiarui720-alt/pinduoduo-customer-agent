@@ -353,7 +353,9 @@ def _make_client(config):
                 or str(config.model_name or "").lower().startswith("deepseek-"))
     return LLMClient(
         api_key=config.api_key, api_base=config.api_base, model_name=config.model_name,
-        temperature=config.temperature, max_tokens=max(config.max_tokens, 2048 if deepseek else 180),
+        # 2026-11-14 回复质量优化：非 DeepSeek 下限 180 会在指令块较多时
+        # 截断生成，产生“您先别急来来”式的断句残句；抬到 512 保证完整句。
+        temperature=config.temperature, max_tokens=max(config.max_tokens, 2048 if deepseek else 512),
         tool_call_max_tokens=config.tool_call_max_tokens,
         request_timeout_seconds=config.request_timeout_seconds,
         max_concurrent_requests=config.max_concurrent_requests,
@@ -815,6 +817,12 @@ class ReceptionReplyEngine:
                     # Python syntax that could be sent to a customer.
                     if response.content is not None and not isinstance(response.content, str):
                         raise ValueError("llm_content_not_text")
+                    # 2026-11-14 回复质量优化：finish_reason=length 说明候选
+                    # 在 max_tokens 处被截断——半句话发给买家不可接受，直接
+                    # 丢弃（后续由兜底/人工路径处理），不再做完整性猜测。
+                    choices = getattr(getattr(response, "raw_response", None), "choices", None)
+                    if choices and getattr(choices[0], "finish_reason", None) == "length":
+                        return _result(reason="candidate_truncated")
                     raw_candidate = (response.content or "").strip()
                     text = sanitize_final_reply(raw_candidate)
                 finally:

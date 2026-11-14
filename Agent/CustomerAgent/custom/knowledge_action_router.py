@@ -115,5 +115,7 @@ def sanitize_final_reply(reply: str) -> str:
         text = text.replace(term, "")
     for forbidden, replacement in FORBIDDEN_REPLY_REPLACEMENTS.items():
         text = text.replace(forbidden, replacement)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+    # 2026-11-14 回复质量优化：此前 re.sub(r"\s+"," ") 把多行多短句压成
+    # 一整行，加剧“断句混乱”观感；改为保留换行结构、行内折叠空白。
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
+    return "\n".join(line for line in lines if line)
