@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import sys
 import time
 import uuid
 
@@ -56,6 +57,11 @@ _PROCESS_RECEIVE_UNVERIFIED_SHOPS = set()
 # the TTL the next preflight proves the rebuilt page identity and the guard
 # lifts itself; 0 keeps the old never-forget behaviour.
 _PROCESS_RECEIVE_UNVERIFIED_AT = {}
+# 2026-11-14 准入循环退避：连续「打标→TTL 到期→准入失败→再打标」周期的累计
+# 次数。跨 lift 保留（TTL 到期的 lift 只清打标本身），成功签发 scope 或持有
+# 新鲜身份证明的显式 lift 时清零——否则页面波会让准入预检反复失败，把店铺
+# 打回「接收待核验」无限循环（TTL 每个周期都从满值重来）。
+_PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS = {}
 _EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq"}
 _CLEANUP_REASONS = {"none", "not_started", "explicit_stop", "expired", "account_changed",
     "source_changed", "document_changed", "install_failed", "capacity", "invalid_state"}
@@ -223,6 +229,9 @@ class OwnedNativeStoreSource:
         # claim that all messages were received. This is not a send guard.
         self._receive_unverified_sessions = _PROCESS_RECEIVE_UNVERIFIED_SESSIONS
         self._receive_unverified_shops = _PROCESS_RECEIVE_UNVERIFIED_SHOPS
+        # 最近一次打标的 (原因码, 打标时刻)：metadata() 报告给 fleet_status，
+        # 仅诊断用途，lift 时清除。
+        self._receive_unverified_cause = {}
         # Opaque, bounded proof handles for a *specific* acknowledged run.
         # They do not alter source lifecycle, grant reception, or authorize sends.
         self._cleanup_witnesses = {}
@@ -312,6 +321,12 @@ class OwnedNativeStoreSource:
         scope = self._scope(sid, ctx)
         if ctx.run is not None and (ctx.run.retired or ctx.run.scope != scope):
             raise ValueError("native_source_scope_changed")
+        # 2026-11-14 准入循环退避：scope 成功签发即页面身份+监听桥全部核验
+        # 通过，连续失败计数清零，下一次打标从基线 TTL 重新开始。
+        try:
+            _PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS.pop(sid, None)
+        except Exception:
+            pass
         return scope, ctx.generation
 
     def capability(self, sid):
@@ -333,11 +348,20 @@ class OwnedNativeStoreSource:
         if previous != self.states[sid]:
             self.capability_changed.emit(sid)
 
-    def _receive_unverified_ttl(self):
+    def _receive_unverified_ttl(self, sid):
         try:
-            return float(os.environ.get("PDD_RECEIVE_UNVERIFIED_TTL_MINUTES", "3")) * 60.0
+            base = float(os.environ.get("PDD_RECEIVE_UNVERIFIED_TTL_MINUTES", "3")) * 60.0
         except ValueError:
-            return 180.0
+            base = 180.0
+        # 2026-11-14 准入循环退避：连续失败周期按 2^(n-1) 延长 TTL
+        # （3→6→12→24→48 分钟），封顶 30 分钟防止计数异常把店铺永久锁死。
+        try:
+            attempts = _PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS.get(sid, 1)
+        except Exception:
+            attempts = 1
+        if attempts <= 1 or base <= 0:
+            return base
+        return min(base * (2.0 ** min(attempts - 1, 4)), 1800.0)
 
     def _lift_receive_unverified(self, sid, cause):
         # The next preflight proves the current page identity; the aged-out
@@ -345,6 +369,9 @@ class OwnedNativeStoreSource:
         # process. Session and shop marks age out together.
         self._receive_unverified_sessions.discard(sid)
         _PROCESS_RECEIVE_UNVERIFIED_AT.pop(sid, None)
+        self._receive_unverified_cause.pop(sid, None)
+        # TTL 到期路径保留连续失败计数（驱动退避）；持新鲜身份证明的显式
+        # lift（lift_receive_unverified）在下方清零——证明成功即回到基线。
         try:
             record = self.host.registry.get(sid)
             if type(record) is dict and _identifier(record.get("shop_id")):
@@ -363,12 +390,16 @@ class OwnedNativeStoreSource:
         deliberate epoch bump must not outlive that proof (and, being keyed
         by shop, must not leak onto a same-store relogin either).
         """
+        try:
+            _PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS.pop(sid, None)
+        except Exception:
+            pass
         self._lift_receive_unverified(sid, cause)
 
     def _receive_result_unverified(self, sid):
         if sid in self._receive_unverified_sessions:
             marked_at = _PROCESS_RECEIVE_UNVERIFIED_AT.get(sid)
-            ttl = self._receive_unverified_ttl()
+            ttl = self._receive_unverified_ttl(sid)
             if (marked_at is None or ttl <= 0
                     or time.time() - marked_at <= ttl):
                 return True
@@ -393,6 +424,19 @@ class OwnedNativeStoreSource:
         self._receive_unverified_sessions.add(sid)
         if first:
             _PROCESS_RECEIVE_UNVERIFIED_AT[sid] = time.time()
+            # 新打标周期计数 +1（跨 lift 保留），驱动 _receive_unverified_ttl
+            # 的退避；成功签发 scope 时在 current_scope 清零。
+            try:
+                _PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS[sid] = _PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS.get(sid, 0) + 1
+            except Exception:
+                pass
+        # 失败原因透出：记录触发打标的调用方与时间，metadata() 报告给
+        # fleet_status.json（修复预检失败原因被吞、只能逆向 trace 的问题）。
+        try:
+            cause = "RECEIVE_MARK_" + sys._getframe(1).f_code.co_name.lstrip("_").upper()
+        except Exception:
+            cause = "RECEIVE_MARK_UNKNOWN"
+        self._receive_unverified_cause[sid] = (cause, time.time())
         self._receive_unverified_shops.add((ctx.owned[7], ctx.owned[4]))
         # Field diagnosis: this guard is the exact moment a shop stops
         # receiving, yet it never left a trace line. Log first-mark only.
@@ -412,6 +456,13 @@ class OwnedNativeStoreSource:
             result["receive_result_unverified"] = True
             result["reason"] = "RECEIVE_RESULT_UNVERIFIED"
             result["phase"] = "BLOCKED"
+            cause = self._receive_unverified_cause.get(sid)
+            if type(cause) is tuple and len(cause) == 2 and type(cause[0]) is str:
+                result["receive_unverified_cause"] = cause[0]
+                try:
+                    result["receive_unverified_marked_seconds"] = int(max(0, time.time() - cause[1]))
+                except Exception:
+                    pass
             result["ready"] = False
         return result
 

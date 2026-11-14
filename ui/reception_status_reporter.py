@@ -44,6 +44,8 @@ _CODES = frozenset("""
     PENDING_FRESH_PROOF_UNVERIFIED
     PENDING_TARGET_BUSY VERIFIED_PENDING_REPLY PENDING_CANDIDATE_CHANGED PENDING_CONTEXT_UNVERIFIED
     OBSERVATION_ONLY OBSERVER_SCOPE_UNVERIFIED OBSERVER_UNKNOWN_ERROR OFF ONE_ATTEMPT
+    RECEIVE_MARK_REQUEST RECEIVE_MARK_REQUEST_CURRENT_AFTER_DROP RECEIVE_MARK_DROP_REQUEST_FAILED
+    RECEIVE_MARK_FAILED_REQUEST RECEIVE_MARK_RECEIVED RECEIVE_MARK_RETIRE RECEIVE_MARK_UNKNOWN
     OWNED_PAGE_CHANGED OWNED_SLOT_STOPPED PARSED_FRAME_MISMATCH PARTIAL PAUSED
     PDD_ACCOUNT_ENGINE_CONFLICT PDD_ACCOUNT_IDENTITY_INVALID PDD_ACCOUNT_MISSING_OR_AMBIGUOUS PDD_ACCOUNT_SCOPE_CHANGED PDD_ACCOUNT_SESSION_CONFLICT
     PDD_ADAPTER_DISPOSED PDD_ALREADY_PREPARED PDD_AUTH_EXPIRED PDD_AUTH_PENDING PDD_BINDING_CHANGED
@@ -106,13 +108,14 @@ _BOOL_FIELDS = ("enabled", "requested", "ready", "desired", "reconnecting", "sto
     "decoder_failed", "binary_cleanup_done", "binary_cleanup_confirmed", "invoked", "can_send")
 _COUNT_FIELDS = ("queued", "in_flight", "total", "ready", "preparing", "checking", "checked", "preflight_count",
     "last_frame_sequence", "pending_count", "joined_events", "buffered_frames", "buffered_bytes",
-    "idle_local_checks", "fresh_capture_checks", "retry_count")
+    "idle_local_checks", "fresh_capture_checks", "retry_count", "receive_unverified_marked_seconds")
 _RECHECK_CODES = frozenset("""STORE_RUNTIME_OWNERSHIP_UNVERIFIED STORE_RUNTIME_SOURCE_UNVERIFIED
     STORE_RUNTIME_SCOPE_UNVERIFIED STORE_RUNTIME_DOCUMENT_EPOCH_UNVERIFIED STORE_RUNTIME_BINDING_UNVERIFIED
     STORE_RUNTIME_PAGE_UNVERIFIED STORE_RUNTIME_SCOPE_CHANGED STORE_RUNTIME_CONTROLLER_PAUSED
     STORE_RUNTIME_RECHECK_FAILED""".split())
 _CODE_FIELDS = ("phase", "reason", "preflight_phase", "preflight_reason", "last_reply_phase", "last_reply_reason", "last_recheck_failure",
-    "last_focus_rejection", "last_read_result", "status", "capture_reason", "contract", "delivery_contract", "delivery_origin")
+    "last_focus_rejection", "last_read_result", "status", "capture_reason", "contract", "delivery_contract", "delivery_origin",
+    "receive_unverified_cause")
 _BINARY_COUNTS = frozenset("""receipt receipt_verified precut buffered decode_submitted decode_callbacks
     decode_unknown decode_candidates join_submitted join_callbacks joined pending busy excluded deadline_checks
     deadline_failed pending_checks pending_failed first_failures_dropped expired""".split())

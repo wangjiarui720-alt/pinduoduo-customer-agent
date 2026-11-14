@@ -66,6 +66,9 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         at_patcher = patch.object(source_module, "_PROCESS_RECEIVE_UNVERIFIED_AT", {})
         at_patcher.start()
         self.addCleanup(at_patcher.stop)
+        attempts_patcher = patch.object(source_module, "_PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS", {})
+        attempts_patcher.start()
+        self.addCleanup(attempts_patcher.stop)
         self.folder = tempfile.TemporaryDirectory()
         self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
         record = self.registry.create("douyin", "Synthetic store")
@@ -372,6 +375,62 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
         source_module._PROCESS_RECEIVE_UNVERIFIED_AT[self.sid] = _time.time() - 60
         self.assertTrue(self.source._receive_result_unverified(self.sid))
+
+    def test_receive_unverified_backoff_extends_ttl_across_lift_cycles(self):
+        # 2026-11-14 准入循环退避：TTL 到期 lift 后准入预检再次失败、再次
+        # 打标时，TTL 必须按连续失败周期延长——否则「页面波→打标→3 分钟
+        # 到期→再打标」无限循环，店铺永远卡在接收待核验（观测到的实况）。
+        import time as _time
+        from ui import reception_store_source as source_module
+        env = patch.dict(os.environ, {"PDD_RECEIVE_UNVERIFIED_TTL_MINUTES": "3"})
+        env.start(); self.addCleanup(env.stop)
+        self.start()
+        ctx = self.source._contexts[self.sid]
+        self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
+        self.assertEqual(source_module._PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS.get(self.sid), 1)
+        source_module._PROCESS_RECEIVE_UNVERIFIED_AT[self.sid] = _time.time() - 4 * 60
+        self.assertFalse(self.source._receive_result_unverified(self.sid))
+        # 第二个失败周期：退避 TTL = 3min * 2 = 6min；4 分钟 < 6 分钟仍应
+        # 保持守卫，7 分钟 > 6 分钟才 lift。
+        self.source._mark_receive_unverified(self.sid, ctx)
+        self.assertEqual(source_module._PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS.get(self.sid), 2)
+        source_module._PROCESS_RECEIVE_UNVERIFIED_AT[self.sid] = _time.time() - 4 * 60
+        self.assertTrue(self.source._receive_result_unverified(self.sid))
+        source_module._PROCESS_RECEIVE_UNVERIFIED_AT[self.sid] = _time.time() - 7 * 60
+        self.assertFalse(self.source._receive_result_unverified(self.sid))
+
+    def test_receive_unverified_cause_reported_in_metadata(self):
+        # 失败原因透出：metadata 必须携带打标原因码与打标时长——fleet_status
+        # 才能看到「为什么卡在接收待核验」，不再只能靠 trace 日志逆向。
+        from ui import reception_store_source as source_module
+        self.start()
+        ctx = self.source._contexts[self.sid]
+        self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
+        meta = self.source.metadata(self.sid)
+        self.assertTrue(meta["receive_result_unverified"])
+        self.assertEqual(meta.get("receive_unverified_cause"), "RECEIVE_MARK_RETIRE")
+        self.assertGreaterEqual(meta.get("receive_unverified_marked_seconds", -1), 0)
+        self.source._lift_receive_unverified(self.sid, "TEST_LIFT")
+        self.assertNotIn("receive_unverified_cause", self.source.metadata(self.sid))
+        self.assertNotIn("receive_unverified_marked_seconds", self.source.metadata(self.sid))
+
+    def test_receive_unverified_attempts_reset_on_scope_success(self):
+        # scope 成功签发 = 页面身份+监听桥全部核验通过，退避计数清零；
+        # 持新鲜身份证明的显式 lift 同样清零（证明成功即回基线）。
+        from ui import reception_store_source as source_module
+        self.start()
+        ctx = self.source._contexts[self.sid]
+        self.source._mark_receive_unverified(self.sid, ctx)
+        self.assertEqual(source_module._PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS.get(self.sid), 1)
+        # 内部 lift（TTL 到期同路径）保留计数；scope 签发成功后清零。
+        self.source._lift_receive_unverified(self.sid, "TEST_LIFT")
+        self.assertEqual(source_module._PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS.get(self.sid), 1)
+        self.source.current_scope(self.sid)
+        self.assertNotIn(self.sid, source_module._PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS)
+        # 持新鲜身份证明的显式 lift 也清零。
+        self.source._mark_receive_unverified(self.sid, ctx)
+        self.source.lift_receive_unverified(self.sid, "IDENTITY_PROOF")
+        self.assertNotIn(self.sid, source_module._PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS)
 
     def test_rejected_response_trace_exports_only_known_validation_codes(self):
         self.start()
