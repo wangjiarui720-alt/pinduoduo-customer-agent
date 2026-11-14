@@ -545,7 +545,7 @@ class ReceptionShopSetupDialog(QDialog):
             contents.setContentsMargins(10, 8, 10, 8)
             contents.setSpacing(1)
             for text, css in ((style, "font-size:13px;font-weight:500"),
-                              (_STYLE_SAMPLES[style][0], "font-size:11px;color:#52647A")):
+                              (_STYLE_SAMPLES[style][0], "font-size:12px;color:#52647A")):
                 text_label = QLabel(text)
                 text_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                 text_label.setStyleSheet(css)
@@ -618,14 +618,14 @@ class ReceptionShopSetupDialog(QDialog):
     def _preview_message(layout, role, initials, text, outgoing):
         role_label = QLabel(role)
         role_label.setAlignment(Qt.AlignmentFlag.AlignRight if outgoing else Qt.AlignmentFlag.AlignLeft)
-        role_label.setStyleSheet("font-size:10px;font-weight:500;color:#52647A")
+        role_label.setStyleSheet("font-size:12px;font-weight:500;color:#52647A")
         layout.addWidget(role_label)
         row = QHBoxLayout()
         row.setSpacing(8)
         avatar = QLabel(initials)
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         avatar.setFixedSize(28, 28)
-        avatar.setStyleSheet("font-size:11px;color:#3D5BD6;background:#E3EBFF;border-radius:14px")
+        avatar.setStyleSheet("font-size:12px;color:#3D5BD6;background:#E3EBFF;border-radius:14px")
         bubble = QLabel(text)
         bubble.setTextFormat(Qt.TextFormat.PlainText)
         bubble.setWordWrap(True)

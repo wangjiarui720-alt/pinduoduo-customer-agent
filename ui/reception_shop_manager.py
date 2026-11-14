@@ -163,7 +163,7 @@ _DANGER_ACTION_STYLE = """
 """
 _SECONDARY_ACTION_STYLE = """
     QPushButton { font-size:13px; padding:0 12px; background:#E9F2FD;
-                  border:1px solid #E9F2FD; border-radius:4px; color:#263A57; }
+                  border:1px solid #E9F2FD; border-radius:4px; color:#142235; }
     QPushButton:hover { background:#DCEBFC; border-color:#DCEBFC; }
     QPushButton:pressed { background:#D0E2FA; border-color:#D0E2FA; }
     QPushButton:focus { border:1px solid #3D5BD6; }
@@ -406,7 +406,7 @@ class ReceptionShopManagerUI(QFrame):
         self._updating_table_layout = False
         self.setObjectName("原生店铺管理")
         self.setStyleSheet("""
-            QFrame#原生店铺管理 { background:#F3F7FC; color:#263A57; }
+            QFrame#原生店铺管理 { background:#F3F7FC; color:#142235; }
             QTableWidget { background:white; alternate-background-color:#F9FBFF; border:1px solid #D7E3F0; border-radius:8px; gridline-color:#EDF0F6; selection-background-color:#E8F0FF; selection-color:#275BDD; }
             QHeaderView::section { background:#F1F5FC; color:#66758A; border:0; border-bottom:1px solid #D7E3F0; padding:10px 4px; font-size:12px; font-weight:500; }
             QTableWidget::item { padding:0; border:0; border-bottom:1px solid #F3F7FC; }
@@ -1774,7 +1774,7 @@ class ReceptionShopManagerUI(QFrame):
             copy.setAccessibleName("复制本地店铺ID")
             # OneDesk 1:1（shopmanagecontrol L5296-5303）：复制按钮 tooltip。
             copy.setToolTip("点击复制本地店铺ID，用于当前客户端策略模板的店铺ID列；不是平台店铺ID")
-            copy.setStyleSheet("QPushButton {font-size:11px; min-height:18px; padding:0 4px; border:0; color:#4265F5; background:transparent;}")
+            copy.setStyleSheet("QPushButton {font-size:12px; min-height:18px; padding:0 4px; border:0; color:#4265F5; background:transparent;}")
             copy.clicked.connect(lambda _=False, sid=sid, number=local_id: self._copy_local_id(sid, number))
             number_row.addWidget(copy)
         status = _ElidingLabel('接待：状态待核验')
@@ -1849,7 +1849,7 @@ class ReceptionShopManagerUI(QFrame):
         status_text.setAccessibleName(details)
         status_text.setAccessibleDescription(_LOGIN_STATUS_EXPLANATION)
         status_text.setToolTip(details + '\n' + _LOGIN_STATUS_EXPLANATION)
-        status_text.setStyleSheet("font-size: 13px; color: #333333;" if is_online else "font-size: 13px; color: #999999;")
+        status_text.setStyleSheet("font-size: 13px; color: #142235;" if is_online else "font-size: 13px; color: #999999;")
         status_layout.addWidget(dot)
         status_layout.addWidget(status_text)
         status_layout.addStretch(1)

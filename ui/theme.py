@@ -21,7 +21,7 @@ class ThemeTokens:
     """集中管理的主题 token，供页面和组件复用。"""
 
     deep_sea: str = "#102A43"
-    deep_sea_2: str = "#173B61"
+    deep_sea_2: str = "#142235"
     mist: str = "#F3F7FC"
     mist_blue: str = "#E8F1FB"
     panel: str = "#FDFEFF"
@@ -83,7 +83,7 @@ VutideTitleBar QLineEdit#global-search {{
     background: rgba(255, 255, 255, 0.84);
     border: 1px solid #C8DDF4;
     border-radius: 10px;
-    color: #294562;
+    color: #142235;
     padding: 7px 12px;
 }}
 VutideTitleBar QPushButton#titlebar-ai {{
@@ -91,10 +91,10 @@ VutideTitleBar QPushButton#titlebar-ai {{
     border: 1px solid #C6DDF7;
     border-radius: 10px;
     color: #174D91;
-    font-weight: 650;
+    font-weight:600;
 }}
-VutideTitleBar QLabel#titlebar-sync {{ color: #B87916; font-weight: 650; }}
-VutideTitleBar QLabel#titlebar-account {{ color: #173B61; font-weight: 650; }}
+VutideTitleBar QLabel#titlebar-sync {{ color: #B87916; font-weight:600; }}
+VutideTitleBar QLabel#titlebar-account {{ color: #142235; font-weight:600; }}
 NavigationInterface {{
     background: #F0F4FD;
     border-right: 1px solid #E1E7F0;
@@ -110,7 +110,7 @@ NavigationInterface NavigationTreeWidget::item:hover {{
     background: #E6EDFC; color: #2864E8;
 }}
 NavigationInterface NavigationTreeWidget::item:selected {{
-    background: #E2EBFF; color: #2864E8; font-weight: 650;
+    background: #E2EBFF; color: #2864E8; font-weight:600;
     border: 1px solid #CEDBFC;
 }}
 QToolTip {{
@@ -150,7 +150,7 @@ PushButton:hover {{ color: #164D8F; background: #DCEBFF; border-color: #6FA5E3; 
 PushButton:pressed {{ background: #C7DEFA; border-color: #4F8ED4; }}
 PrimaryPushButton {{
     color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2675D8, stop:1 #216BD6); border: 1px solid #216BD6;
-    border-radius: 8px; padding: 7px 14px; font-weight: 650; font-size: 13px;
+    border-radius: 8px; padding: 7px 14px; font-weight:600; font-size: 13px;
 }}
 PrimaryPushButton:hover {{ color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #5AA2F8, stop:1 #2C78DE); border-color: #2C78DE; }}
 PrimaryPushButton:pressed {{ color: #FFFFFF; background: #1D5EBE; border-color: #1D5EBE; }}
@@ -167,7 +167,7 @@ QFrame#聊天学习, QFrame#设置, QFrame#评价恢复任务 {{
 }}
 QFrame#补偿策略 QLabel, QFrame#自动回复策略 QLabel,
 QFrame#关键词管理 QLabel, QFrame#聊天学习 QLabel, QFrame#设置 QLabel,
-QFrame#评价恢复任务 QLabel {{ color: #294562; }}
+QFrame#评价恢复任务 QLabel {{ color: #142235; }}
 QFrame#补偿策略 QLineEdit, QFrame#自动回复策略 QLineEdit,
 QFrame#关键词管理 QLineEdit, QFrame#聊天学习 QLineEdit,
 QFrame#设置 QLineEdit, QFrame#评价恢复任务 QLineEdit,
@@ -185,7 +185,7 @@ QFrame#设置 QPushButton {{ min-height: 32px; border-radius: 8px; }}
 def preferred_font(size: int = 10, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
     """返回优先使用苹果平方的中文字体，Windows 上回退到雅黑/等线。"""
     families = QFontDatabase.families()
-    for name in ("PingFang SC", "PingFang HK", "SF Pro Display", "Microsoft YaHei UI", "Microsoft YaHei", "DengXian", "SimSun"):
+    for name in ("PingFang SC", "PingFang HK", "SF Pro Display", "Microsoft YaHei UI", "Microsoft YaHei UI", "DengXian", "SimSun"):
         if name in families:
             return QFont(name, size, weight)
     return QFont("Segoe UI", size, weight)

@@ -240,7 +240,7 @@ class _LineChart(QFrame):
         painter.drawText(self.rect().adjusted(16, 14, -16, 0),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, "待回复趋势")
         if len(self._points) < 2:
-            painter.setFont(QFont("Microsoft YaHei", 9))
+            painter.setFont(QFont("Microsoft YaHei UI", 9))
             painter.setPen(QColor("#9AA5B1"))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
                              "暂无巡查历史，开始接待后这里展示待回复趋势")
@@ -250,7 +250,7 @@ class _LineChart(QFrame):
         max_v = max(values) or 1
         axis_pen = QPen(QColor("#D7E3F0"), 1)
         # y 轴网格与刻度（3 档）
-        painter.setFont(QFont("Microsoft YaHei", 8))
+        painter.setFont(QFont("Microsoft YaHei UI", 8))
         for step in (0, 1, 2):
             y = area.bottom() - area.height() * step / 2
             painter.setPen(axis_pen)
@@ -400,7 +400,7 @@ class ReceptionDashboard(QFrame):
 
         # 算力指标卡（OneDesk PowerMetrics，数据来自 QuotaClient 服务端快照）
         section_title = QLabel("算力概览")
-        section_title.setStyleSheet("font-size:15px;font-weight:600;color:#142235;border:none;")
+        section_title.setStyleSheet("font-size:14px;font-weight:600;color:#142235;border:none;")
         root.addWidget(section_title)
         power_cards = QGridLayout()
         power_cards.setSpacing(12)
@@ -454,7 +454,7 @@ class ReceptionDashboard(QFrame):
         trend_wrap.setSpacing(8)
         trend_header = QHBoxLayout()
         trend_title = QLabel("会话趋势")
-        trend_title.setStyleSheet("font-size:15px;font-weight:600;color:#142235;border:none;")
+        trend_title.setStyleSheet("font-size:14px;font-weight:600;color:#142235;border:none;")
         trend_header.addWidget(trend_title)
         trend_header.addStretch(1)
         self.trend_range = "today"
@@ -482,7 +482,7 @@ class ReceptionDashboard(QFrame):
         rank_wrap.setContentsMargins(16, 14, 16, 14)
         rank_wrap.setSpacing(8)
         rank_title = QLabel("消息排行榜")
-        rank_title.setStyleSheet("font-size:15px;font-weight:600;color:#142235;border:none;")
+        rank_title.setStyleSheet("font-size:14px;font-weight:600;color:#142235;border:none;")
         rank_wrap.addWidget(rank_title)
         self.rank_rows = QVBoxLayout()
         self.rank_rows.setSpacing(6)

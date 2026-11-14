@@ -25,18 +25,18 @@ QDialog#account-menu QLabel {{
     color: {TOKENS.text}; background: transparent;
 }}
 QDialog#account-menu QLabel#account-name {{
-    font-size: 16px; font-weight: 650;
+    font-size: 16px; font-weight:600;
 }}
 QDialog#account-menu QLabel#account-expiry {{
     color: {TOKENS.muted}; font-size: 12px;
 }}
 QDialog#account-menu QLabel#account-plan {{
-    color: {TOKENS.blue}; font-size: 14px; font-weight: 650;
+    color: {TOKENS.blue}; font-size: 14px; font-weight:600;
     background: {TOKENS.mist_blue}; border: 1px solid #C9D8F7;
     border-radius: 12px; padding: 4px 14px;
 }}
 QDialog#account-menu QPushButton#account-row {{
-    color: #294562; background: transparent; border: none;
+    color: #142235; background: transparent; border: none;
     border-radius: 9px; padding: 9px 12px; font-size: 13px; text-align: left;
 }}
 QDialog#account-menu QPushButton#account-row:hover {{

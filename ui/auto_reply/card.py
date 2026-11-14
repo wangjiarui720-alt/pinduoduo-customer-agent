@@ -171,7 +171,7 @@ class AutoReplyCard(CardWidget):
         self.account_summary_label = _ElidedLabel(f"账号  {self.account_name or '未提供'}")
         self.account_summary_label.setFont(preferred_font(9))
         self.account_summary_label.setFixedHeight(18)
-        self.account_summary_label.setStyleSheet("color: #6A829C; background: transparent; border: none; font-size: 11px;")
+        self.account_summary_label.setStyleSheet("color: #66758A; background: transparent; border: none; font-size:12px;")
         # The account identifier remains available in the card tooltip.  Do
         # keep the compact rail focused on store identity and actions.
         self.account_summary_label.hide()
@@ -182,7 +182,7 @@ class AutoReplyCard(CardWidget):
         self.shop_stats_label.setFont(preferred_font(8))
         self.shop_stats_label.setFixedHeight(16)
         self.shop_stats_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.shop_stats_label.setStyleSheet("color: #7A96B4; background: transparent; border: none; font-size: 10px;")
+        self.shop_stats_label.setStyleSheet("color: #66758A; background: transparent; border: none; font-size:12px;")
         layout.addWidget(self.shop_stats_label)
         layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
@@ -209,7 +209,7 @@ class AutoReplyCard(CardWidget):
         self.logo_label.setFixedSize(30, 30)
         self.logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.logo_label.setScaledContents(True)
-        self.logo_label.setStyleSheet("border-radius: 10px; border: 1px solid rgba(178,205,230,0.70); background: rgba(255,255,255,0.44); color: #527BA4; font-size: 10px;")
+        self.logo_label.setStyleSheet("border-radius: 10px; border: 1px solid rgba(178,205,230,0.70); background: rgba(255,255,255,0.44); color: #527BA4; font-size:12px;")
         self._setDefaultPlatformLogo()
         return self.logo_label
 
@@ -237,7 +237,7 @@ class AutoReplyCard(CardWidget):
 
         self.shop_name_label = _ElidedLabel(self.shop_name or "未命名店铺")
         self.shop_name_label.setFont(preferred_font(10, QFont.Weight.DemiBold))
-        self.shop_name_label.setStyleSheet("color: #173B61; background: transparent; border: none; font-size: 13px; font-weight: 600;")
+        self.shop_name_label.setStyleSheet("color: #142235; background: transparent; border: none; font-size: 13px; font-weight: 600;")
         self.shop_name_label.setToolTip(f"{self.shop_name}\n店铺ID：{self.shop_id}")
         # The platform name is represented by the real local Pinduoduo mark;
         # keep the full Chinese name in the tooltip instead of rendering the
@@ -263,10 +263,10 @@ class AutoReplyCard(CardWidget):
 
         label = CaptionLabel(label_text)
         label.setFixedWidth(52)
-        label.setStyleSheet("color: #8A9AB3; font-weight: 500; font-size: 11px;")
+        label.setStyleSheet("color: #66758A; font-weight: 500; font-size:12px;")
 
         value = BodyLabel(value_text)
-        value.setStyleSheet("color: #29456F; font-size: 12px;")
+        value.setStyleSheet("color: #142235; font-size: 12px;")
         value.setToolTip(value_text)
 
         row_layout.addWidget(label)
@@ -286,7 +286,7 @@ class AutoReplyCard(CardWidget):
 
         self.auto_reply_label = CaptionLabel("自动回复未启动")
         self.auto_reply_label.setFixedHeight(19)
-        self.auto_reply_label.setStyleSheet("color: #75889D; background: transparent; border: none; font-size: 11px;")
+        self.auto_reply_label.setStyleSheet("color: #66758A; background: transparent; border: none; font-size:12px;")
         self.auto_reply_label.setToolTip("本地自动回复运行状态；平台同步状态请查看系统状态区。")
 
         buttons_widget = QWidget()
@@ -305,7 +305,7 @@ class AutoReplyCard(CardWidget):
         self.offline_btn.setFixedSize(46, 30)
         secondary_style = """
             PushButton { color: #446788; background: rgba(255,255,255,0.38);
-                border: 1px solid rgba(159,190,218,0.54); border-radius: 8px; padding: 0 5px; font-size: 11px; }
+                border: 1px solid rgba(159,190,218,0.54); border-radius: 8px; padding: 0 5px; font-size:12px; }
             PushButton:hover { color: #176CCE; border-color: #8AB8E5; background: rgba(255,255,255,0.66); }
             PushButton:disabled { color: #98ADC1; border-color: rgba(172,192,210,0.36); }
         """
@@ -341,7 +341,7 @@ class AutoReplyCard(CardWidget):
         transfer_layout.setSpacing(6)
 
         transfer_label = CaptionLabel("转人工")
-        transfer_label.setStyleSheet("color: #758BA2; background: transparent; border: none; font-size: 11px;")
+        transfer_label.setStyleSheet("color: #66758A; background: transparent; border: none; font-size:12px;")
         transfer_label.setFixedWidth(40)
 
         self.transfer_combo = ComboBox()
@@ -350,7 +350,7 @@ class AutoReplyCard(CardWidget):
         self.transfer_combo.setStyleSheet("""
             ComboBox { color: #446788; background: rgba(255,255,255,0.28);
                 border: 1px solid rgba(159,190,218,0.44); border-radius: 8px; padding: 0 9px;
-                font-size: 11px; }
+                font-size:12px; }
             ComboBox:hover { border-color: #8AB8E5; background: rgba(255,255,255,0.50); }
         """)
 
@@ -413,7 +413,7 @@ class AutoReplyCard(CardWidget):
             self.auto_reply_btn.setIcon(QIcon(str(get_ui_asset("reply_stop.svg"))))
             self.auto_reply_btn.setStyleSheet("""
                 PrimaryPushButton#auto-reply-action { color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #E35C70, stop:1 #C9344B);
-                    border: 1px solid #C9344B; border-radius: 8px; padding: 0 8px 0 26px; font-weight: 650; }
+                    border: 1px solid #C9344B; border-radius: 8px; padding: 0 8px 0 26px; font-weight:600; }
                 PrimaryPushButton#auto-reply-action:hover { background: #EA6A7D; border-color: #C9344B; }
                 PrimaryPushButton#auto-reply-action:pressed { background: #B92D43; border-color: #B92D43; }
                 PrimaryPushButton#auto-reply-action:disabled { color: #F2C8CF; background: #F3DDE1; border-color: #F3DDE1; }
@@ -422,7 +422,7 @@ class AutoReplyCard(CardWidget):
             self.auto_reply_btn.setIcon(QIcon(str(get_ui_asset("toolbar_play.svg"))))
             self.auto_reply_btn.setStyleSheet("""
                 PrimaryPushButton#auto-reply-action { color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2675D8, stop:1 #216BD6);
-                    border: 1px solid #1677E8; border-radius: 8px; padding: 0 8px 0 26px; font-weight: 650; }
+                    border: 1px solid #1677E8; border-radius: 8px; padding: 0 8px 0 26px; font-weight:600; }
                 PrimaryPushButton#auto-reply-action:hover { background: #2B8BF0; border-color: #2B8BF0; }
                 PrimaryPushButton#auto-reply-action:pressed { background: #0F63C8; border-color: #0F63C8; }
                 PrimaryPushButton#auto-reply-action:disabled { color: #AFC8E4; background: #DDEAF8; border-color: #DDEAF8; }
@@ -436,27 +436,27 @@ class AutoReplyCard(CardWidget):
             self.auto_reply_btn.setText("停止回复")
             self._apply_auto_reply_button_style(True)
             self.auto_reply_label.setText("自动回复受限 · 需重新登录")
-            self.auto_reply_label.setStyleSheet("color: #A16A19; background: transparent; border: none; font-size: 11px;")
+            self.auto_reply_label.setStyleSheet("color: #A16A19; background: transparent; border: none; font-size:12px;")
             self.auto_reply_label.setToolTip("本地自动回复线程仍在运行；Titan 平台认证未通过，暂不能确认消息收发。")
             return
         if self.auto_reply_status and health in {"CRITICAL", "DEGRADED", "RECOVERING", "OFFLINE"}:
             self.auto_reply_btn.setText("停止回复")
             self._apply_auto_reply_button_style(True)
             self.auto_reply_label.setText("自动回复受限 · 平台未确认")
-            self.auto_reply_label.setStyleSheet("color: #A16A19; background: transparent; border: none; font-size: 11px;")
+            self.auto_reply_label.setStyleSheet("color: #A16A19; background: transparent; border: none; font-size:12px;")
             self.auto_reply_label.setToolTip("本地自动回复线程仍在运行；平台连接或业务流未确认，暂不能确认消息收发。")
             return
         if self.auto_reply_status:
             self.auto_reply_btn.setText("停止回复")
             self._apply_auto_reply_button_style(True)
             self.auto_reply_label.setText("自动回复运行中")
-            self.auto_reply_label.setStyleSheet("color: #197A67; background: transparent; border: none; font-size: 11px;")
+            self.auto_reply_label.setStyleSheet("color: #197A67; background: transparent; border: none; font-size:12px;")
             self.auto_reply_label.setToolTip("本地自动回复线程正在运行；平台连接状态见右侧徽章。")
         else:
             self.auto_reply_btn.setText("开始回复")
             self._apply_auto_reply_button_style(False)
             self.auto_reply_label.setText("自动回复未启动")
-            self.auto_reply_label.setStyleSheet("color: #75889D; background: transparent; border: none; font-size: 11px;")
+            self.auto_reply_label.setStyleSheet("color: #66758A; background: transparent; border: none; font-size:12px;")
             self.auto_reply_label.setToolTip("本地自动回复线程未启动；平台同步状态见右侧徽章。")
 
     def setAutoReplyStatus(self, is_running: bool, health_state: str = None):

@@ -14,7 +14,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget,
 _STATUS_COLORS = {
     "paid": ("已支付", "#13835A"),
     "pending": ("待支付", "#B87916"),
-    "cancelled": ("已取消", "#8A94A6"),
+    "cancelled": ("已取消", "#66758A"),
     "refunded": ("已退款", "#B42318"),
 }
 
@@ -48,19 +48,19 @@ class _OrderRow(CardWidget):
         name_label.setWordWrap(True)
         name_box.addWidget(name_label)
         time_label = CaptionLabel(_fmt_time(order.get("created_at") or order.get("time")))
-        time_label.setStyleSheet("QLabel { color:#8A94A6; }")
+        time_label.setStyleSheet("QLabel { color:#66758A; }")
         name_box.addWidget(time_label)
         layout.addLayout(name_box, 1)
 
         status_key = str(order.get("status") or "pending").lower()
-        status_text, status_color = _STATUS_COLORS.get(status_key, (status_key, "#8A94A6"))
+        status_text, status_color = _STATUS_COLORS.get(status_key, (status_key, "#66758A"))
         status_label = QLabel(status_text)
         status_label.setStyleSheet(
             "QLabel { color:%s; font-weight:700; font-size:13px; }" % status_color)
         layout.addWidget(status_label)
 
         price_label = BodyLabel(str(order.get("price") or ""))
-        price_label.setStyleSheet("QLabel { color:#4265F5; font-weight:800; font-size:15px; }")
+        price_label.setStyleSheet("QLabel { color:#4265F5; font-weight:700; font-size:15px; }")
         layout.addWidget(price_label)
 
 
@@ -76,7 +76,7 @@ class MembershipOrdersView(QWidget):
 
         header = QHBoxLayout()
         title = SubtitleLabel("我的订单")
-        title.setStyleSheet("font-size:20px; font-weight:700;")
+        title.setStyleSheet("font-size:18px; font-weight:600;")
         header.addWidget(title)
         header.addStretch(1)
         refresh_button = PrimaryPushButton("刷新")
@@ -86,7 +86,7 @@ class MembershipOrdersView(QWidget):
 
         self._empty_label = BodyLabel("")
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty_label.setStyleSheet("QLabel { color:#8A94A6; }")
+        self._empty_label.setStyleSheet("QLabel { color:#66758A; }")
         self._empty_label.setWordWrap(True)
 
         from PyQt6.QtWidgets import QScrollArea, QFrame

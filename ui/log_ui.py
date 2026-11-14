@@ -102,8 +102,8 @@ class LogUI(QFrame):
                          selection-color: #182536; gridline-color: transparent; }
             QHeaderView::section { background: #F1F7FF; color: #60708F; border: 0;
                                    border-bottom: 1px solid #DCE9F8; padding: 7px 10px; }
-            QLabel#log-title { color: #102A56; font-size: 15px; font-weight: 700; }
-            QLabel#log-count { color: #8A9AB3; font-size: 12px; }
+            QLabel#log-title { color: #102A56; font-size:14px; font-weight: 700; }
+            QLabel#log-count { color: #66758A; font-size: 12px; }
         """)
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 12, 16, 12)

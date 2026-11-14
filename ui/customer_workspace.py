@@ -251,12 +251,12 @@ class CustomerWorkspaceUI(QFrame):
         self._selected_shop_id = ""
         self.logger = get_logger("CustomerWorkspace")
         self.setStyleSheet("""
-            QFrame#客户工作台 { background: transparent; font-family: "Microsoft YaHei", "DengXian", "Segoe UI", sans-serif; }
+            QFrame#客户工作台 { background: transparent; font-family: "Microsoft YaHei UI", "DengXian", "Segoe UI", sans-serif; }
             QFrame#customer-panel { background: rgba(255,255,255,0.38); border: 1px solid rgba(255,255,255,0.76); border-radius: 15px; }
             QFrame#info-section { background: rgba(255,255,255,0.40); border: 1px solid rgba(255,255,255,0.76); border-radius: 11px; }
-            QLabel#info-section-title { color: #123766; font-size: 13px; font-weight: 700; }
-            QLabel#info-value { color: #1A3554; font-size: 13px; font-weight: 650; }
-            QFrame#customer-panel > QLabel { color: #162235; font-weight: 650; }
+            QLabel#info-section-title { color: #142235; font-size: 13px; font-weight: 700; }
+            QLabel#info-value { color: #1A3554; font-size: 13px; font-weight:600; }
+            QFrame#customer-panel > QLabel { color: #162235; font-weight:600; }
             QListWidget { border: 0; background: transparent; color: #26364D; outline: none; }
             QListWidget::item { padding: 0; border: 0; margin: 0; }
             QTextEdit, QLineEdit { background: rgba(255,255,255,0.56); border: 1px solid rgba(214,230,246,0.82); border-radius: 8px; padding: 8px; color: #26364D; selection-background-color: #F5C77A; }
@@ -290,8 +290,8 @@ class CustomerWorkspaceUI(QFrame):
             QPushButton:disabled { color: #AAB4C1; background: #F3F7FC; border-color: #E7EBF0; }
             QLabel#muted { color: #667085; }
             QLabel#summary { color: #35618F; background: rgba(255,255,255,0.54); border: 1px solid rgba(201,221,243,0.82); border-radius: 9px; padding: 7px 11px; }
-            QLabel#profile-name { color: #123766; font-size: 17px; font-weight: 750; }
-            QLabel#profile-avatar { background: #E4F1FF; color: #2164A8; border: 1px solid #B9D9F5; border-radius: 24px; font-size: 17px; font-weight: 750; }
+            QLabel#profile-name { color: #142235; font-size: 17px; font-weight:700; }
+            QLabel#profile-avatar { background: #E4F1FF; color: #2164A8; border: 1px solid #B9D9F5; border-radius: 24px; font-size: 17px; font-weight:700; }
             QScrollArea#message-scroll { background: transparent; border: 0; }
             QScrollArea#message-scroll QWidget { background: transparent; }
             QScrollArea#customer-scroll { background: transparent; border: 0; }
@@ -300,7 +300,7 @@ class CustomerWorkspaceUI(QFrame):
             QFrame#composer-card QLabel#composer-title { color: #173D74; font-size: 12px; font-weight: 700; }
             QFrame#composer-card QLineEdit#reply-editor { background: rgba(255,255,255,0.72); border: 1px solid rgba(215,230,246,0.94); border-radius: 9px; padding: 10px 12px; color: #1D3F68; }
             QFrame#composer-card QLineEdit#reply-editor:focus { border: 1px solid #71ADEC; background: rgba(255,255,255,0.92); }
-            QLabel#avatar { background: #1E344D; color: #FFFFFF; border-radius: 17px; font-weight: 650; }
+            QLabel#avatar { background: #142235; color: #FFFFFF; border-radius: 17px; font-weight:600; }
         """)
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 18)
@@ -407,11 +407,11 @@ class CustomerWorkspaceUI(QFrame):
         copy.setContentsMargins(0, 0, 0, 0)
         copy.setSpacing(1)
         greeting = BodyLabel("早上好，")
-        greeting.setStyleSheet("color: #0D2E6B; font-size: 21px; font-weight: 750;")
+        greeting.setStyleSheet("color: #0D2E6B; font-size:22px; font-weight:700;")
         promise = BodyLabel("让每一次客户沟通都创造价值。")
-        promise.setStyleSheet("color: #0D2E6B; font-size: 21px; font-weight: 750;")
+        promise.setStyleSheet("color: #0D2E6B; font-size:22px; font-weight:700;")
         tagline = CaptionLabel("AI 驱动  ·  高效服务  ·  降低风险  ·  提升转化")
-        tagline.setStyleSheet("color: #2E5A88; font-size: 11px;")
+        tagline.setStyleSheet("color: #2E5A88; font-size:12px;")
         copy.addWidget(greeting)
         copy.addWidget(promise)
         copy.addWidget(tagline)
@@ -437,7 +437,7 @@ class CustomerWorkspaceUI(QFrame):
             elif key == "ingest24h":
                 label_widget.setToolTip("近24小时聊天记录里的买家消息/自动回复条数（含拼多多与抖音，原生接待链入库后持续累计）")
             value_widget = BodyLabel(value)
-            value_widget.setStyleSheet("color: #102A72; font-size: 17px; font-weight: 750;")
+            value_widget.setStyleSheet("color: #102A72; font-size: 17px; font-weight:700;")
             card_layout.addWidget(label_widget)
             card_layout.addWidget(value_widget)
             metrics.addWidget(card)

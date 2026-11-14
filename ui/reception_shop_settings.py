@@ -53,7 +53,7 @@ class ReceptionShopSettingsUI(QFrame):
         self._knowledge_sources, self._knowledge_sources_failed = [], False
         self.setObjectName("店铺AI配置")
         self.setStyleSheet("""
-            QFrame#店铺AI配置 { background:#F7F9FC; color:#263A57; }
+            QFrame#店铺AI配置 { background:#F3F7FC; color:#142235; }
             QPlainTextEdit,QLineEdit,QComboBox { background:white; border:1px solid #DCE4EF; border-radius:5px; padding:7px; }
             QPushButton { padding:7px 14px; }
         """)

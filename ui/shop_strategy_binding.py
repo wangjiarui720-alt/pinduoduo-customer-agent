@@ -108,7 +108,7 @@ class ShopReplyStrategyDialog(QDialog):
         layout.addWidget(bound_header)
         bound_note = QLabel(BOUND_NOTE)
         bound_note.setWordWrap(True)
-        bound_note.setStyleSheet("font-size:11px;color:#66758A;border:none;")
+        bound_note.setStyleSheet("font-size:12px;color:#66758A;border:none;")
         layout.addWidget(bound_note)
         bound_scroll = QScrollArea()
         bound_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -124,7 +124,7 @@ class ShopReplyStrategyDialog(QDialog):
 
         footer = QLabel(FOOTER_NOTE)
         footer.setWordWrap(True)
-        footer.setStyleSheet("font-size:11px;color:#B87916;border:none;")
+        footer.setStyleSheet("font-size:12px;color:#B87916;border:none;")
         layout.addWidget(footer)
 
         buttons = QHBoxLayout()

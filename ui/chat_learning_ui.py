@@ -69,7 +69,7 @@ class ChatLearningUI(QFrame):
         main.setSpacing(14)
 
         title = SubtitleLabel("聊天学习")
-        title.setFont(QFont("Microsoft YaHei", 18, QFont.Weight.Bold))
+        title.setFont(QFont("Microsoft YaHei UI", 18, QFont.Weight.Bold))
         main.addWidget(title)
 
         desc = CaptionLabel("自动收集买家与AI回复，并可将连续问答一键学习到知识库。")

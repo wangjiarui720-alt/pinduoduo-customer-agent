@@ -134,7 +134,7 @@ class QuotaRingBadge(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(disc)
             painter.drawEllipse(QRectF(6.0, 6.0, 28.0, 28.0))
-            painter.setPen(QColor("#8A94A6"))
+            painter.setPen(QColor("#66758A"))
             self._draw_center(painter)
             return
 

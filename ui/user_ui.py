@@ -142,7 +142,7 @@ class AccountCard(CardWidget):
         layout.addWidget(self._createRoleBadge())
 
         name_label = StrongBodyLabel(self.shop_name or "未命名店铺")
-        name_label.setFont(QFont("Microsoft YaHei", 13, QFont.Weight.Bold))
+        name_label.setFont(QFont("Microsoft YaHei UI", 13, QFont.Weight.Bold))
         name_label.setStyleSheet("color: #1B2938;")
         name_label.setWordWrap(True)
         layout.addWidget(name_label)
@@ -164,7 +164,7 @@ class AccountCard(CardWidget):
         self.logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.logo_label.setStyleSheet(
             "border-radius: 28px; border: 1px solid rgba(120,160,255,0.55);"
-            " background-color: rgba(255,255,255,0.35); color: #5a6b80;")
+            " background-color: rgba(255,255,255,0.35); color: #66758A;")
         self.logo_label.setText("加载中")
         self.logo_label.setWordWrap(True)
 
@@ -173,7 +173,7 @@ class AccountCard(CardWidget):
         color = {"在线": "#3fb950", "离线": "#f85149", "休息": "#58a6ff"}.get(self.status, "#d29922")
         self.status_dot.setStyleSheet(f"background:{color}; border-radius:6px; border:none;")
         self.status_text = CaptionLabel(self.status)
-        self.status_text.setStyleSheet("color: #5a6b80; border:none; background:transparent;")
+        self.status_text.setStyleSheet("color: #66758A; border:none; background:transparent;")
 
         h.addWidget(self.logo_label)
         h.addStretch()
@@ -804,13 +804,13 @@ class EditAccountDialog(QDialog):
         
         # 渠道信息（只读）
         self.channel_label = QLabel(self.account_data["channel_name"])
-        self.channel_label.setStyleSheet("color: #666; font-weight: bold;")
+        self.channel_label.setStyleSheet("color: #66758A; font-weight: bold;")
         layout.addRow("渠道:", self.channel_label)
         
         # 店铺信息（只读）
         shop_info = f"{self.account_data['shop_name']} ({self.account_data['shop_id']})"
         self.shop_label = QLabel(shop_info)
-        self.shop_label.setStyleSheet("color: #666; font-weight: bold;")
+        self.shop_label.setStyleSheet("color: #66758A; font-weight: bold;")
         layout.addRow("店铺:", self.shop_label)
         
         # 用户名（可编辑）

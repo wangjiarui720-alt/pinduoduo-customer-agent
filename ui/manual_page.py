@@ -164,7 +164,7 @@ class ManualPage(QFrame):
         nav_layout.setContentsMargins(8, 8, 8, 8)
         nav_layout.setSpacing(3)
         nav_title = StrongBodyLabel("快速目录")
-        nav_title.setStyleSheet("color:#1F2D3D;padding:6px 12px;")
+        nav_title.setStyleSheet("color:#142235;padding:6px 12px;")
         nav_layout.addWidget(nav_title)
 
         self._nav_group = QButtonGroup(self)
@@ -177,7 +177,7 @@ class ManualPage(QFrame):
             btn.setCheckable(True)
             btn.setMinimumHeight(36)
             btn.setStyleSheet("""
-                QPushButton#manualNavButton { text-align:left; padding:0 12px; color:#42536C;
+                QPushButton#manualNavButton { text-align:left; padding:0 12px; color:#66758A;
                     background:transparent; border:1px solid transparent; border-radius:8px; }
                 QPushButton#manualNavButton:hover { background:#EDF3FF; color:#2864E8; }
                 QPushButton#manualNavButton:checked { color:#205BFF; background:#E7F0FF; font-weight:600; }
@@ -229,7 +229,7 @@ class ManualPage(QFrame):
             page_layout.setSpacing(10)
 
             ch_title = StrongBodyLabel(title)
-            ch_title.setStyleSheet("font-size:15px;font-weight:600;color:#142235;")
+            ch_title.setStyleSheet("font-size:14px;font-weight:600;color:#142235;")
             page_layout.addWidget(ch_title)
             if bread:
                 bread_label = BodyLabel(bread)
@@ -238,14 +238,14 @@ class ManualPage(QFrame):
             if desc:
                 d = BodyLabel(desc)
                 d.setWordWrap(True)
-                d.setStyleSheet("color:#42536C;")
+                d.setStyleSheet("color:#66758A;")
                 page_layout.addWidget(d)
             if steps:
                 page_layout.addWidget(StrongBodyLabel("操作步骤"))
                 for s in steps:
                     step = BodyLabel(s)
                     step.setWordWrap(True)
-                    step.setStyleSheet("color:#42536C;")
+                    step.setStyleSheet("color:#66758A;")
                     page_layout.addWidget(step)
             if done:
                 done_label = BodyLabel(done)

@@ -76,7 +76,7 @@ class _ReferenceTrend(QFrame):
             painter.setPen(QPen(QColor(124, 166, 211, 170), 1.5, Qt.PenStyle.DashLine))
             y = rect.center().y()
             painter.drawLine(rect.left(), y, rect.right(), y)
-            painter.setPen(QColor("#7A96B4"))
+            painter.setPen(QColor("#66758A"))
             painter.drawText(rect.adjusted(0, 0, 0, -2), Qt.AlignmentFlag.AlignCenter, "等待真实消息")
             painter.end()
             return
@@ -141,7 +141,7 @@ class _ReferenceTrend(QFrame):
         painter.drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom())
         
         # Y 轴刻度标签
-        painter.setPen(QColor("#7A96B4"))
+        painter.setPen(QColor("#66758A"))
         painter.setFont(QFont("Microsoft YaHei UI", 8))
         y_max = max_value
         for i in range(5):
@@ -152,7 +152,7 @@ class _ReferenceTrend(QFrame):
         
         # X 轴日期标签（近7天 MM-DD）
         from datetime import datetime, timedelta
-        painter.setPen(QColor("#7A96B4"))
+        painter.setPen(QColor("#66758A"))
         painter.setFont(QFont("Microsoft YaHei UI", 8))
         today = datetime.now()
         for i in range(7):
@@ -323,7 +323,7 @@ class _ReferenceDonut(QFrame):
         else:
             painter.setPen(QPen(QColor(222, 235, 249), 16))
             painter.drawEllipse(bounds)
-        painter.setPen(QColor("#173B61"))
+        painter.setPen(QColor("#142235"))
         painter.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.DemiBold))
         painter.drawText(bounds, Qt.AlignmentFlag.AlignCenter, "暂无数据" if not total else f"{total}")
         painter.end()
@@ -446,21 +446,21 @@ class AutoReplyUI(QFrame):
                 border: 1px solid #C6DDF7;
                 border-radius: 16px;
             }
-            QLabel#empty-title { color: #1E344D; font-size: 18px; font-weight: 650; }
+            QLabel#empty-title { color: #142235; font-size: 18px; font-weight:600; }
             QLabel#empty-copy { color: #667085; }
             QFrame#empty-state { background: #FFFFFF; border: 1px solid #E2E7EF; border-radius: 12px; }
-            QLabel#section-title { color: #173B61; font-size: 15px; font-weight: 650; }
-            QLabel#section-caption { color: #7187A1; font-size: 11px; }
+            QLabel#section-title { color: #142235; font-size:14px; font-weight:600; }
+            QLabel#section-caption { color: #66758A; font-size:12px; }
             QFrame#reference-panel { background: rgba(255,255,255,0.42); border: 1px solid rgba(214,231,248,0.68); border-radius: 14px; }
             QFrame#system-row { background: rgba(232, 245, 255, 0.28); border: 1px solid rgba(190, 218, 243, 0.58); border-radius: 8px; }
-            QLabel#system-row-label { color: #496481; font-size: 12px; }
-            QLabel#system-row-value { color: #173B61; font-size: 12px; font-weight: 650; }
-            QLabel#store-overview-title { color: #123766; font-size: 16px; font-weight: 700; }
+            QLabel#system-row-label { color: #66758A; font-size: 12px; }
+            QLabel#system-row-value { color: #142235; font-size: 12px; font-weight:600; }
+            QLabel#store-overview-title { color: #142235; font-size: 16px; font-weight: 700; }
             QLabel#metric-label { color: #66758A; font-size: 13px; }
-            QLabel#metric-value { color: #142235; font-size: 22px; font-weight: 750; }
+            QLabel#metric-value { color: #142235; font-size: 22px; font-weight:700; }
             QLabel#greeting { color: #2E5A88; font-size: 13px; font-weight: 600; }
-            QLabel#slogan { color: #7A8FA6; font-size: 12px; }
-            QLineEdit#hero-greeting-edit { color: #123B75; background: transparent; border: none; font-size: 26px; font-weight: 750; padding: 0; }
+            QLabel#slogan { color: #66758A; font-size: 12px; }
+            QLineEdit#hero-greeting-edit { color: #123B75; background: transparent; border: none; font-size: 26px; font-weight:700; padding: 0; }
             QLineEdit#hero-slogan-edit { color: #47749F; background: transparent; border: none; font-size: 14px; padding: 0; }
             QWidget#auto-toolbar { background: transparent; }
             QLabel#heartbeat-summary {
@@ -478,15 +478,15 @@ class AutoReplyUI(QFrame):
             PushButton:pressed, QPushButton:pressed { color: #123F77; background: #C7DEFA; border-color: #4F8ED4; }
             PrimaryPushButton {
                 color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2675D8, stop:1 #216BD6); border: 1px solid #216BD6;
-                border-radius: 9px; padding: 6px 10px 6px 30px; font-weight: 650;
+                border-radius: 9px; padding: 6px 10px 6px 30px; font-weight:600;
             }
             PrimaryPushButton:hover { color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #5AA2F8, stop:1 #2C78DE); border-color: #2C78DE; }
             PrimaryPushButton:pressed { color: #FFFFFF; background: #1D5EBE; border-color: #1D5EBE; }
             QFrame#reference-panel { border: 1px solid rgba(204,225,246,0.82); }
             QFrame#metric-card { background: rgba(255,255,255,0.42); border: 1px solid rgba(204,225,246,0.70); border-radius: 14px; }
-            QLabel#metric-label { color: #617A96; font-size: 12px; font-weight: 500; }
-            QLabel#metric-value { color: #142F57; font-size: 21px; font-weight: 750; }
-            QLabel#metric-state { color: #7B91AA; font-size: 10px; }
+            QLabel#metric-label { color: #66758A; font-size: 12px; font-weight: 500; }
+            QLabel#metric-value { color: #142235; font-size:22px; font-weight:700; }
+            QLabel#metric-state { color: #66758A; font-size:12px; }
         """)
 
         header_widget = self.createHeaderWidget()
@@ -590,7 +590,7 @@ class AutoReplyUI(QFrame):
             image.setPixmap(pixmap)
         else:
             image.setText("观潮 Vutide · 运行总览")
-            image.setStyleSheet("color: #174D91; font-size: 18px; font-weight: 650;")
+            image.setStyleSheet("color: #174D91; font-size: 18px; font-weight:600;")
         image.setMinimumHeight(162)
         image.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         image.setStyleSheet("background: transparent; border-radius: 16px;")
@@ -674,7 +674,7 @@ class AutoReplyUI(QFrame):
             PrimaryPushButton {
                 color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2675D8, stop:1 #216BD6);
                 border: 1px solid #2D82EE; border-radius: 9px;
-                padding: 6px 10px 6px 30px; font-weight: 650;
+                padding: 6px 10px 6px 30px; font-weight:600;
             }
             PrimaryPushButton:hover { color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #5AA2F8, stop:1 #2C78DE); border-color: #2C78DE; }
             PrimaryPushButton:pressed { color: #FFFFFF; background: #1D5EBE; border-color: #1D5EBE; }
@@ -800,7 +800,7 @@ class AutoReplyUI(QFrame):
             PushButton#manual-review-button {{
                 color: #B72D43; background: {background};
                 border: 1px solid {border}; border-radius: 9px;
-                padding: 5px 8px 5px 30px; font-weight: 650;
+                padding: 5px 8px 5px 30px; font-weight:600;
             }}
             PushButton#manual-review-button:hover {{
                 color: #9F2036; background: #FFE3E8; border-color: #D94F63;
@@ -867,15 +867,15 @@ class AutoReplyUI(QFrame):
                 self.metric_risk.metric_badge.setText(display["badge_text"])
                 if display["pending"]:
                     self.metric_risk.metric_value.setStyleSheet(
-                        "color: #8B5A12; font-size: 22px; font-weight: 750;"
+                        "color: #8B5A12; font-size: 22px; font-weight:700;"
                     )
                 elif total is None:
                     self.metric_risk.metric_value.setStyleSheet(
-                        "color: #9A6414; font-size: 22px; font-weight: 750;"
+                        "color: #9A6414; font-size: 22px; font-weight:700;"
                     )
                 else:
                     self.metric_risk.metric_value.setStyleSheet(
-                        "color: #142235; font-size: 22px; font-weight: 750;"
+                        "color: #142235; font-size: 22px; font-weight:700;"
                     )
             if total is not None and total > previous_total and self._review_alert_enabled:
                 now = QDateTime.currentMSecsSinceEpoch() / 1000.0
@@ -925,11 +925,11 @@ class AutoReplyUI(QFrame):
                     background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #EEF7FF, stop:0.5 #F7FAFF, stop:1 #EEF2FF);
                 }
                 QLabel#review-hint {
-                    color: #294562; background: rgba(255, 255, 255, 0.92);
+                    color: #142235; background: rgba(255, 255, 255, 0.92);
                     border: 1px solid #D7E3F0; border-radius: 10px; padding: 10px 14px;
                 }
                 QLabel#review-section {
-                    color: #173B61; font-size: 14px; font-weight: 650;
+                    color: #142235; font-size: 14px; font-weight:600;
                     background: transparent; border: none; padding: 0px;
                 }
                 QTableWidget {
@@ -941,7 +941,7 @@ class AutoReplyUI(QFrame):
                     selection-color: #142235;
                 }
                 QHeaderView::section {
-                    background: #F2F7FD; color: #173B61; font-weight: 650;
+                    background: #F2F7FD; color: #142235; font-weight:600;
                     border: none; border-bottom: 1px solid #D7E3F0;
                     padding: 8px 6px;
                 }
@@ -1037,7 +1037,7 @@ class AutoReplyUI(QFrame):
                 PrimaryPushButton {
                     color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2675D8, stop:1 #216BD6);
                     border: 1px solid #2D82EE; border-radius: 9px;
-                    padding: 6px 14px; font-weight: 650;
+                    padding: 6px 14px; font-weight:600;
                 }
                 PrimaryPushButton:hover { color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #5AA2F8, stop:1 #2C78DE); border-color: #2C78DE; }
                 PrimaryPushButton:pressed { color: #FFFFFF; background: #1D5EBE; border-color: #1D5EBE; }
@@ -1062,7 +1062,7 @@ class AutoReplyUI(QFrame):
                     )
                     if not records:
                         context_view.setHtml(
-                            "<p style='color:#98A6B5;font-family:Microsoft YaHei;'>暂无历史聊天记录"
+                            "<p style='color:#66758A;font-family:Microsoft YaHei;'>暂无历史聊天记录"
                             "（该买家此前可能没有产生记录，或消息尚在传输中）。</p>"
                         )
                         return
@@ -1102,7 +1102,7 @@ class AutoReplyUI(QFrame):
                                 .replace(">", "&gt;").replace("\n", "<br>")
                             )
                         parts.append(
-                            f"<div style='margin:4px 0;'><span style='color:#98A6B5;font-size:12px;'>[{ts}]</span> "
+                            f"<div style='margin:4px 0;'><span style='color:#66758A;font-size:12px;'>[{ts}]</span> "
                             f"<span style='color:{color};font-weight:600;'>{label}：</span>"
                             f"<span style='color:#1B2938;'>{content_display}</span>{img_html}</div>"
                         )
@@ -1318,7 +1318,7 @@ class AutoReplyUI(QFrame):
         shop_manage_btn.setStyleSheet(
             "QToolButton { padding: 4px 9px; border-radius: 10px; "
             "background: rgba(255,255,255,0.68); color: #56708D; "
-            "border: 1px solid rgba(167,199,235,0.72); font-size: 11px; }"
+            "border: 1px solid rgba(167,199,235,0.72); font-size:12px; }"
             "QToolButton:hover { background: rgba(225,241,255,0.95); "
             "color: #176CCE; border-color: #72AEE5; }"
         )
@@ -1486,7 +1486,7 @@ class AutoReplyUI(QFrame):
         button.setStyleSheet(
             "QToolButton { padding: 4px 9px; border-radius: 10px; "
             "background: rgba(255,255,255,0.68); color: #56708D; "
-            "border: 1px solid rgba(167,199,235,0.72); font-size: 11px; }"
+            "border: 1px solid rgba(167,199,235,0.72); font-size:12px; }"
             "QToolButton:hover, QToolButton:checked { background: rgba(225,241,255,0.95); "
             "color: #176CCE; border-color: #72AEE5; }"
         )
@@ -1532,7 +1532,7 @@ class AutoReplyUI(QFrame):
         all_layout.setContentsMargins(0, 0, 0, 0)
         all_layout.setSpacing(4)
         all_dot = QLabel("●")
-        all_dot.setStyleSheet("color: #2C87F2; font-size: 10px;")
+        all_dot.setStyleSheet("color: #2C87F2; font-size:12px;")
         all_label = CaptionLabel("全部消息")
         all_layout.addWidget(all_dot)
         all_layout.addWidget(all_label)
@@ -1544,7 +1544,7 @@ class AutoReplyUI(QFrame):
         human_layout.setContentsMargins(0, 0, 0, 0)
         human_layout.setSpacing(4)
         human_dot = QLabel("●")
-        human_dot.setStyleSheet("color: #23B8C6; font-size: 10px;")
+        human_dot.setStyleSheet("color: #23B8C6; font-size:12px;")
         human_label = CaptionLabel("人工回复")
         human_layout.addWidget(human_dot)
         human_layout.addWidget(human_label)
@@ -1556,7 +1556,7 @@ class AutoReplyUI(QFrame):
         ai_layout.setContentsMargins(0, 0, 0, 0)
         ai_layout.setSpacing(4)
         ai_dot = QLabel("●")
-        ai_dot.setStyleSheet("color: #7668E8; font-size: 10px;")
+        ai_dot.setStyleSheet("color: #7668E8; font-size:12px;")
         ai_label = CaptionLabel("AI回复")
         ai_layout.addWidget(ai_dot)
         ai_layout.addWidget(ai_label)
@@ -1592,7 +1592,7 @@ class AutoReplyUI(QFrame):
             item = QHBoxLayout()
             item.setSpacing(6)
             dot = QLabel("●")
-            dot.setStyleSheet(f"color: {color}; font-size: 11px;")
+            dot.setStyleSheet(f"color: {color}; font-size:12px;")
             item.addWidget(dot)
             item.addWidget(CaptionLabel(label))
             item.addStretch(1)
@@ -1715,7 +1715,7 @@ class AutoReplyUI(QFrame):
         # Keep the two long operational values readable when six cards share a
         # 1280px content area; the remaining values retain the reference scale.
         value_size = 18 if label_text == "自动回复" else 17 if label_text == "发送确认" else 21
-        value.setStyleSheet(f"color: #142F57; font-size: {value_size}px; font-weight: 750;")
+        value.setStyleSheet(f"color: #142235; font-size: {value_size}px; font-weight:700;")
         value.setToolTip(value_text)
         bottom.addWidget(value, 1, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         kind = icon_enum if isinstance(icon_enum, str) else "message"

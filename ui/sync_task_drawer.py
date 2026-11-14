@@ -74,7 +74,7 @@ class SyncTaskDrawer(QDialog):
         header = QHBoxLayout()
         self._title = QLabel("任务进度列表")
         self._title.setStyleSheet(
-            f"font-size:15px;font-weight:600;color:{TOKENS.text};border:none;")
+            f"font-size:14px;font-weight:600;color:{TOKENS.text};border:none;")
         header.addWidget(self._title)
         header.addStretch(1)
         self._summary_label = QLabel("")

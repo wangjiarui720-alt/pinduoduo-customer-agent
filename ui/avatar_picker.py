@@ -29,7 +29,7 @@ QDialog#avatar-picker QLabel {{
     color: {TOKENS.text}; background: transparent;
 }}
 QDialog#avatar-picker QLabel#avatar-picker-title {{
-    font-size: 15px; font-weight: 650;
+    font-size:14px; font-weight:600;
 }}
 QDialog#avatar-picker QLabel#avatar-picker-tip {{
     color: {TOKENS.muted}; font-size: 12px;
@@ -63,7 +63,7 @@ QDialog#avatar-picker QPushButton#avatar-close {{
     color: #FFFFFF;
     background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2675D8, stop:1 #216BD6);
     border: 1px solid #216BD6; border-radius: 8px; padding: 7px 18px;
-    font-weight: 650; font-size: 13px;
+    font-weight:600; font-size: 13px;
 }}
 QDialog#avatar-picker QPushButton#avatar-close:hover {{
     background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #5AA2F8, stop:1 #2C78DE);

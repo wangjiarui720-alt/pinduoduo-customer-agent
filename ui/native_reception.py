@@ -873,33 +873,33 @@ class NativeReceptionUI(QFrame):
             QFrame#reception-shop-tools { background:#FFFFFF; }
             QFrame#reception-shop-restore { background:#F5F7FD; border-right:1px solid #E7EAF1; }
             QFrame#reception-ai { background:#FFFFFF; border:1px solid #E7EAF1; border-radius:4px; }
-            QLabel#reception-title { color:#152645; font-size:16px; font-weight:600; }
-            QLabel#reception-note { color:#4A6078; }
+            QLabel#reception-title { color:#142235; font-size:18px; font-weight:600; }
+            QLabel#reception-note { color:#66758A; }
             QLabel#reception-reply-flow { color:#175BB2; background:#EDF4FE; border-radius:6px; padding:6px 10px; }
-            QListWidget { background:transparent; border:0; color:#20374F; outline:none; }
+            QListWidget { background:transparent; border:0; color:#142235; outline:none; }
             QListWidget::item { padding:0; border-bottom:1px solid #EEF0F3; border-radius:0; }
             QWidget#receptionPlatformGroup { background:#F3F7FC; border-radius:9px; }
             QWidget#receptionGroupChevron { background:transparent; }
-            QLabel#receptionGroupName { color:#1F2329; font-size:14px; font-weight:600; background:transparent; }
+            QLabel#receptionGroupName { color:#142235; font-size:14px; font-weight:600; background:transparent; }
             QLabel#receptionGroupCount { background:#EEF2FF; color:#4F5BF7; border-radius:12px; font-size:12px; font-weight:600; }
             QListWidget::item:selected { background:#EDF3FF; color:#175BB2; }
             QListWidget::item:hover { background:#F4F7FD; }
-            QTabBar::tab { color:#7A8393; background:transparent; padding:8px 4px; border-bottom:2px solid transparent; font-size:11px; }
+            QTabBar::tab { color:#66758A; background:transparent; padding:8px 4px; border-bottom:2px solid transparent; font-size:12px; }
             QTabBar::tab:selected { color:#4265F5; border-bottom:2px solid #4265F5; }
-            QPushButton { min-height:30px; padding:0 9px; border:1px solid #CBD8E7; border-radius:8px; background:#FFFFFF; color:#244C78; }
+            QPushButton { min-height:30px; padding:0 9px; border:1px solid #CBD8E7; border-radius:8px; background:#FFFFFF; color:#142235; }
             QPushButton:hover { background:#EDF4FE; }
             QPushButton:checked { background:#EDF3FF; border-color:#4E6EFF; color:#3159F5; }
             QPushButton:focus { border-color:#4265F5; }
-            QPushButton:disabled { color:#8494A5; background:#F3F7FC; }
+            QPushButton:disabled { color:#A7B4C3; background:#F3F7FC; }
             QPushButton#receptionAddShop { background:#4D6AFF; border-color:#4D6AFF; }
             QPushButton#receptionAddShop:hover { background:#3B59ED; }
-            QPushButton#receptionShopTools { padding:0; border-color:#D9E2EE; background:#FFFFFF; color:#5A6B80; font-size:17px; }
+            QPushButton#receptionShopTools { padding:0; border-color:#D9E2EE; background:#FFFFFF; color:#66758A; font-size:17px; }
             QPushButton#receptionShopTools::menu-indicator { image:none; width:0px; height:0px; }
             QPushButton#receptionShopToggle, QPushButton#receptionShopToggle:checked { padding:0; border:1px solid #D9E2EE; border-radius:5px; background:#FFFFFF; }
             QPushButton#receptionShopToggle:hover, QPushButton#receptionShopToggle:checked:hover { background:#F4F7FD; }
             QPushButton#receptionShopToggle:focus { border-color:#4265F5; }
             QPushButton#receptionShopRestore { padding:0; border-color:transparent; background:transparent; }
-            QLineEdit, QPlainTextEdit, QComboBox { background:#FFFFFF; color:#213B58; border:1px solid #CAD8E8; border-radius:6px; padding:6px; }
+            QLineEdit, QPlainTextEdit, QComboBox { background:#FFFFFF; color:#142235; border:1px solid #CAD8E8; border-radius:6px; padding:6px; }
         """)
         root = QHBoxLayout(self)
         from ui.reception_visual import PALETTE, apply_reception_palette
@@ -1017,7 +1017,7 @@ class NativeReceptionUI(QFrame):
         self.search = _ShopSearchEdit()
         self.search.setObjectName("receptionShopSearch")
         self.search.setStyleSheet(
-            "QLineEdit#receptionShopSearch { background:#F0F0F0; color:#213B58; "
+            "QLineEdit#receptionShopSearch { background:#F0F0F0; color:#142235; "
             "border:1px solid transparent; border-radius:6px; padding:0 6px; }"
             "QLineEdit#receptionShopSearch:focus { border:1px solid #4265F5; }"
         )
@@ -1067,7 +1067,7 @@ class NativeReceptionUI(QFrame):
         self.platform_filter.setToolTip("按平台筛选店铺；平台多时用来快速定位")
         self.platform_filter.setStyleSheet(
             "QComboBox{background:#F3F7FC;border:1px solid #E6EAF2;border-radius:6px;"
-            "padding:0 8px;font-size:12px;color:#42536C;}"
+            "padding:0 8px;font-size:12px;color:#66758A;}"
             "QComboBox::drop-down{border:0;width:16px;}")
         self.platform_filter.installEventFilter(self)
         self._platform_filter_view = self.platform_filter.view()
@@ -1114,7 +1114,7 @@ class NativeReceptionUI(QFrame):
         self.reception_status_summary.setStyleSheet(
             "QFrame#receptionVisibleStatus {background:#F3F7FC; border:1px solid #E3EBF6; border-radius:5px;}"
             "QLabel {color:#66758A; font-size:12px;}"
-            "QToolButton {color:#263A57; border:0; background:transparent; text-align:left; font-size:12px;}"
+            "QToolButton {color:#142235; border:0; background:transparent; text-align:left; font-size:12px;}"
         )
         summary_layout = QVBoxLayout(self.reception_status_summary)
         summary_layout.setContentsMargins(7, 4, 7, 4)
@@ -1188,7 +1188,7 @@ class NativeReceptionUI(QFrame):
         self.reception_status_detail.setMinimumWidth(0)
         self.reception_status_detail.setStyleSheet("background:transparent;")
         self.reception_status_overflow = QLabel("状态较长，向下滚动查看全部", self.reception_status_summary)
-        self.reception_status_overflow.setStyleSheet("color:#6C7F91; font-size:11px;")
+        self.reception_status_overflow.setStyleSheet("color:#66758A; font-size:12px;")
         self.reception_status_overflow.hide()
         summary_layout.addWidget(self.reception_status_overflow)
         self.reception_status_scroll.setWidget(self.reception_status_detail)
@@ -1381,7 +1381,7 @@ class NativeReceptionUI(QFrame):
         self.workspace_header.setObjectName('receptionWorkspaceHeader')
         self.workspace_header.setStyleSheet(
             'QFrame#receptionWorkspaceHeader {background:#EAF3FE; border:0;}'
-            'QLabel#receptionWorkspaceTitle {color:#142B4A; font-size:15px; font-weight:600;}')
+            'QLabel#receptionWorkspaceTitle {color:#142235; font-size:14px; font-weight:600;}')
         self.workspace_title = _WorkspaceTitleLabel(self.workspace_header)
         self.workspace_title.setObjectName('receptionWorkspaceTitle')
         self.workspace_title.set_heading('请选择店铺 · 客服工作台')
@@ -5474,7 +5474,7 @@ class NativeReceptionUI(QFrame):
         menu.setObjectName("receptionShopCardMenu")
         menu.setToolTipsVisible(True)
         menu.setStyleSheet("""
-            QMenu#receptionShopCardMenu { background:#FFFFFF; color:#263A57;
+            QMenu#receptionShopCardMenu { background:#FFFFFF; color:#142235;
                 border:1px solid #DCE4EF; border-radius:6px; padding:4px; }
             QMenu#receptionShopCardMenu::item { padding:8px 18px 8px 34px; border-radius:4px; font-size:13px; }
             QMenu#receptionShopCardMenu::icon { left:9px; }
@@ -6878,10 +6878,10 @@ class NativeReceptionUI(QFrame):
             QWidget#receptionAddShopSidebar { background:#FFFFFF; }
             QPushButton#addShopSidebarPlatform { text-align:left; padding:0 14px;
                 background:#F3F7FC; border:1px solid #E6EAF2; border-radius:8px;
-                color:#243B58; font-size:14px; min-height:62px; max-height:62px; }
+                color:#142235; font-size:14px; min-height:62px; max-height:62px; }
             QPushButton#addShopSidebarPlatform:hover { background:#EDF3FF; border-color:#A6BAFF; }
             QPushButton#addShopSidebarPlatform:focus { border:1px solid #3B6CFF; }
-            QPushButton#addShopSidebarPlatform:disabled { color:#9CA6B4; background:#F3F7FC; }
+            QPushButton#addShopSidebarPlatform:disabled { color:#A7B4C3; background:#F3F7FC; }
         """)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -6894,7 +6894,7 @@ class NativeReceptionUI(QFrame):
         title.setObjectName("addShopSidebarTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setMinimumWidth(0)
-        title.setStyleSheet("font-size:15px;font-weight:600;color:#1F3048;")
+        title.setStyleSheet("font-size:14px;font-weight:600;color:#142235;")
         title_row.addWidget(title, 1)
         self.add_shop_sidebar_close = QPushButton("×", panel)
         self.add_shop_sidebar_close.setObjectName("addShopSidebarClose")
@@ -6905,7 +6905,7 @@ class NativeReceptionUI(QFrame):
                 border-radius:5px; color:#8999AF; font-size:19px; padding:0; }
             QPushButton#addShopSidebarClose:hover { background:#F2F5FA; color:#405678; }
             QPushButton#addShopSidebarClose:focus { border:1px solid #3B6CFF; }
-            QPushButton#addShopSidebarClose:disabled { color:#C6CED9; }
+            QPushButton#addShopSidebarClose:disabled { color:#A7B4C3; }
         """)
         self.add_shop_sidebar_close.setAccessibleName("返回店铺列表")
         self.add_shop_sidebar_close.setToolTip("返回店铺列表，不创建店铺")
@@ -7119,14 +7119,14 @@ class NativeReceptionUI(QFrame):
         dialog.setWindowTitle("添加店铺")
         dialog.setFixedWidth(420)
         dialog.setStyleSheet("""
-            QDialog#receptionAddShopDialog { background:#FFFFFF; color:#1F2329; }
-            QDialog#receptionAddShopDialog QLabel { font-size:13px; color:#42536C; }
+            QDialog#receptionAddShopDialog { background:#FFFFFF; color:#142235; }
+            QDialog#receptionAddShopDialog QLabel { font-size:13px; color:#66758A; }
             QDialog#receptionAddShopDialog QLabel#addShopTitle {
-                font-size:15px; font-weight:600; color:#1F2329;
+                font-size:14px; font-weight:600; color:#142235;
             }
             QDialog#receptionAddShopDialog QLineEdit {
                 min-height:34px; border:1px solid #E2E7EF; border-radius:8px;
-                padding:0 10px; background:#FFFFFF; color:#1F2329; font-size:13px;
+                padding:0 10px; background:#FFFFFF; color:#142235; font-size:13px;
             }
             QDialog#receptionAddShopDialog QLineEdit:focus { border:1px solid #3B6CFF; }
             QDialog#receptionAddShopDialog QFrame#platformPickCard {
@@ -7139,25 +7139,25 @@ class NativeReceptionUI(QFrame):
                 border:1px solid #3B6CFF; background:#F0F4FF;
             }
             QDialog#receptionAddShopDialog QLabel#platformPickName {
-                font-size:12px; color:#42536C;
+                font-size:12px; color:#66758A;
             }
             QDialog#receptionAddShopDialog QFrame#platformPickCard[selected="true"] QLabel#platformPickName {
                 font-size:12px; font-weight:600; color:#2B4FD8;
             }
             QDialog#receptionAddShopDialog QLabel#platformPickBadge {
-                font-size:11px; min-height:16px; max-height:16px; border-radius:8px;
+                font-size:12px; min-height:16px; max-height:16px; border-radius:8px;
                 color:#17A34A; background:#E8F8EE; padding:0 2px;
             }
             QDialog#receptionAddShopDialog QLabel#platformPickBadgeMuted {
-                font-size:11px; min-height:16px; max-height:16px; border-radius:8px;
-                color:#8A9099; background:#F2F4F7; padding:0 2px;
+                font-size:12px; min-height:16px; max-height:16px; border-radius:8px;
+                color:#A7B4C3; background:#F2F4F7; padding:0 2px;
             }
             QDialog#receptionAddShopDialog QLabel#addShopAddress {
                 font-size:12px; color:#6B7280;
             }
             QDialog#receptionAddShopDialog QPushButton {
                 min-width:84px; min-height:34px; border:1px solid #E2E7EF;
-                border-radius:8px; background:#FFFFFF; color:#42536C; font-size:13px;
+                border-radius:8px; background:#FFFFFF; color:#66758A; font-size:13px;
             }
             QDialog#receptionAddShopDialog QPushButton#addShopProceed {
                 background:#3B6CFF; color:#FFFFFF; border:1px solid #3B6CFF;
@@ -7198,7 +7198,7 @@ class NativeReceptionUI(QFrame):
         _show_address(picker.platform())
         hint = QLabel("没有你要的平台？可在 ⋯「接入其他平台」填写官方接待地址。")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color:#8A9099;font-size:12px;")
+        hint.setStyleSheet("color:#A7B4C3;font-size:12px;")
         layout.addWidget(hint)
         name = QLineEdit(dialog)
         name.setMaxLength(80)
@@ -7206,7 +7206,7 @@ class NativeReceptionUI(QFrame):
         layout.addWidget(name)
         tip = QLabel("登录由平台页面完成，软件不保存账号密码。")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color:#8A9099;font-size:12px;")
+        tip.setStyleSheet("color:#A7B4C3;font-size:12px;")
         layout.addWidget(tip)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("添加并去扫码")
@@ -7897,7 +7897,7 @@ def platform_icon(platform, name=""):
     painter.drawRoundedRect(0, 0, 96, 96, 22, 22)
     label = (name or platform or "?")[:1]
     font = QFont(painter.font())
-    font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "SimHei"])
+    font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei UI", "SimHei"])
     font.setPixelSize(44)
     font.setBold(True)
     painter.setFont(font)
@@ -8058,7 +8058,7 @@ def _text_avatar_pixmap(text, size=44, radius=10, bg="#EAF0FF", fg="#3B6CFF", *,
         painter.drawRoundedRect(0, 0, size, size, radius, radius)
         font = QFont(painter.font())
         # 显式给出中文字体族，避免在某些环境退化成方块
-        font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "SimHei",
+        font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei UI", "SimHei",
                           "PingFang SC", "Noto Sans CJK SC", font.family()])
         font.setPixelSize(max(12, int(size * 0.34)))
         font.setBold(True)
@@ -8178,13 +8178,13 @@ class _ShopCard(QWidget):
         name_lbl.setToolTip(_literal_tooltip(name))
         name_lbl.setMinimumWidth(0)
         f = name_lbl.font(); f.setBold(True); f.setPixelSize(14); name_lbl.setFont(f)
-        name_lbl.setStyleSheet("color:#1F2329;font-size:14px;font-weight:600;padding:0;")
+        name_lbl.setStyleSheet("color:#142235;font-size:14px;font-weight:600;padding:0;")
         name_lbl.setFixedHeight(22)
         row1.addWidget(name_lbl, 1)
         # AI 文字标签
         ai_lbl = QLabel("AI")
         ai_lbl.setFixedHeight(16)
-        ai_lbl.setStyleSheet(f"font-size:11px;color:{'#52C41A' if ai_enabled else '#718096'};font-weight:600;")
+        ai_lbl.setStyleSheet(f"font-size:12px;color:{'#52C41A' if ai_enabled else '#718096'};font-weight:600;")
         row1.addWidget(ai_lbl, 0)
         # AI toggle（标准开关样式：绿色/灰色背景 + 白色圆形滑块）
         self.toggle = ToggleSwitch()
@@ -8203,13 +8203,13 @@ class _ShopCard(QWidget):
         state_row.setSpacing(4)
         dot = QLabel("●")
         dot.setFixedWidth(8)
-        dot.setStyleSheet(f"color:{dot_color};font-size:10px;")
+        dot.setStyleSheet(f"color:{dot_color};font-size:12px;")
         state_row.addWidget(dot)
         visible_status = status_text if status_display_text is None else status_display_text
         state_lbl = _ShopElidedLabel(
             state_text + (" · " + status_text if status_text else ""),
             display_text=state_text + (" · " + visible_status if visible_status else ""))
-        state_lbl.setStyleSheet("font-size:12px;color:#5a6b80;padding:0;")
+        state_lbl.setStyleSheet("font-size:12px;color:#66758A;padding:0;")
         state_lbl.setFixedHeight(18)
         if login_required:
             # The page is on the platform login screen; waiting will never fix
@@ -8232,12 +8232,12 @@ class _ShopCard(QWidget):
             tag_global = QLabel("路径未配置")
             tag_global.setToolTip("当前未配置消息接收路径；请核验实际接待状态。")
             tag_global.setStyleSheet(
-                "background:#F2F4F7;color:#5A6B80;border-radius:5px;padding:0 6px;font-size:12px;")
+                "background:#F2F4F7;color:#66758A;border-radius:5px;padding:0 6px;font-size:12px;")
         else:
             tag_global = QLabel("接入待核验")
             tag_global.setToolTip("消息接收路径暂无法核验；请稍后查看，不能据此判断自动接待能力。")
             tag_global.setStyleSheet(
-                "background:#F2F4F7;color:#5A6B80;border-radius:5px;padding:0 6px;font-size:12px;")
+                "background:#F2F4F7;color:#66758A;border-radius:5px;padding:0 6px;font-size:12px;")
         tag_global.setObjectName("receptionCardStrategyState")
         tag_global.setAccessibleName(tag_global.text())
         tag_global.setFixedHeight(22)

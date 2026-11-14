@@ -52,7 +52,7 @@ class LLMConfigCard(CardWidget):
         layout.setSpacing(16)
 
         title_label = StrongBodyLabel("LLM模型配置")
-        title_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title_label.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
         layout.addWidget(title_label)
 
         form_layout = QFormLayout()
@@ -78,7 +78,7 @@ class LLMConfigCard(CardWidget):
         description_label = CaptionLabel(
             "配置LLM模型的连接参数。支持OpenAI兼容的API接口。"
         )
-        description_label.setStyleSheet("color: #666; padding: 8px 0;")
+        description_label.setStyleSheet("color: #66758A; padding: 8px 0;")
         layout.addWidget(description_label)
 
     def getConfig(self) -> dict:
@@ -105,7 +105,7 @@ class LLMFallbackConfigCard(CardWidget):
         layout.setSpacing(16)
 
         title_label = StrongBodyLabel("LLM超时和兜底模型")
-        title_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title_label.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
         layout.addWidget(title_label)
 
         form_layout = QFormLayout()
@@ -144,7 +144,7 @@ class LLMFallbackConfigCard(CardWidget):
             "兜底配置完整并成功初始化后，主模型超时、报错或返回空内容时可尝试使用兜底模型。"
         )
         description_label.setWordWrap(True)
-        description_label.setStyleSheet("color: #666; padding: 8px 0;")
+        description_label.setStyleSheet("color: #66758A; padding: 8px 0;")
         layout.addWidget(description_label)
 
         self.fallback_warning = CaptionLabel(
@@ -228,7 +228,7 @@ class PromptConfigCard(CardWidget):
         layout.setSpacing(16)
 
         title_label = StrongBodyLabel("Prompt配置")
-        title_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title_label.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
         layout.addWidget(title_label)
 
         self.instructions_edit = QTextEdit()
@@ -236,14 +236,14 @@ class PromptConfigCard(CardWidget):
         self.instructions_edit.setMinimumHeight(280)
         self.instructions_edit.setAcceptRichText(False)
         self.instructions_edit.setStyleSheet(
-            "QTextEdit { color: #111111; background-color: #ffffff; }"
+            "QTextEdit { color: #142235; background-color: #ffffff; }"
         )
         layout.addWidget(self.instructions_edit)
 
         description_label = CaptionLabel(
             "这里填写会追加到系统提示词里的业务规则。每行一条，保存后立即生效。"
         )
-        description_label.setStyleSheet("color: #666; padding: 8px 0;")
+        description_label.setStyleSheet("color: #66758A; padding: 8px 0;")
         layout.addWidget(description_label)
 
     def getConfig(self) -> dict:
@@ -288,7 +288,7 @@ class ScenePromptConfigCard(CardWidget):
         layout.setSpacing(16)
 
         title_label = StrongBodyLabel("场景Prompt配置")
-        title_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title_label.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
         layout.addWidget(title_label)
 
         self.presale_edit = self._create_prompt_editor("售前场景Prompt")
@@ -306,7 +306,7 @@ class ScenePromptConfigCard(CardWidget):
             "保存后写入场景 Prompt 文件，供旧版客服链路使用；当前原生全店接待不读取这些文件。"
         )
         description_label.setWordWrap(True)
-        description_label.setStyleSheet("color: #666; padding: 8px 0;")
+        description_label.setStyleSheet("color: #66758A; padding: 8px 0;")
         layout.addWidget(description_label)
 
         self.read_warning = CaptionLabel()
@@ -324,7 +324,7 @@ class ScenePromptConfigCard(CardWidget):
         editor.setPlaceholderText(placeholder)
         editor.setMinimumHeight(220)
         editor.setAcceptRichText(False)
-        editor.setStyleSheet("QTextEdit { color: #111111; background-color: #ffffff; }")
+        editor.setStyleSheet("QTextEdit { color: #142235; background-color: #ffffff; }")
         return editor
 
     @staticmethod
@@ -519,7 +519,7 @@ class BusinessHoursCard(CardWidget):
         layout.setSpacing(16)
 
         title_label = StrongBodyLabel("营业时间设置")
-        title_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title_label.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
         layout.addWidget(title_label)
 
         form_layout = QFormLayout()
@@ -549,7 +549,7 @@ class BusinessHoursCard(CardWidget):
         self.scope_note.setWordWrap(True)
         self.scope_note.setToolTip(self.scope_note.text())
         self.scope_note.setAccessibleName(self.scope_note.text())
-        self.scope_note.setStyleSheet("color: #666; padding: 8px 0;")
+        self.scope_note.setStyleSheet("color: #66758A; padding: 8px 0;")
         layout.addWidget(self.scope_note)
 
     def getConfig(self) -> dict:
@@ -589,7 +589,7 @@ class NightModeCard(CardWidget):
         layout.setSpacing(16)
 
         title_label = StrongBodyLabel("夜间不转人工设置")
-        title_label.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title_label.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
         layout.addWidget(title_label)
 
         form_layout = QFormLayout()
@@ -612,7 +612,7 @@ class NightModeCard(CardWidget):
             "此时间供旧版客服链路使用；当前原生全店接待不读取此设置，不能据此确认是否回复或转人工。"
         )
         description_label.setWordWrap(True)
-        description_label.setStyleSheet("color: #666; padding: 8px 0;")
+        description_label.setStyleSheet("color: #66758A; padding: 8px 0;")
         layout.addWidget(description_label)
 
     def getConfig(self) -> dict:
@@ -641,7 +641,7 @@ class ShippingPolicyCard(CardWidget):
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(12)
         title = StrongBodyLabel("基础发货规则（所有店铺共用）")
-        title.setFont(QFont("Microsoft YaHei", 12, QFont.Weight.Bold))
+        title.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
         layout.addWidget(title)
         form = QFormLayout()
         form.setSpacing(10)
@@ -943,7 +943,7 @@ class SettingUI(QFrame):
             button.setIconSize(QSize(16, 16))
             button.setProperty("menuIcon", self._settings_menu_icons[index])
             button.setStyleSheet("""
-                QPushButton#settingsSectionButton { text-align:left; padding:0 14px; color:#42536C;
+                QPushButton#settingsSectionButton { text-align:left; padding:0 14px; color:#66758A;
                     background:transparent; border:1px solid transparent; border-radius:8px; }
                 QPushButton#settingsSectionButton:hover { background:#EDF3FF; color:#2864E8; }
                 QPushButton#settingsSectionButton:checked { color:#205BFF; background:#E7F0FF; font-weight:600; }
@@ -968,8 +968,8 @@ class SettingUI(QFrame):
         # OneDesk 1:1（settingscontrol L683-715）：18px SemiBold，
         # Margin 20,0,0,20。
         panel_title = StrongBodyLabel("通用设置")
-        panel_title.setFont(QFont("Microsoft YaHei", 18, QFont.Weight.DemiBold))
-        panel_title.setStyleSheet("color:#1F2D3D; padding:14px 16px 10px 20px; background:transparent;")
+        panel_title.setFont(QFont("Microsoft YaHei UI", 18, QFont.Weight.DemiBold))
+        panel_title.setStyleSheet("color:#142235; padding:14px 16px 10px 20px; background:transparent;")
         panel_title.setObjectName("settingsPanelTitle")
         self._settings_section_panel_title = panel_title
         panel_layout.addWidget(panel_title)

@@ -299,14 +299,14 @@ def filter_cs_rows(rows: List[Any], keyword: str = "",
 SCENE_KNOWLEDGE_LIGHT_STYLE = """
 QDialog, QWidget {
     background: #ffffff;
-    color: #111111;
+    color: #142235;
 }
 QLabel, QCheckBox {
-    color: #111111;
+    color: #142235;
 }
 QLineEdit, QTextEdit, QSpinBox {
     background: #ffffff;
-    color: #111111;
+    color: #142235;
     border: 1px solid #c9cdd4;
     border-radius: 4px;
     selection-background-color: #2b73d2;
@@ -314,19 +314,19 @@ QLineEdit, QTextEdit, QSpinBox {
 }
 QLineEdit:disabled, QTextEdit:disabled, QSpinBox:disabled {
     background: #f3f4f6;
-    color: #666666;
+    color: #66758A;
 }
 QTableWidget, QTableView {
     background: #ffffff;
     alternate-background-color: #f7f8fa;
-    color: #111111;
+    color: #142235;
     gridline-color: #d8dce3;
     selection-background-color: #dcecff;
-    selection-color: #111111;
+    selection-color: #142235;
 }
 QHeaderView::section {
     background: #f0f2f5;
-    color: #111111;
+    color: #142235;
     border: 1px solid #d8dce3;
     padding: 6px;
 }
@@ -511,8 +511,8 @@ class ProductDetailDialog(QDialog):
         apply_knowledge_dialog(self)
         self.setStyleSheet(self.styleSheet() + """
             QFrame#product-summary { background:#F3F7FA; border:0; border-radius:6px; }
-            QLabel#product-summary-caption { color:#6C7F91; font-size:12px; }
-            QLabel#product-knowledge-heading { color:#263A54; font-size:15px; font-weight:600; }
+            QLabel#product-summary-caption { color:#66758A; font-size:12px; }
+            QLabel#product-knowledge-heading { color:#263A54; font-size:14px; font-weight:600; }
         """)
 
     def _init_ui(self):

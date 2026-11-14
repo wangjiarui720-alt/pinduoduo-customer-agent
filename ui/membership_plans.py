@@ -92,9 +92,9 @@ CUSTOM_UNIT_PRICE = 50      # ¥ / 1 万次回复（换算见模块 docstring）
 CUSTOM_MAX_UNITS = 1000     # 单笔上限：1000 万次
 
 _CHECK_STYLE = "QLabel { color:#13835A; font-size:13px; font-weight:700; }"
-_CROSS_STYLE = "QLabel { color:#B8C0CC; font-size:13px; }"
-_FEATURE_OK = "QLabel { color:#33415C; font-size:12px; }"
-_FEATURE_NO = "QLabel { color:#B8C0CC; font-size:12px; }"
+_CROSS_STYLE = "QLabel { color:#A7B4C3; font-size:13px; }"
+_FEATURE_OK = "QLabel { color:#142235; font-size:12px; }"
+_FEATURE_NO = "QLabel { color:#A7B4C3; font-size:12px; }"
 
 
 class _PlanCard(CardWidget):
@@ -123,11 +123,11 @@ class _PlanCard(CardWidget):
         layout.addLayout(top)
 
         price_label = QLabel(price)
-        price_label.setStyleSheet("QLabel { color:#4265F5; font-size:22px; font-weight:800; }")
+        price_label.setStyleSheet("QLabel { color:#4265F5; font-size:22px; font-weight:700; }")
         layout.addWidget(price_label)
 
         sub_label = CaptionLabel(subtitle)
-        sub_label.setStyleSheet("QLabel { color:#8A94A6; }")
+        sub_label.setStyleSheet("QLabel { color:#66758A; }")
         sub_label.setWordWrap(True)
         layout.addWidget(sub_label)
 
@@ -168,10 +168,10 @@ class _CustomQuotaCard(CardWidget):
         name_label.setStyleSheet("font-size:16px;")
         layout.addWidget(name_label)
         self._price_label = QLabel("¥%d /万次" % CUSTOM_UNIT_PRICE)
-        self._price_label.setStyleSheet("QLabel { color:#4265F5; font-size:22px; font-weight:800; }")
+        self._price_label.setStyleSheet("QLabel { color:#4265F5; font-size:22px; font-weight:700; }")
         layout.addWidget(self._price_label)
         sub_label = CaptionLabel("按需充值，算力按回复条数消耗")
-        sub_label.setStyleSheet("QLabel { color:#8A94A6; }")
+        sub_label.setStyleSheet("QLabel { color:#66758A; }")
         sub_label.setWordWrap(True)
         layout.addWidget(sub_label)
         layout.addSpacing(4)
@@ -221,7 +221,7 @@ class MembershipPlansView(QWidget):
 
         header = QHBoxLayout()
         title = SubtitleLabel("选择适合您的套餐")
-        title.setStyleSheet("font-size:20px; font-weight:700;")
+        title.setStyleSheet("font-size:18px; font-weight:600;")
         header.addWidget(title)
         header.addStretch(1)
         orders_button = PushButton("我的订单")
@@ -230,7 +230,7 @@ class MembershipPlansView(QWidget):
         layout.addLayout(header)
 
         hint = CaptionLabel("根据您的业务需求选择合适的套餐，所有套餐均提供基础功能支持")
-        hint.setStyleSheet("QLabel { color:#8A94A6; }")
+        hint.setStyleSheet("QLabel { color:#66758A; }")
         layout.addWidget(hint)
 
         grid_host = QFrame()
@@ -252,7 +252,7 @@ class MembershipPlansView(QWidget):
         note = CaptionLabel(
             "以上价格仅为原版 50%%（限时优惠）；自定义额度 ¥%d/万次，多买多惠。"
             % CUSTOM_UNIT_PRICE)
-        note.setStyleSheet("QLabel { color:#8A94A6; }")
+        note.setStyleSheet("QLabel { color:#66758A; }")
         layout.addWidget(note)
 
     def _open_orders(self):

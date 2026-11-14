@@ -200,7 +200,7 @@ class VutideTitleBar(FluentTitleBar):
         button_style = """
             QPushButton {
                 background-color: transparent;
-                color: #42536C;
+                color: #66758A;
                 border: none;
                 border-bottom: 3px solid transparent;
                 border-radius: 0;
@@ -307,7 +307,7 @@ class VutideTitleBar(FluentTitleBar):
         self._user_status_raw = "本地工作台"
         self._refreshing_user_status = False
         user_name.installEventFilter(self)
-        user_name.setStyleSheet("color: #333333; font-size: 14px; background: transparent;")
+        user_name.setStyleSheet("color: #142235; font-size: 14px; background: transparent;")
         user_name.move(-5000, -5000)
         user_name.show()
         # Visible identity, two lines with a deliberate rhythm against the
@@ -324,7 +324,7 @@ class VutideTitleBar(FluentTitleBar):
         self._version_label = version_label
         version_label.setObjectName("shell-version-label")
         version_label.setStyleSheet(
-            "color: #9AA5B1; font-size: 10px; background: transparent;")
+            "color: #9AA5B1; font-size:12px; background: transparent;")
         identity_layout = QVBoxLayout()
         identity_layout.setContentsMargins(0, 0, 0, 0)
         identity_layout.setSpacing(2)
