@@ -148,6 +148,23 @@ if(mode==='noRoleTextTail'){
  messages.set('notice',wrap(notice));computed.value_=notice;
  values.get(group).set('sortedMessages',{value_:[message,notice],dependenciesState_:0,isComputing_:false});
 }
+if(mode==='warningRole3Tail'){
+ // 2026-11-14 实测：role-3 平台服务态度预警卡（type=1005）封尾盖住买家
+ // 消息——此前永不成为候选而积压（81 分钟/1 小时未回）。与 role-4 同
+ // 构：有买家锚点时输出收尾候选。
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'您与买家的服务存在态度风险，请及时处理',type:1005,isFakeMessage:false,ext:{sender_role:'3'}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ values.get(group).set('sortedMessages',{value_:[message,notice],dependenciesState_:0,isComputing_:false});
+}
+if(mode==='walkHoleTail'){
+ // 2026-11-14 实测：MobX 快照 data 偶发空洞（'walk' 曾把会话永久排除
+ // 在候选之外）。向上回退必须找到买家消息而不是放弃整条会话。
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'[用户正在浏览订单卡片]',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ values.get(group).set('sortedMessages',{value_:[message,'corrupted-hole'],dependenciesState_:0,isComputing_:false});
+}
 if(mode.startsWith('freight')){
  const header={cardSourceScene:'privilege_card_freight_guarantee_new',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'};
  if(mode==='freightWrongScene')header.cardSourceScene='other';
@@ -239,6 +256,25 @@ class PendingReaderTests(unittest.TestCase):
         # 浏览类通知（买家主动行为）即使有买家锚点也不收尾。
         self.assertEqual(self.read('unknownCardTail')['card_replies'], [])
         self.assertEqual(self.read('unknownTextTail')['card_replies'], [])
+
+    def test_role3_warning_card_tail_emits_signoff_candidate(self):
+        """role-3 平台服务态度预警卡（type=1005）封尾盖住买家消息：会话此前
+        永不成为候选而积压（2026-11-14 实测 81 分钟/1 小时未回，越积压越预
+        警）。与 role-4 同构：有买家锚点时输出收尾候选（card_replies），AI
+        不对系统卡生成内容。缺角色的平台预警文本（noRoleTextTail）保持排除。"""
+        raw = self.read('warningRole3Tail')
+        self.assertEqual(raw['candidates'], [])
+        self.assertEqual(raw['card_replies'],
+                         [{'conversation_id': 'conv-one', 'buyer_id': 'buyer-one', 'message_id': 'message-one'}])
+        # 缺角色的预警文本不满足 role-3+type-1005 条件，保持排除。
+        self.assertEqual(self.read('noRoleTextTail')['card_replies'], [])
+
+    def test_snapshot_hole_falls_back_to_buyer_message_instead_of_walk(self):
+        """MobX 快照 data 偶发空洞（'walk' 曾把会话永久排除在候选之外）：
+        向上回退必须找到买家消息并正常产出候选。"""
+        raw = self.read('walkHoleTail')
+        self.assertEqual(raw['candidates'], [{'shop_id': 'shop-one', 'buyer_id': 'buyer-one',
+            'conversation_id': 'conv-one', 'message_id': 'message-one'}])
 
     def test_unknown_system_tail_records_bounded_template_descriptor(self):
         raw = self.read('unknownCardTail')

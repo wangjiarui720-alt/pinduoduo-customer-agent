@@ -151,7 +151,9 @@ const businessLatest=(conversation,group,conv)=>{
      // 都需要向上找最后一条买家消息作聚焦锚点；买家尾（role-1）直接成为
      // 候选，无需 buyerId。
      const tailRole=own(field(last.model,'ext')||{},'sender_role');
-     if(tailRole==='2'||tailRole==='4'){
+     // role-3 平台预警卡尾（type=1005）同样需要买家锚点：card_replies 收
+     // 尾候选的 message_id 必须能被快照定位（快照只认最后买家消息）。
+     if(tailRole==='2'||tailRole==='4'||tailRole==='3'){
       for(let j=data.length-1;j>=0;j--){
        const mm=own(data,String(j));
        if(object(mm)&&own(field(mm,'ext')||{},'sender_role')==='1'&&id(field(mm,'serverId'))){buyerId=field(mm,'serverId');break;}
@@ -176,7 +178,11 @@ const businessLatest=(conversation,group,conv)=>{
 // 走查落点仍是最后一条业务消息，读取是安全的——锚点失配只记原因码
 // （blFail），不再一票否决整条会话（'anchor' 曾卡死会话 5+ 小时）。
 blFail=msgKey(last.model)&&skipped.some(([,m])=>msgKey(m)===msgKey(last.model))?blFail:'anchor';
- const m=own(data,String(index));if(!object(m)){blFail='walk';return;}
+ // MobX 快照偶发空洞（data 数组该下标缺失/为通知）：向上回退找第一个
+ // 可用的业务消息对象；'walk' 曾把会话永久排除在候选之外而积压。
+ let m=own(data,String(index));
+ while(index>=0&&(!object(m)||notice(m))){index--;m=own(data,String(index));}
+ if(!object(m)){blFail='walk';return;}
  // 系统卡尾时向上找最后一条买家消息，作为收尾聚焦锚点：pending 候选的
  // message_id 必须能被快照定位为「最后 inbound 买家消息」，系统卡 serverId
  // 无法作为该锚点（快照只会把最后买家消息当作 message_id）。
@@ -273,7 +279,17 @@ try{
     const row={conversation_id:conv,buyer_id:buyer,message_id:last.buyerId};
     if(!out.card_replies.some(r=>r.conversation_id===conv))out.card_replies.push(row);}
    skip('system_tail_unverified','PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
-  if(own(ext,'sender_role')!=='1'){watch(conv,message);skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
+  if(own(ext,'sender_role')!=='1'){
+   // role-3 平台预警卡（服务态度预警 type=1005）封尾：平台把会话计入
+   // 回复率考核，但预警卡盖住买家消息尾——会话此前永不成为候选而积压
+   // （实测 81 分钟/1 小时未回，越积压越预警）。与 role-4 同构：有买家
+   // 锚点时输出收尾候选（固定文案客服成为最后一条），AI 不对系统卡生
+   // 成内容；其余 role-3/缺角色形态保持排除。
+   if(own(ext,'sender_role')==='3'&&String(field(message,'type')??'')==='1005'
+      &&extended&&out.card_replies.length<8&&id(last.buyerId)){
+    const row={conversation_id:conv,buyer_id:buyer,message_id:last.buyerId};
+    if(!out.card_replies.some(r=>r.conversation_id===conv))out.card_replies.push(row);}
+   watch(conv,message);skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
   if(field(message,'type')!==1000||content==='【卡片消息】'){watch(conv,message);skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
   if(!id(server)||!id(client)||conversationId!==conv||field(message,'isFakeMessage')!==false||
    !buyerMatches(message,ext,buyer)||typeof content!=='string'||!content.trim()||content.length>8000||
