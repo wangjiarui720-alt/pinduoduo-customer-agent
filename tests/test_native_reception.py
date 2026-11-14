@@ -744,6 +744,29 @@ class NativeReceptionTests(unittest.TestCase):
         self.assertEqual(self.ui.source_text.toPlainText(), "当前客户问题")
         self.assertEqual(self.ui.draft_text.toPlainText(), "未发送草稿")
 
+    def test_human_intervention_popup_rows_jump_and_auto_hide(self):
+        # 2026-11-14 人工介入弹窗：多会话清晰区分（店铺来源+提示内容+等待
+        # 时长），点击整行直达对应店铺接待页，全部处理完毕自动隐藏。
+        from ui.native_reception import _HumanInterventionPopup
+        jumps = []
+        popup = _HumanInterventionPopup(None, on_jump=jumps.append)
+        popup.set_rows([
+            {"sid": "s1", "shop": "馨之蔓穿搭店", "headline": "【卡片消息】", "wait": 720,
+             "conversation_id": "AQ1"},
+            {"sid": "s2", "shop": "姿兰服饰女装店", "headline": "[平台主动介入]", "wait": 30,
+             "conversation_id": "AQ2"},
+        ])
+        self.assertEqual(popup._badge.text(), "待人工 2")
+        self.assertEqual(len(popup._rows), 2)
+        row0 = popup._list.itemAt(0).widget()
+        texts = [l.text() for l in row0.findChildren(QLabel)]
+        self.assertIn("馨之蔓穿搭店", texts)
+        self.assertIn("已等待 12 分钟", texts)
+        row0.mousePressEvent(None)
+        self.assertEqual(jumps, ["s1"])
+        popup.set_rows([])
+        self.assertFalse(popup.isVisible())
+
     def test_douyin_flags_expose_backlog_and_card_renders_pending_tag(self):
         # 2026-11-14 店铺卡积压提示：AI 候选数 + 看门狗行数（卡片/图片/平台
         # 通知形态，不会自动回复）=「N 条待人工」标签；签名含 flags，积压

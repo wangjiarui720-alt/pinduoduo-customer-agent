@@ -69,6 +69,26 @@ class PendingScannerTests(unittest.TestCase):
         self.assertEqual(self.runtime.scripts, [])
         self.assertEqual(self.scanner.metadata("11111111-1111-4111-8111-111111111111")["phase"], "OFF")
 
+    def test_watchdog_rows_carry_first_seen_and_reset_on_disappearance(self):
+        # 2026-11-14 人工介入弹窗：看门狗行透出首次发现时刻（等待时长数据
+        # 源）；持续积压不重置计时，会话消失清追踪、重现重新计时。
+        sid = "11111111-1111-4111-8111-111111111111"
+        def with_watchdog():
+            data = result()
+            data["watchdog"] = [{"c": "conv-watch", "h": "【卡片消息】", "r": "4", "t": "1000"}]
+            return data
+        self.read()(with_watchdog())
+        self.assertEqual(self.scanner.metadata(sid)["watchdog"][0]["first_seen"], 10.0)
+        self.runtime.now += 20.0
+        self.read()(with_watchdog())
+        self.assertEqual(self.scanner.metadata(sid)["watchdog"][0]["first_seen"], 10.0)
+        self.runtime.now += 20.0
+        self.read()(result("message-one"))
+        self.assertEqual(self.scanner.metadata(sid)["watchdog"], [])
+        self.runtime.now += 20.0
+        self.read()(with_watchdog())
+        self.assertEqual(self.scanner.metadata(sid)["watchdog"][0]["first_seen"], 70.0)
+
     def test_valid_current_candidates_use_separate_scheduler_method(self):
         self.read()(result("message-one", "message-two"))
         self.assertEqual(len(self.runtime.accepted), 2)

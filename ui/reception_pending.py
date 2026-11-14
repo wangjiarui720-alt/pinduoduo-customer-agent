@@ -197,6 +197,9 @@ class PendingReplyScanner:
         # 会话的卡尾超过 TTL 仍未被消费，即定性为无需收尾，停止重复提交；
         # 可见性由 watchdog 行保持，派发恢复后新扫描自然重新入队。
         self._card_job_seen = {}
+        # 2026-11-14 人工介入弹窗：记录每个无候选会话（watchdog 行）的首次
+        # 发现时刻（进程内），供「已等待 X 分钟」展示。进程重启后重新计时。
+        self._watchdog_seen = {}
         try:
             self._card_job_ttl = max(60.0, float(os.environ.get("RECEPTION_CARD_JOB_TTL_SECONDS", "1800")))
         except ValueError:
@@ -508,11 +511,25 @@ class PendingReplyScanner:
                 self._state(sid, "OFF", candidate_count=0)
             return
         self._cursors[sid] = raw["next_cursor"]
+        # 2026-11-14 等待时长：无候选会话首次发现时刻随行透出；会话从看门
+        # 狗消失时清理追踪，重新出现时重新计时。
+        now = self.clock()
+        seen = self._watchdog_seen.setdefault(sid, {})
+        current_convs = {row.get("c") for row in raw["watchdog"] if row.get("c")}
+        for conversation_id in list(seen):
+            if conversation_id not in current_convs:
+                seen.pop(conversation_id, None)
+        watchdog = []
+        for row in raw["watchdog"]:
+            item = dict(row)
+            if item.get("c"):
+                item["first_seen"] = seen.setdefault(item["c"], now)
+            watchdog.append(item)
         incomplete = bool(raw["diagnostics"] or any(value for key, value in raw["skipped"].items()
             if key not in {"inactive", "not_buyer"}))
         self._state(sid, "PARTIAL" if incomplete else "READY", candidate_count=len(refs), scanned_count=raw["scanned_count"],
                     total_count=raw["total_count"], skipped=dict(raw["skipped"]), diagnostics=list(raw["diagnostics"]),
-                    system_cards=list(raw["system_cards"]), watchdog=list(raw["watchdog"]),
+                    system_cards=list(raw["system_cards"]), watchdog=watchdog,
                     stuck=list(raw["stuck"]), card_replies=list(raw["card_replies"]),
                     agent_tails=list(raw["agent_tails"]), human_replies=list(raw["human_replies"]),
                     queued_total=state["queued_total"] + queued,

@@ -4911,6 +4911,27 @@ class NativeReceptionUI(QFrame):
                         selection_changed.append(True)
                 selection_model.currentChanged.connect(selection_observer)
             # 按平台分组，参照 OneDesk：抖音飞鸽 / 拼多多
+            # 2026-11-14 人工介入弹窗：收集全部会话中无法自动回复的待人工
+            # 条目（不受侧栏过滤影响），由右下角弹窗聚合展示并支持一键直达。
+            intervention_entries = []
+            if self.store_runtime is not None:
+                for session in sessions:
+                    try:
+                        pending = (self.store_runtime.metadata(session["session_id"]) or {}
+                                   ).get("pending_replies") or {}
+                        for row in pending.get("watchdog") or []:
+                            first_seen = row.get("first_seen")
+                            intervention_entries.append({
+                                "sid": session["session_id"],
+                                "shop": session["display_name"],
+                                "headline": str(row.get("h") or "未读会话"),
+                                "wait": (max(0, int(time.time() - first_seen))
+                                         if isinstance(first_seen, (int, float)) else 0),
+                                "conversation_id": str(row.get("c") or ""),
+                            })
+                    except Exception:
+                        continue
+            self._update_human_intervention(intervention_entries)
             by_platform = {}
             for session in sessions:
                 if not flags[session["session_id"]].get(active_filter, False):
@@ -6056,6 +6077,30 @@ class NativeReceptionUI(QFrame):
         if approved and signature is not None:
             state["close_signature"] = signature
         return approved
+
+    def _update_human_intervention(self, entries):
+        """人工介入弹窗：待人工条目变化时刷新；空列表自动隐藏。"""
+        if self._disposed:
+            return
+        try:
+            if getattr(self, "_human_popup", None) is None:
+                self._human_popup = _HumanInterventionPopup(
+                    self, on_jump=self._jump_to_pending_conversation)
+            self._human_popup.set_rows(entries)
+        except Exception:
+            pass
+
+    def _jump_to_pending_conversation(self, sid):
+        """弹窗行点击直达：切换到该店接待页并前置主窗口。"""
+        try:
+            self.open_session(sid)
+            window = self.window()
+            if window.isMinimized():
+                window.showNormal()
+            window.raise_()
+            window.activateWindow()
+        except Exception:
+            pass
 
     def open_session(self, session_id):
         once = getattr(self, "_pilot_once", None)
@@ -8159,6 +8204,118 @@ class _ShopAvatarLabel(QLabel):
                 and hasattr(self, "_rendered_ratio")):
             self._render_avatar()
         return result
+
+
+class _HumanInterventionPopup(QFrame):
+    """OneDesk 风格人工介入提示弹窗：右下角胶囊 + 可展开会话列表。
+
+    当系统检测到无法自动回复的会话（卡片/图片/平台通知等无候选形态，
+    由 pending 扫描的看门狗行承载）时自动弹出；每行展示店铺来源、提示
+    内容与等待时长，点击整行直达该店接待页。全部处理完毕自动隐藏；
+    窗口为无框 Tool 窗，置顶但不抢焦点（WA_ShowWithoutActivating）。
+    """
+
+    def __init__(self, parent=None, on_jump=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                            | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._on_jump = on_jump
+        self._rows = []
+        self._expanded = True
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.setStyleSheet("QFrame{background:#FFFFFF;border:1px solid #E5E6EB;border-radius:10px;}")
+        header = QFrame(self)
+        header.setStyleSheet("background:#FFFFFF;border:none;border-radius:10px;")
+        h = QHBoxLayout(header)
+        h.setContentsMargins(12, 8, 8, 8)
+        self._badge = QLabel("待人工 0")
+        self._badge.setStyleSheet("color:#D4380D;font-weight:600;font-size:13px;background:none;border:none;")
+        h.addWidget(self._badge)
+        h.addStretch(1)
+        self._toggle = QPushButton("收起")
+        self._toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._toggle.setStyleSheet("QPushButton{color:#4E5969;background:none;border:none;font-size:12px;}"
+                                   "QPushButton:hover{color:#1D2129;}")
+        self._toggle.clicked.connect(self._toggle_rows)
+        h.addWidget(self._toggle)
+        outer.addWidget(header)
+        self._list = QVBoxLayout()
+        self._list.setContentsMargins(4, 0, 4, 4)
+        self._list.setSpacing(4)
+        outer.addLayout(self._list)
+        self.hide()
+
+    def set_rows(self, rows):
+        self._rows = list(rows or [])
+        self._badge.setText(f"待人工 {len(self._rows)}")
+        self._toggle.setText("收起" if self._expanded else "展开")
+        while self._list.count():
+            item = self._list.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        for row in self._rows:
+            self._list.addWidget(self._build_row(row))
+        if not self._rows:
+            self.hide()
+            return
+        self.reposition()
+        self.show()
+        self.raise_()
+
+    def _build_row(self, row):
+        frame = QFrame(self)
+        frame.setCursor(Qt.CursorShape.PointingHandCursor)
+        frame.setStyleSheet("QFrame{background:#F7F8FA;border:none;border-radius:8px;}"
+                            "QFrame:hover{background:#EEF3FF;}")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(2)
+        top = QHBoxLayout()
+        shop = QLabel(str(row.get("shop") or ""))
+        shop.setStyleSheet("color:#1D2129;font-weight:600;font-size:13px;background:none;border:none;")
+        top.addWidget(shop)
+        top.addStretch(1)
+        wait = row.get("wait") or 0
+        wait_label = QLabel("刚发现" if wait < 60 else f"已等待 {wait // 60} 分钟")
+        wait_label.setStyleSheet("color:#D4380D;font-size:12px;background:none;border:none;")
+        top.addWidget(wait_label)
+        layout.addLayout(top)
+        tip = QLabel(str(row.get("headline") or ""))
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#4E5969;font-size:12px;background:none;border:none;")
+        tip.setToolTip(f"点击进入「{row.get('shop')}」的接待页，在会话列表定位该消息并人工处理")
+        layout.addWidget(tip)
+
+        def jump(_event, sid=row.get("sid")):
+            if callable(self._on_jump):
+                self._on_jump(sid)
+
+        frame.mousePressEvent = jump
+        return frame
+
+    def _toggle_rows(self):
+        self._expanded = not self._expanded
+        self._toggle.setText("收起" if self._expanded else "展开")
+        for index in range(self._list.count()):
+            widget = self._list.itemAt(index).widget()
+            if widget is not None:
+                widget.setVisible(self._expanded)
+        self.reposition()
+
+    def reposition(self):
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        geo = parent.window().frameGeometry()
+        self.adjustSize()
+        margin = 16
+        x = geo.right() - self.width() - margin
+        y = geo.bottom() - self.height() - margin
+        self.move(max(geo.left() + margin, x), max(geo.top() + margin, y))
 
 
 class _ShopCard(QWidget):
