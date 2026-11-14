@@ -240,7 +240,8 @@ class PendingReplyScanner:
         return copy.deepcopy(self._metadata.get(sid, {"phase": "OFF", "candidate_count": 0, "queued_total": 0,
             "read_count": 0, "blocked_count": 0, "last_blocked_count": None, "scanned_count": 0, "can_send": False,
             "diagnostics": [], "skipped": {}, "system_cards": [], "watchdog": [], "stuck": [],
-            "card_replies": [], "agent_tails": [], "total_count": 0, "card_jobs_closed": 0}))
+            "card_replies": [], "agent_tails": [], "total_count": 0, "card_jobs_closed": 0,
+            "watchdog_clock": 0.0}))
 
     def _state(self, sid, phase, **fields):
         if self._disposed:
@@ -528,6 +529,7 @@ class PendingReplyScanner:
         incomplete = bool(raw["diagnostics"] or any(value for key, value in raw["skipped"].items()
             if key not in {"inactive", "not_buyer"}))
         self._state(sid, "PARTIAL" if incomplete else "READY", candidate_count=len(refs), scanned_count=raw["scanned_count"],
+                    watchdog_clock=now,
                     total_count=raw["total_count"], skipped=dict(raw["skipped"]), diagnostics=list(raw["diagnostics"]),
                     system_cards=list(raw["system_cards"]), watchdog=watchdog,
                     stuck=list(raw["stuck"]), card_replies=list(raw["card_replies"]),

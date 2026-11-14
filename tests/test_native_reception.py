@@ -762,7 +762,14 @@ class NativeReceptionTests(unittest.TestCase):
         texts = [l.text() for l in row0.findChildren(QLabel)]
         self.assertIn("馨之蔓穿搭店", texts)
         self.assertIn("已等待 12 分钟", texts)
-        row0.mousePressEvent(None)
+        # 真实 QMouseEvent 触发点击（mousePressEvent 里会 super() 转发，
+        # 传 None 会访问违例）。
+        from PyQt6.QtCore import QEvent, QPointF, Qt
+        from PyQt6.QtGui import QMouseEvent
+        row0.mousePressEvent(QMouseEvent(
+            QEvent.Type.MouseButtonPress, QPointF(5, 5), QPointF(5, 5),
+            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier))
         self.assertEqual(jumps, ["s1"])
         popup.set_rows([])
         self.assertFalse(popup.isVisible())

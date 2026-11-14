@@ -4921,12 +4921,18 @@ class NativeReceptionUI(QFrame):
                                    ).get("pending_replies") or {}
                         for row in pending.get("watchdog") or []:
                             first_seen = row.get("first_seen")
+                            clock_now = pending.get("watchdog_clock")
+                            # 2026-11-14 等待时长必须用扫描器同源时钟相减：
+                            # 生产扫描器 clock=time.monotonic（开机相对秒），
+                            # 与 time.time()（epoch）相减会得出天文数字。
+                            wait = (int(max(0, clock_now - first_seen))
+                                    if isinstance(clock_now, (int, float))
+                                    and isinstance(first_seen, (int, float)) else 0)
                             intervention_entries.append({
                                 "sid": session["session_id"],
                                 "shop": session["display_name"],
                                 "headline": str(row.get("h") or "未读会话"),
-                                "wait": (max(0, int(time.time() - first_seen))
-                                         if isinstance(first_seen, (int, float)) else 0),
+                                "wait": wait,
                                 "conversation_id": str(row.get("c") or ""),
                             })
                     except Exception:
@@ -8206,6 +8212,25 @@ class _ShopAvatarLabel(QLabel):
         return result
 
 
+class _PendingRowFrame(QFrame):
+    """可点击的待人工行。
+
+    PyQt 的 C++ 虚函数分派（mousePressEvent 等事件处理器）只查找类层级
+    方法，向实例赋值普通函数不会被 Qt 事件分发调用——点击直达必须通过
+    子类重写实现。
+    """
+
+    def __init__(self, parent=None, sid=None, on_jump=None):
+        super().__init__(parent)
+        self._sid = sid
+        self._on_jump = on_jump
+
+    def mousePressEvent(self, event):
+        if self._sid and callable(self._on_jump):
+            self._on_jump(self._sid)
+        super().mousePressEvent(event)
+
+
 class _HumanInterventionPopup(QFrame):
     """OneDesk 风格人工介入提示弹窗：右下角胶囊 + 可展开会话列表。
 
@@ -8267,7 +8292,9 @@ class _HumanInterventionPopup(QFrame):
         self.raise_()
 
     def _build_row(self, row):
-        frame = QFrame(self)
+        # 2026-11-14 点击直达修复：PyQt 的虚函数分派（mousePressEvent）只认
+        # 类方法，向实例赋值普通函数不会被 Qt 事件分发调用——必须用子类。
+        frame = _PendingRowFrame(self, sid=row.get("sid"), on_jump=self._on_jump)
         frame.setCursor(Qt.CursorShape.PointingHandCursor)
         frame.setStyleSheet("QFrame{background:#F7F8FA;border:none;border-radius:8px;}"
                             "QFrame:hover{background:#EEF3FF;}")
@@ -8289,12 +8316,6 @@ class _HumanInterventionPopup(QFrame):
         tip.setStyleSheet("color:#4E5969;font-size:12px;background:none;border:none;")
         tip.setToolTip(f"点击进入「{row.get('shop')}」的接待页，在会话列表定位该消息并人工处理")
         layout.addWidget(tip)
-
-        def jump(_event, sid=row.get("sid")):
-            if callable(self._on_jump):
-                self._on_jump(sid)
-
-        frame.mousePressEvent = jump
         return frame
 
     def _toggle_rows(self):
