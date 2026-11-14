@@ -226,6 +226,9 @@ class ReceptionFleetCoordinator(QObject):
         if callable(bind_guard):
             bind_guard(self._pdd_enable_guard)
         self._preflights, self._preflight_states, self._preflight_prepared = {}, {}, set()
+        # 2026-11-14 P4 新鲜度闸门：CHECKED 预检结果带时间戳，超过 300 秒的
+        # PASS 作废——start() 不得拿着过期预检跳过 adapter.prepare 复核。
+        self._preflight_checked_at = {}
         self._disposed, self._last = False, None
         receipt_signal = getattr(getattr(host, "auto_controller", None), "receipt_confirmed", None)
         if callable(getattr(receipt_signal, "connect", None)):
@@ -316,11 +319,21 @@ class ReceptionFleetCoordinator(QObject):
                     self._cancel_intent(sid, reason)
                     continue
             preflight = self._preflights.pop(sid, None)
-            prepared_by_preflight = (self._preflight_states.get(sid, {}).get("phase") in {"CHECKING", "CHECKED"}
-                and (sid in self._preflight_prepared or bool(preflight and preflight["prepared"])))
+            # 2026-11-14 P4 新鲜度闸门：CHECKED 结果 300 秒后作废，接管
+            # （start）不得复用过期预检跳过 adapter.prepare 复核；CHECKING
+            # 由 _tick_preflights 的 300 秒过期兜底，无需另判。
+            checked_at = self._preflight_checked_at.pop(sid, None)
+            fresh_checked = (checked_at is not None
+                             and self.clock() - checked_at <= 300.0)
+            phase_now = self._preflight_states.get(sid, {}).get("phase")
+            prepared_by_preflight = (phase_now in {"CHECKING", "CHECKED"}
+                and (sid in self._preflight_prepared or bool(preflight and preflight["prepared"]))
+                and (phase_now != "CHECKED" or fresh_checked))
             self._preflight_prepared.discard(sid)
             self._preflight_states.pop(sid, None)
             self._blocked.pop(sid, None)
+            # 操作者显式 start 同时解除 ACCOUNT_MISMATCH 的自动重试冻结。
+            self._restore_at.pop(sid, None)
             # A store admitted even once stays eligible for the self-heal scan.
             # Launch admission never went through set_enabled(), so without
             # this a fault pause during the first minutes left the shop off
@@ -1421,6 +1434,15 @@ class ReceptionFleetCoordinator(QObject):
                 if adapter is None:
                     continue
                 _adapter, _identity, reason = self.fleet._inspect(sid)
+                if reason == "LIVE_IDENTITY_UNVERIFIED":
+                    # 与 _tick_preflights 同一分类：串号零容忍，自愈扫描降为
+                    # 2 分钟低频复探（30 秒一轮无限循环只会反复打停）；账号
+                    # 核对恢复（不再 mismatch）后立即解除冻结，回到常规节奏。
+                    account = getattr(self.host, "account_states", {}).get(sid)
+                    if account == "mismatch":
+                        self._restore_at[sid] = self.clock() + 120.0
+                        continue
+                    self._restore_at.pop(sid, None)
                 if reason:
                     # 预检失败（页面未 ready 等）不终止自愈：_restore_at 保留
                     # 过期值，下一轮扫描继续重试 _inspect，页面恢复后自然准入。
@@ -1487,6 +1509,20 @@ class ReceptionFleetCoordinator(QObject):
                     pass
                 if self._preflights.get(sid) is not task:
                     continue
+                # 2026-11-14 P2 失败分类：LIVE_IDENTITY_UNVERIFIED 只有一个
+                # 表述，操作者无法区分「需要重新扫码」与「登错店（串号，零
+                # 容忍）」。按 account_states 与登录路由细分后快速失败。
+                if reason == "LIVE_IDENTITY_UNVERIFIED":
+                    account = getattr(self.host, "account_states", {}).get(sid)
+                    try:
+                        browser = self.host.browsers.get(sid)
+                    except Exception:
+                        browser = None
+                    route = getattr(browser, "current_route_kind", "")
+                    if account == "mismatch":
+                        reason = "ACCOUNT_MISMATCH"
+                    elif route == "login" or account == "unverified":
+                        reason = "LOGIN_REQUIRED"
                 state = adapter.metadata(sid)
                 if self._preflights.get(sid) is not task:
                     continue
@@ -1498,7 +1534,10 @@ class ReceptionFleetCoordinator(QObject):
                     guard = self._store_guard(sid)
                     self._finish_preflight(sid, "FAILED" if guard else "CHECKED",
                                            guard or "ACCOUNT_AND_SOURCE_READY")
-                elif reason in {"PLATFORM_UNSUPPORTED", "SESSION_UNVERIFIED", "AUTOMATIC_SEND_UNSUPPORTED"}:
+                elif reason in {"PLATFORM_UNSUPPORTED", "SESSION_UNVERIFIED", "AUTOMATIC_SEND_UNSUPPORTED",
+                                "ACCOUNT_MISMATCH", "LOGIN_REQUIRED"}:
+                    # ACCOUNT_MISMATCH 的自动重试冻结在 _tick_restore（避免
+                    # _blocked 覆盖遮蔽后续运行态）；这里快速失败只做可见性。
                     self._finish_preflight(sid, "FAILED", reason)
                 else:
                     self._preflight_states[sid] = {"phase": "CHECKING", "reason": "LOGIN_AND_SOURCE_CHECK", "ready": False}
@@ -1514,6 +1553,8 @@ class ReceptionFleetCoordinator(QObject):
     def _finish_preflight(self, sid, phase, reason):
         if phase != "CHECKED":
             self._preflights.pop(sid, None)
+        else:
+            self._preflight_checked_at[sid] = self.clock()
         self._preflight_states[sid] = {"phase": phase, "reason": reason, "ready": phase == "CHECKED"}
 
     def _occupied_sessions(self):
@@ -1538,6 +1579,8 @@ class ReceptionFleetCoordinator(QObject):
             if preflight is not None:
                 state.update(preflight_phase=preflight["phase"], preflight_reason=preflight["reason"],
                              preflight_ready=preflight["ready"])
+                if preflight["phase"] == "CHECKED" and sid in self._preflight_checked_at:
+                    state["preflight_checked_seconds"] = int(max(0, self.clock() - self._preflight_checked_at[sid]))
         intent = self._pdd_intents.get(sid) or self._intents.get(sid)
         recovering = bool(intent and intent["desired"] and intent["recovering"])
         state.update(desired=self.desired(sid), reconnecting=recovering,

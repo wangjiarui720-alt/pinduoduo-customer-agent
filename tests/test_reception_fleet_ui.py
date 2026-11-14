@@ -242,6 +242,7 @@ class PureCoordinatorHarness:
         self._intents, self._pending_tokens, self._intent_generation = {}, {}, 0
         self._pdd_intents = {}
         self._preflights, self._preflight_states, self._preflight_prepared = {}, {}, set()
+        self._preflight_checked_at = {}
         self._disposed, self._last = False, None
         self.changed = SimpleNamespace(emit=Mock())
         self.timer = SimpleNamespace(stop=Mock())
@@ -634,6 +635,31 @@ class FleetPreflightTests(unittest.TestCase):
         self.assertEqual(state["stores"]["dy"]["preflight_reason"], "PREFLIGHT_EXPIRED")
         self.assert_not_enabled_or_written()
 
+    def test_stale_checked_preflight_cannot_skip_prepare_on_takeover(self):
+        # 2026-11-14 P4 新鲜度闸门：CHECKED 预检 300 秒后作废——接管（start）
+        # 不得拿着过期 PASS 跳过 adapter.prepare 复核（页面身份可能早已变化）。
+        self.coordinator.preflight(["dy"])
+        self.coordinator.tick()
+        self.assertEqual(self.coordinator.adapter.prepares, ["dy"])
+        self.coordinator.now = 100.0
+        self.coordinator.start(["dy"])
+        self.assertEqual(self.coordinator.adapter.prepares.count("dy"), 1)
+        self.setUp()
+        self.coordinator.preflight(["dy"])
+        self.coordinator.tick()
+        self.coordinator.now = 400.0
+        self.coordinator.start(["dy"])
+        self.assertEqual(self.coordinator.adapter.prepares.count("dy"), 2)
+
+    def test_checked_age_is_reported_for_observability(self):
+        self.coordinator.preflight(["dy"])
+        self.coordinator.tick()
+        meta = self.coordinator.store_metadata("dy")
+        self.assertEqual(meta["preflight_checked_seconds"], 0)
+        self.coordinator.now = 120.0
+        self.assertEqual(self.coordinator.store_metadata("dy")["preflight_checked_seconds"], 120)
+
+
     def test_explicit_start_reprepares_an_expired_or_failed_monitor(self):
         self.coordinator.preflight(["dy"])
         self.coordinator.tick()
@@ -719,6 +745,77 @@ class FleetPreflightTests(unittest.TestCase):
         self.assertEqual(len(self.coordinator.adapter.prepares), 16)
         self.assert_not_enabled_or_written()
 
+
+class FleetPreflightClassificationTests(unittest.TestCase):
+    """2026-11-14 P2 失败分类：LIVE_IDENTITY_UNVERIFIED 细分为
+    LOGIN_REQUIRED（需人工扫码）与 ACCOUNT_MISMATCH（串号，零容忍冻结）。"""
+
+    def setUp(self):
+        self.records = {"dy": coordinator_record("dy", "dy-shop", "dy-operator")}
+        self.coordinator = PureCoordinatorHarness(self.records)
+        self.coordinator.host.account_states = {"dy": "verified"}
+        self.coordinator.host.browsers = {"dy": SimpleNamespace(current_route_kind="chat_url")}
+        original = self.coordinator.adapter.inspect
+        self._real_inspect = original
+        # 强制 fleet._inspect 走 LIVE_IDENTITY_UNVERIFIED（页面身份与注册行不符）。
+        self.coordinator.adapter.inspect = lambda sid: (
+            {**original(sid), "shop_id": "someone-else"} if sid == "dy" else original(sid))
+
+    def assert_not_enabled_or_written(self):
+        self.assertEqual(self.coordinator.adapter.enables, [])
+        self.coordinator.registry.set_reply_policy.assert_not_called()
+
+    def test_account_mismatch_fails_fast_and_freezes_auto_retry(self):
+        self.coordinator.host.account_states["dy"] = "mismatch"
+        self.coordinator.preflight(["dy"])
+        state = self.coordinator.tick()
+        self.assertEqual(state["stores"]["dy"]["preflight_phase"], "FAILED")
+        self.assertEqual(state["stores"]["dy"]["preflight_reason"], "ACCOUNT_MISMATCH")
+        self.assert_not_enabled_or_written()
+
+    def test_login_required_for_unverified_account_or_login_route(self):
+        for mutate in (lambda: self.coordinator.host.account_states.update({"dy": "unverified"}),
+                       lambda: self.coordinator.host.browsers.update(
+                           {"dy": SimpleNamespace(current_route_kind="login")})):
+            with self.subTest(mutate=mutate):
+                self.setUp()
+                mutate()
+                self.coordinator.preflight(["dy"])
+                state = self.coordinator.tick()
+                self.assertEqual(state["stores"]["dy"]["preflight_phase"], "FAILED")
+                self.assertEqual(state["stores"]["dy"]["preflight_reason"], "LOGIN_REQUIRED")
+                self.assert_not_enabled_or_written()
+
+    def test_restore_scan_stops_retrying_mismatch_until_operator_starts(self):
+        # 串号零容忍：自愈扫描在串号期间降为低频复探，不得 30 秒一轮无限
+        # 重试打停；串号解除（账号核对恢复+页面身份恢复）后自愈重新准入。
+        c = self.coordinator
+        original = self._real_inspect
+        # 类 setUp 已装串号桩：先卸桩正常准入，再装桩模拟串号跌落。
+        c.adapter.inspect = original
+        c.start(["dy"])
+        self.assertEqual(c.store_metadata("dy")["phase"], "RUNNING")
+        c.adapter.inspect = lambda sid: (
+            {**original(sid), "shop_id": "someone-else"} if sid == "dy" else original(sid))
+        # 接上串号桩：页面身份与注册行不符 + 账号核对 mismatch。
+        c.fleet.disable(["dy"])
+        c.host.account_states["dy"] = "mismatch"
+        c.tick()
+        self.assertNotIn("dy", c._pending)
+        self.assertNotIn("dy", c._pending_tokens)
+        # 冻结生效：后续自愈扫描不再自动重试。
+        for _ in range(3):
+            c.tick()
+        self.assertNotIn("dy", c._pending)
+        # 串号解除：账号核对恢复 + 页面身份恢复；冻结期（120 秒）内低频
+        # 复探不动作，到期后自愈重新准入（冻结已清）。
+        c.host.account_states["dy"] = "verified"
+        c.adapter.inspect = original
+        c.tick()
+        self.assertNotIn("dy", c._pending)
+        c.now = 130.0
+        c.tick()
+        self.assertEqual(c.store_metadata("dy")["phase"], "RUNNING")
 
 class CompositeSourceSummaryTests(unittest.TestCase):
     def test_source_ready_uses_facade_metadata_without_requiring_states_attribute(self):

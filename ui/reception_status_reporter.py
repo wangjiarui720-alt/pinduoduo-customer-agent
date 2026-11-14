@@ -15,7 +15,8 @@ from PyQt6.QtCore import QTimer
 DEFAULT_STATUS_PATH = Path(__file__).resolve().parents[1] / "runtime/reception_fleet_status.json"
 # Explicit codebook, never an uppercase-pattern pass-through for private data.
 _CODES = frozenset("""
-    ACCOUNT_AND_SOURCE_READY ACCOUNT_CHANGED ACK ACTIVE ANSWER_PRESENT ARMED RECEIVE_RESULT_UNVERIFIED
+    ACCOUNT_AND_SOURCE_READY ACCOUNT_CHANGED ACCOUNT_MISMATCH ACK ACTIVE ANSWER_PRESENT ARMED RECEIVE_RESULT_UNVERIFIED
+    LOGIN_REQUIRED
     ATTEMPT_LEDGER_LIMIT AUTHENTICATED_SOURCE_PENDING AUTH_EXPIRED AUTH_FAILED AUTH_OK
     AUTH_OR_SOURCE_FAILED AUTH_PENDING AUTH_TIMEOUT AUTOMATIC_SEND_UNSUPPORTED BACKEND_BASELINE_PENDING
     BACKEND_DELIVERY_PENDING BACKEND_ENABLE_FAILED BACKEND_NOT_ENABLED BACKEND_READY BACKEND_STATE_UNVERIFIED BASELINE
@@ -108,7 +109,8 @@ _BOOL_FIELDS = ("enabled", "requested", "ready", "desired", "reconnecting", "sto
     "decoder_failed", "binary_cleanup_done", "binary_cleanup_confirmed", "invoked", "can_send")
 _COUNT_FIELDS = ("queued", "in_flight", "total", "ready", "preparing", "checking", "checked", "preflight_count",
     "last_frame_sequence", "pending_count", "joined_events", "buffered_frames", "buffered_bytes",
-    "idle_local_checks", "fresh_capture_checks", "retry_count", "receive_unverified_marked_seconds")
+    "idle_local_checks", "fresh_capture_checks", "retry_count", "receive_unverified_marked_seconds",
+    "preflight_checked_seconds")
 _RECHECK_CODES = frozenset("""STORE_RUNTIME_OWNERSHIP_UNVERIFIED STORE_RUNTIME_SOURCE_UNVERIFIED
     STORE_RUNTIME_SCOPE_UNVERIFIED STORE_RUNTIME_DOCUMENT_EPOCH_UNVERIFIED STORE_RUNTIME_BINDING_UNVERIFIED
     STORE_RUNTIME_PAGE_UNVERIFIED STORE_RUNTIME_SCOPE_CHANGED STORE_RUNTIME_CONTROLLER_PAUSED
