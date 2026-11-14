@@ -191,6 +191,16 @@ class PendingReplyScanner:
         # 主动收尾：客服尾连续扫描轮次计数（会话级）。达到阈值才补发收尾语，
         # 避免客服刚回复就立即补发。默认 120 轮 × 15s ≈ 30 分钟。
         self._agent_tail_counts = {}
+        # 2026-11-14 队列结案：系统卡尾收尾候选（kind='card'）在派发不活跃
+        # 的店铺上会永久挂队（调度器只在派发轮询时过期条目，不轮询就永远
+        # 占位，且每次扫描重新入队——观测实况 queued=1 挂 2.8 小时）。同一
+        # 会话的卡尾超过 TTL 仍未被消费，即定性为无需收尾，停止重复提交；
+        # 可见性由 watchdog 行保持，派发恢复后新扫描自然重新入队。
+        self._card_job_seen = {}
+        try:
+            self._card_job_ttl = max(60.0, float(os.environ.get("RECEPTION_CARD_JOB_TTL_SECONDS", "1800")))
+        except ValueError:
+            self._card_job_ttl = 1800.0
         try:
             self._agent_tail_threshold = max(1, int(os.environ.get("PDD_AGENT_TAIL_ROUNDS", "120")))
         except ValueError:
@@ -227,7 +237,7 @@ class PendingReplyScanner:
         return copy.deepcopy(self._metadata.get(sid, {"phase": "OFF", "candidate_count": 0, "queued_total": 0,
             "read_count": 0, "blocked_count": 0, "last_blocked_count": None, "scanned_count": 0, "can_send": False,
             "diagnostics": [], "skipped": {}, "system_cards": [], "watchdog": [], "stuck": [],
-            "card_replies": [], "agent_tails": [], "total_count": 0}))
+            "card_replies": [], "agent_tails": [], "total_count": 0, "card_jobs_closed": 0}))
 
     def _state(self, sid, phase, **fields):
         if self._disposed:
@@ -459,8 +469,20 @@ class PendingReplyScanner:
             if self._agent_tail_counts.get(conversation_id, 0) >= self._agent_tail_threshold:
                 jobs.append((StoreMessageRef(row["buyer_id"], row["conversation_id"], row["message_id"]), "card"))
         state = self.metadata(sid)
-        queued, blocked = 0, 0
+        queued, blocked, closed = 0, 0, 0
+        # 2026-11-14 队列结案：卡尾会话超过 TTL 仍未消费（派发不活跃）则
+        # 跳过提交并计入 card_jobs_closed；会话消失时清理追踪表。
+        now = self.clock()
+        card_convs = {ref.conversation_id for ref, kind in jobs if kind == "card"}
+        for conversation_id in list(self._card_job_seen):
+            if conversation_id not in card_convs:
+                self._card_job_seen.pop(conversation_id, None)
+        for conversation_id in card_convs:
+            self._card_job_seen.setdefault(conversation_id, now)
         for ref, kind in jobs:
+            if kind == "card" and now - self._card_job_seen.get(ref.conversation_id, now) > self._card_job_ttl:
+                closed += 1
+                continue
             # An earlier admission can synchronously pause/change this run.
             if not self._still_current(sid, pending):
                 if self._response_owns_cursor(sid, pending):
@@ -494,6 +516,7 @@ class PendingReplyScanner:
                     stuck=list(raw["stuck"]), card_replies=list(raw["card_replies"]),
                     agent_tails=list(raw["agent_tails"]), human_replies=list(raw["human_replies"]),
                     queued_total=state["queued_total"] + queued,
+                    card_jobs_closed=state.get("card_jobs_closed", 0) + closed,
                     blocked_count=state["blocked_count"] + blocked, last_blocked_count=blocked, read_count=state["read_count"] + 1)
 
     def _response_owns_cursor(self, sid, pending):

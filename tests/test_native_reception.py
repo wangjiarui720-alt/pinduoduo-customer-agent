@@ -744,6 +744,30 @@ class NativeReceptionTests(unittest.TestCase):
         self.assertEqual(self.ui.source_text.toPlainText(), "当前客户问题")
         self.assertEqual(self.ui.draft_text.toPlainText(), "未发送草稿")
 
+    def test_douyin_flags_expose_backlog_and_card_renders_pending_tag(self):
+        # 2026-11-14 店铺卡积压提示：AI 候选数 + 看门狗行数（卡片/图片/平台
+        # 通知形态，不会自动回复）=「N 条待人工」标签；签名含 flags，积压
+        # 变化时店铺卡自动刷新。未核验店铺不显示积压。
+        from ui.native_reception import _ShopCard
+        sid = self.b["session_id"]
+        runtime = {"enabled": True, "ready": True, "phase": "RUNNING",
+                   "pending_replies": {"candidate_count": 1,
+                                       "watchdog": [{"c": "AQDYGU4orvHu", "h": "【卡片消息】", "r": "4", "t": "1000"}]}}
+        session = {"session_id": sid, "platform": "douyin", "identity_verified": True}
+        self.ui.page_states[sid] = ("ready", "")
+        self.ui.account_states[sid] = "verified"
+        with patch.object(self.ui, "browsers", {sid: SimpleNamespace(current_route_kind="chat_url")}), \
+                patch.object(self.ui, "store_runtime", SimpleNamespace(metadata=lambda _: runtime)):
+            flags = self.ui._session_flags(session)
+        self.assertEqual(flags["backlog"], 2)
+        flags_off = self.ui._session_flags({"session_id": sid, "platform": "douyin",
+                                            "identity_verified": False})
+        self.assertEqual(flags_off["backlog"], 0)
+        card = _ShopCard(self.ui._shop_icon("douyin"), "店", True, "", False, backlog=2)
+        self.assertEqual(len([l for l in card.findChildren(QLabel) if l.text() == "2 条待人工"]), 1)
+        card0 = _ShopCard(self.ui._shop_icon("douyin"), "店", True, "", False, backlog=0)
+        self.assertEqual([l for l in card0.findChildren(QLabel) if "条待人工" in l.text()], [])
+
     def test_authenticated_source_failure_keeps_retry_but_unknown_send_does_not(self):
         sid = self.b["session_id"]
         self.registry.bind_verified_identity(sid, {"success": True, "platform": "douyin",

@@ -78,6 +78,33 @@ class PendingScannerTests(unittest.TestCase):
             self.assertEqual(candidate.observed_at, 10.0)
         self.assertEqual(self.scanner.metadata("11111111-1111-4111-8111-111111111111")["queued_total"], 2)
 
+    def test_stale_card_jobs_close_after_ttl_and_stop_resubmitting(self):
+        # 2026-11-14 队列结案：派发不活跃时卡尾收尾候选会永久挂队（调度器
+        # 只在派发轮询时过期条目）。同一会话卡尾超过 TTL 后停止重复提交并
+        # 计入 card_jobs_closed；TTL 内仍正常提交。
+        sid = "11111111-1111-4111-8111-111111111111"
+        def with_card():
+            data = result()
+            data["card_replies"] = [{"buyer_id": "buyer-card", "conversation_id": "conv-card",
+                                     "message_id": "message-card"}]
+            return data
+        self.read()(with_card())
+        self.runtime.now += 20.0  # 越过扫描间隔节流（_next = now + interval）
+        self.read()(with_card())
+        card_jobs = [c for c in self.runtime.accepted if c.kind == "card"]
+        self.assertEqual(len(card_jobs), 2)
+        # 超 TTL（默认 1800s）：不再提交，计入结案。
+        self.runtime.now += 1900.0
+        self.read()(with_card())
+        self.assertEqual(len([c for c in self.runtime.accepted if c.kind == "card"]), 2)
+        self.assertGreaterEqual(self.scanner.metadata(sid)["card_jobs_closed"], 1)
+        # 会话卡尾消失后追踪表清理：重新出现时从新计数（未超期即提交）。
+        self.runtime.now += 20.0
+        self.read()(result("message-one"))
+        self.runtime.now += 20.0
+        self.read()(with_card())
+        self.assertEqual(len([c for c in self.runtime.accepted if c.kind == "card"]), 3)
+
     def test_system_card_descriptors_pass_through_and_malformed_rejects(self):
         sid = scope().session_id
         raw = result("message-one", "message-two", "message-three")

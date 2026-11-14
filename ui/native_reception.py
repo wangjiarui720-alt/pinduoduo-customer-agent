@@ -3882,6 +3882,9 @@ class NativeReceptionUI(QFrame):
             return {"all": True, "verified": verified, "pending": not verified,
                     "duty": verified and state.get("enabled") is True and state.get("ready") is True,
                     "observing": False, "login_required": not verified and route == "login",
+                    # 2026-11-14 店铺卡积压提示：拼多多链路的待回复数由其自有
+                    # 引擎呈现，这里固定 0 保持两平台卡片字段形状一致。
+                    "backlog": 0,
                     "_status_read_failed": status_read_failed}
         verified = browser_verified
         duty = observing = False
@@ -3898,11 +3901,22 @@ class NativeReceptionUI(QFrame):
             except Exception:
                 duty = observing = False
                 status_read_failed = True
+        # 2026-11-14 店铺卡积压提示：AI 候选数 + 无法生成候选的会话数（卡片/
+        # 图片/平台通知形态，由看门狗行承载）。这些会话不会自动回复，必须
+        # 让操作者在店铺卡上直接看到，而不是只落在 jsonl 台账里。
+        backlog = 0
+        if verified and self.store_runtime is not None:
+            try:
+                pending = (self.store_runtime.metadata(sid) or {}).get("pending_replies") or {}
+                backlog = int(pending.get("candidate_count") or 0) + len(pending.get("watchdog") or [])
+            except Exception:
+                backlog = 0
         return {"all": True, "verified": verified, "pending": not verified,
                 "duty": duty, "observing": observing,
                 # The page itself is sitting on a login screen: this is not
                 # "still loading", so the card must say the shop needs a login.
-                "login_required": route == "login", "_status_read_failed": status_read_failed}
+                "login_required": route == "login", "backlog": backlog,
+                "_status_read_failed": status_read_failed}
 
     def _shop_icon(self, platform):
         if platform not in self._platform_icons:
@@ -5070,6 +5084,7 @@ class NativeReceptionUI(QFrame):
                             douyin=session["platform"] == "douyin", session=session),
                         login_required=login_required,
                         identity_status=identity_status,
+                        backlog=flags.get(session["session_id"], {}).get("backlog", 0),
                     )
                     # Capture the card's original binding and list generation;
                     # a rebuilt row or a re-bound session must not redirect an
@@ -8192,7 +8207,7 @@ class _ShopCard(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mousePressEvent(event)
-    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None, status_display_text=None):
+    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None, status_display_text=None, backlog=0):
         super().__init__(parent)
         root = QHBoxLayout(self)
         root.setContentsMargins(12, 8, 8, 8)
@@ -8288,6 +8303,15 @@ class _ShopCard(QWidget):
         tag2.clicked.connect(self._request_management)
         tag2.setStyleSheet(f"background:{tag2_bg};color:{tag2_color};border:0;border-radius:5px;min-height:0;min-width:0;padding:0 6px;font-size:12px;")
         row3.addWidget(tag2)
+        # 2026-11-14 积压提示标签：AI 候选 + 无法生成候选的会话（卡片/图片/
+        # 平台通知形态）。这些不会自动回复，必须人工处理——显示在卡片上让
+        # 操作者无需翻 jsonl 台账。
+        if isinstance(backlog, int) and backlog > 0:
+            tag_backlog = QLabel(f"{backlog} 条待人工")
+            tag_backlog.setToolTip("最近消息无法生成自动回复（如卡片/图片/平台通知），请在接待页人工处理")
+            tag_backlog.setStyleSheet("background:#FFF1F0;color:#D4380D;border-radius:5px;padding:0 6px;font-size:12px;")
+            tag_backlog.setFixedHeight(22)
+            row3.addWidget(tag_backlog)
         row3.addStretch(1)
         col.addLayout(row3)
         root.addLayout(col, 1)

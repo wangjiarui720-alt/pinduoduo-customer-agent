@@ -49,6 +49,18 @@ const stuck=(conv,kind)=>{
  const row={c:typeof conv==='string'?conv.slice(0,12):'',s:kind==='chatting'?'chatting':'closed'};
  if(!out.stuck.some(w=>w.c===row.c))out.stuck.push(row);};
 const object=o=>o!==null&&typeof o==='object',step=()=>{if(++operations>L.ops)throw HALT;};
+// 2026-11-14 买家商品卡判定：card_header JSON 含商品标识才视为买家咨询卡。
+// 只做存在性判定（≤4096 JSON 解析一次），不在此提取文本——摘要由聚焦读取
+// 器导出，扫描器只负责放行/排除。
+const cardHasGoodsPayload=ext=>{
+ if(!object(ext)||own(ext,'type')!=='template_card')return false;
+ const raw=own(ext,'card_header');
+ if(typeof raw!=='string'||!raw.length||raw.length>4096)return false;
+ let header;try{header=JSON.parse(raw);}catch(_){return false;}
+ if(!object(header)||Array.isArray(header))return false;
+ const text=raw.toLowerCase();
+ return text.includes('goodsid')||text.includes('goods_id')||text.includes('商品id')
+  ||text.includes('goodsname')||text.includes('goods_name')||text.includes('productid');};
 const rawDesc=(o,k)=>{step();return object(o)?Object.getOwnPropertyDescriptor(o,k):undefined;};
 const desc=(o,k)=>{const d=rawDesc(o,k);return d&&Object.hasOwn(d,'value')?d:undefined;};
 const own=(o,k)=>{const d=desc(o,k);return d?d.value:undefined;};
@@ -301,7 +313,14 @@ try{
     const row={conversation_id:conv,buyer_id:buyer,message_id:last.buyerId};
     if(!out.card_replies.some(r=>r.conversation_id===conv))out.card_replies.push(row);}
    watch(conv,message);skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
-  if(field(message,'type')!==1000||content==='【卡片消息】'){watch(conv,message);skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
+  if(field(message,'type')!==1000){watch(conv,message);skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
+  // 2026-11-14 买家商品卡语义提取：content 只有平台占位「【卡片消息】」，
+  // 结构化信息在 ext.card_header（≤4096 JSON）。仅当 payload 携带商品标识
+  // （goodsId/商品ID/goodsName）才放行到下方完整校验链产出候选——AI 按
+  // 聚焦读取器提取的摘要作答；服务卡/系统卡等其余形态保持排除，只进
+  // watchdog 由人工处理。
+  if(content==='【卡片消息】'&&!cardHasGoodsPayload(ext)){
+   watch(conv,message);skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
   if(!id(server)||!id(client)||conversationId!==conv||field(message,'isFakeMessage')!==false||
    !buyerMatches(message,ext,buyer)||typeof content!=='string'||!content.trim()||content.length>8000||
    own(ext,'shop_id')!==cfg.shopId){skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}

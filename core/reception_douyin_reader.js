@@ -236,10 +236,39 @@ function (cfg, mode) {
             const sender=identifier(currentValue(model,"sender"));
             if(inbound&&sender)customerIds.add(sender);
             const content=currentValue(model,"content");
-            const text=typeof content==="string"?content:"";
+            // 2026-11-14 买家商品卡语义提取：content 只有平台占位
+            // 「【卡片消息】」，结构化信息在 ext.card_header JSON。解析出商
+            // 品摘要后作为普通文本导出（kind='text'），AI 按摘要作答；解析
+            // 失败或无商品标识时保持占位文本，走 unverified 不回复。
+            let text=typeof content==="string"?content:"";
+            let cardExtracted=false;
+            if(text==='【卡片消息】'){
+                const ext=currentValue(model,"ext");
+                const raw=ext&&typeof ext==="object"?own(ext,"card_header"):"";
+                if(typeof raw==="string"&&raw.length&&raw.length<=4096){
+                    let header;try{header=JSON.parse(raw);}catch(_){header=null;}
+                    if(header&&typeof header==="object"&&!Array.isArray(header)
+                       &&/goods_?id|goodsname|goods_name|商品id|productid/i.test(raw)){
+                        const parts=[];
+                        for(const key of ["goodsName","goods_name","title","productName","product_name","content","desc","description"]){
+                            const value=header[key];
+                            if(typeof value==="string"&&value.trim()&&value.length<=120&&!parts.includes(value.trim()))
+                                parts.push(value.trim());
+                            if(parts.length>=3)break;
+                        }
+                        for(const key of ["goodsId","goods_id","productId","product_id"]){
+                            const value=header[key];
+                            if((typeof value==="string"||typeof value==="number")&&String(value).trim()){
+                                parts.push("商品ID："+String(value).trim());break;
+                            }
+                        }
+                        if(parts.length){text="买家发来卡片："+parts.join("；");cardExtracted=true;}
+                    }
+                }
+            }
             const nativeText=String(node.textContent||"").trim();
             result.messages.push({message_id:messageId,id_kind:"platform",direction:inbound?"inbound":"outbound",
-                conversation_id:conversationId,text,kind:text&&nativeText===text.trim()?"text":"unverified",
+                conversation_id:conversationId,text,kind:text&&(nativeText===text.trim()||cardExtracted)?"text":"unverified",
                 id_source:source(".leaveMessage",ancestor,["memoizedProps","message"],"serverId"),
                 direction_source:{kind:"native_class",selector:inbound?".messageNotMe":".messageIsMe",evidence:profile.evidence}});
         }
