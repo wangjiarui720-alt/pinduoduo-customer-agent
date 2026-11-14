@@ -320,6 +320,25 @@ class PlatformBrowser(QWidget):
         self._handoff.reset()
         self.view.load(QUrl(self.session["entry_url"]))
 
+    def return_to_entry(self):
+        """2026-11-14 强制接管：已核验登录但页面不在接待路由时导航回入口页。
+
+        由 fleet 准入在自动回复开启/退避重试时调用——页面漂离接待页属系统
+        可自愈环节，不应提示用户手动操作。用户随后的手动导航不受限制（本
+        方法只在每次准入尝试时调用一次）。
+        """
+        if self._disposed:
+            return False
+        target = str((self.session or {}).get("entry_url") or "")
+        if not target:
+            return False
+        try:
+            self.view.load(QUrl(target))
+            self._wave_trace("takeover_nav", target[:160])
+            return True
+        except Exception:
+            return False
+
     def _wave_trace(self, event, detail=""):
         """波源捕捉：全店同秒的页面事件波（SCOPE_CHANGED/停接）日志无痕，
         这里把页面级原始信号（导航去向、加载、渲染进程退出）落盘，等下一波

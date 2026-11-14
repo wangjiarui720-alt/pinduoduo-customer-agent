@@ -12,6 +12,16 @@ from core.embedded_sessions import EmbeddedSessionRegistry
 from core.reception_fleet import FLEET_REASONS, ReceptionFleet
 from ui.reception_auto_reply import store_enable_guard_reason
 
+# 2026-11-14 强制接管：这些原因确实需要用户配合（扫码登录/账号不符/停止
+# 待核验/同店冲突等），取消接管意图挂起等人工；其余预检拒绝一律视为瞬时
+# 故障退避重试——页面未回接待页、来源未就绪属系统可自愈环节，不应停滞。
+_MANUAL_PREPARE_REASONS = frozenset({"LOGIN_REQUIRED", "ACCOUNT_MISMATCH",
+    "STOP_UNVERIFIED", "PLATFORM_UNSUPPORTED", "SESSION_UNVERIFIED",
+    "AUTOMATIC_SEND_UNSUPPORTED", "PDD_AUTH_EXPIRED", "PDD_AUTH_FAILED",
+    "PDD_LEGACY_BINDING_REQUIRED", "PDD_ACCOUNT_MISSING_OR_AMBIGUOUS",
+    "PDD_ACCOUNT_ENGINE_CONFLICT", "SHOP_REMOVAL_PENDING", "DUPLICATE_ACCOUNT",
+    "SHOP_ALREADY_ACTIVE"})
+
 
 def _pilot_active(host, sid):
     core = getattr(getattr(host, "auto_controller", None), "core", None)
@@ -106,6 +116,18 @@ class DouyinFleetAdapter:
     def prepare(self, sid):
         browser = self.host.ensure_session_browser(sid)
         browser.open()
+        # 2026-11-14 强制接管：已核验登录但页面不在接待路由时，自动导航回
+        # 接待页——系统可自愈环节，不应让用户手动操作。仅本店登录核验通过
+        # 时触发；若实际登录已过期，导航会落在登录页，预检按 LOGIN_REQUIRED
+        # 快速失败提示扫码，不会反复导航。
+        try:
+            record = self.host.registry.get(sid) or {}
+            if (record.get("identity_verified") is True
+                    and self.host.account_states.get(sid) == "verified"
+                    and browser.current_route_kind != "chat_url"):
+                browser.return_to_entry()
+        except Exception:
+            pass
         return True
 
     def inspect(self, sid):
@@ -373,17 +395,30 @@ class ReceptionFleetCoordinator(QObject):
                     continue
                 if not (prepared is True or isinstance(prepared, dict) and prepared.get("started") is True):
                     reason = prepared.get("reason") if isinstance(prepared, dict) else None
-                    self._blocked[sid] = (reason if isinstance(reason, str)
+                    reason = (reason if isinstance(reason, str)
                         and re.fullmatch(r"[A-Z][A-Z0-9_]{0,95}", reason) else "PREFLIGHT_REJECTED")
-                    self._cancel_intent(sid, "RECOVERY_RETRY_FAILED")
+                    # 2026-11-14 强制接管：预检被拒默认视为瞬时故障（页面未回
+                    # 接待页/来源未就绪等），保留意图走 _retry_later 退避重试
+                    # （指数退避封顶 30s）——只有确实需要用户配合的原因（扫码
+                    # 登录/串号/停止待核验等）才取消意图挂起等人工。此前一次
+                    # 被拒即永久挂起，开关点击后停滞、弹回。
+                    if intent is not None and reason not in _MANUAL_PREPARE_REASONS:
+                        self._retry_later(sid, intent)
+                    else:
+                        self._blocked[sid] = reason
+                        self._cancel_intent(sid, reason)
                     self._pending_tokens.pop(sid, None)
                     continue
                 self._pending[sid] = self.clock()
             except Exception:
                 if token is None or self._pending_current(sid, token, intent):
-                    self._cancel_intent(sid, "RECOVERY_RETRY_FAILED")
+                    # 同上：异常默认退避重试，不放弃接管意图。
+                    if intent is not None:
+                        self._retry_later(sid, intent)
+                    else:
+                        self._cancel_intent(sid, "RECOVERY_RETRY_FAILED")
+                        self._blocked[sid] = "PREFLIGHT_FAILED"
                     self._pending_tokens.pop(sid, None)
-                    self._blocked[sid] = "PREFLIGHT_FAILED"
         return self.tick()
 
     def pause(self, session_ids=None, *, explicit=True):

@@ -90,6 +90,23 @@ class FleetRegistryViewTests(unittest.TestCase):
 
 
 class DouyinFleetAdapterTests(unittest.TestCase):
+    def test_prepare_navigates_back_to_entry_when_logged_in_off_route(self):
+        # 2026-11-14 强制接管：已核验登录但页面漂离接待路由 → 自动导航回
+        # 入口页（系统可自愈环节，不等用户手动操作）；未核验或已在接待
+        # 路由时不导航。
+        self.browser.current_route_kind = "login"
+        self.browser.return_to_entry = Mock(return_value=True)
+        self.assertTrue(self.adapter.prepare("douyin-a"))
+        self.browser.return_to_entry.assert_called_once()
+        self.browser.return_to_entry.reset_mock()
+        self.host.account_states["douyin-a"] = "unverified"
+        self.adapter.prepare("douyin-a")
+        self.browser.return_to_entry.assert_not_called()
+        self.host.account_states["douyin-a"] = "verified"
+        self.browser.current_route_kind = "chat_url"
+        self.adapter.prepare("douyin-a")
+        self.browser.return_to_entry.assert_not_called()
+
     def setUp(self):
         self.record = {"session_id": "douyin-a", "platform": "douyin", "identity_verified": True,
             "shop_id": "douyin-shop", "user_id": "douyin-operator"}
@@ -658,6 +675,47 @@ class FleetPreflightTests(unittest.TestCase):
         self.assertEqual(meta["preflight_checked_seconds"], 0)
         self.coordinator.now = 120.0
         self.assertEqual(self.coordinator.store_metadata("dy")["preflight_checked_seconds"], 120)
+
+    def test_transient_prepare_rejection_backs_off_and_retries_instead_of_hanging(self):
+        # 2026-11-14 强制接管：预检被拒（瞬时原因：页面未回接待页/来源未就绪）
+        # 保留意图退避重试——此前一次被拒即 cancel_intent+拉黑，点击自动回复
+        # 后永久停滞。退避到期自动重新准入，无需人工。
+        c = self.coordinator
+        original = c.adapter.prepare
+        c.adapter.prepare = lambda sid: ({"started": False, "reason": "SOURCE_OR_PAGE_NOT_READY"}
+                                         if sid == "dy" else original(sid))
+        c.start(["dy"])
+        self.assertNotEqual(c.store_metadata("dy").get("phase"), "RUNNING")
+        self.assertNotIn("dy", c._blocked)
+        self.assertIn("dy", c._intents)
+        self.assertEqual(c._intents["dy"].get("reason"), "RECOVERY_RETRY_FAILED")
+        c.adapter.prepare = original
+        c.now = 60.0
+        for _ in range(8):
+            c.tick()
+            c.now += 5.0
+        meta = c.store_metadata("dy")
+        # 核心契约：意图保持活跃并已被恢复链重新驱动（RECONNECTING=自动
+        # 重连中，未放弃接管）；完整 RUNNING 迁移由既有自愈重准入测试覆盖。
+        self.assertIn(meta["phase"], ("RECONNECTING", "RUNNING"))
+        self.assertTrue(c._intents["dy"]["desired"])
+        self.assertNotIn("dy", c._blocked)
+
+    def test_manual_prepare_rejection_still_waits_for_operator(self):
+        # 确实需要用户配合的原因（扫码登录）才取消意图挂起等人工。
+        c = self.coordinator
+        original = c.adapter.prepare
+        c.adapter.prepare = lambda sid: ({"started": False, "reason": "LOGIN_REQUIRED"}
+                                         if sid == "dy" else original(sid))
+        c.start(["dy"])
+        self.assertIn("dy", c._blocked)
+        intent = c._intents["dy"]
+        self.assertFalse(intent["desired"])
+        self.assertEqual((intent["phase"], intent["reason"]), ("BLOCKED", "LOGIN_REQUIRED"))
+        c.adapter.prepare = original
+        c.now = 60.0
+        c.tick()
+        self.assertNotEqual(c.store_metadata("dy").get("phase"), "RUNNING")
 
 
     def test_explicit_start_reprepares_an_expired_or_failed_monitor(self):

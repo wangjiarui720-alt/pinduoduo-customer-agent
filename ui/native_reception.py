@@ -3235,7 +3235,13 @@ class NativeReceptionUI(QFrame):
                       "RECOVERY_IDENTITY_REJECTED": "当前登录身份未通过核验",
                       "RECOVERY_STOP_UNVERIFIED": "原接待停止状态待核验，不自动重连",
                       "RECOVERY_CLEANUP_UNCONFIRMED": "原连接退出未确认，不自动重连",
-                      "RECOVERY_CAUSE_REJECTED": "本轮暂停需要人工核对，不自动重连"}.get(reason, "需要核对账号和消息源")
+                      "RECOVERY_CAUSE_REJECTED": "本轮暂停需要人工核对，不自动重连",
+                      # 2026-11-14 补齐新分类码文案（此前落入兜底文案，用户
+                      # 看不到真实被拒原因）；RETRY_WAIT 是自动重试语义。
+                      "ACCOUNT_MISMATCH": "当前登录账号与店铺绑定不符，请人工核对",
+                      "LOGIN_REQUIRED": "平台登录已过期，请重新扫码登录",
+                      "RECOVERY_RETRY_FAILED": "上次接入尝试失败 · 正在自动重试，无需人工操作",
+                      "PREFLIGHT_REJECTED": "接入预检未通过 · 正在自动重试"}.get(reason, "需要核对账号和消息源")
             return "本店未运行 · " + detail
         return "本店自动接待未开启 · 扫码核验后可开启接待"
 
