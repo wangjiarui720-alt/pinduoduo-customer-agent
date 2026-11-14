@@ -1347,6 +1347,26 @@ class ReceptionFleetCoordinator(QObject):
                     core.settle_stale_sends()
                 except Exception:
                     pass
+        # 2026-11-14 漏回复死锁修复：一次停不干净的停用把 core entry 封在
+        # STOP_UNVERIFIED，此后每轮自愈重新准入都在 core enable 的锁定检查
+        # 弹回——店铺对买家消息永久沉默，直到重启进程（「only a restart
+        # could cure it」的第三例）。pdd 迟到回执的解锁方式是在一切已停后
+        # 补一次 disable（此时必然干净确认）把 entry 解锁为 PAUSED；这里对
+        # 同一锁定态复用同一模式：durable 守卫已按 TTL 清空（_store_guard
+        # 读时 inline settle——TTL 后新回复不会与早已平台可见的旧发送重复）
+        # 且非操作员显式暂停时，补一次确认停。随后的正常自愈准入走全新
+        # preflight 与发送前 replyable 重核，防重复回复保证不受影响。
+        for sid in tuple(self._targets):
+            if sid in self._explicit_pause or sid in self._pending or sid in self._preflights:
+                continue
+            if self._blocked.get(sid) == "STOP_UNVERIFIED":
+                continue  # 已有 _settle_pending_stop 专用路径，避免双路径竞争
+            entry = self.fleet._entries.get(sid)
+            if entry is not None and entry.phase == "STOP_UNVERIFIED" and self._store_guard(sid) == "":
+                try:
+                    self.fleet.disable([sid])
+                except Exception:
+                    continue
         # Self-heal transient page/source faults that paused a still-wanted
         # store. pause() discards _targets, so a store that the user explicitly
         # stopped stays out; a transient source fault leaves it admitted. Once

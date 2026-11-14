@@ -85,6 +85,18 @@ class ReceptionFleetTests(unittest.TestCase):
         self.assertEqual(state['reason'], 'LIVE_IDENTITY_UNVERIFIED')
         self.assertFalse(state['requested'])
 
+    def test_stop_unverified_entry_stays_locked_while_backend_reports_unclean_stop(self):
+        # 一次停不干净的停用把 entry 封在 STOP_UNVERIFIED；后端仍报告
+        # stop_unverified 时重新准入必须被拒（防双会话重复回复）。
+        self.fleet.enable(['douyin-a'])
+        self.fleet.disable(['douyin-a'])
+        self.fleet._entries['douyin-a'].phase = 'STOP_UNVERIFIED'
+        self.douyin.states['douyin-a'].update(enabled=False, stop_unverified=True)
+        before = list(self.douyin.calls)
+        self.fleet.enable(['douyin-a'])
+        self.assertEqual(self.douyin.calls, before)
+        self.assertFalse(self.fleet.metadata(['douyin-a'])['stores']['douyin-a']['enabled'])
+
     def test_two_accounts_and_two_platforms_are_explicitly_enabled_independently(self):
         state = self.fleet.enable(self.records)
         self.assertTrue(state["all_ready"])

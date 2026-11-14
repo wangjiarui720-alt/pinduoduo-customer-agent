@@ -248,6 +248,26 @@ class FleetReconnectTests(unittest.TestCase):
                 self.assertFalse(state["desired"])
                 self.assertEqual(h.adapter.runs["a"], attempts)
 
+    def test_stop_unverified_entry_unlocks_for_readmission_once_guard_settles(self):
+        # 漏回复死锁修复（2026-11-14）：一次停不干净的停用把 core entry 封在
+        # STOP_UNVERIFIED，此后每轮自愈准入都在 core enable 的锁定检查弹回
+        # ——店铺对买家消息永久沉默直到重启进程。durable 守卫已按 TTL 清空
+        # 且非操作员显式暂停时，自愈先补一次确认停（此时必然干净确认，同
+        # pdd 迟到回执的解锁模式）解锁 entry，再走正常准入（全新 preflight
+        # 与发送前 replyable 重核，防重复回复保证不变）。
+        h = Harness()
+        h.start()
+        h.c.fleet.disable(['a'])
+        h.c.fleet._entries['a'].phase = 'STOP_UNVERIFIED'
+        enables_before = len(h.adapter.enables)
+        h.now += 31.0
+        h.c.tick()
+        self.assertNotEqual(h.c.fleet._entries['a'].phase, 'STOP_UNVERIFIED')
+        h.now += 2.0
+        h.c.tick()  # prepare
+        h.c.tick()  # inspect 与重新准入
+        self.assertIn(('a', True), h.adapter.enables[enables_before:])
+
     def test_default_off_saved_switches_cannot_create_desired(self):
         h = Harness()
         h.registry.records["a"].update(auto_reply_enabled=True, ai_enabled=True)
