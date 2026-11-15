@@ -1117,8 +1117,11 @@ class ReceptionFleetCoordinator(QObject):
             try:
                 backend = self.adapters["douyin"].metadata(sid)
             except Exception:
+                # 2026-11-15 强制接管：metadata 读取异常属瞬时故障（浏览器重
+                # 建中/运行时短暂不可用），退避重试而非放弃意图——此前一次
+                # 异常即 RECOVERY_BACKEND_STOPPED 永久挂起，违背强制接管。
                 if self._recheck_intent(sid, intent):
-                    self._reject_intent(sid, "RECOVERY_BACKEND_STOPPED")
+                    self._retry_later(sid, intent)
                 continue
             if not self._recheck_intent(sid, intent):
                 continue

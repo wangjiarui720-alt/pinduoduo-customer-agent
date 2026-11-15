@@ -701,6 +701,24 @@ class FleetPreflightTests(unittest.TestCase):
         self.assertTrue(c._intents["dy"]["desired"])
         self.assertNotIn("dy", c._blocked)
 
+    def test_recovery_metadata_exception_backs_off_instead_of_rejecting(self):
+        # 2026-11-15 强制接管：恢复 tick 读 adapter metadata 异常属瞬时故障
+        # （浏览器重建中/运行时短暂不可用），退避重试而非一次异常即
+        # RECOVERY_BACKEND_STOPPED 永久挂起。
+        c = self.coordinator
+        c.start(["dy"])
+        self.assertEqual(c.store_metadata("dy")["phase"], "RUNNING")
+        c.fleet.disable(["dy"])
+        original = c.adapters["douyin"].metadata
+        c.adapters["douyin"].metadata = Mock(side_effect=RuntimeError("rebuilding"))
+        c.tick()
+        self.assertTrue(c._intents["dy"].get("desired"))
+        self.assertNotEqual(c._intents["dy"].get("reason"), "RECOVERY_BACKEND_STOPPED")
+        c.adapters["douyin"].metadata = original
+        c.now += 10.0
+        c.tick()
+        self.assertNotIn("dy", c._blocked)
+
     def test_manual_prepare_rejection_still_waits_for_operator(self):
         # 确实需要用户配合的原因（扫码登录）才取消意图挂起等人工。
         c = self.coordinator
