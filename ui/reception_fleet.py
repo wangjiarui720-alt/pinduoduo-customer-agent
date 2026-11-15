@@ -1177,6 +1177,12 @@ class ReceptionFleetCoordinator(QObject):
                         or not (valid_cause or startup_allowed)):
                     self._reject_intent(sid, "RECOVERY_CAUSE_REJECTED" if backend.get("reason") == "SOURCE_NOT_READY"
                                         else "RECOVERY_BACKEND_STOPPED")
+                    # 2026-11-15 强制接管：启动缓存恢复校验拒绝后，restore 扫
+                    # 描必须能重新全量预检准入——该店自动回复偏好仍开启，恢复
+                    # 失败不应挂起到下次重启。此前该店从未在本进程 enable 过
+                    # （_ever_enabled 为空），重准入扫描永远跳过（L1443 注释
+                    # 的 STORE_DELIVERY_UNVERIFIED 同类问题）。
+                    self._ever_enabled.add(sid)
                     continue
                 intent.update(recovering=True, phase="WAIT_CLEANUP",
                     reason=cause["reason"] if valid_cause else "START_CACHE_NOT_READY",
