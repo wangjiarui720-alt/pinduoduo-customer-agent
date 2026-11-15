@@ -223,5 +223,200 @@ class MembershipServerTests(unittest.TestCase):
         self.assertEqual(r.status_code, 404)
 
 
+class WechatPayNotifyTests(unittest.TestCase):
+    """2026-11-15 微信支付接入：Native 下单 + 回调验签解密激活全链路。
+
+    测试内自造两对 RSA 密钥模拟真实拓扑：A=商户（API 请求签名，本测试
+    patch 掉 create_native 不真调微信），B=微信支付方（回调签名，服务端用
+    B 公钥验签）。resource 用 APIv3 密钥 AES-256-GCM 加密——与服务端解密
+    互为镜像，任何一端字段错误都会在这里暴露。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import base64 as _b64
+        import json as _json
+        from cryptography.hazmat.primitives import hashes as _hashes
+        from cryptography.hazmat.primitives.asymmetric import padding as _padding
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _AESGCM
+        cls.folder = tempfile.TemporaryDirectory()
+        os.environ["VUTIDE_SERVER_DB"] = str(Path(cls.folder.name) / "members.sqlite3")
+        cls.client = TestClient(main.app)
+        cls._b64, cls._json = _b64, _json
+        cls._padding, cls._hashes, cls._AESGCM = _padding, _hashes, _AESGCM
+        # 两对测试密钥 + APIv3 密钥（32 字节）
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives import serialization
+        cls.merchant_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.wechat_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.merchant_pem = Path(cls.folder.name) / "apiclient_key.pem"
+        cls.merchant_pem.write_bytes(cls.merchant_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()))
+        cls.pub_pem = Path(cls.folder.name) / "wxpub.pem"
+        cls.pub_pem.write_bytes(cls.wechat_key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+        cls.apiv3 = "0123456789abcdef0123456789abcdef"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def setUp(self):
+        path = Path(os.environ["VUTIDE_SERVER_DB"])
+        if path.exists():
+            path.unlink()
+        env = patch.dict(os.environ, {
+            "VUTIDE_WXPAY_MCHID": "1900000001", "VUTIDE_WXPAY_APPID": "wx_test_appid",
+            "VUTIDE_WXPAY_CERT_SERIAL": "TESTSERIAL001",
+            "VUTIDE_WXPAY_PRIVATE_KEY_PATH": str(self.merchant_pem),
+            "VUTIDE_WXPAY_APIV3_KEY": self.apiv3,
+            "VUTIDE_WXPAY_NOTIFY_URL": "https://api.example.com/api/wechat/notify",
+            "VUTIDE_WXPAY_PUBLIC_KEY_PATH": str(self.pub_pem),
+            "VUTIDE_WXPAY_PUBLIC_KEY_ID": "PUB_KEY_ID_TEST001",
+        })
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _create_order(self, token):
+        r = self.client.post("/api/orders", json={"kind": "plan", "plan": "light"},
+                             headers=self._auth(token))
+        self.assertEqual(r.status_code, 200)
+        return r.json()
+
+    def _signed_notify(self, order, *, amount=None, out_trade_no=None,
+                       trade_state="SUCCESS", tamper=False):
+        """构造微信回调报文：AES-GCM resource + Wechatpay 签名头。"""
+        import time as _time
+        import uuid as _uuid
+        out_trade_no = out_trade_no or order["out_trade_no"]
+        resource_payload = self._json.dumps({
+            "out_trade_no": out_trade_no, "trade_state": trade_state,
+            "transaction_id": "wx_txn_" + _uuid.uuid4().hex[:8],
+            "amount": {"total": amount if amount is not None
+                       else int(round(float(str(order["price"]).lstrip("¥")) * 100))},
+            "payer": {"openid": "o_test"},
+        }).encode("utf-8")
+        nonce = _uuid.uuid4().hex[:12]
+        ciphertext = self._AESGCM(self.apiv3.encode()).encrypt(
+            nonce.encode(), resource_payload, b"transaction")
+        envelope = self._json.dumps({"resource": {
+            "ciphertext": self._b64.b64encode(ciphertext).decode(),
+            "nonce": nonce, "associated_data": "transaction"}}).encode("utf-8")
+        timestamp, header_nonce = str(int(_time.time())), _uuid.uuid4().hex
+        message = f"{timestamp}\n{header_nonce}\n".encode() + envelope + b"\n"
+        signature = self.wechat_key.sign(message, self._padding.PKCS1v15(),
+                                         self._hashes.SHA256())
+        headers = {"Wechatpay-Timestamp": timestamp, "Wechatpay-Nonce": header_nonce,
+                   "Wechatpay-Serial": "PUB_KEY_ID_TEST001",
+                   "Wechatpay-Signature": self._b64.b64encode(signature).decode()}
+        if tamper:
+            headers["Wechatpay-Signature"] = self._b64.b64encode(b"bad" * 100).decode()
+        return self.client.post("/api/wechat/notify", content=envelope, headers=headers)
+
+    def _auth(self, token):
+        return {"Authorization": "Bearer " + token}
+
+    def _register_with_sms(self, phone="13800000001"):
+        # WechatPayNotifyTests 需要自己的验证码捕获（setUp 未装 sms patch）。
+        # 先 request_code 再预置验证码行覆盖——send_code 会写随机码，预置必须
+        # 在其后才能被 check_code 命中。
+        import secrets
+        import time as _time
+        r = self.client.post("/api/auth/request_code", json={"phone": phone})
+        self.assertEqual(r.status_code, 200)
+        code = "".join(secrets.choice("0123456789") for _ in range(6))
+        con = db.connect()
+        con.execute("INSERT OR REPLACE INTO verification_codes(phone,code,expires_at,attempts)"
+                    " VALUES(?,?,?,0)", (phone, code, _time.time() + 300))
+        con.commit()
+        con.close()
+        r = self.client.post("/api/auth/register",
+                             json={"phone": phone, "code": code, "password": "password123"})
+        self.assertEqual(r.status_code, 200)
+        return r.json()["token"]
+
+    def test_order_without_gateway_config_has_no_code_url(self):
+        # 通道未配置（env 缺失）时订单保持 pending 且无 code_url——客户端
+        # 落"联系客服"文案，绝不静默伪装已开通支付。
+        env = patch.dict(os.environ, {"VUTIDE_WXPAY_MCHID": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        token = self._register_with_sms()
+        order = self._create_order(token)
+        self.assertNotIn("code_url", order)
+        self.assertEqual(order["status"], "pending")
+
+    def test_native_order_returns_code_url_and_callback_activates(self):
+        token = self._register_with_sms()
+        with patch.object(main.wxpay, "create_native",
+                          return_value="weixin://wxpay/bizpayurl?pr=test"):
+            order = self._create_order(token)
+        self.assertEqual(order["code_url"], "weixin://wxpay/bizpayurl?pr=test")
+        self.assertEqual(order["status"], "pending")
+        # 回调激活：验签→解密→金额核对→幂等激活→订阅生效。
+        r = self._signed_notify(order)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {"code": "SUCCESS"})
+        detail = self.client.get("/api/orders/%d" % order["id"],
+                                 headers=self._auth(token)).json()
+        self.assertEqual(detail["status"], "paid")
+        data = self.client.get("/api/quota", headers=self._auth(token)).json()
+        self.assertEqual(data["daily_limit"], 333)  # 轻享版 1W 次/30 天
+        # 订单归属校验：其他用户查不到该订单。
+        other = self._register_with_sms(phone="13800000002")
+        r = self.client.get("/api/orders/%d" % order["id"], headers=self._auth(other))
+        self.assertEqual(r.status_code, 404)
+
+    def test_callback_idempotent_tamper_and_amount_mismatch(self):
+        token = self._register_with_sms()
+        with patch.object(main.wxpay, "create_native",
+                          return_value="weixin://wxpay/bizpayurl?pr=test"):
+            order = self._create_order(token)
+        # 签名被篡改 → 401，订单保持 pending。
+        r = self._signed_notify(order, tamper=True)
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(self.client.get("/api/orders/%d" % order["id"],
+                                         headers=self._auth(token)).json()["status"], "pending")
+        # 金额不符 → 400（防篡改），订单仍 pending。
+        r = self._signed_notify(order, amount=1)
+        self.assertEqual(r.status_code, 400)
+        # 正确回调 → paid；同一回调重放 → 幂等 SUCCESS，订阅只有一条。
+        self.assertEqual(self._signed_notify(order).status_code, 200)
+        self.assertEqual(self._signed_notify(order).json(), {"code": "SUCCESS"})
+        con = db.connect()
+        try:
+            # 幂等正确态：注册赠送 trial + 订单激活 light 各一条——重放不得
+            # 再插 light 订阅。
+            subs = con.execute("SELECT COUNT(*) n FROM subscriptions WHERE user_id="
+                               "(SELECT id FROM users WHERE phone='13800000001')"
+                               " AND plan_id='light'").fetchone()
+            self.assertEqual(subs["n"], 1)
+        finally:
+            con.close()
+
+    def test_non_success_state_does_not_activate(self):
+        token = self._register_with_sms()
+        with patch.object(main.wxpay, "create_native",
+                          return_value="weixin://wxpay/bizpayurl?pr=test"):
+            order = self._create_order(token)
+        r = self._signed_notify(order, trade_state="NOTPAY")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.client.get("/api/orders/%d" % order["id"],
+                                         headers=self._auth(token)).json()["status"], "pending")
+
+    def test_out_trade_no_format_is_wechat_compatible(self):
+        # 微信 out_trade_no 约束：6-32 位、字母数字-_|*。订单号前缀可追溯。
+        token = self._register_with_sms()
+        with patch.object(main.wxpay, "create_native",
+                          return_value="weixin://wxpay/bizpayurl?pr=test") as mock:
+            order = self._create_order(token)
+        out_trade_no = mock.call_args.args[0]
+        self.assertLessEqual(len(out_trade_no), 32)
+        self.assertGreaterEqual(len(out_trade_no), 6)
+        self.assertIn("wx", out_trade_no)
+        self.assertTrue(order["id"] >= 1)
+
+
 if __name__ == "__main__":
     unittest.main()

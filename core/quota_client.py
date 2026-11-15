@@ -289,6 +289,28 @@ class QuotaClient:
             return data.get("orders") if isinstance(data.get("orders"), list) else []
         return data if isinstance(data, list) else []
 
+    def order_status(self, order_id):
+        """GET /api/orders/{id} 单订单轮询（微信扫码支付确认）。
+
+        返回订单 dict（含 status/code_url），接口未就绪/失败返回 None。
+        """
+        if httpx is None or not self.logged_in():
+            return None
+        try:
+            response = httpx.get(
+                _base_url() + "/api/orders/%s?_=%s" % (order_id, int(time.time() * 1000)),
+                headers=self._auth_headers(), timeout=_REQUEST_TIMEOUT)
+            if response.status_code != 200:
+                return None
+            data = response.json()
+        except Exception:
+            return None
+        if response.status_code == 200 and isinstance(data, dict):
+            if data.get("status") == "paid":
+                self.refresh_quota()
+            return data
+        return None
+
     def snapshot(self):
         with self._lock:
             return dict(self._snapshot) if self._snapshot else None

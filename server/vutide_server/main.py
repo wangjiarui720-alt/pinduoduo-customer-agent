@@ -1,11 +1,13 @@
 """Vutide membership server: auth, quota, shops, admin. All stdlib+FastAPI."""
 import time
+import uuid
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlite3 import Row as _Row
 
-from . import config, db, quota, security, sms
+from . import config, db, quota, security, sms, wxpay
 
 app = FastAPI(title="Vutide Membership", docs_url=None, redoc_url=None)
 
@@ -224,13 +226,20 @@ def unbind_shop(platform: str, shop_id: str, user=Depends(current_user)):
 
 
 def _order_row_payload(row) -> dict:
-    return {
+    payload = {
         "id": int(row["id"]), "item": row["item"],
         "price": "¥%.0f" % float(row["price"]),
         "kind": row["kind"], "status": row["status"],
         "created_at": float(row["created_at"]),
         "paid_at": row["paid_at"],
     }
+    # 2026-11-15 微信支付：Native 下单成功后携带二维码内容与商户单号
+    # （out_trade_no 供对账/测试构造回调），客户端弹码；老订单/未配置
+    # 通道时无这些字段，客户端保持"联系客服"文案。
+    if "wx_code_url" in row.keys() and row["wx_code_url"]:
+        payload["code_url"] = row["wx_code_url"]
+        payload["out_trade_no"] = row["out_trade_no"]
+    return payload
 
 
 @app.post("/api/orders")
@@ -257,8 +266,24 @@ def create_order(body: OrderRequest, user=Depends(current_user)):
             "INSERT INTO orders(user_id,item,price,kind,plan_id,quota_units,status,created_at)"
             " VALUES(?,?,?,?,?,?, 'pending', ?)",
             (user["id"], item, price, body.kind, plan_db_id, quota_units, now))
+        order_id = cur.lastrowid
+        # 2026-11-15 微信支付 Native 下单：通道已配置时生成支付二维码。
+        # 下单失败不回滚订单——订单保留 pending，用户可重试/联系客服；
+        # out_trade_no 带订单号前缀保证跨重启可追溯（金额以 orders.price 为准，
+        # 回调时二次核对）。
+        if wxpay.configured():
+            out_trade_no = "wx%06d%s" % (order_id, uuid.uuid4().hex[:10])
+            try:
+                code_url = wxpay.create_native(
+                    out_trade_no, item, int(round(price * 100)))
+            except Exception:
+                con.commit()
+                row = con.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+                return _order_row_payload(row)
+            con.execute("UPDATE orders SET out_trade_no=?, wx_code_url=? WHERE id=?",
+                        (out_trade_no, code_url, order_id))
         con.commit()
-        row = con.execute("SELECT * FROM orders WHERE id=?", (cur.lastrowid,)).fetchone()
+        row = con.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
         return _order_row_payload(row)
     finally:
         con.close()
@@ -272,6 +297,64 @@ def list_orders(user=Depends(current_user)):
             "SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 100",
             (user["id"],)).fetchall()
         return {"orders": [_order_row_payload(r) for r in rows]}
+    finally:
+        con.close()
+
+
+@app.get("/api/orders/{order_id}")
+def get_order(order_id: int, user=Depends(current_user)):
+    """单订单轮询：客户端扫码支付后每 2 秒查一次状态，paid 即开通。"""
+    con = db.connect()
+    try:
+        row = con.execute("SELECT * FROM orders WHERE id=? AND user_id=?",
+                          (order_id, user["id"])).fetchone()
+        if row is None:
+            raise HTTPException(404, "order_not_found")
+        return _order_row_payload(row)
+    finally:
+        con.close()
+
+
+@app.post("/api/wechat/notify")
+async def wechat_notify(request: "Request"):
+    """微信支付结果回调（v3 公钥模式验签 + APIv3 AES-GCM 解密）。
+
+    幂等激活：status pending→paid 由 WHERE 条件保证；金额以本库订单为准
+    （price * 100 与回调 total 必须一致，防篡改）；非 SUCCESS 状态仅记录。
+    """
+    body = await request.body()
+    headers = {key: value for key, value in request.headers.items()}
+    try:
+        result = wxpay.verify_callback(headers, body)
+    except wxpay.WxPayError:
+        # 验签/解密失败必须回非 2xx，微信会重试；不泄露具体原因。
+        return JSONResponse(status_code=401, content={"code": "FAIL",
+                                                      "message": "verify_failed"})
+    if result["trade_state"] != "SUCCESS":
+        return {"code": "SUCCESS"}
+    con = db.connect()
+    try:
+        row = con.execute("SELECT * FROM orders WHERE out_trade_no=?",
+                          (result["out_trade_no"],)).fetchone()
+        if row is None:
+            return {"code": "SUCCESS"}  # 未知订单：不应答失败，避免微信重放风暴
+        expected_cents = int(round(float(row["price"]) * 100))
+        if result["amount_total"] != expected_cents:
+            return JSONResponse(status_code=400, content={"code": "FAIL",
+                                                          "message": "amount_mismatch"})
+        if row["status"] == "paid":
+            return {"code": "SUCCESS"}  # 幂等：重复通知直接确认
+        con.execute("BEGIN IMMEDIATE")
+        con.execute(
+            "UPDATE orders SET status='paid', paid_at=?, transaction_id=? "
+            "WHERE id=? AND status='pending'",
+            (time.time(), result["transaction_id"], row["id"]))
+        _activate_order(con, row)
+        con.commit()
+        return {"code": "SUCCESS"}
+    except Exception:
+        con.rollback()
+        raise
     finally:
         con.close()
 

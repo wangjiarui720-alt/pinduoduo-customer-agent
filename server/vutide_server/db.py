@@ -100,6 +100,7 @@ def connect() -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(_SCHEMA)
+    _migrate_orders(con)
     for plan in _DEFAULT_PLANS:
         con.execute(
             "INSERT OR REPLACE INTO plans(id,name,daily_reply_limit,shop_limit,price_monthly)"
@@ -114,3 +115,23 @@ def connect() -> sqlite3.Connection:
 
 def today() -> str:
     return time.strftime("%Y-%m-%d")
+
+
+# 2026-11-15 微信支付接入：orders 表补支付列（线上库已存在，幂等 ALTER）。
+# out_trade_no = "wx{order_id}{随机后缀}" 满足微信 6-32 位唯一约束；code_url
+# 是 Native 二维码内容；transaction_id 留微信支付单号供对账。
+_WX_ORDER_COLUMNS = (
+    ("out_trade_no", "TEXT"),
+    ("wx_code_url", "TEXT"),
+    ("transaction_id", "TEXT"),
+)
+
+
+def _migrate_orders(con: sqlite3.Connection) -> None:
+    existing = {row[1] for row in con.execute("PRAGMA table_info(orders)")}
+    if not existing:
+        return
+    for name, sql_type in _WX_ORDER_COLUMNS:
+        if name not in existing:
+            con.execute(f"ALTER TABLE orders ADD COLUMN {name} {sql_type}")
+    con.commit()

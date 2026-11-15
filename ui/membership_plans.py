@@ -17,11 +17,85 @@
 购买动作：未登录先跳登录（登录框是必要交互，保留）；已登录向服务端
 提交订单（POST /api/orders），结果用 InfoBar 页面内浮动通知反馈。
 """
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget, QDialog
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget,
                             InfoBar, PrimaryPushButton, PushButton,
                             StrongBodyLabel, SubtitleLabel)
+
+
+class _WechatPayDialog(QDialog):
+    """微信扫码支付弹窗：展示 Native 下单二维码，每 2 秒轮询订单状态。
+
+    支付成功（服务端回调激活）→ accept；关闭/超时（5 分钟）→ reject，
+    订单保留 pending 供后续重试。二维码本地生成（qrcode→PIL→QImage），
+    不落盘、不上传任何支付数据。
+    """
+
+    POLL_MS = 2000
+    TIMEOUT_MS = 5 * 60 * 1000
+
+    def __init__(self, parent, order_id, item_name, price, code_url):
+        super().__init__(parent)
+        self.setWindowTitle("微信扫码支付")
+        self.setModal(True)
+        self.setFixedSize(340, 440)
+        self._order_id = order_id
+        self._paid = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 16)
+        layout.setSpacing(10)
+        title = QLabel("微信扫码支付")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet("font-size:16px;font-weight:600;color:#1D2129;")
+        layout.addWidget(title)
+        amount = QLabel("%s · ¥%.0f" % (str(item_name)[:20], float(price)))
+        amount.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        amount.setStyleSheet("font-size:14px;color:#4E5969;")
+        layout.addWidget(amount)
+        self._qr_label = QLabel()
+        self._qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._render_qr(code_url)
+        layout.addWidget(self._qr_label)
+        self._status = QLabel("请使用微信扫一扫，扫码后完成支付")
+        self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._status.setStyleSheet("font-size:13px;color:#D4380D;")
+        layout.addWidget(self._status)
+        layout.addStretch(1)
+        close = PushButton("取消支付")
+        close.clicked.connect(self.reject)
+        layout.addWidget(close)
+        self._poll = QTimer(self)
+        self._poll.timeout.connect(self._check_status)
+        self._poll.start(self.POLL_MS)
+        QTimer.singleShot(self.TIMEOUT_MS, self._on_timeout)
+
+    def _render_qr(self, code_url):
+        import qrcode
+        image = qrcode.make(code_url).convert("RGB")
+        image = image.resize((220, 220))
+        buffer = image.tobytes("raw", "RGB")
+        qt_image = QImage(buffer, image.width, image.height,
+                          image.width * 3, QImage.Format.Format_RGB888)
+        self._qr_label.setPixmap(QPixmap.fromImage(qt_image))
+
+    def _check_status(self):
+        if self._paid or not self.isVisible():
+            return
+        from core.quota_client import quota_client
+        order = quota_client().order_status(self._order_id)
+        if order is not None and order.get("status") == "paid":
+            self._paid = True
+            self._poll.stop()
+            self._status.setText("支付成功，权益已开通")
+            self._status.setStyleSheet("font-size:13px;color:#00B42A;font-weight:600;")
+            QTimer.singleShot(600, self.accept)
+
+    def _on_timeout(self):
+        if not self._paid and self.isVisible():
+            self._poll.stop()
+            self.reject()
 
 # 套餐功能清单（原程序套餐页转录后按运营要求调整：删「深度驻场」；
 # 轻享版除高级配置师外全部勾选；店铺数量 10 个）
@@ -275,14 +349,26 @@ class MembershipPlansView(QWidget):
         self._submit_order(plan_name, plan_price, payload)
 
     def _submit_order(self, name, price, payload):
-        """提交订单（QuotaClient 统一凭证）；成功后服务端计费生效并由
-        refresh_quota 联动刷新余额卡与徽章。"""
+        """提交订单（QuotaClient 统一凭证）；微信支付通道就绪时弹二维码
+        等待扫码，支付成功服务端即时计费生效并由 refresh_quota 联动刷新
+        余额卡与徽章；通道未配置/下单失败保持"联系客服"兜底。"""
         from core.quota_client import quota_client
         order = quota_client().create_order(name, price, payload)
-        if order is not None:
-            self._notify("订单已提交，请按提示完成支付；额度到账后自动刷新。", success=True)
+        if order is None:
+            self._notify("订单信息已生成：%s（%s）。支付通道暂不可用，请联系客服完成购买。"
+                         % (name, price), success=False)
+            return
+        code_url = str(order.get("code_url") or "")
+        if not code_url:
+            self._notify("订单已提交：%s（%s）。支付通道开通前，请联系客服完成购买。"
+                         % (name, price), success=False)
+            return
+        paid = _WechatPayDialog(self.window(), order.get("id"), name, price,
+                                code_url).exec()
+        if paid:
+            self._notify("%s 支付成功，权益已开通并刷新。感谢购买！" % name, success=True)
         else:
-            self._notify("订单信息已生成：%s（%s）。支付通道开通前，请联系客服完成购买。"
+            self._notify("订单尚未支付：%s（%s）。可稍后重新购买或在订单页继续支付。"
                          % (name, price), success=False)
 
     def _notify(self, text, success=True):
