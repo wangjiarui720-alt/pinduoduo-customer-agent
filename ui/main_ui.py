@@ -1369,13 +1369,15 @@ class MainWindow(FluentWindow):
         # Local overrides remove the old dark artwork without changing the
         # shared theme or the native platform page rendered inside reception.
         navigation.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        # 2026-11-18 侧栏视觉统一（用户要求与「通用设置」壳导航完全一致）：
+        # 背景底色 #F4F7FC + 右边框 #D7E3F0，与 settings-shell-navigation 同源。
         navigation.setStyleSheet("""
-            NavigationInterface { background: #F2F4F8; border: none; }
-            NavigationInterface NavigationPanel { background: #F2F4F8; border: none; border-right: 1px solid #F0F0F0; }
+            NavigationInterface { background: #F4F7FC; border: none; }
+            NavigationInterface NavigationPanel { background: #F4F7FC; border: none; border-right: 1px solid #D7E3F0; }
         """)
         panel.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         panel.setStyleSheet("""
-            NavigationPanel { background: #F2F4F8; border: none; border-right: 1px solid #F0F0F0; }
+            NavigationPanel { background: #F4F7FC; border: none; border-right: 1px solid #D7E3F0; }
             QScrollArea, QScrollArea QWidget { background: transparent; border: none; }
         """)
         self.stackedWidget.setObjectName("main-shell-pages")
@@ -1538,22 +1540,28 @@ class MainWindow(FluentWindow):
         self.hBoxLayout.activate()
 
     def _tune_navigation_colors(self):
-        """Use Fluent's existing selection and hover handling in the light rail."""
+        """2026-11-18 侧栏视觉统一：取色对齐「通用设置」壳导航（图1 基准）。
+
+        字色 #66758A（默认）/ #205BFF（选中）、字号 14px；左侧 Fluent 指示
+        条透明化——基准壳导航为纯文字按钮无指示条；选中底色由 Fluent 承担
+        （浅蓝系），文字取值与壳导航完全一致。
+        """
+        transparent = QColor(0, 0, 0, 0)
         for item in self.navigationInterface.panel.findChildren(NavigationTreeWidget):
             menu_font = preferred_font(10)
             menu_font.setPixelSize(14)
             item.setFont(menu_font)
             item.itemWidget.setFont(menu_font)
-            item.itemWidget.setIndicatorColor(QColor("#4265F5"), QColor("#4265F5"))
-            item.setTextColor(QColor("#142235"), QColor("#142235"))
+            item.itemWidget.setIndicatorColor(transparent, transparent)
+            item.setTextColor(QColor("#66758A"), QColor("#66758A"))
             item.selectedChanged.connect(
                 lambda selected, target=item: target.setTextColor(
-                    QColor("#4265F5" if selected else "#142235"),
-                    QColor("#4265F5" if selected else "#142235"),
+                    QColor("#205BFF" if selected else "#66758A"),
+                    QColor("#205BFF" if selected else "#66758A"),
                 )
             )
             if item.isSelected:
-                item.setTextColor(QColor("#4265F5"), QColor("#4265F5"))
+                item.setTextColor(QColor("#205BFF"), QColor("#205BFF"))
 
     def _return_to_reception_chat(self):
         """Return to chat while keeping any unfinished setup wizard intact."""
