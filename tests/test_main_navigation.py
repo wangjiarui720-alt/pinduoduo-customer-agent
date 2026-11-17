@@ -12,7 +12,7 @@ from PyQt6.QtCore import (
     pyqtSignal, QRect, QElapsedTimer, QCoreApplication, QEvent, QTimer,
 )
 from PyQt6.QtGui import QFontMetrics
-from PyQt6.QtWidgets import QApplication, QFrame, QLabel
+from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QStackedWidget, QWidget
 from PyQt6.QtTest import QTest
 from qfluentwidgets import NavigationTreeWidget
 
@@ -28,6 +28,13 @@ class _View(QFrame):
 
     def _sync_is_busy(self):
         return False
+
+
+class _Manual(_View):
+    def __init__(self, parent=None, **kwargs):
+        super().__init__(parent, **kwargs)
+        self.setObjectName("ManualPage")
+        self.back_btn = QPushButton("返回聊天", self)
 
 
 class _Monitor(_View):
@@ -101,7 +108,7 @@ _FAKES = {
     "ui.onedesk_light_pages": ("PowerUsageView,InviteRewardView,ContactUsView", None),
     # 使用说明书（helpcentercontrol 1:1）在壳测试同样 stub，避免真模块
     # 初始化 qfluentwidgets 触发原生崩溃；main_ui 用 getattr 防御 back_btn。
-    "ui.manual_page": ("ManualPage", None),
+    "ui.manual_page": ("ManualPage", _Manual),
 }
 
 
@@ -189,14 +196,45 @@ class MainNavigationTests(unittest.TestCase):
         # 升为一级第 1 项，改为断言它在导航面板。）
         self.assertIn(window.reception_shop_settings_view.objectName(),
                       window.navigationInterface.panel.items)
-        for attr in ("auto_reply_policy_view",
-                     "chat_learning_view", "review_recovery_view"):
+        for attr in ("auto_reply_policy_view", "chat_learning_view"):
             page = getattr(window, attr)
             self.assertNotIn(page.objectName(), window.navigationInterface.panel.items)
             entry = window.titleBar.more_actions.get(page.objectName())
             self.assertIsNotNone(entry, page.objectName() + " 必须保留菜单路由")
             window.switchTo(page)
             self.assertIs(window.stackedWidget.currentWidget(), page)
+
+    def test_help_return_buttons_preserve_open_setup_and_return_to_chat(self):
+        reception = self.window.native_reception_view
+        reception.pages = QStackedWidget(reception)
+        chat, wizard = QWidget(), QWidget()
+        reception.pages.addWidget(chat)
+        reception.pages.addWidget(wizard)
+        state = {"dialog": wizard}
+        reception._embedded_shop_setup = state
+        reception.current_session_id = "fake-shop"
+        reception._defer_embedded_shop_setup = Mock(
+            side_effect=lambda _state: reception.pages.setCurrentWidget(chat))
+        pairs = ((self.window.manual_view, self.window.manual_view.back_btn),
+                 (self.window.reception_help_view, self.window.reception_help_view.back_button))
+        for page, button in pairs:
+            with self.subTest(page=page.objectName(), open_wizard=True):
+                reception.pages.setCurrentWidget(wizard)
+                self.window.switchTo(page)
+                button.click()
+                self.assertIs(self.window.stackedWidget.currentWidget(), reception)
+                self.assertIs(reception.pages.currentWidget(), chat)
+                self.assertIs(reception._embedded_shop_setup, state)
+        self.assertEqual(reception._defer_embedded_shop_setup.call_count, 2)
+        reception._embedded_shop_setup = None
+        for page, button in pairs:
+            with self.subTest(page=page.objectName(), open_wizard=False):
+                reception.pages.setCurrentWidget(chat)
+                self.window.switchTo(page)
+                button.click()
+                self.assertIs(self.window.stackedWidget.currentWidget(), reception)
+                self.assertIs(reception.pages.currentWidget(), chat)
+        self.assertEqual(reception._defer_embedded_shop_setup.call_count, 2)
 
     def test_reply_pacing_tooltip_describes_review_not_platform_transfer(self):
         window = self.window
@@ -213,9 +251,9 @@ class MainNavigationTests(unittest.TestCase):
     def test_legacy_entries_hidden_but_internal_workspace_remains_registered(self):
         window = self.window
         # OneDesk 对齐（2026-11-12）：reply_quality_view 升入一级菜单
-        # "回复质检"；评价恢复收进"更多功能"；其余遗留页保持隐藏但仍注册可达。
+        # "回复质检"；用户移除的旧版入口保持隐藏，但内部页面仍注册可达。
         for name in ("customer_workspace_view",
-                     "compensation_policy_view", "keyword_manager_view"):
+                     "compensation_policy_view", "keyword_manager_view", "review_recovery_view"):
             page = getattr(window, name)
             self.assertNotIn(page.objectName(), window.navigationInterface.panel.items)
             self.assertNotIn(page.objectName(), window.titleBar.more_actions)
@@ -224,6 +262,8 @@ class MainNavigationTests(unittest.TestCase):
                       window.navigationInterface.panel.items)
         window.switchTo(window.customer_workspace_view)
         self.assertIs(window.stackedWidget.currentWidget(), window.customer_workspace_view)
+        window.switchTo(window.review_recovery_view)
+        self.assertIs(window.stackedWidget.currentWidget(), window.review_recovery_view)
         window.switchTo(window.native_reception_view)
         self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
 
@@ -311,6 +351,57 @@ class MainNavigationTests(unittest.TestCase):
         window.native_reception_view.pause_native_auto.assert_called_once_with()
         window.reception_shop_settings_view.changed.emit("douyin", "official-shop-a")
         window.native_reception_view.pause_native_scope.assert_called_once_with("douyin", "official-shop-a")
+
+    def test_jve_settings_route_keeps_pressed_shop_during_navigation(self):
+        window = self.window
+        reception = window.native_reception_view
+        view = window.reception_shop_settings_view
+        view.status_label = QLabel(view)
+        reception.current_session_id = 'shop-A'
+        reception._capture_shop_action_scope = Mock(return_value=('shop-A',))
+        reception._shop_action_scope_current = lambda scope: reception.current_session_id == scope[0]
+        window.open_tool('ai_settings')
+        self.assertEqual(view.select_current_shop.call_args.args, ('shop-A',))
+        self.assertTrue(view.select_current_shop.call_args.kwargs['scope_guard']())
+        view.select_current_shop.reset_mock()
+        original = window.switchTo
+        def switch_then_change(page):
+            original(page)
+            reception.current_session_id = 'shop-B'
+        with patch.object(window, 'switchTo', side_effect=switch_then_change):
+            window.open_tool('ai_settings')
+        view.select_current_shop.assert_not_called()
+        self.assertIn('店铺已变化', view.status_label.text())
+        reception.current_session_id = 'shop-A'
+        reception._capture_shop_action_scope.return_value = None
+        self.assertFalse(window.open_tool('ai_settings'))
+        self.assertIn('待核验', reception.status.text())
+
+    def test_jve_settings_rechecks_shop_after_selection_and_respects_new_route(self):
+        window = self.window
+        reception = window.native_reception_view
+        view = window.reception_shop_settings_view
+        view.status_label = QLabel(view)
+        reception.current_session_id = 'shop-A'
+        reception._capture_shop_action_scope = Mock(return_value=('shop-A',))
+        reception._shop_action_scope_current = lambda scope: reception.current_session_id == scope[0]
+
+        def change_shop_during_selection(_sid, **_kwargs):
+            reception.current_session_id = 'shop-B'
+        view.select_current_shop.side_effect = change_shop_during_selection
+        window.open_tool('ai_settings')
+        self.assertEqual(view.select_current_shop.call_args.args, ('shop-A',))
+        self.assertIn('店铺已变化', view.status_label.text())
+
+        reception.current_session_id = 'shop-A'
+        view.status_label.setText('保持原提示')
+        def navigate_during_selection(_sid, **_kwargs):
+            reception.current_session_id = 'shop-B'
+            window.open_tool('help')
+        view.select_current_shop.side_effect = navigate_during_selection
+        window.open_tool('ai_settings')
+        self.assertIs(window.stackedWidget.currentWidget(), window.manual_view)
+        self.assertEqual(view.status_label.text(), '保持原提示')
 
     def test_store_manager_card_intent_is_one_shot_and_general_routes_follow_current(self):
         window = self.window
@@ -406,8 +497,9 @@ class MainNavigationTests(unittest.TestCase):
         self.assertEqual(window.titleBar.height(), 75)
         self.assertEqual(window.titleBar.geometry().x(), 0)
         self.assertEqual(window.titleBar.width(), window.width())
-        # 配置导航可见，内容从 75px 标题栏之下开始，不能被盖住。
-        self.assertTrue(window.navigationInterface.isVisible())
+        # 2026-11-17 左侧「更多功能」导航栏移除：内容从 75px 标题栏之下
+        # 开始且不被侧栏占用，功能入口在顶栏快捷按钮与更多菜单。
+        self.assertFalse(window.navigationInterface.isVisible())
         self.assertGreaterEqual(window.stackedWidget.y(), 75)
         self.assertFalse(hasattr(window, "_sidebar_background"))
         self.assertFalse(hasattr(window, "_workbench_background"))
@@ -428,16 +520,16 @@ class MainNavigationTests(unittest.TestCase):
                 window.resize(width, 800)
                 window.switchTo(window.knowledge_view)
                 self.app.processEvents()
-                # OneDesk 配置页有 200px 导航，回接待后释放给聊天区域。
-                self.assertFalse(window.navigationInterface.isHidden())
-                self.assertEqual(window.navigationInterface.width(), 200)
-                self.assertGreaterEqual(window.stackedWidget.x(), 200)
+                # 2026-11-17 侧栏移除：所有页面内容区从 x=0 起全宽展开，
+                # 接待页与其他页共享同一内容区宽度。
+                self.assertTrue(window.navigationInterface.isHidden())
+                self.assertLessEqual(window.stackedWidget.x(), 0)
                 management_width = window.stackedWidget.width()
                 window.switchTo(reception)
                 self.app.processEvents()
                 self.assertTrue(window.navigationInterface.isHidden())
                 self.assertEqual(window.stackedWidget.x(), 0)
-                self.assertGreaterEqual(window.stackedWidget.width(), management_width + 198)
+                self.assertEqual(window.stackedWidget.width(), management_width)
                 self.assertEqual(window.titleBar.height(), 75)
                 self.assertIs(window.native_reception_view, reception)
         reception.pause_native_auto.assert_not_called()
@@ -470,23 +562,22 @@ class MainNavigationTests(unittest.TestCase):
             "learning_workspace_view", "manual_view", "settingInterface",
             "membership_plans_view", "membership_orders_view")]
         actions = window.titleBar.more_actions
-        # OneDesk 对齐（2026-11-12）：一级菜单与收编页（评价恢复）、轻项
+        # OneDesk 对齐：一级菜单与收编页、轻项
         # （算力消耗明细/邀请有奖）都进入路由清单；轻项为 onClick 项。
         self.assertEqual(set(actions), {page.objectName() for page in pages}
-                         | {"contact_qr", "contact_us", "quota_detail",
-                            "invite_reward",
-                            window.review_recovery_view.objectName()})
+                         | {"contact_qr", "contact_us", "quota_detail", "invite_reward",
+                            "chat"})
         self.assertNotIn(window.monitor_view.objectName(), actions)
         self.assertNotIn("旧版账号", [action.text() for action in actions.values()])
         self.assertIn("店铺管理", [action.text() for action in actions.values()])
-        # The overflow button is intentionally absent from the title bar; the
-        # menu actions remain wired for routing parity with the navigation.
-        self.assertFalse(window.titleBar.more_button.isVisibleTo(window.titleBar))
+        # Folded routes remain reachable even when every shortcut fits.
+        self.assertTrue(window.titleBar.more_button.isVisibleTo(window.titleBar))
         for page in pages:
             actions[page.objectName()].trigger()
             self.app.processEvents()
             self.assertIs(window.stackedWidget.currentWidget(), page)
-            self.assertFalse(window.navigationInterface.isHidden())
+            # 2026-11-17 侧栏移除：路由经顶栏更多菜单驱动，左侧栏恒隐藏。
+            self.assertTrue(window.navigationInterface.isHidden())
         # 客户接待页从"数据概览"仪表盘的"进入客户接待"入口进入，导航栏隐藏。
         window.reception_dashboard_view.enter_reception.emit()
         self.app.processEvents()
@@ -502,7 +593,8 @@ class MainNavigationTests(unittest.TestCase):
         window.switchTo(window.knowledge_view)
         with patch("ui.main_ui.TeachingTip.create") as create:
             window.titleBar.more_actions["contact_qr"].trigger()
-        self.assertIs(create.call_args.kwargs["target"], window.navigationInterface)
+        # 侧栏移除后二维码提示始终锚定标题栏。
+        self.assertIs(create.call_args.kwargs["target"], window.titleBar)
 
     def test_delayed_startup_does_not_replace_selected_configuration_page(self):
         window = self.window
@@ -510,15 +602,16 @@ class MainNavigationTests(unittest.TestCase):
         window._show_initial_reception()
         QTest.qWait(600)
         self.assertIs(window.stackedWidget.currentWidget(), window.knowledge_view)
-        self.assertFalse(window.navigationInterface.isHidden())
+        # 2026-11-17 侧栏移除：配置页同样不再显示左侧导航。
+        self.assertTrue(window.navigationInterface.isHidden())
         window.native_reception_view.pause_native_auto.assert_not_called()
 
-    def test_close_pauses_and_defers_until_draft_or_disposal_completes(self):
+    def test_close_waits_for_draft_before_pausing_and_defers_disposal(self):
         reception = self.window.native_reception_view
         event = Mock()
         reception.workers = [Mock(isRunning=Mock(return_value=True))]
         self.window.closeEvent(event)
-        reception.pause_native_auto.assert_called_once_with()
+        reception.pause_native_auto.assert_not_called()
         reception.dispose.assert_not_called()
         event.ignore.assert_called_once_with()
         event.accept.assert_not_called()
@@ -526,6 +619,7 @@ class MainNavigationTests(unittest.TestCase):
         reception.dispose.return_value = False
         event = Mock()
         self.window.closeEvent(event)
+        reception.pause_native_auto.assert_called_once_with()
         event.ignore.assert_called_once_with()
         event.accept.assert_not_called()
 

@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer, QEvent, QRectF
+from PyQt6.QtCore import Qt, QTimer, QEvent, QRectF, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QWidget, QAbstractScrollArea, QPushButton, QScrollArea, QButtonGroup
 from PyQt6.QtGui import QFont, QIcon, QPixmap, QPainter, QLinearGradient, QColor
 from qfluentwidgets import FluentWindow, FluentTitleBar, qrouter, NavigationItemPosition, NavigationWidget, NavigationTreeWidget, Theme
@@ -135,8 +135,30 @@ class NavigationGroupLabel(NavigationWidget):
         painter.drawText(30, 26, self.group_text)
 
 
+def _wire_profile_avatar_sync(title_bar, profile_card):
+    """Connect both avatar paths once without reloading other profile fields."""
+    pairs = (
+        (getattr(profile_card, "avatar_changed", None),
+         getattr(title_bar, "_sync_avatar_from_profile", None)),
+        (getattr(title_bar, "local_avatar_changed", None),
+         getattr(profile_card, "sync_avatar_from_titlebar", None)),
+    )
+    for signal, slot in pairs:
+        connect = getattr(signal, "connect", None)
+        if not callable(connect) or not callable(slot):
+            continue
+        try:
+            connect(slot, type=Qt.ConnectionType.UniqueConnection)
+        except TypeError as exc:
+            # Only the known duplicate is benign; do not hide a broken slot.
+            if str(exc) != "connection is not unique":
+                raise
+
+
 class VutideTitleBar(FluentTitleBar):
     """保留 Fluent 窗口控制的接待工作台顶栏。"""
+
+    local_avatar_changed = pyqtSignal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -245,6 +267,24 @@ class VutideTitleBar(FluentTitleBar):
             shortcut_layout.addWidget(button)
             self.shortcut_buttons[key] = button
             self._shortcut_labels[key] = text
+        # 2026-11-17 顶栏常驻「返回聊天」：左侧「更多功能」导航栏移除后，
+        # 轻页面（套餐购买/算力消耗等）原有的侧栏底部返回入口一并消失，
+        # 顶栏保留唯一的全局回聊天路径；参与溢出计算，窄窗口收进菜单。
+        chat_button = QPushButton("返回聊天", shortcuts)
+        chat_button.setObjectName("shell-shortcut-chat")
+        chat_font = preferred_font(10)
+        chat_font.setPixelSize(14)
+        chat_button.setFont(chat_font)
+        chat_button.setStyleSheet(button_style)
+        chat_button.setFixedHeight(75)
+        chat_button.setMinimumWidth(88)
+        chat_button.setFlat(True)
+        chat_button.setEnabled(False)
+        chat_button.clicked.connect(lambda checked=False: self._return_to_reception_chat())
+        chat_button.installEventFilter(self)
+        shortcut_layout.addWidget(chat_button)
+        self.shortcut_buttons["chat"] = chat_button
+        self._shortcut_labels["chat"] = "返回聊天"
         self.more_button = DropDownPushButton("更多功能", shortcuts)
         self._titlebar_font_timer = QTimer(self)
         self._titlebar_font_timer.setSingleShot(True)
@@ -488,9 +528,9 @@ class VutideTitleBar(FluentTitleBar):
     def _save_custom_avatar(self, name):
         try:
             from ui.avatar_prefs import save_custom_avatar
-            save_custom_avatar(name)
+            return bool(save_custom_avatar(name))
         except Exception:
-            pass  # 头像偏好写入失败不影响使用，下次重启回退默认。
+            return False
 
     def _apply_local_avatar(self):
         """本地模式下应用已选头像；无选择则回退「客」字占位。"""
@@ -531,9 +571,15 @@ class VutideTitleBar(FluentTitleBar):
         from ui.avatar_picker import AvatarPicker
         picker = AvatarPicker(current_name=getattr(self, "_custom_avatar", None), parent=self)
         if picker.exec() == QDialog.DialogCode.Accepted:
-            self._custom_avatar = picker.result_name()
-            self._save_custom_avatar(self._custom_avatar)
+            name = picker.result_name()
+            if not self._save_custom_avatar(name):
+                InfoBar.warning("头像保存状态未确认", "界面暂未更新，请检查本地资料后重试。",
+                                orient=Qt.Orientation.Horizontal, isClosable=True,
+                                position=InfoBarPosition.TOP, duration=3000, parent=self)
+                return
+            self._custom_avatar = name
             self._apply_local_avatar()
+            self.local_avatar_changed.emit(name)
 
     def _sync_avatar_from_profile(self):
         """设置页「用户信息」卡更换头像/恢复默认后同步顶栏头像。"""
@@ -668,6 +714,7 @@ class VutideTitleBar(FluentTitleBar):
         for button in self.shortcut_buttons.values():
             button.setEnabled(True)
         self._sync_overflow_actions()
+        self._layout_for_current_width()
 
     def _menu_closing(self):
         # RoundMenu is still visible during aboutToHide; mutate its backing
@@ -851,7 +898,9 @@ class VutideTitleBar(FluentTitleBar):
                   for _, button in buttons]
         total = sum(widths) + max(0, len(widths) - 1) * shortcut_gap
         visible_count = len(buttons)
-        if total > available:
+        # The menu holds real routes even when shortcuts all fit.
+        # Reserve its width in both expanded and compact layouts.
+        if total + (shortcut_gap if buttons else 0) + more_width > available:
             visible_count = 0
             for n in range(len(buttons)):
                 required = sum(widths[:n + 1]) + (n + 1) * shortcut_gap + more_width
@@ -865,17 +914,12 @@ class VutideTitleBar(FluentTitleBar):
         ):
             self.more_menu.close()
         focused_hidden = any(button.hasFocus() and key not in visible for key, button in buttons)
-        more_focused = self.more_button.hasFocus()
-        self.more_button.setVisible(overflowing)
+        self.more_button.setVisible(True)
         for key, button in buttons:
             button.setVisible(key in visible)
         self._sync_overflow_actions()
         if focused_hidden and overflowing:
             self.more_button.setFocus(Qt.FocusReason.OtherFocusReason)
-        elif more_focused and not overflowing:
-            target = next((button for _, button in reversed(buttons)
-                           if button.isVisibleTo(self) and button.isEnabled()), self.minBtn)
-            target.setFocus(Qt.FocusReason.OtherFocusReason)
         self._update_user_status_display()
         # Apply the new narrow-width allocation before the next paint; leaving
         # it pending can momentarily squeeze the fixed-size window controls.
@@ -1073,6 +1117,9 @@ class MainWindow(FluentWindow):
             import_legacy=False,
             store_runtime_factory=(self._store_runtime_factory if self._store_runtime_factory is not None
                                    else create_store_reception_bundle))
+        attach_review_host = getattr(self.learning_workspace_view, 'set_reception_host', None)
+        if callable(attach_review_host):
+            attach_review_host(self.native_reception_view)
         from ui.reception_shop_manager import ReceptionShopManagerUI
         self.reception_shop_manager_view = ReceptionShopManagerUI(self.native_reception_view, self)
         self.reception_shop_manager_view.activate_reception.connect(lambda: self.switchTo(self.native_reception_view))
@@ -1089,9 +1136,12 @@ class MainWindow(FluentWindow):
         self.reception_dashboard_view.open_shop.connect(self._open_dashboard_shop)
         from ui.reception_help import ReceptionHelpUI
         self.reception_help_view = ReceptionHelpUI(self)
-        self.reception_help_view.return_requested.connect(lambda: self.switchTo(self.native_reception_view))
+        self.reception_help_view.return_requested.connect(self._return_to_reception_chat)
         self.reception_strategy_editor_view = ReceptionStrategyEditorUI(self.native_reception_view, self)
         self.reception_strategy_editor_view.rules_changed.connect(self.native_reception_view.pause_native_auto)
+        product_strategy_signal = getattr(self.knowledge_view, 'product_strategy_requested', None)
+        if product_strategy_signal is not None:
+            product_strategy_signal.connect(self._open_product_strategy)
         self.reception_shop_settings_view = ReceptionShopSettingsUI(self.native_reception_view, self)
         self.reception_shop_settings_view.changed.connect(self.native_reception_view.pause_native_scope)
         self.review_recovery_view = ReviewRecoveryUI(self)
@@ -1113,8 +1163,7 @@ class MainWindow(FluentWindow):
         self.manual_view = ManualPage(self)
         back_btn = getattr(self.manual_view, "back_btn", None)
         if back_btn is not None:
-            back_btn.clicked.connect(
-                lambda: self.switchTo(self.native_reception_view))
+            back_btn.clicked.connect(self._return_to_reception_chat)
         self.compensation_policy_view = CompensationPolicyUI(self)
         self.auto_reply_policy_view = AutoReplyPolicyUI(self)
         from ui.reception_pacing_ui import ReceptionPacingUI
@@ -1125,9 +1174,7 @@ class MainWindow(FluentWindow):
         # 设置页「用户信息」卡更换头像/恢复默认 → 同步顶栏头像（头像
         # 方法族在 VutideTitleBar 上，MainWindow 经 titleBar 转发）。
         profile_card = getattr(self.settingInterface, "user_profile_card", None)
-        sync_avatar = getattr(self.titleBar, "_sync_avatar_from_profile", None)
-        if profile_card is not None and callable(sync_avatar):
-            profile_card.avatar_changed.connect(sync_avatar)
+        _wire_profile_avatar_sync(self.titleBar, profile_card)
         self.logger.info(f"  SettingUI: {time.perf_counter()-t:.2f}s")
 
         # 初始化导航
@@ -1193,7 +1240,7 @@ class MainWindow(FluentWindow):
         self.return_to_chat_button.setIcon(QIcon(str(Path(__file__).resolve().parents[1] / "icon/onedesk_icons/back.png")))
         self.return_to_chat_button.setFixedHeight(36)
         self.return_to_chat_button.setStyleSheet("font-size:14px;background:transparent;border:0;color:#142235;")
-        self.return_to_chat_button.clicked.connect(lambda: self.switchTo(self.native_reception_view))
+        self.return_to_chat_button.clicked.connect(self._return_to_reception_chat)
         panel.bottomLayout.addWidget(self.return_to_chat_button)
 
         def solid_nav_icon(name: str):
@@ -1242,16 +1289,16 @@ class MainWindow(FluentWindow):
                 menu_entries.append((view.objectName(), label, callback, alias))
         # Register these after reception so they cannot become the startup page.
         # Internal callers can still open them without exposing old menu items.
-        # （reply_quality_view 已升入一级菜单"回复质检"，评价恢复收进"更多功能"。）
+        # （reply_quality_view 已升入一级菜单"回复质检"；旧版页面仅保留内部路由。）
         for page in (self.customer_workspace_view,
                      self.compensation_policy_view, self.keyword_manager_view,
+                     self.review_recovery_view,
                      self.native_reception_view,
                      self.reception_help_view):
             self.stackedWidget.addWidget(page)
         # OneDesk 对齐后从一级菜单收编的能力：全部经"更多功能"保持可达。
         # （reception_shop_settings_view/AI配置已按原程序菜单升为一级第 1 项。）
         folded_routes = [
-            (self.review_recovery_view, "record", "评价恢复", "评价恢复任务：识别风险 · 人工审核"),
             (self.auto_reply_policy_view, "sliders", "回复范围", "全局自动回复范围"),
             (self.reception_pacing_view, "sliders", "回复节奏", "高风险复核、等待延时与未答超时兜底"),
             (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
@@ -1297,6 +1344,8 @@ class MainWindow(FluentWindow):
         self.addSubInterface(self.settingInterface, solid_nav_icon("gear"), "设置", NavigationItemPosition.BOTTOM)
 
         menu_entries.extend([
+            # 2026-11-17 侧栏移除后「返回聊天」进入顶栏溢出菜单兜底。
+            ("chat", "返回聊天", self._return_to_reception_chat, None),
             (self.settingInterface.objectName(), "设置", lambda: self.open_tool("settings"), "settings"),
             # 顶栏「联系我们」保持二维码提示（不切页）；导航轻项才是
             # contactuscontrol 内置页面。
@@ -1392,7 +1441,7 @@ class MainWindow(FluentWindow):
         layout.addWidget(other)
         back = QPushButton("返回聊天", rail)
         back.setObjectName("settings-shell-back")
-        back.clicked.connect(lambda: self.switchTo(self.native_reception_view))
+        back.clicked.connect(self._return_to_reception_chat)
         layout.addWidget(back)
 
         def sync_selection(button, checked):
@@ -1450,7 +1499,10 @@ class MainWindow(FluentWindow):
             self._settings_shell_override = False
         settings_selected = settings_rail is not None and current is self.settingInterface
         show_sections = settings_selected and not self._settings_shell_override
-        self.navigationInterface.setVisible(reception is not None and not reception_selected and not show_sections)
+        # 2026-11-17 移除左侧「更多功能」导航栏（用户要求）：功能入口全部
+        # 迁至顶栏快捷按钮与「更多功能」下拉（more_menu 承载全部路由），
+        # 侧栏永久隐藏——接待页本就隐藏，其余页面不再占用 200px 竖栏。
+        self.navigationInterface.setVisible(False)
         if settings_rail is not None:
             settings_rail.setVisible(show_sections)
         return_button = getattr(self, "settings_sections_return", None)
@@ -1489,6 +1541,29 @@ class MainWindow(FluentWindow):
             )
             if item.isSelected:
                 item.setTextColor(QColor("#4265F5"), QColor("#4265F5"))
+
+    def _return_to_reception_chat(self):
+        """Return to chat while keeping any unfinished setup wizard intact."""
+        reception = getattr(self, "native_reception_view", None)
+        if reception is None or sip.isdeleted(reception):
+            return
+        sequence = getattr(self, "_navigation_sequence", 0)
+        outer_page = self.stackedWidget.currentWidget()
+        sid = getattr(reception, "current_session_id", None)
+        state = getattr(reception, "_embedded_shop_setup", None)
+        if (isinstance(state, dict) and reception.pages.currentWidget() is state.get("dialog")):
+            # Defer before outer navigation so switchTo's context notification
+            # cannot leave a stale warning on an otherwise valid draft.
+            reception._defer_embedded_shop_setup(state)
+            if (sip.isdeleted(self) or sip.isdeleted(reception)
+                    or self._navigation_sequence != sequence
+                    or self.stackedWidget.currentWidget() is not outer_page
+                    or getattr(self, "native_reception_view", None) is not reception
+                    or getattr(reception, "_embedded_shop_setup", None) is not state
+                    or getattr(reception, "current_session_id", None) != sid
+                    or reception.pages.currentWidget() is state.get("dialog")):
+                return
+        self.switchTo(reception)
 
     def switchTo(self, interface):
         # All ordinary management navigation, including the side navigation
@@ -1728,6 +1803,49 @@ class MainWindow(FluentWindow):
             if token is not None and not sip.isdeleted(view):
                 view.end_shop_navigation(token)
 
+    def _open_product_strategy(self, request):
+        """Open an unsaved product strategy only for one verified store mapping."""
+        knowledge = self.knowledge_view
+        editor = self.reception_strategy_editor_view
+        try:
+            shop_id, goods_id, product_id, identity, epoch, generation = request
+            navigation_sequence = getattr(self, '_navigation_sequence', 0)
+            if self.stackedWidget.currentWidget() is not knowledge:
+                return False
+            from core.reception_reply_engine import list_shared_knowledge_sources
+            sources = list_shared_knowledge_sources()
+            matches = [row for row in sources if isinstance(row, dict)
+                       and row.get('internal_id') == shop_id
+                       and (row.get('platform'), row.get('shop_id')) in editor._verified_scopes
+                       and row.get('shop_id') == identity[1]]
+            if (len(matches) != 1 or knowledge._shop_view_epoch != epoch
+                    or knowledge._thumbnail_generation != generation
+                    or knowledge._product_search_timer.isActive()
+                    or knowledge._product_for_identity(shop_id, goods_id, product_id, identity) is None
+                    or knowledge._shop_view_epoch != epoch
+                    or knowledge._thumbnail_generation != generation):
+                raise ValueError('店铺或商品身份无法唯一确认，请刷新后重试。')
+            scope = (matches[0]['platform'], matches[0]['shop_id'])
+            def request_current():
+                return (knowledge._shop_view_epoch == epoch
+                        and knowledge._thumbnail_generation == generation
+                        and knowledge.current_shop_id == shop_id
+                        and knowledge._current_shop_identity == identity
+                        and getattr(self, '_navigation_sequence', 0) == navigation_sequence
+                        and self.stackedWidget.currentWidget() is knowledge
+                        and not knowledge._product_search_timer.isActive())
+            if not editor.prepare_product_rule(scope, shop_id, goods_id, request_current=request_current):
+                raise ValueError(editor.status.text() or '策略草稿无法准备，请核对后重试。')
+            if not request_current():
+                return False
+            self.open_tool('strategy')
+            return True
+        except Exception as exc:
+            if self.stackedWidget.currentWidget() is knowledge:
+                knowledge._show_message('warning', str(exc) if isinstance(exc, ValueError)
+                                        else '店铺或商品读取失败，请刷新后重试。')
+            return False
+
     def open_tool(self, tool: str):
         """Shared entry for header shortcuts and the native JVE tool panel."""
         reception = getattr(self, "native_reception_view", None)
@@ -1772,6 +1890,24 @@ class MainWindow(FluentWindow):
         }.get(tool)
         if view is None:
             return False
+        ai_scope = None
+        ai_scope_check = None
+        if tool == 'ai_settings' and getattr(reception, 'current_session_id', ''):
+            capture = getattr(reception, '_capture_shop_action_scope', None)
+            ai_scope_check = getattr(reception, '_shop_action_scope_current', None)
+            if callable(capture) and callable(ai_scope_check):
+                original_sid = reception.current_session_id
+                original_epoch = getattr(reception, '_shop_card_menu_epoch', None)
+                original_selection = getattr(reception, '_workspace_selection_revision', None)
+                ai_scope = capture()
+                if ai_scope is None:
+                    if (original_sid == getattr(reception, 'current_session_id', None)
+                            and original_epoch == getattr(reception, '_shop_card_menu_epoch', None)
+                            and original_selection == getattr(reception, '_workspace_selection_revision', None)):
+                        status = getattr(reception, 'status', None)
+                        if status is not None:
+                            status.setText('店铺页面状态待核验，请重新选择店铺后打开设置。')
+                    return False
         navigation_sequence = getattr(self, "_navigation_sequence", 0) + 1
         if tool in {"shop_manager", "ai_management"}:
             current_sid = getattr(reception, "current_session_id", "")
@@ -1783,6 +1919,10 @@ class MainWindow(FluentWindow):
                 self._shop_manager_navigation_target = None
         else:
             self.switchTo(view)
+        if (getattr(self, "_closing", False)
+                or self._navigation_sequence != navigation_sequence
+                or self.stackedWidget.currentWidget() is not view):
+            return True
         if tool in {"settings", "model_settings"}:
             # Re-entering the same settings page does not emit currentChanged.
             # Restore its section rail only for the still-current request;
@@ -1801,7 +1941,24 @@ class MainWindow(FluentWindow):
                         or self._settings_shell_intent != shell_intent):
                     return True
         if tool == "ai_settings":
-            view.select_current_shop()
+            if ai_scope is not None and not ai_scope_check(ai_scope):
+                if (not getattr(self, '_closing', False)
+                        and self._navigation_sequence == navigation_sequence
+                        and self.stackedWidget.currentWidget() is view):
+                    label = getattr(view, 'status_label', None)
+                    if label is not None:
+                        label.setText('店铺已变化，请在此页面重新选择并核对店铺。')
+                return True
+            if ai_scope is None:
+                view.select_current_shop()
+            else:
+                view.select_current_shop(ai_scope[0], scope_guard=lambda: ai_scope_check(ai_scope))
+                if (not ai_scope_check(ai_scope) and not getattr(self, '_closing', False)
+                        and self._navigation_sequence == navigation_sequence
+                        and self.stackedWidget.currentWidget() is view):
+                    label = getattr(view, 'status_label', None)
+                    if label is not None:
+                        label.setText('店铺已变化，请在此页面重新选择并核对店铺。')
         if tool == "shop_settings":
             view.select_current_shop(getattr(self.native_reception_view, "settings_session_id", ""))
         if tool == "shop_strategy":
@@ -1849,10 +2006,31 @@ class MainWindow(FluentWindow):
 
     def showQRCode(self):
         """显示二维码TeachingTip"""
+        if getattr(self, '_contact_tip_creating', False):
+            return
+        target = (self.titleBar if self.navigationInterface.isHidden()
+                  else self.navigationInterface)
+        existing = getattr(self, '_contact_tip', None)
+        try:
+            if existing is not None and existing.isVisible() is True:
+                if getattr(self, '_contact_tip_target', None) is target:
+                    existing.raise_()
+                    return
+                # The user moved to a different shell: the old anchor may no
+                # longer be visible, so retire that tip before opening one at
+                # the current entry point.
+                self._contact_tip_creating = True
+                try:
+                    existing.close()
+                finally:
+                    self._contact_tip_creating = False
+        except RuntimeError:
+            # Qt may already have deleted a previously closed tip.
+            self._contact_tip = None
+        self._contact_tip_creating = True
         try:
             tip = TeachingTip.create(
-                target=(self.titleBar if self.navigationInterface.isHidden()
-                        else self.navigationInterface),
+                target=target,
                 image="icon/Customer-Agent-qr.png",
                 icon=FIF.PEOPLE,
                 title="联系我们",
@@ -1863,12 +2041,14 @@ class MainWindow(FluentWindow):
                               else TeachingTipTailPosition.LEFT),
                 parent=self
             )
-            
+            self._contact_tip = tip
+            self._contact_tip_target = target
             # 显示TeachingTip
             tip.show()
-            
         except Exception as e:
             self.logger.error(f"显示二维码失败: {e}")
+        finally:
+            self._contact_tip_creating = False
 
     def closeEvent(self, a0):
         """停止后台回复线程后再关闭主窗口，避免 QThread 残留导致闪退。"""
@@ -1877,7 +2057,10 @@ class MainWindow(FluentWindow):
             if knowledge is None:
                 return False
             try:
-                return knowledge._sync_is_busy() is not False
+                if knowledge._sync_is_busy() is not False:
+                    return True
+                learning_busy = getattr(knowledge, '_learning_is_busy', None)
+                return callable(learning_busy) and learning_busy() is not False
             except Exception:
                 return True
 
@@ -1894,11 +2077,28 @@ class MainWindow(FluentWindow):
                 self._knowledge_close_notice_creating = True
                 try:
                     self._knowledge_close_notice = InfoBar.warning(
-                        title='暂不能关闭', content='商品同步仍在运行或状态待确认，请等待结束后再关闭。',
+                        title='暂不能关闭', content='商品同步或学习仍在运行或状态待确认，请等待结束后再关闭。',
                         parent=self, position=InfoBarPosition.TOP, duration=6000)
                 finally:
                     self._knowledge_close_notice_creating = False
             return True
+
+        def notify_draft_busy():
+            notice = getattr(self, '_draft_close_notice', None)
+            try:
+                visible = notice is not None and notice.isVisible() is True
+            except RuntimeError:
+                visible = False
+            if visible or getattr(self, '_draft_close_notice_creating', False):
+                return
+            self._draft_close_notice_creating = True
+            try:
+                self._draft_close_notice = InfoBar.warning(
+                    title='暂不能关闭',
+                    content='草稿请求仍在进行，请稍后关闭；若已请求暂停，请核对各店接待状态。',
+                    parent=self, position=InfoBarPosition.TOP, duration=6000)
+            finally:
+                self._draft_close_notice_creating = False
 
         if getattr(self, '_close_check_active', False):
             a0.ignore()
@@ -1917,13 +2117,31 @@ class MainWindow(FluentWindow):
             return
         if block_for_sync():
             return
+        if reception is not None and any(worker.isRunning() for worker in reception.workers):
+            a0.ignore()
+            reception.status.setText("正在完成当前草稿请求，请稍后关闭")
+            notify_draft_busy()
+            return
         self._closing = True
         self._startup_timer.stop()
         if reception is not None:
-            reception.pause_native_auto()
+            try:
+                reception.pause_native_auto()
+            except Exception as exc:
+                a0.ignore()
+                self._closing = False
+                self.logger.warning(f"关闭时暂停接待请求异常：{type(exc).__name__}")
+                InfoBar.warning(title='暂不能关闭',
+                                content='暂停接待的结果未确认，请核对各店接待状态后再操作。',
+                                parent=self, position=InfoBarPosition.TOP, duration=6000)
+                return
         if reception is not None and any(worker.isRunning() for worker in reception.workers):
-            reception.status.setText("正在完成当前草稿请求，请稍后关闭")
             a0.ignore()
+            # This branch asks the operator to close again later; no close
+            # retry is scheduled, so normal navigation must remain available.
+            self._closing = False
+            reception.status.setText("已请求暂停接待，请核对接待状态；草稿完成后可再关闭")
+            notify_draft_busy()
             return
         if reception is not None:
             if not reception.dispose():
