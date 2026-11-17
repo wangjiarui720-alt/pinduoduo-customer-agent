@@ -190,12 +190,38 @@ def _pending_scan_detail(store):
         return _PENDING_DETAIL_UNKNOWN
     lines = ["最近一次已加载批次，非平台全部；状态可能变化。",
              f"本批扫描 {scanned} 个会话，候选 {candidate} 个。"]
+    if scanned < total:
+        lines.append(f"当前页面缓存 {total} 个会话，其中 {total - scanned} 个未纳入本批。")
     lines.append(f"本批候选提交受阻：{blocked} 个（不含去重）。")
+    queued_total = pending.get("queued_total")
+    if type(queued_total) is int and queued_total > 0:
+        lines.append(f"扫描累计入队 {queued_total} 条，当前排队数请查看接待状态。")
+    if skipped["inactive"]:
+        lines.append(f"平台会话已关闭或由其他客服接待：{skipped['inactive']} 个。")
+        marks = pending.get("stuck")
+        if (type(marks) is list and 0 < len(marks) <= min(16, skipped["inactive"])
+                and all(type(mark) is dict and mark.get("s") in ("closed", "chatting") for mark in marks)):
+            closed = sum(mark["s"] == "closed" for mark in marks)
+            lines.append(f"其中记录了 {len(marks)} 个末条仍为买家消息的线索"
+                         f"（平台已关闭 {closed}，其他客服接待 {len(marks) - closed}），请到平台核对。")
+    if skipped["not_buyer"]:
+        lines.append(f"末条消息非买家消息：{skipped['not_buyer']} 个。")
     lines.extend(f"{label}：{skipped[key]}" for key, label in _PENDING_DETAIL_REASONS.items() if skipped[key])
     if not any(skipped[key] for key in _PENDING_DETAIL_REASONS):
         lines.append("本批未记录可显示的跳过原因，不代表没有待回复。")
     if codes:
         lines.append("本批另有扫描诊断，请结合平台会话核对。")
+    dispatch = store.get("dispatch_diagnostics")
+    transitions = dispatch.get("transitions") if type(dispatch) is dict else None
+    if type(transitions) is list and transitions and type(transitions[-1]) is dict:
+        status = transitions[-1].get("status")
+        label = {
+            "HANDOFF_UNVERIFIED": "交接结果待核验",
+            "SKIPPED": "任务已跳过",
+            "CANCELLED": "任务已取消",
+        }.get(status) if type(status) is str else None
+        if label:
+            lines.append(f"最近调度记录：{label}。平台送达请另行核对。")
     return "\n".join(lines)
 
 
@@ -435,7 +461,8 @@ class _WorkspaceZoomComboBox(QComboBox):
         minimum = 0 if self._compact_header else width
         if self.minimumWidth() != minimum:
             self.setMinimumWidth(minimum)
-        self.setToolTip('当前缩放：' + self.currentText() + '。适应宽度会尽量缩放平台页面；如内容仍被截断，可手动调节比例。')
+        self.setToolTip('当前缩放：' + self.currentText() +
+                        '。如页面仍被截断，可收起店铺栏扩大接待区，或选择「重新适应宽度」。')
         self.setAccessibleName('客服页面缩放：' + self.currentText())
 
     def set_compact_header(self, compact):
@@ -1120,7 +1147,7 @@ class NativeReceptionUI(QFrame):
         self.page_zoom = _WorkspaceZoomComboBox(self)
         self.page_zoom.setObjectName("receptionPageZoom")
         self.page_zoom.setAccessibleName("客服页面缩放")
-        self.page_zoom.setToolTip("适应宽度会尽量缩放平台页面；如内容仍被截断，可手动调节比例。")
+        self.page_zoom.setToolTip("如页面仍被截断，可收起店铺栏扩大接待区，或选择「重新适应宽度」。")
         self.page_zoom.addItem("适应宽度", None)
         for percent in (50, 60, 70, 75, 80, 90, 100, 110, 125):
             self.page_zoom.addItem(f"{percent}%", percent / 100)
@@ -1335,6 +1362,10 @@ class NativeReceptionUI(QFrame):
         self.reception_run_send_warning.setAccessibleName(self.reception_run_send_warning.toolTip())
         self.reception_run_send_warning.hide()
         summary_layout.addWidget(self.reception_run_send_warning)
+        self.reception_review_button = QPushButton("查看待对账", self.reception_status_summary)
+        self.reception_review_button.clicked.connect(lambda: self.tool_requested.emit("pending_reviews"))
+        self.reception_review_button.hide()
+        summary_layout.addWidget(self.reception_review_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.reception_press_warning = QLabel("", self.reception_status_summary)
         self.reception_press_warning.setTextFormat(Qt.TextFormat.PlainText)
         self.reception_press_warning.setWordWrap(True)
@@ -2533,7 +2564,6 @@ class NativeReceptionUI(QFrame):
         # The already shop-bound status remains readable in either state.
         # Folding only hides scan details, never the reception warning itself.
         self.reception_status_scroll.setVisible(True)
-        self._status_scroll_range_changed(0, 0)
         self.reception_status_toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
         if hasattr(self, "reception_pending_toggle"):
             self.reception_pending_toggle.setVisible(bool(expanded))
@@ -2546,7 +2576,8 @@ class NativeReceptionUI(QFrame):
     def _status_scroll_range_changed(self, minimum, maximum):
         # Defer layout changes until Qt has finished the rangeChanged event.
         # The timer reads the *current* range, not these possibly stale values.
-        if not getattr(self, '_disposed', False):
+        if (not getattr(self, '_disposed', False)
+                and (maximum > minimum) != self._reception_status_overflows):
             self._reception_overflow_timer.start(0)
 
     def _apply_status_scroll_range(self):
@@ -2760,7 +2791,6 @@ class NativeReceptionUI(QFrame):
         self._reception_status_scroll_shop_id = sid
         if old_text != text or old_shop != sid:
             self.reception_status_scroll.verticalScrollBar().setValue(0)
-        self._status_scroll_range_changed(0, 0)
         self.reception_status_toggle.setToolTip(
             text + "\n展开或收起待回复扫描详情；接待状态始终显示。"
             "\n待回复以平台页面为准；显示内容不代表全店覆盖或送达。")
@@ -2951,6 +2981,9 @@ class NativeReceptionUI(QFrame):
                     or fleet_state.get("ready") is not True
                     or fleet_state.get("recovery_phase") == "BLOCKED"):
                 text = self._fleet_store_text(fleet_state)
+            if (isinstance(store, dict) and store.get("phase") == "PAUSED"
+                    and store.get("reason") == "SCOPE_OR_CONTROLLER_CHANGED"):
+                text += " · 接待范围或控制状态复核未通过，请核对当前店铺和接待页"
             unverified_now = False
             unverified_unknown = False
             if self.store_runtime is not None:
@@ -2972,6 +3005,11 @@ class NativeReceptionUI(QFrame):
                     if not desired:
                         self.auto_reply_button.setText("本店待核验")
                         self.auto_reply_button.setToolTip("本店上一条发送结果尚未确认，当前暂不能重新开启；请核对平台，避免重复发送。其他店铺的接待状态请分别核对。")
+            if unverified_now or (type(fleet_state) is dict
+                                  and fleet_state.get("reason") == "STORE_DELIVERY_UNVERIFIED"):
+                self.reception_review_button.show()
+                if not metadata_current():
+                    return
             if last_kind == "SENT_UNVERIFIED":
                 # Fleet state can change without confirming the last outcome.
                 warning = "最近一次发送或保护结果待核验"
@@ -3413,8 +3451,11 @@ class NativeReceptionUI(QFrame):
             self._unverified_send_seen_this_run = True
             if first_unverified:
                 self.reception_run_send_warning.show()
+                self.reception_review_button.show()
         self.auto_states[session_id] = str(text)[:500]
-        if kind in {"ARMED", "BASELINE", "PAUSED", "GENERATING", "SENT", "SENT_UNVERIFIED", "ANSWER_PRESENT",
+        previous_kind = self.auto_outcomes.get(session_id, ("", ""))[0]
+        preserve_reply_outcome = kind in {"ARMED", "BASELINE", "PAUSED"} and previous_kind == "SENT_UNVERIFIED"
+        if not preserve_reply_outcome and kind in {"ARMED", "BASELINE", "PAUSED", "GENERATING", "SENT", "SENT_UNVERIFIED", "ANSWER_PRESENT",
                     "DRAFT_REVIEW", "NOT_SENT", "CANCELLED", "ERROR", "UNAVAILABLE", "SKIPPED"}:
             self.auto_outcomes[session_id] = (kind, str(text)[:500])
         if session_id == self.current_session_id or first_unverified:
@@ -3503,6 +3544,10 @@ class NativeReceptionUI(QFrame):
             return
         if not current():
             return
+        if state.get("reason") == "STORE_DELIVERY_UNVERIFIED":
+            self.reception_review_button.show()
+            if not current():
+                return
         reply_state = {}
         reply_detail_unknown = pending_detail_unknown = True
         try:
@@ -3569,6 +3614,8 @@ class NativeReceptionUI(QFrame):
                         text += f" · 单页候选缓存 {count}（非全店待回复） · 最近一次筛选未入队"
                     else:
                         text += f" · 单页候选缓存 {count}（非全店待回复，状态可能变化）"
+                        if count == 0:
+                            text += " · 请在拼多多接待页查看待回复"
                 else:
                     text += " · 待回复状态暂未核实"
         text = _with_ai_preference_notice(
@@ -6071,6 +6118,7 @@ class NativeReceptionUI(QFrame):
                                       if fleet_owner is not None and flags[session["session_id"]].get(active_filter, False) else None),
                                      fleet_pilots.get(session["session_id"], False),
                                      receive_warnings.get(session["session_id"], None),
+                                     self.auto_outcomes.get(session["session_id"], ("", ""))[0] == "SENT_UNVERIFIED",
                                      self.page_states.get(session["session_id"], ("", "")),
                                      self.account_states.get(session["session_id"], ""),
                                      getattr(self.browsers.get(session["session_id"]),
@@ -6255,6 +6303,10 @@ class NativeReceptionUI(QFrame):
                             and session["platform"] == "pinduoduo"
                             and "接待页待登录" not in status_text):
                         status_text = "后台账号已核验 · 接待页待登录；" + status_text
+                    if (self.auto_outcomes.get(session["session_id"], ("", ""))[0] == "SENT_UNVERIFIED"
+                            and "发送结果待核验" not in status_text
+                            and "已提交结果或停止状态待核验" not in status_text):
+                        status_text = "；".join(filter(None, (status_text, "最近一次发送结果待核验，请核对平台")))
                     item = QListWidgetItem()
                     item.setSizeHint(QSize(0, 80))
                     item.setData(Qt.ItemDataRole.UserRole, session["session_id"])
@@ -6267,19 +6319,16 @@ class NativeReceptionUI(QFrame):
                     accessible_text = " · ".join(
                         part for part in (session["display_name"], identity_status, status_text,
                                           ai_preference, reception_state, capability_text) if part)
-                    item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
-                    item.setToolTip(_literal_tooltip(accessible_text))
                     # Keep the actionable step visible in the narrow sidebar;
                     # status_text itself remains unchanged for accessibility
                     # and hover, including any unverified-send warning.
                     compact_status = status_text.removeprefix("本店未运行 · ")
-                    if warning:
-                        if state == "ready" and route == "login":
-                            compact_status = ("接待页待登录" if is_verified
-                                              and session["platform"] == "pinduoduo"
-                                              else "待扫码登录")
-                        else:
-                            compact_status = "请检查平台待回复"
+                    if state == "ready" and route == "login":
+                        compact_status = ("接待页待登录" if is_verified
+                                          and session["platform"] == "pinduoduo"
+                                          else "待扫码登录")
+                    elif warning:
+                        compact_status = "请检查平台待回复"
                     avatar_url = self._avatar_url_for(session)
                     avatar_pixmap = self._avatar_pixmap_for(
                         avatar_url, pdd=session["platform"] == "pinduoduo",
@@ -6299,7 +6348,12 @@ class NativeReceptionUI(QFrame):
                         login_required=login_required,
                         identity_status=identity_status,
                         backlog=flags.get(session["session_id"], {}).get("backlog", 0),
+                        pending_in_platform=session["platform"] == "pinduoduo",
                     )
+                    clue = card.findChild(QLabel, "receptionCardScanClues")
+                    if clue is not None:
+                        accessible_text += " · " + clue.accessibleName()
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
                     _set_sidebar_avatar_accessibility(item, avatar_pixmap)
                     card._avatar_key = _shop_avatar_cache_key(session["platform"], avatar_url)
                     # Capture the card's original binding and list generation;
@@ -8988,6 +9042,7 @@ class NativeReceptionUI(QFrame):
         self.add_shop_sidebar = panel
         self._add_shop_sidebar_busy = False
         self._add_shop_sidebar_uncertain = False
+        self._add_shop_sidebar_generation = 0
         self.shop_sidebar_stack.addWidget(panel)
 
     def _show_add_shop_sidebar(self, *_):
@@ -9003,6 +9058,8 @@ class NativeReceptionUI(QFrame):
         if not isinstance(definitions, dict):
             self.status.setText("平台列表暂不可用，请稍后重试。")
             return False
+        self._add_shop_sidebar_generation += 1
+        generation = self._add_shop_sidebar_generation
         box = self.add_shop_sidebar_platforms
         while box.count():
             item = box.takeAt(0)
@@ -9052,7 +9109,9 @@ class NativeReceptionUI(QFrame):
                        "接入能力暂无法核验，请稍后重新打开此面板。")
                 button.setToolTip(_literal_tooltip(
                     name + "\n" + "选择后请求打开平台官方接待页；登录状态以平台页面为准。" + tip))
-            button.clicked.connect(lambda _checked=False, platform=key: self._add_shop_sidebar_select(platform))
+            button.clicked.connect(lambda _checked=False, platform=key, epoch=generation:
+                                   self._add_shop_sidebar_select(platform)
+                                   if epoch == self._add_shop_sidebar_generation else None)
             row = QWidget(self.add_shop_sidebar)
             row.setStyleSheet("background:transparent;")
             row_layout = QHBoxLayout(row)
@@ -9082,18 +9141,27 @@ class NativeReceptionUI(QFrame):
 
     def _close_add_shop_sidebar(self, *_):
         if not self._add_shop_sidebar_busy:
+            self._add_shop_sidebar_generation += 1
             self.shop_sidebar_stack.setCurrentWidget(self.shop_sidebar_list)
             self.add_shop_button.setFocus()
 
     def _add_shop_sidebar_select(self, platform):
-        if self._disposed or self._add_shop_sidebar_busy or self._add_shop_sidebar_uncertain:
+        if (self._disposed or self._add_shop_sidebar_busy or self._add_shop_sidebar_uncertain
+                or self.shop_sidebar_stack.currentWidget() is not self.add_shop_sidebar):
             return
+        generation = self._add_shop_sidebar_generation
         try:
             if platform not in self.registry.platforms():
                 self.add_shop_sidebar_status.setText("平台已不可用，请返回后重新选择。")
                 return
         except Exception:
             self.add_shop_sidebar_status.setText("平台列表暂不可用，请返回后重试。")
+            return
+        if _auto_reply_platform_support(platform) is False:
+            self.add_shop_sidebar_status.setText("该平台接待功能暂不可用，请返回后重新选择。")
+            return
+        if (self._disposed or generation != self._add_shop_sidebar_generation
+                or self.shop_sidebar_stack.currentWidget() is not self.add_shop_sidebar):
             return
         note = self.add_shop_sidebar_note.text().strip()
         self._add_shop_sidebar_busy = True
@@ -10338,7 +10406,19 @@ def auto_reply_platforms():
             path = os.fspath(value)
             if not isinstance(path, str) or not path.strip() or path.strip() == "." or "\0" in path:
                 raise ValueError("消息接收路径配置不可核验")
-        _AUTO_REPLY_PLATFORMS = set(_READER_FILES)
+        # 2026-11-18 P0 泛化：能力聚合两个来源——内嵌路线（ingress reader
+        # JS 文件表 _READER_FILES）与托管路线（core.reception_qianniu_host
+        # 的 HOSTED_AUTO_REPLY_PLATFORMS，模块存在才计入）。托管模块未落地
+        # 时 ImportError 按空集处理（诚实：无该来源，不假定为支持）。
+        platforms = set(_READER_FILES)
+        try:
+            from core.reception_qianniu_host import HOSTED_AUTO_REPLY_PLATFORMS
+        except ImportError:
+            HOSTED_AUTO_REPLY_PLATFORMS = ()
+        if isinstance(HOSTED_AUTO_REPLY_PLATFORMS, (set, frozenset, tuple, list)):
+            platforms |= {str(key) for key in HOSTED_AUTO_REPLY_PLATFORMS
+                          if isinstance(key, str) and key.strip()}
+        _AUTO_REPLY_PLATFORMS = platforms
     return _AUTO_REPLY_PLATFORMS
 
 
@@ -10933,7 +11013,7 @@ class _ShopCard(QWidget):
             event.accept()
             return
         super().mousePressEvent(event)
-    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None, status_display_text=None, backlog=0):
+    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None, status_display_text=None, backlog=0, pending_in_platform=False):
         super().__init__(parent)
         root = QHBoxLayout(self)
         root.setContentsMargins(12, 5, 8, 5)
@@ -10994,11 +11074,18 @@ class _ShopCard(QWidget):
         # distinct customers or confirmed unanswered conversations.
         if backlog is None or (type(backlog) is int and backlog > 0):
             clue_text = "待核验" if backlog is None else str(backlog) if backlog <= 99 else "99+"
-            tag_backlog = _ShopClueLabel(f"线索 {clue_text}", "待核验" if backlog is None else f"线索{clue_text}")
+            platform_pending = backlog is None and pending_in_platform
+            if platform_pending:
+                tag_backlog = _ShopClueLabel("平台待回复", "看平台")
+            else:
+                tag_backlog = _ShopClueLabel(f"线索 {clue_text}", "待核验" if backlog is None else f"线索{clue_text}")
             tag_backlog.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             tag_backlog.setObjectName("receptionCardScanClues")
             tag_backlog.setAccessibleName("最近扫描线索待核验" if backlog is None else f"最近扫描线索 {backlog} 条")
             tag_backlog.setToolTip("扫描线索暂无法核验，请选择店铺查看接待状态，并到平台检查待回复；此提示不代表没有待回复。" if backlog is None else f"最近扫描线索 {backlog} 条。上次可得扫描中的自动回复候选与巡查线索之和，可能重复或包含平台通知；其中可能有需要人工回复的会话，不等于未回复客户数量，请到平台核对。")
+            if platform_pending:
+                tag_backlog.setAccessibleName("待回复请查看拼多多接待页")
+                tag_backlog.setToolTip("请在拼多多接待页查看「待回复」列表和等待时长。店铺卡未显示待回复数量。")
             tag_backlog.setAccessibleDescription(tag_backlog.toolTip())
             tag_backlog.setStyleSheet("background:#FFF1F0;color:#D4380D;border-radius:5px;padding:0 2px;font-size:12px;")
             tag_backlog.setFixedHeight(22)

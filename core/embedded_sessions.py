@@ -88,6 +88,10 @@ _SESSION_KEYS = {
     # 千牛/视频号这类工作台把客服面板藏在页面里，没有固定 URL。
     # 用户在页面里走到客服面板后可以把它记下来，下次直接打开这一页。
     "custom_chat_url",
+    # 2026-11-18 会话接入模式：qt_webengine=内嵌接待页（原有全部会话），
+    # qianniu_hosted=千牛桌面客户端托管（淘宝/天猫，fleet 走 UIA+桥发送）。
+    # 与 browser_engine 一一对应（见 _validate_session）。
+    "mode",
 }
 _LEGACY_KEYS = {"channel_name", "shop_id", "user_id", "username", "account_id"}
 
@@ -214,8 +218,16 @@ class EmbeddedSessionRegistry:
         platform = item["platform"]
         if not isinstance(platform, str) or platform not in self._platforms:
             raise ValueError("嵌入接待会话的平台尚未配置")
-        if item["browser_engine"] != "qt_webengine":
-            raise ValueError("嵌入接待会话不能复用其他浏览器内核")
+        # 2026-11-18 P0：接入模式与引擎一一对应。qt_webengine=内嵌接待页
+        # （原有全部会话）；qianniu_hosted=千牛桌面客户端托管（淘宝/天猫，
+        # fleet 走 UIA 读取 + qn-client-send 桥发送，不开内嵌浏览器）。
+        if item["browser_engine"] == "qt_webengine" and item["mode"] == "qt_webengine":
+            pass
+        elif (item["browser_engine"] == "qianniu_client"
+                and item["mode"] == "qianniu_hosted"):
+            pass
+        else:
+            raise ValueError("嵌入接待会话的引擎与接入模式不匹配")
         for field in ("auto_reply_enabled", "ai_enabled"):
             if not isinstance(item[field], bool):
                 raise ValueError("原生接待回复偏好必须为布尔值")
@@ -282,6 +294,9 @@ class EmbeddedSessionRegistry:
                 item.setdefault("auto_reply_enabled", False)
                 item.setdefault("ai_enabled", False)
                 item.setdefault("custom_chat_url", "")
+                # 2026-11-18 P0：旧文件无 mode 字段——按原引擎语义补默认
+                # （全部既有会话均为内嵌接待页），幂等向后兼容。
+                item.setdefault("mode", "qt_webengine")
             self._validate_session(key, item)
         self._cached_signature = signature
         self._cached_sessions = copy.deepcopy(payload["sessions"])
@@ -329,7 +344,8 @@ class EmbeddedSessionRegistry:
             item = {
                 "session_id": session_id, "platform": platform,
                 "display_name": name or f"{self._platforms[platform]['name']}店铺 {session_id[:6]}",
-                "browser_engine": "qt_webengine", "profile_dir": profile_dir, "cache_dir": cache_dir,
+                "browser_engine": "qt_webengine", "mode": "qt_webengine",
+                "profile_dir": profile_dir, "cache_dir": cache_dir,
                 "created_at": now, "updated_at": now, "last_opened_at": 0.0,
                 "shop_id": "", "user_id": "", "identity_verified": False, "verified_at": 0.0,
                 "legacy_account": legacy,

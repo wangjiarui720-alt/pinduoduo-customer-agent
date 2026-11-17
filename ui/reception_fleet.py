@@ -109,6 +109,19 @@ PDD_TRANSIENT_RETIRE_REASONS = frozenset({"PDD_TITAN_STREAM_ENDED", "PDD_TITAN_C
 
 class DouyinFleetAdapter:
     platform = "douyin"
+    # 2026-11-18 平台能力声明（P0 泛化）：此前恢复/自愈/收据/ pilot 各环节
+    # 硬编码 "douyin"/"pinduoduo" 字面量，新平台接入时每处都要人工判断。
+    # 能力语义：
+    # - uses_intent: 参与浏览器型恢复意图链（依赖 page_states/store_source）
+    # - supports_page_resume: 页面重载自愈许可（依赖内嵌 browser）
+    # - supports_receipt_resume: 送达回执恢复（DELIVERY_UNVERIFIED 自愈）
+    # - pilot_enforced: pilot 模式下强制要求 ai_enabled
+    # - legacy_titan_intents: legacy Titan intent 准入路径（pdd 历史语义）
+    uses_intent = True
+    supports_page_resume = True
+    supports_receipt_resume = False
+    pilot_enforced = True
+    legacy_titan_intents = False
 
     def __init__(self, host):
         self.host = host
@@ -185,19 +198,37 @@ class DouyinFleetAdapter:
         return result
 
 
+def _build_adapters(host):
+    """2026-11-18 P0 泛化：平台 adapter 注册点——新平台适配器在此追加
+    （P1 千牛托管 QianniuHostedAdapter 加入后 taobao/tmall 自动生效）。
+    """
+    return {"douyin": DouyinFleetAdapter(host),
+            "pinduoduo": PinduoduoFleetAdapter(host)}
+
+
 class PinduoduoFleetAdapter(DouyinFleetAdapter):
     """Embedded-page Pinduoduo delivery reuses the same owned-store runtime path."""
     platform = "pinduoduo"
+    # pdd 无浏览器型恢复意图（pending 循环 re-probe）；有送达回执自愈；
+    # legacy Titan intent 准入保留（_pdd_intents 现恒空，仅历史语义）。
+    uses_intent = False
+    supports_page_resume = False
+    supports_receipt_resume = True
+    pilot_enforced = False
+    legacy_titan_intents = True
 
 
 class FleetRegistryView:
     """Backend account proof never changes the embedded browser login binding."""
-    def __init__(self, registry, pdd):
+    def __init__(self, registry, pdd, embedded_identity_platforms=frozenset({"pinduoduo"})):
         self.registry, self.pdd = registry, pdd
+        # 2026-11-18 P0 泛化：走 legacy Titan 后端证明的平台集合声明化
+        # （此前硬编码 "pinduoduo"）。
+        self.embedded_identity_platforms = frozenset(embedded_identity_platforms)
 
     def get(self, sid):
         record = self.registry.get(sid)
-        if not isinstance(record, dict) or record.get("platform") != "pinduoduo":
+        if not isinstance(record, dict) or record.get("platform") not in self.embedded_identity_platforms:
             return record
         # An embedded session that already carries identity_verified is itself
         # the identity binding. It no longer needs the legacy Titan backend to
@@ -232,8 +263,7 @@ class ReceptionFleetCoordinator(QObject):
         # dispose; it is no longer the pinduoduo fleet adapter, and because the
         # new adapter has no recovery_snapshot/set_enable_guard the legacy
         # Titan pdd_intents path no longer starts.
-        self.adapters = {"douyin": DouyinFleetAdapter(host),
-                         "pinduoduo": PinduoduoFleetAdapter(host)}
+        self.adapters = _build_adapters(host)
         self.fleet = ReceptionFleet(FleetRegistryView(host.registry, self.pdd), self.adapters)
         self._pending, self._targets, self._blocked = {}, set(), {}
         self._restore_at = {}
@@ -380,8 +410,10 @@ class ReceptionFleetCoordinator(QObject):
                 if conflict:
                     self._blocked[sid] = conflict
                     continue
-                intent = self._new_intent(sid, binding) if record.get("platform") == "douyin" else None
-                if (record.get("platform") == "pinduoduo"
+                # 2026-11-18 P0 泛化：恢复意图/legacy Titan 准入按 adapter
+                # 能力声明驱动，不再硬编码平台字面量。
+                intent = self._new_intent(sid, binding) if getattr(adapter, "uses_intent", False) else None
+                if (getattr(adapter, "legacy_titan_recovery", False)
                         and callable(getattr(adapter, "recovery_snapshot", None))
                         and callable(getattr(adapter, "set_enable_guard", None))):
                     self._pdd_intents[sid] = {"desired": True, "admitted": False,
@@ -611,7 +643,10 @@ class ReceptionFleetCoordinator(QObject):
         if self._disposed or self.host._disposed or sid in self._explicit_pause:
             return None
         record = self.host.registry.get(sid) or {}
-        if (record.get("platform") != "pinduoduo" or record.get("identity_verified") is not True
+        # 2026-11-18 P0 泛化：送达回执自愈按 adapter 能力声明（此前硬编码 pdd）。
+        if (not getattr(self.adapters.get(record.get("platform")),
+                        "supports_receipt_resume", False)
+                or record.get("identity_verified") is not True
                 or sid not in self._targets or sid not in self._ever_enabled
                 or record.get("auto_reply_enabled") is not True or record.get("ai_enabled") is not True):
             return None
@@ -640,7 +675,9 @@ class ReceptionFleetCoordinator(QObject):
                 return False
             record = self.host.registry.get(sid) or {}
             owner = self._owner_signature(sid)
-            return (record.get("platform") == "pinduoduo" and record.get("identity_verified") is True
+            return (getattr(self.adapters.get(record.get("platform")),
+                            "supports_receipt_resume", False)
+                    and record.get("identity_verified") is True
                 and record.get("ai_enabled") is True and record.get("shop_id") == payload.get("shop_id")
                 and record.get("user_id") == payload.get("operator_id")
                 and self._binding(sid) == permit["binding"] and owner is not None
@@ -654,7 +691,7 @@ class ReceptionFleetCoordinator(QObject):
         try:
             stopped = self.host.auto_controller.shutdown_state(sid)
             source = self._source_metadata(sid)
-            backend = self.adapters["pinduoduo"].metadata(sid)
+            backend = self.adapters[record.get("platform")].metadata(sid)
             if (self.host.auto_controller.has_unverified_dispatch(sid) is True
                     or any(stopped.get(k) is not False for k in ("enabled", "pending", "in_flight", "unverified_dispatch"))
                     or backend.get("enabled") is not False or backend.get("unverified_dispatch") is True
@@ -722,7 +759,9 @@ class ReceptionFleetCoordinator(QObject):
             shutdown = self.host.auto_controller.shutdown_state(sid)
             if (self._disposed or self.host._disposed or sid in self._explicit_pause
                     or sid in getattr(self.host, "_deleting_sessions", ())
-                    or record.get("platform") != "douyin" or record.get("ai_enabled") is not True
+                    or not getattr(self.adapters.get(record.get("platform")),
+                                   "supports_page_resume", False)
+                    or record.get("ai_enabled") is not True
                     or record.get("auto_reply_enabled") is not True
                     or state.get("requested") is not True or state.get("ready") is not True
                     or state.get("stop_unverified") is True or state.get("dispatch_pending") is True
@@ -732,7 +771,7 @@ class ReceptionFleetCoordinator(QObject):
             scope, _ = self.host.store_source.current_scope(sid)
             document = scope.document_epoch.partition(":")[2]
             binding, owner = self._binding(sid), self._owner_signature(sid)
-            if scope.platform != "douyin" or not document or binding is None or owner is None:
+            if scope.platform != record.get("platform") or not document or binding is None or owner is None:
                 return False
             self._page_resumes[sid] = dict(binding=binding, owner=owner, document=document,
                                           deadline=self.clock() + 120.0, identity_timeout=identity_timeout is True,
@@ -775,7 +814,7 @@ class ReceptionFleetCoordinator(QObject):
                     self._restore_at[sid] = self.clock() + 30.0
                     continue
                 shutdown = self.host.auto_controller.shutdown_state(sid)
-                backend = self.adapters["douyin"].metadata(sid)
+                backend = self.adapters[record.get("platform")].metadata(sid)
                 identity_timeout = permit.get('identity_timeout') is True
                 if identity_timeout and owner[3:] != permit['owner'][3:]:
                     self._page_resumes.pop(sid, None)
@@ -795,7 +834,7 @@ class ReceptionFleetCoordinator(QObject):
                 scope, _ = self.host.store_source.current_scope(sid)
                 document = scope.document_epoch.partition(":")[2]
                 if (not document or (document != permit['document'] if identity_timeout else document == permit['document'])
-                        or scope.platform != "douyin"
+                        or scope.platform != record.get("platform")
                         or (scope.shop_id, scope.operator_id) != permit["binding"][2:4]):
                     continue
                 # Source probes may synchronously invoke pause/delete callbacks.
@@ -816,7 +855,9 @@ class ReceptionFleetCoordinator(QObject):
         except (KeyError, ValueError):
             return None
         profile = record.get("profile_dir")
-        if (record.get("session_id") != sid or identity[0] not in {"douyin", "pinduoduo"}
+        # 2026-11-18 P0 泛化：绑定白名单随 adapter 注册表动态扩展（此前
+        # 硬编码 {"douyin", "pinduoduo"}），新平台注册后自动可绑定。
+        if (record.get("session_id") != sid or identity[0] not in set(self.adapters)
                 or type(profile) is not str or not profile or profile.strip() != profile
                 or any(ord(char) < 32 for char in profile)):
             return None
@@ -1073,9 +1114,12 @@ class ReceptionFleetCoordinator(QObject):
     def _recovery_proof(self, sid):
         """Stopping a sender is insufficient: both old actors must be disposed."""
         source = self._source_metadata(sid)
+        record = self.host.registry.get(sid) or {}
         try:
             state = self.host.auto_controller.shutdown_state(sid)
-            runtime = self.adapters["douyin"].metadata(sid)
+            # 2026-11-18 P0 泛化：恢复证明按会话平台取 adapter（intent 链
+            # 平台此前恒为 douyin 字面量）。
+            runtime = self.adapters[record.get("platform")].metadata(sid)
         except Exception:
             return "WAIT_PROOF"
         if (type(state) is not dict or runtime.get("unverified_dispatch") is True
@@ -1115,7 +1159,10 @@ class ReceptionFleetCoordinator(QObject):
             if not intent["admitted"] or sid in self._pending:
                 continue
             try:
-                backend = self.adapters["douyin"].metadata(sid)
+                # 2026-11-18 P0 泛化：恢复 tick 按会话平台的 adapter 取元
+                # 数据（binding 可能为 None——legacy 无 profile 会话）。
+                record = self.host.registry.get(sid) or {}
+                backend = self.adapters[record.get("platform")].metadata(sid)
             except Exception:
                 # 2026-11-15 强制接管：metadata 读取异常属瞬时故障（浏览器重
                 # 建中/运行时短暂不可用），退避重试而非放弃意图——此前一次
@@ -1205,7 +1252,10 @@ class ReceptionFleetCoordinator(QObject):
             token = object()
             self._pending_tokens[sid] = token
             try:
-                prepared = self.adapters["douyin"].prepare(sid)
+                # 2026-11-18 P0 泛化：恢复重接入按会话平台 adapter 执行
+                # （binding 可能为 None，不能作索引来源）。
+                record = self.host.registry.get(sid) or {}
+                prepared = self.adapters[record.get("platform")].prepare(sid)
                 if not self._pending_current(sid, token, intent) or not self._recheck_intent(sid, intent):
                     continue
                 if not (prepared is True or type(prepared) is dict and prepared.get("started") is True):
@@ -1272,7 +1322,11 @@ class ReceptionFleetCoordinator(QObject):
                                 continue
                     previous = record.get("auto_reply_enabled") is True
                     pilot = _pilot_active(self.host, sid)
-                    if pilot and (record.get("platform") != "douyin" or record.get("ai_enabled") is not True):
+                    # 2026-11-18 P0 泛化：pilot 强制按 adapter 能力声明（此前
+                    # 仅 douyin 强制 ai_enabled）。
+                    if pilot and (not getattr(self.adapters.get(record.get("platform")),
+                                              "pilot_enforced", False)
+                                  or record.get("ai_enabled") is not True):
                         self._blocked[sid] = "PILOT_AI_NOT_ENABLED"
                         self._cancel_intent(sid, "PILOT_AI_NOT_ENABLED")
                         self._pending.pop(sid, None)
@@ -1319,7 +1373,8 @@ class ReceptionFleetCoordinator(QObject):
                                 binding=self._binding(sid), owner=self._owner_signature(sid),
                                 retire_sequence=retirement[2] if retirement else 0,
                                 startup_run=self._startup_retry(sid)[0])
-                        elif record.get("platform") == "pinduoduo":
+                        elif getattr(self.adapters.get(record.get("platform")),
+                                     "legacy_titan_intents", False):
                             if sid in self._pdd_intents:
                                 # Legacy Titan admission remains intent-driven:
                                 # only the explicit pdd recovery intent may
@@ -1500,7 +1555,9 @@ class ReceptionFleetCoordinator(QObject):
             # fleet.disable 掉运行时（这就是运行时莫名 EXPLICIT_PAUSE 的来源），
             # 30 秒一轮无限循环，抖音店只能重启才恢复。start() 走 _new_intent，
             # 这里却直接塞 _pending，曾是不对称的死角。
-            if record.get("platform") == "douyin":
+            # 2026-11-18 P0 泛化：自愈重准入的意图重建按 adapter 能力声明
+            # （uses_intent 平台此前恒为 douyin 字面量）。
+            if getattr(self.adapters.get(record.get("platform")), "uses_intent", False):
                 binding = self._binding(sid)
                 if self._desired_conflict(sid, binding):
                     continue

@@ -166,6 +166,33 @@ class DouyinFleetAdapterTests(unittest.TestCase):
         self.assertTrue(self.adapter.metadata("douyin-a")["unverified_dispatch"])
 
 
+class _FakeAdapterShell:
+    """按平台声明 fleet 能力、其余属性代理到共享 fake adapter（2026-11-18
+    P0 泛化配套：fleet 恢复/自愈/pilot 改由 adapter 能力属性驱动）。"""
+    def __init__(self, inner):
+        self._inner = inner
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+class _FakeDouyinAdapterShell(_FakeAdapterShell):
+    platform = "douyin"
+    uses_intent = True
+    supports_page_resume = True
+    supports_receipt_resume = False
+    pilot_enforced = True
+    legacy_titan_intents = False
+
+
+class _FakePddAdapterShell(_FakeAdapterShell):
+    platform = "pinduoduo"
+    uses_intent = False
+    supports_page_resume = False
+    supports_receipt_resume = True
+    pilot_enforced = False
+    legacy_titan_intents = True
+
+
 class FakeCoordinatorAdapter:
     def __init__(self, registry):
         self.registry = registry
@@ -243,7 +270,12 @@ class PureCoordinatorHarness:
         self.pdd = self.adapter
         self.host = SimpleNamespace(registry=self.registry, _disposed=False,
             auto_controller=SimpleNamespace(core=SimpleNamespace(store_guarded=Mock(return_value=False))))
-        self.adapters = {"douyin": self.adapter, "pinduoduo": self.adapter}
+        # 2026-11-18 P0 泛化：fleet 按 adapter 能力声明驱动恢复/自愈/pilot
+        # （不再按平台字符串）——harness 的单一 fake adapter 需要按平台
+        # 声明能力才能复现 douyin（intent 链）/pdd（pending re-probe）的
+        # 原始行为分叉。
+        self.adapters = {"douyin": _FakeDouyinAdapterShell(self.adapter),
+                         "pinduoduo": _FakePddAdapterShell(self.adapter)}
         self.fleet = ReceptionFleet(FleetRegistryView(self.registry, self.pdd), self.adapters)
         self.now, self.timeout = 0.0, 10.0
         self.clock = lambda: self.now
@@ -520,7 +552,7 @@ class FleetPreflightTests(unittest.TestCase):
     def setUp(self):
         pdd = {**coordinator_record("pdd", "pdd-shop", "pdd-operator"), "platform": "pinduoduo",
             "legacy_account": {"channel_name": "pinduoduo", "shop_id": "pdd-shop", "user_id": "pdd-operator"}}
-        self.records = {"dy": coordinator_record("dy", "dy-shop", "dy-operator"), "pdd": pdd}
+        self.records = {"douyin": coordinator_record("douyin", "douyin-shop", "douyin-operator"), "pdd": pdd}
         self.coordinator = PureCoordinatorHarness(self.records)
         self.coordinator.host.current_session_id = "selected-customer-store"
         self.coordinator.host.draft_states = {"selected-customer-store": {"draft": "keep draft", "revision": 9}}
@@ -539,7 +571,7 @@ class FleetPreflightTests(unittest.TestCase):
         self.assert_not_enabled_or_written()
         state = self.coordinator.tick()
         self.assertEqual((state["phase"], state["checking"], state["checked"]), ("CHECKED", 0, 2))
-        self.assertEqual(self.coordinator.adapter.prepares, ["dy", "pdd"])
+        self.assertEqual(self.coordinator.adapter.prepares, ["douyin", "pdd"])
         for item in state["stores"].values():
             self.assertTrue(item["preflight_ready"])
             self.assertFalse(item["ready"])
@@ -551,7 +583,7 @@ class FleetPreflightTests(unittest.TestCase):
         self.coordinator.tick()
         for _ in range(3):
             self.coordinator.tick()
-        self.assertEqual(self.coordinator.adapter.prepares, ["dy", "pdd"])
+        self.assertEqual(self.coordinator.adapter.prepares, ["douyin", "pdd"])
         self.assert_not_enabled_or_written()
 
     def test_mixed_platform_failure_isolated_from_other_source_and_fixed_reason_is_visible(self):
@@ -560,7 +592,7 @@ class FleetPreflightTests(unittest.TestCase):
         state = self.coordinator.tick()
         self.assertEqual(state["stores"]["pdd"]["preflight_phase"], "FAILED")
         self.assertEqual(state["stores"]["pdd"]["preflight_reason"], "PDD_AUTH_EXPIRED")
-        self.assertEqual(state["stores"]["dy"]["preflight_phase"], "CHECKED")
+        self.assertEqual(state["stores"]["douyin"]["preflight_phase"], "CHECKED")
         self.assertEqual((state["checking"], state["checked"], state["preflight_count"]), (0, 1, 2))
         self.assert_not_enabled_or_written()
 
@@ -580,14 +612,14 @@ class FleetPreflightTests(unittest.TestCase):
         self.assert_not_enabled_or_written()
 
     def test_existing_running_store_is_kept_running_without_preparing_or_changing_its_switches(self):
-        self.coordinator.start(["dy"])
+        self.coordinator.start(["douyin"])
         writes = self.coordinator.registry.set_reply_policy.call_count
         enables = list(self.coordinator.adapter.enables)
         self.coordinator.preflight()
         state = self.coordinator.tick()
-        self.assertTrue(state["stores"]["dy"]["ready"])
-        self.assertNotIn("preflight_phase", state["stores"]["dy"])
-        self.assertEqual(self.coordinator.adapter.prepares.count("dy"), 1)
+        self.assertTrue(state["stores"]["douyin"]["ready"])
+        self.assertNotIn("preflight_phase", state["stores"]["douyin"])
+        self.assertEqual(self.coordinator.adapter.prepares.count("douyin"), 1)
         self.assertEqual(self.coordinator.adapter.enables, enables)
         self.assertEqual(self.coordinator.registry.set_reply_policy.call_count, writes)
         self.assertEqual(state["stores"]["pdd"]["preflight_phase"], "CHECKED")
@@ -607,74 +639,74 @@ class FleetPreflightTests(unittest.TestCase):
         self.assertTrue(self.records["pdd"]["ai_enabled"])
 
     def test_explicit_start_takes_over_checking_source_without_duplicate_prepare(self):
-        self.coordinator.adapter.ready_by_sid["dy"] = False
-        self.coordinator.preflight(["dy"])
+        self.coordinator.adapter.ready_by_sid["douyin"] = False
+        self.coordinator.preflight(["douyin"])
         self.coordinator.tick()
         self.assert_not_enabled_or_written()
-        self.coordinator.start(["dy"])
-        self.assertIn("dy", self.coordinator._pending)
-        self.assertNotIn("dy", self.coordinator._preflights)
-        self.assertEqual(self.coordinator.adapter.prepares, ["dy"])
-        self.coordinator.adapter.ready_by_sid["dy"] = True
-        self.assertTrue(self.coordinator.tick()["stores"]["dy"]["ready"])
+        self.coordinator.start(["douyin"])
+        self.assertIn("douyin", self.coordinator._pending)
+        self.assertNotIn("douyin", self.coordinator._preflights)
+        self.assertEqual(self.coordinator.adapter.prepares, ["douyin"])
+        self.coordinator.adapter.ready_by_sid["douyin"] = True
+        self.assertTrue(self.coordinator.tick()["stores"]["douyin"]["ready"])
 
     def test_preflight_does_not_replace_an_existing_explicit_start_pending(self):
-        self.coordinator.adapter.ready_by_sid["dy"] = False
-        self.coordinator.start(["dy"])
-        self.coordinator.preflight(["dy"])
-        self.assertIn("dy", self.coordinator._pending)
-        self.assertNotIn("dy", self.coordinator._preflights)
-        self.assertNotIn("preflight_phase", self.coordinator.store_metadata("dy"))
-        self.assertEqual(self.coordinator.adapter.prepares, ["dy"])
+        self.coordinator.adapter.ready_by_sid["douyin"] = False
+        self.coordinator.start(["douyin"])
+        self.coordinator.preflight(["douyin"])
+        self.assertIn("douyin", self.coordinator._pending)
+        self.assertNotIn("douyin", self.coordinator._preflights)
+        self.assertNotIn("preflight_phase", self.coordinator.store_metadata("douyin"))
+        self.assertEqual(self.coordinator.adapter.prepares, ["douyin"])
 
     def test_unready_preflight_expires_after_300_seconds_without_arming_or_writing(self):
         self.coordinator.adapter.ready = False
-        self.coordinator.preflight(["dy"])
+        self.coordinator.preflight(["douyin"])
         self.coordinator.tick()
         self.coordinator.now = 300.0
         state = self.coordinator.tick()
-        self.assertEqual(state["stores"]["dy"]["preflight_phase"], "FAILED")
-        self.assertEqual(state["stores"]["dy"]["preflight_reason"], "LOGIN_OR_SOURCE_NOT_READY")
+        self.assertEqual(state["stores"]["douyin"]["preflight_phase"], "FAILED")
+        self.assertEqual(state["stores"]["douyin"]["preflight_reason"], "LOGIN_OR_SOURCE_NOT_READY")
         self.coordinator.adapter.ready = True
         self.coordinator.tick()
-        self.assertNotIn("dy", self.coordinator._preflights)
+        self.assertNotIn("douyin", self.coordinator._preflights)
         self.assert_not_enabled_or_written()
 
     def test_checked_proof_is_rechecked_on_disconnect_and_eventually_expires(self):
-        self.coordinator.preflight(["dy"])
+        self.coordinator.preflight(["douyin"])
         self.coordinator.tick()
-        self.coordinator.adapter.ready_by_sid["dy"] = False
-        self.assertFalse(self.coordinator.tick()["stores"]["dy"]["preflight_ready"])
-        self.coordinator.adapter.ready_by_sid["dy"] = True
-        self.assertTrue(self.coordinator.tick()["stores"]["dy"]["preflight_ready"])
+        self.coordinator.adapter.ready_by_sid["douyin"] = False
+        self.assertFalse(self.coordinator.tick()["stores"]["douyin"]["preflight_ready"])
+        self.coordinator.adapter.ready_by_sid["douyin"] = True
+        self.assertTrue(self.coordinator.tick()["stores"]["douyin"]["preflight_ready"])
         self.coordinator.now = 300.0
         state = self.coordinator.tick()
-        self.assertEqual(state["stores"]["dy"]["preflight_reason"], "PREFLIGHT_EXPIRED")
+        self.assertEqual(state["stores"]["douyin"]["preflight_reason"], "PREFLIGHT_EXPIRED")
         self.assert_not_enabled_or_written()
 
     def test_stale_checked_preflight_cannot_skip_prepare_on_takeover(self):
         # 2026-11-14 P4 新鲜度闸门：CHECKED 预检 300 秒后作废——接管（start）
         # 不得拿着过期 PASS 跳过 adapter.prepare 复核（页面身份可能早已变化）。
-        self.coordinator.preflight(["dy"])
+        self.coordinator.preflight(["douyin"])
         self.coordinator.tick()
-        self.assertEqual(self.coordinator.adapter.prepares, ["dy"])
+        self.assertEqual(self.coordinator.adapter.prepares, ["douyin"])
         self.coordinator.now = 100.0
-        self.coordinator.start(["dy"])
-        self.assertEqual(self.coordinator.adapter.prepares.count("dy"), 1)
+        self.coordinator.start(["douyin"])
+        self.assertEqual(self.coordinator.adapter.prepares.count("douyin"), 1)
         self.setUp()
-        self.coordinator.preflight(["dy"])
+        self.coordinator.preflight(["douyin"])
         self.coordinator.tick()
         self.coordinator.now = 400.0
-        self.coordinator.start(["dy"])
-        self.assertEqual(self.coordinator.adapter.prepares.count("dy"), 2)
+        self.coordinator.start(["douyin"])
+        self.assertEqual(self.coordinator.adapter.prepares.count("douyin"), 2)
 
     def test_checked_age_is_reported_for_observability(self):
-        self.coordinator.preflight(["dy"])
+        self.coordinator.preflight(["douyin"])
         self.coordinator.tick()
-        meta = self.coordinator.store_metadata("dy")
+        meta = self.coordinator.store_metadata("douyin")
         self.assertEqual(meta["preflight_checked_seconds"], 0)
         self.coordinator.now = 120.0
-        self.assertEqual(self.coordinator.store_metadata("dy")["preflight_checked_seconds"], 120)
+        self.assertEqual(self.coordinator.store_metadata("douyin")["preflight_checked_seconds"], 120)
 
     def test_transient_prepare_rejection_backs_off_and_retries_instead_of_hanging(self):
         # 2026-11-14 强制接管：预检被拒（瞬时原因：页面未回接待页/来源未就绪）
@@ -683,79 +715,79 @@ class FleetPreflightTests(unittest.TestCase):
         c = self.coordinator
         original = c.adapter.prepare
         c.adapter.prepare = lambda sid: ({"started": False, "reason": "SOURCE_OR_PAGE_NOT_READY"}
-                                         if sid == "dy" else original(sid))
-        c.start(["dy"])
-        self.assertNotEqual(c.store_metadata("dy").get("phase"), "RUNNING")
-        self.assertNotIn("dy", c._blocked)
-        self.assertIn("dy", c._intents)
-        self.assertEqual(c._intents["dy"].get("reason"), "RECOVERY_RETRY_FAILED")
+                                         if sid == "douyin" else original(sid))
+        c.start(["douyin"])
+        self.assertNotEqual(c.store_metadata("douyin").get("phase"), "RUNNING")
+        self.assertNotIn("douyin", c._blocked)
+        self.assertIn("douyin", c._intents)
+        self.assertEqual(c._intents["douyin"].get("reason"), "RECOVERY_RETRY_FAILED")
         c.adapter.prepare = original
         c.now = 60.0
         for _ in range(8):
             c.tick()
             c.now += 5.0
-        meta = c.store_metadata("dy")
+        meta = c.store_metadata("douyin")
         # 核心契约：意图保持活跃并已被恢复链重新驱动（RECONNECTING=自动
         # 重连中，未放弃接管）；完整 RUNNING 迁移由既有自愈重准入测试覆盖。
         self.assertIn(meta["phase"], ("RECONNECTING", "RUNNING"))
-        self.assertTrue(c._intents["dy"]["desired"])
-        self.assertNotIn("dy", c._blocked)
+        self.assertTrue(c._intents["douyin"]["desired"])
+        self.assertNotIn("douyin", c._blocked)
 
     def test_recovery_metadata_exception_backs_off_instead_of_rejecting(self):
         # 2026-11-15 强制接管：恢复 tick 读 adapter metadata 异常属瞬时故障
         # （浏览器重建中/运行时短暂不可用），退避重试而非一次异常即
         # RECOVERY_BACKEND_STOPPED 永久挂起。
         c = self.coordinator
-        c.start(["dy"])
-        self.assertEqual(c.store_metadata("dy")["phase"], "RUNNING")
-        c.fleet.disable(["dy"])
+        c.start(["douyin"])
+        self.assertEqual(c.store_metadata("douyin")["phase"], "RUNNING")
+        c.fleet.disable(["douyin"])
         original = c.adapters["douyin"].metadata
         c.adapters["douyin"].metadata = Mock(side_effect=RuntimeError("rebuilding"))
         c.tick()
-        self.assertTrue(c._intents["dy"].get("desired"))
-        self.assertNotEqual(c._intents["dy"].get("reason"), "RECOVERY_BACKEND_STOPPED")
+        self.assertTrue(c._intents["douyin"].get("desired"))
+        self.assertNotEqual(c._intents["douyin"].get("reason"), "RECOVERY_BACKEND_STOPPED")
         c.adapters["douyin"].metadata = original
         c.now += 10.0
         c.tick()
-        self.assertNotIn("dy", c._blocked)
+        self.assertNotIn("douyin", c._blocked)
 
     def test_manual_prepare_rejection_still_waits_for_operator(self):
         # 确实需要用户配合的原因（扫码登录）才取消意图挂起等人工。
         c = self.coordinator
         original = c.adapter.prepare
         c.adapter.prepare = lambda sid: ({"started": False, "reason": "LOGIN_REQUIRED"}
-                                         if sid == "dy" else original(sid))
-        c.start(["dy"])
-        self.assertIn("dy", c._blocked)
-        intent = c._intents["dy"]
+                                         if sid == "douyin" else original(sid))
+        c.start(["douyin"])
+        self.assertIn("douyin", c._blocked)
+        intent = c._intents["douyin"]
         self.assertFalse(intent["desired"])
         self.assertEqual((intent["phase"], intent["reason"]), ("BLOCKED", "LOGIN_REQUIRED"))
         c.adapter.prepare = original
         c.now = 60.0
         c.tick()
-        self.assertNotEqual(c.store_metadata("dy").get("phase"), "RUNNING")
+        self.assertNotEqual(c.store_metadata("douyin").get("phase"), "RUNNING")
 
 
     def test_explicit_start_reprepares_an_expired_or_failed_monitor(self):
-        self.coordinator.preflight(["dy"])
+        self.coordinator.preflight(["douyin"])
         self.coordinator.tick()
         self.coordinator.now = 300.0
         self.coordinator.tick()
         self.assert_not_enabled_or_written()
-        state = self.coordinator.start(["dy"])
-        self.assertEqual(self.coordinator.adapter.prepares, ["dy", "dy"])
-        self.assertTrue(state["stores"]["dy"]["ready"])
+        state = self.coordinator.start(["douyin"])
+        self.assertEqual(self.coordinator.adapter.prepares, ["douyin", "douyin"])
+        self.assertTrue(state["stores"]["douyin"]["ready"])
 
     def test_explicit_pause_cancels_preflight_and_later_ready_does_not_resurrect_it(self):
         self.coordinator.adapter.ready = False
         self.coordinator.preflight()
         self.coordinator.tick()
-        self.coordinator.pause(["dy"])
+        self.coordinator.pause(["douyin"])
         self.coordinator.adapter.ready = True
         self.coordinator.tick()
-        self.assertNotIn("dy", self.coordinator._preflights)
-        self.assertNotIn("preflight_phase", self.coordinator.store_metadata("dy"))
-        self.assertNotIn(("dy", True), self.coordinator.adapter.enables)
+        self.assertNotIn("douyin", self.coordinator._preflights)
+        self.assertNotIn("preflight_phase", self.coordinator.store_metadata("douyin"))
+        self.assertNotIn(("douyin", True), self.coordinator.adapter.enables)
         self.assertEqual(self.coordinator.store_metadata("pdd")["preflight_phase"], "CHECKED")
 
     def test_dispose_stops_timer_cancels_preflights_and_uses_existing_backend_shutdown(self):
@@ -779,7 +811,7 @@ class FleetPreflightTests(unittest.TestCase):
         state = self.coordinator.tick()
         self.assertEqual(state["stores"]["pdd"]["preflight_reason"], "PREFLIGHT_REJECTED")
         self.assertNotIn("secret credential body", str(state))
-        self.assertTrue(state["stores"]["dy"]["preflight_ready"])
+        self.assertTrue(state["stores"]["douyin"]["preflight_ready"])
         self.assert_not_enabled_or_written()
 
     def test_uppercase_unlisted_error_body_is_not_treated_as_a_fixed_reason(self):
@@ -791,20 +823,20 @@ class FleetPreflightTests(unittest.TestCase):
         self.assert_not_enabled_or_written()
 
     def test_existing_unverified_dispatch_cannot_be_prepared_or_reported_checked(self):
-        self.coordinator._blocked["dy"] = "STOP_UNVERIFIED"
-        self.coordinator.preflight(["dy"])
+        self.coordinator._blocked["douyin"] = "STOP_UNVERIFIED"
+        self.coordinator.preflight(["douyin"])
         self.coordinator.tick()
-        self.assertEqual(self.coordinator.store_metadata("dy")["preflight_reason"], "STOP_UNVERIFIED")
+        self.assertEqual(self.coordinator.store_metadata("douyin")["preflight_reason"], "STOP_UNVERIFIED")
         self.assertEqual(self.coordinator.adapter.prepares, [])
         self.assert_not_enabled_or_written()
 
     def test_same_shop_two_operators_may_be_checked_but_explicit_start_still_uses_one_ai_owner(self):
-        self.records["standby"] = coordinator_record("standby", "dy-shop", "other-operator")
-        self.coordinator.preflight(["dy", "standby"])
+        self.records["standby"] = coordinator_record("standby", "douyin-shop", "other-operator")
+        self.coordinator.preflight(["douyin", "standby"])
         self.assertEqual(self.coordinator.tick()["checked"], 2)
         self.assert_not_enabled_or_written()
-        state = self.coordinator.start(["dy", "standby"])
-        self.assertTrue(state["stores"]["dy"]["ready"])
+        state = self.coordinator.start(["douyin", "standby"])
+        self.assertTrue(state["stores"]["douyin"]["ready"])
         self.assertEqual(state["stores"]["standby"]["reason"], "SHOP_ALREADY_ACTIVE")
         self.assertNotIn(("standby", True), self.coordinator.adapter.enables)
 
@@ -812,7 +844,7 @@ class FleetPreflightTests(unittest.TestCase):
         for index in range(15):
             sid = "extra-" + str(index)
             self.records[sid] = coordinator_record(sid, "shop-" + sid, "operator-" + sid)
-        self.coordinator.preflight(["dy", "pdd"])
+        self.coordinator.preflight(["douyin", "pdd"])
         self.coordinator.tick()
         self.coordinator.preflight(tuple(self.records))
         state = self.coordinator.tick()
@@ -827,39 +859,39 @@ class FleetPreflightClassificationTests(unittest.TestCase):
     LOGIN_REQUIRED（需人工扫码）与 ACCOUNT_MISMATCH（串号，零容忍冻结）。"""
 
     def setUp(self):
-        self.records = {"dy": coordinator_record("dy", "dy-shop", "dy-operator")}
+        self.records = {"douyin": coordinator_record("douyin", "douyin-shop", "douyin-operator")}
         self.coordinator = PureCoordinatorHarness(self.records)
-        self.coordinator.host.account_states = {"dy": "verified"}
-        self.coordinator.host.browsers = {"dy": SimpleNamespace(current_route_kind="chat_url")}
+        self.coordinator.host.account_states = {"douyin": "verified"}
+        self.coordinator.host.browsers = {"douyin": SimpleNamespace(current_route_kind="chat_url")}
         original = self.coordinator.adapter.inspect
         self._real_inspect = original
         # 强制 fleet._inspect 走 LIVE_IDENTITY_UNVERIFIED（页面身份与注册行不符）。
         self.coordinator.adapter.inspect = lambda sid: (
-            {**original(sid), "shop_id": "someone-else"} if sid == "dy" else original(sid))
+            {**original(sid), "shop_id": "someone-else"} if sid == "douyin" else original(sid))
 
     def assert_not_enabled_or_written(self):
         self.assertEqual(self.coordinator.adapter.enables, [])
         self.coordinator.registry.set_reply_policy.assert_not_called()
 
     def test_account_mismatch_fails_fast_and_freezes_auto_retry(self):
-        self.coordinator.host.account_states["dy"] = "mismatch"
-        self.coordinator.preflight(["dy"])
+        self.coordinator.host.account_states["douyin"] = "mismatch"
+        self.coordinator.preflight(["douyin"])
         state = self.coordinator.tick()
-        self.assertEqual(state["stores"]["dy"]["preflight_phase"], "FAILED")
-        self.assertEqual(state["stores"]["dy"]["preflight_reason"], "ACCOUNT_MISMATCH")
+        self.assertEqual(state["stores"]["douyin"]["preflight_phase"], "FAILED")
+        self.assertEqual(state["stores"]["douyin"]["preflight_reason"], "ACCOUNT_MISMATCH")
         self.assert_not_enabled_or_written()
 
     def test_login_required_for_unverified_account_or_login_route(self):
-        for mutate in (lambda: self.coordinator.host.account_states.update({"dy": "unverified"}),
+        for mutate in (lambda: self.coordinator.host.account_states.update({"douyin": "unverified"}),
                        lambda: self.coordinator.host.browsers.update(
-                           {"dy": SimpleNamespace(current_route_kind="login")})):
+                           {"douyin": SimpleNamespace(current_route_kind="login")})):
             with self.subTest(mutate=mutate):
                 self.setUp()
                 mutate()
-                self.coordinator.preflight(["dy"])
+                self.coordinator.preflight(["douyin"])
                 state = self.coordinator.tick()
-                self.assertEqual(state["stores"]["dy"]["preflight_phase"], "FAILED")
-                self.assertEqual(state["stores"]["dy"]["preflight_reason"], "LOGIN_REQUIRED")
+                self.assertEqual(state["stores"]["douyin"]["preflight_phase"], "FAILED")
+                self.assertEqual(state["stores"]["douyin"]["preflight_reason"], "LOGIN_REQUIRED")
                 self.assert_not_enabled_or_written()
 
     def test_restore_scan_stops_retrying_mismatch_until_operator_starts(self):
@@ -869,33 +901,33 @@ class FleetPreflightClassificationTests(unittest.TestCase):
         original = self._real_inspect
         # 类 setUp 已装串号桩：先卸桩正常准入，再装桩模拟串号跌落。
         c.adapter.inspect = original
-        c.start(["dy"])
-        self.assertEqual(c.store_metadata("dy")["phase"], "RUNNING")
+        c.start(["douyin"])
+        self.assertEqual(c.store_metadata("douyin")["phase"], "RUNNING")
         c.adapter.inspect = lambda sid: (
-            {**original(sid), "shop_id": "someone-else"} if sid == "dy" else original(sid))
+            {**original(sid), "shop_id": "someone-else"} if sid == "douyin" else original(sid))
         # 接上串号桩：页面身份与注册行不符 + 账号核对 mismatch。
-        c.fleet.disable(["dy"])
-        c.host.account_states["dy"] = "mismatch"
+        c.fleet.disable(["douyin"])
+        c.host.account_states["douyin"] = "mismatch"
         c.tick()
-        self.assertNotIn("dy", c._pending)
-        self.assertNotIn("dy", c._pending_tokens)
+        self.assertNotIn("douyin", c._pending)
+        self.assertNotIn("douyin", c._pending_tokens)
         # 冻结生效：后续自愈扫描不再自动重试。
         for _ in range(3):
             c.tick()
-        self.assertNotIn("dy", c._pending)
+        self.assertNotIn("douyin", c._pending)
         # 串号解除：账号核对恢复 + 页面身份恢复；冻结期（120 秒）内低频
         # 复探不动作，到期后自愈重新准入（冻结已清）。
-        c.host.account_states["dy"] = "verified"
+        c.host.account_states["douyin"] = "verified"
         c.adapter.inspect = original
         c.tick()
-        self.assertNotIn("dy", c._pending)
+        self.assertNotIn("douyin", c._pending)
         c.now = 130.0
         c.tick()
-        self.assertEqual(c.store_metadata("dy")["phase"], "RUNNING")
+        self.assertEqual(c.store_metadata("douyin")["phase"], "RUNNING")
 
 class CompositeSourceSummaryTests(unittest.TestCase):
     def test_source_ready_uses_facade_metadata_without_requiring_states_attribute(self):
-        rows={"dy":{"ready":True,"phase":"ACTIVE"},"pdd":{"ready":True,"phase":"READY"},
+        rows={"douyin":{"ready":True,"phase":"ACTIVE"},"pdd":{"ready":True,"phase":"READY"},
               "off":{"ready":False,"phase":"STOPPED"}}
         source=SimpleNamespace(metadata=lambda sid:rows[sid])
         coordinator=SimpleNamespace(_targets=set(rows),_pending={},_disposed=False,
