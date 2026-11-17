@@ -572,12 +572,19 @@ class MainNavigationTests(unittest.TestCase):
         self.assertIn("店铺管理", [action.text() for action in actions.values()])
         # Folded routes remain reachable even when every shortcut fits.
         self.assertTrue(window.titleBar.more_button.isVisibleTo(window.titleBar))
+        ai_management_pages = {window.reception_shop_settings_view,
+                               window.reception_shop_manager_view,
+                               window.auto_reply_policy_view,
+                               window.reception_strategy_editor_view,
+                               window.reception_pacing_view}
         for page in pages:
             actions[page.objectName()].trigger()
             self.app.processEvents()
             self.assertIs(window.stackedWidget.currentWidget(), page)
-            # 2026-11-17 侧栏移除：路由经顶栏更多菜单驱动，左侧栏恒隐藏。
-            self.assertTrue(window.navigationInterface.isHidden())
+            # 2026-11-17 侧栏按页面区分：AI 配置系页面保持「AI配置」侧栏，
+            # 其余页面（说明书/轻页面等）隐藏，入口走顶栏快捷与更多菜单。
+            self.assertEqual(window.navigationInterface.isHidden(),
+                             page not in ai_management_pages)
         # 客户接待页从"数据概览"仪表盘的"进入客户接待"入口进入，导航栏隐藏。
         window.reception_dashboard_view.enter_reception.emit()
         self.app.processEvents()

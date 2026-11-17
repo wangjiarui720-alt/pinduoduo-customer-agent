@@ -280,7 +280,7 @@ class VutideTitleBar(FluentTitleBar):
         chat_button.setMinimumWidth(88)
         chat_button.setFlat(True)
         chat_button.setEnabled(False)
-        chat_button.clicked.connect(lambda checked=False: self._return_to_reception_chat())
+        chat_button.clicked.connect(lambda checked=False: parent._return_to_reception_chat())
         chat_button.installEventFilter(self)
         shortcut_layout.addWidget(chat_button)
         self.shortcut_buttons["chat"] = chat_button
@@ -772,6 +772,12 @@ class VutideTitleBar(FluentTitleBar):
                 and event.type() == QEvent.Type.FontChange
                 and hasattr(self, '_titlebar_font_timer')):
             self._titlebar_font_timer.start(0)
+        if (watched is getattr(self, 'more_button', None)
+                and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)
+                and watched.isEnabled() and not event.isAutoRepeat()):
+            watched._showMenu()
+            return True
         if (event.type() == QEvent.Type.FontChange
                 and watched in getattr(self, 'shortcut_buttons', {}).values()):
             if self._shortcuts_compact:
@@ -1345,11 +1351,11 @@ class MainWindow(FluentWindow):
 
         menu_entries.extend([
             # 2026-11-17 侧栏移除后「返回聊天」进入顶栏溢出菜单兜底。
-            ("chat", "返回聊天", self._return_to_reception_chat, None),
+            ("chat", "返回聊天", self._return_to_reception_chat, "chat"),
             (self.settingInterface.objectName(), "设置", lambda: self.open_tool("settings"), "settings"),
             # 顶栏「联系我们」保持二维码提示（不切页）；导航轻项才是
             # contactuscontrol 内置页面。
-            ("contact_qr", "联系我们", self.showQRCode, "contact"),
+            ("contact_qr", "联系我们", lambda: self.open_tool("contact"), "contact"),
         ])
         self.titleBar.set_menu_entries(menu_entries)
         mount_sidebar = getattr(reception, "mount_shared_shop_sidebar", None)
@@ -1499,10 +1505,17 @@ class MainWindow(FluentWindow):
             self._settings_shell_override = False
         settings_selected = settings_rail is not None and current is self.settingInterface
         show_sections = settings_selected and not self._settings_shell_override
-        # 2026-11-17 移除左侧「更多功能」导航栏（用户要求）：功能入口全部
-        # 迁至顶栏快捷按钮与「更多功能」下拉（more_menu 承载全部路由），
-        # 侧栏永久隐藏——接待页本就隐藏，其余页面不再占用 200px 竖栏。
-        self.navigationInterface.setVisible(False)
+        # 2026-11-17 侧栏按页面区分（用户要求）：AI 配置系页面保持「AI配置」
+        # 侧栏；接待页/说明书/轻页面隐藏——入口走顶栏快捷按钮与「更多功能」
+        # 下拉（more_menu 承载全部路由）。此前一刀切永久隐藏，AI 配置页侧栏
+        # 被误伤，本轮恢复。
+        ai_management_pages = (getattr(self, "reception_shop_manager_view", None),
+                               getattr(self, "reception_strategy_editor_view", None),
+                               getattr(self, "reception_shop_settings_view", None),
+                               getattr(self, "auto_reply_policy_view", None),
+                               getattr(self, "reception_pacing_view", None))
+        ai_management_selected = current is not None and current in ai_management_pages
+        self.navigationInterface.setVisible(ai_management_selected)
         if settings_rail is not None:
             settings_rail.setVisible(show_sections)
         return_button = getattr(self, "settings_sections_return", None)
