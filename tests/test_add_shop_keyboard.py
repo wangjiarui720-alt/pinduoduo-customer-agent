@@ -22,7 +22,7 @@ class AddShopKeyboardTests(unittest.TestCase):
         self.fixture.setUp()
         self.ui = self.fixture.ui
         self.ui._show_add_shop_sidebar()
-        self.button = self.fixture.platform_button("抖音")
+        self.button = self.fixture.platform_button("抖音飞鸽")
         self.button.setFocus()
         self.fixture.app.processEvents()
 
@@ -54,7 +54,7 @@ class AddShopKeyboardTests(unittest.TestCase):
                                Qt.KeyboardModifier.NoModifier, "", True, 1)
             QApplication.sendEvent(self.button, repeat)
             create.assert_not_called()
-            self.assertEqual(self.button.accessibleName(), "添加抖音店铺，已配置接收路径，接待状态需核验")
+            self.assertEqual(self.button.accessibleName(), "添加抖音飞鸽店铺")
             self.assertTrue(self.button.hasFocus())
             # Space retains the native button behavior and an uncertain outcome
             # locks subsequent Enter or mouse submissions in the same attempt.
