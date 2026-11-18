@@ -13,6 +13,7 @@ from core.embedded_sessions import EmbeddedSessionRegistry, DEFAULT_PATH as EMBE
 from core.platform_catalog import PlatformCatalog
 from ui.reception_workers import CancellableReceptionThread
 from ui.reception_page_stack import ReceptionPageStack
+from ui.reception_status_reporter import count_requested_reception_stores
 
 
 _FLEET_START_HELP = ("向所有已添加的本地店铺请求接待，不受当前筛选限制；"
@@ -2513,6 +2514,7 @@ class NativeReceptionUI(QFrame):
         page = getattr(self, "browsers", {}).get(sid)
         binding = self._reception_status_binding(sid) if sid else None
         self._pending_status_candidate = None
+        self.reception_review_button.setVisible(self._unverified_send_seen_this_run)
         completed = False
         try:
             result = self._restore_auto_controls_for_shop()
@@ -2864,12 +2866,15 @@ class NativeReceptionUI(QFrame):
             # Readiness is the result of a start/preflight, not a prerequisite
             # for requesting it. An authenticated stopped shop must retain its
             # retry entry; the fleet still owns cleanup and send admission.
-            retryable_source = bool(self._store_factory_requested and self.fleet is not None
+            unsupported = (type(fleet_state) is dict
+                           and fleet_state.get("reason") == "PLATFORM_UNSUPPORTED")
+            retryable_source = bool(not unsupported and self._store_factory_requested and self.fleet is not None
                 and (session or {}).get("identity_verified") is True
                 and self.account_states.get(self.current_session_id) == "verified"
                 and type(fleet_state) is dict and not self._fleet_terminal_unknown(fleet_state)
                 and self.current_session_id not in self._deleting_sessions)
-            self.auto_reply_button.setEnabled(available and (capability["can_observe"] or desired or retryable_source))
+            self.auto_reply_button.setEnabled(
+                available and (desired or (not unsupported and (capability["can_observe"] or retryable_source))))
             self.auto_reply_button.setToolTip(
                 "仅本店抖音实时入站；可能重投旧消息或在同一会话重复回复，不处理历史待回复。"
                 if pilot else
@@ -2878,7 +2883,9 @@ class NativeReceptionUI(QFrame):
                  "接待启用后接收新投递的买家消息；可能包含断线补投，逐条复核最新未回复，JVE 仅提供建议。")
                 if self._store_factory_requested else ("仅观察本店当前打开的会话，不自动发送"
                 if mode == "read_only" else "按当前平台能力核验；仅处理本店已打开会话的新消息"))
-            if retryable_source and not desired and not capability["can_observe"]:
+            if unsupported and not desired:
+                self.auto_reply_button.setToolTip("该平台尚未接入自动接待，可在平台页面人工处理。")
+            elif retryable_source and not desired and not capability["can_observe"]:
                 self.auto_reply_button.setText("重试本店接待")
                 self.auto_reply_button.setToolTip("重新核对本店登录、旧连接清理和消息源；核验通过后才开始接待。发送结果尚未确认时，请核对平台后再操作，避免重复发送。")
             if store is not None and type(store.get("enabled")) is not bool:
@@ -2976,7 +2983,7 @@ class NativeReceptionUI(QFrame):
                                 text += " · 已加载会话部分待回复状态未核实"
                             elif (pending_phase == "READY" and batch_valid and type(count) is int and count >= 0
                                     and type(queued) is int and queued >= 0):
-                                text += f" · 已加载会话待回复候选 {count}，排队 {queued}"
+                                text += f" · 已加载会话待回复候选 {count} · 当前队列 {queued}"
                             else:
                                 text += " · 已加载会话待回复状态暂未核实"
                             blocked = pending_replies.get("last_blocked_count")
@@ -3023,8 +3030,9 @@ class NativeReceptionUI(QFrame):
                     if not desired:
                         self.auto_reply_button.setText("本店待核验")
                         self.auto_reply_button.setToolTip("本店上一条发送结果尚未确认，当前暂不能重新开启；请核对平台，避免重复发送。其他店铺的接待状态请分别核对。")
-            if unverified_now or (type(fleet_state) is dict
-                                  and fleet_state.get("reason") == "STORE_DELIVERY_UNVERIFIED"):
+            if unverified_now or (type(fleet_state) is dict and (
+                    self._fleet_terminal_unknown(fleet_state)
+                    or fleet_state.get("reason") == "STORE_DELIVERY_UNVERIFIED")):
                 self.reception_review_button.show()
                 if not metadata_current():
                     return
@@ -3563,7 +3571,7 @@ class NativeReceptionUI(QFrame):
             return
         if not current():
             return
-        if state.get("reason") == "STORE_DELIVERY_UNVERIFIED":
+        if self._fleet_terminal_unknown(state) or state.get("reason") == "STORE_DELIVERY_UNVERIFIED":
             self.reception_review_button.show()
             if not current():
                 return
@@ -3825,6 +3833,7 @@ class NativeReceptionUI(QFrame):
                       "LOGIN_OR_SOURCE_NOT_READY": "账号或消息来源未就绪，请核对登录",
                       "PDD_ACCOUNT_MISSING_OR_AMBIGUOUS": "登录账号不存在或绑定不唯一，请重新扫码",
                       "SOURCE_OR_PAGE_NOT_READY": "接待页面或消息来源未就绪",
+                      "PLATFORM_UNSUPPORTED": "该平台尚未接入自动接待，可在平台页面人工处理",
                       "IDENTITY_UNVERIFIED": "账号尚未核验",
                       "PREFLIGHT_FAILED": "接待预检失败，请检查账号配置",
                       "RECOVERY_BINDING_CHANGED": "店铺绑定已变化，请重新核对账号",
@@ -3893,6 +3902,9 @@ class NativeReceptionUI(QFrame):
             parts = ["接待状态待核验"]
         else:
             parts = [f"接待状态就绪 {ready} / {total} 店"]
+            requested = count_requested_reception_stores(report, total)
+            if requested is not None and requested > ready:
+                parts.append(f"已请求接待 {requested} 店")
         source = count("source_ready")
         if total is None or source is None or source > total:
             parts.append("消息源状态待核验")
@@ -10496,10 +10508,10 @@ def auto_reply_platforms():
 # 2026-11-18 接入中平台：reader 编写期临时放开为「接入待核验」（可点，
 # 可添加店铺并登录 Web 工作台供 DOM 实测）——按钮可点不等于自动回复
 # 可用（fleet 预检仍会如实拒绝直到 reader 注册进 _READER_FILES）。reader
-# 交付后从本集合移除，状态自动转为已配置。淘宝/天猫经用户决策延后
-# （聊天页为千牛桌面本地资源，内嵌 WebEngine 无页可开；千牛 webui 注入
-# 机制已留档待后续实验）。
-_ONBOARDING_PLATFORMS = frozenset({"weixin_store", "xiaohongshu", "kuaishou"})
+# 交付后从本集合移除，状态自动转为已配置（kuaishou 快语已于 2026-11-18
+# 完成接入并真机验证）。淘宝/天猫经用户决策延后（聊天页为千牛桌面本地
+# 资源，内嵌 WebEngine 无页可开；千牛 webui 注入机制已留档待后续实验）。
+_ONBOARDING_PLATFORMS = frozenset({"weixin_store", "xiaohongshu"})
 
 
 def _auto_reply_platform_support(platform):

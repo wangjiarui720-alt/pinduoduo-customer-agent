@@ -425,7 +425,8 @@ class AddShopSidebarTests(unittest.TestCase):
             self.assertTrue(buttons[2].isEnabled())
             self.assertTrue(buttons[6].isEnabled())
             badges = [row.findChild(QLabel) for row in rows]
-            # index3 视频号 = weixin_store（微信小店），同在接入中集合。
+            # index3 视频号 = weixin_store（微信小店），同在接入中集合；
+            # kuaishou 快语已于 2026-11-18 完成接入（已配置，无角标）。
             self.assertEqual([badge.text() if badge else None for badge in badges],
                              [None, None, None, None, "待开发", "待开发",
                               None, "待开发", "待开发"])
@@ -726,9 +727,9 @@ class AddShopSidebarTests(unittest.TestCase):
         self.app.processEvents()
         scroll = self.ui.add_shop_sidebar.findChild(QScrollArea)
         button = self.platform_button("快手")
-        # 2026-11-18 快手接入中（_ONBOARDING_PLATFORMS）：待核验态可点；
-        # 淘宝/天猫已延后回置灰。
-        self.assertIn("接入能力待核验", button.accessibleName())
+        # 2026-11-18 快语（快手）已完成接入（_READER_FILES 注册，真机验证
+        # 通过）：平台转已配置态（可点、无待核验后缀）；淘宝/天猫延后置灰。
+        self.assertEqual(button.accessibleName(), "添加快手店铺")
         self.assertTrue(button.isEnabled())
         self.assertFalse(self.platform_button("淘宝").isEnabled())
         scroll.ensureWidgetVisible(button)

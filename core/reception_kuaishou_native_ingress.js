@@ -18,12 +18,12 @@
  *     /gateway/business/cs/solution/login/user/info/get ->
  *     {data: {userId, shopId, shopName, role}}.
  */
-(function (action, cfg, readAccount) {
+(function (action, cfg, accountProvider) {
     "use strict";
     var w = window;
     var PLATFORM = "kuaishou";
     var BRAND = "__vutide_ks_native_ingress_v1__";
-    var MESSAGE_ROOT_SELECTOR = "div[id][class*=lrWrapper][class*=kwaishop-cs]";
+    var MESSAGE_WRAPPER_SELECTOR = "[class*=lrWrapper]";
     var MAX_PENDING = 128;
     var POLL_LIMIT = 32;
     var IDENTITY_TTL_MS = 600000;
@@ -81,7 +81,26 @@
     }
 
     function readAccount() {
-        // Synchronous check path: uses the cached identity when fresh enough.
+        // 2026-11-18 修复：优先调用宿主注入的账号表达式（第三实参
+        // accountProvider——reception_dom 的 _KS_ACCOUNT_IDENTITY_SCRIPT，
+        // 同步 XHR + 缓存，能自愈冷启动）；结果写回本地缓存供后续同步
+        // 读取。函数声明遮蔽了旧的同名参数，参数已改名 accountProvider。
+        try {
+            var identity = typeof accountProvider === "function"
+                ? accountProvider() : null;
+            if (identity && identity.account_identity_verified === true
+                    && identity.identity && decimalId(identity.identity.shop_id)
+                    && decimalId(identity.identity.operator_id)) {
+                var data = {shopId: identity.identity.shop_id,
+                            userId: identity.identity.operator_id,
+                            checkedAt: Date.now()};
+                try { w.__vutide_ks_identity__ = data; } catch (err) {}
+                identityCache.data = data;
+                identityCache.checkedAt = Date.now();
+                return {ok: true, shop_id: str(data.shopId), user_id: str(data.userId)};
+            }
+        } catch (err) {}
+        // Fallback: cached identity from a previous synchronous probe.
         var now = Date.now();
         if (identityCache.data && now - identityCache.checkedAt <= IDENTITY_TTL_MS) {
             return {ok: true, shop_id: str(identityCache.data.shopId),
@@ -113,14 +132,14 @@
     }
 
     function rootText(root) {
-        var nodes = root.querySelectorAll(
-            "[class*=messageFromText],[class*=msgText],[class*=messageText]");
-        var best = "";
-        for (var i = 0; i < nodes.length; i++) {
-            var value = (nodes[i].textContent || "").trim();
-            if (value && value.length >= best.length) best = value;
+        // 正文取 bizBody（排除 senderInfo 昵称/时间与 messageState 已读
+        // 状态，2026-11-18 实测结构）。
+        var body = root.querySelector("[class*=bizBody]");
+        if (body) {
+            return (body.textContent || "").trim().slice(0, 4096);
         }
-        return best;
+        var main = root.querySelector("[class*=msgMain]");
+        return main ? (main.textContent || "").trim().slice(0, 4096) : "";
     }
 
     function buyerUidOf(ids, selfUserId) {
@@ -150,7 +169,20 @@
             diag(st, "identity_unavailable");
             return 0;
         }
-        var roots = document.querySelectorAll(MESSAGE_ROOT_SELECTOR);
+        var seen = {};
+        var roots = [];
+        var wrappers = document.querySelectorAll(MESSAGE_WRAPPER_SELECTOR);
+        for (var w = 0; w < wrappers.length; w++) {
+            var candidate = wrappers[w];
+            for (var depth = 0; depth < 4 && candidate; depth++) {
+                if (/^\d+_\d+_\d+_\d+$/.test(str(candidate.id).trim())) break;
+                candidate = candidate.parentElement;
+            }
+            if (candidate && str(candidate.id) && !seen[candidate.id]) {
+                seen[candidate.id] = true;
+                roots.push(candidate);
+            }
+        }
         var added = 0;
         for (var i = 0; i < roots.length; i++) {
             var ids = parseRoot(roots[i]);
@@ -201,7 +233,7 @@
     if (action === "preflight") {
         var preDiagnostics = [];
         var acc = readAccount();
-        var sourceOk = routeOk() && document.querySelectorAll(MESSAGE_ROOT_SELECTOR) !== null;
+        var sourceOk = routeOk() && document.querySelectorAll(MESSAGE_WRAPPER_SELECTOR) !== null;
         if (!routeOk()) preDiagnostics.push("INGRESS_ROUTE_UNVERIFIED");
         var documentMatches = str(cfg.documentEpoch) === epoch();
         if (!documentMatches) preDiagnostics.push("INGRESS_DOCUMENT_UNVERIFIED");

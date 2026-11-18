@@ -73,10 +73,26 @@ function (cfg, mode, expected, text) {
     }
 
     function selfUserId() {
-        // snapshot 流程先通过 identity 调用缓存了卖家 userId。
+        // snapshot 流程先通过 identity 调用缓存了卖家 userId；缓存缺失时
+        // 同步 XHR 兜底一次（快语身份接口，TTL 由调用方缓存承载）。
         try {
             var cached = window.__vutide_ks_identity__;
             if (cached && cached.userId) return String(cached.userId);
+        } catch (err) {}
+        try {
+            var xhr = new XMLHttpRequest();
+            xhr.open("GET", "/gateway/business/cs/solution/login/user/info/get", false);
+            xhr.withCredentials = true;
+            xhr.send(null);
+            if (xhr.status === 200) {
+                var payload = JSON.parse(xhr.responseText);
+                var data = payload && payload.data;
+                if (data && data.userId && data.shopId) {
+                    data.checkedAt = Date.now();
+                    window.__vutide_ks_identity__ = data;
+                    return String(data.userId);
+                }
+            }
         } catch (err) {}
         return "";
     }
@@ -94,23 +110,39 @@ function (cfg, mode, expected, text) {
     }
 
     function messageText(root) {
-        var nodes = root.querySelectorAll(
-            "[class*=messageFromText],[class*=msgText],[class*=messageText]");
-        var best = "";
-        for (var i = 0; i < nodes.length; i++) {
-            var value = (nodes[i].textContent || "").trim();
-            if (value && value.length >= best.length) best = value;
+        // 2026-11-18 实测结构：root > msgMain > senderInfo（昵称 sendItem +
+        // __time）/ bizBody > msgBody（正文，含业务卡）/ messageState（已
+        // 读）。正文取 bizBody 文本，排除昵称/时间/状态。
+        var body = root.querySelector("[class*=bizBody]");
+        if (body) {
+            return (body.textContent || "").trim().slice(0, 4096);
         }
-        if (!best) {
-            var main = root.querySelector("[class*=msgMain]");
-            best = main ? (main.textContent || "").trim() : "";
+        var main = root.querySelector("[class*=msgMain]");
+        return main ? (main.textContent || "").trim().slice(0, 4096) : "";
+    }
+
+    // 消息根：id="0_<buyerUid>_<sellerUid>_<seq>" 的 div 自身无 class，
+    // lrWrapper 在其子层（2026-11-18 实测）——从 lrWrapper 向上找带 id 的根。
+    function messageRootFrom(wrapper) {
+        var root = wrapper;
+        for (var depth = 0; depth < 4 && root; depth++) {
+            if (/^\d+_\d+_\d+_\d+$/.test(str(root.id).trim())) return root;
+            root = root.parentElement;
         }
-        return best.slice(0, 4096);
+        return null;
     }
 
     function collectMessages(result) {
-        var roots = Array.prototype.slice.call(
-            document.querySelectorAll("div[id][class*=lrWrapper]"));
+        var seen = {};
+        var roots = [];
+        var wrappers = document.querySelectorAll("[class*=lrWrapper]");
+        for (var i = 0; i < wrappers.length; i++) {
+            var root = messageRootFrom(wrappers[i]);
+            if (root && !seen[root.id]) {
+                seen[root.id] = true;
+                roots.push(root);
+            }
+        }
         var self = selfUserId();
         var messages = [];
         for (var i = 0; i < roots.length; i++) {
@@ -195,6 +227,15 @@ function (cfg, mode, expected, text) {
             return result;
         }
         var openedCustomer = result.identity.customer_id;
+        // 2026-11-18 快语身份（缓存由 reader/身份脚本预热）：店铺/客服 id
+        // 进 identity（与 pdd snapshot 的 window 全局来源对应）。
+        try {
+            var ksIdentity = window.__vutide_ks_identity__;
+            if (ksIdentity && ksIdentity.shopId) {
+                result.identity.shop_id = String(ksIdentity.shopId);
+                result.identity.operator_id = String(ksIdentity.userId || "");
+            }
+        } catch (err) {}
         // 会话卡列表上的买家（用于校验打开的会话与列表一致）。
         var cards = Array.prototype.slice.call(
             document.querySelectorAll("[class*=SessionBaseCard][class*=Static]"));
