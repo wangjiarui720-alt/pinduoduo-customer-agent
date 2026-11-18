@@ -31,10 +31,16 @@ def create_dual_store_reception_bundle(host, config, *, node_executable, preload
         # Subject (CDP Network cannot read Feige WS frames). The composite
         # facade routes per-session by platform; the dual transport is kept
         # constructed but is no longer selected for either platform.
+        # 2026-11-18 快语/微信小店接入：内嵌页契约平台同批纳入 native 源
+        # 平台白名单（此前仅 pinduoduo/douyin，导致 composite 已路由到
+        # native 但 OwnedNativeStoreSource._owned 因 platform 不在
+        # self._platforms 返回 None，preflight 永不执行、ctx.ready 恒
+        # False、预检 ready=False 永卡 LOGIN_AND_SOURCE_CHECK）。
         # Same budget as the single-source factory: keep a page request well
         # clear of the host's measured stalls so a slow cleanup never becomes a
         # receive-unverified mark that only a restart can clear.
-        native = OwnedNativeStoreSource(host, autostart=False, platforms=("pinduoduo", "douyin"),
+        native = OwnedNativeStoreSource(host, autostart=False,
+                                        platforms=("pinduoduo", "douyin", "kuaishou", "weixin_store"),
                                         timeout=PRODUCTION_REQUEST_TIMEOUT)
         composite = CompositeStoreReceptionSource(host, dual=source, native=native)
         scheduler = StoreDispatchScheduler(max_event_age=dispatch_event_age_seconds(), max_records=65536)
