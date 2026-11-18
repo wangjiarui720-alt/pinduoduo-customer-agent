@@ -461,9 +461,11 @@ class _WorkspaceZoomComboBox(QComboBox):
         minimum = 0 if self._compact_header else width
         if self.minimumWidth() != minimum:
             self.setMinimumWidth(minimum)
-        self.setToolTip('当前缩放：' + self.currentText() +
-                        '。如页面仍被截断，可收起店铺栏扩大接待区，或选择「重新适应宽度」。')
+        scale_help = ("自动适应最低为 50%。如订单区仍被裁切，可收起店铺栏、关闭 JVE 辅助面板，或拉宽窗口。"
+                      "页面布局变化后，可选择「重新适应宽度」。")
+        self.setToolTip(f"当前缩放：{self.currentText()}。{scale_help}")
         self.setAccessibleName('客服页面缩放：' + self.currentText())
+        self.setAccessibleDescription(scale_help)
 
     def set_compact_header(self, compact):
         compact = bool(compact)
@@ -575,7 +577,7 @@ class _WorkspaceHeader(QFrame):
         zoom_width = self._zoom.fontMetrics().horizontalAdvance('适应宽度 (125%)') + 48
         normal_width = zoom_width + assistant_width + 96
         compact = width < max(340, normal_width)
-        stacked_controls = self._assistant is not None and width < assistant_width + zoom_width + 14
+        stacked_controls = self._assistant is not None and width < max(340, assistant_width + zoom_width + 14)
         if compact == self._compact and stacked_controls == self._stacked_controls:
             return
         self._compact = compact
@@ -1036,6 +1038,7 @@ class NativeReceptionUI(QFrame):
         # ambiguous event to a potentially replaced shop binding.
         self._unverified_send_seen_this_run = False
         self.auto_candidates = {}
+        self._auto_candidate_bindings = {}
         self.account_states = {}
         self._pilot_once = None
         self._pilot_once_timer = None
@@ -1473,6 +1476,7 @@ class NativeReceptionUI(QFrame):
         self._shop_list_failed_scroll = None
         self.shop_list.context_requested.connect(self._shop_list_context_menu)
         self.shop_list.setIconSize(QSize(20, 20))
+        self.shop_list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.shop_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.shop_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self._platform_icons = {}
@@ -1701,7 +1705,6 @@ class NativeReceptionUI(QFrame):
         root.addWidget(self.shops_restore_panel)
         root.addWidget(splitter, 1)
         self._splitter = splitter
-        self._shop_sidebar_width = 280
         self._ai_sidebar_width = 285
         self._registry_error = False
         if import_legacy and not self._host_lock_failed:
@@ -2673,19 +2676,34 @@ class NativeReceptionUI(QFrame):
             title = '店铺状态待核验 · 客服工作台'
         else:
             browser_record = getattr(record[2], 'session', None)
+            route = getattr(record[2], 'current_route_kind', '')
             browser_verified = (type(browser_record) is dict and browser_record.get('identity_verified') is True
                                 and record[3].get('identity_verified') is True
                                 and self.account_states.get(sid) == 'verified'
                                 and self.page_states.get(sid, ('', ''))[0] == 'ready'
-                                and getattr(record[2], 'current_route_kind', '') == 'chat_url'
+                                and route == 'chat_url'
                                 and all(browser_record.get(key) == record[3].get(key)
                                         for key in ('session_id', 'platform', 'shop_id', 'user_id')))
             name = str(record[3].get('display_name') or '').strip()
             if browser_verified:
                 title = (name if name else '店铺名称待核验') + ' · 客服工作台'
             else:
-                title = ('店铺备注：' + name + ' · 身份待核验') if name else '店铺状态待核验 · 客服工作台'
+                route_note = {
+                    'login': '平台登录页',
+                    'merchant': '商家后台',
+                    'other': '接待入口待核验',
+                }.get(route)
+                shop_note = '店铺备注：' + name if name else '客服工作台'
+                title = ' · '.join(filter(None, (route_note, '身份待核验', shop_note)))
         self.workspace_title.set_heading(title)
+        # Cached pages may not emit titleChanged when selected again.
+        view = getattr(record[2], 'view', None) if record else None
+        page_title = getattr(view, 'title', None)
+        try:
+            tooltip = page_title() if callable(page_title) else ''
+        except RuntimeError:
+            tooltip = ''
+        self.status.setToolTip(_literal_tooltip(tooltip) if tooltip else '')
         supported = bool(record and all(callable(getattr(record[2], name, None)) for name in
                                        ('set_page_zoom', 'page_zoom_mode', 'page_zoom_factor')))
         self.page_zoom.setEnabled(supported)
@@ -2872,7 +2890,7 @@ class NativeReceptionUI(QFrame):
             self.ai_generation_button.blockSignals(False)
             self.ai_generation_button.setEnabled(available and capability["can_send"])
             self.ai_generation_button.setText("AI 生成" if type(ai_value) is bool else "AI 生成（待核验）")
-            ai_tip = ("JVE 手动草稿仍可使用；当前自动接待能力按平台核验。"
+            ai_tip = ("此开关控制 AI 生成偏好。固定规则和兜底另行配置。要停止自动回复，请在接待状态中停止本店接待。"
                 if type(ai_value) is bool else "AI 生成偏好未能核验，开关显示不代表当前设置；请核对后重新设置。")
             if self.fleet is not None or self.store_runtime is not None:
                 ai_tip += "切换可能请求暂停本店接待，请操作后核对接待状态。"
@@ -3033,7 +3051,8 @@ class NativeReceptionUI(QFrame):
                            and reason != "EXPLICIT_PAUSE"
                            and (fleet_state.get("enabled") is not True
                                 or fleet_state.get("ready") is not True))
-                preserve = preserve or blocked or fleet_state.get("in_flight") is True
+                reconnecting = fleet_state.get("reconnecting") is True or phase == "RECONNECTING"
+                preserve = preserve or blocked or reconnecting or fleet_state.get("in_flight") is True
             if self.store_runtime is not None:
                 preserve = preserve or unverified_now or unverified_unknown
             text = self._receive_display_text(metadata_sid, text, preserve=preserve)
@@ -3585,7 +3604,7 @@ class NativeReceptionUI(QFrame):
         self.ai_generation_button.setEnabled(not self._disposed and bound)
         ai_value = session.get("ai_enabled")
         self.ai_generation_button.setText("AI 生成" if type(ai_value) is bool else "AI 生成（待核验）")
-        ai_tip = (("JVE 手动草稿仍可使用；当前自动接待能力按平台核验。"
+        ai_tip = (("此开关控制 AI 生成偏好。固定规则和兜底另行配置。要停止自动回复，请在接待状态中停止本店接待。"
             if type(ai_value) is bool else "AI 生成偏好未能核验，开关显示不代表当前设置；请核对后重新设置。")
             + "切换可能请求暂停本店接待，请操作后核对接待状态。")
         self.ai_generation_button.setToolTip(ai_tip)
@@ -3907,17 +3926,43 @@ class NativeReceptionUI(QFrame):
     def _auto_draft_ready(self, session_id, source, candidate, summary):
         if self._disposed:
             return
-        self.auto_candidates[session_id] = (str(source)[:12000], str(candidate)[:2000], str(summary)[:1000])
+        binding = self._reception_status_binding(session_id)
+        if binding is None or session_id in self._deleting_sessions:
+            return
+        self._auto_candidate_bindings[session_id] = binding
+        self.auto_candidates[session_id] = (str(source)[:12000], str(candidate)[:12000], str(summary)[:1000])
         if session_id == self.current_session_id and not getattr(self, "_shop_switch_faulted", False):
             self.auto_review_button.setEnabled(True)
 
     def _show_auto_candidate(self):
         if self._shop_context_blocked():
             return
-        candidate = self.auto_candidates.get(self.current_session_id)
+        sid = self.current_session_id
+        candidate = self.auto_candidates.get(sid)
         if not candidate:
             return
-        self._build_auto_candidate_dialog(*candidate).exec()
+        binding = self._auto_candidate_bindings.get(sid)
+        current = self._reception_status_binding(sid)
+        if self.current_session_id != sid or self.auto_candidates.get(sid) is not candidate:
+            return
+        if binding is None or binding != current:
+            self.auto_candidates.pop(sid, None)
+            self._auto_candidate_bindings.pop(sid, None)
+            self.auto_review_button.setEnabled(False)
+            self.status.setText("店铺绑定已变化或无法核验，请等待本店的新草稿。")
+            return
+        epoch = self._shop_card_menu_epoch
+        dialog = self._build_auto_candidate_dialog(*candidate)
+        current = self._reception_status_binding(sid)
+        if (self._shop_context_blocked() or self.current_session_id != sid
+                or self._shop_card_menu_epoch != epoch or sid in self._deleting_sessions
+                or self.auto_candidates.get(sid) is not candidate or current != binding):
+            dialog.deleteLater()
+            return
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _build_auto_candidate_dialog(self, source, reply, summary):
         """Build the copy-only review surface without opening a modal loop."""
@@ -3985,10 +4030,12 @@ class NativeReceptionUI(QFrame):
         reply_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         reply_view.setMinimumHeight(84)
         layout.addWidget(reply_view, 2)
-        layout.addWidget(QLabel("JVE 建议（不拦截发送）"))
+        note_title = "草稿说明与 JVE 建议"
+        layout.addWidget(QLabel(note_title))
         verdict = QPlainTextEdit(summary or "请结合当前平台会话核对草稿")
         verdict.setObjectName("autoCandidateSummary")
-        verdict.setAccessibleName("JVE 建议（不拦截发送）")
+        verdict.setAccessibleName(note_title)
+        verdict.setAccessibleDescription("JVE 仅提供建议。发送状态以平台回执为准。")
         verdict.setReadOnly(True)
         verdict.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         verdict.setMinimumHeight(96)
@@ -4467,7 +4514,9 @@ class NativeReceptionUI(QFrame):
             # currently open browser account in the sidebar.
             verified = (backend_verified or browser_verified) and self.account_states.get(sid) != "mismatch"
             return {"all": True, "verified": verified, "pending": not verified,
-                    "duty": verified and state.get("enabled") is True and state.get("ready") is True,
+                    "duty": (verified and state.get("enabled") is True and state.get("ready") is True
+                             and state.get("reconnecting") is not True
+                             and state.get("phase") != "RECONNECTING"),
                     "observing": False, "login_required": not verified and route == "login",
                     # PDD's source manages its own loaded pending rows; it
                     # does not provide the comparable candidate+watchdog
@@ -4483,7 +4532,9 @@ class NativeReceptionUI(QFrame):
                 active = self.auto_controller.is_enabled(sid) is True
                 if self.store_runtime is not None:
                     state = self.store_runtime.metadata(sid)
-                    active = state.get("enabled") is True and state.get("ready") is True
+                    active = (state.get("enabled") is True and state.get("ready") is True
+                              and state.get("reconnecting") is not True
+                              and state.get("phase") != "RECONNECTING")
                 duty = capability.get("can_send") is True and active
                 observing = capability.get("mode") == "read_only" and active
             except Exception:
@@ -6255,7 +6306,8 @@ class NativeReceptionUI(QFrame):
                             reception_state = "状态待核验"
                             blocker_text = "本店接待状态待核验；请核对平台及接待状态"
                             status_text = blocker_text
-                        elif fleet_state.get("reconnecting") is True:
+                        elif (fleet_state.get("reconnecting") is True
+                              or fleet_state.get("phase") == "RECONNECTING"):
                             reception_state = "重连中"
                             status_text = self._fleet_store_text(fleet_state)
                         elif (fleet_state.get("phase") == "OFF"
@@ -6289,6 +6341,8 @@ class NativeReceptionUI(QFrame):
                         if fleet_owner is not None and self._preserve_delivery_status(fleet_state):
                             status_text = warning + "；" + self._fleet_store_text(fleet_state)
                         elif fleet_owner is not None and fleet_state.get("in_flight") is True:
+                            status_text = warning + "；" + status_text
+                        elif reception_state == "重连中":
                             status_text = warning + "；" + status_text
                         elif blocker_text:
                             reception_state = "接收待核验" if "待核验" in warning else "接收状态未知"
@@ -8127,10 +8181,12 @@ class NativeReceptionUI(QFrame):
             browser._avatar_guard_factory = lambda sid=session_id, owned_browser=browser: self._avatar_request_guard(sid, owned_browser)
             browser.avatar_ready.connect(lambda reported_sid, url, sid=session_id, owned_browser=browser:
                                          self._owned_avatar_ready(sid, owned_browser, reported_sid, url))
-            browser.page_title.connect(lambda title, sid=session_id: self._title_changed(sid, title))
+            browser.page_title.connect(lambda title, sid=session_id, owned_browser=browser:
+                                       self._title_changed(sid, owned_browser, title))
             zoom_signal = getattr(browser, "page_zoom_changed", None)
             if callable(getattr(zoom_signal, "connect", None)):
-                zoom_signal.connect(lambda _factor, sid=session_id: self._page_zoom_changed(sid))
+                zoom_signal.connect(lambda _factor, sid=session_id, owned_browser=browser:
+                                    self._page_zoom_changed(sid, owned_browser))
         return self.browsers[session_id]
 
     def _avatar_request_guard(self, sid, browser):
@@ -8541,6 +8597,7 @@ class NativeReceptionUI(QFrame):
             self.account_states.pop(session_id, None)
         if session_id == self.current_session_id:
             self.status.setText(text)
+            self._workspace_selection_title_timer.start(0)
         if interrupted_pilot:
             self._show_pilot_page_interruption(session_id)
         # 页面 loading/ready/error 跳变是高频信号（切店激活页面、平台重定向、
@@ -8553,9 +8610,10 @@ class NativeReceptionUI(QFrame):
             if browser is not None:
                 QTimer.singleShot(700, lambda: self._probe_account_identity(session_id, browser))
 
-    def _title_changed(self, session_id, title):
-        if session_id == self.current_session_id:
-            self.status.setToolTip(title)
+    def _title_changed(self, session_id, browser, title):
+        if (not self._disposed and session_id == self.current_session_id
+                and self.browsers.get(session_id) is browser):
+            self.status.setToolTip(_literal_tooltip(title) if title else "")
 
     def reload_page(self, context_guard=None):
         def guard_valid():
@@ -9707,6 +9765,16 @@ class NativeReceptionUI(QFrame):
         self._resize_side_panels()
         return sidebar
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "_splitter") or self._disposed:
+            return
+        # Keep 640 logical pixels for a 1280px platform page at 50% zoom.
+        width = 236 if event.size().width() < 640 + 280 else 280
+        if self.shops_panel.maximumWidth() != width:
+            self.shops_panel.setFixedWidth(width)
+            self._resize_side_panels()
+
     def _resize_side_panels(self, *, shops_visible=None, ai_visible=None):
         """Only change pane geometry; keep the existing browsers and drafts."""
         if self._disposed:
@@ -9714,8 +9782,6 @@ class NativeReceptionUI(QFrame):
         sizes = self._splitter.sizes()
         shop_index = self._splitter.indexOf(self.shops_panel)
         ai_index = self._splitter.indexOf(self.ai_panel)
-        if shop_index >= 0 and not self.shops_panel.isHidden() and sizes[shop_index] > 0:
-            self._shop_sidebar_width = sizes[shop_index]
         if ai_index >= 0 and not self.ai_panel.isHidden() and sizes[ai_index] > 0:
             self._ai_sidebar_width = sizes[ai_index]
         if shops_visible is not None:
@@ -9728,7 +9794,7 @@ class NativeReceptionUI(QFrame):
                                  else self.shops_panel.width())
             if shared.parentWidget() is not None and shared.parentWidget().layout() is not None:
                 shared.parentWidget().layout().activate()
-        shop_width = 0 if shop_index < 0 or self.shops_panel.isHidden() else self._shop_sidebar_width
+        shop_width = 0 if shop_index < 0 or self.shops_panel.isHidden() else self.shops_panel.maximumWidth()
         ai_width = 0 if self.ai_panel.isHidden() else self._ai_sidebar_width
         visible = sum(not self._splitter.widget(i).isHidden() for i in range(self._splitter.count()))
         available = self._splitter.width() - max(0, visible - 1) * self._splitter.handleWidth()
@@ -9778,11 +9844,16 @@ class NativeReceptionUI(QFrame):
             self.page_zoom.setCurrentIndex(max(0, index))
         self.page_zoom.ensure_text_width()
 
-    def _page_zoom_changed(self, session_id):
-        if not self._disposed and session_id == self.current_session_id:
+    def _page_zoom_changed(self, session_id, browser):
+        if (not self._disposed and session_id == self.current_session_id
+                and self.browsers.get(session_id) is browser):
             self._restore_page_zoom()
 
     def _page_zoom_selected(self, index):
+        # QComboBox also emits -1 when it has no current item. Only an
+        # actual "适应宽度" item is allowed to clear a manual zoom.
+        if not 0 <= index < self.page_zoom.count():
+            return
         if self.page_zoom.itemData(index) == _ZOOM_REMEASURE:
             # It is an action, not a persistent zoom mode.  Only activated
             # (click/Enter) may run it; merely moving through the list cannot.
@@ -10422,8 +10493,19 @@ def auto_reply_platforms():
     return _AUTO_REPLY_PLATFORMS
 
 
+# 2026-11-18 接入中平台：reader 编写期临时放开为「接入待核验」（可点，
+# 可添加店铺并登录 Web 工作台供 DOM 实测）——按钮可点不等于自动回复
+# 可用（fleet 预检仍会如实拒绝直到 reader 注册进 _READER_FILES）。reader
+# 交付后从本集合移除，状态自动转为已配置。淘宝/天猫经用户决策延后
+# （聊天页为千牛桌面本地资源，内嵌 WebEngine 无页可开；千牛 webui 注入
+# 机制已留档待后续实验）。
+_ONBOARDING_PLATFORMS = frozenset({"weixin_store", "xiaohongshu", "kuaishou"})
+
+
 def _auto_reply_platform_support(platform):
     """True/False for known reader configuration; None when unavailable."""
+    if platform in _ONBOARDING_PLATFORMS:
+        return None
     try:
         return platform in auto_reply_platforms()
     except Exception:

@@ -277,6 +277,42 @@ class AddShopSidebarTests(unittest.TestCase):
             self.assertEqual(button.accessibleName(), '添加抖音飞鸽店铺')
             self.assertEqual(self.ui.draft_text.toPlainText(), '尚未发送的回复')
 
+    def test_platform_disabled_after_open_does_not_create_shop(self):
+        with patch('ui.native_reception.auto_reply_platforms', return_value={'douyin', 'pinduoduo'}) as supported, \
+             patch.object(self.ui, 'create_shop') as create:
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            button = self.platform_button('抖音飞鸽')
+            self.assertTrue(button.isEnabled())
+            supported.return_value = {'pinduoduo'}
+            button.click()
+            create.assert_not_called()
+            self.assertIn('暂不可用', self.ui.add_shop_sidebar_status.text())
+            self.assertEqual(self.ui.current_session_id, self.old['session_id'])
+            self.assertEqual(self.ui.draft_text.toPlainText(), '尚未发送的回复')
+
+    def test_stale_platform_button_cannot_create_after_reopening(self):
+        self.ui._show_add_shop_sidebar()
+        old_button = self.platform_button('抖音飞鸽')
+        self.ui._close_add_shop_sidebar()
+        self.ui._show_add_shop_sidebar()
+        with patch.object(self.ui, 'create_shop') as create:
+            old_button.click()
+        create.assert_not_called()
+        self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.add_shop_sidebar)
+        self.assertEqual(self.ui.current_session_id, self.old['session_id'])
+        self.assertEqual(self.ui.draft_text.toPlainText(), '尚未发送的回复')
+
+    def test_closing_during_platform_check_cancels_add(self):
+        self.ui._show_add_shop_sidebar()
+        def close_during_check():
+            self.ui._close_add_shop_sidebar()
+            return {'douyin', 'pinduoduo'}
+        with patch('ui.native_reception.auto_reply_platforms', side_effect=close_during_check), \
+             patch.object(self.ui, 'create_shop') as create:
+            self.ui._add_shop_sidebar_select('douyin')
+        create.assert_not_called()
+        self.assertIs(self.ui.shop_sidebar_stack.currentWidget(), self.ui.shop_sidebar_list)
+
     def test_unknown_reader_survives_shop_creation_status(self):
         with patch('ui.native_reception.auto_reply_platforms', side_effect=ImportError('synthetic')), \
              patch.object(self.ui, '_remember_added_platform'):
@@ -381,14 +417,18 @@ class AddShopSidebarTests(unittest.TestCase):
                 "额外 B", "额外 A",
             ])
             # 未配置消息接入路径的平台：置灰禁用 + 待开发角标，点击无效。
-            self.assertIn("功能待开发", buttons[2].accessibleName())
-            self.assertFalse(buttons[2].isEnabled())
+            # 2026-11-18 接入中集合切换：淘宝/天猫回置灰（延后，聊天页为
+            # 千牛桌面本地资源）；快手/小红书放开为待核验（内嵌 H5 实测期）。
+            self.assertIn("功能待开发", buttons[4].accessibleName())
+            self.assertFalse(buttons[4].isEnabled())
+            self.assertFalse(buttons[5].isEnabled())
+            self.assertTrue(buttons[2].isEnabled())
+            self.assertTrue(buttons[6].isEnabled())
             badges = [row.findChild(QLabel) for row in rows]
+            # index3 视频号 = weixin_store（微信小店），同在接入中集合。
             self.assertEqual([badge.text() if badge else None for badge in badges],
-                             [None, None, "待开发", "待开发", "待开发", "待开发",
-                              "待开发", "待开发", "待开发"])
-            buttons[2].click()
-            select.assert_not_called()
+                             [None, None, None, None, "待开发", "待开发",
+                              None, "待开发", "待开发"])
 
     def test_custom_douyin_name_keeps_its_label_and_platform_key(self):
         definitions = {"douyin": {"name": "自定义抖音入口"}}
@@ -685,8 +725,12 @@ class AddShopSidebarTests(unittest.TestCase):
         self.ui._show_add_shop_sidebar()
         self.app.processEvents()
         scroll = self.ui.add_shop_sidebar.findChild(QScrollArea)
-        button = self.platform_button("淘宝")
-        self.assertIn("功能待开发", button.accessibleName())
+        button = self.platform_button("快手")
+        # 2026-11-18 快手接入中（_ONBOARDING_PLATFORMS）：待核验态可点；
+        # 淘宝/天猫已延后回置灰。
+        self.assertIn("接入能力待核验", button.accessibleName())
+        self.assertTrue(button.isEnabled())
+        self.assertFalse(self.platform_button("淘宝").isEnabled())
         scroll.ensureWidgetVisible(button)
         self.app.processEvents()
         self.assertTrue(button.isVisible())
