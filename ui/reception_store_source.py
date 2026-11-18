@@ -35,16 +35,22 @@ _READER_FILES = {
     # 2026-11-18 快手（快语客服工作台 im.kwaixiaodian.com/pc）接入：与
     # pinduoduo 同构的内嵌页契约（IIFE (action,cfg,readAccount)）。
     "kuaishou": Path(__file__).resolve().parents[1] / "core/reception_kuaishou_native_ingress.js",
+    # 2026-11-18 微信小店（store.weixin.qq.com/shop/kf 客服页）接入：同构
+    # 内嵌页契约，身份走 __INITIAL_STATE__（acctInfo.appId + kfInfo.openid）。
+    "weixin_store": Path(__file__).resolve().parents[1] / "core/reception_weixin_store_native_ingress.js",
 }
 _PLATFORM_CONTRACTS = {"douyin": "owned_store_sdk_delivery_v3",
                        "pinduoduo": PDD_NATIVE_DELIVERY_CONTRACT,
-                       "kuaishou": PDD_NATIVE_DELIVERY_CONTRACT}
+                       "kuaishou": PDD_NATIVE_DELIVERY_CONTRACT,
+                       "weixin_store": PDD_NATIVE_DELIVERY_CONTRACT}
 _PLATFORM_RAW_SOURCES = {"douyin": "native_sdk_new_delivery",
                          "pinduoduo": "pdd_native_delivery",
-                         "kuaishou": "pdd_native_delivery"}
+                         "kuaishou": "pdd_native_delivery",
+                         "weixin_store": "pdd_native_delivery"}
 _PLATFORM_EVENT_SOURCES = {"douyin": "verified_sdk_new_delivery",
                            "pinduoduo": PDD_NATIVE_EVENT_SOURCE,
-                           "kuaishou": PDD_NATIVE_EVENT_SOURCE}
+                           "kuaishou": PDD_NATIVE_EVENT_SOURCE,
+                           "weixin_store": PDD_NATIVE_EVENT_SOURCE}
 _BOOLS = ("private_payload", "readonly", "text_exported", "can_send", "account_verified",
     "source_verified", "document_matches", "subscription_installed", "handle_verified",
     "unsubscribe_called", "cleanup_verified", "start_acknowledged", "loaded_id_exclusion_verified", "active")
@@ -341,9 +347,10 @@ class OwnedNativeStoreSource:
             ctx = self._contexts.get(sid)
             platform = ctx.owned[7] if ctx is not None else "douyin"
             # 2026-11-18 快语复用 pdd 契约（owned_store_pdd_native_delivery_v1），
-            # 能力声明同构（embedded-page delivery，can_send）。
+            # 能力声明同构（embedded-page delivery，can_send）。微信小店同批。
             return copy.deepcopy(
-                SOURCE_CAPABILITY_PDD if platform in {"pinduoduo", "kuaishou"}
+                SOURCE_CAPABILITY_PDD
+                if platform in {"pinduoduo", "kuaishou", "weixin_store"}
                 else SOURCE_CAPABILITY_V3)
         except Exception:
             return None

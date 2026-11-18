@@ -160,6 +160,13 @@ def _sidebar_scan_clue_count(store):
     return candidates + len(watchdog)
 
 
+_PENDING_PROGRESS_TEXT = {
+    "READING": "正在扫描已加载会话",
+    "WAIT": "等待下一轮待回复扫描",
+    "OFF": "待回复扫描未开启",
+}
+
+
 def _pending_scan_detail(store):
     """Format a single validated loaded batch; never infer platform backlog."""
     if type(store) is not dict or store.get("enabled") is not True or store.get("ready") is not True:
@@ -462,7 +469,8 @@ class _WorkspaceZoomComboBox(QComboBox):
         minimum = 0 if self._compact_header else width
         if self.minimumWidth() != minimum:
             self.setMinimumWidth(minimum)
-        scale_help = ("自动适应最低为 50%。如订单区仍被裁切，可收起店铺栏、关闭 JVE 辅助面板，或拉宽窗口。"
+        scale_help = ("文字太小时，可收起店铺栏或关闭 JVE 辅助面板扩大接待区，也可选择较高的固定缩放比例。"
+                      "固定缩放可能让订单栏超出窗口；选择「适应宽度」可尽量显示全部栏位，最低缩放 50%。"
                       "页面布局变化后，可选择「重新适应宽度」。")
         self.setToolTip(f"当前缩放：{self.currentText()}。{scale_help}")
         self.setAccessibleName('客服页面缩放：' + self.currentText())
@@ -2979,7 +2987,9 @@ class NativeReceptionUI(QFrame):
                                 text += " · 平台页面待回复由消息源逐条核验（仅已加载部分）"
                             elif isinstance(pending_phase, str) and pending_phase in {"UNVERIFIED", "READ_TIMEOUT"}:
                                 text += " · 待回复状态暂未核实"
-                            elif pending_phase == "PARTIAL":
+                            elif isinstance(pending_phase, str) and pending_phase in _PENDING_PROGRESS_TEXT:
+                                text += f" · {_PENDING_PROGRESS_TEXT[pending_phase]}"
+                            elif isinstance(pending_phase, str) and pending_phase in {"PARTIAL", "PARTIAL_UNIDENTIFIED_SCAN"}:
                                 text += " · 已加载会话部分待回复状态未核实"
                             elif (pending_phase == "READY" and batch_valid and type(count) is int and count >= 0
                                     and type(queued) is int and queued >= 0):
@@ -3006,9 +3016,12 @@ class NativeReceptionUI(QFrame):
                     or fleet_state.get("ready") is not True
                     or fleet_state.get("recovery_phase") == "BLOCKED"):
                 text = self._fleet_store_text(fleet_state)
-            if (isinstance(store, dict) and store.get("phase") == "PAUSED"
-                    and store.get("reason") == "SCOPE_OR_CONTROLLER_CHANGED"):
-                text += " · 接待范围或控制状态复核未通过，请核对当前店铺和接待页"
+            if isinstance(store, dict) and store.get("phase") == "PAUSED":
+                pause_reason = store.get("reason")
+                if pause_reason == "SCOPE_OR_CONTROLLER_CHANGED":
+                    text += " · 接待范围或控制状态复核未通过，请核对当前店铺和接待页"
+                elif pause_reason == "CONTROLLER_PAUSED":
+                    text += " · 接待控制器已暂停，具体原因待核验"
             unverified_now = False
             unverified_unknown = False
             if self.store_runtime is not None:
@@ -3087,6 +3100,8 @@ class NativeReceptionUI(QFrame):
                         self.auto_reply_button.setText("本店待核验")
                         self.auto_reply_button.setToolTip("本店上一条发送结果尚未确认，当前暂不能重新开启；请核对平台后再操作，避免重复发送。")
                     self.auto_reply_button.setAccessibleDescription(self.auto_reply_button.toolTip())
+            if "最近一次回复已获平台确认" in text:
+                text += "（平台出站，买家收件待核对）"
             text = _with_ai_preference_notice(
                 text, session, type(store) is dict and store.get("enabled") is True and store.get("ready") is True)
             self.auto_status_label.setText(text)
@@ -3115,6 +3130,12 @@ class NativeReceptionUI(QFrame):
                     diagnostic = (_pending_scan_detail(store)
                                   if (session or {}).get("platform") == "douyin" and not pilot and healthy
                                   else _PENDING_DETAIL_UNKNOWN)
+                    if (healthy and not pilot and (session or {}).get("platform") == "douyin"
+                            and type(store) is dict and store.get("enabled") is True and store.get("ready") is True):
+                        pending = store.get("pending_replies")
+                        phase = pending.get("phase") if type(pending) is dict else None
+                        if isinstance(phase, str) and phase in _PENDING_PROGRESS_TEXT:
+                            diagnostic = _PENDING_PROGRESS_TEXT[phase] + "。当前无本轮扫描统计。"
                     self._pending_status_candidate = (metadata_serial, metadata_sid, diagnostic)
         except Exception:
             if not metadata_current():
@@ -3813,7 +3834,7 @@ class NativeReceptionUI(QFrame):
             if reply_phase == "SEND_FAILED" and reply_reason == "SUBMISSION_FAILED":
                 return "消息监听运行 · 上一轮发送结果异常，请核对平台会话并人工跟进"
             if reply_phase == "CONFIRMED" and reply_reason == "SERVER_HISTORY_CONFIRMED":
-                return "消息监听运行 · 上一条回复已获平台历史确认"
+                return "消息监听运行 · 上一条回复已获平台历史确认（平台出站，买家收件待核对）"
             return "本店接待运行中 · DeepSeek 生成回复，JVE 仅提供建议"
         if phase in {"PREPARING", "STARTING"}:
             return "正在核对账号、建立本店消息监听；尚未开始自动发送"
@@ -3825,6 +3846,7 @@ class NativeReceptionUI(QFrame):
             detail = {"PILOT_OTHER_STORE_DISABLED": "单店试运行期间，其他店铺自动接待暂停",
                       "STORE_DELIVERY_UNVERIFIED": "存在发送结果待核验，自动接待暂不启动",
                       "STORE_GUARD_UNAVAILABLE": "发送保护状态暂不可读取，自动接待未启动",
+                      "CONTROLLER_PAUSED": "接待控制器已暂停，具体原因待核验",
                       "STORE_GUARD_IDENTITY_UNVERIFIED": "店铺身份尚未核验，自动接待未启动",
                       "PDD_LEGACY_BINDING_REQUIRED": "请在本页面完成店铺扫码登录",
                       "PDD_AUTH_EXPIRED": "拼多多登录已过期，请点重新扫码登录",
@@ -3835,6 +3857,7 @@ class NativeReceptionUI(QFrame):
                       "SOURCE_OR_PAGE_NOT_READY": "接待页面或消息来源未就绪",
                       "PLATFORM_UNSUPPORTED": "该平台尚未接入自动接待，可在平台页面人工处理",
                       "IDENTITY_UNVERIFIED": "账号尚未核验",
+                      "LIVE_IDENTITY_UNVERIFIED": "当前页面的登录身份未通过核验，请核对店铺与客服账号",
                       "PREFLIGHT_FAILED": "接待预检失败，请检查账号配置",
                       "RECOVERY_BINDING_CHANGED": "店铺绑定已变化，请重新核对账号",
                       "RECOVERY_IDENTITY_REJECTED": "当前登录身份未通过核验",
@@ -9786,8 +9809,12 @@ class NativeReceptionUI(QFrame):
         super().resizeEvent(event)
         if not hasattr(self, "_splitter") or self._disposed:
             return
-        # Keep 640 logical pixels for a 1280px platform page at 50% zoom.
-        width = 236 if event.size().width() < 640 + 280 else 280
+        # Base the breakpoint on both panes, including a reparented sidebar.
+        available = event.size().width()
+        shared = getattr(self, "_shared_shop_sidebar", None)
+        if shared is not None:
+            available += shared.width()
+        width = 280 if available >= 1200 else 236 if available >= 980 else 220
         if self.shops_panel.maximumWidth() != width:
             self.shops_panel.setFixedWidth(width)
             self._resize_side_panels()
@@ -10516,7 +10543,9 @@ def auto_reply_platforms():
 # 交付后从本集合移除，状态自动转为已配置（kuaishou 快语已于 2026-11-18
 # 完成接入并真机验证）。淘宝/天猫经用户决策延后（聊天页为千牛桌面本地
 # 资源，内嵌 WebEngine 无页可开；千牛 webui 注入机制已留档待后续实验）。
-_ONBOARDING_PLATFORMS = frozenset({"weixin_store", "xiaohongshu"})
+# 2026-11-18 微信小店完成接入并真机验证（store.weixin.qq.com/shop/kf），
+# 剩余：小红书。
+_ONBOARDING_PLATFORMS = frozenset({"xiaohongshu"})
 
 
 def _auto_reply_platform_support(platform):

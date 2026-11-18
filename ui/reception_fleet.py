@@ -212,7 +212,16 @@ def _build_adapters(host):
                                               supports_page_resume=False,
                                               supports_receipt_resume=False,
                                               pilot_enforced=False,
-                                              legacy_titan_intents=False)}
+                                              legacy_titan_intents=False),
+            # 2026-11-18 微信小店（store.weixin.qq.com/shop/kf 客服页）：
+            # 内嵌页契约同构，v1 与快语同保守策略（原生 textarea 发送后
+            # composer 清空确认，无回执自愈）。
+            "weixin_store": PinduoduoFleetAdapter(host, platform="weixin_store",
+                                                 uses_intent=False,
+                                                 supports_page_resume=False,
+                                                 supports_receipt_resume=False,
+                                                 pilot_enforced=False,
+                                                 legacy_titan_intents=False)}
 
 
 class PinduoduoFleetAdapter(DouyinFleetAdapter):
@@ -1738,7 +1747,8 @@ class ReceptionFleetCoordinator(QObject):
             try:
                 row = query(sid) if callable(query) else source_states.get(sid, {}) if type(source_states) is dict else {}
                 source_ready += int(type(row) is dict and row.get("ready") is True
-                                    and row.get("phase") in {"ACTIVE", "READY"})
+                                    and row.get("phase") in {"ACTIVE", "READY"}
+                                    and row.get("receive_result_unverified", False) is False)
             except Exception:
                 pass  # An unavailable source is not counted as ready.
         phase = ("DISPOSED" if self._disposed else "RUNNING" if total and ready == total else

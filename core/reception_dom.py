@@ -38,6 +38,9 @@ PLATFORM_ROUTES = {
     # 2026-11-18 快手（快语客服工作台）：聊天页独立于 s.kwaixiaodian.com
     # 商家后台（后者仅外壳/管理页），实际收发在 im.kwaixiaodian.com/pc。
     "kuaishou": {"host": "im.kwaixiaodian.com", "path": "/pc"},
+    # 2026-11-18 微信小店：客服页 = store.weixin.qq.com/shop/kf（后台
+    # /shop 是壳，聊天在同一域的 /shop/kf 子页）。
+    "weixin_store": {"host": "store.weixin.qq.com", "path": "/shop/kf"},
 }
 DEFAULT_PROFILES = {
     "pinduoduo": {"verified": True, "read_only": False, "reader": "pdd_native_delivery",
@@ -60,6 +63,20 @@ DEFAULT_PROFILES = {
         "allow_send": True, "send_protocol": "single",
         "revision": "kuaishou-native-20261118-v1-embedded-page",
         "evidence": "Embedded im.kwaixiaodian.com/pc (快语客服工作台) page DOM measured live (temp/_ks_*.py): account identity from same-origin /gateway/business/cs/solution/login/user/info/get (userId/shopId); message roots div[id='0_<buyer>_<seller>_<seq>'] with direction classes __isMine/__notMe; composer .ql-editor + button.ant-btn-primary; send-type profile, page-internal delivery only."},
+    # 2026-11-18 微信小店：与 pinduoduo 同款 send-type profile（内嵌页单段
+    # 发送）。DOM 实测证据（temp/_wx_dom.py/_wx_deep.py/_wx_msgs.py，
+    # 2026-11-18 CDP 实测 store.weixin.qq.com/shop/kf）：消息根 div.msg
+    # [id=雪花ID][data-type=1]（24=系统提示不进事件）；方向由内层
+    # .message-item 的 justify-end（卖家）与默认（买家）区分；正文在气泡
+    # [id^=msg_]；会话卡 li.session-item-container[data-room-id]（打开的
+    # 会话 = .session-list-card.current）；composer 原生 textarea#
+    # input-textarea + button.weui-desktop-btn"发送"；身份 = window.
+    # __INITIAL_STATE__（acctInfo.appId = 店铺 APPID、kfInfo.openid =
+    # 客服）同步可读。单段发送含 baseline 漂移守卫。
+    "weixin_store": {"verified": True, "read_only": False, "reader": "pdd_native_delivery",
+        "allow_send": True, "send_protocol": "single",
+        "revision": "weixin-store-native-20261118-v1-embedded-page",
+        "evidence": "Embedded store.weixin.qq.com/shop/kf page DOM measured live (temp/_wx_*.py): account identity from window.__INITIAL_STATE__ (acctInfo.appId, kfInfo.openid); message roots div.msg[id=<snowflake>][data-type=1] with direction via .message-item justify-end; session cards li.session-item-container[data-room-id]; composer textarea#input-textarea + button.weui-desktop-btn; send-type profile, page-internal delivery only."},
 }
 _SOURCE = Path(__file__).with_suffix(".js")
 
@@ -129,6 +146,46 @@ _KS_ACCOUNT_IDENTITY_SCRIPT = (
     "return{schema_version:1,platform:'kuaishou',account_identity_verified:false,"
     "identity:{},identity_sources:{},account_state:{login_expired:false,network_error:true},"
     "account_diagnostics:['KS_IDENTITY_REQUEST_FAILED']};}"
+    "})()"
+)
+
+# 2026-11-18 微信小店身份：聊天页 window.__INITIAL_STATE__ 同步可读——
+# acctInfo.appId 是店铺 APPID（稳定店铺标识），kfInfo.openid 是客服身份
+# （实测 temp/_wx_deep.py：appId=wxb8204c7572671fd9、nickName="Geiry"）。
+# 缓存 window.__vutide_wx_identity__ 供后续同步读取（TTL 10 分钟）。
+_WX_ACCOUNT_IDENTITY_SCRIPT = (
+    "(()=>{"
+    "const w=(typeof window!=='undefined'&&window)?window:{};"
+    "const TTL=600000,now=Date.now();"
+    "const cached=w.__vutide_wx_identity__;"
+    "if(cached&&cached.shopId&&cached.operatorId&&(now-cached.checkedAt)<=TTL){"
+    "return{schema_version:1,platform:'weixin_store',account_identity_verified:true,"
+    "identity:{shop_id:String(cached.shopId),operator_id:String(cached.operatorId)},"
+    "identity_sources:{shop_id:{kind:'window_descriptor',path:['__vutide_wx_identity__'],"
+    "global_key:'__vutide_wx_identity__',evidence:'cached weixin store acctInfo.appId'},"
+    "operator_id:{kind:'window_descriptor',path:['__vutide_wx_identity__'],"
+    "global_key:'__vutide_wx_identity__',evidence:'cached weixin store kfInfo.openid'}},"
+    "account_state:{login_expired:false,network_error:false},account_diagnostics:[]};}"
+    "try{"
+    "const st=w.__INITIAL_STATE__;"
+    "const appId=st&&st.acctInfo&&st.acctInfo.appId;"
+    "const openid=st&&st.kfInfo&&st.kfInfo.openid;"
+    "if(!appId||!openid){return{schema_version:1,platform:'weixin_store',"
+    "account_identity_verified:false,identity:{},identity_sources:{},"
+    "account_state:{login_expired:true,network_error:false},"
+    "account_diagnostics:['WX_IDENTITY_STATE_MISSING']};}"
+    "w.__vutide_wx_identity__={shopId:appId,operatorId:openid,checkedAt:now};"
+    "return{schema_version:1,platform:'weixin_store',account_identity_verified:true,"
+    "identity:{shop_id:String(appId),operator_id:String(openid)},"
+    "identity_sources:{shop_id:{kind:'window_descriptor',path:['__INITIAL_STATE__','acctInfo','appId'],"
+    "global_key:'__INITIAL_STATE__',evidence:'live weixin store acctInfo.appId'},"
+    "operator_id:{kind:'window_descriptor',path:['__INITIAL_STATE__','kfInfo','openid'],"
+    "global_key:'__INITIAL_STATE__',evidence:'live weixin store kfInfo.openid'}},"
+    "account_state:{login_expired:false,network_error:false},account_diagnostics:[]};"
+    "}catch(err){"
+    "return{schema_version:1,platform:'weixin_store',account_identity_verified:false,"
+    "identity:{},identity_sources:{},account_state:{login_expired:false,network_error:true},"
+    "account_diagnostics:['WX_IDENTITY_STATE_UNREADABLE']};}"
     "})()"
 )
 
@@ -254,9 +311,12 @@ def _script(platform: str, profile: dict | None, mode: str, expected=None, text=
                "douyin_native_mst_v1": "reception_douyin_reader.js",
                "pdd_native_delivery": "reception_pinduoduo_snapshot.js"}
     # 2026-11-18 快语复用 pdd_native_delivery 契约名，但 snapshot 实现是
-    # 快语自己的文件（Quill 编辑器/快语 DOM）。
+    # 快语自己的文件（Quill 编辑器/快语 DOM）。微信小店同批（原生 textarea
+    # + __INITIAL_STATE__ 身份）。
     if platform == "kuaishou" and verified and verified.get("reader") == "pdd_native_delivery":
         readers = dict(readers, pdd_native_delivery="reception_kuaishou_snapshot.js")
+    if platform == "weixin_store" and verified and verified.get("reader") == "pdd_native_delivery":
+        readers = dict(readers, pdd_native_delivery="reception_weixin_store_snapshot.js")
     source = (_SOURCE.with_name(readers[verified["reader"]]) if verified and verified.get("reader") in readers else _SOURCE)
     if mode == "snapshot" and platform == "douyin" and verified and "sdk_target" in verified:
         return "(" + _target_reader_source() + ")(" + json.dumps(config, ensure_ascii=True, allow_nan=False) + ',"snapshot")'
@@ -310,6 +370,10 @@ def build_account_identity_script(platform: str, profile: dict | None = None) ->
         # 2026-11-18 快语身份：同源 login/user/info/get（同步 XHR + 缓存，
         # 见 _KS_ACCOUNT_IDENTITY_SCRIPT 注释）。
         return _KS_ACCOUNT_IDENTITY_SCRIPT
+    if platform == "weixin_store":
+        # 2026-11-18 微信小店身份：__INITIAL_STATE__（acctInfo.appId +
+        # kfInfo.openid，同步可读，见 _WX_ACCOUNT_IDENTITY_SCRIPT 注释）。
+        return _WX_ACCOUNT_IDENTITY_SCRIPT
     selected = DEFAULT_PROFILES.get(platform) if profile is None else profile
     verified, _ = validate_profile(selected)
     if platform == "douyin" and verified and verified.get("reader") == "douyin_native_mst_v1":
@@ -446,7 +510,7 @@ def build_send_script(platform: str, expected_snapshot: dict, text: str,
     # Generic selector profiles predate it and must retain their own contract.
     selected = DEFAULT_PROFILES.get(platform) if profile is None else profile
     verified, _ = validate_profile(selected)
-    if (platform in {"pinduoduo", "kuaishou"}
+    if (platform in {"pinduoduo", "kuaishou", "weixin_store"}
             and verified and verified.get("reader") == "pdd_native_delivery"
             and expected["account_identity_verified"] is not True):
         return _blocked_script("EXPECTED_SNAPSHOT_OR_TEXT_INVALID")

@@ -425,8 +425,8 @@ class AddShopSidebarTests(unittest.TestCase):
             self.assertTrue(buttons[2].isEnabled())
             self.assertTrue(buttons[6].isEnabled())
             badges = [row.findChild(QLabel) for row in rows]
-            # index3 视频号 = weixin_store（微信小店），同在接入中集合；
-            # kuaishou 快语已于 2026-11-18 完成接入（已配置，无角标）。
+            # 2026-11-18 微信小店（视频号）由接入中转为已配置：两者均无
+            # 角标，badge 列表不变；接入中集合剩小红书。
             self.assertEqual([badge.text() if badge else None for badge in badges],
                              [None, None, None, None, "待开发", "待开发",
                               None, "待开发", "待开发"])
@@ -584,11 +584,13 @@ class AddShopSidebarTests(unittest.TestCase):
     def test_platform_rows_fill_width_with_full_names(self):
         # 2026-11-18 对齐参考设计：按钮全宽左对齐显示完整平台名（不再
         # 240px 居中窄卡——那会把名字截成"抖..鸽"），行距保持 12px。
+        # 面板宽度是响应式的（_update_shops_pane_width：窗口 >=1200 时
+        # 280、>=980 时 236、否则 220），因此按面板实际宽度断言填充。
         self.ui._show_add_shop_sidebar()
         self.app.processEvents()
         button = self.platform_button('抖音飞鸽')
         content = self.ui.add_shop_sidebar_scroll.widget()
-        self.assertGreater(button.width(), 240)
+        self.assertGreater(button.width(), self.ui.add_shop_sidebar.width() - 44)
         self.assertLessEqual(button.width(), content.rect().width())
         next_button = self.platform_button('拼多多')
         # geometry 各自相对 row 容器——统一映射到内容区坐标比较行距。

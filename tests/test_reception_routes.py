@@ -48,8 +48,8 @@ class ReceptionRouteTests(unittest.TestCase):
 
     def test_chat_url_does_not_claim_authenticated_or_ready(self):
         for platform in PLATFORMS:
-            if platform in ("taobao", "tmall", "kuaishou"):
-                continue  # 千牛/快手入口是工作台（管理页），见各自特例用例
+            if platform in ("taobao", "tmall", "kuaishou", "weixin_store"):
+                continue  # 千牛/快手/微信小店入口是工作台（管理页），见各自特例用例
             session = self.session(platform)
             self.assertEqual(reception_page_kind(session, session["entry_url"]), "chat_url")
             self.assertIn("待核验", reception_page_message(session, session["entry_url"]))
@@ -65,6 +65,18 @@ class ReceptionRouteTests(unittest.TestCase):
             reception_page_kind(session, "https://s.kwaixiaodian.com/zone/home"), "merchant")
         self.assertEqual(
             reception_page_kind(session, "https://im.kwaixiaodian.com/pc"), "chat_url")
+        self.assertIn("尚未确认", reception_page_message(session, session["entry_url"]))
+
+    def test_weixin_store_backend_and_kf_chat_split(self):
+        """微信小店（2026-11-18 实测）：入口 /shop 是后台壳，客服聊天页
+        在同域 /shop/kf 子页（session-item/textarea#input-textarea）。"""
+        session = self.session("weixin_store")
+        self.assertEqual(
+            reception_page_kind(session, session["entry_url"]), "other")
+        self.assertEqual(
+            reception_page_kind(session, "https://store.weixin.qq.com/shop/home"), "merchant")
+        self.assertEqual(
+            reception_page_kind(session, "https://store.weixin.qq.com/shop/kf"), "chat_url")
         self.assertIn("尚未确认", reception_page_message(session, session["entry_url"]))
 
     def test_qianniu_workbench_is_the_entry_and_chat_is_the_single_buyer_page(self):

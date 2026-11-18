@@ -22,7 +22,8 @@ _CHAT = {
     # 实际聊天工作台 = 快语 im.kwaixiaodian.com/pc（独立页面，从后台
     # zone-origin/kf 外壳跳转/内嵌）。
     "kuaishou": ("im.kwaixiaodian.com", "/pc"),
-    "weixin_store": ("store.weixin.qq.com", "/shop"),
+    # 2026-11-18 微信小店实测：/shop 是后台壳，客服聊天页在 /shop/kf。
+    "weixin_store": ("store.weixin.qq.com", "/shop/kf"),
     "youzan": ("www.youzan.com", "/"),
 }
 _MERCHANT = {
@@ -31,6 +32,8 @@ _MERCHANT = {
     # 快手商家后台（登录后先落在 s.kwaixiaidian.com/zone/home，由外壳页
     # 进入快语聊天）。
     "kuaishou": {("s.kwaixiaodian.com", "/zone/home"), ("s.kwaixiaodian.com", "/zone-origin/kf")},
+    # 微信小店后台首页（登录后落在 /shop/home，由后台进入 /shop/kf 客服）。
+    "weixin_store": {("store.weixin.qq.com", "/shop/home")},
 }
 
 
