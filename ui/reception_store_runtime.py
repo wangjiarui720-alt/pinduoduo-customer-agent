@@ -131,6 +131,7 @@ class _Run:
     expired_focus: object = None
     cleanup_ok: bool = True
     last_focus_rejection: str | None = None
+    controller_pause_signal: str | None = None
     last_recheck_failure: str | None = None
     # 聚焦连续失败退避：常见失败源是人工在输入框留有草稿（"Do not disturb
     # a human editor" 是设计意图，让位必须继续），但无退避时每 5 秒窗口
@@ -295,14 +296,25 @@ class StoreReceptionRuntime(QObject):
             self._starting.discard(sid)
 
     def _enable_once(self, sid):
+        # 2026-11-18 启用失败观测：每个失败出口落日志（此前 OFF/BLOCKED 只
+        # 有 reason 码，无法区分卡在 guard/capture/scheduler/controller）。
+        def _log(reason, phase):
+            try:
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[store_runtime] enable sid={} phase={} reason={}", sid[:12], phase, reason)
+            except Exception:
+                pass
         previous = self._runs.get(sid)
         if previous is not None and previous.enabled:
             return self.metadata(sid)
         reason = store_enable_guard_reason(self.host, self.controller.core, sid)
         if reason:
+            _log(reason, "BLOCKED")
             return {"enabled": False, "phase": "BLOCKED", "reason": reason,
                     "ready": False, "can_send": False}
         if previous is None and len(self._runs) >= self.max_sessions:
+            _log("SESSION_LIMIT", "OFF")
             return {"enabled": False, "phase": "OFF", "reason": "SESSION_LIMIT", "ready": False, "can_send": False}
         try:
             # Capability/account/held-page checks precede even lifecycle bind.
@@ -316,20 +328,24 @@ class StoreReceptionRuntime(QObject):
                            CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT}
                 if (scope.platform != "douyin" or held[-2] not in allowed
                         or held[-1] != "nonreplaying_registration_cut"):
+                    _log("PILOT_SOURCE_UNVERIFIED", "BLOCKED")
                     return {"enabled": False, "phase": "BLOCKED", "reason": "PILOT_SOURCE_UNVERIFIED",
                             "ready": False, "can_send": False}
-        except Exception:
+        except Exception as error:
+            _log("SOURCE_OR_SCOPE_UNVERIFIED: " + type(error).__name__ + " " + str(error)[:90], "OFF")
             return {"enabled": False, "phase": "OFF", "reason": "SOURCE_OR_SCOPE_UNVERIFIED", "ready": False, "can_send": False}
         run = _Run(sid, scope, generation, object(), held)
         self._runs[sid] = run
         outcome = self.scheduler.arm(scope, generation)
         if outcome.status != "BASELINE_PENDING":
             reason = "SHOP_LIMIT" if outcome.status == "REJECTED" and outcome.reason == "SHOP_LIMIT" else "SCHEDULER_NOT_ARMABLE"
+            _log(reason + ":" + str(outcome.status), "PAUSED")
             self._pause(run, reason)
             return self.metadata(sid)
         try:
             self.controller.set_enabled(sid, True)
             if not self._recheck(run):
+                _log("RECHECK_FAILED", self.metadata(sid).get("phase", ""))
                 return self.metadata(sid)
             # A source may emit events or enter a nested Qt loop from start().
             # Arm focus first, but tick must not dispatch until this exact
@@ -505,6 +521,9 @@ class StoreReceptionRuntime(QObject):
     def _controller_status(self, sid, kind, _text):
         run = self._runs.get(sid)
         if run is not None and self._current(run) and kind in {"PAUSED", "ERROR", "UNAVAILABLE"}:
+            store_trace("_pause_trace.log", f"CONTROLLER_STATUS sid={sid[:8]} kind={kind}")
+            if run.enabled:
+                run.controller_pause_signal = kind
             self._pause(run, "CONTROLLER_PAUSED")
 
     def _focused(self, run, request, proof):
@@ -694,7 +713,8 @@ class StoreReceptionRuntime(QObject):
                 "source_started": run.source_started, "focus_pending": run.focus is not None,
                 "queued": state["queued"], "in_flight": state["in_flight"],
                 "cleanup_ok": run.cleanup_ok, "can_send": False, "last_focus_rejection": rejection,
-                "last_recheck_failure": run.last_recheck_failure}
+                "last_recheck_failure": run.last_recheck_failure,
+                "controller_pause_signal": run.controller_pause_signal if run.reason == "CONTROLLER_PAUSED" else None}
         if run.held[-2] == SDK_DELIVERY_CONTRACT:
             result.update(delivery_contract=SDK_DELIVERY_CONTRACT, delivery_origin="sdk_message_receive",
                 history_semantics="not_cache_pull_upsert", freshness_semantics="callback_after_registration",
