@@ -167,8 +167,16 @@ class DouyinFleetAdapter:
             if pilot:
                 active = getattr(core, "pilot_active", None)
                 if not callable(active) or active(sid) is not True:
+                    # 2026-11-18 拒绝原因落日志（回弹排查）。
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning("[fleet] enable rejected sid={} pilot_permission_revoked", sid[:12])
                     raise RuntimeError("pilot_permission_revoked")
-            if store_enable_guard_reason(self.host, core, sid):
+            guard_reason = store_enable_guard_reason(self.host, core, sid)
+            if guard_reason:
+                # 2026-11-18 拒绝原因落日志（回弹排查）。
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[fleet] enable rejected sid={} guard={}", sid[:12], guard_reason)
                 raise RuntimeError("store_guard_not_clear")
         if not pilot:
             try:
@@ -1764,6 +1772,24 @@ class ReceptionFleetCoordinator(QObject):
     def _publish(self):
         state = self.metadata()
         if state != self._last:
+            # 2026-11-18 fleet 观测补齐：状态变化时落日志（此前 fleet 完全
+            # 无日志，被拒原因只能靠 UI tooltip 逐字排查）。
+            try:
+                from utils.logger_loguru import get_logger
+                log = get_logger(__name__)
+                previous = (self._last or {}).get("stores", {})
+                for sid, now in (state.get("stores") or {}).items():
+                    before = previous.get(sid) or {}
+                    keys = ("phase", "reason", "preflight_phase", "preflight_reason",
+                            "recovery_phase", "recovery_reason", "enabled", "ready",
+                            "reconnecting", "stop_unverified", "dispatch_pending")
+                    diff = {k: (before.get(k), now.get(k)) for k in keys
+                            if before.get(k) != now.get(k)}
+                    if diff:
+                        log.info("[fleet] store={} platform={} {}",
+                                 sid[:12], now.get("platform"), json.dumps(diff, ensure_ascii=False, default=str))
+            except Exception:
+                pass
             self._last = state
             self.changed.emit(state)
         return state
