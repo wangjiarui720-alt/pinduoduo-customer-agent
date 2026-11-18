@@ -22,6 +22,8 @@
     "use strict";
     var w = window;
     var PLATFORM = "kuaishou";
+    var SOURCE_ID = "pdd_native_delivery";
+    var DELIVERY_CONTRACT = "owned_store_pdd_native_delivery_v1";
     var BRAND = "__vutide_ks_native_ingress_v1__";
     var MESSAGE_WRAPPER_SELECTOR = "[class*=lrWrapper]";
     var MAX_PENDING = 128;
@@ -223,9 +225,27 @@
     }
 
     function result(status, detail) {
-        var payload = detail || {};
-        payload.status = status;
-        payload.platform = PLATFORM;
+        // 2026-11-18 对齐 pdd 契约：完整 _HEADER 键集合（此前缺 events 等
+        // 字段，投影 Array.isArray(undefined) 直接 return null → preflight
+        // 永失败，快语端到端一直卡在 LOGIN_AND_SOURCE_CHECK）。
+        var payload = {
+            schema_version: 1, platform: PLATFORM, source: SOURCE_ID,
+            delivery_contract: DELIVERY_CONTRACT, private_payload: true, readonly: true,
+            text_exported: false, can_send: false, action: action, status: status,
+            owner_token: str(cfg && cfg.ownerToken),
+            document_epoch: str((cfg && cfg.documentEpoch) || epoch()),
+            account_verified: false, source_verified: false, document_matches: false,
+            active: false, subscription_installed: false, handle_verified: false,
+            unsubscribe_called: false, cleanup_verified: false, start_acknowledged: false,
+            loaded_id_exclusion_verified: false, loaded_id_count: 0, registration_cut: 0,
+            last_sequence: 0, pending_count: 0, events: [], diagnostics: [],
+            cleanup_reason: "none"
+        };
+        if (detail) {
+            for (var k in detail) {
+                if (Object.prototype.hasOwnProperty.call(detail, k)) { payload[k] = detail[k]; }
+            }
+        }
         return payload;
     }
 

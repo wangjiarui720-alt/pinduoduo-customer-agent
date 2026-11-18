@@ -295,6 +295,34 @@ class OwnedNativeStoreSource:
                     or browser.session.get("platform") != record.get("platform")
                     or self.host.page_states.get(sid, (None,))[0] != "ready"
                     or self.host.account_states.get(sid) != "verified"):
+                # 2026-11-18 微信小店预检卡点：第一道 owned 校验失败时逐项
+                # 落日志（时间节流），区分 platform/identity/browser/session/
+                # 页面态/账号态。
+                if type(record) is dict and record.get("platform") == "weixin_store":
+                    now = time.time()
+                    if now - getattr(self, "_owned_log_ts1", 0) >= 3.0:
+                        self._owned_log_ts1 = now
+                        from utils.logger_loguru import get_logger
+                        try:
+                            get_logger(__name__).warning(
+                                "[store_source] _owned1 sid={} rec={} sess_mismatch={} platform_in={} "
+                                "idver={} ids_ok={} browser={} disposed={} route={} "
+                                "bsess={} bsess_sid={} bsess_plat={} pagestate={} acct={}",
+                                sid[:12], type(record) is dict,
+                                (type(record) is dict and record.get("session_id") == sid),
+                                (type(record) is dict and record.get("platform") in self._platforms),
+                                (type(record) is dict and record.get("identity_verified") is True),
+                                (type(record) is dict and all(_identifier(record.get(k)) for k in ("shop_id", "user_id"))),
+                                browser is not None,
+                                (browser is not None and getattr(browser, "_disposed", False)),
+                                (getattr(browser, "current_route_kind", None) if browser is not None else None),
+                                (type(browser.session) is dict if browser is not None else False),
+                                (browser.session.get("session_id") if browser is not None and type(browser.session) is dict else None),
+                                (browser.session.get("platform") if browser is not None and type(browser.session) is dict else None),
+                                self.host.page_states.get(sid, (None,))[0],
+                                self.host.account_states.get(sid))
+                        except Exception:
+                            pass
                 return None
             page, profile = browser.view.page(), browser.profile
             url = browser.view.url().toString()
@@ -302,9 +330,31 @@ class OwnedNativeStoreSource:
             check = OwnedIngressScope(platform=record["platform"], session_id=sid, shop_id=record["shop_id"], operator_id=record["user_id"],
                 page_url=url, document_epoch="preflight", connection_epoch="local-listener",
                 session_exists=True, identity_verified=True, owned_page=True)
-            if (_scope_reason(check) or page is None or profile is None or page.profile() is not profile
+            scope_reason = _scope_reason(check)
+            try:
+                profile_path = Path(profile.persistentStoragePath()).resolve() if (profile is not None and profile.persistentStoragePath()) else None
+                record_path = Path(record["profile_dir"]).resolve() if record.get("profile_dir") else None
+                profile_matches = (profile_path is not None and record_path is not None and profile_path == record_path)
+            except Exception:
+                profile_path = record_path = None
+                profile_matches = False
+            if (scope_reason or page is None or profile is None or page.profile() is not profile
                     or type(epoch) is not int or epoch < 0 or not profile.persistentStoragePath()
-                    or Path(profile.persistentStoragePath()).resolve() != Path(record["profile_dir"]).resolve()):
+                    or not profile_matches):
+                # 2026-11-18 微信小店预检卡点观测：scope 路由白名单已扩展，
+                # 仍失败时把每个校验子项落日志（节流：仅 weixin_store）。
+                if record.get("platform") == "weixin_store" and time.time() - getattr(self, "_owned_log_ts", 0) >= 3.0:
+                    self._owned_log_ts = time.time()
+                    from utils.logger_loguru import get_logger
+                    try:
+                        get_logger(__name__).warning(
+                            "[store_source] _owned sid={} scope_reason={} page={} profile={} "
+                            "page_profile_match={} epoch={} profile_path={} record_path={} match={}",
+                            sid[:12], scope_reason, page is not None, profile is not None,
+                            (page is not None and profile is not None and page.profile() is profile),
+                            epoch, str(profile_path), str(record_path), profile_matches)
+                    except Exception:
+                        pass
                 return None
             return browser, page, profile, epoch, record["shop_id"], record["user_id"], url, record["platform"]
         except Exception:
@@ -582,9 +632,22 @@ class OwnedNativeStoreSource:
     def start(self, sid, run_token):
         self._assert_ui()
         ctx = self._contexts.get(sid)
-        if (self._disposed or sid in self._blocked or self._receive_result_unverified(sid)
-                or ctx is None or ctx.run is not None or sid in self._pending):
+        rejection = None
+        if self._disposed or sid in self._blocked:
+            rejection = "SOURCE_UNAVAILABLE"
+        elif self._receive_result_unverified(sid):
+            rejection = "RECEIVE_RESULT_UNVERIFIED"
+        elif ctx is None:
+            rejection = "SOURCE_CONTEXT_MISSING"
+        elif ctx.run is not None or sid in self._pending:
+            rejection = "SOURCE_START_BUSY"
+        state = self.states.get(sid)
+        if rejection is not None:
+            if state is not None:
+                state["start_rejection"] = rejection
             return False
+        if state is not None:
+            state.pop("start_rejection", None)
         try:
             scope, generation = self.current_scope(sid)
             ctx.run = _Run(run_token, scope, generation)
@@ -1335,9 +1398,24 @@ class OwnedNativeStoreSource:
                 break
             self._cursor = (ids.index(sid) + 1) % len(ids)
             if sid in self._blocked or sid in self._pending:
+                # 2026-11-18 微信小店预检卡点：跳过原因落日志（时间节流）。
+                if sid == "e146c139db2b4e969175288d2eb33a41":
+                    now = time.time()
+                    if now - getattr(self, "_pf_log_ts", 0) >= 3.0:
+                        self._pf_log_ts = now
+                        from utils.logger_loguru import get_logger
+                        try:
+                            get_logger(__name__).warning(
+                                "[store_source] preflight_skip sid={} blocked={} pending={} ctx_exists={}",
+                                sid[:12], sid in self._blocked, sid in self._pending,
+                                sid in self._contexts)
+                        except Exception:
+                            pass
                 continue
             owned = self._owned(sid)
             if owned is None:
+                # 2026-11-18 微信小店预检卡点：_owned None 原因已在 _owned1
+                # 日志覆盖，此处仅计数。
                 continue
             ctx = self._contexts.get(sid)
             if ctx is None:
