@@ -109,9 +109,15 @@ def _identifier(value):
 # The scope's platform selects the exact owned chat route that a live page
 # must match. Douyin keeps its historical route; pinduoduo rides the embedded
 # merchant chat page. Unknown platforms never pass.
+# 2026-11-18 快语/微信小店接入：scope 路由白名单扩展（此前仅 douyin/
+# pinduoduo，导致 OwnedNativeStoreSource._owned 的 _scope_reason 对新平台
+# 返回 SCOPE_PLATFORM_UNVERIFIED，preflight 永不执行、_capable 恒 False、
+# 预检 ready=False 永卡 LOGIN_AND_SOURCE_CHECK）。
 _SCOPE_ROUTES = {
     "douyin": ("im.jinritemai.com", "/pc_seller_v2/main/workspace"),
     "pinduoduo": ("mms.pinduoduo.com", "/chat-merchant/index.html"),
+    "kuaishou": ("im.kwaixiaodian.com", "/pc"),
+    "weixin_store": ("store.weixin.qq.com", "/shop/kf"),
 }
 
 

@@ -130,15 +130,31 @@ class ReceptionFleet:
                     from utils.logger_loguru import get_logger
                     host = getattr(adapter, "host", None)
                     browser = host.browsers.get(sid) if host is not None else None
+                    # 2026-11-18 卡点细分：capability（controller 层）与
+                    # _capable（source 层）分别取值，区分 can_observe/can_send/
+                    # source capability 三个维度。
+                    capability = None
+                    capable = None
+                    try:
+                        capability = host.auto_controller.capability(sid)
+                    except Exception:
+                        capability = "ERR"
+                    try:
+                        capable = host.store_runtime._capable(sid)
+                    except Exception:
+                        capable = "ERR"
                     get_logger(__name__).info(
                         "[fleet] inspect sid={} platform={} ready_not_true "
-                        "view={} account_state={} page_state={} route={} runtime={}",
+                        "view={} account_state={} page_state={} route={} runtime={} "
+                        "capability={} _capable={}",
                         sid[:12], record.get("platform"),
                         json.dumps(view, ensure_ascii=False, default=str)[:260],
                         (host.account_states.get(sid) if host is not None else None),
                         (host.page_states.get(sid, None) if host is not None else None),
                         (getattr(browser, "current_route_kind", None) if browser is not None else None),
-                        (host.store_runtime is not None if host is not None else None))
+                        (host.store_runtime is not None if host is not None else None),
+                        json.dumps(capability, ensure_ascii=False, default=str)[:160],
+                        capable)
                 except Exception:
                     pass
             if (not isinstance(view, Mapping) or view.get("identity_verified") is not True
