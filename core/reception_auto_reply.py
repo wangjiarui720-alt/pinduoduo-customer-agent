@@ -213,7 +213,10 @@ def _load_timing(platform, shop_id):
 
 
 def _store_key(platform, shop_id):
-    if platform not in {"douyin", "pinduoduo"} or not _target_id(shop_id):
+    # 2026-11-18 快语/微信小店接入：台账 store_key 平台白名单扩展（此前
+    # 仅 douyin/pinduoduo，新平台店铺触发 store_enable_guard 时抛
+    # ValueError 被吞成 STORE_GUARD_UNAVAILABLE，AI 开关回弹）。
+    if platform not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"} or not _target_id(shop_id):
         raise ValueError("store_guard_identity_invalid")
     return hashlib.sha256(json.dumps((platform, shop_id), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
