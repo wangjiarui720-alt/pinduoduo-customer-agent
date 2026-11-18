@@ -4032,12 +4032,17 @@ class NativeReceptionUI(QFrame):
         source_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         source_view.setMinimumHeight(64)
         layout.addWidget(source_view, 2)
-        reply_label = QLabel("回复草稿（不代表已发送或送达）")
+        reply_title = "回复草稿"
+        for label in ("未答超时兜底候选", "通用兜底候选"):
+            if isinstance(summary, str) and summary.startswith(label + "，发送结果以平台回执为准。"):
+                reply_title += " · " + label
+                break
+        reply_label = QLabel(reply_title + "（不代表已发送或送达）")
         reply_label.setWordWrap(True)
         layout.addWidget(reply_label)
         reply_view = QPlainTextEdit(reply)
         reply_view.setObjectName("autoCandidateReply")
-        reply_view.setAccessibleName("回复草稿")
+        reply_view.setAccessibleName(reply_title)
         reply_view.setReadOnly(True)
         reply_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         reply_view.setMinimumHeight(84)
@@ -4062,7 +4067,7 @@ class NativeReceptionUI(QFrame):
         copy_reply = QPushButton("复制草稿，由我核对发送")
         copy_reply.setObjectName("autoCandidateCopyReply")
         actions.addWidget(copy_reply, 1)
-        copy_summary = QPushButton("复制 JVE 建议")
+        copy_summary = QPushButton("复制草稿说明")
         copy_summary.setObjectName("autoCandidateCopySummary")
         copy_summary.setEnabled(bool(summary))
         actions.addWidget(copy_summary)
@@ -10876,6 +10881,15 @@ class _HumanInterventionPopup(QFrame):
         self._scroll.keyboardActivated.connect(self._activate_item)
         outer.addWidget(self._scroll)
         self.hide()
+        # 2026-11-18 用户需求：提示条支持鼠标长按拖拽移动（在标题行按住
+        # 拖动即可）。拖拽产生的偏移记入 _manual_offset，reposition（跟随
+        # 父窗口）时保持该相对偏移，父窗口移动后浮层仍贴在用户放的位置。
+        self._drag_offset = None
+        self._manual_offset = QPoint(0, 0)
+        self._last_anchor_pos = None
+        self._drag_header = header
+        header.installEventFilter(self)
+        header.setCursor(Qt.CursorShape.SizeAllCursor)
         if parent is not None:
             parent.installEventFilter(self)
         self._bind_anchor()
@@ -11036,6 +11050,27 @@ class _HumanInterventionPopup(QFrame):
         self._scroll.setVisible(self._expanded and bool(self._rows or self._unknown_stores))
         self.reposition()
 
+    def eventFilter(self, watched, event):
+        # 2026-11-18 标题行长按拖拽移动：按下记录抓取点，移动即重定位
+        # 窗口；松开后由 reposition 记录相对锚点偏移。
+        if watched is getattr(self, "_drag_header", None):
+            if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                return True
+            if (event.type() == QEvent.Type.MouseMove and self._drag_offset is not None
+                    and event.buttons() & Qt.MouseButton.LeftButton):
+                new_pos = event.globalPosition().toPoint() - self._drag_offset
+                self.move(new_pos)
+                # 2026-11-18 拖拽即同步相对锚点偏移（reposition 记录的
+                # _last_anchor_pos），松开后的自动重定位保持用户摆放。
+                if self._last_anchor_pos is not None:
+                    self._manual_offset = new_pos - self._last_anchor_pos
+                return True
+            if event.type() == QEvent.Type.MouseButtonRelease and self._drag_offset is not None:
+                self._drag_offset = None
+                return True
+        return super().eventFilter(watched, event)
+
     def reposition(self):
         parent = self.parentWidget()
         if parent is None:
@@ -11053,7 +11088,19 @@ class _HumanInterventionPopup(QFrame):
         y = geo.bottom() - self.height() - margin
         x = min(max(available_geo.left(), x), max(available_geo.left(), available_geo.right() - self.width() + 1))
         y = min(max(available_geo.top(), y), max(available_geo.top(), available_geo.bottom() - self.height() + 1))
+        # 2026-11-18 拖拽偏移：用户手动挪过的相对位置在自动重定位时保留
+        # （跟随父窗口变化），并夹回屏幕可见范围。
+        x += self._manual_offset.x()
+        y += self._manual_offset.y()
+        anchor_x = min(max(available_geo.left(), geo.right() - self.width() - margin),
+                       max(available_geo.left(), available_geo.right() - self.width() + 1))
+        anchor_y = min(max(available_geo.top(), geo.bottom() - self.height() - margin),
+                       max(available_geo.top(), available_geo.bottom() - self.height() + 1))
+        x = min(max(available_geo.left(), x), max(available_geo.left(), available_geo.right() - self.width() + 1))
+        y = min(max(available_geo.top(), y), max(available_geo.top(), available_geo.bottom() - self.height() + 1))
+        self._last_anchor_pos = QPoint(anchor_x, anchor_y)
         self.move(x, y)
+        self._manual_offset = QPoint(x - anchor_x, y - anchor_y)
 
 
 class _ShopCard(QWidget):
