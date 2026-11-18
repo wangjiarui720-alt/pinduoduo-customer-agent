@@ -33,10 +33,14 @@ class CompositeStoreReceptionSource(QObject):
 
     def _pick(self, sid):
         record = self.host.registry.get(sid)
-        # Both supported platforms ride the embedded-page native reader.
-        # Douyin's CDP Network cannot read Feige WS frames, so it subscribes
-        # to the page's own _message$ Subject instead of the dual transport.
-        if isinstance(record, dict) and record.get("platform") in ("pinduoduo", "douyin"):
+        # Embedded-page native reader platforms. Douyin's CDP Network cannot
+        # read Feige WS frames, so it subscribes to the page's own _message$
+        # Subject instead of the dual transport.
+        # 2026-11-18 快语/微信小店接入：内嵌页契约平台加入 native 路由
+        # （此前仅 pinduoduo/douyin，新平台落到 CDP dual fallback，能力
+        # 不匹配导致预检 ready=False 永远卡在 LOGIN_AND_SOURCE_CHECK）。
+        if isinstance(record, dict) and record.get("platform") in (
+                "pinduoduo", "douyin", "kuaishou", "weixin_store"):
             return self.native
         # Any unclassified record stays on the dual transport path.
         return self.dual
