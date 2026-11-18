@@ -35,6 +35,9 @@ IDENTITY_FIELDS = ("shop_id", "operator_id", "customer_id", "conversation_id")
 PLATFORM_ROUTES = {
     "pinduoduo": {"host": "mms.pinduoduo.com", "path": "/chat-merchant/index.html"},
     "douyin": {"host": "im.jinritemai.com", "path": "/pc_seller_v2/main/workspace"},
+    # 2026-11-18 快手（快语客服工作台）：聊天页独立于 s.kwaixiaodian.com
+    # 商家后台（后者仅外壳/管理页），实际收发在 im.kwaixiaodian.com/pc。
+    "kuaishou": {"host": "im.kwaixiaodian.com", "path": "/pc"},
 }
 DEFAULT_PROFILES = {
     "pinduoduo": {"verified": True, "read_only": False, "reader": "pdd_native_delivery",
@@ -44,6 +47,19 @@ DEFAULT_PROFILES = {
     "douyin": {"verified": True, "read_only": True, "reader": "douyin_native_mst_v1",
         "revision": "douyin-native-mst-20261023-v4-self-scroll",
         "evidence": "temp/onedesk-rea/live-schema/douyin-deep.json, douyin-live-account-acceptance.json; temp/onedesk-rea/fiber-current-diagnosis/observation.json; temp/onedesk-rea/reception-semantics-live-20261022/owned-scroll-geometry-v32-result.json and owned-reader-position-v33-result.json; independent account identity and committed current-root/MST sources; native message list itself is a verified scroll viewport; geometry, official model tail and render-pending guards remain independent; default remains read-only (production_profile upgrades to send-capable only after live identity_verified=True)"},
+    # 2026-11-18 快手快语：与 pinduoduo 同款 send-type profile（内嵌页
+    # 单段发送）。DOM 实测证据（temp/_ks_deep.py/_ks_dir.py/_ks_ids.py，
+    # 2026-11-18 CDP 实测 im.kwaixiaodian.com/pc）：消息根 div id=
+    # "0_<buyerUid>_<sellerUid>_<seq>" 且 lrWrapper 携带 __isMine/__notMe
+    # 方向类；正文在 [class*=messageFromText]；会话卡 SessionBaseCard-
+    # Static（头像 URL 内嵌买家 uid）；composer .ql-editor（Quill）+
+    # button.ant-btn-primary"发送"；身份接口 /gateway/business/cs/
+    # solution/login/user/info/get 返回 {userId,shopId,shopName,role}
+    # （实测 shopId=4610051369）。单段发送含 baseline 漂移守卫。
+    "kuaishou": {"verified": True, "read_only": False, "reader": "pdd_native_delivery",
+        "allow_send": True, "send_protocol": "single",
+        "revision": "kuaishou-native-20261118-v1-embedded-page",
+        "evidence": "Embedded im.kwaixiaodian.com/pc (快语客服工作台) page DOM measured live (temp/_ks_*.py): account identity from same-origin /gateway/business/cs/solution/login/user/info/get (userId/shopId); message roots div[id='0_<buyer>_<seller>_<seq>'] with direction classes __isMine/__notMe; composer .ql-editor + button.ant-btn-primary; send-type profile, page-internal delivery only."},
 }
 _SOURCE = Path(__file__).with_suffix(".js")
 
@@ -65,6 +81,54 @@ _PDD_ACCOUNT_IDENTITY_SCRIPT = (
     "operator_id:{kind:'window_descriptor',path:['uid'],"
     "global_key:'uid',evidence:'live window.uid operator id'}},"
     "account_state:{login_expired:false,network_error:false},account_diagnostics:[]};"
+    "})()"
+)
+
+# 2026-11-18 快语身份：快语页面无身份 window 全局（实测 temp/_ks_identity.py
+# cookie/localStorage/DOM 均无显式 shopId），同源接口
+# /gateway/business/cs/solution/login/user/info/get 返回 {userId,shopId,
+# shopName,role}。该接口是异步 fetch——身份表达式必须同步返回，因此走
+# 同步 XHR（QtWebEngine 主线程 evaluate 可用，仅首次调用阻塞一次；结果
+# 缓存 window.__vutide_ks_identity__ 供后续同步读取）。
+_KS_ACCOUNT_IDENTITY_SCRIPT = (
+    "(()=>{"
+    "const w=(typeof window!=='undefined'&&window)?window:{};"
+    "const TTL=600000,now=Date.now();"
+    "const cached=w.__vutide_ks_identity__;"
+    "if(cached&&cached.userId&&cached.shopId&&cached.checkedAt&&(now-cached.checkedAt)<=TTL){"
+    "return{schema_version:1,platform:'kuaishou',account_identity_verified:true,"
+    "identity:{shop_id:String(cached.shopId),operator_id:String(cached.userId)},"
+    "identity_sources:{shop_id:{kind:'window_descriptor',path:['__vutide_ks_identity__'],"
+    "global_key:'__vutide_ks_identity__',evidence:'cached kuaishou login user info'},"
+    "operator_id:{kind:'window_descriptor',path:['__vutide_ks_identity__'],"
+    "global_key:'__vutide_ks_identity__',evidence:'cached kuaishou login user info'}},"
+    "account_state:{login_expired:false,network_error:false},account_diagnostics:[]};}"
+    "try{"
+    "const xhr=new XMLHttpRequest();"
+    "xhr.open('GET','/gateway/business/cs/solution/login/user/info/get',false);"
+    "xhr.withCredentials=true;xhr.send(null);"
+    "if(xhr.status!==200){return{schema_version:1,platform:'kuaishou',"
+    "account_identity_verified:false,identity:{},identity_sources:{},"
+    "account_state:{login_expired:false,network_error:true},"
+    "account_diagnostics:['KS_IDENTITY_HTTP_'+xhr.status]};}"
+    "const payload=JSON.parse(xhr.responseText);"
+    "const data=payload&&payload.data;"
+    "if(!data||!data.userId||!data.shopId){return{schema_version:1,platform:'kuaishou',"
+    "account_identity_verified:false,identity:{},identity_sources:{},"
+    "account_state:{login_expired:true,network_error:false},"
+    "account_diagnostics:['KS_IDENTITY_PAYLOAD_INVALID']};}"
+    "data.checkedAt=now;w.__vutide_ks_identity__=data;"
+    "return{schema_version:1,platform:'kuaishou',account_identity_verified:true,"
+    "identity:{shop_id:String(data.shopId),operator_id:String(data.userId)},"
+    "identity_sources:{shop_id:{kind:'window_descriptor',path:['__vutide_ks_identity__'],"
+    "global_key:'__vutide_ks_identity__',evidence:'live kuaishou login user info'},"
+    "operator_id:{kind:'window_descriptor',path:['__vutide_ks_identity__'],"
+    "global_key:'__vutide_ks_identity__',evidence:'live kuaishou login user info'}},"
+    "account_state:{login_expired:false,network_error:false},account_diagnostics:[]};"
+    "}catch(err){"
+    "return{schema_version:1,platform:'kuaishou',account_identity_verified:false,"
+    "identity:{},identity_sources:{},account_state:{login_expired:false,network_error:true},"
+    "account_diagnostics:['KS_IDENTITY_REQUEST_FAILED']};}"
     "})()"
 )
 
@@ -189,6 +253,10 @@ def _script(platform: str, profile: dict | None, mode: str, expected=None, text=
     readers = {"douyin_mobx_backing_schema_v1": "reception_douyin_probe.js",
                "douyin_native_mst_v1": "reception_douyin_reader.js",
                "pdd_native_delivery": "reception_pinduoduo_snapshot.js"}
+    # 2026-11-18 快语复用 pdd_native_delivery 契约名，但 snapshot 实现是
+    # 快语自己的文件（Quill 编辑器/快语 DOM）。
+    if platform == "kuaishou" and verified and verified.get("reader") == "pdd_native_delivery":
+        readers = dict(readers, pdd_native_delivery="reception_kuaishou_snapshot.js")
     source = (_SOURCE.with_name(readers[verified["reader"]]) if verified and verified.get("reader") in readers else _SOURCE)
     if mode == "snapshot" and platform == "douyin" and verified and "sdk_target" in verified:
         return "(" + _target_reader_source() + ")(" + json.dumps(config, ensure_ascii=True, allow_nan=False) + ',"snapshot")'
@@ -238,6 +306,10 @@ def build_account_identity_script(platform: str, profile: dict | None = None) ->
         # The embedded merchant page itself is the identity source: read the
         # live window globals directly instead of returning an unverified stub.
         return _PDD_ACCOUNT_IDENTITY_SCRIPT
+    if platform == "kuaishou":
+        # 2026-11-18 快语身份：同源 login/user/info/get（同步 XHR + 缓存，
+        # 见 _KS_ACCOUNT_IDENTITY_SCRIPT 注释）。
+        return _KS_ACCOUNT_IDENTITY_SCRIPT
     selected = DEFAULT_PROFILES.get(platform) if profile is None else profile
     verified, _ = validate_profile(selected)
     if platform == "douyin" and verified and verified.get("reader") == "douyin_native_mst_v1":
@@ -374,7 +446,8 @@ def build_send_script(platform: str, expected_snapshot: dict, text: str,
     # Generic selector profiles predate it and must retain their own contract.
     selected = DEFAULT_PROFILES.get(platform) if profile is None else profile
     verified, _ = validate_profile(selected)
-    if (platform == "pinduoduo" and verified and verified.get("reader") == "pdd_native_delivery"
+    if (platform in {"pinduoduo", "kuaishou"}
+            and verified and verified.get("reader") == "pdd_native_delivery"
             and expected["account_identity_verified"] is not True):
         return _blocked_script("EXPECTED_SNAPSHOT_OR_TEXT_INVALID")
     if not expected["replyable"] or not isinstance(text, str) or not text.strip() or len(text) > 2000 or "\x00" in text:

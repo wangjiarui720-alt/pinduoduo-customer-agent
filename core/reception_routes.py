@@ -18,13 +18,19 @@ _CHAT = {
     "xiaohongshu": ("ark.xiaohongshu.com", "/app-im"),
     "weidian": ("d.weidian.com", "/"),
     # 快手小店客服系统网页版、微信小店（视频号）后台、有赞商家后台
-    "kuaishou": ("s.kwaixiaodian.com", "/"),
+    # 2026-11-18 快手实测：s.kwaixiaidian.com 是商家后台（无聊天 DOM），
+    # 实际聊天工作台 = 快语 im.kwaixiaodian.com/pc（独立页面，从后台
+    # zone-origin/kf 外壳跳转/内嵌）。
+    "kuaishou": ("im.kwaixiaodian.com", "/pc"),
     "weixin_store": ("store.weixin.qq.com", "/shop"),
     "youzan": ("www.youzan.com", "/"),
 }
 _MERCHANT = {
     "pinduoduo": {("mms.pinduoduo.com", "/home"), ("mms.pinduoduo.com", "/home/index.html")},
     "douyin": {("fxg.jinritemai.com", "/ffa/mshop/homepage/index")},
+    # 快手商家后台（登录后先落在 s.kwaixiaidian.com/zone/home，由外壳页
+    # 进入快语聊天）。
+    "kuaishou": {("s.kwaixiaodian.com", "/zone/home"), ("s.kwaixiaodian.com", "/zone-origin/kf")},
 }
 
 

@@ -1,0 +1,314 @@
+/* reception_kuaishou_native_ingress.js
+ *
+ * Embedded-page ingress reader for the Kuaishou merchant chat page
+ * ("快语客服工作台", https://im.kwaixiaodian.com/pc). It mirrors the
+ * contract of reception_pinduoduo_native_ingress.js: an IIFE invoked as
+ * (action, cfg, readAccount) returning {status, detail} for actions
+ * "preflight" | "start" | "poll" | "stop". Emitted events carry only the
+ * five projection keys (shop_id, buyer_id, conversation_id, message_id,
+ * seq) — message text is never embedded in events; the host reads text
+ * through reception_kuaishou_snapshot.js against the still-selected
+ * conversation.
+ *
+ * Kuaishou DOM facts (observed 2026-11-18):
+ *   - message roots: div[id] with class kwaishop-cs-...lrWrapper; the id
+ *     is "0_<buyerUid>_<sellerUid>_<seq>"; direction class __isMine /
+ *     __notMe; body text under [class*=messageFromText].
+ *   - account identity: same-origin GET
+ *     /gateway/business/cs/solution/login/user/info/get ->
+ *     {data: {userId, shopId, shopName, role}}.
+ */
+(function (action, cfg, readAccount) {
+    "use strict";
+    var w = window;
+    var PLATFORM = "kuaishou";
+    var BRAND = "__vutide_ks_native_ingress_v1__";
+    var MESSAGE_ROOT_SELECTOR = "div[id][class*=lrWrapper][class*=kwaishop-cs]";
+    var MAX_PENDING = 128;
+    var POLL_LIMIT = 32;
+    var IDENTITY_TTL_MS = 600000;
+
+    var str = function (v) { return v === undefined || v === null ? "" : String(v); };
+    var decimalId = function (value) {
+        value = str(value).trim();
+        return /^\d{6,20}$/.test(value) ? value : "";
+    };
+
+    var routeOk = function () {
+        return location.protocol === "https:" && location.hostname === "im.kwaixiaodian.com"
+            && (!location.port || location.port === "443")
+            && (location.pathname === "/pc" || location.pathname.indexOf("/pc/") === 0
+                || location.pathname === "");
+    };
+    var epoch = function () { return String(performance.timeOrigin); };
+
+    // ---- account identity ------------------------------------------------
+    var identityCache = {data: null, checkedAt: 0, busy: false};
+    function fetchIdentity(done) {
+        var now = Date.now();
+        if (identityCache.data && now - identityCache.checkedAt <= IDENTITY_TTL_MS) {
+            done(identityCache.data);
+            return;
+        }
+        if (identityCache.busy) { done(null); return; }
+        if (typeof w.fetch !== "function") { done(null); return; }
+        identityCache.busy = true;
+        try {
+            w.fetch("/gateway/business/cs/solution/login/user/info/get",
+                    {credentials: "include"})
+                .then(function (response) { return response.json(); })
+                .then(function (payload) {
+                    identityCache.busy = false;
+                    identityCache.checkedAt = Date.now();
+                    var data = payload && payload.data && typeof payload.data === "object"
+                        ? payload.data : null;
+                    if (data && decimalId(data.userId) && decimalId(data.shopId)) {
+                        identityCache.data = data;
+                        try { w.__vutide_ks_identity__ = data; } catch (err) {}
+                        done(data);
+                    } else {
+                        done(null);
+                    }
+                })
+                .catch(function () {
+                    identityCache.busy = false;
+                    done(null);
+                });
+        } catch (err) {
+            identityCache.busy = false;
+            done(null);
+        }
+    }
+
+    function readAccount() {
+        // Synchronous check path: uses the cached identity when fresh enough.
+        var now = Date.now();
+        if (identityCache.data && now - identityCache.checkedAt <= IDENTITY_TTL_MS) {
+            return {ok: true, shop_id: str(identityCache.data.shopId),
+                    user_id: str(identityCache.data.userId)};
+        }
+        return {ok: false, shop_id: "", user_id: ""};
+    }
+
+    // ---- message parsing -------------------------------------------------
+    function parseRoot(root) {
+        var raw = str(root && root.id).trim();
+        var parts = raw.split("_");
+        if (parts.length !== 4) return null;
+        for (var i = 0; i < 4; i++) {
+            if (!/^\d{1,20}$/.test(parts[i])) return null;
+        }
+        return {raw: raw, kind: parts[0], left: parts[1], right: parts[2], seq: parts[3]};
+    }
+
+    function isInbound(root, selfUserId) {
+        var cls = (root.className || "").toString();
+        if (/__isMine/.test(cls)) return false;
+        if (/__notMe/.test(cls)) return true;
+        var ids = parseRoot(root);
+        if (ids && selfUserId) {
+            return ids.left === selfUserId || ids.right !== selfUserId;
+        }
+        return true;
+    }
+
+    function rootText(root) {
+        var nodes = root.querySelectorAll(
+            "[class*=messageFromText],[class*=msgText],[class*=messageText]");
+        var best = "";
+        for (var i = 0; i < nodes.length; i++) {
+            var value = (nodes[i].textContent || "").trim();
+            if (value && value.length >= best.length) best = value;
+        }
+        return best;
+    }
+
+    function buyerUidOf(ids, selfUserId) {
+        if (!ids) return "";
+        if (selfUserId && ids.left === selfUserId) return ids.right;
+        if (selfUserId && ids.right === selfUserId) return ids.left;
+        return ids.left;
+    }
+
+    // ---- state & observer -------------------------------------------------
+    function createState(token) {
+        return {token: token, epoch: epoch(), observer: null, disconnected: false,
+                seq: 0, pending: [], emitted: {}, diagnostics: []};
+    }
+    function state() { try { return w[BRAND] || null; } catch (err) { return null; } }
+    function owned(st) { return st && st.token === cfg.ownerToken; }
+
+    function diag(st, message) {
+        if (st && st.diagnostics.length < 80) {
+            st.diagnostics.push({t: Date.now(), m: str(message).slice(0, 120)});
+        }
+    }
+
+    function scan(st, baselineOnly) {
+        var account = readAccount();
+        if (!account.ok || !account.user_id) {
+            diag(st, "identity_unavailable");
+            return 0;
+        }
+        var roots = document.querySelectorAll(MESSAGE_ROOT_SELECTOR);
+        var added = 0;
+        for (var i = 0; i < roots.length; i++) {
+            var ids = parseRoot(roots[i]);
+            if (!ids) continue;
+            if (st.emitted[ids.raw]) continue;
+            var inbound = isInbound(roots[i], account.user_id);
+            var text = rootText(roots[i]);
+            if (!inbound || !text) {
+                // outbound 消息与不可读消息只登记（不产生事件）。
+                st.emitted[ids.raw] = true;
+                continue;
+            }
+            st.emitted[ids.raw] = true;
+            st.seq += 1;
+            added += 1;
+            if (baselineOnly) continue;
+            if (st.pending.length >= MAX_PENDING) { st.pending.shift(); }
+            st.pending.push({
+                shop_id: account.shop_id,
+                buyer_id: buyerUidOf(ids, account.user_id),
+                conversation_id: buyerUidOf(ids, account.user_id),
+                message_id: ids.raw,
+                seq: ids.seq
+            });
+        }
+        return added;
+    }
+
+    function installObserver(st) {
+        if (typeof w.MutationObserver !== "function") return null;
+        var observer = new w.MutationObserver(function () {
+            if (st.disconnected) return;
+            try { scan(st, false); } catch (err) { diag(st, "scan_error"); }
+        });
+        observer.observe(document.body, {childList: true, subtree: true,
+                                         characterData: true});
+        return observer;
+    }
+
+    function result(status, detail) {
+        var payload = detail || {};
+        payload.status = status;
+        payload.platform = PLATFORM;
+        return payload;
+    }
+
+    // ---- actions ----------------------------------------------------------
+    if (action === "preflight") {
+        var preDiagnostics = [];
+        var acc = readAccount();
+        var sourceOk = routeOk() && document.querySelectorAll(MESSAGE_ROOT_SELECTOR) !== null;
+        if (!routeOk()) preDiagnostics.push("INGRESS_ROUTE_UNVERIFIED");
+        var documentMatches = str(cfg.documentEpoch) === epoch();
+        if (!documentMatches) preDiagnostics.push("INGRESS_DOCUMENT_UNVERIFIED");
+        if (!acc.ok) preDiagnostics.push("INGRESS_ACCOUNT_UNVERIFIED");
+        return result(preDiagnostics.length ? "BLOCKED" : "READY", {
+            account_verified: acc.ok, source_verified: sourceOk,
+            document_matches: documentMatches, diagnostics: preDiagnostics,
+            registration_cut: null,
+            cleanup_reason: preDiagnostics.length ? "not_started" : "none"
+        });
+    }
+
+    if (action === "start") {
+        var existing = state();
+        if (existing && owned(existing) && existing.observer && !existing.disconnected) {
+            // 同 token 重复 start：复用现有订阅。
+        } else {
+            if (existing && existing.observer) {
+                try { existing.observer.disconnect(); } catch (err) {}
+                try { delete w[BRAND]; } catch (err) {}
+            }
+            existing = createState(cfg.ownerToken);
+        }
+        if (!routeOk()) {
+            return result("BLOCKED", {diagnostics: ["INGRESS_ROUTE_UNVERIFIED"],
+                                      cleanup_reason: "not_started"});
+        }
+        if (str(cfg.documentEpoch) !== epoch()) {
+            return result("BLOCKED", {diagnostics: ["INGRESS_DOCUMENT_UNVERIFIED"],
+                                      cleanup_reason: "not_started"});
+        }
+        if (!readAccount().ok) {
+            return result("BLOCKED", {diagnostics: ["INGRESS_ACCOUNT_UNVERIFIED"],
+                                      cleanup_reason: "not_started"});
+        }
+        w[BRAND] = existing;
+        existing.observer = installObserver(existing);
+        if (!existing.observer) {
+            try { delete w[BRAND]; } catch (err) {}
+            return result("BLOCKED", {diagnostics: ["INGRESS_SUBSCRIBE_FAILED"],
+                                      cleanup_reason: "install_failed"});
+        }
+        existing.disconnected = false;
+        existing.pending = [];
+        scan(existing, true); // baseline：登记存量，不产生事件
+        existing.seq = 0;
+        existing.pending = [];
+        return result("STARTED", {
+            account_verified: true, source_verified: true, document_matches: true,
+            active: true, subscription_installed: true, handle_verified: true,
+            start_acknowledged: true, loaded_id_exclusion_verified: true,
+            loaded_id_count: 0, registration_cut: 0,
+            last_sequence: 0, pending_count: 0, cleanup_reason: "none"
+        });
+    }
+
+    if (action === "poll") {
+        var st = state();
+        if (!st || !owned(st)) {
+            return result("BLOCKED", {diagnostics: ["INGRESS_SLOT_NOT_OWNED"],
+                                      cleanup_reason: "invalid_state"});
+        }
+        if (!routeOk()) {
+            return result("BLOCKED", {active: false,
+                                      diagnostics: ["INGRESS_ROUTE_UNVERIFIED"],
+                                      cleanup_reason: "document_changed"});
+        }
+        if (st.epoch !== epoch()) {
+            return result("BLOCKED", {active: false,
+                                      diagnostics: ["INGRESS_DOCUMENT_UNVERIFIED"],
+                                      cleanup_reason: "document_changed"});
+        }
+        var account = readAccount();
+        if (!account.ok) {
+            return result("BLOCKED", {active: false,
+                                      diagnostics: ["INGRESS_ACCOUNT_UNVERIFIED"],
+                                      cleanup_reason: "account_changed"});
+        }
+        scan(st, false);
+        var events = st.pending.slice(0, POLL_LIMIT);
+        st.pending = st.pending.slice(events.length);
+        return result("ACTIVE", {
+            active: true, events: events, last_sequence: st.seq,
+            pending_count: st.pending.length,
+            account_verified: true, source_verified: true,
+            subscription_installed: true, handle_verified: true,
+            diagnostics: st.diagnostics.splice(0, 8)
+        });
+    }
+
+    if (action === "stop") {
+        var stopped = state();
+        var hadObserver = false;
+        if (stopped && owned(stopped)) {
+            hadObserver = !!(stopped.observer && !stopped.disconnected);
+            if (stopped.observer) {
+                try { stopped.observer.disconnect(); } catch (err) {}
+            }
+            stopped.disconnected = true;
+            try { delete w[BRAND]; } catch (err) {}
+        }
+        return result("STOPPED", {
+            subscription_installed: hadObserver, handle_verified: true,
+            cleanup_reason: "stopped"
+        });
+    }
+
+    return result("BLOCKED", {diagnostics: ["INGRESS_ACTION_UNKNOWN"],
+                              cleanup_reason: "unknown_action"});
+})

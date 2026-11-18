@@ -48,11 +48,24 @@ class ReceptionRouteTests(unittest.TestCase):
 
     def test_chat_url_does_not_claim_authenticated_or_ready(self):
         for platform in PLATFORMS:
-            if platform in ("taobao", "tmall"):
-                continue  # 千牛入口是工作台（管理页），见下方千牛用例
+            if platform in ("taobao", "tmall", "kuaishou"):
+                continue  # 千牛/快手入口是工作台（管理页），见各自特例用例
             session = self.session(platform)
             self.assertEqual(reception_page_kind(session, session["entry_url"]), "chat_url")
             self.assertIn("待核验", reception_page_message(session, session["entry_url"]))
+
+    def test_kuaishou_backend_entry_and_kuaiyu_chat_split(self):
+        """快手（2026-11-18 实测）：入口是 s.kwaixiaidian.com 后台，聊天在
+        快语 im.kwaixiaidian.com/pc 独立页——与千牛相同的「外壳+聊天页」
+        结构，登录经后台 SSO 打通两域。"""
+        session = self.session("kuaishou")
+        self.assertEqual(
+            reception_page_kind(session, session["entry_url"]), "other")
+        self.assertEqual(
+            reception_page_kind(session, "https://s.kwaixiaodian.com/zone/home"), "merchant")
+        self.assertEqual(
+            reception_page_kind(session, "https://im.kwaixiaodian.com/pc"), "chat_url")
+        self.assertIn("尚未确认", reception_page_message(session, session["entry_url"]))
 
     def test_qianniu_workbench_is_the_entry_and_chat_is_the_single_buyer_page(self):
         """千牛：入口是能渲染的工作台，聊天页是内嵌 H5 单买家会话页。"""
@@ -124,7 +137,7 @@ class ReceptionRouteTests(unittest.TestCase):
         target = SimpleNamespace(_disposed=False, _page_loading=False, _page=object(),
             view=view or Mock(), session=session, page_state=Mock(), _popup_pages={},
             _popup_loading={}, _popup_login_pages=set(), _handoff=ReceptionHandoff(session),
-            _extract_shop_avatar=Mock(), _promote_popup_page=Mock())
+            _extract_shop_avatar=Mock(), _promote_popup_page=Mock(), _wave_trace=Mock())
         for name in ("_observe_main_location", "_finish_chat_handoff"):
             setattr(target, name, MethodType(getattr(PlatformBrowser, name), target))
         return target
@@ -150,6 +163,7 @@ class ReceptionRouteTests(unittest.TestCase):
         PlatformBrowser._url_changed(target, QUrl(target.session["entry_url"]))
         self.assertEqual(observed[-1][0], "chat_url")
         self.assertIn("待核验", observed[-1][2])
+        self.assertEqual(target._wave_trace.call_count, 2)
 
     def test_open_chat_redirect_login_still_has_one_handoff(self):
         from ui.platform_browser import PlatformBrowser

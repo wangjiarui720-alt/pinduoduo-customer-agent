@@ -199,11 +199,20 @@ class DouyinFleetAdapter:
 
 
 def _build_adapters(host):
-    """2026-11-18 P0 泛化：平台 adapter 注册点——新平台适配器在此追加
-    （P1 千牛托管 QianniuHostedAdapter 加入后 taobao/tmall 自动生效）。
+    """2026-11-18 P0 泛化：平台 adapter 注册点——新平台适配器在此追加。
     """
     return {"douyin": DouyinFleetAdapter(host),
-            "pinduoduo": PinduoduoFleetAdapter(host)}
+            "pinduoduo": PinduoduoFleetAdapter(host),
+            # 2026-11-18 快语（快手）：内嵌页契约与 pdd 同构（IIFE reader
+            # + single 发送）。v1 保守：无浏览器型恢复意图、无回执自愈
+            # （快语发送确认靠 snapshot composer 清空，不走 DELIVERY_
+            # UNVERIFIED 自愈路径）、pilot 不强制。
+            "kuaishou": PinduoduoFleetAdapter(host, platform="kuaishou",
+                                              uses_intent=False,
+                                              supports_page_resume=False,
+                                              supports_receipt_resume=False,
+                                              pilot_enforced=False,
+                                              legacy_titan_intents=False)}
 
 
 class PinduoduoFleetAdapter(DouyinFleetAdapter):
@@ -216,6 +225,15 @@ class PinduoduoFleetAdapter(DouyinFleetAdapter):
     supports_receipt_resume = True
     pilot_enforced = False
     legacy_titan_intents = True
+
+    # 2026-11-18 快语复用本 adapter（内嵌页契约同构），能力按平台覆盖：
+    # 构造参数允许 _build_adapters 生成快语变体（无回执自愈等）。
+    def __init__(self, host, platform=None, **capabilities):
+        super().__init__(host)
+        if platform:
+            self.platform = platform
+        for key, value in capabilities.items():
+            setattr(self, key, value)
 
 
 class FleetRegistryView:
