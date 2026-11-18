@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import json
 import threading
 
 
@@ -122,6 +123,24 @@ class ReceptionFleet:
                 return None, None, "PLATFORM_UNSUPPORTED"
             identity = self._identity(record)
             view = adapter.inspect(sid)
+            # 2026-11-18 预检卡点观测：ready=False 时把 inspect 视图与 host
+            # 侧状态落日志，避免 SOURCE_OR_PAGE_NOT_READY 无法区分原因。
+            if not isinstance(view, Mapping) or view.get("ready") is not True:
+                try:
+                    from utils.logger_loguru import get_logger
+                    host = getattr(adapter, "host", None)
+                    browser = host.browsers.get(sid) if host is not None else None
+                    get_logger(__name__).info(
+                        "[fleet] inspect sid={} platform={} ready_not_true "
+                        "view={} account_state={} page_state={} route={} runtime={}",
+                        sid[:12], record.get("platform"),
+                        json.dumps(view, ensure_ascii=False, default=str)[:260],
+                        (host.account_states.get(sid) if host is not None else None),
+                        (host.page_states.get(sid, None) if host is not None else None),
+                        (getattr(browser, "current_route_kind", None) if browser is not None else None),
+                        (host.store_runtime is not None if host is not None else None))
+                except Exception:
+                    pass
             if (not isinstance(view, Mapping) or view.get("identity_verified") is not True
                     or view.get("session_id") != sid or tuple(view.get(key) for key in
                         ("platform", "shop_id", "user_id")) != identity):
