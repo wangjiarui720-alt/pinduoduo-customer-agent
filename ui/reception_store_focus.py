@@ -104,9 +104,9 @@ def build_focus_script(request, profile, controller_epoch, *, enabled=False, now
     verified, _ = validate_profile(profile)
     platform = request.event.scope.platform
     if (type(request) is not StoreFocusRequest or type(controller_epoch) is not int
-            or not verified or platform not in {"douyin", "pinduoduo"}
+            or not verified or platform not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"}
             or (platform == "douyin" and verified.get("reader") != "douyin_native_mst_v1")
-            or (platform == "pinduoduo" and verified.get("reader") != "pdd_native_delivery")):
+            or (platform != "douyin" and verified.get("reader") != "pdd_native_delivery")):
         raise ValueError("owned_native_focus_contract_required")
     prefix = str(controller_epoch) + ":"
     scope, message = request.event.scope, request.event.message
@@ -176,7 +176,8 @@ class OwnedStoreFocusAdapter(QObject):
             raise ValueError("focus_ownership_unverified")
         value = self.scope_provider(sid)
         if (type(value) is not tuple or len(value) != 2 or _scope_reason(value[0])
-                or value[0].platform not in {"douyin", "pinduoduo"} or type(value[1]) is not int or not 1 <= value[1] <= 2147483647):
+                or value[0].platform not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"}
+                or type(value[1]) is not int or not 1 <= value[1] <= 2147483647):
             raise ValueError("focus_scope_unverified")
         scope, generation = value
         # Match the runtime's process-local pilot overlay; a verified pilot is
@@ -501,7 +502,8 @@ class OwnedStoreFocusAdapter(QObject):
             codes = raw.get("diagnostics") if type(raw) is dict else None
             known = {"SDK_TARGET_MODEL_PENDING", "SDK_TARGET_ACCOUNT_CHANGED", "SDK_TARGET_SCHEMA_CHANGED",
                      "SDK_TARGET_ASSOCIATION_CHANGED", "SDK_TARGET_TAIL_CHANGED",
-                     "SDK_TARGET_CHANGED_DURING_READ", "SDK_TARGET_MESSAGES_UNAVAILABLE"}
+                     "SDK_TARGET_CHANGED_DURING_READ", "SDK_TARGET_MESSAGES_UNAVAILABLE",
+                     "COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT"}
             self._record_detail(pending, "last_read_diagnostics",
                 [code if type(code) is str and code in known else "OTHER_READER_DIAGNOSTIC"
                  for code in codes[:16]] if type(codes) is list else [])

@@ -78,7 +78,9 @@ def store_enable_guard_reason(host, core, sid):
             return "PILOT_OTHER_STORE_DISABLED"
         if (type(sid) is not str or not sid or type(record) is not dict
                 or record.get("session_id") != sid or record.get("identity_verified") is not True
-                or record.get("platform") not in {"douyin", "pinduoduo"}
+                # 2026-11-18 快语/微信小店接入：内嵌页契约平台加入 enable
+                # guard 白名单（否则卡片 AI 开关回弹，用户实测）。
+                or record.get("platform") not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"}
                 or type(record.get("shop_id")) is not str or not record["shop_id"].strip()):
             return "STORE_GUARD_IDENTITY_UNVERIFIED"
         active = getattr(core, "pilot_active", None)
@@ -1386,7 +1388,7 @@ class NativeAutoReplyController(QObject):
                             else "已建立当前页面基线，不处理历史消息" if outcome.status == "BASELINE"
                             else "已检测到店铺侧后续回复，本轮跳过以免重复；继续等待新消息"
                                 if outcome.reason == "message_not_eligible" and followup_outbound
-                            else "此消息已有处理记录，本轮未重复发送；请核对会话回复状态"
+                            else "本轮未取得此消息的处理权，未发起发送。请在平台会话中核对是否已有回复。"
                                 if outcome.reason == "duplicate_message"
                             else "仅观察本店页面当前打开的会话；没有可处理的新消息")
                     self._status(sid, outcome.status, text)
@@ -1442,8 +1444,15 @@ class NativeAutoReplyController(QObject):
         if not isinstance(prepared.candidate_text, str) or not prepared.candidate_text.strip():
             self._status(sid, "SKIPPED", "本轮没有可核对的候选，未生成或发送回复")
             return
-        self.draft_ready.emit(sid, prepared.job.snapshot.source_text, prepared.candidate_text,
-                              prepared.verdict_summary or "请核对候选内容；JVE 建议不影响发送许可")
+        draft_note = prepared.verdict_summary or "请核对候选内容；JVE 建议不影响发送许可"
+        if prepared.reason == "fallback":
+            draft_note = "通用兜底候选，发送结果以平台回执为准。"
+            if prepared.verdict_summary:
+                draft_note += "\n兜底前的评估记录：\n" + prepared.verdict_summary
+        elif (type(prepared.job.metadata) is dict and prepared.job.snapshot.kind != "card"
+              and prepared.job.metadata.get("fallback_text") == prepared.candidate_text):
+            draft_note = "未答超时兜底候选，发送结果以平台回执为准。\n" + draft_note
+        self.draft_ready.emit(sid, prepared.job.snapshot.source_text, prepared.candidate_text, draft_note)
         self._prepared[sid] = prepared
         self._pump(sid)
 

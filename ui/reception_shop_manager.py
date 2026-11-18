@@ -6,14 +6,77 @@ from html import escape
 from weakref import ref
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal, QSize, QPoint, QItemSelectionModel
-from PyQt6.QtGui import QColor, QIcon
+from PyQt6.QtCore import Qt, QTimer, QSignalBlocker, QEvent, pyqtSignal, QSize, QPoint, QRectF, QItemSelectionModel
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLayout, QScrollArea,
     QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QComboBox, QCheckBox, QWidget, QMessageBox, QApplication, QSizePolicy, QToolTip,
     QStyledItemDelegate, QStyleOptionViewItem, QStyle,
 )
 from ui.reception_visual import ReceptionSwitch
+from ui.reception_status_reporter import count_requested_reception_stores
+
+
+class _ManagerFilterComboBox(QComboBox):
+    """Draw the reference's understated chevron without external assets."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor('#A4B1C4' if self.isEnabled() else '#D2D8E2'))
+        pen.setWidthF(1.2)
+        painter.setPen(pen)
+        center = 11 if self.layoutDirection() == Qt.LayoutDirection.RightToLeft else self.width() - 11
+        middle = self.height() // 2
+        painter.drawLine(center - 3, middle - 1, center, middle + 2)
+        painter.drawLine(center, middle + 2, center + 3, middle - 1)
+        painter.end()
+
+
+def _rounded_manager_avatar(source, *, device_pixel_ratio=1.0):
+    """Center-crop a 28px logical avatar at the target screen's density."""
+    if source is None or source.isNull():
+        return QPixmap()
+    try:
+        ratio = float(device_pixel_ratio)
+        if not 0 < ratio <= 8:
+            ratio = 1.0
+    except (TypeError, ValueError, OverflowError):
+        ratio = 1.0
+    side = min(source.width(), source.height())
+    if side <= 0:
+        return QPixmap()
+    square = source.copy((source.width()-side)//2, (source.height()-side)//2, side, side)
+    square.setDevicePixelRatio(1.0)
+    pixels = max(1, round(28 * ratio))
+    square = square.scaled(pixels, pixels, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    result = QPixmap(pixels, pixels)
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, pixels, pixels), 8 * ratio, 8 * ratio)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, square)
+    painter.end()
+    result.setDevicePixelRatio(ratio)
+    return result
+
+
+class _ManagerAvatarLabel(QLabel):
+    """Remeasure through the existing verified avatar path on screen changes."""
+    def __init__(self, owner):
+        super().__init__()
+        self._owner_ref = ref(owner)
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange and hasattr(self, '_owner_ref'):
+            owner = self._owner_ref()
+            if owner is not None and not sip.isdeleted(owner) and not getattr(owner, '_disposed', True):
+                owner._schedule_avatar_scroll()
+        return result
 
 
 class _ScopedWidePolicySwitch(ReceptionSwitch):
@@ -21,6 +84,7 @@ class _ScopedWidePolicySwitch(ReceptionSwitch):
 
     def __init__(self, label, owner, sid, binding, box, column, identity_epoch, *, size, policy):
         super().__init__(label, size=size)
+        self.setProperty("showAiMark", policy == "ai")
         self._owner = owner
         self._policy = policy
         self._identity = (sid, binding, box, column, identity_epoch)
@@ -31,17 +95,21 @@ class _ScopedWidePolicySwitch(ReceptionSwitch):
         self.pressed.connect(self._capture)
 
     def _capture(self):
-        self._press_scope = None
-        self._press_pilot = os.environ.get('VUTIDE_DOUYIN_PILOT_ONLY') == '1'
         sid = self._identity[0]
         if not self._owner._acquire_wide_policy(sid):
             return
         try:
+            # A nested press must not overwrite the outer press's mode or
+            # ownership before it fails to acquire the per-store lock.
+            self._press_scope = None
+            self._press_pilot = os.environ.get('VUTIDE_DOUYIN_PILOT_ONLY') == '1'
             self._press_scope = self._owner._capture_wide_policy_scope(self, self._identity)
         finally:
             self._owner._release_wide_policy(sid)
 
     def nextCheckState(self):
+        if getattr(self, '_policy_pending', False):
+            return
         scope, self._press_scope = self._press_scope, None
         pressed_pilot, self._press_pilot = self._press_pilot, None
         sid = self._identity[0]
@@ -53,6 +121,13 @@ class _ScopedWidePolicySwitch(ReceptionSwitch):
             return
         try:
             if scope is None or not self._owner._wide_policy_scope_current(self, scope, scope[-2]):
+                self._owner._reject_wide_policy(sid)
+                return
+            if not self._owner._ai_preference_matches_switch(self, self._identity):
+                self._owner._row_snapshot = None
+                self._owner._reject_wide_policy(sid)
+                return
+            if not self._owner._wide_policy_scope_current(self, scope, scope[-2]):
                 self._owner._reject_wide_policy(sid)
                 return
             if self._policy == 'auto' and not self.isChecked() and pressed_pilot != (os.environ.get('VUTIDE_DOUYIN_PILOT_ONLY') == '1'):
@@ -103,17 +178,19 @@ class _ScopedCompactPolicySwitch(_ScopedWidePolicySwitch):
     """Bind a compact-row press to its store and current UI context."""
 
     def _capture(self):
-        self._press_scope = None
-        self._press_pilot = os.environ.get('VUTIDE_DOUYIN_PILOT_ONLY') == '1'
         sid = self._identity[0]
         if not self._owner._acquire_wide_policy(sid):
             return
         try:
+            self._press_scope = None
+            self._press_pilot = os.environ.get('VUTIDE_DOUYIN_PILOT_ONLY') == '1'
             self._press_scope = self._owner._capture_compact_policy_scope(self, self._identity)
         finally:
             self._owner._release_wide_policy(sid)
 
     def nextCheckState(self):
+        if getattr(self, '_policy_pending', False):
+            return
         scope, self._press_scope = self._press_scope, None
         pressed_pilot, self._press_pilot = self._press_pilot, None
         sid = self._identity[0]
@@ -123,6 +200,13 @@ class _ScopedCompactPolicySwitch(_ScopedWidePolicySwitch):
             return
         try:
             if scope is None or not self._owner._compact_policy_scope_current(self, scope, scope[-2]):
+                self._owner._reject_wide_policy(sid)
+                return
+            if not self._owner._ai_preference_matches_switch(self, self._identity):
+                self._owner._row_snapshot = None
+                self._owner._reject_wide_policy(sid)
+                return
+            if not self._owner._compact_policy_scope_current(self, scope, scope[-2]):
                 self._owner._reject_wide_policy(sid)
                 return
             if self._policy == 'auto' and not self.isChecked() and pressed_pilot != (os.environ.get('VUTIDE_DOUYIN_PILOT_ONLY') == '1'):
@@ -190,6 +274,31 @@ _STATUS_PROOF_FIELDS = ('phase', 'reason', 'enabled', 'ready', 'desired', 'in_fl
                         'preflight_phase', 'preflight_reason', 'preflight_ready')
 
 _LOGIN_STATUS_EXPLANATION = '显示本软件的账号登录核验结果，不代表平台客服在线或自动接待正在运行。'
+
+
+class _StatusFilterUnavailable(Exception):
+    """The live store status used by the active filter could not be read."""
+
+
+def _manager_platform_name(session):
+    """Name used by the manager; retain configured non-default platform names."""
+    name = str(session.get("platform_name") or session.get("platform") or "")
+    if session.get("platform") == "douyin" and name == "抖音":
+        return "抖音飞鸽"
+    return name
+
+
+def _compact_strategy_status(text):
+    """Short visible summary; full conservative scope is available in tooltip."""
+    return {
+        "已配置候选策略 · 实际命中待核验": "候选·命中待核验",
+        "已配置候选策略 · 店铺身份及命中待核验": "身份/命中待核验",
+        "店铺身份待核验 · 策略范围未确认": "身份/范围待核验",
+        "店铺平台待核验 · 策略范围未确认": "平台/范围待核验",
+        "无适用策略 · 按本店配置处理": "无适用策略",
+        "未设置": "未设置",
+        "策略状态暂未核验": "策略状态待核验",
+    }.get(text, "策略状态待核验")
 
 
 def _platform_tooltip(text):
@@ -260,7 +369,7 @@ class _ElidingLabel(QLabel):
         super().__init__(parent)
         self._full_text = str(text)
         self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setToolTip(self._full_text)
+        self.setToolTip(_platform_tooltip(self._full_text))
         self.setAccessibleName(self._full_text)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -271,13 +380,18 @@ class _ElidingLabel(QLabel):
 
     def set_full_text(self, text):
         self._full_text = str(text)
-        self.setToolTip(self._full_text)
+        self.setToolTip(_platform_tooltip(self._full_text))
         self.setAccessibleName(self._full_text)
         self._update_text()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._update_text()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange) and hasattr(self, '_full_text'):
+            self._update_text()
 
 
 class _HorizontalToolBar(QScrollArea):
@@ -365,7 +479,10 @@ class _HorizontalToolBar(QScrollArea):
             for widget, stretch in widgets:
                 layout.addWidget(widget, stretch)
                 widget.installEventFilter(self)
-            if widgets:
+            # A row with an expanding control already consumes spare width;
+            # adding another stretch would split the space and pull the
+            # filter actions away from the right edge of the reference layout.
+            if widgets and not any(stretch for _widget, stretch in widgets):
                 layout.addStretch(1)
         self.widget().layout().invalidate()
         self.widget().updateGeometry()
@@ -395,6 +512,9 @@ class ReceptionShopManagerUI(QFrame):
         self._login_navigation_notice = None
         self._policy_operation_notice = None
         self._policy_uncertain_notices = []
+        self._policy_queue_pending = 0
+        self._policy_queue_active = False
+        self._policy_refresh_pending = False
         self._superseded_operation_notice = ""
         self._row_snapshot = None
         self._status_refresh_epoch = 0
@@ -424,9 +544,15 @@ class ReceptionShopManagerUI(QFrame):
         self.filter_card = QFrame()
         self.filter_card.setObjectName("shop-manager-filter-card")
         self.filter_card.setStyleSheet("""
-            QFrame#shop-manager-filter-card {background:#F3F7FC; border-radius:8px;}
+            QFrame#shop-manager-filter-card {background:#F3F4F6; border-radius:8px;}
             QLabel {font-size:13px; color:#142235;}
-            QLineEdit, QComboBox {font-size:13px; padding:0 8px;}
+            QLineEdit, QComboBox {
+                background:#FFFFFF; border:1px solid #E1E6EF; border-radius:4px;
+                color:#142235; font-size:13px; padding:0 8px;
+            }
+            QLineEdit:focus, QComboBox:focus {border-color:#326BFF;}
+            QComboBox {padding-right:24px;}
+            QComboBox::drop-down {border:0; width:22px;}
             QPushButton {font-size:13px; padding:0 12px;}
         """)
         filter_layout = QVBoxLayout(self.filter_card)
@@ -436,13 +562,13 @@ class ReceptionShopManagerUI(QFrame):
         toolbar = self.filter_scroll.row
         self._platform_label = QLabel("平台")
         toolbar.addWidget(self._platform_label)
-        self.platform_filter = QComboBox()
+        self.platform_filter = _ManagerFilterComboBox()
         self.platform_filter.setFixedWidth(120)
         self.platform_filter.setMinimumHeight(32)
         self.platform_filter.setAccessibleName("平台筛选")
         self.platform_filter.addItem("全部平台", "")
         for key, spec in self.registry.platforms().items():
-            self.platform_filter.addItem(spec["name"], key)
+            self.platform_filter.addItem(_manager_platform_name({"platform": key, "platform_name": spec["name"]}), key)
         self.platform_filter.currentTextChanged.connect(self._update_platform_filter_description)
         self._update_platform_filter_description(self.platform_filter.currentText())
         self._platform_filter_deferred = False
@@ -459,23 +585,30 @@ class ReceptionShopManagerUI(QFrame):
         toolbar.addWidget(self._shop_name_label)
         self.search_edit = QLineEdit()
         self.search_edit.setMinimumSize(120, 32)
-        self.search_edit.setPlaceholderText("搜索店铺")
+        self.search_edit.setPlaceholderText("请输入店铺名称")
+        self.search_edit.setAccessibleName("店铺名称筛选")
+        self.search_edit.setToolTip("可按店铺名称或本地店铺 ID 搜索；平台请使用平台筛选。")
+        self.search_edit.setAccessibleDescription("可按店铺名称或本地店铺 ID 搜索；平台请使用平台筛选。")
         self.search_edit.setMaxLength(256)
         self.search_edit.textChanged.connect(self.refresh_sessions)
         toolbar.addWidget(self.search_edit, 1)
         toolbar.addSpacing(8)
         self._status_filter_label = QLabel("状态")
         toolbar.addWidget(self._status_filter_label)
-        self.status_filter = QComboBox()
+        self.status_filter = _ManagerFilterComboBox()
         self.status_filter.setFixedWidth(110)
         self.status_filter.setMinimumHeight(32)
         for text, key in (("全部状态", ""), ("值班中", "duty"), ("已登录", "verified"), ("未通过核验", "pending")):
             self.status_filter.addItem(text, key)
         pending_help = "未通过核验包括未登录、待核验和账号不匹配；不代表已退出平台。"
-        self.status_filter.setToolTip(pending_help)
+        duty_help = "值班中按本店接待运行状态筛选。发送结果请查看店铺的接待状态。"
+        verified_help = "已登录按店铺账号核验状态筛选。接待是否运行请查看本行状态。"
+        filter_help = "\n".join((duty_help, verified_help, pending_help))
+        self.status_filter.setToolTip(filter_help)
         self.status_filter.setAccessibleName("店铺状态筛选")
-        self.status_filter.setAccessibleDescription(pending_help)
-        self.status_filter.setItemData(self.status_filter.findData("pending"), pending_help, Qt.ItemDataRole.ToolTipRole)
+        self.status_filter.setAccessibleDescription(filter_help)
+        for key, help_text in (("duty", duty_help), ("verified", verified_help), ("pending", pending_help)):
+            self.status_filter.setItemData(self.status_filter.findData(key), help_text, Qt.ItemDataRole.ToolTipRole)
         toolbar.addWidget(self.status_filter)
         self.platform_filter.currentIndexChanged.connect(self._platform_filter_changed)
         self.status_filter.currentIndexChanged.connect(self.refresh_sessions)
@@ -492,8 +625,9 @@ class ReceptionShopManagerUI(QFrame):
         self.reset_button.clicked.connect(self.reset_filters)
         toolbar.addWidget(self.reset_button)
         filter_layout.addWidget(self.filter_scroll)
-        # OneDesk 对齐（用户要求）：移除批量操作区与全选，新增店铺作为
-        # 单个入口并入操作工具栏（actions_scroll）；单店删除仍保留行内"删除"。
+        # 当前界面只提供单店删除；2.3.9 参考页面可见勾选和顶部删除，
+        # 实际批量删除语义及店铺身份绑定仍待核验，不能仅按外观接入。
+        # 新增店铺入口并入操作工具栏（actions_scroll）。
         self.add_button = QPushButton("新增")
         self.add_button.setObjectName("shop-add")
         self.add_button.clicked.connect(self._add_shop)
@@ -503,6 +637,9 @@ class ReceptionShopManagerUI(QFrame):
         # _arrange_toolbars 的 action_rows 里随操作按钮一起编排。
         root.addWidget(self.filter_card)
         self.table = QTableWidget(0, 8)
+        self._rename_selection_revision = 0
+        self.table.selectionModel().currentChanged.connect(self._note_rename_selection_change)
+        self.table.selectionModel().selectionChanged.connect(self._note_rename_selection_change)
         self.table.setIconSize(QSize(20, 20))
         self.table.setShowGrid(False)
         # 修复（2026-11-12 用户截图）：选中行文字重叠。行选中时 Qt 用
@@ -512,8 +649,8 @@ class ReceptionShopManagerUI(QFrame):
         # OneDesk 卡片式行列表：圆角容器 + 行间分隔线（核查自 OneDesk
         # ShopManageControl 的 BAML：列表区 CornerRadius=8，每行底部 1px 分隔）。
         self.table.setStyleSheet("""
-            QTableWidget { border: 1px solid #E4ECFF; border-radius: 8px; background: #FFFFFF; }
-            QTableWidget::item { border-bottom: 1px solid #F0F3F8; padding: 0; }
+            QTableWidget { border: 0; background: #FFFFFF; }
+            QTableWidget::item { border-bottom: 1px solid #EBEEF2; padding: 0; }
         """)
         from utils.runtime_path import get_resource_path
         self._platform_icons = {
@@ -524,7 +661,7 @@ class ReceptionShopManagerUI(QFrame):
         self.table.setHorizontalHeaderLabels(["平台", "店铺名称", "隶属客服", "自动回复", "自动回复策略", "AI自动回复", "在线状态", "操作"])
         # Name and operator are text columns; align their headers with the
         # corresponding row content as in the reference shop-management page.
-        for column in (1, 2):
+        for column in (0, 1, 2):
             self.table.horizontalHeaderItem(column).setTextAlignment(
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.table.horizontalHeaderItem(6).setToolTip(_LOGIN_STATUS_EXPLANATION)
@@ -533,6 +670,8 @@ class ReceptionShopManagerUI(QFrame):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setAccessibleName("店铺管理列表")
+        self.table.horizontalScrollBar().setAccessibleName("横向查看店铺操作列")
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(self._wide_row_height())
         self.table.setAlternatingRowColors(False)
@@ -567,8 +706,11 @@ class ReceptionShopManagerUI(QFrame):
         self.actions_scroll = _HorizontalToolBar()
         actions = self.actions_scroll.row
         self.open_button = QPushButton("进入接待")
+        self.open_button.setToolTip("打开所选店铺的接待页。")
         self.open_button.clicked.connect(self.open_selected)
         self.login_button = QPushButton("扫码登录")
+        self.login_button.setToolTip("打开所选店铺的平台登录页。完成扫码后，请核对店铺身份和接待状态。")
+        self.login_button.setAccessibleDescription(self.login_button.toolTip())
         self.login_button.clicked.connect(self.login_selected)
         self.rename_button = QPushButton("修改备注")
         self.rename_button.clicked.connect(self.rename_selected)
@@ -581,7 +723,7 @@ class ReceptionShopManagerUI(QFrame):
             button.setStyleSheet("font-size:13px; padding:0 12px;")
             actions.addWidget(button)
         actions.addStretch(1)
-        root.addWidget(self.actions_scroll)
+        root.insertWidget(root.indexOf(self.table), self.actions_scroll)
         self.policy_uncertain_label = QLabel('')
         self.policy_uncertain_label.setTextFormat(Qt.TextFormat.PlainText)
         self.policy_uncertain_label.setWordWrap(True)
@@ -614,6 +756,22 @@ class ReceptionShopManagerUI(QFrame):
         self.source_refresh_timer.setSingleShot(True)
         self.source_refresh_timer.setInterval(100)
         self.source_refresh_timer.timeout.connect(self.refresh_sessions)
+        self._manager_avatar_sessions = getattr(self, "_manager_avatar_sessions", ())
+        self._avatar_update_timer = QTimer(self)
+        self._avatar_update_timer.setSingleShot(True)
+        self._avatar_update_timer.setInterval(100)
+        self._avatar_update_timer.timeout.connect(self._refresh_visible_manager_avatars)
+        # A screen-change event may precede timer creation during setup.
+        if getattr(self, '_avatar_update_pending', False):
+            self._avatar_update_pending = False
+            self._schedule_avatar_scroll()
+        self.table.verticalScrollBar().valueChanged.connect(self._schedule_avatar_scroll)
+        avatar_invalidated = getattr(self.native_reception, 'manager_avatar_invalidated', None)
+        if avatar_invalidated is not None and callable(getattr(avatar_invalidated, 'connect', None)):
+            avatar_invalidated.connect(self._clear_stale_manager_avatar, Qt.ConnectionType.QueuedConnection)
+        avatar_ready = getattr(self.native_reception, 'manager_avatar_ready', None)
+        if avatar_ready is not None and callable(getattr(avatar_ready, 'connect', None)):
+            avatar_ready.connect(self._schedule_avatar_scroll)
         source = getattr(self.native_reception, "store_source", None)
         signal = getattr(source, "capability_changed", None)
         if callable(getattr(signal, "connect", None)):
@@ -657,6 +815,12 @@ class ReceptionShopManagerUI(QFrame):
             action_rows = ([(self.add_button, 0), (self.open_button, 0), (self.login_button, 0), (self.rename_button, 0),
                             (self.settings_button, 0), (self.strategy_button, 0)], [])
         self.actions_scroll.arrange(action_rows)
+        # Match keyboard traversal to the visual order above the table.
+        action_tab_order = (self.reset_button, self.add_button, self.open_button,
+                            self.login_button, self.rename_button, self.settings_button,
+                            self.strategy_button, self.table)
+        for first, second in zip(action_tab_order, action_tab_order[1:]):
+            QWidget.setTabOrder(first, second)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -667,6 +831,18 @@ class ReceptionShopManagerUI(QFrame):
             self.source_refresh_timer.start()
 
     def eventFilter(self, watched, event):
+        if (event.type() == QEvent.Type.FocusIn and self._compact_mode
+                and isinstance(watched, QWidget)
+                and getattr(watched, "_compact_focus_sid", None)
+                and event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason)):
+            viewport = self.table.viewport()
+            top = watched.mapTo(viewport, QPoint()).y()
+            bottom = top + watched.height()
+            bar = self.table.verticalScrollBar()
+            if top < 0:
+                bar.setValue(bar.value() + top)
+            elif bottom > viewport.height():
+                bar.setValue(bar.value() + bottom - viewport.height())
         if (event.type() == QEvent.Type.FocusIn and isinstance(watched, QPushButton)
                 and getattr(watched, '_wide_action_sid', None)):
             table = self.table
@@ -724,9 +900,9 @@ class ReceptionShopManagerUI(QFrame):
         return super().eventFilter(watched, event)
 
     def _wide_row_height(self):
-        # Three lines remain visible at larger application fonts. The other
-        # two lines use the existing 12px status and 18px copy controls.
-        return max(76, self.fontMetrics().height() + 47)
+        # A shop name and one detail line match the denser reference table.
+        # Grow for larger inherited fonts while retaining room for the avatar.
+        return max(60, self.fontMetrics().height() + 30)
 
     def _compact_row_height(self):
         # Name, policy labels and action buttons inherit the application font.
@@ -810,6 +986,10 @@ class ReceptionShopManagerUI(QFrame):
                 moved.append(True)
             scroll.valueChanged.connect(note_scroll)
             self._compact_mode = compact
+            table.setTabKeyNavigation(not compact)
+            if changing or not table.accessibleDescription():
+                table.setAccessibleDescription("设置和接待操作位于每个店铺行内。" if compact
+                                               else "可横向滚动查看最右侧的操作列。")
             current = table.currentIndex()
             if compact and current.isValid() and current.column() in (2, 3, 4, 5, 6, 7):
                 table.selectionModel().setCurrentIndex(table.model().index(current.row(), 1),
@@ -982,9 +1162,15 @@ class ReceptionShopManagerUI(QFrame):
             return True
         flags = getattr(self.native_reception, "_session_flags", None)
         if callable(flags):
-            return flags(session).get(key) is True
+            result = flags(session)
+            if result.get("_status_read_failed") is True:
+                raise _StatusFilterUnavailable()
+            return result.get(key) is True
         # Without live account evidence a saved profile is never logged in.
         return key == "pending"
+
+    def _note_rename_selection_change(self, *_):
+        self._rename_selection_revision += 1
 
     def _selection_changed(self):
         # A selection round trip (A -> B -> A) must still retire in-flight
@@ -1007,8 +1193,7 @@ class ReceptionShopManagerUI(QFrame):
         notice = self._policy_operation_notice
         if notice is not None and sid and sid != notice[0]:
             self._policy_operation_notice = None
-        if sid:
-            self._selected_session_id = sid
+        self._selected_session_id = sid if self._row_action_selected_sid() else ""
         self._update_controls()
 
     def _set_login_navigation_notice(self, sid, text):
@@ -1023,7 +1208,7 @@ class ReceptionShopManagerUI(QFrame):
         base_available = self._available() and not self._read_failed
         available = base_available and not getattr(self, "_selecting_shop_navigation", False)
         self.add_button.setEnabled(available)
-        selected = bool(available and self._selected_sid())
+        selected = bool(available and self._row_action_selected_sid())
         for button in (self.open_button, self.login_button, self.rename_button, self.settings_button, self.strategy_button):
             button.setEnabled(selected)
         # Row controls must follow the same read-failure guard as the toolbar.
@@ -1041,7 +1226,7 @@ class ReceptionShopManagerUI(QFrame):
                 valid = not self._read_failed and getattr(box, '_wide_status_verified', False) and item is not None
                 text = item.text() if valid else '状态待核验'
                 status.set_full_text('接待：' + (text or '状态待核验'))
-                status.setToolTip(status._full_text + '\n最近一次读取，状态可能变化；请以当前平台页面和接待状态为准。')
+                status.setToolTip(_platform_tooltip(status._full_text + '\n最近一次读取，状态可能变化；请以当前平台页面和接待状态为准。'))
 
     @staticmethod
     def _delete_target_identity(session):
@@ -1060,12 +1245,20 @@ class ReceptionShopManagerUI(QFrame):
                 or getattr(self, "_selecting_shop_navigation", False)):
             return
         try:
-            targets = [session for sid in sorted(set(session_ids))
-                       if (session := self.registry.get(sid)) is not None]
+            requested_ids = sorted(set(session_ids))
+            registry = self.registry
+            epoch = self._status_refresh_epoch
+            targets = [registry.get(sid) for sid in requested_ids]
         except Exception:
             self.status_label.setText("无法核对待删除店铺，请刷新后重试。")
             return
         if not targets:
+            return
+        if (not self._available() or self._read_failed or self.registry is not registry
+                or self._status_refresh_epoch != epoch
+                or any(not isinstance(session, dict) or session.get('session_id') != sid
+                       for sid, session in zip(requested_ids, targets))):
+            self.status_label.setText("待删除店铺已变化或无法核对，请刷新后重新选择。")
             return
         names = "\n".join(f"• {s.get('platform_name') or s['platform']} · {s['display_name']}\n  记录 {s['session_id']}" for s in targets)
         answer = _confirm_delete(self, "删除店铺", f"确定删除以下 {len(targets)} 个店铺？\n\n{names}\n\n将停止这些店铺的接待并清理本机登录绑定。知识库和 AI 配置保留。发送结果或接待停止状态未确认时，删除可能暂时无法完成；请先核对平台状态。",
@@ -1075,6 +1268,7 @@ class ReceptionShopManagerUI(QFrame):
             return
         requested = []
         skipped = 0
+        uncertain = 0
         try:
             for session in targets:
                 sid = session["session_id"]
@@ -1088,27 +1282,46 @@ class ReceptionShopManagerUI(QFrame):
                         or self._delete_target_identity(current) != self._delete_target_identity(session)):
                     skipped += 1
                     continue
-                delete(sid)
-                requested.append(sid)
+                result = delete(sid)
+                if (type(result) is not dict
+                        or type(result.get('status')) is not str
+                        or result.get('status') not in {'BLOCKED', 'DELETED', 'DELETED_LOCAL_CLEANUP_PENDING',
+                                                        'NOT_FOUND', 'RECOVERY_REQUIRED'}
+                        or type(result.get('deleted')) is not bool
+                        or type(result.get('retryable')) is not bool):
+                    uncertain += 1
+                else:
+                    requested.append(sid)
         except Exception:
-            self.status_label.setText("部分店铺未完成删除，请核对接待状态后重试。")
+            self.status_label.setText("店铺删除请求结果待核验，可能已有店铺处理；请检查店铺列表和接待状态后再操作。")
             self._row_snapshot = None
             return
         self._row_snapshot = None
         self.refresh_sessions()
-        notice = f"已提交 {len(requested)} 个店铺的删除请求；仍在列表中的店铺尚未完成停止或发送结果核验。"
+        notice = (f"已提交 {len(requested)} 个店铺的删除请求；仍在列表中的店铺尚未完成停止或发送结果核验。"
+                  if requested else "")
+        if uncertain:
+            notice += f" {uncertain} 个店铺的删除请求结果待核验，请先检查店铺列表和接待状态。"
         if skipped:
             notice += f" {skipped} 个店铺身份或状态已变化，请重新核对后操作。"
-        self.status_label.setText(notice)
+        self.status_label.setText(notice.strip())
 
     def _row_reception_text(self, sid, status):
         """Use the existing reception and receive-warning formatting for a snapshot."""
         host = self.native_reception
         preference = host._fleet_store_text(status)
+        outcomes = getattr(host, "auto_outcomes", {})
+        outcome = outcomes.get(sid) if isinstance(outcomes, dict) else None
+        outcome_epochs = getattr(host, "_auto_outcome_identity_epochs", {})
+        identity_epochs = getattr(host, "_identity_epochs", {})
+        last_unverified = (isinstance(outcome, tuple) and bool(outcome) and outcome[0] == "SENT_UNVERIFIED"
+                           and sid in outcome_epochs and outcome_epochs[sid] == identity_epochs.get(sid, 0))
+        if last_unverified:
+            preference += " · 最近一次发送结果待核验"
         display = getattr(host, "_receive_display_text", None)
         if not callable(display):
             return preference
-        preserve = host._preserve_delivery_status(status)
+        preserve = last_unverified or host._preserve_delivery_status(status)
         phase, reason = status.get("phase"), status.get("reason")
         inflight = status.get("in_flight") is True
         recovery = (phase in {"BLOCKED", "PAUSED"} and status.get("recovery_phase") == "BLOCKED"
@@ -1127,7 +1340,8 @@ class ReceptionShopManagerUI(QFrame):
             warning = display(sid, "", preserve=False)
             return warning + "；本店接待已暂停" if isinstance(warning, str) and warning else preference
         blocker = phase in {"BLOCKED", "PAUSED"} and isinstance(reason, str) and bool(reason)
-        return display(sid, preference, preserve=preserve or inflight or blocker or recovery)
+        reconnecting = status.get("reconnecting") is True or phase == "RECONNECTING"
+        return display(sid, preference, preserve=preserve or inflight or blocker or recovery or reconnecting)
 
     def _controller_reception_text(self, session):
         """Describe independent controller evidence without implying source readiness."""
@@ -1164,7 +1378,7 @@ class ReceptionShopManagerUI(QFrame):
                     or not isinstance(after, dict) or self._delete_target_identity(after) != binding):
                 return unknown
             if pending:
-                return "已提交操作结果待核验，请核对平台"
+                return "发送结果待核验，请核对平台"
             return ("本店控制器已启用；接待状态待核验" if armed
                     else "本店控制器未启用；接待状态待核验")
         except Exception:
@@ -1182,7 +1396,7 @@ class ReceptionShopManagerUI(QFrame):
         if sid == getattr(host, "current_session_id", "") and browser is not None:
             page = "当前接待 · " + page
         account = getattr(host, "account_states", {}).get(sid)
-        verification = {"verified": "当前账号已核验", "mismatch": "账号不匹配 · 请核对接待状态",
+        verification = {"verified": "当前账号已核验", "mismatch": "账号不匹配 · 请核对所选店铺和扫码账号",
                         "unverified": "当前账号待核验"}.get(account)
         if verification is None:
             verification = "已有绑定 · 待页面核验" if session.get("identity_verified") is True else "尚未核验"
@@ -1204,49 +1418,87 @@ class ReceptionShopManagerUI(QFrame):
                 and (account != "verified" or state != "ready" or route != "chat_url")):
             # Native flags have verified the full backend-to-embedded binding.
             verification = "原消息引擎账号已核验"
-        ai = "开启（偏好）" if session.get("ai_enabled") is True else "关闭（偏好）"
-        return (sid, str(session.get("platform_name") or session.get("platform") or ""),
+        ai_value = session.get("ai_enabled")
+        ai = ("开启（偏好）" if ai_value is True else
+              "关闭（偏好）" if ai_value is False else "偏好待核验")
+        return (sid, _manager_platform_name(session),
                 str(session.get("display_name") or "") + (f"\n本地ID：{self._local_ids[sid]}" if sid in self._local_ids else ""), str(session.get("user_id") or "尚未核验"),
                 preference if fleet is not None else self._controller_reception_text(session),
                 self._strategy_cell_text(session), ai,
                 page + " · " + verification + " · " + account_status, "双击进入接待", desired, proof)
 
     def _strategy_cell_text(self, session):
-        """自动回复策略列三态（OneDesk 1:1，shopmanagecontrol L5550/5984/6015）：
-        未设置 / 匹配策略，自动回复 / 未匹配时，按 AI 与兜底设置处理。"""
-        store = getattr(self.reception_strategy_editor_view, "store", None) if hasattr(
-            self, "reception_strategy_editor_view") else None
-        if store is None:
+        """Show only strategy data read from the current verified file."""
+        def current_store():
+            store = getattr(self.reception_strategy_editor_view, "store", None) if hasattr(
+                self, "reception_strategy_editor_view") else None
+            return store if store is not None else getattr(self.native_reception, "_strategy_store", None)
+
+        def signature(path):
             try:
-                store = getattr(self.native_reception, "_strategy_store", None)
-            except Exception:
-                store = None
-        if store is None:
-            return "未匹配时，按 AI 与兜底设置处理。"
+                stat = path.stat()
+            except FileNotFoundError:
+                return ("missing",)
+            return ("file", stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
         try:
             from pathlib import Path as _Path
+            store = current_store()
+            if store is None:
+                return "策略状态暂未核验"
             path = _Path(store.path)
-            mtime = path.stat().st_mtime
-            if getattr(self, "_strategy_cache_key", None) != mtime:
-                self._strategy_cache_key = mtime
-                self._strategy_cache_rules = list(store.list_rules())
+            key = (str(path), signature(path))
+            epoch = getattr(self, "_status_refresh_epoch", None)
+            if (getattr(self, "_strategy_cache_store", None) is not store
+                    or getattr(self, "_strategy_cache_key", None) != key):
+                rules = store.list_rules()
+                if not isinstance(rules, list) or not all(isinstance(rule, dict) for rule in rules):
+                    return "策略状态暂未核验"
+                # A nested refresh, store replacement or file mutation must not
+                # publish obsolete rules under the new file's cache key.
+                if (epoch != getattr(self, "_status_refresh_epoch", None)
+                        or current_store() is not store or _Path(store.path) != path
+                        or (str(path), signature(path)) != key):
+                    return "策略状态暂未核验"
+                self._strategy_cache_store = store
+                self._strategy_cache_key = key
+                self._strategy_cache_rules = rules
             rules = self._strategy_cache_rules
         except Exception:
-            return "未匹配时，按 AI 与兜底设置处理。"
+            return "策略状态暂未核验"
         if not rules:
             return "未设置"
-        shop_key = str(session.get("shop_id") or "")
-        platform_key = str(session.get("platform") or "")
+        # This page has no buyer message, so scope eligibility is not a
+        # confirmed keyword match, direct reply, handoff, or send outcome.
+        from core.reception_reply_strategies import official_id_present
+        shop_key = session.get("shop_id")
+        platform_key = session.get("platform")
+        if platform_key not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"}:
+            return "店铺平台待核验 · 策略范围未确认"
+        identity_known = session.get("identity_verified") is True and official_id_present(shop_key)
+        scope_unknown = False
         for rule in rules:
             if rule.get("enabled") is not True:
                 continue
-            rule_shop = str(rule.get("shop_id") or "")
-            rule_platform = str(rule.get("platform") or "all")
-            if rule_shop and rule_shop == shop_key:
-                return "匹配策略，自动回复"
-            if not rule_shop and (rule_platform == "all" or rule_platform == platform_key):
-                return "匹配策略，自动回复"
-        return "未匹配时，按 AI 与兜底设置处理。"
+            rule_shop = rule.get("shop_id", "")
+            rule_platform = rule.get("platform")
+            if (not isinstance(rule_shop, str) or rule_platform not in {"all", "douyin", "pinduoduo"}
+                    or (rule_shop and (rule_platform == "all" or not official_id_present(rule_shop)))):
+                return "策略状态暂未核验"
+            if rule_platform not in {"all", platform_key}:
+                continue
+            if rule_shop:
+                if not identity_known:
+                    scope_unknown = True
+                    continue
+                if rule_shop != shop_key:
+                    continue
+            if identity_known:
+                return "已配置候选策略 · 实际命中待核验"
+            return "已配置候选策略 · 店铺身份及命中待核验"
+        if scope_unknown:
+            return "店铺身份待核验 · 策略范围未确认"
+        return "无适用策略 · 按本店配置处理"
 
     def _account_status(self, session):
         """Show login evidence separately from automatic reception readiness."""
@@ -1308,10 +1560,27 @@ class ReceptionShopManagerUI(QFrame):
             session = ReceptionShopDirectory(self.registry).resolve(local_id)
             if session["session_id"] != sid:
                 raise ValueError("店铺记录已变化")
-            QApplication.clipboard().setText(str(local_id))
+            clipboard = QApplication.clipboard()
+            if clipboard is None:
+                raise RuntimeError("clipboard_unavailable")
+            text = str(local_id)
+            clipboard.setText(text)
+            if clipboard.text() != text:
+                self.status_label.setText("复制结果未确认，请检查剪贴板后重试。")
+                return
             self.status_label.setText(f"已复制本地店铺 ID：{local_id}。可在回复规则中定位该店铺；这不是平台店铺 ID。")
         except Exception:
             self.status_label.setText("本地 ID 未复制：店铺已移除或编号异常，请刷新后检查。")
+
+    def _refresh_after_policy(self):
+        # Keep other already-queued user actions alive until they have had a
+        # chance to validate their original shop and current state. External
+        # refreshes still run normally and invalidate stale row controls.
+        if self._policy_queue_active and self._policy_queue_pending > 1:
+            self._policy_refresh_pending = True
+            return
+        self._policy_refresh_pending = False
+        self.refresh_sessions()
 
     def _change_policy(self, sid, policy, enabled, guard=None, expected_pilot=None):
         if (not self._available() or self._read_failed
@@ -1325,7 +1594,7 @@ class ReceptionShopManagerUI(QFrame):
         if not session:
             self._set_policy_operation_notice(sid, "店铺记录暂无法核对；请检查店铺状态后重试。")
             self._row_snapshot = None
-            self.refresh_sessions()
+            self._refresh_after_policy()
             return
         try:
             original_binding = deepcopy(self._delete_target_identity(session))
@@ -1335,11 +1604,11 @@ class ReceptionShopManagerUI(QFrame):
             return
         if guard is not None and not guard():
             self._row_snapshot = None
-            self.refresh_sessions()
+            self._refresh_after_policy()
             return
         host = self.native_reception
         if sid in getattr(host, "_deleting_sessions", set()):
-            self.refresh_sessions()
+            self._refresh_after_policy()
             return
         fleet = getattr(host, "fleet", None)
         setter = getattr(fleet, "set_ai_enabled" if policy == "ai" else "set_enabled", None)
@@ -1350,17 +1619,17 @@ class ReceptionShopManagerUI(QFrame):
         # ownership and the mode immediately before submitting a start.
         if guard is not None and not guard():
             self._row_snapshot = None
-            self.refresh_sessions()
+            self._refresh_after_policy()
             return
         if policy == "auto" and enabled and expected_pilot is not None and expected_pilot != (os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1"):
             self._reject_pilot_policy_change(sid)
             self._row_snapshot = None
-            self.refresh_sessions()
+            self._refresh_after_policy()
             return
         if policy == "auto" and enabled and os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1":
             self._reject_pilot_policy_start(sid)
             self._row_snapshot = None
-            self.refresh_sessions()
+            self._refresh_after_policy()
             return
         try:
             if policy == "ai" and not enabled:
@@ -1380,7 +1649,7 @@ class ReceptionShopManagerUI(QFrame):
                                           '店铺开关操作结果未确认；请核对该店接待状态后重试。')
         finally:
             self._row_snapshot = None
-            self.refresh_sessions()
+            self._refresh_after_policy()
 
     def _set_policy_operation_notice(self, sid, text):
         self._policy_operation_notice = (sid, text)
@@ -1624,12 +1893,30 @@ class ReceptionShopManagerUI(QFrame):
     def _release_wide_policy(self, sid):
         self._wide_policy_active.discard(sid)
 
+    def _ai_preference_matches_switch(self, switch, identity):
+        """Check the saved preference before interpreting the user's press."""
+        if getattr(switch, '_policy', None) != 'ai':
+            return True
+        try:
+            session = self.registry.get(identity[0])
+            if type(session) is not dict:
+                return False
+            value = session.get('ai_enabled')
+            unknown = switch.property('aiPreferenceUnknown') is True
+            return (type(value) is not bool if unknown else
+                    type(value) is bool and value == switch.isChecked())
+        except Exception:
+            return False
+
     def _capture_wide_policy_scope(self, button, identity):
         try:
             scope = (identity, self._shop_action_generation,
                      self._selected_sid(), getattr(self.native_reception, 'current_session_id', None),
                      getattr(self.native_reception, 'fleet', None), button.isChecked(),
                      (self.platform_filter.currentData(), self.status_filter.currentData(), self.search_edit.text()))
+            if not self._ai_preference_matches_switch(button, identity):
+                self._row_snapshot = None
+                return None
             return scope if self._wide_policy_scope_current(button, scope, scope[-2]) else None
         except Exception:
             return None
@@ -1702,12 +1989,270 @@ class ReceptionShopManagerUI(QFrame):
     def _wide_policy_inner(self, sid, policy, checked, switch):
         scope = switch._dispatch_scope
         if scope is None or not self._wide_policy_scope_current(switch, scope, checked):
-            with QSignalBlocker(switch):
-                switch.setChecked(not checked)
-            self._reject_wide_policy(sid)
+            if not sip.isdeleted(switch):
+                with QSignalBlocker(switch):
+                    switch.setChecked(not checked)
+            if not sip.isdeleted(self) and not self._disposed:
+                self._reject_wide_policy(sid)
             return
         self._change_policy(sid, policy, checked, guard=lambda: self._wide_policy_target_current(scope),
                             expected_pilot=switch._dispatch_pilot)
+
+    def _queue_policy(self, sid, policy, checked, switch, *, compact, binding=None, box=None):
+        """Submit after Qt's native click stack, with the original press scope."""
+        def dispatch():
+            if compact:
+                self._compact_policy(sid, binding, box, policy, checked, switch)
+            else:
+                self._wide_policy(sid, policy, checked, switch)
+
+        # Reentrant and programmatic changes are rejected immediately by the
+        # existing handler; only an actual scoped user press is queued.
+        scope, pilot = switch._dispatch_scope, switch._dispatch_pilot
+        if scope is None or getattr(switch, '_policy_dispatching', False):
+            dispatch()
+            return
+        switch._policy_pending = True
+        self._policy_queue_pending += 1
+
+        def run_action():
+            if sip.isdeleted(self) or self._disposed:
+                return
+            if sip.isdeleted(switch):
+                self._reject_wide_policy(sid)
+                return
+            switch._policy_pending = False
+            try:
+                if policy == 'auto':
+                    state = self.native_reception.fleet.store_metadata(sid)
+                    value = state.get('desired', state.get('enabled')) if type(state) is dict else None
+                    matched = type(value) is bool and value == scope[-2]
+                else:
+                    unknown = switch.property('aiPreferenceUnknown') is True
+                    current = self.registry.get(sid)
+                    value = current.get('ai_enabled') if type(current) is dict else None
+                    matched = type(current) is dict and (type(value) is not bool if unknown else
+                                                        type(value) is bool and value == scope[-2])
+            except Exception:
+                matched = False
+            if not matched or sip.isdeleted(switch):
+                if not sip.isdeleted(self) and not self._disposed:
+                    if not sip.isdeleted(switch):
+                        switch.setEnabled(False)
+                    if sip.isdeleted(self) or self._disposed:
+                        return
+                    self._row_snapshot = None
+                    self._reject_wide_policy(sid)
+                    if not sip.isdeleted(self) and not self._disposed:
+                        self.source_refresh_timer.start()
+                return
+            if sip.isdeleted(self) or self._disposed:
+                return
+            switch._dispatch_scope, switch._dispatch_pilot = scope, pilot
+            try:
+                dispatch()
+            finally:
+                switch._dispatch_scope = switch._dispatch_pilot = None
+
+        def run():
+            if sip.isdeleted(self) or self._disposed:
+                return
+            try:
+                if self._policy_queue_active:
+                    # A nested event loop must not run a second setter inside
+                    # the first one; require the user to retry that action.
+                    if not sip.isdeleted(switch):
+                        switch._policy_pending = False
+                        switch.setEnabled(False)
+                    self._reject_wide_policy(sid)
+                    self._row_snapshot = None
+                    self._policy_refresh_pending = True
+                    return
+                self._policy_queue_active = True
+                try:
+                    run_action()
+                finally:
+                    if not sip.isdeleted(self):
+                        self._policy_queue_active = False
+            finally:
+                if not sip.isdeleted(self) and not self._disposed:
+                    self._policy_queue_pending -= 1
+                    if not self._policy_queue_pending and self._policy_refresh_pending:
+                        self._policy_refresh_pending = False
+                        self.refresh_sessions()
+
+        QTimer.singleShot(0, run)
+
+    def _schedule_avatar_scroll(self, *_):
+        if self._disposed:
+            return
+        timer = getattr(self, '_avatar_update_timer', None)
+        if timer is None:
+            self._avatar_update_pending = True
+        elif not sip.isdeleted(timer) and not timer.isActive():
+            timer.start()
+
+    def _refresh_visible_manager_avatars(self):
+        if self._disposed or self._read_failed or not self.isVisible():
+            return
+        epoch = self._status_refresh_epoch
+        self._sync_manager_avatars(self._manager_avatar_sessions, epoch)
+
+    def _clear_stale_manager_avatar(self, sid):
+        """An old queued invalidation must not erase a newly verified image."""
+        if self._disposed or sip.isdeleted(self.table):
+            return
+        try:
+            for row in range(self.table.rowCount()):
+                if not self._row_is_current(row, sid):
+                    continue
+                box = self.table.cellWidget(row, 1)
+                label = box.findChild(QLabel, 'managerShopAvatar') if box is not None else None
+                if label is None or sip.isdeleted(label):
+                    continue
+                identity = getattr(label, '_manager_avatar_identity', None)
+                native = self.native_reception
+                versions = getattr(native, '_manager_avatar_versions', {})
+                epochs = getattr(native, '_identity_epochs', {})
+                states = getattr(native, 'account_states', {})
+                can_keep = (not self._read_failed and isinstance(identity, tuple) and len(identity) == 4
+                            and isinstance(versions, dict) and isinstance(epochs, dict) and isinstance(states, dict)
+                            and identity[2] is not None and versions.get(sid) is identity[2]
+                            and epochs.get(sid, 0) == identity[1] and states.get(sid) == 'verified')
+                if can_keep:
+                    try:
+                        current = self.registry.get(sid)
+                        can_keep = bool(type(current) is dict and current.get('identity_verified') is True
+                                        and self._manager_avatar_binding(current) == identity[3])
+                    except Exception:
+                        can_keep = False
+                # Registry reads may re-enter and replace the row or its image.
+                # A stale queued event must not clear that newly drawn image.
+                if (self._disposed or sip.isdeleted(self.table) or sip.isdeleted(label)
+                        or self.native_reception is not native or not self._row_is_current(row, sid)
+                        or self.table.cellWidget(row, 1) is not box
+                        or getattr(label, '_manager_avatar_identity', None) is not identity):
+                    return
+                if can_keep:
+                    # Row/widget checks can re-enter; repeat the registry read
+                    # after them before deciding that this exact image is safe.
+                    try:
+                        current = self.registry.get(sid)
+                        can_keep = bool(type(current) is dict and current.get('identity_verified') is True
+                                        and self._manager_avatar_binding(current) == identity[3])
+                    except Exception:
+                        can_keep = False
+                    if (self._disposed or sip.isdeleted(self.table) or sip.isdeleted(label)
+                            or self.native_reception is not native
+                            or getattr(label, '_manager_avatar_identity', None) is not identity):
+                        return
+                if (can_keep and not self._read_failed and versions.get(sid) is identity[2]
+                        and epochs.get(sid, 0) == identity[1] and states.get(sid) == 'verified'):
+                    continue
+                label._manager_avatar_identity = None
+                platform = label.property('avatarPlatform') or ''
+                label.setPixmap(self._platform_icons.get(platform, QIcon()).pixmap(18, 18))
+                if not sip.isdeleted(label):
+                    label.setAccessibleName('平台头像：' + str(platform))
+        except RuntimeError:
+            return
+
+    def _clear_manager_avatar(self, sid):
+        if self._disposed or sip.isdeleted(self.table):
+            return
+        try:
+            for row in range(self.table.rowCount()):
+                if not self._row_is_current(row, sid):
+                    continue
+                box = self.table.cellWidget(row, 1)
+                label = box.findChild(QLabel, 'managerShopAvatar') if box is not None else None
+                if label is not None and not sip.isdeleted(label):
+                    label._manager_avatar_identity = None
+                    platform = label.property('avatarPlatform') or ''
+                    label.setPixmap(self._platform_icons.get(platform, QIcon()).pixmap(18, 18))
+                    if not sip.isdeleted(label):
+                        label.setAccessibleName('平台头像：' + str(platform))
+        except RuntimeError:
+            return
+
+    def _clear_all_manager_avatars(self):
+        if self._disposed or sip.isdeleted(self.table):
+            return
+        try:
+            for row in range(self.table.rowCount()):
+                box = self.table.cellWidget(row, 1)
+                label = box.findChild(QLabel, 'managerShopAvatar') if box is not None else None
+                if label is not None and not sip.isdeleted(label):
+                    label._manager_avatar_identity = None
+                    platform = label.property('avatarPlatform') or ''
+                    label.setPixmap(self._platform_icons.get(platform, QIcon()).pixmap(18, 18))
+                    if not sip.isdeleted(label):
+                        label.setAccessibleName('平台头像：' + str(platform))
+        except RuntimeError:
+            return
+
+    def _sync_manager_avatars(self, sessions, epoch):
+        # Update only the image label.  Rebuilding rows here can destroy a
+        # switch while its signal is being delivered.
+        if not self.isVisible():
+            return
+        native = self.native_reception
+        getter = getattr(native, '_manager_avatar_for', None)
+        if not callable(getter):
+            return
+        by_sid = {s.get('session_id'): s for s in sessions if type(s) is dict}
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            sid = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            session = by_sid.get(sid)
+            box = self.table.cellWidget(row, 1)
+            label = box.findChild(QLabel, 'managerShopAvatar') if box is not None else None
+            if not session or label is None or sip.isdeleted(label):
+                continue
+            if not self._status_refresh_current(epoch) or not self._row_is_current(row, sid):
+                return
+            top = self.table.rowViewportPosition(row)
+            height = self.table.rowHeight(row)
+            if top + height <= 0 or top >= self.table.viewport().height():
+                # The label is already available; do not scan the full table
+                # again per offscreen row.
+                label._manager_avatar_identity = None
+                label.setPixmap(self._platform_icons.get(session.get('platform'), QIcon()).pixmap(18, 18))
+                label.setAccessibleName('平台头像：' + str(session.get('platform') or ''))
+                continue
+            try:
+                binding = self._compact_binding(session)
+                avatar_binding = ReceptionShopManagerUI._manager_avatar_binding(session)
+                identity_epoch = getattr(native, '_identity_epochs', {}).get(sid, 0)
+                old = getattr(label, '_manager_avatar_identity', None)
+                versions = getattr(native, '_manager_avatar_versions', {})
+                if (not isinstance(old, tuple) or len(old) != 4 or old[:2] != (binding, identity_epoch)
+                        or old[3] != avatar_binding or versions.get(sid) is not old[2]):
+                    self._clear_manager_avatar(sid)
+                result = getter(session)
+                pixmap, version = result if isinstance(result, tuple) and len(result) == 2 else (None, None)
+                current = self.registry.get(sid)
+                if (not self._status_refresh_current(epoch) or not self._row_is_current(row, sid)
+                        or sip.isdeleted(label) or self.table.cellWidget(row, 1) is not box
+                        or self.native_reception is not native
+                        or getattr(native, '_identity_epochs', {}).get(sid, 0) != identity_epoch
+                        or type(current) is not dict or self._compact_binding(current) != binding
+                        or ReceptionShopManagerUI._manager_avatar_binding(current) != avatar_binding
+                        or (version is not None and getattr(native, '_manager_avatar_versions', {}).get(sid) is not version)):
+                    self._clear_manager_avatar(sid)
+                    return
+                if pixmap is not None and not pixmap.isNull():
+                    label.setPixmap(_rounded_manager_avatar(pixmap, device_pixel_ratio=label.devicePixelRatioF()))
+                    if getattr(native, '_manager_avatar_versions', {}).get(sid) is not version:
+                        self._clear_manager_avatar(sid)
+                        return
+                    label._manager_avatar_identity = (binding, identity_epoch, version, avatar_binding)
+                    label.setAccessibleName('店铺头像：' + str(session.get('display_name') or ''))
+                else:
+                    self._clear_manager_avatar(sid)
+            except Exception:
+                self._clear_manager_avatar(sid)
+                continue
 
     def _row_controls(self, row, sid):
         epoch = self._status_refresh_epoch
@@ -1726,6 +2271,19 @@ class ReceptionShopManagerUI(QFrame):
                         or not self._row_is_current(row, sid)):
                     return
             return
+        ai_value = session.get('ai_enabled')
+        current_ai = ('开启（偏好）' if ai_value is True else
+                      '关闭（偏好）' if ai_value is False else '偏好待核验')
+        ai_item = self.table.item(row, 5)
+        ai_disputed = ai_item is not None and ai_item.text() != current_ai
+        if ai_disputed:
+            # The list snapshot and the fresh row read disagree. Do not let a
+            # checked switch act on either observation until the next refresh.
+            self._row_controls_mismatch = True
+            self._row_snapshot = None
+            ai_item.setText('偏好待核验')
+            ai_item.setToolTip('店铺 AI 偏好读取不一致，请等待刷新后核对。')
+            session = dict(session, ai_enabled=None)
         fleet = getattr(self.native_reception, "fleet", None)
         state = fleet.store_metadata(sid) if fleet is not None else {}
         if not self._status_refresh_current(epoch) or not self._row_is_current(row, sid):
@@ -1737,37 +2295,39 @@ class ReceptionShopManagerUI(QFrame):
         # Platform column: icon + platform name side by side
         platform_item = self.table.item(row, 0)
         platform_item.setIcon(self._platform_icons.get(session.get("platform"), QIcon()))
-        platform_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        platform_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         # Preserve searchable/accessibility text without painting it underneath
         # the embedded controls, whose backgrounds can be transparent.
         for column in (1, 3, 4, 5, 6, 7):
             self.table.item(row, column).setForeground(QColor(Qt.GlobalColor.transparent))
         name_box = QWidget()
         name_layout = QVBoxLayout(name_box)
-        name_layout.setContentsMargins(10, 6, 10, 6)
+        name_layout.setContentsMargins(10, 4, 10, 4)
         name_layout.setSpacing(2)
-        # OneDesk 卡片式行：店名前加圆形平台头像（ShopManageControl 列1 为
-        # 头像+店名；拼多多登录已带回 shop_logo，此处先以平台图标统一占位）。
+        # 先显示平台图标；可见行随后通过 _sync_manager_avatars 使用
+        # 已核验店铺身份绑定的头像，无法核验时继续保留平台图标。
         header_row = QHBoxLayout()
         header_row.setSpacing(8)
-        avatar = QLabel()
+        avatar = _ManagerAvatarLabel(self)
+        avatar.setObjectName("managerShopAvatar")
+        avatar.setProperty("avatarPlatform", session.get("platform") or "")
         avatar.setFixedSize(28, 28)
         avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         avatar.setStyleSheet("background:#F3F7FC; border-radius:14px;")
         avatar.setPixmap(self._platform_icons.get(session.get("platform"), QIcon()).pixmap(18, 18))
         avatar.setAccessibleName("平台头像：" + str(session.get("platform") or ""))
         header_row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignVCenter)
-        name = QLabel(session["display_name"])
-        name.setTextFormat(Qt.TextFormat.PlainText)
+        name = _ElidingLabel(session["display_name"])
+        name.setObjectName("manager-shop-name")
         name.setToolTip(_platform_tooltip(session["display_name"]))
-        name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header_row.addWidget(name, 1)
         name_layout.addLayout(header_row)
         local_id = self._local_ids.get(sid)
         number_row = QHBoxLayout()
         number_row.setSpacing(6)
         if local_id is not None:
-            number_label = QLabel(f"本地ID：{local_id}")
+            number_label = _ElidingLabel(f"本地ID：{local_id}")
+            number_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             number_label.setStyleSheet("font-size:12px;color:#66758A")
             number_row.addWidget(number_label)
             copy = QPushButton("复制")
@@ -1780,9 +2340,8 @@ class ReceptionShopManagerUI(QFrame):
         status = _ElidingLabel('接待：状态待核验')
         status.setObjectName('wide-shop-reception-status')
         status.setStyleSheet('font-size:12px;color:#66758A;')
-        if local_id is not None:
-            name_layout.addLayout(number_row)
-        name_layout.addWidget(status)
+        number_row.addWidget(status, 1)
+        name_layout.addLayout(number_row)
         status.setVisible(not self._compact_mode)
         name_box._wide_status_verified = status_verified
         self.table.setCellWidget(row, 1, name_box)
@@ -1798,9 +2357,23 @@ class ReceptionShopManagerUI(QFrame):
                                             size=(36, 20) if policy == "auto" else (40, 22), policy=policy)
             check.setChecked(checked)
             tip = self._pilot_policy_tip(checked) if policy == 'auto' else None
-            check.setToolTip(tip or self.table.item(row, col).text())
-            check.setEnabled(callable(getattr(fleet, "set_ai_enabled" if policy == "ai" else "set_enabled", None)))
-            check.toggled.connect(lambda value, sid=sid, policy=policy, check=check: self._wide_policy(sid, policy, value, check))
+            unknown_ai = policy == 'ai' and type(session.get('ai_enabled')) is not bool
+            check.setProperty('aiPreferenceUnknown', unknown_ai)
+            if unknown_ai:
+                check.setAccessibleName('AI 生成偏好待核验')
+            ai_tip = ('AI 生成偏好待核验；请核对后重新设置。' if unknown_ai else
+                      self.table.item(row, col).text() + '；仅表示已保存的 AI 生成偏好。')
+            if policy == 'ai':
+                ai_tip += '切换可能请求暂停本店接待，请操作后核对接待状态。'
+            check.setToolTip(ai_tip if policy == 'ai' else tip or self.table.item(row, col).text())
+            if policy == 'ai':
+                check.setAccessibleDescription(ai_tip)
+            unsupported_start = (policy == "auto" and not checked
+                                 and state.get("reason") == "PLATFORM_UNSUPPORTED")
+            check.setEnabled(not unsupported_start and not (policy == 'ai' and ai_disputed) and
+                             callable(getattr(fleet, "set_ai_enabled" if policy == "ai" else "set_enabled", None)))
+            check.toggled.connect(lambda value, sid=sid, policy=policy, check=check:
+                                  self._queue_policy(sid, policy, value, check, compact=False))
             switch_layout = QHBoxLayout(box)
             switch_layout.setContentsMargins(8, 0, 8, 0)
             switch_layout.addWidget(check, 0, Qt.AlignmentFlag.AlignCenter)
@@ -1809,17 +2382,18 @@ class ReceptionShopManagerUI(QFrame):
                     or not self._row_is_current(row, sid)):
                 return
         # This is a navigation entry, not evidence of a saved strategy.
-        strategy = QPushButton("查看策略")
+        strategy_status = self.table.item(row, 4).text()
+        strategy = QPushButton("查看策略\n" + _compact_strategy_status(strategy_status))
         strategy.setCursor(Qt.CursorShape.PointingHandCursor)
         strategy.setStyleSheet(_ROW_ACTION_STYLE + "\nQPushButton { font-size:12px; }")
-        strategy.setMaximumWidth(80)
-        strategy.setMinimumHeight(28)
+        strategy.setFixedWidth(108)
+        strategy.setMinimumHeight(44)
         strategy.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        strategy.setToolTip("进入策略设置查看；此入口不表示店铺已配置或未配置策略。")
+        strategy.setToolTip(_platform_tooltip("进入策略设置查看。\n" + strategy_status))
         identity = str(session.get("display_name") or "店铺")
         if local_id is not None:
             identity += f"（本地店铺 ID：{local_id}）"
-        strategy.setAccessibleName(f"查看策略：{identity}；配置状态未核验")
+        strategy.setAccessibleName(f"查看策略：{identity}；{strategy_status}")
         strategy.clicked.connect(lambda _=False, sid=sid: self._select_and_act(sid, "strategy"))
         strategy_box = QWidget()
         strategy_layout = QHBoxLayout(strategy_box)
@@ -1845,10 +2419,10 @@ class ReceptionShopManagerUI(QFrame):
         details = self.table.item(row, 6).text()
         status_box.setAccessibleName(details)
         status_box.setAccessibleDescription(_LOGIN_STATUS_EXPLANATION)
-        status_box.setToolTip(details + '\n' + _LOGIN_STATUS_EXPLANATION)
+        status_box.setToolTip(_platform_tooltip(details + '\n' + _LOGIN_STATUS_EXPLANATION))
         status_text.setAccessibleName(details)
         status_text.setAccessibleDescription(_LOGIN_STATUS_EXPLANATION)
-        status_text.setToolTip(details + '\n' + _LOGIN_STATUS_EXPLANATION)
+        status_text.setToolTip(_platform_tooltip(details + '\n' + _LOGIN_STATUS_EXPLANATION))
         status_text.setStyleSheet("font-size: 13px; color: #142235;" if is_online else "font-size: 13px; color: #999999;")
         status_layout.addWidget(dot)
         status_layout.addWidget(status_text)
@@ -1881,7 +2455,7 @@ class ReceptionShopManagerUI(QFrame):
         if (not self._status_refresh_current(epoch)
                 or not self._row_is_current(row, sid)):
             return
-        self._build_compact_row(row, name_box, name_layout, session, state, account_status)
+        self._build_compact_row(row, name_box, name_layout, session, state, account_status, ai_disputed=ai_disputed)
         if (not self._status_refresh_current(epoch)
                 or not self._row_is_current(row, sid)):
             return
@@ -1895,6 +2469,11 @@ class ReceptionShopManagerUI(QFrame):
                 for button in cell.findChildren(QAbstractButton):
                     button._manager_focus_binding = binding
                     button._manager_identity_epoch = identity_epoch
+
+    @staticmethod
+    def _manager_avatar_binding(session):
+        return tuple(session.get(key) for key in
+                     ('session_id', 'platform', 'identity_verified', 'shop_id', 'user_id', 'profile_dir'))
 
     @staticmethod
     def _compact_binding(session):
@@ -1936,6 +2515,9 @@ class ReceptionShopManagerUI(QFrame):
                      self._selected_sid(), getattr(self.native_reception, 'current_session_id', None),
                      getattr(self.native_reception, 'fleet', None), switch.isChecked(),
                      (self.platform_filter.currentData(), self.status_filter.currentData(), self.search_edit.text()))
+            if not self._ai_preference_matches_switch(switch, identity):
+                self._row_snapshot = None
+                return None
             return scope if self._compact_policy_scope_current(switch, scope, scope[-2]) else None
         except Exception:
             return None
@@ -1993,14 +2575,16 @@ class ReceptionShopManagerUI(QFrame):
     def _compact_policy_inner(self, sid, policy, checked, switch):
         scope = switch._dispatch_scope
         if scope is None or not self._compact_policy_scope_current(switch, scope, checked):
-            with QSignalBlocker(switch):
-                switch.setChecked(not checked)
-            self._reject_wide_policy(sid)
+            if not sip.isdeleted(switch):
+                with QSignalBlocker(switch):
+                    switch.setChecked(not checked)
+            if not sip.isdeleted(self) and not self._disposed:
+                self._reject_wide_policy(sid)
             return
         self._change_policy(sid, policy, checked, guard=lambda: self._compact_policy_target_current(scope),
                             expected_pilot=switch._dispatch_pilot)
 
-    def _build_compact_row(self, row, name_box, name_layout, session, state, account_status):
+    def _build_compact_row(self, row, name_box, name_layout, session, state, account_status, *, ai_disputed=False):
         """Mirror existing row controls while keeping the original table model."""
         from ui.reception_visual import ReceptionSwitch
         sid = session['session_id']
@@ -2016,12 +2600,13 @@ class ReceptionShopManagerUI(QFrame):
         details = f"接待：{state_text or '状态待核验'} · 账号：{account_status}"
         status = _ElidingLabel(f"接待：{state_text or '状态待核验'}")
         status.setObjectName('compact-shop-status')
-        status.setToolTip(details)
+        status.setToolTip(_platform_tooltip(details))
+        status.setAccessibleDescription(details)
         status.setStyleSheet('font-size:12px; color:#66758A;')
         panel_layout.addWidget(status)
         account = _ElidingLabel(f"账号：{account_status}")
         account.setObjectName('compact-shop-account')
-        account.setToolTip(details + '\n' + _LOGIN_STATUS_EXPLANATION)
+        account.setToolTip(_platform_tooltip(details + '\n' + _LOGIN_STATUS_EXPLANATION))
         account.setAccessibleDescription(_LOGIN_STATUS_EXPLANATION)
         account.setStyleSheet('font-size:12px; color:#66758A;')
         panel_layout.addWidget(account)
@@ -2036,17 +2621,31 @@ class ReceptionShopManagerUI(QFrame):
                                                name_box, 1, self._focus_identity_epoch(sid), size=(36, 20), policy=policy)
             switch.setObjectName(f'compact-shop-{policy}')
             switch.installEventFilter(toolbar)
+            switch._compact_focus_sid = sid
+            switch.installEventFilter(self)
             switch.setChecked(checked)
             tip = self._pilot_policy_tip(checked) if policy == 'auto' else None
-            switch.setToolTip(tip or ('开关表示接待请求，实际状态请查看本行状态。' if policy == 'auto'
-                              else '仅为已保存的 AI 偏好，不表示自动回复已运行。'))
-            switch.setEnabled(callable(getattr(fleet, 'set_ai_enabled' if policy == 'ai' else 'set_enabled', None)))
+            unknown_ai = policy == 'ai' and type(session.get('ai_enabled')) is not bool
+            switch.setProperty('aiPreferenceUnknown', unknown_ai)
+            if unknown_ai:
+                switch.setAccessibleName('AI 生成偏好待核验')
+            ai_tip = ('AI 生成偏好待核验；请核对后重新设置。' if unknown_ai else
+                      '仅为已保存的 AI 偏好，不表示自动回复已运行。')
+            if policy == 'ai':
+                ai_tip += '切换可能请求暂停本店接待，请操作后核对接待状态。'
+            switch.setToolTip(ai_tip if policy == 'ai' else tip or '开关表示接待请求，实际状态请查看本行状态。')
+            if policy == 'ai':
+                switch.setAccessibleDescription(ai_tip)
+            unsupported_start = (policy == "auto" and not checked
+                                 and state.get("reason") == "PLATFORM_UNSUPPORTED")
+            switch.setEnabled(not unsupported_start and not (policy == 'ai' and ai_disputed) and
+                              callable(getattr(fleet, 'set_ai_enabled' if policy == 'ai' else 'set_enabled', None)))
             switch.toggled.connect(lambda value, sid=sid, binding=binding, box=name_box, policy=policy, switch=switch:
-                                   self._compact_policy(sid, binding, box, policy, value, switch))
+                                   self._queue_policy(sid, policy, value, switch, compact=True, binding=binding, box=box))
             switches.addWidget(switch)
         switches.addStretch(1)
         actions = toolbar.second_row
-        actions.setSpacing(2)
+        actions.setSpacing(8)
         identity = str(session.get('display_name') or '店铺')
         local_id = self._local_ids.get(sid)
         if local_id is not None:
@@ -2055,9 +2654,15 @@ class ReceptionShopManagerUI(QFrame):
             button = QPushButton(text)
             button.setObjectName(f'compact-shop-{key}')
             button.installEventFilter(toolbar)
+            button._compact_focus_sid = sid
+            button.installEventFilter(self)
             button.setMinimumHeight(26)
             button.setStyleSheet(_ROW_DELETE_ACTION_STYLE if key == 'delete' else _ROW_ACTION_STYLE)
             button.setAccessibleName(f'{text}店铺：{identity}')
+            if key == 'strategy':
+                strategy_status = self.table.item(row, 4).text()
+                button.setToolTip(_platform_tooltip("进入策略设置查看。\n" + strategy_status))
+                button.setAccessibleName(f'{text}店铺：{identity}；{strategy_status}')
             if key == 'delete':
                 button.setEnabled(callable(getattr(self.native_reception, 'delete_session', None)))
             button.clicked.connect(lambda _=False, sid=sid, binding=binding, box=name_box, key=key:
@@ -2099,7 +2704,7 @@ class ReceptionShopManagerUI(QFrame):
                 if (type(key) is not str or not key or type(spec) is not dict
                         or type(spec.get('name')) is not str or not spec['name'].strip()):
                     raise ValueError('invalid_platforms')
-                choices.append((key, spec['name']))
+                choices.append((key, _manager_platform_name({"platform": key, "platform_name": spec['name']})))
         except Exception:
             return '平台筛选暂无法核验，已保留现有选项。'
         if not self._status_refresh_current(epoch) or self.registry is not registry:
@@ -2202,6 +2807,7 @@ class ReceptionShopManagerUI(QFrame):
             return
         self._read_failed = True
         self._row_snapshot = None
+        self._clear_all_manager_avatars()
         if not sip.isdeleted(self.status_label):
             self.status_label.setText('平台筛选或店铺记录已变化，正在重新核验。')
         if not sip.isdeleted(self.table):
@@ -2224,7 +2830,7 @@ class ReceptionShopManagerUI(QFrame):
             return
         self._status_refresh_epoch += 1
         epoch = self._status_refresh_epoch
-        selected = self._selected_sid() or self._selected_session_id
+        selected = self._row_action_selected_sid() or self._selected_session_id
         vertical = self.table.verticalScrollBar().value()
         horizontal = self.table.horizontalScrollBar().value()
         was_read_failed = self._read_failed
@@ -2259,7 +2865,6 @@ class ReceptionShopManagerUI(QFrame):
                                 if (not platform or session.get("platform") == platform)
                                 and self._matches_status(session)
                                 and (not query or query in str(session.get("display_name", "")).casefold()
-                                or query in str(session.get("platform_name", session.get("platform", ""))).casefold()
                                 or query == str(self._local_ids.get(session["session_id"], "")))]
             bindings = {session['session_id']: self._compact_binding(session) for session in visible_sessions}
             rows = [self._row(session) for session in visible_sessions]
@@ -2267,6 +2872,13 @@ class ReceptionShopManagerUI(QFrame):
                 return
             snapshot = (tuple(rows), tuple(bindings.items()))
             if snapshot != self._row_snapshot:
+                # Preserve the keyboard's column only for an actually selected
+                # row while the table itself owns focus.
+                focused_column = None
+                current_index = self.table.currentIndex()
+                if (self.table.hasFocus() and current_index.isValid() and selected
+                        and self._row_action_selected_sid() == selected):
+                    focused_column = (selected, current_index.column(), self._shop_action_generation)
                 scope_before_park = (self.platform_filter.currentData(), self.status_filter.currentData(),
                                      self.search_edit.text(), self._compact_mode,
                                      self._shop_action_generation,
@@ -2286,6 +2898,7 @@ class ReceptionShopManagerUI(QFrame):
                     return
                 self._status_bindings = bindings
                 self._status_proofs = {row[0]: row[-1] for row in rows}
+                self._row_controls_mismatch = False
                 self.table.blockSignals(True)
                 try:
                     self.table.setRowCount(len(rows))
@@ -2307,7 +2920,19 @@ class ReceptionShopManagerUI(QFrame):
                             return
                         if row[0] == selected:
                             self.table.selectRow(row_index)
-                    self._row_snapshot = snapshot
+                    if focused_column is not None and self.table.hasFocus():
+                        sid, column, selection_generation = focused_column
+                        current_index = self.table.currentIndex()
+                        if (self._status_refresh_current(epoch)
+                                and selection_generation == self._shop_action_generation
+                                and scope_before_park == (self.platform_filter.currentData(), self.status_filter.currentData(),
+                                    self.search_edit.text(), self._compact_mode, self._shop_action_generation,
+                                    getattr(self.native_reception, 'current_session_id', None))
+                                and current_index.isValid() and self._row_action_selected_sid() == sid
+                                and 0 <= column < self.table.columnCount()
+                                and not self.table.isColumnHidden(column)):
+                            self.table.setCurrentCell(current_index.row(), column, QItemSelectionModel.SelectionFlag.NoUpdate)
+                    self._row_snapshot = None if self._row_controls_mismatch else snapshot
                     self.table.doItemsLayout()
                     self.table.verticalScrollBar().setValue(vertical)
                     self.table.horizontalScrollBar().setValue(horizontal)
@@ -2348,8 +2973,18 @@ class ReceptionShopManagerUI(QFrame):
                         box._wide_status_verified = verified
                     if not self._status_refresh_current(epoch):
                         return
+            self._manager_avatar_sessions = tuple(dict(session) for session in visible_sessions)
+            self._sync_manager_avatars(self._manager_avatar_sessions, epoch)
+            if not self._status_refresh_current(epoch):
+                return
             self._read_failed = False
-            self.status_label.setText(f"共 {len(sessions)} 个店铺，当前显示 {len(rows)} 个。AI 偏好不代表自动回复已启用。")
+            if not sessions:
+                visible_summary = "暂无店铺，可通过添加店铺开始。"
+            elif not rows:
+                visible_summary = "没有符合当前筛选条件的店铺。"
+            else:
+                visible_summary = f"共 {len(sessions)} 个店铺，当前显示 {len(rows)} 个。"
+            self.status_label.setText(visible_summary + " AI 偏好不代表自动回复已启用。")
             fleet = getattr(self.native_reception, "fleet", None)
             if fleet is not None:
                 try:
@@ -2371,8 +3006,16 @@ class ReceptionShopManagerUI(QFrame):
                     source_text = (f"已确认消息源就绪 {source} 店（未核验不计入）" if source_valid
                                    else "消息源状态待核验")
                     ready_text = f"接待状态就绪 {ready} 店" if valid_total else "接待状态待核验"
+                    requested = count_requested_reception_stores(report, total) if valid_total else None
+                    if requested is not None and requested > ready:
+                        ready_text += f" · 已请求接待 {requested} 店"
                     preparing_text = f"准备中 {preparing} 店" if valid_total else "准备状态待核验"
-                    self.status_label.setText(f"共 {len(sessions)} 个店铺 · {ready_text} · "
+                    reconnecting = report.get("reconnecting")
+                    if not valid_total or type(reconnecting) is not int or not 0 <= reconnecting <= total:
+                        preparing_text += " · 重连状态待核验"
+                    elif reconnecting:
+                        preparing_text += f" · 重连中 {reconnecting} 店"
+                    self.status_label.setText(f"{visible_summary} 全部店铺：{ready_text} · "
                         f"{source_text} · {preparing_text}。就绪不代表消息接收或回复送达。")
                 except Exception:
                     if not self._status_refresh_current(epoch):
@@ -2394,15 +3037,19 @@ class ReceptionShopManagerUI(QFrame):
                                 return
             if self._directory_error and not self._read_failed:
                 self.status_label.setText("店铺列表已保留。本地编号暂不可用，请保留编号文件并检查；现有接待和官方店铺关联不受影响。")
-        except Exception:
+        except Exception as error:
             if not self._status_refresh_current(epoch):
                 return
             self._read_failed = True
+            self._clear_all_manager_avatars()
             # A failure can occur after some rows were already replaced. The
             # old snapshot no longer describes the table; force a complete
             # rebuild when the data source recovers.
             self._row_snapshot = None
-            self.status_label.setText("店铺列表读取失败，显示可能不完整，操作已禁用，请刷新重试。")
+            self.status_label.setText(
+                "店铺状态读取失败，筛选结果待核验，操作已禁用，请刷新重试。"
+                if isinstance(error, _StatusFilterUnavailable) else
+                "店铺列表读取失败，显示可能不完整，操作已禁用，请刷新重试。")
         if not self._status_refresh_current(epoch):
             return
         # Do not replace choices when the table or fleet read failed. The
@@ -2437,7 +3084,7 @@ class ReceptionShopManagerUI(QFrame):
                 or getattr(self, "_selecting_shop_navigation", False)):
             return None
         generation = getattr(self, "_shop_action_generation", 0)
-        sid = self._selected_sid()
+        sid = self._row_action_selected_sid()
         if generation != getattr(self, "_shop_action_generation", 0):
             return None
         try:
@@ -2450,7 +3097,7 @@ class ReceptionShopManagerUI(QFrame):
         if (not self._available() or self._read_failed
                 or getattr(self, "_selecting_shop_navigation", False)):
             return None
-        selected_sid = self._selected_sid()
+        selected_sid = self._row_action_selected_sid()
         if (generation != getattr(self, "_shop_action_generation", 0)
                 or selected_sid != sid):
             return None
@@ -2498,7 +3145,7 @@ class ReceptionShopManagerUI(QFrame):
                 return (self._shop_action_generation == generation
                         and self._available() and not self._read_failed
                         and not getattr(self, "_selecting_shop_navigation", False)
-                        and self._selected_sid() == sid
+                        and self._row_action_selected_sid() == sid
                         and self._shop_action_generation == generation)
             except Exception:
                 return False
@@ -2583,21 +3230,72 @@ class ReceptionShopManagerUI(QFrame):
         self._open_target(login=True)
 
     def rename_selected(self, *_):
-        session = self._target()
-        if session is None:
+        if getattr(self, '_rename_in_progress', False):
             return
-        name, accepted = QInputDialog.getText(self, "修改店铺备注", "店铺备注（最多80字）", text=session["display_name"])
-        if not accepted:
-            return
+        self._rename_in_progress = True
+        submitted = False
         try:
-            saved = self.registry.rename(session["session_id"], name.strip())
-            browser = self.native_reception.browsers.get(session["session_id"])
+            revision = self._rename_selection_revision
+            generation = self._shop_action_generation
+            host, registry = self.native_reception, self.registry
+            session = self._target()
+            if session is None:
+                return
+            sid = session['session_id']
+            binding = deepcopy(self._delete_target_identity(session))
+            filters = (self.platform_filter.currentData(), self.status_filter.currentData(), self.search_edit.text())
+            identity_epoch = self._focus_identity_epoch(sid)
+            browser = host.browsers.get(sid)
+
+            def current(expected_binding):
+                def unchanged():
+                    return (not sip.isdeleted(self) and self._available() and not self._read_failed
+                            and not getattr(self, '_selecting_shop_navigation', False)
+                            and sid not in getattr(host, '_deleting_sessions', ())
+                            and self.native_reception is host and self.registry is registry
+                            and self._rename_selection_revision == revision
+                            and self._shop_action_generation == generation
+                            and self._row_action_selected_sid() == sid
+                            and self._focus_identity_epoch(sid) == identity_epoch
+                            and (self.platform_filter.currentData(), self.status_filter.currentData(),
+                                 self.search_edit.text()) == filters
+                            and host.browsers.get(sid) is browser
+                            and self._rename_selection_revision == revision
+                            and self._shop_action_generation == generation)
+                if not unchanged():
+                    return False
+                record = registry.get(sid)
+                return isinstance(record, dict) and self._delete_target_identity(record) == expected_binding and unchanged()
+
+            if not current(binding):
+                self.status_label.setText("店铺或选择已变化，请重新核对后修改备注。")
+                return
+            name, accepted = QInputDialog.getText(self, "修改店铺备注", "店铺备注（最多80字）", text=session["display_name"])
+            if not accepted or not name.strip():
+                return
+            if len(name.strip()) > 80:
+                self.status_label.setText("备注未保存，请填写有效备注后重试。")
+                return
+            if not current(binding):
+                self.status_label.setText("店铺或选择已变化，请重新核对后修改备注。")
+                return
+            submitted = True
+            saved = registry.rename(sid, name.strip())
+            expected = dict(session, display_name=name.strip())
+            if (not isinstance(saved, dict) or saved.get('display_name') != name.strip()
+                    or not current(self._delete_target_identity(expected))):
+                self.status_label.setText("备注已提交，店铺或保存结果待核验，请重新核对。")
+                return
             if browser is not None and isinstance(getattr(browser, "session", None), dict):
                 browser.session["display_name"] = saved["display_name"]
-            self.native_reception.refresh_sessions()
+            host.refresh_sessions()
             self.refresh_sessions()
         except Exception:
-            self.status_label.setText("备注未保存，请填写有效备注后重试。")
+            if not sip.isdeleted(self):
+                self.status_label.setText("备注保存结果待核验，请重新核对。" if submitted else
+                                          "备注未保存，请填写有效备注后重试。")
+        finally:
+            self._rename_in_progress = False
 
     def dispose(self):
         self._disposed = True
@@ -2606,6 +3304,7 @@ class ReceptionShopManagerUI(QFrame):
             timer.stop()
         self.refresh_timer.stop()
         self.source_refresh_timer.stop()
+        self._avatar_update_timer.stop()
         self._platform_filter_refresh_timer.stop()
 
     def showEvent(self, event):
