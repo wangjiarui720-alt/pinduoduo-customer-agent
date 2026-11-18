@@ -31,9 +31,12 @@
         value = str(value).trim();
         return /^\d{6,32}$/.test(value) ? value : "";
     };
+    // 2026-11-18 回退：/shop 宽匹配（后台壳与客服页同域）。后台首页无
+    // __INITIAL_STATE__ 身份，start/poll 会 ACCOUNT_UNVERIFIED 如实
+    // BLOCKED，fleet 周期重试直至用户进入 /shop/kf 客服页。
     var routeOk = function () {
         return location.protocol === "https:" && location.hostname === "store.weixin.qq.com"
-            && (location.pathname === "/shop/kf" || location.pathname.indexOf("/shop/kf/") === 0);
+            && (location.pathname === "/shop" || location.pathname.indexOf("/shop/") === 0);
     };
     var epoch = function () { return String(performance.timeOrigin); };
 

@@ -38,9 +38,9 @@ PLATFORM_ROUTES = {
     # 2026-11-18 快手（快语客服工作台）：聊天页独立于 s.kwaixiaodian.com
     # 商家后台（后者仅外壳/管理页），实际收发在 im.kwaixiaodian.com/pc。
     "kuaishou": {"host": "im.kwaixiaodian.com", "path": "/pc"},
-    # 2026-11-18 微信小店：客服页 = store.weixin.qq.com/shop/kf（后台
-    # /shop 是壳，聊天在同一域的 /shop/kf 子页）。
-    "weixin_store": {"host": "store.weixin.qq.com", "path": "/shop/kf"},
+    # 2026-11-18 微信小店：/shop 宽匹配（后台壳与 /shop/kf 客服页同域），
+    # reader 在后台首页如实 CONVERSATION_NOT_OPEN，fleet 周期重试。
+    "weixin_store": {"host": "store.weixin.qq.com", "path": "/shop"},
 }
 DEFAULT_PROFILES = {
     "pinduoduo": {"verified": True, "read_only": False, "reader": "pdd_native_delivery",

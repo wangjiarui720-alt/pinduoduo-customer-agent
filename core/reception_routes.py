@@ -22,9 +22,18 @@ _CHAT = {
     # 实际聊天工作台 = 快语 im.kwaixiaodian.com/pc（独立页面，从后台
     # zone-origin/kf 外壳跳转/内嵌）。
     "kuaishou": ("im.kwaixiaodian.com", "/pc"),
-    # 2026-11-18 微信小店实测：/shop 是后台壳，客服聊天页在 /shop/kf。
-    "weixin_store": ("store.weixin.qq.com", "/shop/kf"),
+    # 2026-11-18 微信小店回退：路由拆分（/shop/kf 才算聊天页）会让停在
+    # /shop/home 的页面被 fleet 预检卡死（用户实测"检查店铺/全部接待"
+    # 点不了）。恢复宽容匹配：/shop 整域视为聊天页，reader 在后台首页
+    # 如实返回 CONVERSATION_NOT_OPEN，由 fleet 周期重试直至用户进入
+    # /shop/kf 客服页。
+    "weixin_store": ("store.weixin.qq.com", "/shop"),
     "youzan": ("www.youzan.com", "/"),
+}
+_CHAT_PREFIX = {
+    # 微信小店（2026-11-18）：/shop 及全部子页判聊天页（reader 在后台
+    # 首页如实 CONVERSATION_NOT_OPEN，fleet 周期重试）。
+    "weixin_store": ("store.weixin.qq.com", "/shop"),
 }
 _MERCHANT = {
     "pinduoduo": {("mms.pinduoduo.com", "/home"), ("mms.pinduoduo.com", "/home/index.html")},
@@ -32,8 +41,6 @@ _MERCHANT = {
     # 快手商家后台（登录后先落在 s.kwaixiaidian.com/zone/home，由外壳页
     # 进入快语聊天）。
     "kuaishou": {("s.kwaixiaodian.com", "/zone/home"), ("s.kwaixiaodian.com", "/zone-origin/kf")},
-    # 微信小店后台首页（登录后落在 /shop/home，由后台进入 /shop/kf 客服）。
-    "weixin_store": {("store.weixin.qq.com", "/shop/home")},
 }
 
 
@@ -51,6 +58,12 @@ def reception_page_kind(session, url):
                                                 custom.path.rstrip("/") or "/"):
             return "chat_url"
         if (host, path) == _CHAT.get(platform):
+            return "chat_url"
+        # 2026-11-18 微信小店：/shop 及其子页（/shop/home 后台、/shop/kf
+        # 客服）同域同源——前缀匹配（精确表不覆盖子页会让 fleet 卡死）。
+        prefix = _CHAT_PREFIX.get(platform)
+        if prefix and host == prefix[0] and (path == prefix[1]
+                                             or path.startswith(prefix[1] + "/")):
             return "chat_url"
         if (host, path) in _MERCHANT.get(platform, set()):
             return "merchant"

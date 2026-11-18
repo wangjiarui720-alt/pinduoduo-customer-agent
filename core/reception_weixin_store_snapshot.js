@@ -29,9 +29,11 @@ function (cfg, mode, expected, text) {
     var PLATFORM = "weixin_store";
 
     var str = function (v) { return v === undefined || v === null ? "" : String(v); };
+    // 2026-11-18 回退：/shop 宽匹配；后台首页无消息 DOM 时返回
+    // CONVERSATION_NOT_OPEN（render_pending），由调用方周期重试。
     var routeOk = function () {
         return location.protocol === "https:" && location.hostname === "store.weixin.qq.com"
-            && (location.pathname === "/shop/kf" || location.pathname.indexOf("/shop/kf/") === 0);
+            && (location.pathname === "/shop" || location.pathname.indexOf("/shop/") === 0);
     };
 
     function baseResult() {
