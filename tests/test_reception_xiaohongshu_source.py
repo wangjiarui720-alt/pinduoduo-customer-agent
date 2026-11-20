@@ -32,7 +32,8 @@ def make_source():
     """绕过 __init__ 的依赖，只装配 _owned_xhs 需要的两处状态。"""
     source = object.__new__(OwnedNativeStoreSource)
     source._xhs_owned = {}
-    source.host = SimpleNamespace(_identity_epochs={SID: 7})
+    source.host = SimpleNamespace(_identity_epochs={SID: 7},
+                                  registry=mock.MagicMock())
     return source
 
 
@@ -53,7 +54,9 @@ class OwnedXhsTests(unittest.TestCase):
             owned = source._owned_xhs(SID, dict(RECORD_WITH_ID))
         self.assertIsNotNone(owned)
         self.assertEqual(len(owned), 8)
-        self.assertEqual(owned[3], 7)
+        # epoch 固定 0：托管通道没有 QtWebEngine 页面重载语义，用固定值
+        # 保证 _same() 的元组比较稳定（否则会被 host 侧 epoch bump 打漂）。
+        self.assertEqual(owned[3], 0)
         self.assertEqual(owned[4], "Cat World")
         self.assertEqual(owned[5], "xhs:Cat World")
         self.assertEqual(owned[7], "xiaohongshu")
@@ -72,14 +75,26 @@ class OwnedXhsTests(unittest.TestCase):
         self.assertIs(first[0], second[0])
         self.assertIs(first[1], second[1])
 
-    def test_cache_invalidated_when_epoch_changes(self):
+    def test_cache_survives_host_epoch_bumps(self):
+        """host 侧 epoch 变化不得使 owned 失效——那是 QtWebEngine 的页面重载
+        计数，托管通道没有页面重载；若纳入缓存键会造成 _same() 恒 False、
+        _retire(SCOPE_CHANGED) 无限循环（实测每 15s 一轮 preflight）。"""
         source = make_source()
         with mock.patch.object(cdp, "discover_port", return_value=9223):
             first = source._owned_xhs(SID, dict(RECORD_WITH_ID))
             source.host._identity_epochs[SID] = 8
             second = source._owned_xhs(SID, dict(RECORD_WITH_ID))
+        self.assertIs(first, second)
+        self.assertEqual(second[3], 0)
+
+    def test_cache_invalidated_when_port_changes(self):
+        source = make_source()
+        with mock.patch.object(cdp, "discover_port", return_value=9223):
+            first = source._owned_xhs(SID, dict(RECORD_WITH_ID))
+        with mock.patch.object(cdp, "discover_port", return_value=9224):
+            second = source._owned_xhs(SID, dict(RECORD_WITH_ID))
         self.assertIsNot(first, second)
-        self.assertEqual(second[3], 8)
+        self.assertEqual(second[1].port, 9224)
 
     def test_missing_identity_resolved_via_cdp(self):
         source = make_source()
@@ -183,7 +198,8 @@ class CaptureXhsTests(unittest.TestCase):
         self.assertEqual(held[0].port, 9223)
         self.assertIs(held[0], held[1])
         self.assertIsNone(held[2])
-        self.assertEqual(held[3], 3)
+        # held[3] 必须与 owned[3] 一致（固定 0），否则 _current() 判定漂移
+        self.assertEqual(held[3], 0)
         self.assertEqual(held[4], 2)
 
     def test_capture_rejects_when_client_not_running(self):

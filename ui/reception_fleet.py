@@ -230,16 +230,14 @@ def _build_adapters(host):
                                                  supports_receipt_resume=False,
                                                  pilot_enforced=False,
                                                  legacy_titan_intents=False),
-            # 2026-11-20 小红书（ark.xiaohongshu.com/app-im 千帆客服工作台）
-            # 接入骨架：与微信店同保守策略。reader 落地前该平台不会进入
-            # ACTIVE（store_source 无 reader 时预检如实失败），注册仅为让
-            # 白名单链路完整、避免 KeyError。
-            "xiaohongshu": PinduoduoFleetAdapter(host, platform="xiaohongshu",
-                                                uses_intent=False,
-                                                supports_page_resume=False,
-                                                supports_receipt_resume=False,
-                                                pilot_enforced=False,
-                                                legacy_titan_intents=False)}
+            # 2026-11-20 小红书：工作台在外部 Electron 客户端（walle/cstools），
+            # 无 QtWebEngine page，必须走 CDP 托管通道，故用专用 adapter。
+            "xiaohongshu": XiaohongshuFleetAdapter(host, platform="xiaohongshu",
+                                                   uses_intent=False,
+                                                   supports_page_resume=False,
+                                                   supports_receipt_resume=False,
+                                                   pilot_enforced=False,
+                                                   legacy_titan_intents=False)}
 
 
 class PinduoduoFleetAdapter(DouyinFleetAdapter):
@@ -261,6 +259,61 @@ class PinduoduoFleetAdapter(DouyinFleetAdapter):
             self.platform = platform
         for key, value in capabilities.items():
             setattr(self, key, value)
+
+
+class XiaohongshuFleetAdapter(PinduoduoFleetAdapter):
+    """小红书：客服工作台跑在外部 Electron 客户端（walle/cstools）里。
+
+    与内嵌页平台的根本差异：没有 QtWebEngine browser/page，也没有内嵌页预检
+    写入的 account_states/page_states。这里覆盖 prepare/inspect 两处强依赖，
+    改以 CDP 端点可达性判定；metadata/stop_runtime/set_enabled 沿用父类
+    （它们不读 browser，只走 store_runtime）。
+
+    prepare 会把 ``EvaEndpoint`` 放进 ``host.browsers[sid]``：托管会话没有
+    Qt page，而 OwnedNativeStoreSource._tick_once 以 host.browsers 为驱动集合
+    （L1623 ``ids = list(self.host.browsers)[:16]``），这是让托管会话进入
+    source 主循环的最小改动点。端点只带 port/exe 字段，被误当 browser 使用时
+    会抛 AttributeError，由各调用点既有 try/except 兜住，不会静默走错分支。
+    """
+
+    platform = "xiaohongshu"
+
+    def prepare(self, sid):
+        record = self.host.registry.get(sid) or {}
+        if record.get("platform") != "xiaohongshu":
+            return {"started": False, "reason": "PLATFORM_MISMATCH"}
+        try:
+            from core.reception_xiaohongshu_cdp import ensure_endpoint
+            endpoint = ensure_endpoint(launch_if_missing=True)
+        except Exception:
+            return {"started": False, "reason": "XHS_CLIENT_NOT_READY"}
+        if endpoint is None:
+            return {"started": False, "reason": "XHS_CLIENT_NOT_READY"}
+        self.host.browsers[sid] = endpoint
+        return True
+
+    def inspect(self, sid):
+        host, record = self.host, self.host.registry.get(sid) or {}
+        result = {key: record.get(key) for key in
+                  ("session_id", "platform", "shop_id", "user_id", "identity_verified")}
+        result.update(ready=False, can_send=False)
+        endpoint = host.browsers.get(sid)
+        if (host._disposed or record.get("platform") != "xiaohongshu"
+                or endpoint is None or host.store_runtime is None
+                or not isinstance(getattr(endpoint, "port", None), int)):
+            return result
+        try:
+            capability = host.auto_controller.capability(sid)
+        except Exception:
+            return result
+        try:
+            capable = host.store_runtime._capable(sid) is True
+        except Exception:
+            capable = False
+        result["ready"] = (record.get("identity_verified") is True
+                           and capability.get("can_observe") is True and capable)
+        result["can_send"] = result["ready"] and capability.get("can_send") is True
+        return result
 
 
 class FleetRegistryView:

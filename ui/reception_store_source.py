@@ -414,9 +414,25 @@ class OwnedNativeStoreSource:
                 shop_id, user_id = self._xhs_resolve_identity(port, record)
                 if not _identifier(shop_id) or not _identifier(user_id):
                     return None
-            epoch = self.host._identity_epochs.get(sid, 0)
+            # 把 CDP 现场核验到的身份**持久化**：fleet._identity() 只认会话记录里
+            # 的 identity_verified/shop_id/user_id，仅改内存副本会永远卡在
+            # IDENTITY_UNVERIFIED（preflight 反复执行、phase 停在 PREPARING）。
+            if record.get("identity_verified") is not True:
+                try:
+                    self.host.registry.bind_verified_identity(sid, {
+                        "success": True, "platform": "xiaohongshu",
+                        "shop_id": shop_id, "user_id": user_id})
+                except Exception:
+                    # 绑定被拒（例如换店导致 shop_id 不一致）时如实不 owned，
+                    # 让 fleet 报未就绪，绝不伪装成已登录。
+                    return None
+            # 注意：**不要**把 host._identity_epochs 纳入缓存键。那是 QtWebEngine
+            # 页面重载语义的计数器，托管通道没有页面重载，但其他代码路径仍会
+            # bump 它；一旦把它纳入键，owned[3] 每次变化 -> _same() 恒 False ->
+            # _retire(SCOPE_CHANGED) 无限循环（实测每 15s 一轮 preflight）。
+            # 托管通道的身份稳定性由 (shop_id, user_id, port) 三元组决定。
             cached = self._xhs_owned.get(sid)
-            if (cached is not None and cached[3] == epoch
+            if (cached is not None
                     and cached[4] == shop_id and cached[5] == user_id
                     and cached[1].port == port):
                 return cached
@@ -429,7 +445,9 @@ class OwnedNativeStoreSource:
             )
             endpoint = EvaEndpoint(port=port)
             url = "https://walle.xiaohongshu.com/cstools/seller/dashboard"
-            owned = (browser_stub, endpoint, None, epoch, shop_id, user_id, url,
+            # owned[3] 的 epoch 固定为 0：托管通道没有 QtWebEngine 页面重载，
+            # 用 0 保证 _same() 的元组比较稳定（见上方缓存键注释）。
+            owned = (browser_stub, endpoint, None, 0, shop_id, user_id, url,
                      "xiaohongshu")
             self._xhs_owned[sid] = owned
             return owned

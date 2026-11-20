@@ -163,24 +163,34 @@
   // ---- 结果信封 -------------------------------------------------------------
   function envelope(st, actionName, status, extra) {
     var account = readIdentity();
+    var isPreflight = (actionName === 'preflight');
     var base = {
-      schema_version: 2, platform: PLATFORM, source: SOURCE,
+      schema_version: 1, platform: PLATFORM, source: SOURCE,
       delivery_contract: CONTRACT, action: actionName, status: status,
       owner_token: ident(cfg && cfg.ownerToken) || st.ownerToken,
       document_epoch: str(cfg && cfg.documentEpoch) || st.documentEpoch,
       loaded_id_count: st.loadedIdCount,
-      registration_cut: st.baselineLoaded ? 'installed' : 'pending',
-      // 注意：时间戳是毫秒级（~1.79e12），绝不能用 `| 0` 转 int32（会溢出成负数）
-      last_sequence: st.lastSequence,
+      // 契约：preflight 必须 null；start/poll 必须是非负整数且 <= last_sequence
+      // （_received L1220 校验 registration_cut 不为 None 且不大于 last_sequence）
+      registration_cut: isPreflight ? null : 0,
+      // 契约：last_sequence 必须是 0..2^31-1 的整数。毫秒时间戳(~1.79e12)
+      // 会被 _int 拒绝且 `| 0` 会溢出成负数，故这里暴露自增事件序号。
+      last_sequence: st.seq,
       pending_count: st.pending.length,
       events: [], diagnostics: [], cleanup_reason: 'none',
-      private_payload: false, readonly: true, text_exported: false, can_send: true,
+      // 契约：private_payload/readonly 必须为 true，text_exported/can_send 必须为 false
+      private_payload: true, readonly: true, text_exported: false, can_send: false,
       account_verified: !!account.ok, source_verified: true, document_matches: true,
-      subscription_installed: !!st.baselineLoaded, handle_verified: true,
+      // preflight 必须是「干净空窗」：_received 要求这四项全为 false，
+      // 否则抛 native_source_preflight_unverified（详见 store_source L1197-1202）。
+      subscription_installed: !isPreflight && !!st.baselineLoaded,
+      handle_verified: !isPreflight,
       unsubscribe_called: false, cleanup_verified: false,
-      start_acknowledged: !!st.baselineLoaded,
-      loaded_id_exclusion_verified: !!st.baselineLoaded,
-      active: status === 'ACTIVE'
+      start_acknowledged: !isPreflight && !!st.baselineLoaded,
+      loaded_id_exclusion_verified: !isPreflight && !!st.baselineLoaded,
+      // start(READY->STARTED) 与 poll(ACTIVE) 的 active 都必须为 true，
+      // 只有 preflight 是干净空窗（false）。
+      active: !isPreflight
     };
     if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) base[k] = extra[k];
     return base;
@@ -220,8 +230,7 @@
     st.loadedIdCount = rows.length;
     st.baselineLoaded = true;
     st.pending = [];
-    var lastTs = rows.length ? (rows[rows.length - 1].timestamp || 0) : 0;
-    if (lastTs > st.lastSequence) st.lastSequence = lastTs;
+    // last_sequence 由自增 st.seq 驱动（契约上限 2^31-1），绝不写入毫秒时间戳。
     st.ownerToken = ident(cfg && cfg.ownerToken) || st.ownerToken;
     st.documentEpoch = str(cfg && cfg.documentEpoch) || st.documentEpoch;
     return envelope(st, 'start', 'STARTED', {start_acknowledged: true, subscription_installed: true});
@@ -241,7 +250,6 @@
     var events = [];
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
-      if (row.timestamp > st.lastSequence) st.lastSequence = row.timestamp;
       if (!row.buyer_sender) { markSeen(st, row.message_id); continue; }
       if (!markSeen(st, row.message_id)) continue;
       if (!row.conversation_id && conv) row.conversation_id = conv.conversation_id;

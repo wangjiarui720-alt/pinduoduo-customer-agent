@@ -221,16 +221,16 @@ class StoreReceptionRuntime(QObject):
                 or type(value[1]) is not int or not 1 <= value[1] <= 2147483647):
             raise ValueError("store_runtime_scope_unverified")
         scope, generation = value
+        # 2026-11-20 小红书：托管通道没有 QtWebEngine 页面重载语义（owned[3]
+        # 固定为 0，见 store_source._owned_xhs），document_epoch 与
+        # controller._epochs 无关，因此必须在下面的 epoch 校验**之前**分派，
+        # 否则永远抛 store_runtime_document_epoch_unverified。
+        if scope.platform == "xiaohongshu":
+            return self._capture_xhs(sid, scope, generation, source_contract)
         epoch = self.controller._epochs.get(sid)
         if require_epoch and (type(epoch) is not int or not scope.document_epoch.startswith(str(epoch) + ":")):
             raise ValueError("store_runtime_document_epoch_unverified")
         record, browser = effective_session(self.host, self.controller.core, sid), self.host.browsers.get(sid)
-        # 2026-11-20 小红书：客服工作台运行在外部 Electron 客户端（walle/cstools），
-        # 没有 QtWebEngine page/profile，也没有 page_states/account_states（那套由
-        # 内嵌页预检流程写入）。下面的 page/profile 校验对它不成立，走独立分支
-        # 用 CDP 端点现场验证可达性。
-        if scope.platform == "xiaohongshu":
-            return self._capture_xhs(sid, scope, generation, source_contract)
         if (scope.session_id != sid or type(record) is not dict or record.get("identity_verified") is not True
                 or (record.get("session_id"), record.get("platform"), record.get("shop_id"), record.get("user_id"))
                 != (sid, scope.platform, scope.shop_id, scope.operator_id)
@@ -278,7 +278,9 @@ class StoreReceptionRuntime(QObject):
         # held[0]/[1] 都放端点：_page(browser) 会识别出 .port 且无 .view，
         # 返回 CdpPageAdapter，从而复用整条发送链路。
         endpoint = EvaEndpoint(port=port)
-        held = (endpoint, endpoint, None, self.host._identity_epochs.get(sid, 0),
+        # held[3] 必须与 _owned_xhs 产出的 owned[3] 一致（固定 0），否则
+        # _current() 会判定 held 漂移并反复重建运行态。
+        held = (endpoint, endpoint, None, 0,
                 self.controller._epochs.get(sid), *source_contract)
         return scope, generation, held
 
