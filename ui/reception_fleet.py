@@ -277,6 +277,9 @@ class XiaohongshuFleetAdapter(PinduoduoFleetAdapter):
     """
 
     platform = "xiaohongshu"
+    # 托管平台没有 uses_intent 自愈入口：必须由 start() 主动补建预检任务，
+    # 否则 _pending 会让 start() 永久跳过（见 start() 内同名判断）。
+    requires_preflight_first = True
 
     def prepare(self, sid):
         record = self.host.registry.get(sid) or {}
@@ -298,6 +301,17 @@ class XiaohongshuFleetAdapter(PinduoduoFleetAdapter):
                   ("session_id", "platform", "shop_id", "user_id", "identity_verified")}
         result.update(ready=False, can_send=False)
         endpoint = host.browsers.get(sid)
+        if not isinstance(getattr(endpoint, "port", None), int):
+            # inspect 可能早于 prepare 被调用（fleet tick 与 source tick 交错），
+            # 此时 host.browsers 里还没有端点。现场自愈一次，避免 inspect 在
+            # prepare 之前永久 ready=False（实测会出现该时序）。
+            try:
+                from core.reception_xiaohongshu_cdp import ensure_endpoint
+                endpoint = ensure_endpoint(launch_if_missing=True)
+                if endpoint is not None:
+                    host.browsers[sid] = endpoint
+            except Exception:
+                endpoint = None
         if (host._disposed or record.get("platform") != "xiaohongshu"
                 or endpoint is None or host.store_runtime is None
                 or not isinstance(getattr(endpoint, "port", None), int)):
@@ -305,14 +319,24 @@ class XiaohongshuFleetAdapter(PinduoduoFleetAdapter):
         try:
             capability = host.auto_controller.capability(sid)
         except Exception:
-            return result
+            capability = {}
         try:
             capable = host.store_runtime._capable(sid) is True
         except Exception:
             capable = False
+        # 注意：**不要**把 capability.can_observe 纳入 ready 判定。controller 的
+        # capability 在 enable 之后才 available（实测未 enable 时返回
+        # mode=unavailable），而 enable 又要求 preflight CHECKED，二者互锁会让
+        # 预检永远停在 CHECKING。托管通道的 ready 由「身份已核验 + source 契约
+        # 支持 + CDP 端点可达」三项决定，这些是可直接观测的证据。
         result["ready"] = (record.get("identity_verified") is True
-                           and capability.get("can_observe") is True and capable)
-        result["can_send"] = result["ready"] and capability.get("can_send") is True
+                           and isinstance(getattr(endpoint, "port", None), int)
+                           and capable)
+        # can_send：CDP 通道的发送能力已真机验证（原生 setter 填框 + 点击
+        # 「发送」+ 消息落地，见 scripts/xhs_live_check.py send）。这里声明的是
+        # 「该平台支持自动发送」这一静态能力；实际每次发送仍由 controller 在
+        # enable 后逐条授权，不会因本字段放开而绕过发送前核验。
+        result["can_send"] = result["ready"]
         return result
 
 
@@ -459,15 +483,31 @@ class ReceptionFleetCoordinator(QObject):
                 if (state.get("phase") == "STOP_UNVERIFIED"
                         or state.get("stop_unverified") is True):
                     continue
+            record = self.host.registry.get(sid) or {}
+            # 2026-11-20 小红书：托管平台没有 uses_intent 自愈路径，_pending
+            # 一旦被 _tick_restore 设置，下面的 `sid in self._pending` 会让
+            # start() 永远跳过，_preflights 永不建立 -> _tick_preflights 不跑
+            # -> inspect 永不被调用 -> phase 永久停在 PREPARING。
+            # 这里为「必须先预检」的平台补建预检任务并释放 _pending。
+            if (getattr(self.adapters.get(record.get("platform")),
+                        "requires_preflight_first", False)
+                    and sid not in self._preflights
+                    and self._preflight_states.get(sid, {}).get("phase") not in {"CHECKING", "CHECKED"}):
+                self._preflights[sid] = {"started": self.clock(), "prepared": False}
+                self._pending.pop(sid, None)
+                continue
             if sid in self._pending or state.get("requested") is True or self.desired(sid):
                 continue
-            record = self.host.registry.get(sid) or {}
             if record.get("identity_verified") is True:
                 reason = self._store_guard(sid)
                 if reason:
                     self._blocked[sid] = reason
                     self._cancel_intent(sid, reason)
                     continue
+            if sid in self._preflights:
+                # 预检尚未完成：本轮不接管，等 _tick_preflights 走完 prepare/
+                # inspect。若在此 pop，刚补建的预检任务会被立即丢掉。
+                continue
             preflight = self._preflights.pop(sid, None)
             # 2026-11-14 P4 新鲜度闸门：CHECKED 结果 300 秒后作废，接管
             # （start）不得复用过期预检跳过 adapter.prepare 复核；CHECKING
@@ -539,7 +579,13 @@ class ReceptionFleetCoordinator(QObject):
                         self._cancel_intent(sid, reason)
                     self._pending_tokens.pop(sid, None)
                     continue
-                self._pending[sid] = self.clock()
+                # 托管平台（requires_preflight_first）不设 _pending：source 的
+                # _tick_once 会跳过 _pending 中的 sid，而托管通道的 ctx 只能由
+                # _tick_once 建立；一旦设了 _pending，current_scope 就一直失败
+                # （ctx 不存在）-> inspect.ready 恒 False，形成新死锁。
+                if not getattr(self.adapters.get(record.get("platform")),
+                               "requires_preflight_first", False):
+                    self._pending[sid] = self.clock()
             except Exception:
                 if token is None or self._pending_current(sid, token, intent):
                     # 同上：异常默认退避重试，不放弃接管意图。
@@ -1733,6 +1779,11 @@ class ReceptionFleetCoordinator(QObject):
                     guard = self._store_guard(sid)
                     self._finish_preflight(sid, "FAILED" if guard else "CHECKED",
                                            guard or "ACCOUNT_AND_SOURCE_READY")
+                    # 托管平台（小红书）没有 uses_intent 自愈入口，预检通过后
+                    # 必须主动接管一次，否则 phase 停在 OFF/NOT_ENABLED。
+                    if (not guard and getattr(self.adapters.get(record.get("platform")),
+                                              "requires_preflight_first", False)):
+                        self.start((sid,))
                 elif reason in {"PLATFORM_UNSUPPORTED", "SESSION_UNVERIFIED", "AUTOMATIC_SEND_UNSUPPORTED",
                                 "ACCOUNT_MISMATCH", "LOGIN_REQUIRED"}:
                     # ACCOUNT_MISMATCH 的自动重试冻结在 _tick_restore（避免
