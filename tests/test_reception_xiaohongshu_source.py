@@ -33,7 +33,8 @@ def make_source():
     source = object.__new__(OwnedNativeStoreSource)
     source._xhs_owned = {}
     source.host = SimpleNamespace(_identity_epochs={SID: 7},
-                                  registry=mock.MagicMock())
+                                  registry=mock.MagicMock(),
+                                  browsers={})
     return source
 
 

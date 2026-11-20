@@ -311,7 +311,26 @@ class OwnedNativeStoreSource:
             # （walle.xiaohongshu.com/cstools），没有 QtWebEngine page/browser，
             # 不能走下面的 page/profile 校验链，改用 CDP 端点作为 owned 锚点。
             if type(record) is dict and record.get("platform") == "xiaohongshu":
-                return self._owned_xhs(sid, record)
+                owned = self._owned_xhs(sid, record)
+                if owned is None:
+                    # 诊断：托管通道 owned 为空时逐项落因（5s 节流），
+                    # 否则 _tick_drift 的 diff 为空（owned is None 无字段可比），
+                    # 无法区分「被 release」/「身份未读到」/「CDP 不可达」。
+                    try:
+                        now = time.time()
+                        if now - getattr(self, "_xhs_none_ts", 0) >= 5.0:
+                            self._xhs_none_ts = now
+                            from utils.logger_loguru import get_logger
+                            get_logger(__name__).warning(
+                                "[store_source] xhs_owned_none sid={} released={} "
+                                "verified={} shop={!r} user={!r} browser={}",
+                                sid[:12], sid in self._released_sessions,
+                                record.get("identity_verified"),
+                                record.get("shop_id"), record.get("user_id"),
+                                type(self.host.browsers.get(sid)).__name__)
+                    except Exception:
+                        pass
+                return owned
             if (type(record) is not dict or record.get("session_id") != sid
                     or record.get("platform") not in self._platforms
                     or record.get("identity_verified") is not True
@@ -404,8 +423,14 @@ class OwnedNativeStoreSource:
                 return None
             from core.reception_xiaohongshu_cdp import (EvaCdpClient, EvaEndpoint,
                                                         discover_port)
-            port = discover_port()
-            if port is None:
+            # 优先复用 fleet.prepare 已注入 host.browsers[sid] 的端点端口：
+            # 每 tick 重新 discover_port() 会重复扫描（较慢且可能在客户端忙时
+            # 短暂失败），导致 owned 抖动成 None -> SCOPE_CHANGED 循环。
+            hint = self.host.browsers.get(sid)
+            port = getattr(hint, "port", None)
+            if not isinstance(port, int):
+                port = discover_port()
+            if not isinstance(port, int):
                 # 客户端没开调试端口：如实不 owned（fleet 会报未就绪，不会假 ACTIVE）
                 return None
             shop_id = record.get("shop_id")
