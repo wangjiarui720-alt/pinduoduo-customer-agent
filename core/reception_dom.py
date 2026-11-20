@@ -41,9 +41,10 @@ PLATFORM_ROUTES = {
     # 2026-11-18 微信小店：/shop 宽匹配（后台壳与 /shop/kf 客服页同域），
     # reader 在后台首页如实 CONVERSATION_NOT_OPEN，fleet 周期重试。
     "weixin_store": {"host": "store.weixin.qq.com", "path": "/shop"},
-    # 2026-11-20 小红书千帆客服工作台（ark.xiaohongshu.com/app-im）接入骨架。
-    # reader/snapshot 与 DEFAULT_PROFILES 待 CDP 实测后落地（未验证前不可用）。
-    "xiaohongshu": {"host": "ark.xiaohongshu.com", "path": "/app-im"},
+    # 2026-11-20 小红书：实测确认 ark 网页端无客服会话界面（/app-im 等全 404，
+    # 客服菜单仅机器人配置/数据/成员，无 iframe）。入口暂落后台首页避免 404；
+    # reader/snapshot 未落地，真实会话能力待客户端托管路线。
+    "xiaohongshu": {"host": "ark.xiaohongshu.com", "path": "/app-system"},
 }
 DEFAULT_PROFILES = {
     "pinduoduo": {"verified": True, "read_only": False, "reader": "pdd_native_delivery",

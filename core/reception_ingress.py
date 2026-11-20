@@ -118,10 +118,15 @@ _SCOPE_ROUTES = {
     "pinduoduo": ("mms.pinduoduo.com", "/chat-merchant/index.html"),
     "kuaishou": ("im.kwaixiaodian.com", "/pc"),
     "weixin_store": ("store.weixin.qq.com", "/shop/kf"),
-    # 2026-11-20 小红书千帆客服工作台（ark.xiaohongshu.com/app-im）接入骨架。
-    # reader 未落地前不注册 _READER_FILES（防假可用），但 scope 路由必须先认，
-    # 否则 _scope_reason 返回 SCOPE_PLATFORM_UNVERIFIED，preflight 永不执行。
-    "xiaohongshu": ("ark.xiaohongshu.com", "/app-im"),
+    # 2026-11-20 小红书接入：**实测确认 ark 网页端没有客服会话界面**
+    # （/app-im、/im、/workbench、/app-cs/* 全部 404；客服菜单下只有
+    #  服务权益/智能客服机器人/聊天管理数据/团队工具；无 iframe；
+    #  customer.xiaohongshu.com 仅 B 端 SSO 网关，登录后跳回 app-system/home；
+    #  im.xiaohongshu.com 仅后端 API 返回 401）。
+    # 故入口先落在可正常打开的后台首页，避免用户点开即 404；
+    # reader 仍未注册（防假可用），真实会话能力待「千帆客服工作台」客户端
+    # 托管路线落地后接入。
+    "xiaohongshu": ("ark.xiaohongshu.com", "/app-system/home"),
 }
 
 
