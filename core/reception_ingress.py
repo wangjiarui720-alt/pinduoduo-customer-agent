@@ -118,6 +118,10 @@ _SCOPE_ROUTES = {
     "pinduoduo": ("mms.pinduoduo.com", "/chat-merchant/index.html"),
     "kuaishou": ("im.kwaixiaodian.com", "/pc"),
     "weixin_store": ("store.weixin.qq.com", "/shop/kf"),
+    # 2026-11-20 小红书千帆客服工作台（ark.xiaohongshu.com/app-im）接入骨架。
+    # reader 未落地前不注册 _READER_FILES（防假可用），但 scope 路由必须先认，
+    # 否则 _scope_reason 返回 SCOPE_PLATFORM_UNVERIFIED，preflight 永不执行。
+    "xiaohongshu": ("ark.xiaohongshu.com", "/app-im"),
 }
 
 

@@ -41,6 +41,9 @@ PLATFORM_ROUTES = {
     # 2026-11-18 微信小店：/shop 宽匹配（后台壳与 /shop/kf 客服页同域），
     # reader 在后台首页如实 CONVERSATION_NOT_OPEN，fleet 周期重试。
     "weixin_store": {"host": "store.weixin.qq.com", "path": "/shop"},
+    # 2026-11-20 小红书千帆客服工作台（ark.xiaohongshu.com/app-im）接入骨架。
+    # reader/snapshot 与 DEFAULT_PROFILES 待 CDP 实测后落地（未验证前不可用）。
+    "xiaohongshu": {"host": "ark.xiaohongshu.com", "path": "/app-im"},
 }
 DEFAULT_PROFILES = {
     "pinduoduo": {"verified": True, "read_only": False, "reader": "pdd_native_delivery",
@@ -689,6 +692,14 @@ def confirm_outbound(after: Any, expected_snapshot: dict, text: str) -> dict:
     expected = normalize_snapshot(expected_snapshot, platform)
     current = normalize_snapshot(after, platform)
     invalid = {error for error in current["diagnostics"] if error != "MANUAL_INPUT_PRESENT"}
+    # 2026-11-19 拼多多官方历史确认的 pending（接口节流/匹配中）不是上下文变化。
+    # 此前 PDD_OFFICIAL_HISTORY_PENDING 被吞成 CONFIRMATION_CONTEXT_CHANGED，
+    # 45 秒核验失败无从定位卡点。pending 连同原因码原样透传，confirm 轮询继续。
+    if (platform == "pinduoduo" and invalid
+            and all(error == "PDD_OFFICIAL_HISTORY_PENDING"
+                    or error.startswith("PDD_OFFICIAL_HISTORY_PENDING:")
+                    for error in invalid)):
+        return {"confirmed": False, "status": "SENT_UNVERIFIED", "diagnostics": sorted(invalid)}
     # 会话一致性由 identity（含 conversation_id）保证；document_epoch 变化
     # 才是真正的上下文失效（页面刷新/重载）。latest_inbound_id 变化只表示
     # 买家又发了新消息（追问），我方消息早已发出，不应据此判为上下文变化

@@ -81,7 +81,11 @@ def _request_valid(request, now):
     if type(request) is not StoreFocusRequest:
         return False
     event = request.event
-    return (type(event) is StoreInboundEvent and not _scope_reason(event.scope) and event.scope.platform in {"douyin", "pinduoduo"}
+    # 2026-11-19 快语/微信小店接入：focus 请求白名单必须与 source/focus
+    # 契约平台对齐（此前仅 douyin/pinduoduo，导致新平台事件入队后
+    # focus 恒被拒 → FOCUS_START_REJECTED → RUNNING 后数秒内 PAUSED）。
+    return (type(event) is StoreInboundEvent and not _scope_reason(event.scope)
+        and event.scope.platform in {"douyin", "pinduoduo", "kuaishou", "weixin_store", "xiaohongshu"}
         and type(event.generation) is int and 1 <= event.generation <= 2147483647
         and type(request.scheduler_epoch) is int and request.scheduler_epoch > 0
         and type(request.token) is str and len(request.token) == 32
@@ -104,7 +108,7 @@ def build_focus_script(request, profile, controller_epoch, *, enabled=False, now
     verified, _ = validate_profile(profile)
     platform = request.event.scope.platform
     if (type(request) is not StoreFocusRequest or type(controller_epoch) is not int
-            or not verified or platform not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"}
+            or not verified or platform not in {"douyin", "pinduoduo", "kuaishou", "weixin_store", "xiaohongshu"}
             or (platform == "douyin" and verified.get("reader") != "douyin_native_mst_v1")
             or (platform != "douyin" and verified.get("reader") != "pdd_native_delivery")):
         raise ValueError("owned_native_focus_contract_required")
@@ -176,7 +180,7 @@ class OwnedStoreFocusAdapter(QObject):
             raise ValueError("focus_ownership_unverified")
         value = self.scope_provider(sid)
         if (type(value) is not tuple or len(value) != 2 or _scope_reason(value[0])
-                or value[0].platform not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"}
+                or value[0].platform not in {"douyin", "pinduoduo", "kuaishou", "weixin_store", "xiaohongshu"}
                 or type(value[1]) is not int or not 1 <= value[1] <= 2147483647):
             raise ValueError("focus_scope_unverified")
         scope, generation = value
@@ -202,8 +206,14 @@ class OwnedStoreFocusAdapter(QObject):
                 or Path(profile.persistentStoragePath()).resolve() != Path(record["profile_dir"]).resolve()):
             raise ValueError("focus_held_page_unverified")
         selected, _ = validate_profile(self.controller._profile(record))
+        # 2026-11-18 快语/微信小店：focus 契约 reader 对齐——所有非 douyin
+        # 内嵌页平台（pinduoduo/kuaishou/weixin_store）都骑 pdd_native_delivery
+        # reader，此前对 kuaishou/weixin_store 计算成 "" 导致
+        # focus_profile_unverified → _focus_enabled False → _enable_once
+        # FOCUS_ENABLE_REJECTED → core fleet _stop(BACKEND_NOT_ENABLED)，
+        # 预检 ready=False 永远卡在 LOGIN_AND_SOURCE_CHECK。
         reader = ("douyin_native_mst_v1" if scope.platform == "douyin"
-                  else "pdd_native_delivery" if scope.platform == "pinduoduo" else "")
+                  else "pdd_native_delivery")
         if (not selected or selected.get("reader") != reader
                 or selected.get("read_only") is not False or selected.get("allow_send") is not True):
             raise ValueError("focus_profile_unverified")
@@ -375,10 +385,33 @@ class OwnedStoreFocusAdapter(QObject):
             return False
         sid = request.event.scope.session_id
         if self._disposed or sid not in self._enabled or sid in self._pending or request.token in self._attempted:
+            # 2026-11-19 微信店 FOCUS_START_REJECTED 根因观测：非门控落日志，
+            # 区分 disabled/残留 pending/token 重放三种早期拒绝。
+            try:
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[store_focus] focus_early_reject sid={} disposed={} enabled={} pending={} attempted={}",
+                    sid[:12], self._disposed, sid in self._enabled, sid in self._pending,
+                    request.token in self._attempted)
+            except Exception:
+                pass
             return False
         try:
             held, profile = self._fresh_capture(sid)
             if held != self._enabled.get(sid) or (held[0], held[1]) != (request.event.scope, request.event.generation):
+                # 2026-11-19 微信店 FOCUS_START_REJECTED 根因观测。
+                try:
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "[store_focus] focus_stamp_changed sid={} held_match={} scope_match={} "
+                        "held_epoch={} cap_epoch={} cap_page={}",
+                        sid[:12], held == self._enabled.get(sid),
+                        (held[0], held[1]) == (request.event.scope, request.event.generation),
+                        str(getattr(held[0], "document_epoch", ""))[:40],
+                        str(getattr(request.event.scope, "document_epoch", ""))[:40],
+                        str(getattr(held[3], "current_route_kind", ""))[:20] if len(held) > 3 and held[3] is not None else "?")
+                except Exception:
+                    pass
                 self._failure(sid, "STAMP_CHANGED", "IDLE")
                 self._retire(sid)
                 return False
@@ -396,6 +429,15 @@ class OwnedStoreFocusAdapter(QObject):
                 min(request.expires_at, self.clock() + focus_window), diagnostics=self._diagnostics.get(sid))
             lease_ms = min(5000, int((pending.deadline - self.clock()) * 1000))
             if lease_ms < 1:
+                # 2026-11-19 微信店 FOCUS_START_REJECTED 根因观测。
+                try:
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "[store_focus] focus_lease_too_short sid={} lease_ms={} "
+                        "expires_in_ms={}", sid[:12], lease_ms,
+                        int((request.expires_at - self.clock()) * 1000))
+                except Exception:
+                    pass
                 return False
             native_target = profile.get("store_sdk_target_mode") is True and request.event.scope.platform == "douyin"
             script = None if native_target else build_focus_script(request, profile, held[5], enabled=True, lease_ms=lease_ms)
@@ -416,7 +458,16 @@ class OwnedStoreFocusAdapter(QObject):
             else:
                 held[3].runJavaScript(script, lambda raw, p=pending: self._selected(p, raw))
             return True
-        except Exception:
+        except Exception as error:
+            # 2026-11-19 微信店 FOCUS_START_REJECTED 根因观测：异常发生在
+            # _pending 登记前时 _fail 不会触发，失败完全静默。
+            try:
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[store_focus] focus_exception sid={} err={} pending={}",
+                    sid[:12], str(error)[:120], sid in self._pending)
+            except Exception:
+                pass
             if sid in self._pending:
                 self._fail(self._pending[sid])
             return False

@@ -80,7 +80,8 @@ def store_enable_guard_reason(host, core, sid):
                 or record.get("session_id") != sid or record.get("identity_verified") is not True
                 # 2026-11-18 快语/微信小店接入：内嵌页契约平台加入 enable
                 # guard 白名单（否则卡片 AI 开关回弹，用户实测）。
-                or record.get("platform") not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"}
+                # 2026-11-20 小红书接入骨架：同批纳入。
+                or record.get("platform") not in {"douyin", "pinduoduo", "kuaishou", "weixin_store", "xiaohongshu"}
                 or type(record.get("shop_id")) is not str or not record["shop_id"].strip()):
             return "STORE_GUARD_IDENTITY_UNVERIFIED"
         active = getattr(core, "pilot_active", None)
@@ -1264,6 +1265,13 @@ class NativeAutoReplyController(QObject):
                     self._finish_send(sid, "NOT_SENT", verified_not_sent=(
                         isinstance(self.transport, OwnedPageTransport) and raw.get("verified_not_sent") is True))
                 else:
+                    # 2026-11-19 诊断：else 分支此前无日志。raw 既非
+                    # submitted=True，也非 (submitted=False + BLOCKED/CANCELLED)
+                    # ——典型为 runJavaScript 返回 None/非 dict，或字段缺失。
+                    self._trace("send_result_unrecognized", sid=sid,
+                                raw_type=type(raw).__name__,
+                                raw=json.dumps(raw, ensure_ascii=False, default=str)[:400]
+                                if isinstance(raw, dict) else repr(raw)[:200])
                     self._finish_send(sid, "SENT_UNVERIFIED")
                 return
             if pending["kind"] == "confirm":
@@ -1374,6 +1382,16 @@ class NativeAutoReplyController(QObject):
                 self._start_worker(sid, job)
             else:
                 outcome = self.core.last_outcomes.get(sid)
+                # 2026-11-19 微信店 SKIPPED 根因观测：observe 返回 None 时记录
+                # outcome 的 status/reason + 触发消息 id + 是否已在 baseline。
+                try:
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "[auto_reply] observe_none sid={} msg_id={} status={} reason={}",
+                        sid[:12], snapshot.message_id,
+                        getattr(outcome, "status", None), getattr(outcome, "reason", None))
+                except Exception:
+                    pass
                 if outcome:
                     latest = data.get("latest_message") or {}
                     followup_outbound = (snapshot.identity_verified is True
@@ -1393,6 +1411,18 @@ class NativeAutoReplyController(QObject):
                             else "仅观察本店页面当前打开的会话；没有可处理的新消息")
                     self._status(sid, outcome.status, text)
         except Exception:
+            # 2026-11-19 微信店 CONTROLLER_PAUSED 根因：观测/发送确认流程抛
+            # 异常被静默吞掉，只落 ERROR。此处补完整 traceback，定位具体
+            # 是哪一步（_snapshot / observe / validate_reservation / _request）
+            # 抛异常。
+            try:
+                import traceback as _tb
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[auto_reply] observe_or_send_exception sid={}\n{}",
+                    sid[:12], _tb.format_exc())
+            except Exception:
+                pass
             self.core.invalidate_page(sid)
             self._discard_prepared(sid)
             if sid in self._sends:

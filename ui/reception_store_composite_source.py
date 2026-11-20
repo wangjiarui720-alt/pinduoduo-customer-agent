@@ -40,7 +40,7 @@ class CompositeStoreReceptionSource(QObject):
         # （此前仅 pinduoduo/douyin，新平台落到 CDP dual fallback，能力
         # 不匹配导致预检 ready=False 永远卡在 LOGIN_AND_SOURCE_CHECK）。
         if isinstance(record, dict) and record.get("platform") in (
-                "pinduoduo", "douyin", "kuaishou", "weixin_store"):
+                "pinduoduo", "douyin", "kuaishou", "weixin_store", "xiaohongshu"):
             return self.native
         # Any unclassified record stays on the dual transport path.
         return self.dual

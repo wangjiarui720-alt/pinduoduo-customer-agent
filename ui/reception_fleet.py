@@ -229,7 +229,17 @@ def _build_adapters(host):
                                                  supports_page_resume=False,
                                                  supports_receipt_resume=False,
                                                  pilot_enforced=False,
-                                                 legacy_titan_intents=False)}
+                                                 legacy_titan_intents=False),
+            # 2026-11-20 小红书（ark.xiaohongshu.com/app-im 千帆客服工作台）
+            # 接入骨架：与微信店同保守策略。reader 落地前该平台不会进入
+            # ACTIVE（store_source 无 reader 时预检如实失败），注册仅为让
+            # 白名单链路完整、避免 KeyError。
+            "xiaohongshu": PinduoduoFleetAdapter(host, platform="xiaohongshu",
+                                                uses_intent=False,
+                                                supports_page_resume=False,
+                                                supports_receipt_resume=False,
+                                                pilot_enforced=False,
+                                                legacy_titan_intents=False)}
 
 
 class PinduoduoFleetAdapter(DouyinFleetAdapter):

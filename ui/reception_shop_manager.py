@@ -1473,7 +1473,7 @@ class ReceptionShopManagerUI(QFrame):
         from core.reception_reply_strategies import official_id_present
         shop_key = session.get("shop_id")
         platform_key = session.get("platform")
-        if platform_key not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"}:
+        if platform_key not in {"douyin", "pinduoduo", "kuaishou", "weixin_store", "xiaohongshu"}:
             return "店铺平台待核验 · 策略范围未确认"
         identity_known = session.get("identity_verified") is True and official_id_present(shop_key)
         scope_unknown = False

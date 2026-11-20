@@ -40,7 +40,8 @@ def create_dual_store_reception_bundle(host, config, *, node_executable, preload
         # clear of the host's measured stalls so a slow cleanup never becomes a
         # receive-unverified mark that only a restart can clear.
         native = OwnedNativeStoreSource(host, autostart=False,
-                                        platforms=("pinduoduo", "douyin", "kuaishou", "weixin_store"),
+                                        platforms=("pinduoduo", "douyin", "kuaishou", "weixin_store",
+                                                   "xiaohongshu"),
                                         timeout=PRODUCTION_REQUEST_TIMEOUT)
         composite = CompositeStoreReceptionSource(host, dual=source, native=native)
         scheduler = StoreDispatchScheduler(max_event_age=dispatch_event_age_seconds(), max_records=65536)

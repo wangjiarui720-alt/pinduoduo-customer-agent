@@ -25,6 +25,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping
 
+from utils.logger_loguru import get_logger
+
 
 DEFAULT_LEDGER_PATH = Path(__file__).resolve().parents[1] / "runtime" / "reception_auto_reply.sqlite3"
 _ENGINE_REASONS = {"ready", "empty_source", "invalid_context", "llm_unavailable", "empty_candidate",
@@ -146,6 +148,10 @@ class _SessionState:
     manual: bool = False
     generation: int = 0
     context: tuple | None = None
+    # 上次「完整」快照的页面上下文。用于同会话判定：incomplete 快照无法确定
+    # 页面状态，若用它推进同会话判定，会把「会话切换回来（先 incomplete 后
+    # complete）」误判成「同会话重启用」而误复活历史消息。见 observe 分支。
+    last_complete_context: tuple | None = None
     baseline_needed: bool = True
     target_epoch_generation: int = 0
     target_scope: tuple | None = None
@@ -216,7 +222,8 @@ def _store_key(platform, shop_id):
     # 2026-11-18 快语/微信小店接入：台账 store_key 平台白名单扩展（此前
     # 仅 douyin/pinduoduo，新平台店铺触发 store_enable_guard 时抛
     # ValueError 被吞成 STORE_GUARD_UNAVAILABLE，AI 开关回弹）。
-    if platform not in {"douyin", "pinduoduo", "kuaishou", "weixin_store"} or not _target_id(shop_id):
+    # 2026-11-20 小红书接入骨架：同批纳入（reader 落地前不会走到这里）。
+    if platform not in {"douyin", "pinduoduo", "kuaishou", "weixin_store", "xiaohongshu"} or not _target_id(shop_id):
         raise ValueError("store_guard_identity_invalid")
     return hashlib.sha256(json.dumps((platform, shop_id), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -310,7 +317,7 @@ class _Ledger:
     def _write_unsent_origin(connection, key, status, origin):
         connection.execute("INSERT OR REPLACE INTO reception_unsent_origin_v1 VALUES (?,?,?)", (key, status, origin))
 
-    def claim_owned(self, key, owner, *, pending=False, cancelled_target=False, fresh_only=False):
+    def claim_owned(self, key, owner, *, pending=False, cancelled_target=False, fresh_only=False, revive_unreplied=False):
         """Claim and fence one generation in a single transaction.
 
         A newer process may recover a pre-send generation, but the displaced
@@ -321,8 +328,20 @@ class _Ledger:
             return False
         with self.lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            if self._has_single_retry_marker(connection, key) or self._has_owner(connection, key):
+            if self._has_single_retry_marker(connection, key):
                 return False
+            if self._has_owner(connection, key):
+                # 2026-11-19 孤儿 owner 泄漏修复：owner fence 只为防「被置换的
+                # 旧 worker 推进未决代」。消息已终态（非 GENERATING/PREPARED/
+                # SENT_UNVERIFIED）时 owner 已无意义——transition_owned 的
+                # release 在带守卫行等条件下会跳过删除，遗留 owner 把后续
+                # claim 永久拦成 duplicate（实测 149 行孤儿把积压会话全部
+                # 锁死）。终态行的重复发送防护由下方 allowed 状态集合承担，
+                # 这里安全清除后继续正常判定。
+                status_row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
+                if status_row is not None and status_row[0] in {"GENERATING", "PREPARED", "SENT_UNVERIFIED"}:
+                    return False
+                connection.execute("DELETE FROM reception_message_owners_v1 WHERE message_key=?", (key,))
             retry = self._local_retry_state(connection, key)
             if retry is not None and (retry != ("AVAILABLE",) or not pending):
                 return False
@@ -339,11 +358,32 @@ class _Ledger:
                 allowed = {'SKIPPED', 'ERROR', 'DRAFT_REVIEW', 'PREPARED'}
                 if pending:
                     allowed.add('BASELINE')
+                    # 2026-11-19 抖音积压修复：pending ticket（平台官方待回复
+                    # 授权 + 调度器新鲜聚焦 + 页面「最后业务消息是买家」实时
+                    # 证明）下的 CANCELLED 放行。此前 CANCELLED 只有拼多多
+                    # target（cancelled_target）能复活；抖音早期「事件过期→
+                    # CANCELLED」作废的消息被调度器反复提交却永远 duplicate
+                    # 锁死。若回复已落页面尾部，扫描器不再产生候选（平台侧
+                    # 防重），重复发送风险由候选语义承担。
+                    allowed.add('CANCELLED')
+                # 2026-11-19 历史未回复消息修复：实时未回复的最新买家消息
+                # （is_latest + is_unreplied）即便此前被登记为页面基线（店铺
+                # 停用/页面变化期间买家发来、从未被回复）也可复活。这是
+                # selected 模式观察的实时证据，不是 target 官方 ticket；它与
+                # pending 的官方待回复授权并列，但语义是「此刻确未回复」。
+                if revive_unreplied:
+                    allowed.add('BASELINE')
                 if cancelled_target:
                     allowed.add('CANCELLED')
                 if row[0] not in allowed:
                     return False
-                if row[0] != 'BASELINE' and retry is None and not self._has_unsent_origin(connection, key, row[0]):
+                # pending ticket 的 CANCELLED 跳过 origin 检查：pending 的实时
+                # 三重证据（官方待回复授权 + 调度器新鲜聚焦 + 扫描器「最后业务
+                # 消息是买家」页面判定）本身就是未送达证明——我方回复若已落
+                # 页面尾部，扫描器不再产生候选。无 pending 的 CANCELLED（可能
+                # 已送达的 TTL 结算）仍被 origin 检查关闭。
+                if row[0] != 'BASELINE' and not (pending and row[0] == 'CANCELLED') \
+                        and retry is None and not self._has_unsent_origin(connection, key, row[0]):
                     return False
                 changed = connection.execute("UPDATE reception_messages SET status='GENERATING', updated_at=? WHERE message_key=? AND status=?", (time.time(), key, row[0]))
                 if changed.rowcount != 1:
@@ -716,6 +756,18 @@ class _Ledger:
                     "WHERE status IN ('PREPARED','GENERATING') AND message_key IN "
                     "(SELECT message_key FROM douyin_single_retry_v1 WHERE state='CONSUMED') "
                     "AND NOT EXISTS (SELECT 1 FROM reception_store_unverified_v1 g WHERE g.message_key=reception_messages.message_key)", (time.time(),))
+            # 2026-11-19 孤儿 owner 泄漏修复（启动清理）：终态消息（SENT/
+            # CANCELLED/BASELINE/…）的 owner 已无 fence 意义，但历史
+            # transition_owned(release) 在带守卫行等条件下跳过删除，遗留
+            # 行会把 claim 永久拦成 duplicate。与 claim_owned 的即时清除
+            # 同口径：保留 GENERATING/PREPARED/SENT_UNVERIFIED（真在途）
+            # 的 owner，其余一律清除。
+            connection.execute("""
+                DELETE FROM reception_message_owners_v1 WHERE message_key IN (
+                    SELECT o.message_key FROM reception_message_owners_v1 o
+                    LEFT JOIN reception_messages m ON m.message_key=o.message_key
+                    WHERE m.message_key IS NULL OR m.status NOT IN ('GENERATING','PREPARED','SENT_UNVERIFIED'))
+            """)
 
     def settle_stale_unverified(self, ttl_seconds):
         """Settle SENT_UNVERIFIED rows older than ttl as CANCELLED, lifting guards.
@@ -758,6 +810,12 @@ class _Ledger:
         with self.lock, self._connect() as connection:
             row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
             return row[0] if row else None
+
+    def unsent_origin(self, key):
+        """只读诊断：未发出证明（reception_unsent_origin_v1 的 origin）。"""
+        with self.lock, self._connect() as connection:
+            row = connection.execute("SELECT status, origin FROM reception_unsent_origin_v1 WHERE message_key=?", (key,)).fetchone()
+            return f"{row[0]}:{row[1]}" if row else None
 
 
 def _sent_unverified_ttl_seconds():
@@ -1407,7 +1465,7 @@ class ReceptionAutoReply:
         except sqlite3.Error:
             return False
 
-    def _start_job(self, snapshot, *, allow_new_job, target=None):
+    def _start_job(self, snapshot, *, allow_new_job, target=None, revive_unreplied=False):
         state = self._state(snapshot.session_id)
         if not state.enabled or state.manual:
             self._outcome(snapshot.session_id, "SKIPPED", "paused" if not state.enabled else "manual_takeover")
@@ -1446,13 +1504,25 @@ class ReceptionAutoReply:
             cancelled_target = (not pending and snapshot.platform == "pinduoduo"
                                 and snapshot.route_mode == "target" and snapshot.target_proof is True)
             claimed = self._ledger.claim_owned(key, job_id, pending=pending, cancelled_target=cancelled_target,
-                                               fresh_only=pilot is not None)
+                                               fresh_only=pilot is not None, revive_unreplied=revive_unreplied)
         except sqlite3.Error:
             self._outcome(snapshot.session_id, "ERROR", "ledger_unavailable")
             return None
         if not claimed:
             # A duplicate outcome is sufficient here; do not write customer,
             # shop or message identifiers to an ad-hoc diagnostic file.
+            # 2026-11-19 根因诊断：duplicate 时透出账本状态、pending 授权与
+            # 未发出证明（origin），区分「CANCELLED 无证明（TTL 结算，
+            # 保持关闭）」vs「CANCELLED 带 OWNED_* 证明（应复活）」。
+            try:
+                ledger_status = self._ledger.status(key)
+                origin = self._ledger.unsent_origin(key)
+            except sqlite3.Error:
+                ledger_status, origin = None, None
+            get_logger(__name__).warning(
+                "[auto_reply] duplicate_detail sid={} status={} pending={} route={} origin={}",
+                snapshot.session_id[:12], ledger_status, pending,
+                snapshot.route_mode, origin)
             self._outcome(snapshot.session_id, "SKIPPED", "duplicate_message")
             return None
         generation = state.target_epoch_generation if target is not None else state.generation
@@ -1552,7 +1622,18 @@ class ReceptionAutoReply:
                 self._outcome(snapshot.session_id, "SKIPPED", base_reason)
                 return None
             context = _page_context(snapshot)
-            if state.context != context:
+            previous = state.context
+            complete_previous = state.last_complete_context
+            # 同会话判定基于「上次完整快照」的上下文：incomplete 快照无法确定
+            # 页面状态，用它判定会把「会话切换回来（先 incomplete 后 complete）」
+            # 误判成「同会话重启用」而误复活。会话切换（customer_uid /
+            # conversation_id 变化）不复活旧会话历史；同会话的店铺重启用 /
+            # 页面刷新才复活。
+            same_conversation = (complete_previous is not None
+                                 and complete_previous[:4] == context[:4]
+                                 and complete_previous[5] == context[5]
+                                 and complete_previous[6] == context[6])
+            if previous != context:
                 state.context = context
                 state.generation += 1
                 state.baseline_needed = True
@@ -1560,6 +1641,23 @@ class ReceptionAutoReply:
                 if snapshot.baseline_complete is not True:
                     self._outcome(snapshot.session_id, "SKIPPED", "baseline_incomplete")
                     return None
+                # 完整快照：推进「上次完整上下文」供下次同会话判定。
+                state.last_complete_context = context
+                key = _message_key(snapshot)
+                # 2026-11-19 历史未回复消息修复：此前已被登记为页面基线（ledger
+                # BASELINE）的实时未回复买家消息（is_latest + is_unreplied +
+                # incoming）在「首次观察 / app 重启后无完整上下文（complete_previous
+                # 为空）」或「同会话重启用 / 页面刷新」时复活——补回期间买家发来、
+                # 从未回复的消息。首次观察且消息尚未登记（status 非 BASELINE）
+                # 仍走下方 claim BASELINE，不把存量当新任务。
+                if (snapshot.direction == "incoming" and snapshot.is_latest is True
+                        and snapshot.is_unreplied is True
+                        and snapshot.message_id not in snapshot.baseline_message_ids
+                        and self._ledger.status(key) == "BASELINE"
+                        and (complete_previous is None or same_conversation)):
+                    state.baseline_needed = False
+                    self._note_message(snapshot)
+                    return self._start_job(snapshot, allow_new_job=allow_new_job, revive_unreplied=True)
                 # Baseline also covers an already answered/non-latest incoming
                 # message. A later enablement must not turn that history into
                 # a new automatic task merely because a control became ready.
@@ -1602,6 +1700,20 @@ class ReceptionAutoReply:
         except Exception:
             return None
 
+    def _platform_event_comfort_text(self, job):
+        """平台事件安抚（原生链路）：命中安全事件白名单返回中性话术，否则 None。"""
+        snapshot = job.snapshot
+        if snapshot.kind == "card" or snapshot.direction != "incoming":
+            return None
+        text = snapshot.source_text or ""
+        if not text.strip():
+            return None
+        try:
+            from core.platform_event_comfort import comfort_if_platform_event
+            return comfort_if_platform_event(text, snapshot.shop_id, snapshot.customer_uid)
+        except Exception:
+            return None
+
     async def prepare(self, job):
         """Worker-safe AI/JEV only. Never calls a UI or send adapter."""
         with self._lock:
@@ -1639,7 +1751,18 @@ class ReceptionAutoReply:
         status = "DRAFT_REVIEW"
         try:
             if self.reply_engine is not None:
-                result = await self._await(self.reply_engine(job))
+                # 2026-11-19 平台事件安抚接入原生链路：纠纷预警/退款成功/工单
+                # 创建等平台推送的事件类"消息"不是买家问句，AI 内容回复答非
+                # 所问；但平台工作台把会话计入「待回复」推高考核。命中安全
+                # 事件白名单时直接用中性安抚话术作为回复（跳过 AI 生成），
+                # 走既有发送确认链路。频控/话术覆盖由 platform_event_comfort
+                # 承担（与旧 SDK 链路同源，runtime/comfort_overrides.json 可改）。
+                comfort = self._platform_event_comfort_text(job)
+                if comfort:
+                    result = {"text": comfort, "jev_available": True,
+                              "may_auto_send": True, "reason": "ready"}
+                else:
+                    result = await self._await(self.reply_engine(job))
                 if not isinstance(result, Mapping):
                     raise ValueError("invalid_engine_result")
                 text = result.get("text", "")

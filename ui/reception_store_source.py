@@ -392,7 +392,7 @@ class OwnedNativeStoreSource:
             # 2026-11-18 微信店 _capable=False 卡点细分：逐条件落日志（时间
             # 节流，仅新平台），区分 ready/blocked/scope 漂移/receive 标记。
             try:
-                if ctx is not None and ctx.owned[7] in ("weixin_store", "kuaishou"):
+                if ctx is not None and ctx.owned[7] in ("weixin_store", "kuaishou", "xiaohongshu"):
                     now = time.time()
                     if now - getattr(self, "_scope_log_ts", 0) >= 3.0:
                         self._scope_log_ts = now
@@ -445,7 +445,7 @@ class OwnedNativeStoreSource:
             # 能力声明同构（embedded-page delivery，can_send）。微信小店同批。
             return copy.deepcopy(
                 SOURCE_CAPABILITY_PDD
-                if platform in {"pinduoduo", "kuaishou", "weixin_store"}
+                if platform in {"pinduoduo", "kuaishou", "weixin_store", "xiaohongshu"}
                 else SOURCE_CAPABILITY_V3)
         except Exception:
             return None
@@ -674,7 +674,7 @@ class OwnedNativeStoreSource:
             # 直接定位 document_epoch 漂移来源（bind_browser/loadStarted 的
             # controller._epochs +1 会在此暴露）。
             try:
-                if ctx.owned[7] in ("weixin_store", "kuaishou"):
+                if ctx.owned[7] in ("weixin_store", "kuaishou", "xiaohongshu"):
                     from utils.logger_loguru import get_logger
                     get_logger(__name__).warning(
                         "[store_source] _valid_scope_drift sid={} fields={} now_doc={} run_doc={} "
@@ -795,7 +795,7 @@ class OwnedNativeStoreSource:
                 # 完全无微信店记录，无法判断是回调没来还是解析被拒。
                 try:
                     platform = r.context.owned[7] if r.context is not None else ""
-                    if platform in ("weixin_store", "kuaishou"):
+                    if platform in ("weixin_store", "kuaishou", "xiaohongshu"):
                         now = time.time()
                         if now - getattr(self, "_cb_log_ts", 0) >= 2.0:
                             self._cb_log_ts = now
@@ -1239,7 +1239,7 @@ class OwnedNativeStoreSource:
             # 2026-11-19 微信店 RUNNING→PAUSED 根因观测：非门控落日志，记录
             # start/poll 回调被拒的 check 与关键字段，直接暴露校验失败点。
             try:
-                if ctx.owned[7] in ("weixin_store", "kuaishou"):
+                if ctx.owned[7] in ("weixin_store", "kuaishou", "xiaohongshu"):
                     from utils.logger_loguru import get_logger
                     d = raw if type(raw) is dict else {}
                     get_logger(__name__).warning(
@@ -1281,7 +1281,7 @@ class OwnedNativeStoreSource:
         # 触发方（调用栈上一帧函数名），直接定位是谁在 RUNNING 后 420ms
         # 把 scope 打停。非门控，仅新平台。
         try:
-            if ctx is not None and ctx.owned[7] in ("weixin_store", "kuaishou"):
+            if ctx is not None and ctx.owned[7] in ("weixin_store", "kuaishou", "xiaohongshu"):
                 import sys as _sys
                 caller = ""
                 try:
@@ -1546,7 +1546,7 @@ class OwnedNativeStoreSource:
                 # 2026-11-19 微信店 RUNNING→PAUSED 根因观测：非门控落日志，
                 # 区分 owned 漂移 vs run scope 漂移，并逐字段定位漂移源。
                 try:
-                    if ctx.owned[7] in ("weixin_store", "kuaishou"):
+                    if ctx.owned[7] in ("weixin_store", "kuaishou", "xiaohongshu"):
                         from utils.logger_loguru import get_logger
                         diff = []
                         if owned is not None and ctx.owned is not None:
