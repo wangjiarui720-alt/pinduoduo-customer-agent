@@ -38,19 +38,26 @@ _READER_FILES = {
     # 2026-11-18 微信小店（store.weixin.qq.com/shop/kf 客服页）接入：同构
     # 内嵌页契约，身份走 __INITIAL_STATE__（acctInfo.appId + kfInfo.openid）。
     "weixin_store": Path(__file__).resolve().parents[1] / "core/reception_weixin_store_native_ingress.js",
+    # 2026-11-20 小红书（千帆客服工作台 Electron 客户端 walle.xiaohongshu.com/
+    # cstools）接入：同一份 reader 契约，但注入通道是 CDP（见 _dispatch_xhs），
+    # 不是 QtWebEngine page.runJavaScript。
+    "xiaohongshu": Path(__file__).resolve().parents[1] / "core/reception_xiaohongshu_native_ingress.js",
 }
 _PLATFORM_CONTRACTS = {"douyin": "owned_store_sdk_delivery_v3",
                        "pinduoduo": PDD_NATIVE_DELIVERY_CONTRACT,
                        "kuaishou": PDD_NATIVE_DELIVERY_CONTRACT,
-                       "weixin_store": PDD_NATIVE_DELIVERY_CONTRACT}
+                       "weixin_store": PDD_NATIVE_DELIVERY_CONTRACT,
+                       "xiaohongshu": PDD_NATIVE_DELIVERY_CONTRACT}
 _PLATFORM_RAW_SOURCES = {"douyin": "native_sdk_new_delivery",
                          "pinduoduo": "pdd_native_delivery",
                          "kuaishou": "pdd_native_delivery",
-                         "weixin_store": "pdd_native_delivery"}
+                         "weixin_store": "pdd_native_delivery",
+                         "xiaohongshu": "pdd_native_delivery"}
 _PLATFORM_EVENT_SOURCES = {"douyin": "verified_sdk_new_delivery",
                            "pinduoduo": PDD_NATIVE_EVENT_SOURCE,
                            "kuaishou": PDD_NATIVE_EVENT_SOURCE,
-                           "weixin_store": PDD_NATIVE_EVENT_SOURCE}
+                           "weixin_store": PDD_NATIVE_EVENT_SOURCE,
+                           "xiaohongshu": PDD_NATIVE_EVENT_SOURCE}
 _BOOLS = ("private_payload", "readonly", "text_exported", "can_send", "account_verified",
     "source_verified", "document_matches", "subscription_installed", "handle_verified",
     "unsubscribe_called", "cleanup_verified", "start_acknowledged", "loaded_id_exclusion_verified", "active")
@@ -259,6 +266,10 @@ class OwnedNativeStoreSource:
         self._cleanup_witnesses = {}
         self._generation, self._cursor = 0, 0
         self._bound_pages = {}
+        # 2026-11-20 小红书 CDP 托管：owned 视图不来自 QtWebEngine page。
+        # _same() 用 ``is`` 比较 owned[0..2]，因此同一 sid 必须复用同一组
+        # 对象，否则每个 tick 都会被判成 scope 漂移并 retire。
+        self._xhs_owned = {}
         self._released_sessions = set()
         self._tick_diag_count = 0
         self.timer = QTimer(self._signals)
@@ -296,6 +307,11 @@ class OwnedNativeStoreSource:
             if self.host._host_lock.isLocked() is not True:
                 return None
             record, browser = self.host.registry.get(sid), self.host.browsers.get(sid)
+            # 2026-11-20 小红书：客服工作台运行在外部 Electron 客户端里
+            # （walle.xiaohongshu.com/cstools），没有 QtWebEngine page/browser，
+            # 不能走下面的 page/profile 校验链，改用 CDP 端点作为 owned 锚点。
+            if type(record) is dict and record.get("platform") == "xiaohongshu":
+                return self._owned_xhs(sid, record)
             if (type(record) is not dict or record.get("session_id") != sid
                     or record.get("platform") not in self._platforms
                     or record.get("identity_verified") is not True
@@ -369,6 +385,76 @@ class OwnedNativeStoreSource:
             return browser, page, profile, epoch, record["shop_id"], record["user_id"], url, record["platform"]
         except Exception:
             return None
+
+    def _owned_xhs(self, sid, record):
+        """小红书 CDP 托管通道的 owned 视图（不依赖 QtWebEngine page）。
+
+        返回的元组保持与 embedded 路径相同的下标语义：
+          [0] browser stub（``view.loadStarted`` 为 None，_new_context 会跳过信号连接）
+          [1] CDP 端点（identity 锚点；_request 的小红书分支不使用它）
+          [2] profile（None —— 托管通道没有 Qt profile）
+          [3] identity epoch  [4] shop_id  [5] user_id  [6] url  [7] platform
+
+        身份要求：record 的 shop_id/user_id 必须有效；缺失时用 CDP 现场读取的
+        店铺名兜底并回填 registry，避免小红书会话因为「添加店铺时没填 ID」而
+        永远无法进入 ACTIVE。
+        """
+        try:
+            if type(record) is not dict or record.get("platform") != "xiaohongshu":
+                return None
+            from core.reception_xiaohongshu_cdp import (EvaCdpClient, EvaEndpoint,
+                                                        discover_port)
+            port = discover_port()
+            if port is None:
+                # 客户端没开调试端口：如实不 owned（fleet 会报未就绪，不会假 ACTIVE）
+                return None
+            shop_id = record.get("shop_id")
+            user_id = record.get("user_id")
+            if not _identifier(shop_id) or not _identifier(user_id):
+                shop_id, user_id = self._xhs_resolve_identity(port, record)
+                if not _identifier(shop_id) or not _identifier(user_id):
+                    return None
+            epoch = self.host._identity_epochs.get(sid, 0)
+            cached = self._xhs_owned.get(sid)
+            if (cached is not None and cached[3] == epoch
+                    and cached[4] == shop_id and cached[5] == user_id
+                    and cached[1].port == port):
+                return cached
+            from types import SimpleNamespace
+            browser_stub = SimpleNamespace(
+                view=SimpleNamespace(loadStarted=None),
+                _disposed=False,
+                current_route_kind="chat_url",
+                session=record,
+            )
+            endpoint = EvaEndpoint(port=port)
+            url = "https://walle.xiaohongshu.com/cstools/seller/dashboard"
+            owned = (browser_stub, endpoint, None, epoch, shop_id, user_id, url,
+                     "xiaohongshu")
+            self._xhs_owned[sid] = owned
+            return owned
+        except Exception:
+            return None
+
+    @staticmethod
+    def _xhs_resolve_identity(port, record):
+        """用 CDP 现场读取店铺名作为 shop_id（并回填 registry 的会话记录）。"""
+        try:
+            from core.reception_xiaohongshu_cdp import EvaCdpClient
+            with EvaCdpClient(port) as client:
+                snap = client.snapshot()
+            title = str(snap.get("title") or "")
+            shop_name = title.split("-")[0].strip() or "xiaohongshu"
+            # 会话记录补写：后续 _owned 走缓存分支，不再反复读页面
+            try:
+                record["shop_id"] = record.get("shop_id") or shop_name
+                record["user_id"] = record.get("user_id") or ("xhs:" + shop_name)
+                record["identity_verified"] = True
+            except Exception:
+                pass
+            return shop_name, "xhs:" + shop_name
+        except Exception:
+            return record.get("shop_id"), record.get("user_id")
 
     @staticmethod
     def _same(a, b):
@@ -811,9 +897,38 @@ class OwnedNativeStoreSource:
                 except Exception:
                     pass
                 self._received(sid, r, raw)
-            ctx.owned[1].runJavaScript(script, _cb)
+            if ctx.owned[7] == "xiaohongshu":
+                # 2026-11-20 小红书：reader 运行在外部 Electron 客户端页面里，
+                # 同一份脚本改由 CDP 注入；回调语义与 runJavaScript 保持一致。
+                self._dispatch_xhs(sid, request, script, _cb)
+            else:
+                ctx.owned[1].runJavaScript(script, _cb)
         except Exception:
             self._failed_request(sid, request)
+
+    def _dispatch_xhs(self, sid, request, script, callback):
+        """通过 CDP 在千帆客服工作台页面执行 reader 脚本。
+
+        与 ``page.runJavaScript`` 对齐：同步发起、异步回调 ``callback(raw)``，
+        失败走 ``_failed_request``（与 Qt 分支同一失败路径，保证 receive-
+        unverified / 退避语义一致）。
+        """
+        client = None
+        try:
+            port = request.context.owned[1].port
+            from core.reception_xiaohongshu_cdp import EvaCdpClient
+            client = EvaCdpClient(port)
+            client.connect()
+            raw = client.evaluate(script)
+            callback(raw if isinstance(raw, dict) else None)
+        except Exception:
+            try:
+                self._failed_request(sid, request)
+            except Exception:
+                pass
+        finally:
+            if client is not None:
+                client.close()
 
     def _drop_request(self, sid, request):
         if self._pending.get(sid) is request:

@@ -1,0 +1,145 @@
+# -*- coding: utf-8 -*-
+"""小红书 CDP 托管在 OwnedNativeStoreSource 内的集成点测试。
+
+只测「不依赖 QtWebEngine」的纯逻辑：
+  * _owned_xhs 在客户端未开调试端口时如实返回 None（不假 owned）
+  * 身份解析后返回契约元组，且同一 sid 复用同一组对象（_same 用 is 比较）
+  * shop_id/user_id 缺失时经 CDP 解析并回填 record
+  * _dispatch_xhs 失败时走 _failed_request（与 Qt 分支同一失败路径）
+"""
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from core import reception_xiaohongshu_cdp as cdp
+from ui.reception_store_source import OwnedNativeStoreSource
+
+SID = "xhs-1"
+RECORD_WITH_ID = {
+    "session_id": SID, "platform": "xiaohongshu",
+    "shop_id": "Cat World", "user_id": "xhs:Cat World",
+    "identity_verified": True,
+}
+RECORD_NO_ID = {
+    "session_id": SID, "platform": "xiaohongshu",
+    "shop_id": "", "user_id": "", "identity_verified": False,
+}
+
+
+def make_source():
+    """绕过 __init__ 的依赖，只装配 _owned_xhs 需要的两处状态。"""
+    source = object.__new__(OwnedNativeStoreSource)
+    source._xhs_owned = {}
+    source.host = SimpleNamespace(_identity_epochs={SID: 7})
+    return source
+
+
+class OwnedXhsTests(unittest.TestCase):
+    def test_no_debug_port_returns_none(self):
+        source = make_source()
+        with mock.patch.object(cdp, "discover_port", return_value=None):
+            self.assertIsNone(source._owned_xhs(SID, dict(RECORD_WITH_ID)))
+
+    def test_wrong_platform_returns_none(self):
+        source = make_source()
+        record = dict(RECORD_WITH_ID, platform="douyin")
+        self.assertIsNone(source._owned_xhs(SID, record))
+
+    def test_owned_tuple_shape_and_identity(self):
+        source = make_source()
+        with mock.patch.object(cdp, "discover_port", return_value=9223):
+            owned = source._owned_xhs(SID, dict(RECORD_WITH_ID))
+        self.assertIsNotNone(owned)
+        self.assertEqual(len(owned), 8)
+        self.assertEqual(owned[3], 7)
+        self.assertEqual(owned[4], "Cat World")
+        self.assertEqual(owned[5], "xhs:Cat World")
+        self.assertEqual(owned[7], "xiaohongshu")
+        # browser stub 必须让 _new_context 的 loadStarted 判空后安全跳过
+        self.assertIsNone(owned[0].view.loadStarted)
+        # owned[1] 是 CDP 端点（_dispatch_xhs 从中取 port）
+        self.assertEqual(owned[1].port, 9223)
+
+    def test_owned_is_cached_for_same_context(self):
+        source = make_source()
+        with mock.patch.object(cdp, "discover_port", return_value=9223):
+            first = source._owned_xhs(SID, dict(RECORD_WITH_ID))
+            second = source._owned_xhs(SID, dict(RECORD_WITH_ID))
+        # _same() 用 `is` 比较 owned[0..2]，必须复用同一组对象
+        self.assertIs(first, second)
+        self.assertIs(first[0], second[0])
+        self.assertIs(first[1], second[1])
+
+    def test_cache_invalidated_when_epoch_changes(self):
+        source = make_source()
+        with mock.patch.object(cdp, "discover_port", return_value=9223):
+            first = source._owned_xhs(SID, dict(RECORD_WITH_ID))
+            source.host._identity_epochs[SID] = 8
+            second = source._owned_xhs(SID, dict(RECORD_WITH_ID))
+        self.assertIsNot(first, second)
+        self.assertEqual(second[3], 8)
+
+    def test_missing_identity_resolved_via_cdp(self):
+        source = make_source()
+        record = dict(RECORD_NO_ID)
+        fake_client = mock.MagicMock()
+        fake_client.__enter__.return_value = fake_client
+        fake_client.snapshot.return_value = {"title": "Cat World-工作台"}
+        with mock.patch.object(cdp, "discover_port", return_value=9223), \
+                mock.patch.object(cdp, "EvaCdpClient", return_value=fake_client):
+            owned = source._owned_xhs(SID, record)
+        self.assertIsNotNone(owned)
+        self.assertEqual(owned[4], "Cat World")
+        self.assertEqual(owned[5], "xhs:Cat World")
+        # record 被回填，后续 tick 不再读页面
+        self.assertEqual(record["shop_id"], "Cat World")
+        self.assertTrue(record["identity_verified"])
+
+    def test_resolution_failure_returns_none(self):
+        source = make_source()
+        record = dict(RECORD_NO_ID)
+        with mock.patch.object(cdp, "discover_port", return_value=9223), \
+                mock.patch.object(cdp, "EvaCdpClient", side_effect=RuntimeError("boom")):
+            self.assertIsNone(source._owned_xhs(SID, record))
+
+
+class DispatchXhsTests(unittest.TestCase):
+    @staticmethod
+    def _request():
+        return SimpleNamespace(context=SimpleNamespace(owned=(None, cdp.EvaEndpoint(9223))))
+
+    def test_dispatch_passes_dict_to_callback(self):
+        source = make_source()
+        callback = mock.MagicMock()
+        fake_client = mock.MagicMock()
+        fake_client.evaluate.return_value = {"status": "ACTIVE"}
+        with mock.patch.object(cdp, "EvaCdpClient", return_value=fake_client):
+            source._dispatch_xhs(SID, self._request(), "script", callback)
+        callback.assert_called_once_with({"status": "ACTIVE"})
+        fake_client.connect.assert_called_once()
+        fake_client.close.assert_called_once()
+
+    def test_dispatch_failure_calls_failed_request(self):
+        source = make_source()
+        callback = mock.MagicMock()
+        request = self._request()
+        with mock.patch.object(cdp, "EvaCdpClient", side_effect=RuntimeError("boom")), \
+                mock.patch.object(source, "_failed_request") as failed:
+            source._dispatch_xhs(SID, request, "script", callback)
+        failed.assert_called_once_with(SID, request)
+        callback.assert_not_called()
+
+    def test_dispatch_non_dict_becomes_none(self):
+        source = make_source()
+        callback = mock.MagicMock()
+        fake_client = mock.MagicMock()
+        fake_client.evaluate.return_value = "not-a-dict"
+        with mock.patch.object(cdp, "EvaCdpClient", return_value=fake_client):
+            source._dispatch_xhs(SID, self._request(), "script", callback)
+        callback.assert_called_once_with(None)
+
+
+if __name__ == "__main__":
+    unittest.main()

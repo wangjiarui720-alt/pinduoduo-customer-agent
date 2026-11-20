@@ -41,10 +41,10 @@ PLATFORM_ROUTES = {
     # 2026-11-18 微信小店：/shop 宽匹配（后台壳与 /shop/kf 客服页同域），
     # reader 在后台首页如实 CONVERSATION_NOT_OPEN，fleet 周期重试。
     "weixin_store": {"host": "store.weixin.qq.com", "path": "/shop"},
-    # 2026-11-20 小红书：实测确认 ark 网页端无客服会话界面（/app-im 等全 404，
-    # 客服菜单仅机器人配置/数据/成员，无 iframe）。入口暂落后台首页避免 404；
-    # reader/snapshot 未落地，真实会话能力待客户端托管路线。
-    "xiaohongshu": {"host": "ark.xiaohongshu.com", "path": "/app-system"},
+    # 2026-11-20 小红书：真实工作台在千帆客服工作台客户端内
+    # （walle.xiaohongshu.com/cstools/seller/...），页面由 CDP 托管通道接管，
+    # 此路由仅用于平台识别与诊断展示。
+    "xiaohongshu": {"host": "walle.xiaohongshu.com", "path": "/cstools"},
 }
 DEFAULT_PROFILES = {
     "pinduoduo": {"verified": True, "read_only": False, "reader": "pdd_native_delivery",
@@ -364,6 +364,40 @@ def build_pdd_confirmation_script(expected_snapshot: dict, text: str, profile: d
     return "(" + source + ")(" + json.dumps(expected, ensure_ascii=True, allow_nan=False) + "," + json.dumps(text, ensure_ascii=True) + ",()=>" + build_account_identity_script("pinduoduo", selected) + ")"
 
 
+# 2026-11-20 小红书（千帆客服工作台 walle.xiaohongshu.com/cstools）账号身份。
+# 该页面没有稳定的 window 全局账号对象（实测：无 __INITIAL_STATE__ 可读店铺
+# ID），店铺名是客户端唯一稳定标识：document.title 形如 "Cat World-工作台"。
+# 读不到名字时如实返回 account_identity_verified=false，由调用方判定未登录。
+_XHS_ACCOUNT_IDENTITY_SCRIPT = (
+    "(()=>{"
+    "try{"
+    "const name=(()=>{"
+    "const el=document.querySelector('.farmer-chat__left [class*=shop-name]')"
+    "||document.querySelector('.chat-box-top-bar [class*=name]');"
+    "if(el){const t=(el.textContent||'').trim();if(t)return t;}"
+    "const title=(document.title||'');"
+    "return (title.split('-')[0]||'').trim();"
+    "})();"
+    "if(!name){return{schema_version:1,platform:'xiaohongshu',"
+    "account_identity_verified:false,identity:{},identity_sources:{},"
+    "account_state:{login_expired:true,network_error:false},"
+    "account_diagnostics:['XHS_IDENTITY_NAME_MISSING']};}"
+    "return{schema_version:1,platform:'xiaohongshu',"
+    "account_identity_verified:true,"
+    "identity:{shop_id:name,operator_id:'xhs:'+name},"
+    "identity_sources:{shop_id:{kind:'dom_text',path:['document.title'],"
+    "evidence:'千帆客服工作台店铺名'},"
+    "operator_id:{kind:'derived',path:[],evidence:'xhs:<shop>'}},"
+    "account_state:{login_expired:false,network_error:false},"
+    "account_diagnostics:[]};"
+    "}catch(e){return{schema_version:1,platform:'xiaohongshu',"
+    "account_identity_verified:false,identity:{},identity_sources:{},"
+    "account_state:{login_expired:false,network_error:true},"
+    "account_diagnostics:['XHS_IDENTITY_ERROR']};}"
+    "})()"
+)
+
+
 def build_account_identity_script(platform: str, profile: dict | None = None) -> str:
     """Current account only. No conversation lookup or customer content read."""
     if platform == "pinduoduo":
@@ -378,6 +412,11 @@ def build_account_identity_script(platform: str, profile: dict | None = None) ->
         # 2026-11-18 微信小店身份：__INITIAL_STATE__（acctInfo.appId +
         # kfInfo.openid，同步可读，见 _WX_ACCOUNT_IDENTITY_SCRIPT 注释）。
         return _WX_ACCOUNT_IDENTITY_SCRIPT
+    if platform == "xiaohongshu":
+        # 2026-11-20 小红书（千帆客服工作台 Electron 页面）：该页面没有稳定的
+        # window 账号全局对象，店铺名是客户端唯一稳定标识（实测 title 形如
+        # "Cat World-工作台"，左侧亦渲染店铺名节点）。
+        return _XHS_ACCOUNT_IDENTITY_SCRIPT
     selected = DEFAULT_PROFILES.get(platform) if profile is None else profile
     verified, _ = validate_profile(selected)
     if platform == "douyin" and verified and verified.get("reader") == "douyin_native_mst_v1":

@@ -1042,6 +1042,7 @@ class NativeReceptionUI(QFrame):
         self.cache_observer = None
         self.auto_states = {}
         self.auto_outcomes = {}
+        self._auto_outcome_identity_epochs = {}
         # The current event contract has no trustworthy dispatch identifier.
         # Keep a run-level historical notice rather than assigning an old
         # ambiguous event to a potentially replaced shop binding.
@@ -2912,7 +2913,11 @@ class NativeReceptionUI(QFrame):
             self.ai_generation_button.setToolTip(ai_tip)
             self.ai_generation_button.setAccessibleDescription(ai_tip)
             runtime = self.auto_states.get(self.current_session_id, "")
-            last_kind, last_detail = self.auto_outcomes.get(self.current_session_id, ("", ""))
+            last_kind, last_detail = self.auto_outcomes.get(metadata_sid, ("", ""))
+            if not self._auto_outcome_matches_identity(metadata_sid):
+                if runtime == last_detail:
+                    runtime = ""
+                last_kind, last_detail = "", ""
             # A GENERATING signal records that preparation began, not that a
             # model is still running. Preserve any newer, different status.
             if last_kind == "GENERATING" and runtime == last_detail:
@@ -2952,7 +2957,7 @@ class NativeReceptionUI(QFrame):
                     if store.get("phase") == "PAUSED":
                         text = "本店自动接待已暂停 · 请核对登录、人工输入或发送状态后再开启"
                     elif store.get("enabled") is True and store.get("ready") is True:
-                        kind, detail = self.auto_outcomes.get(self.current_session_id, ("", ""))
+                        kind, detail = last_kind, last_detail
                         if store.get("focus_pending") is True:
                             text = "本店接待运行中 · 正在核对客户会话"
                         elif store.get("in_flight") is True:
@@ -3003,10 +3008,6 @@ class NativeReceptionUI(QFrame):
                                 text += f" · 上次扫描 {blocked} 条候选提交受阻（不含去重），状态可能已变化，请核对"
                 else:
                     text = runtime or "自动回复未开启 · 仅处理本店已打开会话的新消息，发送前仍需核验"
-            if store is not None and store.get("phase") == "PAUSED":
-                reason = store.get("reason", "")
-                if reason in {"FOCUS_RECHECK_REJECTED", "FOCUS_START_REJECTED", "FOCUS_START_FAILED"}:
-                    text = self._focus_pause_text()
             if type(fleet_state) is dict and (fleet_state.get("reconnecting") is True
                     or fleet_state.get("phase") == "RECONNECTING"
                     or self._fleet_terminal_unknown(fleet_state)
@@ -3018,10 +3019,20 @@ class NativeReceptionUI(QFrame):
                 text = self._fleet_store_text(fleet_state)
             if isinstance(store, dict) and store.get("phase") == "PAUSED":
                 pause_reason = store.get("reason")
-                if pause_reason == "SCOPE_OR_CONTROLLER_CHANGED":
+                if pause_reason in {"FOCUS_RECHECK_REJECTED", "FOCUS_START_REJECTED", "FOCUS_START_FAILED"}:
+                    text = self._focus_pause_text()
+                elif pause_reason == "SCOPE_OR_CONTROLLER_CHANGED":
                     text += " · 接待范围或控制状态复核未通过，请核对当前店铺和接待页"
+                elif pause_reason == "SOURCE_START_REJECTED":
+                    text += " · 消息源未能启动，接待已暂停"
                 elif pause_reason == "CONTROLLER_PAUSED":
-                    text += " · 接待控制器已暂停，具体原因待核验"
+                    signal = store.get("controller_pause_signal")
+                    detail = {
+                        "ERROR": "接待控制器报告错误，接待已暂停",
+                        "UNAVAILABLE": "接待控制器暂不可用，接待已暂停",
+                        "PAUSED": "接待控制器已发出暂停信号",
+                    }.get(signal) if type(signal) is str else None
+                    text += " · " + (detail or "接待控制器已暂停，具体原因待核验")
             unverified_now = False
             unverified_unknown = False
             if self.store_runtime is not None:
@@ -3491,6 +3502,13 @@ class NativeReceptionUI(QFrame):
         self._restore_auto_controls()
         self.refresh_sessions()
 
+    def _auto_outcome_matches_identity(self, sid):
+        return self._auto_outcome_identity_epochs.get(sid, 0) == self._identity_epochs.get(sid, 0)
+
+    def _has_recent_unverified_outcome(self, sid):
+        return (self._auto_outcome_matches_identity(sid)
+                and self.auto_outcomes.get(sid, ("", ""))[0] == "SENT_UNVERIFIED")
+
     def _auto_status_changed(self, session_id, kind, text):
         if self._disposed:
             return
@@ -3506,6 +3524,7 @@ class NativeReceptionUI(QFrame):
         if not preserve_reply_outcome and kind in {"ARMED", "BASELINE", "PAUSED", "GENERATING", "SENT", "SENT_UNVERIFIED", "ANSWER_PRESENT",
                     "DRAFT_REVIEW", "NOT_SENT", "CANCELLED", "ERROR", "UNAVAILABLE", "SKIPPED"}:
             self.auto_outcomes[session_id] = (kind, str(text)[:500])
+            self._auto_outcome_identity_epochs[session_id] = self._identity_epochs.get(session_id, 0)
         if session_id == self.current_session_id or first_unverified:
             self._restore_auto_controls()
         self._schedule_refresh()
@@ -3523,6 +3542,27 @@ class NativeReceptionUI(QFrame):
             pass
         if reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED"}:
             return "会话复核超时，接待已暂停 · 本轮未生成或发送回复"
+        action = data.get("last_action_result") if isinstance(data, dict) else None
+        if (reason == "LOCAL_REVOKED" and isinstance(failure, dict) and failure.get("phase") == "ACTION"
+                and isinstance(action, dict) and action.get("status") == "BLOCKED"
+                and action.get("invoked") is False and action.get("reason") == "FOCUS_CURRENT_PAGE_UNVERIFIED"):
+            return "当前接待页未通过会话定位校验，接待已暂停 · 本轮未发送"
+        checks = data.get("last_read_checks") if isinstance(data, dict) else None
+        if (reason == "LOCAL_REVOKED" and failure.get("phase") == "READ"
+                and data.get("last_read_result") == "NORMALIZED" and isinstance(checks, dict)
+                and all(checks.get(key) is True for key in (
+                    "account_verified", "shop_matches", "operator_matches", "document_matches",
+                    "customer_matches", "conversation_matches"))
+                and (checks.get("composer_empty") is False or checks.get("manual_absent") is False)):
+            diagnostics = data.get("last_read_diagnostics")
+            if type(diagnostics) is list:
+                missing = "COMPOSER_UNAVAILABLE" in diagnostics
+                nonempty = "MANUAL_INPUT_PRESENT" in diagnostics
+                if missing and not nonempty:
+                    return "未读取到回复输入框，接待已暂停 · 请核对当前会话"
+                if nonempty and not missing:
+                    return "检测到回复输入框有内容，接待已暂停 · 请核对当前会话"
+            return "无法确认输入框为空且无人编辑，接待已暂停 · 请核对当前会话"
         if reason in {"LOCAL_REVOKED", "STAMP_CHANGED"}:
             return "店铺或接待页面已变化，接待已暂停 · 请核对当前接待页"
         if reason == "CAPTURE_FAILED":
@@ -3534,6 +3574,9 @@ class NativeReceptionUI(QFrame):
                 query = getattr(getattr(self, "store_runtime", None), "metadata", None)
                 runtime = query(self.current_session_id) if callable(query) else None
                 checks = data.get("last_read_checks") if type(data) is dict else None
+                if (type(runtime) is dict and runtime.get("last_focus_rejection") == "ACCOUNT_UNVERIFIED"
+                        and type(checks) is dict and checks.get("account_verified") is False):
+                    return "发送前账号复核未通过，接待已暂停 · 本轮未发送"
                 if (type(runtime) is dict and runtime.get("last_focus_rejection") == "FOCUS_CHANGED"
                         and type(checks) is dict):
                     if checks.get("customer_matches") is False:
@@ -3690,6 +3733,16 @@ class NativeReceptionUI(QFrame):
                     and runtime.get("phase") == "PAUSED"
                     and runtime.get("reason") == "SOURCE_STATUS_UNVERIFIED"):
                 return "接收状态读取失败，自动接待已暂停，请检查平台待回复"
+            if (type(runtime) is dict and runtime.get("enabled") is False
+                    and runtime.get("phase") == "PAUSED"
+                    and runtime.get("reason") == "SOURCE_START_REJECTED"):
+                rejection = metadata.get("start_rejection")
+                if type(rejection) is str:
+                    return {
+                        "SOURCE_UNAVAILABLE": "消息源暂不可用，请检查平台待回复",
+                        "SOURCE_CONTEXT_MISSING": "消息源启动上下文已失效，请核对接待页",
+                        "SOURCE_START_BUSY": "消息源已有运行或待完成的请求，请核对接待状态",
+                    }.get(rejection, "")
             return ""
         except Exception:
             return "消息接收状态暂不可读取，请检查平台待回复"
@@ -3807,6 +3860,8 @@ class NativeReceptionUI(QFrame):
             return "账号与消息源已就绪 · 可开启本店自动回复"
         if use_preflight and state.get("preflight_phase") == "FAILED" and state.get("enabled") is not True:
             phase, reason = "BLOCKED", state.get("preflight_reason")
+        if phase == "PAUSED" and reason in {"FOCUS_RECHECK_REJECTED", "FOCUS_START_REJECTED", "FOCUS_START_FAILED"}:
+            return "本店发送前会话复核未通过，接待已暂停 · 请核对平台接待页"
         if phase == "RUNNING" and (state.get("enabled") is not True or state.get("ready") is not True):
             return "本店接待状态待核验 · 请检查平台待回复和接待状态"
         if phase == "RUNNING" and state.get("enabled") is True and state.get("ready") is True:
@@ -3846,6 +3901,7 @@ class NativeReceptionUI(QFrame):
             detail = {"PILOT_OTHER_STORE_DISABLED": "单店试运行期间，其他店铺自动接待暂停",
                       "STORE_DELIVERY_UNVERIFIED": "存在发送结果待核验，自动接待暂不启动",
                       "STORE_GUARD_UNAVAILABLE": "发送保护状态暂不可读取，自动接待未启动",
+                      "SOURCE_START_REJECTED": "消息源未能启动，接待已暂停",
                       "CONTROLLER_PAUSED": "接待控制器已暂停，具体原因待核验",
                       "STORE_GUARD_IDENTITY_UNVERIFIED": "店铺身份尚未核验，自动接待未启动",
                       "PDD_LEGACY_BINDING_REQUIRED": "请在本页面完成店铺扫码登录",
@@ -6209,7 +6265,7 @@ class NativeReceptionUI(QFrame):
                                       if fleet_owner is not None and flags[session["session_id"]].get(active_filter, False) else None),
                                      fleet_pilots.get(session["session_id"], False),
                                      receive_warnings.get(session["session_id"], None),
-                                     self.auto_outcomes.get(session["session_id"], ("", ""))[0] == "SENT_UNVERIFIED",
+                                     self._has_recent_unverified_outcome(session["session_id"]),
                                      self.page_states.get(session["session_id"], ("", "")),
                                      self.account_states.get(session["session_id"], ""),
                                      getattr(self.browsers.get(session["session_id"]),
@@ -6397,7 +6453,7 @@ class NativeReceptionUI(QFrame):
                             and session["platform"] == "pinduoduo"
                             and "接待页待登录" not in status_text):
                         status_text = "后台账号已核验 · 接待页待登录；" + status_text
-                    if (self.auto_outcomes.get(session["session_id"], ("", ""))[0] == "SENT_UNVERIFIED"
+                    if (self._has_recent_unverified_outcome(session["session_id"])
                             and "发送结果待核验" not in status_text
                             and "已提交结果或停止状态待核验" not in status_text):
                         status_text = "；".join(filter(None, (status_text, "最近一次发送结果待核验，请核对平台")))
@@ -7787,7 +7843,7 @@ class NativeReceptionUI(QFrame):
                         or (data['ready'] and (not data['enabled'] or data['phase'] != 'RUNNING'))):
                     raise ValueError('contradictory runtime status')
                 if not data['enabled'] or data['phase'] != 'RUNNING' or not data['ready']:
-                    state = 'OFF' if not data['enabled'] else 'WAIT'
+                    state = data['phase'] if not data['enabled'] else 'WAIT'
                     observations[sid] = (binding, epoch, None, state)
                     if not current():
                         return
@@ -7886,7 +7942,7 @@ class NativeReceptionUI(QFrame):
                 store_unknown = phase in {'PARTIAL', 'PARTIAL_UNIDENTIFIED_SCAN'} or overflow or unidentified
                 unknown += int(store_unknown)
             else:
-                store_unknown = phase in {'ERROR', 'SOURCE_MANAGED'} or unidentified
+                store_unknown = phase in {'ERROR', 'SOURCE_MANAGED', 'PAUSED', 'BLOCKED'} or unidentified
                 unknown += int(store_unknown)
                 old = previous.get(sid)
                 if old is not None and old[0] == binding and old[1] == epoch:
@@ -7902,6 +7958,7 @@ class NativeReceptionUI(QFrame):
             if store_unknown:
                 reasons = []
                 if phase == 'ERROR': reasons.append('读取异常')
+                if phase in {'PAUSED', 'BLOCKED'}: reasons.append('接待未运行，待回复范围待核验')
                 if phase == 'SOURCE_MANAGED': reasons.append('消息源覆盖范围待核验')
                 if phase in {'PARTIAL', 'PARTIAL_UNIDENTIFIED_SCAN'}: reasons.append('扫描不完整')
                 if unidentified: reasons.append('会话身份待核验')
@@ -10543,9 +10600,11 @@ def auto_reply_platforms():
 # 交付后从本集合移除，状态自动转为已配置（kuaishou 快语已于 2026-11-18
 # 完成接入并真机验证）。淘宝/天猫经用户决策延后（聊天页为千牛桌面本地
 # 资源，内嵌 WebEngine 无页可开；千牛 webui 注入机制已留档待后续实验）。
-# 2026-11-18 微信小店完成接入并真机验证（store.weixin.qq.com/shop/kf），
-# 剩余：小红书。
-_ONBOARDING_PLATFORMS = frozenset({"xiaohongshu"})
+# 2026-11-18 微信小店完成接入并真机验证（store.weixin.qq.com/shop/kf）。
+# 2026-11-20 小红书完成接入并真机验证（千帆客服工作台 Electron 客户端
+# walle.xiaohongshu.com/cstools，reader 已注册进 _READER_FILES，注入通道为
+# CDP 而非 QtWebEngine）。至此接入中集合为空。
+_ONBOARDING_PLATFORMS = frozenset()
 
 
 def _auto_reply_platform_support(platform):

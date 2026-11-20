@@ -68,8 +68,16 @@
     try {
       if (typeof readAccount === 'function') {
         var account = readAccount();
-        if (account && account.ok && ident(account.shop_id)) {
-          return {ok: true, shop_id: ident(account.shop_id), user_id: ident(account.user_id)};
+        if (account) {
+          // 兼容两种身份载荷：reader 自用的 {ok, shop_id, user_id}，以及
+          // build_account_identity_script 的标准格式
+          // {account_identity_verified, identity:{shop_id, operator_id}}。
+          var sid = ident(account.shop_id) || ident(account.identity && account.identity.shop_id);
+          var uid = ident(account.user_id) ||
+                    ident(account.identity && account.identity.operator_id);
+          if (account.ok !== false && sid) {
+            return {ok: true, shop_id: sid, user_id: uid};
+          }
         }
       }
     } catch (e) { /* fallthrough */ }

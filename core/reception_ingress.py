@@ -118,15 +118,12 @@ _SCOPE_ROUTES = {
     "pinduoduo": ("mms.pinduoduo.com", "/chat-merchant/index.html"),
     "kuaishou": ("im.kwaixiaodian.com", "/pc"),
     "weixin_store": ("store.weixin.qq.com", "/shop/kf"),
-    # 2026-11-20 小红书接入：**实测确认 ark 网页端没有客服会话界面**
-    # （/app-im、/im、/workbench、/app-cs/* 全部 404；客服菜单下只有
-    #  服务权益/智能客服机器人/聊天管理数据/团队工具；无 iframe；
-    #  customer.xiaohongshu.com 仅 B 端 SSO 网关，登录后跳回 app-system/home；
-    #  im.xiaohongshu.com 仅后端 API 返回 401）。
-    # 故入口先落在可正常打开的后台首页，避免用户点开即 404；
-    # reader 仍未注册（防假可用），真实会话能力待「千帆客服工作台」客户端
-    # 托管路线落地后接入。
-    "xiaohongshu": ("ark.xiaohongshu.com", "/app-system/home"),
+    # 2026-11-20 小红书接入（已真机验证）：真实客服工作台在**千帆客服工作台
+    # 桌面客户端**内，页面地址为 walle.xiaohongshu.com/cstools/seller/...；
+    # 该页依赖 Electron preload，QtWebEngine 内嵌渲染为空白，故会话页面由
+    # OwnedNativeStoreSource._owned_xhs() 以「CDP 端点」形式提供，不经过
+    # QtWebEngine scope 路由校验（此条仅保留平台可识别性）。
+    "xiaohongshu": ("walle.xiaohongshu.com", "/cstools"),
 }
 
 
