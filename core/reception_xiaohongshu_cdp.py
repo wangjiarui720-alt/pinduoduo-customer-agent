@@ -289,6 +289,67 @@ class EvaCdpClient:
             raise EvaHostError("reader_bad_envelope")
         return result
 
+    def snapshot(self) -> dict:
+        """读取工作台当前状态的**人可读**快照（会话列表 + 消息正文）。
+
+        与 reader 的 events（只含 id，给 fleet 用）不同，这里返回正文，
+        供诊断脚本 / 人工核对 / 未来的独立接待服务使用。
+        """
+        js = r"""(function(){
+          function txt(el){ return el ? (el.innerText||el.textContent||'').replace(/\s+/g,' ').trim() : ''; }
+          var out = {title: document.title, url: location.href,
+                     conversations: [], current: null, messages: [], input: null, sendReady: false};
+          var items = document.querySelectorAll('.chat-item[data-key]');
+          for (var i = 0; i < items.length && out.conversations.length < 50; i++) {
+            var el = items[i];
+            var nameEl = el.querySelector('.right-top p');
+            var lastEl = el.querySelector('.right p:not(.right-top p)');
+            out.conversations.push({
+              conversation_id: el.getAttribute('data-key') || '',
+              buyer: nameEl ? (nameEl.getAttribute('title') || txt(nameEl)).trim() : '',
+              preview: txt(el.querySelector('.right')).slice(0, 60),
+              active: (el.className||'').toString().indexOf('active') >= 0,
+              unread: (el.querySelector('[class*=unread], [class*=badge]') ? 1 : 0)
+            });
+          }
+          var active = document.querySelector('.chat-item.active') ||
+                       document.querySelector('.chat-item[data-key]');
+          if (active) out.current = active.getAttribute('data-key') || '';
+          var carriers = document.querySelectorAll('.message-bubble-carrier');
+          for (var j = 0; j < carriers.length && out.messages.length < 200; j++) {
+            var c = carriers[j];
+            var col = c.closest ? c.closest('.message-bubble-column') : null;
+            var colCls = col ? (col.className||'').toString() : '';
+            var self = (c.getAttribute('data-self') || '') === 'self';
+            var sender = c.getAttribute('data-sender-type') || '';
+            out.messages.push({
+              message_id: c.id || '',
+              text: txt(c).slice(0, 300),
+              outbound: self || colCls.indexOf('--right') >= 0,
+              sender_type: sender,
+              msg_type: c.getAttribute('data-msg-type') || '',
+              timestamp: parseInt(c.getAttribute('data-timestamp') || '0', 10) || 0,
+              system: sender === 'system' || sender === 'bot' || colCls.indexOf('--center') >= 0
+            });
+          }
+          var ta = document.querySelector('#jarvis-reply-textarea');
+          out.input = ta ? ta.value : null;
+          var btn = null;
+          document.querySelectorAll('button').forEach(function(b){
+            if ((b.textContent||'').trim() === '发送') btn = b;
+          });
+          out.sendReady = !!(btn && !btn.disabled &&
+                             (btn.className||'').toString().indexOf('disabled') < 0);
+          return JSON.stringify(out);
+        })()"""
+        raw = self.evaluate(js)
+        if not isinstance(raw, str):
+            raise EvaHostError("snapshot_no_result")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise EvaHostError("snapshot_bad_payload")
+        return data
+
     def send_text(self, text: str, settle: float = 1.2) -> dict:
         """填入输入框并点击「发送」，确认新消息落地。"""
         fill = """(function(){

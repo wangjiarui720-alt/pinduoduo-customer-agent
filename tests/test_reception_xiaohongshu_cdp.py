@@ -155,6 +155,32 @@ class SendTextTests(unittest.TestCase):
         self.assertEqual(result["text"], "hi")
 
 
+class SnapshotTests(unittest.TestCase):
+    """人可读快照。"""
+
+    def test_snapshot_returns_mapping(self):
+        client = module.EvaCdpClient(port=1)
+        payload = {"title": "Cat World-工作台", "conversations": [{"buyer": "一口一只喵"}],
+                   "messages": [{"text": "在吗", "outbound": False}], "sendReady": False}
+        with mock.patch.object(client, "evaluate", return_value=json.dumps(payload)):
+            snap = client.snapshot()
+        self.assertEqual(snap["title"], "Cat World-工作台")
+        self.assertEqual(len(snap["messages"]), 1)
+        self.assertFalse(snap["sendReady"])
+
+    def test_snapshot_rejects_non_mapping(self):
+        client = module.EvaCdpClient(port=1)
+        with mock.patch.object(client, "evaluate", return_value=json.dumps(["not", "a", "dict"])):
+            with self.assertRaises(module.EvaHostError):
+                client.snapshot()
+
+    def test_snapshot_rejects_non_string(self):
+        client = module.EvaCdpClient(port=1)
+        with mock.patch.object(client, "evaluate", return_value=None):
+            with self.assertRaises(module.EvaHostError):
+                client.snapshot()
+
+
 class ReaderSourceTests(unittest.TestCase):
     """reader 源码的契约头（防止选择器被误改）。"""
 
