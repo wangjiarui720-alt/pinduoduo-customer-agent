@@ -135,6 +135,11 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
             # Douyin's stop-only protocol proves that the owned renderer
             # inspected its pending and queued events before clearing them.
             raw.setdefault("stop_inspection", "owned-stop-inspection-v2")
+        if action == "poll":
+            # 与服务端 _DY_POLL_FIELDS 同步：douyin poll 投影含 backlog_diag，
+            # 测试 raw 直接进 set(raw)==expected_header 精确校验，缺字段会被
+            # 判为不可核验并把正常 poll 降级成 stop。
+            raw.setdefault("backlog_diag", "")
         return raw
 
     def respond(self, action, **changes):
@@ -220,6 +225,19 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         result = self.source.capability(self.sid)
         result["verified"] = False
         self.assertTrue(self.source.capability(self.sid)["verified"])
+
+    def test_busy_start_records_rejection_without_reusing_preflight_as_start_result(self):
+        from ui.reception_status_reporter import _fixed_state
+
+        self.preflight()
+        self.controller._epochs[self.sid] = 1
+        with patch.dict(self.source._pending, {self.sid: object()}):
+            self.assertFalse(self.source.start(self.sid, self.token))
+            state = _fixed_state(self.source.metadata(self.sid))
+            self.assertEqual(state["reason"], "PREFLIGHT_READY")
+            self.assertEqual(state["start_rejection"], "SOURCE_START_BUSY")
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.assertNotIn("start_rejection", _fixed_state(self.source.metadata(self.sid)))
 
     def test_start_ack_baseline_precedes_original_v3_events_and_never_arms_controller(self):
         self.preflight()
@@ -739,6 +757,13 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
             "active": action in {"start", "poll"}, "cleanup_reason": "explicit_stop" if action == "stop" else
                 "none" if subscribed else "not_started"}
         raw.update(changes)
+        if action == "poll":
+            # 与服务端 _PANEL_POLL_FIELDS 同步：拼多多 poll 投影含官方待回复
+            # 面板观测字段，测试 raw 直接进 set(raw)==expected_header 精确校验，
+            # 缺字段会被判为不可核验并使 poll 失败。
+            for key in ("panel_candidates", "panel_known", "panel_verified", "panel_busy"):
+                raw.setdefault(key, 0)
+            raw.setdefault("panel_diag", "")
         return raw
 
     def respond(self, action, **changes):

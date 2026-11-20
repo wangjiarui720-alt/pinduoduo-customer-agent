@@ -75,6 +75,16 @@ _PROCESS_RECEIVE_UNVERIFIED_AT = {}
 # 打回「接收待核验」无限循环（TTL 每个周期都从满值重来）。
 _PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS = {}
 _EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq"}
+# 2026-11-20 拼多多官方待回复面板轮询诊断：sid -> 上次日志时间（节流）。
+_PANEL_LOG_AT = {}
+# 面板轮询观测字段：仅 pinduoduo 的 poll 透出（数字/字符串，能过投影类型
+# 白名单）。projected_header 与 expected_header 必须同步包含，否则
+# set(raw) != expected_header 精确相等校验会拒绝响应。
+_PANEL_POLL_FIELDS = {"panel_candidates", "panel_known", "panel_verified", "panel_busy", "panel_diag"}
+# 抖音积压扫描观测字段：仅 douyin poll 透出（backlog_diag 为字符串）。
+_DY_POLL_FIELDS = {"backlog_diag"}
+# 抖音 poll 观测日志节流：sid -> 上次打日志的 monotonic 时间。
+_DY_POLL_LOG_AT = {}
 _CLEANUP_REASONS = {"none", "not_started", "explicit_stop", "expired", "account_changed",
     "source_changed", "document_changed", "install_failed", "capacity", "invalid_state"}
 _DIAGNOSTICS = frozenset("INGRESS_" + code for code in (
@@ -123,7 +133,7 @@ def build_source_script(action, shop_id, operator_id, owner_token, document_epoc
     cfg = json.dumps({"shopId": shop_id, "operatorId": operator_id, "ownerToken": owner_token,
         "documentEpoch": document_epoch, "durationMs": duration_ms}, ensure_ascii=True)
     # Unknown result members and diagnostic strings never cross the bridge.
-    projected_header = _HEADER | ({"stop_inspection"} if platform == "douyin" and action == "stop" else set()) | ({"start_inspection"} if platform == "douyin" and action == "start" else set())
+    projected_header = _HEADER | ({"stop_inspection"} if platform == "douyin" and action == "stop" else set()) | ({"start_inspection"} if platform == "douyin" and action == "start" else set()) | (_PANEL_POLL_FIELDS if platform == "pinduoduo" and action == "poll" else set()) | (_DY_POLL_FIELDS if platform == "douyin" and action == "poll" else set())
     return ("/* owned_native_store_source:" + action + " */(()=>{'use strict';const cfg=" + cfg + ";"
         + ("cfg.documentEpoch=String(performance.timeOrigin);" if action == "preflight" else "")
         + "const own=(o,k)=>{if(!o||(typeof o!=='object'&&typeof o!=='function'))return undefined;"
@@ -379,6 +389,41 @@ class OwnedNativeStoreSource:
         if (self._disposed or self._receive_result_unverified(sid)
                 or ctx is None or not ctx.ready or sid in self._blocked
                 or not self._same(ctx.owned, self._owned(sid))):
+            # 2026-11-18 微信店 _capable=False 卡点细分：逐条件落日志（时间
+            # 节流，仅新平台），区分 ready/blocked/scope 漂移/receive 标记。
+            try:
+                if ctx is not None and ctx.owned[7] in ("weixin_store", "kuaishou"):
+                    now = time.time()
+                    if now - getattr(self, "_scope_log_ts", 0) >= 3.0:
+                        self._scope_log_ts = now
+                        from utils.logger_loguru import get_logger
+                        try:
+                            owned_now = self._owned(sid)
+                            same = self._same(ctx.owned, owned_now) if ctx is not None else False
+                            # 漂移细分：逐字段对比 ctx.owned（preflight 捕获）
+                            # 与当前 _owned，定位 browser/page/profile/epoch/url。
+                            diff = []
+                            if ctx is not None and owned_now is not None:
+                                names = ("browser", "page", "profile", "epoch", "shop", "user", "url", "platform")
+                                for i, n in enumerate(names):
+                                    a = ctx.owned[i]
+                                    b = owned_now[i]
+                                    if i < 3:
+                                        ok = a is b
+                                    else:
+                                        ok = a == b
+                                    if not ok:
+                                        diff.append("%s(%s->%s)" % (n, str(a)[:20], str(b)[:20]))
+                            get_logger(__name__).warning(
+                                "[store_source] current_scope sid={} disposed={} receive_unverified={} "
+                                "ctx_none={} ready={} blocked={} same={} diff={}",
+                                sid[:12], self._disposed, self._receive_result_unverified(sid),
+                                ctx is None, (ctx.ready if ctx is not None else None),
+                                sid in self._blocked, same, " ".join(diff))
+                        except Exception:
+                            pass
+            except Exception:
+                pass
             raise ValueError("native_source_scope_unverified")
         scope = self._scope(sid, ctx)
         if ctx.run is not None and (ctx.run.retired or ctx.run.scope != scope):
@@ -624,6 +669,22 @@ class OwnedNativeStoreSource:
             self._trace(sid, "SCOPE_DRIFT", " fields=%s now=%s run=%s" % (
                 ",".join(drifted),
                 getattr(current, "document_epoch", None), getattr(run.scope, "document_epoch", None)))
+            # 2026-11-19 微信店 RUNNING→PAUSED 根因观测：非门控落日志，
+            # 记录 scope 漂移字段 + controller._epochs + renderer_epoch，
+            # 直接定位 document_epoch 漂移来源（bind_browser/loadStarted 的
+            # controller._epochs +1 会在此暴露）。
+            try:
+                if ctx.owned[7] in ("weixin_store", "kuaishou"):
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "[store_source] _valid_scope_drift sid={} fields={} now_doc={} run_doc={} "
+                        "ctrl_epoch={} renderer_epoch={} identity_epoch={}",
+                        sid[:12], ",".join(drifted),
+                        getattr(current, "document_epoch", None), getattr(run.scope, "document_epoch", None),
+                        self.controller._epochs.get(sid, 0), ctx.renderer_epoch,
+                        self.host._identity_epochs.get(sid, 0))
+            except Exception:
+                pass
             return False
         except Exception as exc:
             self._trace(sid, "SCOPE_DRIFT", " exc=%s" % exc)
@@ -728,7 +789,29 @@ class OwnedNativeStoreSource:
             if dispatch_time >= request.deadline:
                 self._failed_request(sid, request)
                 return
-            ctx.owned[1].runJavaScript(script, lambda raw, sid=sid, r=request: self._received(sid, r, raw))
+            def _cb(raw, sid=sid, r=request):
+                # 2026-11-18 微信店预检黑盒观测：runJavaScript 回调是否触发、
+                # 返回值形态落日志（时间节流，仅新平台）。此前 source trace
+                # 完全无微信店记录，无法判断是回调没来还是解析被拒。
+                try:
+                    platform = r.context.owned[7] if r.context is not None else ""
+                    if platform in ("weixin_store", "kuaishou"):
+                        now = time.time()
+                        if now - getattr(self, "_cb_log_ts", 0) >= 2.0:
+                            self._cb_log_ts = now
+                            from utils.logger_loguru import get_logger
+                            get_logger(__name__).info(
+                                "[store_source] runjs_cb sid={} action={} raw_type={} status={} diag={} events={} docmatch={} srcver={}",
+                                sid[:12], r.action, type(raw).__name__,
+                                (raw.get("status") if isinstance(raw, dict) else None),
+                                (raw.get("diagnostics") if isinstance(raw, dict) else None),
+                                (raw.get("events") if isinstance(raw, dict) else None),
+                                (raw.get("document_matches") if isinstance(raw, dict) else None),
+                                (raw.get("source_verified") if isinstance(raw, dict) else None))
+                except Exception:
+                    pass
+                self._received(sid, r, raw)
+            ctx.owned[1].runJavaScript(script, _cb)
         except Exception:
             self._failed_request(sid, request)
 
@@ -885,7 +968,7 @@ class OwnedNativeStoreSource:
         platform = ctx.owned[7]
         contract = _PLATFORM_CONTRACTS[platform]
         raw_source = _PLATFORM_RAW_SOURCES[platform]
-        expected_header = _HEADER | ({"stop_inspection"} if platform == "douyin" and action == "stop" else set()) | ({"start_inspection"} if platform == "douyin" and action == "start" else set())
+        expected_header = _HEADER | ({"stop_inspection"} if platform == "douyin" and action == "stop" else set()) | ({"start_inspection"} if platform == "douyin" and action == "start" else set()) | (_PANEL_POLL_FIELDS if platform == "pinduoduo" and action == "poll" else set()) | (_DY_POLL_FIELDS if platform == "douyin" and action == "poll" else set())
         if (type(raw) is not dict or set(raw) != expected_header or type(raw["schema_version"]) is not int
                 or raw["schema_version"] != 1 or raw["platform"] != platform
                 or raw["source"] != raw_source or raw["delivery_contract"] != contract
@@ -1029,8 +1112,54 @@ class OwnedNativeStoreSource:
             # A successful start/poll clears the transient-busy counters so a
             # later isolated stall gets the full retry budget again.
             ctx.start_retries, ctx.poll_retries = 0, 0
+            # 2026-11-20 拼多多面板轮询诊断：观测候选发现/尾核验状态（60s 节流）。
+            if (request.action == "poll" and ctx.owned[7] == "pinduoduo"
+                    and type(data) is dict and data.get("panel_candidates") is not None):
+                now_mono = time.monotonic()
+                if now_mono - _PANEL_LOG_AT.get(sid, 0.0) >= 60.0:
+                    _PANEL_LOG_AT[sid] = now_mono
+                    from utils.logger_loguru import get_logger
+                    try:
+                        get_logger(__name__).info(
+                            "[store_source] pdd_panel sid={} candidates={} known={} verified={} busy={} diag={}",
+                            sid[:12], data.get("panel_candidates"), data.get("panel_known"),
+                            data.get("panel_verified"), data.get("panel_busy"),
+                            data.get("panel_diag") or "")
+                    except Exception:
+                        pass
             cut = data["registration_cut"]
             batch, seen = [], dict(run.delivered)
+            # 2026-11-20 拼多多 panel 候选出队诊断：记录 poll 收到的 events，
+            # 验证 JS 侧出队事件是否真正穿过桥到达 Python（此前 pend=0 但
+            # Python 侧零活动，怀疑 events 在桥/校验层丢失）。
+            if request.action == "poll" and ctx.owned[7] == "pinduoduo" and data.get("events"):
+                from utils.logger_loguru import get_logger
+                try:
+                    get_logger(__name__).info(
+                        "[store_source] pdd_events sid={} count={} first={}",
+                        sid[:12], len(data["events"]),
+                        {k: (str(v)[:12] if v is not None else None) for k, v in data["events"][0].items()})
+                except Exception:
+                    pass
+            # 2026-11-20 抖音积压扫描观测：BACKLOG_FOUND 表示 JS 侧发现了
+            # 「尾消息是买家文本」的未回复会话并 emit。无此日志且 queued=0
+            # 说明扫描没发现候选（需查 MobX 尾消息形态）。
+            if request.action == "poll" and ctx.owned[7] == "douyin":
+                # 抖音积压扫描观测：backlog_diag 是 JS 侧扫描统计（字符串），
+                # 60s 节流避免刷屏。bl=conv=N ok=M 表示扫描了 N 个会话、发现
+                # M 个待回复尾消息，其后是过滤原因分布（typeN/roleN/...）。
+                if not (data.get("events") or []):
+                    from utils.logger_loguru import get_logger
+                    import time as _time
+                    _now = _time.monotonic()
+                    if _now - _DY_POLL_LOG_AT.get(sid, 0.0) >= 60.0:
+                        _DY_POLL_LOG_AT[sid] = _now
+                        try:
+                            get_logger(__name__).info(
+                                "[store_source] dy_poll sid={} events=0 bl={}",
+                                sid[:12], data.get("backlog_diag") or "")
+                        except Exception:
+                            pass
             for value in data["events"]:
                 if (type(value) is not dict or set(value) != _EVENT_KEYS
                         or not all(_identifier(value[k]) for k in _EVENT_KEYS - {"seq"})
@@ -1107,6 +1236,24 @@ class OwnedNativeStoreSource:
                                 if type(diagnostics) is list else [])
             self._trace(sid, "RESPONSE_REJECTED", " action=%s check=%s diagnostics=%s" % (
                 request.action, code, ",".join(safe_diagnostics)))
+            # 2026-11-19 微信店 RUNNING→PAUSED 根因观测：非门控落日志，记录
+            # start/poll 回调被拒的 check 与关键字段，直接暴露校验失败点。
+            try:
+                if ctx.owned[7] in ("weixin_store", "kuaishou"):
+                    from utils.logger_loguru import get_logger
+                    d = raw if type(raw) is dict else {}
+                    get_logger(__name__).warning(
+                        "[store_source] response_rejected sid={} action={} check={} status={} "
+                        "active={} sub={} handle={} ack={} loaded_excl={} reg_cut={} last_seq={} "
+                        "ev={} diag={}",
+                        sid[:12], request.action, code, d.get("status"),
+                        d.get("active"), d.get("subscription_installed"),
+                        d.get("handle_verified"), d.get("start_acknowledged"),
+                        d.get("loaded_id_exclusion_verified"), d.get("registration_cut"),
+                        d.get("last_sequence"), (len(d.get("events") or [])),
+                        ",".join(safe_diagnostics))
+            except Exception:
+                pass
             if request.action == "stop":
                 if ctx.owned[7] in ("douyin", "pinduoduo") and ctx.attempted:
                     self._mark_receive_unverified(sid, ctx)
@@ -1130,6 +1277,25 @@ class OwnedNativeStoreSource:
             return False
 
     def _retire(self, sid, ctx, reason):
+        # 2026-11-19 微信店 RUNNING→PAUSED 根因观测：记录每次 retire 的
+        # 触发方（调用栈上一帧函数名），直接定位是谁在 RUNNING 后 420ms
+        # 把 scope 打停。非门控，仅新平台。
+        try:
+            if ctx is not None and ctx.owned[7] in ("weixin_store", "kuaishou"):
+                import sys as _sys
+                caller = ""
+                try:
+                    fr = _sys._getframe(1)
+                    caller = fr.f_code.co_name if fr is not None else "?"
+                except Exception:
+                    caller = "?"
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[store_source] _retire sid={} reason={} caller={} run_live={}",
+                    sid[:12], reason, caller,
+                    ctx.run is not None and not ctx.run.retired)
+        except Exception:
+            pass
         if self._contexts.get(sid) is not ctx:
             return
         if ctx.run is not None and ctx.run.retired and ctx.cleanup_done:
@@ -1374,7 +1540,27 @@ class OwnedNativeStoreSource:
                     self._contexts.pop(sid, None)
                 continue
             owned = self._owned(sid)
-            if not self._same(ctx.owned, owned) or (ctx.run is not None and not self._valid(sid, ctx)):
+            same_owned = self._same(ctx.owned, owned)
+            valid_run = (ctx.run is None) or self._valid(sid, ctx)
+            if not same_owned or not valid_run:
+                # 2026-11-19 微信店 RUNNING→PAUSED 根因观测：非门控落日志，
+                # 区分 owned 漂移 vs run scope 漂移，并逐字段定位漂移源。
+                try:
+                    if ctx.owned[7] in ("weixin_store", "kuaishou"):
+                        from utils.logger_loguru import get_logger
+                        diff = []
+                        if owned is not None and ctx.owned is not None:
+                            names = ("browser", "page", "profile", "epoch", "shop", "user", "url", "platform")
+                            for i, n in enumerate(names):
+                                a, b = ctx.owned[i], owned[i]
+                                ok = (a is b) if i < 3 else (a == b)
+                                if not ok:
+                                    diff.append("%s(%s->%s)" % (n, str(a)[:18], str(b)[:18]))
+                        get_logger(__name__).warning(
+                            "[store_source] _tick_drift sid={} same_owned={} valid_run={} run_none={} diff={}",
+                            sid[:12], same_owned, valid_run, ctx.run is None, " ".join(diff))
+                except Exception:
+                    pass
                 detail = ""
                 if owned is not None and not self._same(ctx.owned, owned):
                     detail = (" old_epoch=%s new_epoch=%s old_url=%s new_url=%s"
