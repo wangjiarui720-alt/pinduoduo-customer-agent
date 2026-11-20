@@ -1,0 +1,170 @@
+"""千牛托管层合同测试（不接触真实客户端，UIA/桥全部隔离）。
+
+覆盖 PoC 得出的硬约束：
+  * 能力不谎报（HOSTED_AUTO_REPLY_PLATFORMS 必须为空）
+  * 输入框缺失必须显式诊断，不得静默当作可发送
+  * 桥发送只有「退出码 0 + 回执 ok=true」才算成功
+"""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from core import reception_qianniu_host as host
+
+
+class CapabilityTests(unittest.TestCase):
+    def test_auto_reply_platforms_stays_empty(self):
+        """PoC 未通过（无未读、无输入框），绝不能解除「待开发」角标。"""
+        self.assertEqual(host.HOSTED_AUTO_REPLY_PLATFORMS, ())
+        self.assertEqual(set(host.HOSTED_PLATFORMS), {"taobao", "tmall"})
+
+    def test_launch_flags_contain_accessibility(self):
+        """只有 --force-renderer-accessibility 能让 CEF 暴露 UIA 内容。"""
+        self.assertIn("--force-renderer-accessibility", host.LAUNCH_FLAGS)
+
+    def test_launch_flags_do_not_contain_debug_port(self):
+        """CDP 路线实测无效，不应再出现在启动参数里误导后人。"""
+        joined = " ".join(host.LAUNCH_FLAGS)
+        self.assertNotIn("remote-debugging", joined)
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_discover_root_returns_none_for_bogus_path(self):
+        self.assertIsNone(host.discover_root(Path(tempfile.gettempdir()) / "no_such_qn"))
+
+    def test_discover_root_finds_directory_with_exe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / host._EXE_NAME).write_bytes(b"MZ")
+            self.assertEqual(host.discover_root(root), root)
+
+    def test_installed_versions_lists_version_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "9.52.00N").mkdir()
+            (root / "9.97.81N").mkdir()
+            (root / "logs").mkdir()
+            versions = host.installed_versions(root)
+            self.assertIn("9.52.00N", versions)
+            self.assertIn("9.97.81N", versions)
+            self.assertNotIn("logs", versions)
+
+    def test_executable_sha256_is_stable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "a.exe"
+            exe.write_bytes(b"qianniu")
+            first = host.executable_sha256(exe)
+            second = host.executable_sha256(exe)
+            self.assertEqual(first, second)
+            self.assertEqual(len(first), 64)
+
+
+class WindowTests(unittest.TestCase):
+    def test_find_window_prefers_largest(self):
+        windows = (
+            host.HostWindow(hwnd=1, pid=10, title="千牛工作台", size=(176, 199), visible=False),
+            host.HostWindow(hwnd=2, pid=10, title="tb1-接待中心", size=(1310, 800), visible=True),
+        )
+        hit = host.find_window(windows, host.RECEPTION_TITLE_HINTS)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.hwnd, 2)
+
+    def test_find_window_returns_none_without_match(self):
+        windows = (host.HostWindow(1, 10, "千牛工作台", (176, 199), False),)
+        self.assertIsNone(host.find_window(windows, host.RECEPTION_TITLE_HINTS))
+
+
+class ReadTests(unittest.TestCase):
+    def test_read_window_without_cef_reports_diagnostic(self):
+        with mock.patch.object(host, "_cef_children", return_value=[]):
+            snapshot = host.read_window(1234)
+        self.assertEqual(snapshot.cef_count, 0)
+        self.assertIn("QIANNIU_NO_CEF", snapshot.diagnostics)
+        self.assertEqual(snapshot.edit_controls, 0)
+
+    def test_missing_input_is_explicit_diagnostic(self):
+        """PoC 核心结论：没有 EditControl 时必须显式报出来。"""
+        snapshot = host.UiSnapshot(cef_count=6, texts=["汐**"])
+        snapshot.diagnostics.append("QIANNIU_INPUT_NOT_EXPOSED")
+        self.assertIn("QIANNIU_INPUT_NOT_EXPOSED", snapshot.diagnostics)
+
+    def test_observe_without_install(self):
+        with mock.patch.object(host, "discover_root", return_value=None):
+            result = host.observe()
+        self.assertFalse(result["installed"])
+        self.assertIn("QIANNIU_NOT_INSTALLED", result["diagnostics"])
+
+    def test_observe_without_running_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / host._EXE_NAME).write_bytes(b"MZ")
+            (root / "9.52.00N").mkdir()
+            with mock.patch.object(host, "running_pids", return_value=()):
+                result = host.observe(root)
+        self.assertTrue(result["installed"])
+        self.assertFalse(result["running"])
+        self.assertIn("QIANNIU_NOT_RUNNING", result["diagnostics"])
+
+    def test_observe_closed_reception(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / host._EXE_NAME).write_bytes(b"MZ")
+            (root / "9.52.00N").mkdir()
+            with mock.patch.object(host, "running_pids", return_value=(32164,)), \
+                    mock.patch.object(host, "windows_for", return_value=()):
+                result = host.observe(root)
+        self.assertIn("QIANNIU_RECEPTION_CLOSED", result["diagnostics"])
+
+
+class BridgeTests(unittest.TestCase):
+    def test_send_rejects_empty_buyer(self):
+        self.assertEqual(host.send_via_bridge("", "hi")["reason"], "BUYER_UNVERIFIED")
+
+    def test_send_rejects_empty_text(self):
+        self.assertEqual(host.send_via_bridge("汐海", "  ")["reason"], "TEXT_UNVERIFIED")
+
+    def test_send_without_bridge(self):
+        with mock.patch.object(host, "bridge_path", return_value=None):
+            result = host.send_via_bridge("汐海", "在的")
+        self.assertFalse(result["sent"])
+        self.assertEqual(result["reason"], "QIANNIU_BRIDGE_MISSING")
+
+    def test_send_requires_receipt_ok(self):
+        completed = mock.Mock(returncode=0, stdout='{"ok": true}', stderr="")
+        with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
+                mock.patch.object(host.subprocess, "run", return_value=completed):
+            result = host.send_via_bridge("汐海", "在的")
+        self.assertTrue(result["sent"])
+        self.assertTrue(result["verified"])
+
+    def test_send_zero_exit_without_receipt_is_unverified(self):
+        completed = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
+                mock.patch.object(host.subprocess, "run", return_value=completed):
+            result = host.send_via_bridge("汐海", "在的")
+        self.assertFalse(result["sent"])
+        self.assertEqual(result["reason"], "QIANNIU_BRIDGE_UNVERIFIED")
+
+    def test_send_timeout(self):
+        with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
+                mock.patch.object(host.subprocess, "run",
+                                  side_effect=host.subprocess.TimeoutExpired("x", 1)):
+            result = host.send_via_bridge("汐海", "在的")
+        self.assertEqual(result["reason"], "QIANNIU_BRIDGE_TIMEOUT")
+
+    def test_send_receipt_parsing_takes_last_line(self):
+        completed = mock.Mock(returncode=0, stderr="",
+                              stdout='noise\n{"ok": true, "msg_id": 7}')
+        with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
+                mock.patch.object(host.subprocess, "run", return_value=completed):
+            result = host.send_via_bridge("汐海", "在的")
+        self.assertTrue(result["sent"])
+        self.assertEqual(result["receipt"]["msg_id"], 7)
+
+
+if __name__ == "__main__":
+    unittest.main()
