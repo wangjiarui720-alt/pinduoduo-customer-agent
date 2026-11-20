@@ -181,6 +181,48 @@ class SnapshotTests(unittest.TestCase):
                 client.snapshot()
 
 
+class CdpPageAdapterTests(unittest.TestCase):
+    """鸭子类型 page：让发送链路（13 处 runJavaScript）复用。"""
+
+    def test_run_javascript_passes_value_to_callback(self):
+        adapter = module.CdpPageAdapter(port=9223)
+        callback = mock.MagicMock()
+        client = mock.MagicMock()
+        client.evaluate.return_value = {"ok": True}
+        with mock.patch.object(adapter, "_ensure", return_value=client):
+            value = adapter.runJavaScript("script", callback)
+        self.assertEqual(value, {"ok": True})
+        callback.assert_called_once_with({"ok": True})
+
+    def test_run_javascript_failure_returns_none_and_closes(self):
+        adapter = module.CdpPageAdapter(port=9223)
+        callback = mock.MagicMock()
+        with mock.patch.object(adapter, "_ensure", side_effect=RuntimeError("boom")):
+            value = adapter.runJavaScript("script", callback)
+        self.assertIsNone(value)
+        callback.assert_called_once_with(None)
+
+    def test_run_javascript_without_callback(self):
+        adapter = module.CdpPageAdapter(port=9223)
+        client = mock.MagicMock()
+        client.evaluate.return_value = 42
+        with mock.patch.object(adapter, "_ensure", return_value=client):
+            self.assertEqual(adapter.runJavaScript("script"), 42)
+
+    def test_profile_returns_none(self):
+        self.assertIsNone(module.CdpPageAdapter.profile())
+
+    def test_connection_reused_between_calls(self):
+        adapter = module.CdpPageAdapter(port=9223)
+        client = mock.MagicMock()
+        client.evaluate.return_value = 1
+        with mock.patch.object(module, "EvaCdpClient", return_value=client) as factory:
+            adapter.runJavaScript("a")
+            adapter.runJavaScript("b")
+        factory.assert_called_once()
+        self.assertEqual(client.evaluate.call_count, 2)
+
+
 class ReaderSourceTests(unittest.TestCase):
     """reader 源码的契约头（防止选择器被误改）。"""
 

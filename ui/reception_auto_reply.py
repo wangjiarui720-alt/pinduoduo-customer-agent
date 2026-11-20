@@ -821,6 +821,11 @@ class NativeAutoReplyController(QObject):
     @staticmethod
     def _page(browser):
         try:
+            # 2026-11-20 小红书：这个位置传入的是 CDP 端点（EvaEndpoint），
+            # 没有 .view；用鸭子类型 page 适配器复用整条发送链路。
+            if getattr(browser, "port", None) is not None and not hasattr(browser, "view"):
+                from core.reception_xiaohongshu_cdp import CdpPageAdapter
+                return CdpPageAdapter(browser.port)
             return browser.view.page()
         except (AttributeError, RuntimeError):
             return None

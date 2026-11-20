@@ -385,6 +385,59 @@ class EvaCdpClient:
         return {"ok": True, "text": text}
 
 
+class CdpPageAdapter:
+    """把 CDP 端点伪装成 QtWebEngine page，供自动回复发送链路复用。
+
+    背景：``ui/reception_auto_reply.py`` 的输入/提交/发送全部经由
+    ``page.runJavaScript(script, callback)``（13 处），并且 page 只从
+    ``OwnedNativeReplyTransport._page(browser)`` 一个地方取得。因此只要在那一处
+    返回本适配器，小红书就能复用整条已验证的发送链路，无需任何分支复制。
+
+    只实现链路实际用到的接口：
+      * ``runJavaScript(script, callback)`` —— 同步执行、回调一次
+      * ``profile()`` —— 返回 None（托管通道没有 Qt profile）
+
+    连接按需建立并复用；任一异常都以 ``callback(None)`` 收尾，
+    让上层既有的「未确认发送」保护逻辑照常生效。
+    """
+
+    def __init__(self, port: int, timeout: float = 20.0) -> None:
+        self.port = port
+        self.timeout = timeout
+        self._client: EvaCdpClient | None = None
+
+    def _ensure(self) -> EvaCdpClient:
+        if self._client is None:
+            client = EvaCdpClient(self.port, timeout=self.timeout)
+            client.connect()
+            self._client = client
+        return self._client
+
+    def runJavaScript(self, script: str, callback: Callable[[Any], None] | None = None) -> Any:
+        value: Any = None
+        try:
+            value = self._ensure().evaluate(script)
+        except Exception:  # noqa: BLE001 - 统一转成 None 交由上层判定未确认
+            value = None
+            self.close()
+        if callback is not None:
+            callback(value)
+        return value
+
+    @staticmethod
+    def profile() -> None:
+        return None
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
+    @property
+    def is_connected(self) -> bool:
+        return self._client is not None
+
+
 # --------------------------------------------------------------------------
 # 便捷入口
 # --------------------------------------------------------------------------
