@@ -141,5 +141,79 @@ class DispatchXhsTests(unittest.TestCase):
         callback.assert_called_once_with(None)
 
 
+class CaptureXhsTests(unittest.TestCase):
+    """_capture_xhs：托管通道用 CDP 端点替代 (browser, page, profile)。"""
+
+    @staticmethod
+    def _runtime():
+        import types as _types
+
+        from ui.reception_store_runtime import StoreReceptionRuntime
+        runtime = mock.MagicMock()
+        runtime._capture_xhs = _types.MethodType(StoreReceptionRuntime._capture_xhs, runtime)
+        runtime.host = SimpleNamespace(_identity_epochs={SID: 3})
+        runtime.controller = SimpleNamespace(_epochs={SID: 2}, core=SimpleNamespace())
+        return runtime
+
+    @staticmethod
+    def _scope(shop_id="Cat World", user_id="xhs:Cat World"):
+        from core.reception_ingress import OwnedIngressScope
+        return OwnedIngressScope(
+            platform="xiaohongshu", session_id=SID,
+            shop_id=shop_id, operator_id=user_id,
+            page_url="https://walle.xiaohongshu.com/cstools/seller/dashboard",
+            document_epoch="2:renderer", connection_epoch="native-listener-x",
+            session_exists=True, identity_verified=True, owned_page=True)
+
+    def _record(self, **overrides):
+        record = dict(RECORD_WITH_ID, auto_reply_enabled=True, ai_enabled=True)
+        record.update(overrides)
+        return record
+
+    def test_capture_returns_endpoint_held(self):
+        import ui.reception_store_runtime as runtime_module
+        record = self._record()
+        runtime = self._runtime()
+        with mock.patch.object(runtime_module, "effective_session", return_value=record), \
+                mock.patch.object(cdp, "discover_port", return_value=9223):
+            scope, generation, held = runtime._capture_xhs(
+                SID, self._scope(), 5, ("pdd_native_delivery", True))
+        self.assertEqual(generation, 5)
+        # held[0]/[1] 都是端点 -> controller._page 会转成 CdpPageAdapter
+        self.assertEqual(held[0].port, 9223)
+        self.assertIs(held[0], held[1])
+        self.assertIsNone(held[2])
+        self.assertEqual(held[3], 3)
+        self.assertEqual(held[4], 2)
+
+    def test_capture_rejects_when_client_not_running(self):
+        import ui.reception_store_runtime as runtime_module
+        runtime = self._runtime()
+        with mock.patch.object(runtime_module, "effective_session", return_value=self._record()), \
+                mock.patch.object(cdp, "discover_port", return_value=None):
+            with self.assertRaises(ValueError) as ctx:
+                runtime._capture_xhs(SID, self._scope(), 5, ())
+        self.assertIn("page_unverified", str(ctx.exception))
+
+    def test_capture_rejects_when_auto_reply_disabled(self):
+        import ui.reception_store_runtime as runtime_module
+        runtime = self._runtime()
+        record = self._record(auto_reply_enabled=False)
+        with mock.patch.object(runtime_module, "effective_session", return_value=record), \
+                mock.patch.object(cdp, "discover_port", return_value=9223):
+            with self.assertRaises(ValueError) as ctx:
+                runtime._capture_xhs(SID, self._scope(), 5, ())
+        self.assertIn("binding_unverified", str(ctx.exception))
+
+    def test_capture_rejects_identity_mismatch(self):
+        import ui.reception_store_runtime as runtime_module
+        runtime = self._runtime()
+        record = self._record(shop_id="Other Shop")
+        with mock.patch.object(runtime_module, "effective_session", return_value=record), \
+                mock.patch.object(cdp, "discover_port", return_value=9223):
+            with self.assertRaises(ValueError):
+                runtime._capture_xhs(SID, self._scope(), 5, ())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -225,6 +225,12 @@ class StoreReceptionRuntime(QObject):
         if require_epoch and (type(epoch) is not int or not scope.document_epoch.startswith(str(epoch) + ":")):
             raise ValueError("store_runtime_document_epoch_unverified")
         record, browser = effective_session(self.host, self.controller.core, sid), self.host.browsers.get(sid)
+        # 2026-11-20 小红书：客服工作台运行在外部 Electron 客户端（walle/cstools），
+        # 没有 QtWebEngine page/profile，也没有 page_states/account_states（那套由
+        # 内嵌页预检流程写入）。下面的 page/profile 校验对它不成立，走独立分支
+        # 用 CDP 端点现场验证可达性。
+        if scope.platform == "xiaohongshu":
+            return self._capture_xhs(sid, scope, generation, source_contract)
         if (scope.session_id != sid or type(record) is not dict or record.get("identity_verified") is not True
                 or (record.get("session_id"), record.get("platform"), record.get("shop_id"), record.get("user_id"))
                 != (sid, scope.platform, scope.shop_id, scope.operator_id)
@@ -243,6 +249,36 @@ class StoreReceptionRuntime(QObject):
                 or self.controller.scope_provider(sid) != value):
             raise ValueError("store_runtime_page_unverified")
         held = (browser, page, profile, self.host._identity_epochs.get(sid, 0),
+                self.controller._epochs.get(sid), *source_contract)
+        return scope, generation, held
+
+    def _capture_xhs(self, sid, scope, generation, source_contract):
+        """小红书托管通道的 capture：用 CDP 端点替代 (browser, page, profile)。
+
+        只校验「这条会话确实属于本店、自动接待已开启、客户端调试端口可达」，
+        不再要求内嵌页的 profile 目录一致性与 page_states（那套由 QtWebEngine
+        预检写入；托管通道没有这些概念）。
+        """
+        record = effective_session(self.host, self.controller.core, sid)
+        if (type(record) is not dict or record.get("identity_verified") is not True
+                or (record.get("session_id"), record.get("platform"))
+                != (sid, scope.platform)
+                or record.get("shop_id") != scope.shop_id
+                or record.get("user_id") != scope.operator_id):
+            raise ValueError("store_runtime_binding_unverified")
+        if record.get("auto_reply_enabled") is not True or type(record.get("ai_enabled")) is not bool:
+            raise ValueError("store_runtime_binding_unverified")
+        try:
+            from core.reception_xiaohongshu_cdp import EvaEndpoint, discover_port
+        except Exception as error:
+            raise ValueError("store_runtime_page_unverified") from error
+        port = discover_port()
+        if port is None:
+            raise ValueError("store_runtime_page_unverified")
+        # held[0]/[1] 都放端点：_page(browser) 会识别出 .port 且无 .view，
+        # 返回 CdpPageAdapter，从而复用整条发送链路。
+        endpoint = EvaEndpoint(port=port)
+        held = (endpoint, endpoint, None, self.host._identity_epochs.get(sid, 0),
                 self.controller._epochs.get(sid), *source_contract)
         return scope, generation, held
 
@@ -321,7 +357,20 @@ class StoreReceptionRuntime(QObject):
             # Binding creates no job/navigation and fixes the initial _epochs
             # prefix before the source/controller full scope is captured.
             self._capture(sid, require_epoch=False)
-            self.controller.bind_browser(sid, self.host.browsers[sid])
+            # 2026-11-20 小红书：托管会话没有 QtWebEngine browser，用 CDP 端点
+            # 替代；controller._page() 会把它转成 CdpPageAdapter 供发送链路复用。
+            browser = self.host.browsers.get(sid)
+            if browser is None:
+                _record = effective_session(self.host, self.controller.core, sid)
+                if isinstance(_record, dict) and _record.get("platform") == "xiaohongshu":
+                    try:
+                        from core.reception_xiaohongshu_cdp import EvaEndpoint, discover_port
+                        _port = discover_port()
+                        if _port is not None:
+                            browser = EvaEndpoint(port=_port)
+                    except Exception:
+                        browser = None
+            self.controller.bind_browser(sid, browser)
             scope, generation, held = self._capture(sid)
             if self.controller._pilot_active(sid):
                 allowed = {SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT,
