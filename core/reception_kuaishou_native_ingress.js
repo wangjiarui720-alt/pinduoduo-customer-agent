@@ -260,6 +260,7 @@
             roots.push({wrap: wrap, id: rid});
         }
         var added = 0;
+        var lastInboundMsg = null;
         for (var i = 0; i < roots.length; i++) {
             var wrap = roots[i].wrap;
             var ids = parseRoot({id: roots[i].id});
@@ -273,20 +274,46 @@
                 continue;
             }
             st.emitted[ids.raw] = true;
-            st.seq += 1;
-            added += 1;
-            if (baselineOnly) continue;
-            if (st.pending.length >= MAX_PENDING) { st.pending.shift(); }
-            st.pending.push({
+            lastInboundMsg = {
                 shop_id: account.shop_id,
                 buyer_id: buyerUidOf(ids, account.user_id),
                 conversation_id: buyerUidOf(ids, account.user_id),
-                message_id: ids.raw,
+                message_id: ids.raw
+            };
+            if (baselineOnly) continue;
+            st.seq += 1;
+            added += 1;
+            if (st.pending.length >= MAX_PENDING) { st.pending.shift(); }
+            st.pending.push({
+                shop_id: lastInboundMsg.shop_id,
+                buyer_id: lastInboundMsg.buyer_id,
+                conversation_id: lastInboundMsg.conversation_id,
+                message_id: lastInboundMsg.message_id,
                 // 2026-11-19 与微信店同款修复：seq 必须是 int 递增序号，
                 // 不能用 DOM id 解析段（字符串），否则 host 事件校验
                 // native_source_event_unverified。
                 seq: st.seq
             });
+        }
+        // 2026-11-22 积压未回复消息：baseline 阶段若「会话最后一条」就是买家
+        // 消息（说明客服尚未回复），也 emit 它，让 host 走 focus + 自动回复，
+        // 而不是只登记进 emitted（否则启动时的历史未回复消息永远无人处理）。
+        if (baselineOnly && lastInboundMsg && roots.length) {
+            var lastRoot = roots[roots.length - 1];
+            var lastIds = parseRoot({id: lastRoot.id});
+            if (lastIds && lastIds.raw === lastInboundMsg.message_id
+                    && isInbound(lastRoot.wrap, account.user_id, lastIds)) {
+                st.seq += 1;
+                added += 1;
+                if (st.pending.length >= MAX_PENDING) { st.pending.shift(); }
+                st.pending.push({
+                    shop_id: lastInboundMsg.shop_id,
+                    buyer_id: lastInboundMsg.buyer_id,
+                    conversation_id: lastInboundMsg.conversation_id,
+                    message_id: lastInboundMsg.message_id,
+                    seq: st.seq
+                });
+            }
         }
         return added;
     }
@@ -376,15 +403,16 @@
         }
         existing.disconnected = false;
         existing.pending = [];
-        scan(existing, true); // baseline：登记存量，不产生事件
-        existing.seq = 0;
-        existing.pending = [];
+        scan(existing, true); // baseline：登记存量，并 emit 未回复的最后一条买家消息
+        // 2026-11-22 积压未回复消息：baseline 的 emit 保留（不再 reset），
+        // 让 host 在下一次 poll 拿到这条事件并走 focus + 自动回复。
         return result("STARTED", {
             account_verified: true, source_verified: true, document_matches: true,
             active: true, subscription_installed: true, handle_verified: true,
             start_acknowledged: true, loaded_id_exclusion_verified: true,
             loaded_id_count: 0, registration_cut: 0,
-            last_sequence: 0, pending_count: 0, cleanup_reason: "none"
+            last_sequence: existing.seq, pending_count: existing.pending.length,
+            cleanup_reason: "none"
         });
     }
 
