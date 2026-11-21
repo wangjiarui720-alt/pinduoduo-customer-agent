@@ -35,6 +35,11 @@ _CHAT_PREFIX = {
     # 首页如实 CONVERSATION_NOT_OPEN，fleet 周期重试）。
     "weixin_store": ("store.weixin.qq.com", "/shop"),
 }
+# 需要「整段前缀」判后台的平台：后台首屏有多个子路径变体（/zone/home、
+# /zone/home/index、/zone-origin/...），精确表覆盖不全就会漏判。
+_MERCHANT_PREFIX = {
+    "kuaishou": (("s.kwaixiaodian.com", "/zone"),),
+}
 _MERCHANT = {
     "pinduoduo": {("mms.pinduoduo.com", "/home"), ("mms.pinduoduo.com", "/home/index.html")},
     "douyin": {("fxg.jinritemai.com", "/ffa/mshop/homepage/index")},
@@ -67,6 +72,14 @@ def reception_page_kind(session, url):
             return "chat_url"
         if (host, path) in _MERCHANT.get(platform, set()):
             return "merchant"
+        # 2026-11-21 快手实测：登录后落点不止 /zone/home，还存在
+        # /zone/home/index、/zone/home?xx 等变体（后台首屏带弹窗）。精确匹配
+        # 漏掉这些变体时页面被判成 other，chat_handoff 就不触发，用户永远停在
+        # 店铺后台。这里对 s.kwaixiaodian.com/zone* 整段做前缀匹配。
+        for host_prefix, path_prefix in _MERCHANT_PREFIX.get(platform, ()):
+            if host == host_prefix and (path == path_prefix
+                                        or path.startswith(path_prefix + "/")):
+                return "merchant"
         # 登录页判定不依赖 _CHAT：淘宝/天猫没有固定聊天页，但仍要认出登录页。
         # 只有明确配置了 login_url 才算，否则入口页会被误判成登录页。
         login_url = session.get("login_url")

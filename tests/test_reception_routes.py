@@ -75,6 +75,22 @@ class ReceptionRouteTests(unittest.TestCase):
                              "https://s.kwaixiaodian.com/zone/home"),
             "https://im.kwaixiaodian.com/pc")
 
+    def test_kuaishou_backend_subpaths_still_handoff_to_chat(self):
+        """快术后台的子路径变体也必须判 merchant，否则不会跳去快语。
+
+        实测：登录后落点是 `s.kwaixiaodian.com/zone/home`（首屏还带弹窗），
+        精确表匹配不到 `/zone/home/index` 之类的变体时页面被判 other，
+        chat_handoff 不触发 —— 用户就永远停在店铺后台。
+        """
+        session = {**self.session("kuaishou"), "entry_url": ""}
+        for url in ("https://s.kwaixiaodian.com/zone/home",
+                    "https://s.kwaixiaodian.com/zone/home/index",
+                    "https://s.kwaixiaodian.com/zone/home/index?from=login",
+                    "https://s.kwaixiaodian.com/zone-origin/kf"):
+            self.assertEqual(reception_page_kind(session, url), "merchant", url)
+            self.assertEqual(chat_handoff_url(session, url),
+                             "https://im.kwaixiaodian.com/pc", url)
+
     def test_weixin_store_wide_route_and_kf_page_same_domain(self):
         """微信小店（2026-11-18 实测后回退）：/shop 宽匹配——路由拆分
         （仅 /shop/kf 算聊天页）会让停在 /shop/home 的页面被 fleet 预检
