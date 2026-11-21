@@ -1532,16 +1532,21 @@ class OwnedNativeStoreSource:
                 if ctx.owned[7] in ("weixin_store", "kuaishou", "xiaohongshu"):
                     from utils.logger_loguru import get_logger
                     d = raw if type(raw) is dict else {}
+                    plat = ctx.owned[7]
+                    expected = _HEADER | ({"stop_inspection"} if plat == "douyin" and request.action == "stop" else set()) | ({"start_inspection"} if plat == "douyin" and request.action == "start" else set()) | (_PANEL_POLL_FIELDS if plat == "pinduoduo" and request.action == "poll" else set()) | (_DY_POLL_FIELDS if plat == "douyin" and request.action == "poll" else set())
                     get_logger(__name__).warning(
                         "[store_source] response_rejected sid={} action={} check={} status={} "
                         "active={} sub={} handle={} ack={} loaded_excl={} reg_cut={} last_seq={} "
-                        "ev={} diag={}",
+                        "ev={} diag={} owner_match={} epoch_match={} raw_extra={} raw_missing={}",
                         sid[:12], request.action, code, d.get("status"),
                         d.get("active"), d.get("subscription_installed"),
                         d.get("handle_verified"), d.get("start_acknowledged"),
                         d.get("loaded_id_exclusion_verified"), d.get("registration_cut"),
                         d.get("last_sequence"), (len(d.get("events") or [])),
-                        ",".join(safe_diagnostics))
+                        ",".join(safe_diagnostics),
+                        d.get("owner_token") == ctx.owner_token,
+                        d.get("document_epoch") == ctx.renderer_epoch,
+                        sorted(set(d) - expected), sorted(expected - set(d)))
             except Exception:
                 pass
             if request.action == "stop":
