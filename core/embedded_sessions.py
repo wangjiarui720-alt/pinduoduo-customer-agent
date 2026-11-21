@@ -64,7 +64,15 @@ PLATFORMS = {
     },
     "kuaishou": {
         "name": "快手",
-        "entry_url": "https://s.kwaixiaodian.com/",
+        # 实测（2026-11-21 用户现场）：`s.kwaixiaodian.com/` 是**开店引导页**
+        # （入驻流程 + 一堆弹窗），既不是店铺后台也不是接待页；用户必须自己
+        # 点进后台、再点客服，才能到快语。这里直接把入口指向快语客服工作台
+        # im.kwaixiaodian.com/pc —— 它本身就是独立的聊天应用（本项目已用 CDP
+        # 实测过其 DOM，见 reception_dom「kuaishou」），登录态下直接可用，
+        # 未登录会被重定向到 login_url，仍然如实报「登录页」。
+        # 若登录后落回后台（s.kwaixiaodian.com/zone/home），reception_routes
+        # 的 chat_handoff 会再补一次跳转到聊天页。
+        "entry_url": "https://im.kwaixiaodian.com/pc",
         "login_url": "https://login.kwaixiaodian.com/",
     },
     "weixin_store": {

@@ -12,6 +12,29 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QDialog, QFileDialog, QApplica
 from core.reception_routes import ReceptionHandoff, reception_page_kind, reception_page_message
 
 
+def _resolve_entry(session):
+    """解出会话的入口地址，会话值为空时回落到平台定义。
+
+    实测（2026-11-21）：快手/视频号等历史会话的 `entry_url` 是空的，直接取
+    `session["entry_url"]` 会把 None/空串丢给 QUrl，页面就停在原处（快手表现
+    为一直停在「开店引导页」，用户必须自己点后台再点客服）。平台定义
+    （core.embedded_sessions.PLATFORMS）才是入口的权威来源。
+    写成模块级函数是为了兼容既有测试里的鸭子类型 session（SimpleNamespace）。
+    """
+    try:
+        entry = str((session or {}).get("entry_url") or "")
+    except Exception:
+        return ""
+    if entry:
+        return entry
+    try:
+        from core.embedded_sessions import PLATFORMS
+        platform = (session or {}).get("platform")
+        return str((PLATFORMS.get(platform) or {}).get("entry_url") or "")
+    except Exception:
+        return ""
+
+
 _PAGE_WIDTH_SCRIPT = """(()=>{try{const root=document.documentElement;
 if(!root)return null;const body=document.body;
 let width=Math.max(root.scrollWidth,body?body.scrollWidth:0),current=body;
@@ -306,19 +329,25 @@ class PlatformBrowser(QWidget):
         self.current_route_kind = reception_page_kind(self.session, entry)
         return True
 
+    def _entry_url(self):
+        """入口地址：会话值为空时回落到平台定义的 entry_url。"""
+        return _resolve_entry(self.session)
+
     def open(self):
         if self.view.url().isEmpty():
-            self.view.load(QUrl(self._initial_url))
+            self.view.load(QUrl(self._initial_url or _resolve_entry(self.session)))
 
     def login(self):
         self._handoff.reset()
-        self.view.load(QUrl(self.session.get("login_url", self.session["entry_url"])))
+        self.view.load(QUrl(self.session.get("login_url") or _resolve_entry(self.session)))
 
     def open_workbench(self):
         # Opening chat may first redirect to login. Keep one automatic
         # post-login handoff available, bounded to this explicit user action.
         self._handoff.reset()
-        self.view.load(QUrl(self.session["entry_url"]))
+        entry = _resolve_entry(self.session)
+        if entry:
+            self.view.load(QUrl(entry))
 
     def return_to_entry(self):
         """2026-11-14 强制接管：已核验登录但页面不在接待路由时导航回入口页。

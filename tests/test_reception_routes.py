@@ -54,18 +54,26 @@ class ReceptionRouteTests(unittest.TestCase):
             self.assertEqual(reception_page_kind(session, session["entry_url"]), "chat_url")
             self.assertIn("待核验", reception_page_message(session, session["entry_url"]))
 
-    def test_kuaishou_backend_entry_and_kuaiyu_chat_split(self):
-        """快手（2026-11-18 实测）：入口是 s.kwaixiaidian.com 后台，聊天在
-        快语 im.kwaixiaidian.com/pc 独立页——与千牛相同的「外壳+聊天页」
-        结构，登录经后台 SSO 打通两域。"""
+    def test_kuaishou_entry_is_kuaiyu_chat_not_onboarding(self):
+        """快手（2026-11-21 现场修正）：入口必须是快语聊天页。
+
+        旧入口 `s.kwaixiaodian.com/` 实测是**开店引导页**（入驻流程 + 多弹窗），
+        既不是后台也不是接待页，用户必须手点后台→客服才能到快语；等价于
+        「扫码登录后停在开店页」。现在入口直指 im.kwaixiaodian.com/pc。
+        后台页仍然是 merchant（登录后落回后台时由 chat_handoff 再跳一次）。
+        """
         session = self.session("kuaishou")
         self.assertEqual(
-            reception_page_kind(session, session["entry_url"]), "other")
+            reception_page_kind(session, session["entry_url"]), "chat_url")
         self.assertEqual(
             reception_page_kind(session, "https://s.kwaixiaodian.com/zone/home"), "merchant")
         self.assertEqual(
             reception_page_kind(session, "https://im.kwaixiaodian.com/pc"), "chat_url")
-        self.assertIn("尚未确认", reception_page_message(session, session["entry_url"]))
+        # 登录后落回后台时，必须还能自动跳回快语（entry_url 为空时的兜底）。
+        self.assertEqual(
+            chat_handoff_url({**session, "entry_url": ""},
+                             "https://s.kwaixiaodian.com/zone/home"),
+            "https://im.kwaixiaodian.com/pc")
 
     def test_weixin_store_wide_route_and_kf_page_same_domain(self):
         """微信小店（2026-11-18 实测后回退）：/shop 宽匹配——路由拆分
