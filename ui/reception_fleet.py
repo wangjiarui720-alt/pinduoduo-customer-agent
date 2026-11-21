@@ -1873,6 +1873,20 @@ class ReceptionFleetCoordinator(QObject):
         return reason if type(reason) is str and reason in _PREFLIGHT_CODES else fallback
 
     def _finish_preflight(self, sid, phase, reason):
+        # 幂等：CHECKED 是稳态，收尾后任务仍会留在 _preflights 以便监测漂移，
+        # 但每 tick 都重复收尾会重跑 inspect（实测 trace 单秒数十条、inspect
+        # 约 10 次/秒）。状态与原因都没变时直接返回。
+        current = self._preflight_states.get(sid) or {}
+        if (phase == "CHECKED" and current.get("phase") == "CHECKED"
+                and current.get("reason") == reason):
+            return
+        # 预检收尾是本轮排查的关键节点：此前 publish 恒停在 CHECKING 且没有任何
+        # CHECKED/FAILED 记录，无法判断究竟有没有走到这里、以及被谁拦下。
+        try:
+            from core.reception_pdd_legacy import _trace as _pt
+            _pt("finish_preflight", sid=sid, phase=phase, reason=reason)
+        except Exception:
+            pass
         if phase != "CHECKED":
             self._preflights.pop(sid, None)
         else:
