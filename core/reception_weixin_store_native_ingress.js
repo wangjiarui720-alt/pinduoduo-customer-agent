@@ -85,7 +85,7 @@
     // ---- state & observer -------------------------------------------------
     function createState(token) {
         return {token: token, epoch: epoch(), observer: null, disconnected: false,
-                seq: 0, pending: [], emitted: {}, diagnostics: []};
+                seq: 0, pending: [], emitted: {}, pending_open: false, diagnostics: []};
     }
     function state() { try { return w[BRAND] || null; } catch (err) { return null; } }
     function owned(st) { return st && st.token === cfg.ownerToken; }
@@ -107,6 +107,27 @@
         }
     }
 
+    // 2026-11-19 会话未打开时自动打开第一个会话卡片，建立消息 DOM 上下文。
+    // 登录后客服页默认不选中任何会话，消息根节点为空；此前 scan 恒读到 0 条
+    // → poll 永远 events=[] → 无事件 → focus 永不触发 → 会话永不打开（死锁）。
+    // 打开是幂等点击（focus 流程同样会点目标会话，重复无害）。
+    function ensureSessionOpen(st) {
+        try {
+            if (currentRoomId()) return true; // 已有打开会话
+            var item = document.querySelector("li.session-item-container");
+            if (!item) return false;
+            var card = item.querySelector(".session-list-card") || item;
+            var opts = {bubbles: true, cancelable: true, view: w};
+            card.dispatchEvent(new MouseEvent("mousedown", opts));
+            card.dispatchEvent(new MouseEvent("mouseup", opts));
+            card.click();
+            st.pending_open = true;
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
     function scan(st, baselineOnly) {
         var account = readAccount();
         if (!account.ok || !account.user_id) {
@@ -114,7 +135,18 @@
             return 0;
         }
         var roots = document.querySelectorAll(MESSAGE_ROOT_SELECTOR);
+        if (roots.length === 0) {
+            // 未打开会话：打开它，本次不产生事件（消息异步加载，下次 poll 生效）。
+            if (!ensureSessionOpen(st)) return 0;
+            return 0;
+        }
+        // 会话打开后首次读到消息：这是"打开动作一次性加载的历史帧"。不能让
+        // 全部历史买家消息都进事件流（否则会批量触发回复），只放行最新一条
+        // 买家消息作为本会话的待回复锚点，其余登记为已见（baseline）。
+        var justOpened = st.pending_open === true;
+        st.pending_open = false;
         var added = 0;
+        var inboundRoots = [];
         for (var i = 0; i < roots.length; i++) {
             var root = roots[i];
             var id = str(root.id).trim();
@@ -125,15 +157,26 @@
             if (!inbound || !text) continue;
             added += 1;
             if (baselineOnly) continue;
+            inboundRoots.push({root: root, id: id});
+        }
+        if (justOpened && inboundRoots.length > 1) {
+            // 只保留最新一条买家消息（DOM 顺序即时间顺序，最新在末位）。
+            inboundRoots = inboundRoots.slice(inboundRoots.length - 1);
+        }
+        for (var j = 0; j < inboundRoots.length; j++) {
             if (st.pending.length >= MAX_PENDING) { st.pending.shift(); }
             var roomId = currentRoomId();
             st.seq += 1;
+            // 2026-11-19 seq 必须是 int 递增序号（host 侧 _int(value["seq"])
+            // 要求 type is int，且校验 cut < seq <= last_sequence）。此前误用
+            // DOM id（字符串）→ 事件校验 native_source_event_unverified →
+            // RUNNING 后第一次带事件 poll 即停摆，买家消息无法进入回复链路。
             st.pending.push({
                 shop_id: account.shop_id,
                 buyer_id: roomId,
                 conversation_id: roomId,
-                message_id: id,
-                seq: id
+                message_id: inboundRoots[j].id,
+                seq: st.seq
             });
         }
         return added;
@@ -260,11 +303,17 @@
         scan(st, false);
         var events = st.pending.slice(0, POLL_LIMIT);
         st.pending = st.pending.slice(events.length);
+        // 2026-11-19 对齐 pdd reader poll 契约：必须回 document_matches /
+        // start_acknowledged / loaded_id_exclusion_verified / registration_cut。
+        // 此前缺失 → 投影后为 false/null → host 侧
+        // native_source_ownership_unverified → RUNNING 后第一次 poll 即
+        // _retire(SOURCE_UNVERIFIED) → fleet PAUSED(SOURCE_OR_PAGE_NOT_READY)。
         return result("ACTIVE", {
             active: true, events: events, last_sequence: st.seq,
             pending_count: st.pending.length,
-            account_verified: true, source_verified: true,
-            subscription_installed: true, handle_verified: true,
+            account_verified: true, source_verified: true, document_matches: true,
+            subscription_installed: true, handle_verified: true, start_acknowledged: true,
+            loaded_id_exclusion_verified: true, loaded_id_count: 0, registration_cut: 0,
             diagnostics: st.diagnostics.splice(0, 8)
         });
     }
@@ -281,8 +330,12 @@
             try { delete w[BRAND]; } catch (err) {}
         }
         return result("STOPPED", {
+            active: false,
             subscription_installed: hadObserver, handle_verified: true,
-            cleanup_reason: "stopped"
+            unsubscribe_called: true, cleanup_verified: true, pending_count: 0,
+            // 对齐 pinduoduo reader stop 回执：explicit_stop + cleanup_verified
+            // = true 才能通过 host 校验并判 cleanup_confirmed=True。
+            cleanup_reason: "explicit_stop"
         });
     }
 

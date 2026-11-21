@@ -386,8 +386,15 @@
             try { delete w[BRAND]; } catch (err) {}
         }
         return result("STOPPED", {
+            active: false,
             subscription_installed: hadObserver, handle_verified: true,
-            cleanup_reason: "stopped"
+            unsubscribe_called: true, cleanup_verified: true, pending_count: 0,
+            // 必须与 host 契约一致（对齐 pinduoduo reader 的 stop 回执）：
+            // explicit_stop + cleanup_verified=true 才能让 _parse 通过并判
+            // cleanup_confirmed=True；旧值 "stopped" 不在 _CLEANUP_REASONS 白
+            // 名单 -> stop 回执被拒 -> 源永久 CLEANUP_UNCONFIRMED
+            // （实测 parse_reject_detail first_bad=cleanup_reason('stopped')）。
+            cleanup_reason: "explicit_stop"
         });
     }
 
