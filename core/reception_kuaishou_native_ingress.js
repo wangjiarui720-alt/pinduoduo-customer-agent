@@ -170,12 +170,65 @@
         }
     }
 
+    // ---- 会话列表扫描与自动点开（2026-11-22 自动选中未读会话）----------
+    // 快语是「左侧会话列表 + 右侧聊天区」结构：消息进列表但会话未被点开时，
+    // lrWrapper=0，reader 扫不到消息。这里扫会话列表、识别未回复会话并点开，
+    // 点开后 MutationObserver 会触发下一次 scan 读到消息（覆盖两类场景：
+    // 启动/运行中积压的历史未回复消息、实时新到达的消息）。
+    var SESSION_CARD_SELECTOR = "[class*=SessionBaseCard]";
+
+    function unreadSessionCards() {
+        // 未回复标识实测：会话卡 topHeadTime 显示 "超时X小时"（普通会话为
+        // 日期时间）；colorHighLight 是选中/高亮态，仅作 fallback。
+        var cards = document.querySelectorAll(SESSION_CARD_SELECTOR);
+        var unread = [];
+        for (var i = 0; i < cards.length; i++) {
+            var c = cards[i];
+            if (!c.querySelector) continue;
+            var timeEl = c.querySelector("[class*=topHeadTime]");
+            var t = timeEl ? (timeEl.innerText || timeEl.textContent || "") : "";
+            if (/超时|未回复/.test(t)) unread.push(c);
+        }
+        if (!unread.length) {
+            unread = Array.prototype.slice.call(
+                document.querySelectorAll("[class*=SessionBaseCard][class*=colorHighLight]"));
+        }
+        return unread;
+    }
+
+    function openSessionCard(card) {
+        var clickNode = card.querySelector("[class*=SessionBaseCard][class*=Static]") || card;
+        try {
+            clickNode.scrollIntoView({block: "nearest"});
+            var opts = {bubbles: true, cancelable: true, view: window};
+            clickNode.dispatchEvent(new MouseEvent("mousedown", opts));
+            clickNode.dispatchEvent(new MouseEvent("mouseup", opts));
+            clickNode.click();
+            return true;
+        } catch (err) { return false; }
+    }
+
+    function autoOpenUnread(st) {
+        // 已有打开的消息容器（lrWrapper>0）时不打断当前会话。
+        if (document.querySelectorAll(MESSAGE_WRAPPER_SELECTOR).length > 0) return 0;
+        var cards = unreadSessionCards();
+        if (!cards.length) return 0;
+        if (openSessionCard(cards[0])) {
+            diag(st, "auto_open_unread");
+            return 1;
+        }
+        return 0;
+    }
+
     function scan(st, baselineOnly) {
         var account = readAccount();
         if (!account.ok || !account.user_id) {
             diag(st, "identity_unavailable");
             return 0;
         }
+        // 自动点开未读会话：点开是异步的，本次 scan 仍扫不到（聊天区未渲染），
+        // 交给 MutationObserver 触发下一次 scan 读消息。
+        autoOpenUnread(st);
         var seen = {};
         var roots = [];
         var wrappers = document.querySelectorAll(MESSAGE_WRAPPER_SELECTOR);

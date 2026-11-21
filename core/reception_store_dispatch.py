@@ -832,6 +832,19 @@ class StoreDispatchScheduler:
             return None
         state = self._shops.get(_shop_key(request.event.scope))
         if state is None or state.active is not request or state.phase != "FOCUS":
+            if request.event.scope.platform in ("kuaishou", "weixin_store"):
+                try:
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "[dispatch] focus_stale sid={} state_none={} active_is_req={} phase={} "
+                        "expired={} ev_msg={}",
+                        _shop_key(request.event.scope)[:12], state is None,
+                        state is not None and state.active is request,
+                        state.phase if state is not None else "-",
+                        self.clock() >= request.expires_at,
+                        request.event.message.message_id if getattr(request.event, "message", None) else "-")
+                except Exception:
+                    pass
             return None
         if type(proof) is StoreFocusFailure:
             now = self.clock()
@@ -871,6 +884,25 @@ class StoreDispatchScheduler:
             self._pause(state, "FOCUS_UNVERIFIED")
             return None
         reason = self._focus_valid(state, request, proof)
+        if request.event.scope.platform in ("kuaishou", "weixin_store"):
+            try:
+                from utils.logger_loguru import get_logger
+                p = proof
+                get_logger(__name__).warning(
+                    "[dispatch] focus_valid sid={} reason={} proof_type={} ev_msg={} "
+                    "proof_msg={} assoc={} page_ready={} obs={} at_latest={} unreplied={} "
+                    "expired={}",
+                    _shop_key(request.event.scope)[:12], reason, type(p).__name__,
+                    getattr(request.event.message, "message_id", "-"),
+                    getattr(p.message, "message_id", "-") if type(p) is StoreFocusProof else "-",
+                    getattr(p, "association_verified", "-") if type(p) is StoreFocusProof else "-",
+                    getattr(p, "page_ready", "-") if type(p) is StoreFocusProof else "-",
+                    getattr(p, "observation_complete", "-") if type(p) is StoreFocusProof else "-",
+                    getattr(p, "at_latest", "-") if type(p) is StoreFocusProof else "-",
+                    getattr(p, "is_unreplied", "-") if type(p) is StoreFocusProof else "-",
+                    self.clock() >= request.expires_at)
+            except Exception:
+                pass
         if reason in {"FOCUS_SUPERSEDED", "PENDING_CANDIDATE_CHANGED"}:
             # A2 may become visible before its independently verified event
             # reaches us. Retire A1 locally, without claiming/enqueueing A2 or

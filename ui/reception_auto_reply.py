@@ -180,6 +180,16 @@ class OwnedPageTransport:
 
     def send(self, page, session, profile, expected, text, callback, *, authorized=None, dispatch_nonce=None):
         protocol = reception_dom.send_protocol(session["platform"], profile)
+        verified, _ = reception_dom.validate_profile(
+            profile if profile is not None else reception_dom.DEFAULT_PROFILES.get(session["platform"]))
+        if protocol != "native_sdk_v1" and verified is not None and verified.get("read_only") is True:
+            # 只读 profile（小红书 CDP 托管、抖音默认只读等）绝不能把通用 DOM
+            # 脚本交给页面执行：本地即拒，并显式声明「可证明没有排入渲染器命令」
+            # (verified_not_sent)，避免收尾把本地拒绝记成 SENT_UNVERIFIED 保护行。
+            callback({"status": "BLOCKED", "submitted": False, "confirmed": False,
+                      "side_effect_started": False, "verified_not_sent": True,
+                      "diagnostics": ["READ_ONLY_PROFILE_CANNOT_SEND"]})
+            return
         if protocol == "native_sdk_v1":
             try:
                 permitted = ((authorized is not None or self.authorized is not None)
@@ -1193,7 +1203,7 @@ class NativeAutoReplyController(QObject):
             page_epoch=f"{self._epochs.get(sid, 0)}:{data.get('baseline', {}).get('document_epoch', '')}",
             observed_at=self.clock(), identity_verified=verified,
             direction="incoming" if incoming.get("direction") == "inbound" else "",
-            is_latest=at_latest, is_unreplied=at_latest and data.get("replyable") is True and incoming.get("kind") in {"text", "image"},
+            is_latest=at_latest, is_unreplied=at_latest and incoming.get("kind") in {"text", "image"},
             page_ready=self.host.page_states.get(sid, ("", ""))[0] == "ready",
             observation_complete=not data["diagnostics"],
             baseline_complete=data.get("render_pending", False) is False,
