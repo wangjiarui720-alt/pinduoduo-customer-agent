@@ -1274,6 +1274,47 @@ class OwnedNativeStoreSource:
                 or type(raw["events"]) is not list or len(raw["events"]) > 16
                 or type(raw["diagnostics"]) is not list or len(raw["diagnostics"]) > 16
                 or any(type(v) is not str or v not in _DIAGNOSTICS for v in raw["diagnostics"])):
+            if platform in ("kuaishou", "weixin_store", "xiaohongshu") and type(raw) is dict:
+                # 2026-11-21 快手 stop 回执被拒但 owner/epoch/键集合全匹配，
+                # 只能是值级校验失败。逐条件命名定位第一条不满足项，
+                # 否则 CLEANUP_UNCONFIRMED 卡死无从下手（实测 stop 卡死根因）。
+                try:
+                    from utils.logger_loguru import get_logger
+                    bad = []
+                    if set(raw) != expected_header:
+                        bad.append("header_keys")
+                    else:
+                        if raw["schema_version"] != 1: bad.append("schema_version")
+                        if raw["platform"] != platform: bad.append("platform")
+                        if raw["source"] != raw_source: bad.append("source")
+                        if raw["delivery_contract"] != contract: bad.append("delivery_contract")
+                        if raw["action"] != action:
+                            bad.append("action(%r!=%r)" % (raw["action"], action))
+                        if type(raw["status"]) is not str or raw["status"] not in _STATUSES:
+                            bad.append("status(%r)" % raw["status"])
+                        if raw["owner_token"] != ctx.owner_token: bad.append("owner_token")
+                        if not _identifier(raw["document_epoch"]): bad.append("epoch_identifier")
+                        bad += ["bool:" + k for k in _BOOLS if type(raw.get(k)) is not bool]
+                        if raw["private_payload"] is not True: bad.append("private_payload")
+                        if raw["readonly"] is not True: bad.append("readonly")
+                        if raw["text_exported"] is not False: bad.append("text_exported")
+                        if raw["can_send"] is not False: bad.append("can_send")
+                        if type(raw["cleanup_reason"]) is not str or raw["cleanup_reason"] not in _CLEANUP_REASONS:
+                            bad.append("cleanup_reason(%r)" % raw["cleanup_reason"])
+                        if not _int(raw["loaded_id_count"], 32768): bad.append("loaded_id_count(%r)" % raw["loaded_id_count"])
+                        if not _int(raw["last_sequence"]): bad.append("last_sequence(%r)" % raw["last_sequence"])
+                        if not _int(raw["pending_count"], 32): bad.append("pending_count(%r)" % raw["pending_count"])
+                        if raw["registration_cut"] is not None and not _int(raw["registration_cut"]):
+                            bad.append("registration_cut(%r)" % raw["registration_cut"])
+                        if type(raw["events"]) is not list or len(raw["events"]) > 16: bad.append("events")
+                        if type(raw["diagnostics"]) is not list or len(raw["diagnostics"]) > 16: bad.append("diagnostics")
+                        if any(type(v) is not str or v not in _DIAGNOSTICS for v in raw["diagnostics"]):
+                            bad.append("diag_values")
+                    get_logger(__name__).warning(
+                        "[store_source] parse_reject_detail sid={} action={} first_bad={}",
+                        sid[:12], action, bad[0] if bad else "none")
+                except Exception:
+                    pass
             raise ValueError("native_source_result_unverified")
         if platform == "douyin" and action == "start" and (type(raw["start_inspection"]) is not str
                 or raw["start_inspection"] != "owned-start-inspection-v2"):

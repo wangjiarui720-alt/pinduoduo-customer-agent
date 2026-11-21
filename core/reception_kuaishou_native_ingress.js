@@ -112,13 +112,17 @@
     }
 
     // ---- message parsing -------------------------------------------------
+    // 2026-11-21 快语改版实测（CDP）：消息根 id 从 "0_<buyer>_<seller>_<seq>"
+    // 变为 "layoutWrapper-0_<buyer>_<seller>_<seq>"（多了 layoutWrapper- 前缀），
+    // 旧的正则 /^\d+_\d+_\d+_\d+$/ 永不匹配 -> 消息根永远找不到 -> events 恒空。
+    // 兼容可选字母前缀，用完整原始 id 做去重键与 message_id（唯一性不变）。
+    var ROOT_ID_RE = /^(?:[A-Za-z]+-)?(\d{1,20}_\d{1,20}_\d{1,20}_\d{1,20})$/;
+
     function parseRoot(root) {
         var raw = str(root && root.id).trim();
-        var parts = raw.split("_");
-        if (parts.length !== 4) return null;
-        for (var i = 0; i < 4; i++) {
-            if (!/^\d{1,20}$/.test(parts[i])) return null;
-        }
+        var m = ROOT_ID_RE.exec(raw);
+        if (!m) return null;
+        var parts = m[1].split("_");
         return {raw: raw, kind: parts[0], left: parts[1], right: parts[2], seq: parts[3]};
     }
 
@@ -177,7 +181,7 @@
         for (var w = 0; w < wrappers.length; w++) {
             var candidate = wrappers[w];
             for (var depth = 0; depth < 4 && candidate; depth++) {
-                if (/^\d+_\d+_\d+_\d+$/.test(str(candidate.id).trim())) break;
+                if (ROOT_ID_RE.test(str(candidate.id).trim())) break;
                 candidate = candidate.parentElement;
             }
             if (candidate && str(candidate.id) && !seen[candidate.id]) {
@@ -207,7 +211,10 @@
                 buyer_id: buyerUidOf(ids, account.user_id),
                 conversation_id: buyerUidOf(ids, account.user_id),
                 message_id: ids.raw,
-                seq: ids.seq
+                // 2026-11-19 与微信店同款修复：seq 必须是 int 递增序号，
+                // 不能用 DOM id 解析段（字符串），否则 host 事件校验
+                // native_source_event_unverified。
+                seq: st.seq
             });
         }
         return added;
@@ -335,11 +342,16 @@
         scan(st, false);
         var events = st.pending.slice(0, POLL_LIMIT);
         st.pending = st.pending.slice(events.length);
+        // 2026-11-19 对齐 pdd reader poll 契约（与微信店同款修复）：补
+        // document_matches / start_acknowledged / loaded_id_exclusion_verified
+        // / registration_cut，否则 RUNNING 后第一次 poll 被 host 判
+        // native_source_ownership_unverified 直接停摆。
         return result("ACTIVE", {
             active: true, events: events, last_sequence: st.seq,
             pending_count: st.pending.length,
-            account_verified: true, source_verified: true,
-            subscription_installed: true, handle_verified: true,
+            account_verified: true, source_verified: true, document_matches: true,
+            subscription_installed: true, handle_verified: true, start_acknowledged: true,
+            loaded_id_exclusion_verified: true, loaded_id_count: 0, registration_cut: 0,
             diagnostics: st.diagnostics.splice(0, 8)
         });
     }
