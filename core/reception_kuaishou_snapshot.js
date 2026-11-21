@@ -323,131 +323,142 @@ function (cfg, mode, expected, text) {
         return result;
     }
 
-    // ---- send 模式 -----------------------------------------------------
-    function doSend(expected, text) {
-        // 2026-11-22 改为 Promise：execCommand insertText 写入 DOM 文本后，
-        // React 受控状态（发送按钮 disabled）是异步同步的（实测约 300ms），
-        // 必须等按钮变 enabled 再点击，否则点击被 React 吞掉、消息发不出。
-        // runJavaScript 会 await 本 Promise 后再回调 host。
-        return new Promise(function (resolve) {
-            var result = baseResult();
-            result.sent = false;
-            // 2026-11-19 send 契约：host 侧 normalize_send_result 只认
-            // submitted(bool)，不认 sent（同微信店问题）。
-            result.status = "BLOCKED";
-            result.submitted = false;
-            result.confirmed = false;
-            if (!routeOk()) {
-                problem(result, "ROUTE_MISMATCH");
-                resolve(result); return;
-            }
-            // 2026-11-19 lease 契约对齐（与微信店同款修复）：dispatch_lease 只含
-            // {nonce, issued_ms, expires_ms}；上下文守卫字段来自 expected.baseline。
-            var lease = expected && expected.dispatch_lease;
-            var leaseCurrent = !!lease && /^[0-9a-f]{32}$/.test(lease.nonce || "")
-                && Number.isSafeInteger(lease.issued_ms) && Number.isSafeInteger(lease.expires_ms)
-                && lease.expires_ms > lease.issued_ms && lease.expires_ms - lease.issued_ms <= 5000
-                && Date.now() >= lease.issued_ms && Date.now() < lease.expires_ms;
-            if (!leaseCurrent) {
-                problem(result, "LEASE_MISSING");
-                resolve(result); return;
-            }
-            var baseline = (expected && expected.baseline) || {};
-            var epoch = baseline.document_epoch || "";
-            if (!epoch || String(performance.timeOrigin) !== String(epoch)) {
-                problem(result, "DOCUMENT_REPLACED");
-                resolve(result); return;
-            }
-            var opened = collectMessages(result);
-            if (!opened) {
-                problem(result, "CONVERSATION_NOT_OPEN");
-                resolve(result); return;
-            }
-            // 上下文守卫：预期消息仍在 DOM 且顺序未变（无新消息插入）。
-            var baselineIds = baseline.message_ids || [];
-            var currentIds = result.messages.map(function (m) { return m.message_id; });
-            if (baselineIds.length && baselineIds.join("|") !== currentIds.slice(0, baselineIds.length).join("|")) {
-                problem(result, "BASELINE_DRIFTED");
-                resolve(result); return;
-            }
-            var expectedLast = baseline.latest_message_id;
-            if (expectedLast
-                    && result.latest_message
-                    && result.latest_message.message_id !== expectedLast
-                    && baselineIds.indexOf(expectedLast) >= 0) {
-                problem(result, "LATEST_CHANGED");
-                resolve(result); return;
-            }
-            var body = typeof text === "string" ? text.trim() : "";
-            if (!body || body.length > 4000) {
-                problem(result, "TEXT_INVALID");
-                resolve(result); return;
-            }
-            var editorBox = composerState(result);
-            if (!editorBox || !editorBox.editor || !editorBox.button) {
-                problem(result, "COMPOSER_UNREACHABLE");
-                resolve(result); return;
-            }
-            // Quill 写入：insertText 走 contenteditable 原生命令，触发 Quill
-            // 的 input 处理（React 受控状态同步）。
-            var editor = editorBox.editor;
-            editor.focus();
-            var selection = window.getSelection();
-            if (selection) {
-                var range = document.createRange();
-                range.selectNodeContents(editor);
-                range.collapse(false);
-                selection.removeAllRanges();
-                selection.addRange(range);
-            }
-            var inserted = false;
-            try {
-                inserted = document.execCommand("insertText", false, body);
-            } catch (err) {
-                inserted = false;
-            }
-            if (!inserted) {
-                editor.textContent = body;
-                editor.dispatchEvent(new InputEvent("input", {bubbles: true}));
-            }
-            var after = (editor.textContent || "").replace(/\u200b/g, "").trim();
-            if (after !== body) {
-                problem(result, "COMPOSER_MISMATCH");
-                resolve(result); return;
-            }
-            // 单次点击守卫：点击后立刻读回编辑器，确认清空（发送成功）。
-            // 2026-11-22 快语发送按钮是 React 受控组件，裸 click() 不触发发送
-            // （实测编辑器文本残留、消息不出）。需 mousedown+mouseup+click 组合
-            // 才能让 React 的合成事件链走完并真正提交（与 autoOpenUnread 点开会话
-            // 卡同款）。同时必须等按钮 disabled 变 false（React state 同步）再点。
-            var tries = 0;
-            var maxTries = 40; // 40 * 50ms = 2s 上限
-            function attemptClick() {
-                var clickTarget = editorBox.button;
-                if ((clickTarget.disabled !== true) || tries >= maxTries) {
-                    var clickOpts = {bubbles: true, cancelable: true, view: window};
-                    clickTarget.dispatchEvent(new MouseEvent("mousedown", clickOpts));
-                    clickTarget.dispatchEvent(new MouseEvent("mouseup", clickOpts));
-                    clickTarget.click();
-                    result.sent = true;
-                    // 提交边界：click 已派发即视为已提交，进入 confirm 核验。
-                    result.status = "SENT_UNVERIFIED";
-                    result.submitted = true;
-                    result.confirmed = false;
-                    result.sent_text = body;
-                    result.composer_after_click = (editor.textContent || "").replace(/\u200b/g, "").trim();
-                    resolve(result);
-                    return;
-                }
-                tries += 1;
-                setTimeout(attemptClick, 50);
-            }
-            attemptClick();
-        });
+    // ---- send 模式（2026-11-22 拆两步）----------------------------------
+    // QtWebEngine.runJavaScript 不 await Promise（实测返回空 dict），无法在
+    // 脚本内用 setTimeout 等 React 受控状态同步。而 execCommand insertText
+    // 写入 DOM 后，快语「发送 Enter」按钮的 disabled 由 React state 决定、
+    // 异步翻 false（实测约 300ms）。因此拆成 prepare（前置校验+填入）与
+    // commit（组合点击）两次同步 runJavaScript，host 在两步之间让出主线程，
+    // 待按钮 enabled 后再 commit。
+    function doSendPrepare(expected, text) {
+        var result = baseResult();
+        result.sent = false;
+        // 2026-11-19 send 契约：host 侧 normalize_send_result 只认
+        // submitted(bool)，不认 sent（同微信店问题）。
+        result.status = "BLOCKED";
+        result.submitted = false;
+        result.confirmed = false;
+        if (!routeOk()) {
+            problem(result, "ROUTE_MISMATCH");
+            return result;
+        }
+        // 2026-11-19 lease 契约对齐（与微信店同款修复）：dispatch_lease 只含
+        // {nonce, issued_ms, expires_ms}；上下文守卫字段来自 expected.baseline。
+        var lease = expected && expected.dispatch_lease;
+        var leaseCurrent = !!lease && /^[0-9a-f]{32}$/.test(lease.nonce || "")
+            && Number.isSafeInteger(lease.issued_ms) && Number.isSafeInteger(lease.expires_ms)
+            && lease.expires_ms > lease.issued_ms && lease.expires_ms - lease.issued_ms <= 5000
+            && Date.now() >= lease.issued_ms && Date.now() < lease.expires_ms;
+        if (!leaseCurrent) {
+            problem(result, "LEASE_MISSING");
+            return result;
+        }
+        var baseline = (expected && expected.baseline) || {};
+        var epoch = baseline.document_epoch || "";
+        if (!epoch || String(performance.timeOrigin) !== String(epoch)) {
+            problem(result, "DOCUMENT_REPLACED");
+            return result;
+        }
+        var opened = collectMessages(result);
+        if (!opened) {
+            problem(result, "CONVERSATION_NOT_OPEN");
+            return result;
+        }
+        // 上下文守卫：预期消息仍在 DOM 且顺序未变（无新消息插入）。
+        var baselineIds = baseline.message_ids || [];
+        var currentIds = result.messages.map(function (m) { return m.message_id; });
+        if (baselineIds.length && baselineIds.join("|") !== currentIds.slice(0, baselineIds.length).join("|")) {
+            problem(result, "BASELINE_DRIFTED");
+            return result;
+        }
+        var expectedLast = baseline.latest_message_id;
+        if (expectedLast
+                && result.latest_message
+                && result.latest_message.message_id !== expectedLast
+                && baselineIds.indexOf(expectedLast) >= 0) {
+            problem(result, "LATEST_CHANGED");
+            return result;
+        }
+        var body = typeof text === "string" ? text.trim() : "";
+        if (!body || body.length > 4000) {
+            problem(result, "TEXT_INVALID");
+            return result;
+        }
+        var editorBox = composerState(result);
+        if (!editorBox || !editorBox.editor || !editorBox.button) {
+            problem(result, "COMPOSER_UNREACHABLE");
+            return result;
+        }
+        // Quill 写入：insertText 走 contenteditable 原生命令，触发 Quill
+        // 的 input 处理（React 受控状态同步）。
+        var editor = editorBox.editor;
+        editor.focus();
+        var selection = window.getSelection();
+        if (selection) {
+            var range = document.createRange();
+            range.selectNodeContents(editor);
+            range.collapse(false);
+            selection.removeAllRanges();
+            selection.addRange(range);
+        }
+        var inserted = false;
+        try {
+            inserted = document.execCommand("insertText", false, body);
+        } catch (err) {
+            inserted = false;
+        }
+        if (!inserted) {
+            editor.textContent = body;
+            editor.dispatchEvent(new InputEvent("input", {bubbles: true}));
+        }
+        var after = (editor.textContent || "").replace(/\u200b/g, "").trim();
+        if (after !== body) {
+            problem(result, "COMPOSER_MISMATCH");
+            return result;
+        }
+        result.status = "PREPARED";
+        result.sent_text = body;
+        return result;
+    }
+
+    function doSendCommit(expected, text) {
+        var result = baseResult();
+        result.sent = false;
+        result.status = "BLOCKED";
+        result.submitted = false;
+        result.confirmed = false;
+        var editorBox = composerState(result);
+        if (!editorBox || !editorBox.button) {
+            problem(result, "COMPOSER_UNREACHABLE");
+            return result;
+        }
+        // 组合点击：快语 React 发送按钮不响应裸 click()，需
+        // mousedown+mouseup+click 完整合成事件链（与 autoOpenUnread 点开会话
+        // 卡同款）。host 在 prepare 与 commit 之间已让出主线程，按钮 disabled
+        // 已翻 false。
+        var clickTarget = editorBox.button;
+        var clickOpts = {bubbles: true, cancelable: true, view: window};
+        clickTarget.dispatchEvent(new MouseEvent("mousedown", clickOpts));
+        clickTarget.dispatchEvent(new MouseEvent("mouseup", clickOpts));
+        clickTarget.click();
+        result.sent = true;
+        // 提交边界：click 已派发即视为已提交，进入 confirm 核验。
+        result.status = "SENT_UNVERIFIED";
+        result.submitted = true;
+        result.confirmed = false;
+        result.sent_text = typeof text === "string" ? text.trim() : "";
+        result.composer_after_click = (editorBox.editor ? (editorBox.editor.textContent || "") : "").replace(/\u200b/g, "").trim();
+        return result;
     }
 
     if (mode === "send") {
-        return doSend(expected, text);
+        return doSendPrepare(expected, text);
+    }
+    if (mode === "send_prepare") {
+        return doSendPrepare(expected, text);
+    }
+    if (mode === "send_commit") {
+        return doSendCommit(expected, text);
     }
     return doSnapshot();
 }

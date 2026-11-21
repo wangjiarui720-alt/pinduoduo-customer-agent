@@ -235,6 +235,9 @@ class OwnedPageTransport:
             if session["platform"] == "pinduoduo":
                 self._send_pdd_native(page, session, profile, expected, text, callback, authorized)
                 return
+            if session["platform"] == "kuaishou":
+                self._send_kuaishou_two_phase(page, session, profile, expected, text, callback, dispatch_nonce)
+                return
             page.runJavaScript(build_send_script(session["platform"], expected, text, profile), callback)
             return
         if protocol != "two_phase_react":
@@ -242,6 +245,65 @@ class OwnedPageTransport:
                       "diagnostics": ["unsupported_send_protocol"]})
             return
         self._send_two_phase(page, session, profile, expected, text, callback, authorized)
+
+    def _send_kuaishou_two_phase(self, page, session, profile, expected, text, callback, dispatch_nonce):
+        # 2026-11-22 快语两步发送：QtWebEngine.runJavaScript 不 await Promise
+        # （实测返回空 dict），且 execCommand 填入后 React 受控状态（「发送 Enter」
+        # 按钮 disabled）异步翻 false，无法单脚本同步完成。拆 prepare（前置校验
+        # + 填入编辑器）与 commit（组合点击）两次同步 runJavaScript，中间 QTimer
+        # 延迟让 React 同步按钮状态后再点。
+        from core.reception_dom import build_send_prepare_script, build_send_commit_script
+        nonce = dispatch_nonce if (isinstance(dispatch_nonce, str)
+                                   and re.fullmatch(r"[0-9a-f]{32}", dispatch_nonce)) else uuid.uuid4().hex
+        done = False
+
+        def finish(receipt):
+            nonlocal done
+            if done:
+                return
+            done = True
+            callback(receipt)
+
+        def commit():
+            if done:
+                return
+            try:
+                page.runJavaScript(
+                    build_send_commit_script(session["platform"], expected, text, profile,
+                                             dispatch_nonce=nonce), received)
+            except Exception:
+                finish({"status": "BLOCKED", "submitted": False, "confirmed": False,
+                        "diagnostics": ["SEND_COMMIT_UNAVAILABLE"]})
+
+        def received(raw):
+            if done:
+                return
+            if type(raw) is not dict:
+                finish(raw)
+                return
+            receipt = dict(raw)
+            if receipt.get("status") == "PREPARED":
+                # 让出主线程 350ms，等 React 把发送按钮 disabled 翻 false 再点。
+                QTimer.singleShot(350, commit)
+                return
+            finish(receipt)
+
+        try:
+            script = build_send_prepare_script(session["platform"], expected, text, profile,
+                                               dispatch_nonce=nonce)
+        except Exception:
+            finish({"status": "BLOCKED", "submitted": False, "confirmed": False,
+                    "diagnostics": ["SEND_PREPARE_UNAVAILABLE"]})
+            return
+        local_rejection = _sdk_local_rejection(script)
+        if local_rejection is not None:
+            finish(local_rejection)
+            return
+        try:
+            page.runJavaScript(script, received)
+        except Exception:
+            finish({"status": "BLOCKED", "submitted": False, "confirmed": False,
+                    "diagnostics": ["SEND_PREPARE_UNAVAILABLE"]})
 
     def _send_pdd_native(self, page, session, profile, expected, text, callback, authorized):
         from ui.reception_native_input import owned_input_target, send_owned_enter, hold_owned_page_active

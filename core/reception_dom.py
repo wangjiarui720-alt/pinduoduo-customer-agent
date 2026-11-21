@@ -81,6 +81,21 @@ DEFAULT_PROFILES = {
         "allow_send": True, "send_protocol": "single",
         "revision": "weixin-store-native-20261118-v1-embedded-page",
         "evidence": "Embedded store.weixin.qq.com/shop/kf page DOM measured live (temp/_wx_*.py): account identity from window.__INITIAL_STATE__ (acctInfo.appId, kfInfo.openid); message roots div.msg[id=<snowflake>][data-type=1] with direction via .message-item justify-end; session cards li.session-item-container[data-room-id]; composer textarea#input-textarea + button.weui-desktop-btn; send-type profile, page-internal delivery only."},
+    # 2026-11-21 小红书（千帆客服工作台，外部 Electron 客户端 + CDP 托管）：
+    # 该工作台**没有 QtWebEngine 页面**（walle/cstools 在普通浏览器里渲染空白，
+    # 依赖 Electron preload），因此没有可声明的 DOM 选择器契约；读取由
+    # core/reception_xiaohongshu_native_ingress.js 经 CDP evaluate 完成。
+    # 发送脚本（snapshot/send 的页面内实现）尚未接入 store 管道，所以这里只声明
+    # **只读观察**：controller._capture_scope 需要一份可校验 profile 才允许接管，
+    # 而 allow_send=True 会把通用 DOM 脚本交给页面执行 —— 那既错又不安全。
+    # 实测证据（2026-11-20/21 CDP，scripts/xhs_live_check.py）：工作台
+    # walle.xiaohongshu.com/cstools/seller/dashboard；会话项 .chat-item[data-key]；
+    # 消息 .message-bubble-carrier[id^=jarvis-msg-]（data-self / data-sender-type
+    # 判方向）；输入框 textarea#jarvis-reply-textarea；发送按钮文本「发送」。
+    "xiaohongshu": {"verified": True, "read_only": True, "allow_send": False,
+        "reader": "xhs_cdp_dispatch_v1", "send_protocol": "cdp_script_v1",
+        "revision": "xiaohongshu-cdp-20261121-v1-read-only",
+        "evidence": "CDP-managed Electron client (千帆客服工作台 v1.2.6, Chrome/128): workspace walle.xiaohongshu.com/cstools/seller/dashboard measured live; session items .chat-item[data-key]; messages .message-bubble-carrier[id^=jarvis-msg-] with data-self/data-sender-type direction; composer textarea#jarvis-reply-textarea and 发送 button. No QtWebEngine page exists (SPA depends on Electron preload), so no DOM selector contract is claimed; reading uses core/reception_xiaohongshu_native_ingress.js over CDP. Read-only until a snapshot/send script is wired and verified."},
 }
 _SOURCE = Path(__file__).with_suffix(".js")
 
@@ -248,6 +263,14 @@ def validate_profile(profile: Any) -> tuple[dict | None, list[str]]:
                             or (profile.get("send_protocol") == "native_sdk_v1" and profile.get("read_only") is False)))
         if profile.get("read_only") is not True and not native_send:
             errors.append("NATIVE_READER_SEND_NOT_APPROVED")
+        return (None, errors) if errors else (copy.deepcopy(profile), [])
+    if profile.get("reader") == "xhs_cdp_dispatch_v1":
+        # 2026-11-21 小红书 CDP 托管通道：页面由外部 Electron 客户端持有，没有
+        # DOM 选择器契约可校验，读取走 CDP ingress JS。发送脚本尚未接入 store
+        # 管道，因此只批准「只读观察」；allow_send 只有在
+        # reception_xiaohongshu_snapshot.js 落地并真机验证后才允许为 True。
+        if profile.get("read_only") is not True or profile.get("allow_send") is not False:
+            errors.append("XHS_CDP_SEND_NOT_VERIFIED")
         return (None, errors) if errors else (copy.deepcopy(profile), [])
     if profile.get("reader") == "pdd_native_delivery":
         # Mirror the douyin native_send approval semantics for the embedded
@@ -542,8 +565,8 @@ def normalize_snapshot(raw: Any, platform: str) -> dict:
     return data
 
 
-def build_send_script(platform: str, expected_snapshot: dict, text: str,
-                      profile: dict | None = None, *, dispatch_nonce: str | None = None) -> str:
+def _build_send_script(platform: str, expected_snapshot: dict, text: str,
+                       profile: dict | None, dispatch_nonce: str | None, mode: str) -> str:
     if send_protocol(platform, profile) == "native_sdk_v1":
         return build_sdk_send_script(platform, expected_snapshot, text, profile, dispatch_nonce=dispatch_nonce)
     if send_protocol(platform, profile) == "two_phase_react":
@@ -570,7 +593,24 @@ def build_send_script(platform: str, expected_snapshot: dict, text: str,
         raise ValueError("invalid_dispatch_nonce")
     expected["dispatch_lease"] = {"nonce": nonce,
                                  "issued_ms": issued_ms, "expires_ms": issued_ms + 5000}
-    return _script(platform, profile, "send", expected, text)
+    return _script(platform, profile, mode, expected, text)
+
+
+def build_send_script(platform: str, expected_snapshot: dict, text: str,
+                      profile: dict | None = None, *, dispatch_nonce: str | None = None) -> str:
+    return _build_send_script(platform, expected_snapshot, text, profile, dispatch_nonce, "send")
+
+
+def build_send_prepare_script(platform: str, expected_snapshot: dict, text: str,
+                              profile: dict | None = None, *, dispatch_nonce: str | None = None) -> str:
+    # 2026-11-22 快语两步发送第一步：前置校验 + 填入编辑器，返回 PREPARED。
+    return _build_send_script(platform, expected_snapshot, text, profile, dispatch_nonce, "send_prepare")
+
+
+def build_send_commit_script(platform: str, expected_snapshot: dict, text: str,
+                             profile: dict | None = None, *, dispatch_nonce: str | None = None) -> str:
+    # 2026-11-22 快语两步发送第二步：组合点击发送按钮，返回 SENT_UNVERIFIED。
+    return _build_send_script(platform, expected_snapshot, text, profile, dispatch_nonce, "send_commit")
 
 
 def send_protocol(platform: str, profile: dict | None = None) -> str:
