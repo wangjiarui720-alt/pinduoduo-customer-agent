@@ -298,20 +298,71 @@ class OwnedNativeStoreSource:
         self.timer.start()
         return True
 
+    def _gate_log(self, sid, gate):
+        """托管/新平台 owned 为空时落查是哪个前置守卫拦下的（5s 节流）。
+
+        ``_same(None, ...)`` 让 _tick_drift 的 diff 为空、current_scope 只报
+        same=False，无法区分「controller 未就绪」/「host 锁未持有」/「已释放」。
+        这里把守卫名直接写进日志，避免反复靠猜。
+        """
+        try:
+            now = time.time()
+            # 按 sid 独立节流：共用时间戳会让一个平台的日志把另一个平台的
+            # 关键诊断挤掉（实测 douyin 抢先，xhs 的 gate 一直看不到）。
+            stamps = getattr(self, "_owned_gate_ts", None)
+            if not isinstance(stamps, dict):
+                stamps = {}
+                self._owned_gate_ts = stamps
+            # 键用 (sid, gate)：同一 sid 的不同守卫各自节流，避免一条日志把
+            # 另一条挤掉（这曾让我误判成「没有日志」）。
+            key = (sid, " ".join(gate.split(" ")[:2]).split(":")[0])
+            if now - stamps.get(key, 0) < 5.0:
+                return
+            stamps[key] = now
+            from utils.logger_loguru import get_logger
+            get_logger(__name__).warning(
+                "[store_source] owned_gate sid={} gate={} self_id={} disposed={} host_disposed={} "
+                "lock_failed={} released={}",
+                sid[:12], gate, id(self), self._disposed, self.host._disposed,
+                getattr(self.host, "_host_lock_failed", None),
+                sid in self._released_sessions)
+        except Exception:
+            pass
+
     def _owned(self, sid, *, inspect_closing=False):
-        if (self.controller is None or self.host._host_lock_failed
-                or (not inspect_closing and (sid in self._released_sessions
-                    or self._disposed or self.host._disposed))):
+        if self.controller is None:
+            self._gate_log(sid, "controller_none")
+            return None
+        if self.host._host_lock_failed:
+            self._gate_log(sid, "host_lock_failed")
+            return None
+        if (not inspect_closing and (sid in self._released_sessions
+                                     or self._disposed or self.host._disposed)):
+            self._gate_log(sid, "released_or_disposed")
             return None
         try:
             if self.host._host_lock.isLocked() is not True:
+                self._gate_log(sid, "lock_not_held")
                 return None
             record, browser = self.host.registry.get(sid), self.host.browsers.get(sid)
             # 2026-11-20 小红书：客服工作台运行在外部 Electron 客户端里
             # （walle.xiaohongshu.com/cstools），没有 QtWebEngine page/browser，
             # 不能走下面的 page/profile 校验链，改用 CDP 端点作为 owned 锚点。
             if type(record) is dict and record.get("platform") == "xiaohongshu":
+                self._gate_log(sid, "xhs_enter browsers_has=%s" % (sid in self.host.browsers))
+                _started_at = time.time()
                 owned = self._owned_xhs(sid, record)
+                # 键里带结果：否则 owned/none 共用节流键会互相掩盖（曾导致误判）。
+                self._gate_log(sid, "xhs_result_%s took=%.2fs" % (
+                    "none" if owned is None else "owned", time.time() - _started_at))
+                if owned is None:
+                    # 兜底：CDP 端口扫描/身份读取存在瞬时失败（客户端忙、调试端口
+                    # 短暂不可达）。此时若已有通过核验的 owned 缓存，就直接复用，
+                    # 否则 _same() 恒 False -> current_scope 恒失败 -> _capable=False
+                    # -> inspect 永不就绪（实测表现为 same=False 且 diff 为空）。
+                    cached = self._xhs_owned.get(sid)
+                    if cached is not None:
+                        owned = cached
                 if owned is None:
                     # 诊断：托管通道 owned 为空时逐项落因（5s 节流），
                     # 否则 _tick_drift 的 diff 为空（owned is None 无字段可比），
@@ -368,6 +419,14 @@ class OwnedNativeStoreSource:
                                 self.host.account_states.get(sid))
                         except Exception:
                             pass
+                # 这里曾是另一条静默 None：record/身份/页面态校验失败且平台不是
+                # weixin_store 时不打日志。托管平台一旦落到这条分支，就会表现为
+                # owned 忽有为 None（cached 仍在，但本次返回空）。
+                self._gate_log(sid, "embedded_path rec=%s plat=%s idver=%s browser=%s" % (
+                    type(record).__name__,
+                    record.get("platform") if type(record) is dict else None,
+                    record.get("identity_verified") if type(record) is dict else None,
+                    browser is not None))
                 return None
             page, profile = browser.view.page(), browser.profile
             url = browser.view.url().toString()
@@ -402,7 +461,10 @@ class OwnedNativeStoreSource:
                         pass
                 return None
             return browser, page, profile, epoch, record["shop_id"], record["user_id"], url, record["platform"]
-        except Exception:
+        except Exception as error:
+            # 兜底异常曾是 owned=None 的静默来源（diff 为空、无任何守卫日志），
+            # 这里必须留痕，否则只能靠猜。
+            self._gate_log(sid, "exception:%s:%s" % (type(error).__name__, str(error)[:60]))
             return None
 
     def _owned_xhs(self, sid, record):
@@ -476,7 +538,8 @@ class OwnedNativeStoreSource:
                      "xiaohongshu")
             self._xhs_owned[sid] = owned
             return owned
-        except Exception:
+        except Exception as error:
+            self._gate_log(sid, "xhs_exception:%s:%s" % (type(error).__name__, str(error)[:60]))
             return None
 
     @staticmethod
@@ -503,6 +566,66 @@ class OwnedNativeStoreSource:
     def _same(a, b):
         return (a is not None and b is not None and all(a[i] is b[i] for i in (0, 1, 2)) and a[3:] == b[3:])
 
+    def _xhs_scope_matches(self, sid, owned):
+        """托管通道（CDP）的 scope 一致性判定。
+
+        内嵌页用 owned 的**对象身份**判定页面是否被替换过；CDP 托管通道没有
+        Qt 页面，也就没有“页面被替换”的概念，因此改判「注册身份不变 + 端点
+        端口不变」。这样避免依赖 owned 元组的对象身份（实测该身份比较会
+        偶发失败，导致 current_scope 恒失败、_capable 恒 False）。
+        """
+        if owned is None or len(owned) < 8 or owned[7] != "xiaohongshu":
+            self._gate_log(sid, "xhs_scope_skip none=%s" % (owned is None))
+            return False
+        try:
+            record = self.host.registry.get(sid)
+            if type(record) is not dict or record.get("identity_verified") is not True:
+                self._gate_log(sid, "xhs_scope_idver rec=%s" % type(record).__name__)
+                return False
+            if record.get("shop_id") != owned[4] or record.get("user_id") != owned[5]:
+                self._gate_log(sid, "xhs_scope_mismatch rec=%r/%r owned=%r/%r" % (
+                    record.get("shop_id"), record.get("user_id"), owned[4], owned[5]))
+                return False
+            hint = self.host.browsers.get(sid)
+            port = getattr(hint, "port", None)
+            if not (isinstance(port, int) and port == getattr(owned[1], "port", None)):
+                self._gate_log(sid, "xhs_scope_port hint=%r owned=%r" % (
+                    port, getattr(owned[1], "port", None)))
+                return False
+            return True
+        except Exception as error:
+            self._gate_log(sid, "xhs_scope_exc %s" % type(error).__name__)
+            return False
+
+    def _spa_scope_matches(self, a, b):
+        """SPA 平台（快手/视频号）scope 一致性：忽略 page_url（owned[6]）。
+
+        快语/微信小店是 SPA，打开/切换会话只改 URL（history 路由），不换文档。
+        但 `_same` 把 owned[6]（当前 URL）也纳入值比较，于是每次切会话都判成
+        scope 漂移 -> current_scope 失败 -> 源 retire -> 永久 SCOPE_CHANGED
+        （实测快手一打开买家会话即触发，启动时入口重定向也命中）。这里对 SPA
+        平台改判：浏览器/页面/profile 对象身份（检测真正的页面替换）+ 身份字段
+        （epoch/shop/user）+ 平台一致，URL 忽略。
+        """
+        if a is None or b is None or len(a) < 8 or len(b) < 8:
+            return False
+        if a[7] not in ("kuaishou", "weixin_store") or b[7] != a[7]:
+            return False
+        return (all(a[i] is b[i] for i in (0, 1, 2))
+                and a[3:6] == b[3:6])
+
+    def _scope_same(self, sid, a, b):
+        """scope 身份比较：内嵌页走 `is`，托管通道走「注册身份 + 端点端口」。
+
+        注意用 `or` 而非 `and`：CDP 通道的 owned 可能一侧构造失败（None），
+        此时只要另一侧仍与当前注册身份/端点一致，就还是同一会话。
+        """
+        if self._same(a, b):
+            return True
+        if self._spa_scope_matches(a, b):
+            return True
+        return self._xhs_scope_matches(sid, a) or self._xhs_scope_matches(sid, b)
+
     def _scope(self, sid, ctx):
         epoch = self.controller._epochs.get(sid, 0)
         if type(epoch) is not int or epoch < 0 or not _identifier(ctx.renderer_epoch):
@@ -517,7 +640,7 @@ class OwnedNativeStoreSource:
         ctx = self._contexts.get(sid)
         if (self._disposed or self._receive_result_unverified(sid)
                 or ctx is None or not ctx.ready or sid in self._blocked
-                or not self._same(ctx.owned, self._owned(sid))):
+                or not self._scope_same(sid, ctx.owned, self._owned(sid))):
             # 2026-11-18 微信店 _capable=False 卡点细分：逐条件落日志（时间
             # 节流，仅新平台），区分 ready/blocked/scope 漂移/receive 标记。
             try:
@@ -529,6 +652,10 @@ class OwnedNativeStoreSource:
                         try:
                             owned_now = self._owned(sid)
                             same = self._same(ctx.owned, owned_now) if ctx is not None else False
+                            # 决策值（与上面 if 条件同一函数），用来区分「判定为假」
+                            # 与「判定为真但条件仍触发」（说明是别的子条件变化）。
+                            scope_ok = (self._scope_same(sid, ctx.owned, owned_now)
+                                        if ctx is not None else False)
                             # 漂移细分：逐字段对比 ctx.owned（preflight 捕获）
                             # 与当前 _owned，定位 browser/page/profile/epoch/url。
                             diff = []
@@ -544,11 +671,16 @@ class OwnedNativeStoreSource:
                                     if not ok:
                                         diff.append("%s(%s->%s)" % (n, str(a)[:20], str(b)[:20]))
                             get_logger(__name__).warning(
-                                "[store_source] current_scope sid={} disposed={} receive_unverified={} "
-                                "ctx_none={} ready={} blocked={} same={} diff={}",
-                                sid[:12], self._disposed, self._receive_result_unverified(sid),
+                                "[store_source] current_scope sid={} self_id={} disposed={} receive_unverified={} "
+                                "ctx_none={} ready={} blocked={} same={} scope_ok={} owned_none={} "
+                                "ctx_owned_id={} now_id={} cached_id={} diff={}",
+                                sid[:12], id(self), self._disposed, self._receive_result_unverified(sid),
                                 ctx is None, (ctx.ready if ctx is not None else None),
-                                sid in self._blocked, same, " ".join(diff))
+                                sid in self._blocked, same, scope_ok, owned_now is None,
+                                id(ctx.owned) if ctx is not None else None,
+                                id(owned_now) if owned_now is not None else None,
+                                id(self._xhs_owned.get(sid)) if self._xhs_owned.get(sid) is not None else None,
+                                " ".join(diff))
                         except Exception:
                             pass
             except Exception:
@@ -781,7 +913,7 @@ class OwnedNativeStoreSource:
 
     def _valid(self, sid, ctx):
         if (self._disposed or self._receive_result_unverified(sid) or self._contexts.get(sid) is not ctx or not ctx.ready
-                or not self._same(ctx.owned, self._owned(sid))):
+                or not self._scope_same(sid, ctx.owned, self._owned(sid))):
             return False
         run = ctx.run
         try:

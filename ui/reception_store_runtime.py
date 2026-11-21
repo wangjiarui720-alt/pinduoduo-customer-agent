@@ -55,7 +55,7 @@ import time
 
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 
-from core.reception_ingress import _scope_reason
+from core.reception_ingress import OwnedIngressScope, _scope_reason
 from core.reception_store_dispatch import (StoreCohort, StoreInboundEvent, StoreFocusFailure,
     SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT,
     CDP_DUAL_DELIVERY_CONTRACT, PDD_NATIVE_DELIVERY_CONTRACT, event_delivery_contract)
@@ -217,16 +217,22 @@ class StoreReceptionRuntime(QObject):
         if source_contract is None:
             raise ValueError("store_runtime_source_unverified")
         value = self.source.current_scope(sid)
-        if (type(value) is not tuple or len(value) != 2 or _scope_reason(value[0])
-                or type(value[1]) is not int or not 1 <= value[1] <= 2147483647):
+        if type(value) is not tuple or len(value) != 2:
             raise ValueError("store_runtime_scope_unverified")
         scope, generation = value
+        if type(generation) is not int or not 1 <= generation <= 2147483647:
+            raise ValueError("store_runtime_scope_unverified")
         # 2026-11-20 小红书：托管通道没有 QtWebEngine 页面重载语义（owned[3]
         # 固定为 0，见 store_source._owned_xhs），document_epoch 与
-        # controller._epochs 无关，因此必须在下面的 epoch 校验**之前**分派，
-        # 否则永远抛 store_runtime_document_epoch_unverified。
-        if scope.platform == "xiaohongshu":
+        # controller._epochs 无关；且它的 page_url 是
+        # walle.xiaohongshu.com/cstools/seller/dashboard，比 _SCOPE_ROUTES 登记的
+        # /cstools 更深，_scope_reason 会判 SCOPE_ROUTE_UNVERIFIED。
+        # 因此必须在 **reason 与 epoch 两项校验之前**分派，由 _capture_xhs 用
+        # 「CDP 端点 + registry 身份」自行核验（见该方法 docstring）。
+        if type(scope) is OwnedIngressScope and scope.platform == "xiaohongshu":
             return self._capture_xhs(sid, scope, generation, source_contract)
+        if _scope_reason(scope):
+            raise ValueError("store_runtime_scope_unverified")
         epoch = self.controller._epochs.get(sid)
         if require_epoch and (type(epoch) is not int or not scope.document_epoch.startswith(str(epoch) + ":")):
             raise ValueError("store_runtime_document_epoch_unverified")
@@ -242,8 +248,13 @@ class StoreReceptionRuntime(QObject):
                 or browser.session.get("platform") != scope.platform):
             raise ValueError("store_runtime_binding_unverified")
         page, profile = browser.view.page(), browser.profile
+        # SPA 平台（快手/视频号）切换会话会改 URL，但仍在同一接待页内；这里
+        # 若要求 live URL 与 scope.page_url 精确相等，就会把「打开会话」误判成
+        # 页面被替换 -> _recheck 报 store_runtime_page_unverified -> pause。
+        # current_route_kind == chat_url 已在上方 binding 校验兜住「还在接待页」。
+        spa = scope.platform in ("kuaishou", "weixin_store")
         if (page is None or profile is None or page.profile() is not profile
-                or browser.view.url().toString() != scope.page_url
+                or (not spa and browser.view.url().toString() != scope.page_url)
                 or not profile.persistentStoragePath()
                 or Path(profile.persistentStoragePath()).resolve() != Path(record["profile_dir"]).resolve()
                 or self.controller.scope_provider(sid) != value):
@@ -272,7 +283,12 @@ class StoreReceptionRuntime(QObject):
             from core.reception_xiaohongshu_cdp import EvaEndpoint, discover_port
         except Exception as error:
             raise ValueError("store_runtime_page_unverified") from error
-        port = discover_port()
+        # 复用 fleet.prepare 已注入 host.browsers[sid] 的端点端口：_capture 在
+        # tick 里每 250ms 被调用一次，而 discover_port() 要逐个探测最多 9 个端口
+        # （单次 0.8s 超时），客户端忙时最坏能耗掉 7s UI 线程。提示端口缺失/失效
+        # 时才回退全量扫描。_owned_xhs 用的是同一来源，两边端口一致。
+        hint = getattr(self.host.browsers.get(sid), "port", None)
+        port = hint if type(hint) is int and hint > 0 else discover_port()
         if port is None:
             raise ValueError("store_runtime_page_unverified")
         # held[0]/[1] 都放端点：_page(browser) 会识别出 .port 且无 .view，
