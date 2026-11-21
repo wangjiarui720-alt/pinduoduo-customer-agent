@@ -157,9 +157,22 @@
     }
 
     // ---- state & observer -------------------------------------------------
+    // 2026-11-22 页面刷新自愈：seq 持久化到 sessionStorage（同 tab 刷新后保留），
+    // 自愈重建 state 时从上次 seq 继续，避免 host 侧 last_sequence 单调性校验
+    // （data["last_sequence"] < run.last_sequence）因 seq 回退而拒绝 poll。
+    function persistSeq(seq) {
+        try { sessionStorage.setItem(BRAND + "_seq", String(seq)); } catch (err) {}
+    }
+    function restoreSeq() {
+        try {
+            var v = sessionStorage.getItem(BRAND + "_seq");
+            var n = v ? parseInt(v, 10) : 0;
+            return (typeof n === "number" && isFinite(n) && n >= 0) ? n : 0;
+        } catch (err) { return 0; }
+    }
     function createState(token) {
         return {token: token, epoch: epoch(), observer: null, disconnected: false,
-                seq: 0, pending: [], emitted: {}, diagnostics: []};
+                seq: restoreSeq(), pending: [], emitted: {}, diagnostics: []};
     }
     function state() { try { return w[BRAND] || null; } catch (err) { return null; } }
     function owned(st) { return st && st.token === cfg.ownerToken; }
@@ -422,6 +435,7 @@
         existing.disconnected = false;
         existing.pending = [];
         scan(existing, true); // baseline：登记存量，并 emit 未回复的最后一条买家消息
+        persistSeq(existing.seq);
         startDetail.last_sequence = existing.seq;
         startDetail.pending_count = existing.pending.length;
         return result("STARTED", startDetail);
@@ -429,18 +443,26 @@
 
     if (action === "poll") {
         var st = state();
-        if (!st || !owned(st)) {
-            return result("BLOCKED", {diagnostics: ["INGRESS_SLOT_NOT_OWNED"],
-                                      cleanup_reason: "invalid_state"});
+        // 2026-11-22 页面刷新自愈：快语页面偶发整页刷新（epoch 变化）会丢掉
+        // window state（reader IIFE 也随之重载）。旧逻辑返回 BLOCKED ->
+        // host retire -> 重新 start，周期长且 retire 会打断正在进行的发送。
+        // 改为：检测到 state 丢失 / owner 变化 / epoch 变化时，主动重建 state
+        // + 重跑 baseline（含 emit 积压未回复消息）+ 重新挂 observer，返回
+        // ACTIVE 让 host 直接拿到事件走回复，不再打断。
+        var selfHealed = false;
+        if (!st || !owned(st) || st.epoch !== epoch()) {
+            if (st && st.observer) { try { st.observer.disconnect(); } catch (err) {} }
+            st = createState(cfg.ownerToken);
+            try { w[BRAND] = st; } catch (err) {}
+            st.observer = installObserver(st);
+            st.disconnected = false;
+            st.pending = [];
+            scan(st, true); // baseline：登记存量 + emit 未回复的最后一条买家消息
+            selfHealed = true;
         }
         if (!routeOk()) {
             return result("BLOCKED", {active: false,
                                       diagnostics: ["INGRESS_ROUTE_UNVERIFIED"],
-                                      cleanup_reason: "document_changed"});
-        }
-        if (st.epoch !== epoch()) {
-            return result("BLOCKED", {active: false,
-                                      diagnostics: ["INGRESS_DOCUMENT_UNVERIFIED"],
                                       cleanup_reason: "document_changed"});
         }
         var account = readAccount();
@@ -449,9 +471,12 @@
                                       diagnostics: ["INGRESS_ACCOUNT_UNVERIFIED"],
                                       cleanup_reason: "account_changed"});
         }
-        scan(st, false);
+        if (!selfHealed) {
+            scan(st, false);
+        }
         var events = st.pending.slice(0, POLL_LIMIT);
         st.pending = st.pending.slice(events.length);
+        persistSeq(st.seq);
         // 2026-11-19 对齐 pdd reader poll 契约（与微信店同款修复）：补
         // document_matches / start_acknowledged / loaded_id_exclusion_verified
         // / registration_cut，否则 RUNNING 后第一次 poll 被 host 判
