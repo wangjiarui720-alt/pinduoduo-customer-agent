@@ -195,14 +195,34 @@ class EvaCdpClient:
         return [p for p in data if isinstance(p, dict)]
 
     def find_workspace(self) -> dict | None:
-        """找客服工作台页面（walle/cstools）。"""
+        """找客服工作台页面（walle/cstools）。
+
+        注意：`walle.xiaohongshu.com/cstools/login`（未登录页）同样命中
+        WORKSPACE_URL_TOKEN，而客户端里登录页与已登录工作台**同时存在**两个
+        target。实测按「第一个匹配」取会稳定选中登录页，于是 page_state 永远
+        报「平台登录页 · 尚未进入客服聊天界面」，preflight 恒 FAILED。
+        因此这里按「已登录优先」排序：先取 /seller/ 的页面，再退化为任意非
+        login 页面，最后才回落到 login（用于如实上报未登录）。
+        """
+        candidates = []
         for page in self.pages():
             if page.get("type") != "page":
                 continue
             url = page.get("url") or ""
             if WORKSPACE_URL_TOKEN in url:
-                return page
-        return None
+                candidates.append(page)
+        if not candidates:
+            return None
+        logged_in = [page for page in candidates
+                     if "/login" not in (page.get("url") or "")
+                     and "/seller/" in (page.get("url") or "")]
+        if logged_in:
+            return logged_in[0]
+        not_login = [page for page in candidates
+                     if "/login" not in (page.get("url") or "")]
+        if not_login:
+            return not_login[0]
+        return candidates[0]
 
     def connect(self) -> dict:
         target = self.find_workspace()

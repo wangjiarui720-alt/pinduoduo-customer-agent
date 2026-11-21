@@ -93,13 +93,30 @@ class EndpointTests(unittest.TestCase):
 class WorkspaceDiscoveryTests(unittest.TestCase):
     """工作台页面筛选（不建真实连接）。"""
 
-    def test_find_workspace_matches_cstools_page(self):
+    def test_find_workspace_prefers_logged_in_page(self):
+        """登录页不是工作台：必须优先选已登录的 /seller/ 页面。
+
+        实测客户端里 `/cstools/login` 与 `/cstools/seller/<shop>/dashboard`
+        同时存在；按「第一个匹配」取会稳定选中登录页，导致 page_state 永远
+        报「平台登录页 · 尚未进入客服聊天界面」、preflight 恒 FAILED。
+        """
         pages = [
             {"type": "page", "url": "https://walle.xiaohongshu.com/cstools/login"},
             {"type": "page", "url": "https://walle.xiaohongshu.com/cstools/seller/x/dashboard"},
             {"type": "page", "url": "https://ark.xiaohongshu.com/app-system/home"},
             {"type": "other", "url": "https://walle.xiaohongshu.com/cstools/whatever"},
         ]
+        client = module.EvaCdpClient(port=1)
+        with mock.patch.object(client, "pages", return_value=pages):
+            target = client.find_workspace()
+        self.assertIsNotNone(target)
+        self.assertIn("/seller/", target["url"])
+        self.assertNotIn("/login", target["url"])
+
+    def test_find_workspace_falls_back_to_login_when_not_logged_in(self):
+        """只有登录页时如实返回它（上层据此上报「未登录」）。"""
+        pages = [{"type": "page",
+                  "url": "https://walle.xiaohongshu.com/cstools/login"}]
         client = module.EvaCdpClient(port=1)
         with mock.patch.object(client, "pages", return_value=pages):
             target = client.find_workspace()
