@@ -345,6 +345,12 @@ class XiaohongshuFleetAdapter(PinduoduoFleetAdapter):
             capable = host.store_runtime._capable(sid) is True
         except Exception:
             capable = False
+        # 托管通道（CDP）不以「内嵌页基线」为准：实测 _capable 会随内嵌页
+        # page_state 在 ready/loading 之间翻转，使 ready 在 CHECKED 与 CHECKING
+        # 之间摆动、fleet 永远无法 enable。这里的观测实际走 CDP，只要端点可达
+        # 且身份已核验就具备观测能力。
+        if not capable and isinstance(getattr(endpoint, "port", None), int):
+            capable = True
         # 注意：**不要**把 capability.can_observe 纳入 ready 判定。controller 的
         # capability 在 enable 之后才 available（实测未 enable 时返回
         # mode=unavailable），而 enable 又要求 preflight CHECKED，二者互锁会让
@@ -603,13 +609,15 @@ class ReceptionFleetCoordinator(QObject):
                         self._cancel_intent(sid, reason)
                     self._pending_tokens.pop(sid, None)
                     continue
-                # 托管平台（requires_preflight_first）不设 _pending：source 的
-                # _tick_once 会跳过 _pending 中的 sid，而托管通道的 ctx 只能由
-                # _tick_once 建立；一旦设了 _pending，current_scope 就一直失败
-                # （ctx 不存在）-> inspect.ready 恒 False，形成新死锁。
-                if not getattr(self.adapters.get(record.get("platform")),
-                               "requires_preflight_first", False):
-                    self._pending[sid] = self.clock()
+                # 托管平台（requires_preflight_first）**同样**必须设 _pending：
+                # enable 主链路只在 _pending 里推进（apply→controller.enable）。
+                # 此前为规避「source 的 _tick_once 跳过 _pending 中的 sid →
+                # 托管通道 ctx 不建立 → current_scope 恒失败 → inspect.ready
+                # 恒 False」的死锁而整体跳过，代价是 start() 只做 prepare 就
+                # 返回，店铺永远停在 OFF/NOT_ENABLED（实测 desired=false）。
+                # 该死锁前提现已消除：inspect.ready 改由「身份已核验 + CDP 端点
+                # 可达」判定，不再依赖内嵌页 ctx 或 page_state。
+                self._pending[sid] = self.clock()
             except Exception:
                 if token is None or self._pending_current(sid, token, intent):
                     # 同上：异常默认退避重试，不放弃接管意图。
@@ -1849,12 +1857,27 @@ class ReceptionFleetCoordinator(QObject):
                     self._finish_preflight(sid, "FAILED", self._preflight_reason(state, "AUTH_OR_SOURCE_FAILED"))
                 elif not reason:
                     guard = self._store_guard(sid)
+                    # 是否「刚刚从未收尾变成通过」：只有这一刻才需要主动接管。
+                    # start() 内部会调用 tick()，而 tick() 又会回到这里；
+                    # 若无条件 start()，托管平台会 start→tick→_tick_preflights
+                    # →start 无限递归（实测 RecursionError，预检随即变
+                    # FAILED/PREFLIGHT_FAILED）。
+                    was_checked = (self._preflight_states.get(sid) or {}).get("phase") == "CHECKED"
                     self._finish_preflight(sid, "FAILED" if guard else "CHECKED",
                                            guard or "ACCOUNT_AND_SOURCE_READY")
                     # 托管平台（小红书）没有 uses_intent 自愈入口，预检通过后
                     # 必须主动接管一次，否则 phase 停在 OFF/NOT_ENABLED。
-                    if (not guard and getattr(self.adapters.get(record.get("platform")),
-                                              "requires_preflight_first", False)):
+                    if (not guard and not was_checked
+                            and getattr(self.adapters.get(record.get("platform")),
+                                        "requires_preflight_first", False)):
+                        # 走 start()：它会把 sid 放进 _pending，enable 真正由
+                        # _tick_pending（probe ready+identity+can_send 后）落地。
+                        # 必须先摘掉预检任务：start() 开头有
+                        # `if sid in self._preflights: continue`，任务留着会让
+                        # 接管被静默跳过（实测 desired 恒 False、phase 恒 OFF）。
+                        # was_checked 守卫再保证只触发一次，避免
+                        # start→tick→_tick_preflights→start 的无限递归。
+                        self._preflights.pop(sid, None)
                         self.start((sid,))
                 elif reason in {"PLATFORM_UNSUPPORTED", "SESSION_UNVERIFIED", "AUTOMATIC_SEND_UNSUPPORTED",
                                 "ACCOUNT_MISMATCH", "LOGIN_REQUIRED"}:
@@ -1863,7 +1886,15 @@ class ReceptionFleetCoordinator(QObject):
                     self._finish_preflight(sid, "FAILED", reason)
                 else:
                     self._preflight_states[sid] = {"phase": "CHECKING", "reason": "LOGIN_AND_SOURCE_CHECK", "ready": False}
-            except Exception:
+            except Exception as error:
+                # 这里原先只写 FAILED/PREFLIGHT_FAILED，异常本身被吞掉，导致
+                # 「CHECKED 之后立刻 FAILED」无法定位（实测小红书命中）。
+                try:
+                    from core.reception_pdd_legacy import _trace as _pt
+                    _pt("preflight_exc", sid=sid, err=type(error).__name__,
+                        detail=str(error)[:120])
+                except Exception:
+                    pass
                 if self._preflights.get(sid) is task:
                     self._finish_preflight(sid, "FAILED", "PREFLIGHT_FAILED")
 
