@@ -73,7 +73,10 @@ PLATFORMS = {
         # 若登录后落回后台（s.kwaixiaodian.com/zone/home），reception_routes
         # 的 chat_handoff 会再补一次跳转到聊天页。
         "entry_url": "https://im.kwaixiaodian.com/pc",
-        "login_url": "https://login.kwaixiaodian.com/",
+        # 2026-11-21 用户指定：扫码登录页就用快语工作台本身。
+        # 旧值 https://login.kwaixiaodian.com/ 打开的是**开店/注册**页，
+        # 不是店铺登录页，扫码会把人带去入驻流程。
+        "login_url": "https://im.kwaixiaodian.com/pc",
     },
     "weixin_store": {
         "name": "视频号",

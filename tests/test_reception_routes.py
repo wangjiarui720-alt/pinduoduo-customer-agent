@@ -41,10 +41,24 @@ class ReceptionRouteTests(unittest.TestCase):
 
     def test_login_is_not_chat_or_success(self):
         for platform in PLATFORMS:
+            if platform == "kuaishou":
+                # 快手例外（用户指定）：登录页就是快语工作台本身，旧的
+                # login.kwaixiaodian.com 打开的是开店/注册页。未登录时服务端
+                # 会重定向到登录域，由 test_kuaishou_login_domain_still_reported 覆盖。
+                continue
             session = self.session(platform)
             self.assertEqual(reception_page_kind(session, session["login_url"]), "login")
             self.assertFalse(chat_handoff_url(session, session["login_url"]))
             self.assertIn("尚未进入", reception_page_message(session, session["login_url"]))
+
+    def test_kuaishou_login_domain_still_reported(self):
+        """快手：登录页=快语工作台；未登录被重定向到登录域时仍要如实报 login。"""
+        session = self.session("kuaishou")
+        self.assertEqual(session["login_url"], "https://im.kwaixiaodian.com/pc")
+        self.assertEqual(
+            reception_page_kind(session, "https://login.kwaixiaodian.com/"), "login")
+        self.assertEqual(
+            reception_page_kind(session, session["login_url"]), "chat_url")
 
     def test_chat_url_does_not_claim_authenticated_or_ready(self):
         for platform in PLATFORMS:

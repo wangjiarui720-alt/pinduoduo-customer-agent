@@ -12,6 +12,21 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QDialog, QFileDialog, QApplica
 from core.reception_routes import ReceptionHandoff, reception_page_kind, reception_page_message
 
 
+def _resolve_login(session):
+    """解出扫码登录页：以平台定义为准，其次会话值，最后回落到入口。
+
+    平台定义（core.embedded_sessions.PLATFORMS）是登录页的权威来源——历史
+    会话里可能残留旧值（如快手把 login.kwaixiaodian.com 的开店注册页当登录页）。
+    """
+    try:
+        from core.embedded_sessions import PLATFORMS
+        platform = (session or {}).get("platform")
+        defined = str((PLATFORMS.get(platform) or {}).get("login_url") or "")
+    except Exception:
+        defined = ""
+    return defined or str((session or {}).get("login_url") or "") or _resolve_entry(session)
+
+
 def _resolve_entry(session):
     """解出会话的入口地址，会话值为空时回落到平台定义。
 
@@ -339,7 +354,7 @@ class PlatformBrowser(QWidget):
 
     def login(self):
         self._handoff.reset()
-        self.view.load(QUrl(self.session.get("login_url") or _resolve_entry(self.session)))
+        self.view.load(QUrl(_resolve_login(self.session)))
 
     def open_workbench(self):
         # Opening chat may first redirect to login. Keep one automatic

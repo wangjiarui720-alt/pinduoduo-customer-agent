@@ -35,6 +35,11 @@ _CHAT_PREFIX = {
     # 首页如实 CONVERSATION_NOT_OPEN，fleet 周期重试）。
     "weixin_store": ("store.weixin.qq.com", "/shop"),
 }
+# 独立登录域：login_url 被指定为工作台地址后，仍要能认出服务端重定向到的
+# 登录域名（否则未登录状态会被误判成 other）。
+_LOGIN_HOSTS = {
+    "kuaishou": ("login.kwaixiaodian.com",),
+}
 # 需要「整段前缀」判后台的平台：后台首屏有多个子路径变体（/zone/home、
 # /zone/home/index、/zone-origin/...），精确表覆盖不全就会漏判。
 _MERCHANT_PREFIX = {
@@ -82,6 +87,12 @@ def reception_page_kind(session, url):
                 return "merchant"
         # 登录页判定不依赖 _CHAT：淘宝/天猫没有固定聊天页，但仍要认出登录页。
         # 只有明确配置了 login_url 才算，否则入口页会被误判成登录页。
+        # 平台的独立登录域：登录页被指定成工作台地址时（快手 login_url 已改为
+        # im.kwaixiaodian.com/pc），服务端仍会把未登录访问重定向到登录域，
+        # 这里补一张域名表，保证「未登录」这一状态如实上报而不是当成 other。
+        for login_host in _LOGIN_HOSTS.get(platform, ()):
+            if host == login_host:
+                return "login"
         login_url = session.get("login_url")
         if login_url:
             login = urlsplit(login_url)
