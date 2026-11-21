@@ -63,7 +63,10 @@
     };
     const route=()=>location.protocol==="https:"&&(!location.port||location.port==="443")&&(
         location.hostname==="im.jinritemai.com"&&location.pathname.replace(/\/$/,"")==="/pc_seller_v2/main/workspace"||
-        location.hostname==="mms.pinduoduo.com"&&location.pathname.replace(/\/$/,"")==="/chat-merchant/index.html");
+        location.hostname==="mms.pinduoduo.com"&&location.pathname.replace(/\/$/,"")==="/chat-merchant/index.html"||
+        // 2026-11-19 快语/微信小店：与各自 native reader 的 routeOk 同源。
+        location.hostname==="store.weixin.qq.com"&&(location.pathname==="/shop"||location.pathname.indexOf("/shop/")===0)||
+        location.hostname==="im.kwaixiaodian.com"&&(location.pathname==="/pc"||location.pathname.indexOf("/pc/")===0||location.pathname===""));
     const snapshotOK=s=>object(s)&&s.schema_version===1&&s.platform===cfg.platform&&s.adapter_verified===true&&
         s.account_identity_verified===true&&Array.isArray(s.account_diagnostics)&&s.account_diagnostics.length===0&&
         s.account_state&&s.account_state.login_expired===false&&s.account_state.network_error===false&&
@@ -253,6 +256,108 @@
             if(own(window,SLOT)!==state||own(state,"brand")!==BRAND||SIZE.call(records)>=2048||HAS.call(records,cfg.nonce))
                 return fail("FOCUS_NONCE_UNVERIFIED");
             SET.call(records,cfg.nonce,{invoked:true});
+            result.status="FOCUS_INVOKED";result.invoked=true;result.reason="FOCUS_SNAPSHOT_REQUIRED";
+            return result;
+        }
+        // 2026-11-19 快语/微信小店：会话选择分支（此前缺失，focus 请求恒
+        // BLOCKED/FOCUS_UNVERIFIED → FOCUS_RECHECK_REJECTED）。结构与 pdd
+        // 分支同源：目标已在当前会话则只登记 nonce；否则点击会话卡片
+        // （微信店 li.session-item-container[data-room-id]，快语
+        // SessionBaseCard avatar uid 匹配），后续 read loop 验证选择落定。
+        // fail-closed：身份/附件/草稿/文档 epoch 任一未证实即拒绝选择。
+        if(cfg.platform==="weixin_store"||cfg.platform==="kuaishou") {
+            if(!route())return fail("FOCUS_ROUTE_UNVERIFIED");
+            if(!lease())return fail("FOCUS_LEASE_EXPIRED");
+            const before=readSnapshot();
+            const accountOk=object(before)&&before.platform===cfg.platform&&
+                before.adapter_verified===true&&before.account_identity_verified===true&&
+                Array.isArray(before.account_diagnostics)&&before.account_diagnostics.length===0&&
+                before.account_state&&before.account_state.login_expired===false&&
+                before.account_state.network_error===false&&before.identity&&
+                before.identity.shop_id===cfg.shop_id&&before.identity.operator_id===cfg.operator_id;
+            const onTarget=accountOk&&before.identity.customer_id===cfg.buyer_id&&
+                before.identity.conversation_id===cfg.conversation_id;
+            if(!onTarget) {
+                // 未选中会话的空工作区：customer/conversation 均为空且无
+                // composer 可证空（微信店空聊天区 composer_empty=false）。
+                // 这是"无 composer"，不是人工草稿，不阻断选择目标会话。
+                const unselected=before.identity&&
+                    !id(before.identity.customer_id)&&!id(before.identity.conversation_id);
+                const composerSafe=before.composer_empty===true||unselected===true;
+                const safe=accountOk&&before.render_pending===false&&composerSafe&&
+                    before.attachments_present===false&&before.baseline&&
+                    before.baseline.document_epoch===cfg.document_epoch;
+                if(!safe)return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                const matches=[];
+                try {
+                    if(typeof document!=="undefined"&&document&&typeof document.querySelectorAll==="function") {
+                        if(cfg.platform==="weixin_store") {
+                            const items=document.querySelectorAll("li.session-item-container");
+                            const n=items&&typeof items.length==="number"?items.length:0;
+                            for(let i=0;i<n;i++){
+                                const node=items.item?items.item(i):items[i];
+                                if(!node||!node.getAttribute)continue;
+                                if(String(node.getAttribute("data-room-id")||"").trim()===cfg.conversation_id)
+                                    matches.push(node);
+                            }
+                        } else {
+                            const cards=document.querySelectorAll("[class*=SessionBaseCard][class*=Static]");
+                            const n=cards&&typeof cards.length==="number"?cards.length:0;
+                            // 2026-11-22 快语改版：会话卡头像 img src 从明文
+                            // "<uid>_N_h" 变成 "B"+base64("<date>_<uid>_<seq>_hd<..>_<..>")
+                            // （实测解码 "MjAyNTAy...OTU4MF8xX2hkNzI2Xzg4MA==" ->
+                            // "20250210032441_4618219580_1_hd726_880"）。明文匹配与
+                            // btoa(uid) 子串匹配都失效（base64 是整段编码，逐段不
+                            // 可拆）。改为取文件名 base64 段、去 B 前缀、atob 解码后
+                            // 匹配明文 uid；兼容旧明文格式。
+                            const matchBuyer = (node) => {
+                                const img = node.querySelector("img");
+                                if (!img) return false;
+                                const src = String(img.getAttribute("src") || img.src || "");
+                                if (src.indexOf("/" + cfg.buyer_id + "_") >= 0) return true;
+                                try {
+                                    const seg = src.split("/").pop();
+                                    const b64 = seg.split("_s.")[0];
+                                    const raw = (b64.charAt(0) === "B") ? b64.slice(1) : b64;
+                                    if (typeof atob === "function" && raw) {
+                                        const decoded = atob(raw);
+                                        if (decoded.indexOf(cfg.buyer_id) >= 0) return true;
+                                    }
+                                } catch (_) {}
+                                return false;
+                            };
+                            for(let i=0;i<n;i++){
+                                const node=cards.item?cards.item(i):cards[i];
+                                if(!node||!node.querySelector)continue;
+                                if(matchBuyer(node))matches.push(node);
+                            }
+                        }
+                    }
+                } catch(_){matches.length=0;}
+                if(!matches.length)return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                const visible=node=>{try{return node.isConnected!==false&&
+                    node.getClientRects&&node.getClientRects().length>0;}catch(_){return false;}};
+                let targetItem=null;
+                for(let i=0;i<matches.length;i++)if(visible(matches[i])){targetItem=matches[i];break;}
+                if(!targetItem)targetItem=matches[0];
+                if(!route()||!lease())return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                try{if(typeof targetItem.scrollIntoView==="function")targetItem.scrollIntoView({block:"nearest"});}catch(_){}
+                try{
+                    const opts={bubbles:true,cancelable:true,view:window};
+                    targetItem.dispatchEvent(new MouseEvent("mousedown",opts));
+                    targetItem.dispatchEvent(new MouseEvent("mouseup",opts));
+                    targetItem.click();
+                }catch(_){return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");}
+            }
+            if(state===undefined) {
+                if(Object.getOwnPropertyDescriptor(window,SLOT))return fail("FOCUS_NONCE_UNVERIFIED");
+                state={brand:BRAND,records:new Map()};
+                Object.defineProperty(window,SLOT,{value:state,enumerable:false,configurable:true,writable:false});
+            }
+            const records2=own(state,"records");
+            if(own(window,SLOT)!==state||own(state,"brand")!==BRAND||SIZE.call(records2)>=2048||HAS.call(records2,cfg.nonce))
+                return fail("FOCUS_NONCE_UNVERIFIED");
+            SET.call(records2,cfg.nonce,{invoked:true});
             result.status="FOCUS_INVOKED";result.invoked=true;result.reason="FOCUS_SNAPSHOT_REQUIRED";
             return result;
         }
