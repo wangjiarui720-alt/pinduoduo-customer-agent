@@ -345,6 +345,21 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                     # 的相等约束仅对普通买家尾成立。
                     or (not card and (data.get("latest_message") or {}).get("message_id") != snapshot.message_id)
                     or (data.get("latest_inbound") or {}).get("message_id") != snapshot.message_id):
+                # 2026-11-19 微信店 baseline 校验失败观测：记录触发消息 id 与
+                # baseline/latest 的差异，定位是「触发消息不在 baseline」还是
+                # 「latest 已前进到更新的消息」。
+                try:
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "[store_production] cut_baseline_unverified sid={} kind={} msg_id={} "
+                        "ids_len={} msg_in_ids={} latest_msg={} latest_inbound={} card={}",
+                        sid[:12], ticket.baseline_kind, snapshot.message_id,
+                        len(ids) if isinstance(ids, (tuple, list)) else -1,
+                        (snapshot.message_id in ids if isinstance(ids, (tuple, list)) else False),
+                        (data.get("latest_message") or {}).get("message_id"),
+                        (data.get("latest_inbound") or {}).get("message_id"), card)
+                except Exception:
+                    pass
                 raise ValueError("store_target_cut_baseline_unverified")
             snapshot = replace(snapshot, baseline_message_ids=tuple(value for value in ids if value != snapshot.message_id))
         elif ticket.baseline_kind != "complete_store_cohort":
@@ -408,6 +423,17 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
     def _worker_ready(self, prepared):
         sid = prepared.job.snapshot.session_id
         held = self._store_worker_tickets.get(sid)
+        try:
+            from utils.logger_loguru import get_logger
+            get_logger(__name__).warning(
+                "[store_production] worker_ready sid={} status={} may_auto_send={} "
+                "text={} held_none={} ticket_match={} job_match={}",
+                sid[:12], getattr(prepared, "status", "?"), getattr(prepared, "may_auto_send", "?"),
+                str(getattr(prepared, "candidate_text", ""))[:20], held is None,
+                held is not None and held[0] is self._store_tickets.get(sid),
+                held is not None and held[1] is prepared.job)
+        except Exception:
+            pass
         if (held is None or held[0] is not self._store_tickets.get(sid)
                 or held[1] is not prepared.job):
             self._cancel_unsent_prepared(prepared)
@@ -544,6 +570,17 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         self._retire_store(sid, "COMPLETED", pause=False)
 
     def _store_status(self, sid, kind, _text):
+        # 2026-11-19 微信店 CONTROLLER_PAUSED 根因观测：记录 core 引擎转发
+        # 到 store controller 的每个 status（含文本），定位是生成/发送/门禁
+        # 哪一步触发了 retire(pause=True)。
+        try:
+            from utils.logger_loguru import get_logger
+            get_logger(__name__).warning(
+                "[store_production] _store_status sid={} kind={} text={} has_ticket={} retiring={}",
+                sid[:12], kind, str(_text)[:80],
+                sid in self._store_tickets, sid in self._store_retiring)
+        except Exception:
+            pass
         if sid not in self._store_tickets or sid in self._store_retiring:
             return
         if kind == "SENT_UNVERIFIED":

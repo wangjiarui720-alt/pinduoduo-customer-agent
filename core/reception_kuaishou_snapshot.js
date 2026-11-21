@@ -50,6 +50,9 @@ function (cfg, mode, expected, text) {
         return {
             schema_version: cfg.schema_version, platform: PLATFORM,
             adapter_verified: true, read_only: profile.read_only === true,
+            // 2026-11-19 focus 契约字段（与微信店同款修复）。
+            account_identity_verified: false, account_diagnostics: [],
+            account_state: {login_expired: false, network_error: false},
             identity: {shop_id: "", operator_id: "", customer_id: "", conversation_id: ""},
             identity_sources: {}, messages: [], latest_inbound: null, latest_message: null,
             history: [],
@@ -159,6 +162,7 @@ function (cfg, mode, expected, text) {
             else buyerUid = ids.left;
             messages.push({
                 message_id: ids.raw,
+                id_kind: "platform",
                 conversation_id: buyerUid,
                 customer_id: buyerUid,
                 direction: direction || "inbound",
@@ -207,7 +211,13 @@ function (cfg, mode, expected, text) {
             }
         }
         if (!send) { problem(result, "SEND_CONTROL_UNVERIFIED"); }
-        result.send_enabled = !!(send && !send.disabled);
+        // 2026-11-22 快语「发送 Enter」按钮在编辑器为空时 disabled（禁止发空消息），
+        // 发送前读快照时编辑器必然为空 -> send_enabled=False。而 host 侧
+        // normalize_snapshot 的 replyable 要求 send_enabled is True，导致
+        // build_send_script 判 EXPECTED_SNAPSHOT_OR_TEXT_INVALID、发送恒被拒
+        // （实测 send_receipt_not_sent status=BLOCKED）。send_enabled 只应表示
+        // 「发送控件存在」，disabled 是空编辑器的正常态，不纳入。
+        result.send_enabled = !!send;
         return {editor: editor, button: send};
     }
 
@@ -231,9 +241,24 @@ function (cfg, mode, expected, text) {
         // 进 identity（与 pdd snapshot 的 window 全局来源对应）。
         try {
             var ksIdentity = window.__vutide_ks_identity__;
-            if (ksIdentity && ksIdentity.shopId) {
+            var ksOk = !!(ksIdentity && ksIdentity.shopId && ksIdentity.userId);
+            result.account_identity_verified = ksOk;
+            result.account_diagnostics = ksOk ? [] : ["ACCOUNT_READ_FAILED"];
+            result.account_state = {login_expired: !ksOk, network_error: false};
+            if (ksOk) {
                 result.identity.shop_id = String(ksIdentity.shopId);
-                result.identity.operator_id = String(ksIdentity.userId || "");
+                result.identity.operator_id = String(ksIdentity.userId);
+                // 2026-11-19 source kind 必须是 _identity_source 白名单 kind
+                // （window_descriptor），并给 customer/conversation 补 dom_attribute
+                // 来源（此前为裸字符串/缺失 → IDENTITY_UNVERIFIED）。
+                result.identity_sources.shop_id = {kind: "window_descriptor",
+                    path: ["__vutide_ks_identity__", "shopId"],
+                    global_key: "__vutide_ks_identity__",
+                    evidence: "cached kuaishou login user info shopId"};
+                result.identity_sources.operator_id = {kind: "window_descriptor",
+                    path: ["__vutide_ks_identity__", "userId"],
+                    global_key: "__vutide_ks_identity__",
+                    evidence: "cached kuaishou login user info userId"};
             }
         } catch (err) {}
         // 会话卡列表上的买家（用于校验打开的会话与列表一致）。
@@ -245,9 +270,23 @@ function (cfg, mode, expected, text) {
             if (uid && uid === openedCustomer) { matched = cards[i]; break; }
         }
         if (matched) {
-            result.identity_sources.customer_id = "session_card_avatar";
+            result.identity_sources.customer_id = {kind: "dom_attribute",
+                selector: "[class*=SessionBaseCard][class*=Static] img",
+                attribute: "src",
+                evidence: "session card avatar uid"};
+            result.identity_sources.conversation_id = {kind: "dom_attribute",
+                selector: "[class*=SessionBaseCard][class*=Static] img",
+                attribute: "src",
+                evidence: "session card avatar uid"};
         } else {
-            result.identity_sources.customer_id = "message_root_id";
+            result.identity_sources.customer_id = {kind: "dom_attribute",
+                selector: "[class*=lrWrapper]",
+                attribute: "id",
+                evidence: "message root composite id"};
+            result.identity_sources.conversation_id = {kind: "dom_attribute",
+                selector: "[class*=lrWrapper]",
+                attribute: "id",
+                evidence: "message root composite id"};
         }
 
         // 短上下文（最多 12 条）供回复模型使用。
@@ -264,9 +303,15 @@ function (cfg, mode, expected, text) {
                 && result.latest_message.direction === "outbound");
         }
 
+        var allIds = result.messages.map(function (m) { return m.message_id; });
         result.baseline = {
             document_epoch: String(performance.timeOrigin),
-            message_ids: result.messages.map(function (m) { return m.message_id; }),
+            message_ids: allIds,
+            // 2026-11-19 与微信店同款修复：nonreplaying_registration_cut 需要
+            // model tail（model_message_ids/model_count/tail_server_id）。
+            model_message_ids: allIds,
+            model_count: allIds.length,
+            tail_server_id: allIds.length ? allIds[allIds.length - 1] : "",
             latest_message_id: result.latest_message ? result.latest_message.message_id : "",
             latest_inbound_id: result.latest_inbound ? result.latest_inbound.message_id : "",
             latest_inbound_text: result.latest_inbound ? result.latest_inbound.text : "",
@@ -282,16 +327,29 @@ function (cfg, mode, expected, text) {
     function doSend(expected, text) {
         var result = baseResult();
         result.sent = false;
+        // 2026-11-19 send 契约：host 侧 normalize_send_result 只认
+        // submitted(bool)，不认 sent（同微信店问题）。
+        result.status = "BLOCKED";
+        result.submitted = false;
+        result.confirmed = false;
         if (!routeOk()) {
             problem(result, "ROUTE_MISMATCH");
             return result;
         }
+        // 2026-11-19 lease 契约对齐（与微信店同款修复）：dispatch_lease 只含
+        // {nonce, issued_ms, expires_ms}；上下文守卫字段来自 expected.baseline。
         var lease = expected && expected.dispatch_lease;
-        if (!lease || !lease.document_epoch) {
+        var leaseCurrent = !!lease && /^[0-9a-f]{32}$/.test(lease.nonce || "")
+            && Number.isSafeInteger(lease.issued_ms) && Number.isSafeInteger(lease.expires_ms)
+            && lease.expires_ms > lease.issued_ms && lease.expires_ms - lease.issued_ms <= 5000
+            && Date.now() >= lease.issued_ms && Date.now() < lease.expires_ms;
+        if (!leaseCurrent) {
             problem(result, "LEASE_MISSING");
             return result;
         }
-        if (String(performance.timeOrigin) !== String(lease.document_epoch)) {
+        var baseline = (expected && expected.baseline) || {};
+        var epoch = baseline.document_epoch || "";
+        if (!epoch || String(performance.timeOrigin) !== String(epoch)) {
             problem(result, "DOCUMENT_REPLACED");
             return result;
         }
@@ -301,16 +359,17 @@ function (cfg, mode, expected, text) {
             return result;
         }
         // 上下文守卫：预期消息仍在 DOM 且顺序未变（无新消息插入）。
-        var baselineIds = (expected && expected.baseline && expected.baseline.message_ids) || [];
+        var baselineIds = baseline.message_ids || [];
         var currentIds = result.messages.map(function (m) { return m.message_id; });
         if (baselineIds.length && baselineIds.join("|") !== currentIds.slice(0, baselineIds.length).join("|")) {
             problem(result, "BASELINE_DRIFTED");
             return result;
         }
-        if (lease.expected_last_message_id
+        var expectedLast = baseline.latest_message_id;
+        if (expectedLast
                 && result.latest_message
-                && result.latest_message.message_id !== lease.expected_last_message_id
-                && baselineIds.indexOf(lease.expected_last_message_id) >= 0) {
+                && result.latest_message.message_id !== expectedLast
+                && baselineIds.indexOf(expectedLast) >= 0) {
             problem(result, "LATEST_CHANGED");
             return result;
         }
@@ -355,6 +414,10 @@ function (cfg, mode, expected, text) {
         var clickTarget = editorBox.button;
         clickTarget.click();
         result.sent = true;
+        // 提交边界：click 已派发即视为已提交，进入 confirm 核验。
+        result.status = "SENT_UNVERIFIED";
+        result.submitted = true;
+        result.confirmed = false;
         result.sent_text = body;
         var verifyDelay = 0;
         result.composer_after_click = (editor.textContent || "").replace(/\u200b/g, "").trim();
