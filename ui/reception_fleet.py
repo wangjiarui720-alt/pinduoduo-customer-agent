@@ -1669,6 +1669,27 @@ class ReceptionFleetCoordinator(QObject):
                 # chance to settle first; it stays blocked while the backend still
                 # reports an unsettled stop or an unsettled dispatch.
                 self._settle_pending_stop(sid)
+            elif self._blocked.get(sid) in {"SOURCE_OR_PAGE_NOT_READY",
+                                            "SCOPE_OR_CONTROLLER_CHANGED",
+                                            "AUTH_OR_SOURCE_FAILED"}:
+                # 2026-11-21 快手/视频号「切换会话即停」根因修复：快语是 SPA，
+                # 打开/切换买家会话会让页面 scope 变化，runtime 随之 pause，
+                # _inspect 返回 SOURCE_OR_PAGE_NOT_READY 并写进 _blocked；而下方
+                # 自愈门对 _blocked 一律 continue，于是店永久 PAUSED，只有重启
+                # 才恢复（实测快手一打开会话即触发，买家消息被静默丢弃）。
+                # 对「仍开启自动回复、且非显式暂停、且未在删除中」的店，这类
+                # 瞬时故障块不应持久：清块并强制重准入（prepare 会重新 attach
+                # 源），30 秒冷却防止与 SPA 反复切页打架。
+                record = self.host.registry.get(sid) or {}
+                if (sid not in self._explicit_pause
+                        and record.get("auto_reply_enabled") is True
+                        and sid not in getattr(self.host, "_deleting_sessions", ())):
+                    if self.clock() >= self._restore_at.get(sid, 0.0):
+                        self._blocked.pop(sid, None)
+                        self._ever_enabled.add(sid)
+                        self._restore_at[sid] = self.clock() + 30.0
+                        self._pending[sid] = self.clock()
+                continue
             elif self._blocked.get(sid) == "STORE_DELIVERY_UNVERIFIED":
                 # The durable guard row only settles while an admission re-runs
                 # the guard check — and a blocked store never gets one, so an
