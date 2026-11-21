@@ -281,6 +281,23 @@ class XiaohongshuFleetAdapter(PinduoduoFleetAdapter):
     # 否则 _pending 会让 start() 永久跳过（见 start() 内同名判断）。
     requires_preflight_first = True
 
+    def _gate_log(self, sid, gate):
+        """inspect 提前返回时记录是哪一项守卫拦下的（5s 节流，便于现场排障）。"""
+        try:
+            import time
+            now = time.time()
+            if now - getattr(self, "_gate_ts", 0) < 5.0:
+                return
+            self._gate_ts = now
+            from utils.logger_loguru import get_logger
+            get_logger(__name__).warning(
+                "[fleet] xhs_inspect_gate sid={} gate={} endpoint={} browsers_has={}",
+                sid[:12], gate,
+                type(self.host.browsers.get(sid)).__name__,
+                sid in self.host.browsers)
+        except Exception:
+            pass
+
     def prepare(self, sid):
         record = self.host.registry.get(sid) or {}
         if record.get("platform") != "xiaohongshu":
@@ -315,6 +332,10 @@ class XiaohongshuFleetAdapter(PinduoduoFleetAdapter):
         if (host._disposed or record.get("platform") != "xiaohongshu"
                 or endpoint is None or host.store_runtime is None
                 or not isinstance(getattr(endpoint, "port", None), int)):
+            self._gate_log(sid, "disposed" if host._disposed else
+                           "platform" if record.get("platform") != "xiaohongshu" else
+                           "no_endpoint" if endpoint is None else
+                           "no_runtime" if host.store_runtime is None else "bad_port")
             return result
         try:
             capability = host.auto_controller.capability(sid)
@@ -400,6 +421,9 @@ class ReceptionFleetCoordinator(QObject):
         if callable(bind_guard):
             bind_guard(self._pdd_enable_guard)
         self._preflights, self._preflight_states, self._preflight_prepared = {}, {}, set()
+        # 预检任务被意外 pop、但状态仍停在 CHECKING 时用于有界自愈（每店最多
+        # 3 次），避免 publish 永远停在 CHECKING 且无人收尾。
+        self._preflight_rebuilds = {}
         # 2026-11-14 P4 新鲜度闸门：CHECKED 预检结果带时间戳，超过 300 秒的
         # PASS 作废——start() 不得拿着过期预检跳过 adapter.prepare 复核。
         self._preflight_checked_at = {}
@@ -1711,9 +1735,57 @@ class ReceptionFleetCoordinator(QObject):
             self._pending_tokens[sid] = object()
             self._restore_at[sid] = self.clock() + 30.0
 
+    def _rebuild_orphan_preflights(self):
+        """自愈：预检状态停在 CHECKING 但任务已不存在时重建任务。
+
+        实测（小红书托管通道）会出现 `_preflights` 被 pop、而
+        `_preflight_states[sid]["phase"]` 仍为 CHECKING 的状态：此时
+        `_tick_preflights` 没有任务可跑，publish 永远停在 CHECKING，
+        再没有任何路径去收尾（日志表现为 preflight 一直是 CHECKING，
+        但源侧 runjs 已连续返回 READY）。这里按「仍启用自动回复的会话」
+        补建任务，每店最多 3 次，避免变成重试风暴。
+        """
+        try:
+            for sid, state in list(self._preflight_states.items()):
+                if sid in self._preflights:
+                    continue
+                if not isinstance(state, dict) or state.get("phase") != "CHECKING":
+                    continue
+                record = self.host.registry.get(sid) or {}
+                skip = None
+                if record.get("auto_reply_enabled") is not True:
+                    skip = "not_enabled"
+                elif sid in getattr(self.host, "_deleting_sessions", ()):
+                    skip = "deleting"
+                elif sid in self._blocked:
+                    skip = "blocked"
+                elif sid in self._explicit_pause:
+                    skip = "paused"
+                elif self._preflight_rebuilds.get(sid, 0) >= 3:
+                    skip = "attempts_exhausted"
+                if skip is not None:
+                    # 只在该会话第一次被跳过时记一条，避免刷屏；这条日志是
+                    # 判断「预检为何永远停在 CHECKING」的唯一直接线索。
+                    key = (sid, skip)
+                    if key not in getattr(self, "_preflight_skip_logged", set()):
+                        self._preflight_skip_logged = getattr(self, "_preflight_skip_logged", set()) | {key}
+                        try:
+                            from utils.logger_loguru import get_logger
+                            get_logger(__name__).info(
+                                "[fleet] preflight_rebuild_skip sid={} reason={} attempts={}",
+                                sid[:12], skip, self._preflight_rebuilds.get(sid, 0))
+                        except Exception:
+                            pass
+                    continue
+                self._preflight_rebuilds[sid] = self._preflight_rebuilds.get(sid, 0) + 1
+                self._preflights[sid] = {"started": self.clock(), "prepared": False}
+        except Exception:
+            pass
+
     def _tick_preflights(self):
         # This path deliberately contains no preference write, enable or sender
         # call. A failed/expired monitor stays read-only until pause/dispose.
+        self._rebuild_orphan_preflights()
         for sid, task in tuple(self._preflights.items()):
             if self._preflights.get(sid) is not task:
                 continue
