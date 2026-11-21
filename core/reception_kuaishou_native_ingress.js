@@ -373,9 +373,8 @@
 
     if (action === "start") {
         var existing = state();
-        if (existing && owned(existing) && existing.observer && !existing.disconnected) {
-            // 同 token 重复 start：复用现有订阅。
-        } else {
+        var reused = !!(existing && owned(existing) && existing.observer && !existing.disconnected);
+        if (!reused) {
             if (existing && existing.observer) {
                 try { existing.observer.disconnect(); } catch (err) {}
                 try { delete w[BRAND]; } catch (err) {}
@@ -395,6 +394,22 @@
                                       cleanup_reason: "not_started"});
         }
         w[BRAND] = existing;
+        var startDetail = {
+            account_verified: true, source_verified: true, document_matches: true,
+            active: true, subscription_installed: true, handle_verified: true,
+            start_acknowledged: true, loaded_id_exclusion_verified: true,
+            loaded_id_count: 0, registration_cut: 0,
+            last_sequence: existing.seq, pending_count: existing.pending.length,
+            cleanup_reason: "none"
+        };
+        if (reused) {
+            // 2026-11-22 复用现有订阅：保留 emitted/pending（不再清空、不再
+            // 重跑 baseline）。此前每次 start 都 pending=[] + scan(baseline)，
+            // 复用场景 emitted 已登记导致 lastInboundMsg=null -> baseline 的
+            // 积压 emit 被清空丢失，poll 永远 events=[]。
+            existing.disconnected = false;
+            return result("STARTED", startDetail);
+        }
         existing.observer = installObserver(existing);
         if (!existing.observer) {
             try { delete w[BRAND]; } catch (err) {}
@@ -404,16 +419,9 @@
         existing.disconnected = false;
         existing.pending = [];
         scan(existing, true); // baseline：登记存量，并 emit 未回复的最后一条买家消息
-        // 2026-11-22 积压未回复消息：baseline 的 emit 保留（不再 reset），
-        // 让 host 在下一次 poll 拿到这条事件并走 focus + 自动回复。
-        return result("STARTED", {
-            account_verified: true, source_verified: true, document_matches: true,
-            active: true, subscription_installed: true, handle_verified: true,
-            start_acknowledged: true, loaded_id_exclusion_verified: true,
-            loaded_id_count: 0, registration_cut: 0,
-            last_sequence: existing.seq, pending_count: existing.pending.length,
-            cleanup_reason: "none"
-        });
+        startDetail.last_sequence = existing.seq;
+        startDetail.pending_count = existing.pending.length;
+        return result("STARTED", startDetail);
     }
 
     if (action === "poll") {
