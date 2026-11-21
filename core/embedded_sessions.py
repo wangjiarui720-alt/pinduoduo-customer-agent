@@ -80,7 +80,11 @@ PLATFORMS = {
     },
     "weixin_store": {
         "name": "视频号",
-        "entry_url": "https://store.weixin.qq.com/shop",
+        # 2026-11-21 用户指定：固定打开**客服接待页**，而不是店铺后台首页。
+        # /shop 是后台整域（含 /shop/home 首页）；用户实测登录后想直达的就是
+        # /shop/kf 客服页（reception_routes 里 2026-11-18 的实测注记也是这条）。
+        # 注意 _CHAT_PREFIX 仍按 /shop 前缀宽匹配，避免子页变化把 fleet 卡死。
+        "entry_url": "https://store.weixin.qq.com/shop/kf",
         "login_url": "https://store.weixin.qq.com/",
     },
     "youzan": {

@@ -37,17 +37,22 @@ def _resolve_entry(session):
     写成模块级函数是为了兼容既有测试里的鸭子类型 session（SimpleNamespace）。
     """
     try:
+        custom = str((session or {}).get("custom_chat_url") or "")
         entry = str((session or {}).get("entry_url") or "")
+        platform = (session or {}).get("platform")
     except Exception:
         return ""
-    if entry:
-        return entry
+    # 优先级：用户记住的客服页 > 平台定义的接待页 > 会话里的历史值。
+    # 平台定义是「固定入口」的权威来源（视频号 /shop/kf、快手快语工作台），
+    # 会话里残留的旧值（后台首页、开店页）不得覆盖它。
+    if custom:
+        return custom
     try:
         from core.embedded_sessions import PLATFORMS
-        platform = (session or {}).get("platform")
-        return str((PLATFORMS.get(platform) or {}).get("entry_url") or "")
+        defined = str((PLATFORMS.get(platform) or {}).get("entry_url") or "")
     except Exception:
-        return ""
+        defined = ""
+    return defined or entry
 
 
 _PAGE_WIDTH_SCRIPT = """(()=>{try{const root=document.documentElement;
