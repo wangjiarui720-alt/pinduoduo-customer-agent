@@ -126,11 +126,12 @@
         return {raw: raw, kind: parts[0], left: parts[1], right: parts[2], seq: parts[3]};
     }
 
-    function isInbound(root, selfUserId) {
+    function isInbound(root, selfUserId, ids) {
         var cls = (root.className || "").toString();
-        if (/__isMine/.test(cls)) return false;
-        if (/__notMe/.test(cls)) return true;
-        var ids = parseRoot(root);
+        // 2026-11-21 快语改版实测：方向类从 __isMine/__notMe 变为 __isM/__not
+        // （CDP 抓 DOM：卖家 __isM、买家 __not）。用子串兼容新旧两种命名。
+        if (/__isM/.test(cls)) return false;
+        if (/__not/.test(cls)) return true;
         if (ids && selfUserId) {
             return ids.left === selfUserId || ids.right !== selfUserId;
         }
@@ -179,23 +180,40 @@
         var roots = [];
         var wrappers = document.querySelectorAll(MESSAGE_WRAPPER_SELECTOR);
         for (var w = 0; w < wrappers.length; w++) {
-            var candidate = wrappers[w];
-            for (var depth = 0; depth < 4 && candidate; depth++) {
-                if (ROOT_ID_RE.test(str(candidate.id).trim())) break;
-                candidate = candidate.parentElement;
+            var wrap = wrappers[w];
+            var rid = "";
+            // 1) lrWrapper 自身带 id（旧结构）
+            if (ROOT_ID_RE.test(str(wrap.id).trim())) rid = str(wrap.id).trim();
+            // 2) 向上（旧结构：id 在 lrWrapper 祖先）
+            if (!rid) {
+                var c = wrap.parentElement;
+                for (var d = 0; d < 6 && c; d++) {
+                    if (ROOT_ID_RE.test(str(c.id).trim())) { rid = str(c.id).trim(); break; }
+                    c = c.parentElement;
+                }
             }
-            if (candidate && str(candidate.id) && !seen[candidate.id]) {
-                seen[candidate.id] = true;
-                roots.push(candidate);
+            // 3) 向下（2026-11-21 新结构：id 在 lrWrapper 内部 msgBody）
+            if (!rid) {
+                var inner = wrap.querySelectorAll("[id]");
+                for (var k = 0; k < inner.length; k++) {
+                    if (ROOT_ID_RE.test(str(inner[k].id).trim())) {
+                        rid = str(inner[k].id).trim();
+                        break;
+                    }
+                }
             }
+            if (!rid || seen[rid]) continue;
+            seen[rid] = true;
+            roots.push({wrap: wrap, id: rid});
         }
         var added = 0;
         for (var i = 0; i < roots.length; i++) {
-            var ids = parseRoot(roots[i]);
+            var wrap = roots[i].wrap;
+            var ids = parseRoot({id: roots[i].id});
             if (!ids) continue;
             if (st.emitted[ids.raw]) continue;
-            var inbound = isInbound(roots[i], account.user_id);
-            var text = rootText(roots[i]);
+            var inbound = isInbound(wrap, account.user_id, ids);
+            var text = rootText(wrap);
             if (!inbound || !text) {
                 // outbound 消息与不可读消息只登记（不产生事件）。
                 st.emitted[ids.raw] = true;
