@@ -214,7 +214,10 @@
         var cards = unreadSessionCards();
         if (!cards.length) return 0;
         if (openSessionCard(cards[0])) {
-            diag(st, "auto_open_unread");
+            // 注意：不要把裸字符串写进 st.diagnostics——poll 回执会把
+            // diagnostics 原样交给 host，不在 _DIAGNOSTICS 白名单里的裸串会被
+            // 投影成 INGRESS_READ_FAILED（硬诊断）-> poll 被
+            // native_source_ownership_unverified 拒（2026-11-22 实测根因）。
             return 1;
         }
         return 0;
