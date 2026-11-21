@@ -651,7 +651,7 @@ class OwnedNativeStoreSource:
                         from utils.logger_loguru import get_logger
                         try:
                             owned_now = self._owned(sid)
-                            same = self._same(ctx.owned, owned_now) if ctx is not None else False
+                            same = self._scope_same(sid, ctx.owned, owned_now) if ctx is not None else False
                             # 决策值（与上面 if 条件同一函数），用来区分「判定为假」
                             # 与「判定为真但条件仍触发」（说明是别的子条件变化）。
                             scope_ok = (self._scope_same(sid, ctx.owned, owned_now)
@@ -1007,7 +1007,7 @@ class OwnedNativeStoreSource:
                 # to this stack frame until explicitly released.
                 try:
                     if action == "preflight":
-                        scope_valid = self._same(ctx.owned, self._owned(sid))
+                        scope_valid = self._scope_same(sid, ctx.owned, self._owned(sid))
                     elif action in ("start", "poll"):
                         scope_valid = self._valid(sid, ctx)
                     else:
@@ -1405,7 +1405,7 @@ class OwnedNativeStoreSource:
                         self._trace(sid, "PREFLIGHT_WAIT", " diagnostics=%s" % ",".join(waiting))
                     ctx.last_checked = self.clock()
                     return
-            if (self._disposed or not self._same(ctx.owned, self._owned(sid))
+            if (self._disposed or not self._scope_same(sid, ctx.owned, self._owned(sid))
                     or not all(data[k] is True for k in ("account_verified", "source_verified", "document_matches"))
                     or any(d not in _SOFT_DIAGNOSTICS for d in data["diagnostics"])):
                 raise ValueError("native_source_ownership_unverified")
@@ -1607,7 +1607,7 @@ class OwnedNativeStoreSource:
         # Read the same page, profile, account and epochs during shutdown; the
         # host's disposal/tombstone flags alone do not mean identity changed.
         try:
-            return (self._same(ctx.owned, self._owned(sid, inspect_closing=True))
+            return (self._scope_same(sid, ctx.owned, self._owned(sid, inspect_closing=True))
                     and ctx.run is not None and self._scope(sid, ctx) == ctx.run.scope)
         except Exception:
             return False
@@ -1876,7 +1876,10 @@ class OwnedNativeStoreSource:
                     self._contexts.pop(sid, None)
                 continue
             owned = self._owned(sid)
-            same_owned = self._same(ctx.owned, owned)
+            # 2026-11-22 快手切会话即停根因：这里原来用 _same（含 owned[6] URL
+            # 值比较），SPA 切会话改 URL 被判 same_owned=False -> retire
+            # SCOPE_CHANGED。改用 _scope_same（对 SPA 平台忽略 URL）。
+            same_owned = self._scope_same(sid, ctx.owned, owned)
             valid_run = (ctx.run is None) or self._valid(sid, ctx)
             if not same_owned or not valid_run:
                 # 2026-11-19 微信店 RUNNING→PAUSED 根因观测：非门控落日志，
@@ -1898,7 +1901,7 @@ class OwnedNativeStoreSource:
                 except Exception:
                     pass
                 detail = ""
-                if owned is not None and not self._same(ctx.owned, owned):
+                if owned is not None and not self._scope_same(sid, ctx.owned, owned):
                     detail = (" old_epoch=%s new_epoch=%s old_url=%s new_url=%s"
                               % (ctx.owned[3], owned[3], ctx.owned[6], owned[6]))
                     try:
