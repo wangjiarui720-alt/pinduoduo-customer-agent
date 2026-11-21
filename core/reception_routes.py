@@ -86,6 +86,15 @@ def chat_handoff_url(session, url, already_forwarded=False):
     if already_forwarded or reception_page_kind(session, url) != "merchant":
         return ""
     target = session.get("entry_url", "")
+    if not target:
+        # 实测：快手/微信小店等会话在注册表里 entry_url 为空（添加店铺时没有
+        # 写入入口地址），于是停在商家后台页后 chat_handoff_url 恒返回 ""，
+        # 永远不会有一次自动跳转到客服接待页——用户看到的就是「扫码登录后
+        # 停在店铺后台，没进入客服接待页」。
+        # _CHAT 里已有该平台的聊天页 (host, path)，用它合成跳转目标。
+        pair = _CHAT.get(session.get("platform"))
+        if pair:
+            target = "https://%s%s" % pair
     return target if reception_page_kind(session, target) == "chat_url" else ""
 
 
