@@ -411,7 +411,14 @@ function (cfg, mode, expected, text) {
             return result;
         }
         // 单次点击守卫：点击后立刻读回编辑器，确认清空（发送成功）。
+        // 2026-11-22 快语发送按钮是 React 受控组件，裸 click() 不触发发送
+        // （实测编辑器文本残留、消息不出）。需 mousedown+mouseup+click 组合
+        // 才能让 React 的合成事件链走完并真正提交（与 autoOpenUnread 点开会话
+        // 卡同款）。
         var clickTarget = editorBox.button;
+        var clickOpts = {bubbles: true, cancelable: true, view: window};
+        clickTarget.dispatchEvent(new MouseEvent("mousedown", clickOpts));
+        clickTarget.dispatchEvent(new MouseEvent("mouseup", clickOpts));
         clickTarget.click();
         result.sent = true;
         // 提交边界：click 已派发即视为已提交，进入 confirm 核验。
