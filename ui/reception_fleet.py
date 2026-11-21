@@ -1740,9 +1740,19 @@ class ReceptionFleetCoordinator(QObject):
                         continue
                     self._restore_at.pop(sid, None)
                 if reason:
-                    # 预检失败（页面未 ready 等）不终止自愈：_restore_at 保留
-                    # 过期值，下一轮扫描继续重试 _inspect，页面恢复后自然准入。
-                    continue
+                    if (reason in {"SOURCE_OR_PAGE_NOT_READY", "AUTH_OR_SOURCE_FAILED"}
+                            and record.get("auto_reply_enabled") is True):
+                        # 2026-11-21 快手「切换会话即停」：SPA 切页把源的
+                        # baseline/contract 打停，inspect 恒返回
+                        # SOURCE_OR_PAGE_NOT_READY。若这里 continue，就永远等
+                        # 不到 inspect 通过（源已停、无人重新 attach）——必须
+                        # 强制重准入，让 prepare 重新 attach 源；_restore_at
+                        # 冷却限频，避免与反复切页打架。
+                        self._restore_at[sid] = self.clock() + 30.0
+                    else:
+                        # 预检失败（页面未 ready 等）不终止自愈：_restore_at 保留
+                        # 过期值，下一轮扫描继续重试 _inspect，页面恢复后自然准入。
+                        continue
             except Exception:
                 continue
             # 重新准入必须从全新 intent 开始（2026-11-12 用户「自动回复老是掉线」
