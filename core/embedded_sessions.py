@@ -85,7 +85,11 @@ PLATFORMS = {
         # /shop/kf 客服页（reception_routes 里 2026-11-18 的实测注记也是这条）。
         # 注意 _CHAT_PREFIX 仍按 /shop 前缀宽匹配，避免子页变化把 fleet 卡死。
         "entry_url": "https://store.weixin.qq.com/shop/kf",
-        "login_url": "https://store.weixin.qq.com/",
+        # 2026-11-21 用户指定：扫码/登录入口也直接用客服接待页。
+        # 旧值 https://store.weixin.qq.com/ 是后台根域，登录后会停在后台首页，
+        # 还要用户自己点进客服——不是用户想要的「扫码自动进接待页」。
+        # 未登录访问 /shop/kf 时微信会自行跳登录，登录后回到该页。
+        "login_url": "https://store.weixin.qq.com/shop/kf",
     },
     "youzan": {
         "name": "有赞",

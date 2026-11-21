@@ -41,6 +41,10 @@ class ReceptionRouteTests(unittest.TestCase):
 
     def test_login_is_not_chat_or_success(self):
         for platform in PLATFORMS:
+            if platform == "weixin_store":
+                # 视频号例外（用户指定 2026-11-21）：扫码/登录入口就是客服接待页
+                # /shop/kf，未登录时微信自行跳登录并回到该页。
+                continue
             if platform == "kuaishou":
                 # 快手例外（用户指定）：登录页就是快语工作台本身，旧的
                 # login.kwaixiaodian.com 打开的是开店/注册页。未登录时服务端
@@ -104,6 +108,20 @@ class ReceptionRouteTests(unittest.TestCase):
             self.assertEqual(reception_page_kind(session, url), "merchant", url)
             self.assertEqual(chat_handoff_url(session, url),
                              "https://im.kwaixiaodian.com/pc", url)
+
+    def test_weixin_store_entry_and_login_pinned_to_kf(self):
+        """用户指定：视频号入口与扫码页都固定为客服接待页 /shop/kf。"""
+        session = self.session("weixin_store")
+        self.assertEqual(session["entry_url"],
+                         "https://store.weixin.qq.com/shop/kf")
+        self.assertEqual(session["login_url"],
+                         "https://store.weixin.qq.com/shop/kf")
+        self.assertEqual(
+            reception_page_kind(session, session["entry_url"]), "chat_url")
+        # 后台子页仍在同一聊天前缀内（宽匹配，避免子页变化卡死预检）。
+        self.assertEqual(
+            reception_page_kind(session, "https://store.weixin.qq.com/shop/home"),
+            "chat_url")
 
     def test_weixin_store_wide_route_and_kf_page_same_domain(self):
         """微信小店（2026-11-18 实测后回退）：/shop 宽匹配——路由拆分
