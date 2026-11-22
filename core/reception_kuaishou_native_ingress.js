@@ -170,9 +170,16 @@
             return (typeof n === "number" && isFinite(n) && n >= 0) ? n : 0;
         } catch (err) { return 0; }
     }
+    function persistLastEmitted(id) {
+        try { sessionStorage.setItem(BRAND + "_lastEmitted", String(id)); } catch (err) {}
+    }
+    function restoreLastEmitted() {
+        try { return sessionStorage.getItem(BRAND + "_lastEmitted") || ""; } catch (err) { return ""; }
+    }
     function createState(token) {
         return {token: token, epoch: epoch(), observer: null, disconnected: false,
-                seq: restoreSeq(), pending: [], emitted: {}, diagnostics: []};
+                seq: restoreSeq(), pending: [], emitted: {},
+                lastEmitted: restoreLastEmitted(), diagnostics: []};
     }
     function state() { try { return w[BRAND] || null; } catch (err) { return null; } }
     function owned(st) { return st && st.token === cfg.ownerToken; }
@@ -332,14 +339,20 @@
                 seq: st.seq
             });
         }
-        // 2026-11-22 积压未回复消息：baseline 阶段若「会话最后一条」就是买家
-        // 消息（说明客服尚未回复），也 emit 它，让 host 走 focus + 自动回复，
-        // 而不是只登记进 emitted（否则启动时的历史未回复消息永远无人处理）。
-        if (baselineOnly && lastInboundMsg && roots.length) {
+        // 2026-11-22 积压未回复消息：会话「最后一条」是买家消息（客服尚未回复）
+        // 就 emit，让 host 走 focus + 自动回复。不限于 baseline——快语改版后
+        // start 时默认「我的当前接待」0 会话（会话在「全部会话」标签下），
+        // autoOpenUnread 异步点开会话，baseline 那次 scan roots=[]；会话点开后
+        // MutationObserver 触发非 baseline scan 才读到消息，故 emit 判断要
+        // 覆盖所有 scan。用 st.lastEmitted 去重（持久化，防页面刷新重复 emit）。
+        if (lastInboundMsg && roots.length) {
             var lastRoot = roots[roots.length - 1];
             var lastIds = parseRoot({id: lastRoot.id});
             if (lastIds && lastIds.raw === lastInboundMsg.message_id
-                    && isInbound(lastRoot.wrap, account.user_id, lastIds)) {
+                    && isInbound(lastRoot.wrap, account.user_id, lastIds)
+                    && st.lastEmitted !== lastInboundMsg.message_id) {
+                st.lastEmitted = lastInboundMsg.message_id;
+                persistLastEmitted(st.lastEmitted);
                 st.seq += 1;
                 added += 1;
                 if (st.pending.length >= MAX_PENDING) { st.pending.shift(); }
