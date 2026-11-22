@@ -201,8 +201,12 @@ class OwnedStoreFocusAdapter(QObject):
                 or browser.session.get("platform") != scope.platform):
             raise ValueError("focus_binding_unverified")
         page, profile = browser.view.page(), browser.profile
+        # 2026-11-22 快语是 hash 路由 SPA：点开会话后 URL 从 /pc 变 /pc#ud=<buyer>，
+        # 严格字符串比较会判 focus_held_page_unverified。URL 比较忽略 hash 段。
         if (page is None or profile is None or page.profile() is not profile
-                or browser.view.url().toString() != scope.page_url or not profile.persistentStoragePath()
+                or (browser.view.url().toString() or "").split("#")[0]
+                    != (scope.page_url or "").split("#")[0]
+                or not profile.persistentStoragePath()
                 or Path(profile.persistentStoragePath()).resolve() != Path(record["profile_dir"]).resolve()):
             raise ValueError("focus_held_page_unverified")
         selected, _ = validate_profile(self.controller._profile(record))
@@ -340,7 +344,7 @@ class OwnedStoreFocusAdapter(QObject):
                 view = browser.view
                 valid = (current_local_state() and self.host._host_lock.isLocked() is True
                     and view.page() is page and page.profile() is profile
-                    and view.url().toString() == scope.page_url
+                    and (view.url().toString() or "").split("#")[0] == (scope.page_url or "").split("#")[0]
                     and browser.view is view and current_local_state())
                 if not valid:
                     reason = "LOCAL_REVOKED"
