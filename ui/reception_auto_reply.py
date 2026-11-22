@@ -645,6 +645,13 @@ class NativeAutoReplyController(QObject):
         self._sdk_unsettled = {}
         self._sdk_reload_at = {}
         self._workers = {}
+        # 2026-11-22 通用补偿：{sid: remaining_retries}。core.observe 在
+        # shop_worker_busy 时于 ledger claim 之前就返回 SKIPPED（消息未登记、
+        # 未创建 job），而各平台 reader 对已 emit 的消息不重发 → 该消息永久
+        # 丢失（实测抖音 15:55 msg_id=1882544242519123 连续 3 次 busy 后
+        # dy_poll events=0 持续数小时，会话 3 小时未回复）。此处在 busy 时
+        # 记待补偿，worker 结束后重新驱动 _pump 读最新页面快照再观测。
+        self._busy_retry = {}
         self._cursor = 0
         self._receipt_recovery = None
         # Explicit injection only: production stays on its existing path until
@@ -1471,6 +1478,9 @@ class NativeAutoReplyController(QObject):
                         "平台身份、消息或页面适配尚未核验：只显示诊断，不生成或发送")
                 self._status(sid, "DIAGNOSTIC", text)
             elif job is not None:
+                # 补偿成功：busy 期间被跳过的消息已取得 job，停止复查链。
+                if self._busy_retry.pop(sid, None):
+                    self._trace("busy_retry_drained", sid=sid, msg_id=snapshot.message_id)
                 self._start_worker(sid, job)
             else:
                 outcome = self.core.last_outcomes.get(sid)
@@ -1484,6 +1494,18 @@ class NativeAutoReplyController(QObject):
                         getattr(outcome, "status", None), getattr(outcome, "reason", None))
                 except Exception:
                     pass
+                # 2026-11-22 busy 补偿：core 在 ledger claim 之前就 SKIPPED，
+                # 消息未登记且各平台 reader 不重发 → 启动定时复查链，待
+                # worker/发送释放后重新读页面快照处理该消息。非 busy 的
+                # SKIPPED 表示消息已处理或本就不该处理，清除待补偿。
+                if getattr(outcome, "reason", None) == "shop_worker_busy":
+                    if sid not in self._busy_retry:
+                        self._busy_retry[sid] = 12
+                        QTimer.singleShot(1500, lambda: self._drain_busy_retry(sid))
+                    self._trace("busy_deferred", sid=sid, msg_id=snapshot.message_id,
+                                remaining=self._busy_retry[sid])
+                else:
+                    self._busy_retry.pop(sid, None)
                 if outcome:
                     latest = data.get("latest_message") or {}
                     followup_outbound = (snapshot.identity_verified is True
@@ -1577,6 +1599,30 @@ class NativeAutoReplyController(QObject):
         self.draft_ready.emit(sid, prepared.job.snapshot.source_text, prepared.candidate_text, draft_note)
         self._prepared[sid] = prepared
         self._pump(sid)
+
+    def _drain_busy_retry(self, sid):
+        """shop_worker_busy 补偿链（通用，覆盖所有平台）。
+
+        每 1.5s 复查一次：worker/发送/确认都释放后，用 _pump 重新读当前
+        页面最新快照并观测（不重放旧 snapshot，避免回复过时消息）。job 成功
+        创建时 _receive 会清除标记、链自然终止；12 次（约 18s）仍未释放则
+        放弃并留痕，绝不无限循环。
+        """
+        if self._disposed or sid not in self._busy_retry:
+            return
+        remaining = self._busy_retry.get(sid, 0)
+        if remaining <= 0:
+            self._busy_retry.pop(sid, None)
+            self._trace("busy_retry_exhausted", sid=sid)
+            return
+        self._busy_retry[sid] = remaining - 1
+        if sid in self._armed and sid not in self._pending and sid not in self._workers:
+            self._trace("busy_retry_pump", sid=sid, remaining=self._busy_retry[sid])
+            try:
+                self._pump(sid)
+            except Exception:
+                pass
+        QTimer.singleShot(1500, lambda: self._drain_busy_retry(sid))
 
     def _worker_finished(self, sid, worker):
         if self._workers.get(sid) is worker:
