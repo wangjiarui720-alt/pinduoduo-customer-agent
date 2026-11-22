@@ -423,7 +423,18 @@ def launch(root: Path, *, extra_flags: Iterable[str] = (), wait: float = 0.0) ->
 # --------------------------------------------------------------------------
 # 桥发送（qn-client-send 按路径引用，不复制进仓库）
 # --------------------------------------------------------------------------
+# 2026-11-23 依据 docs/parity/ONEDESK_QN_CLIENT_SEND_INTEL_20261120.md 修正：
+# 真实 CLI 协议是 ``<command> <pid> <identity> <threadId> [version]`` +
+# stdin payload 字节流（v2=0x10c2=4290B），而非任意 --buyer/--text 参数。
+# payload 由 OneDesk 混淆主程序（OneDesk AI.dll，ConfuserEx）构造，其序列化
+# 格式与 identity 哈希算法（sub_140015410）尚未逆向；在两者落地前这里
+# **fail-closed**：绝不以未验证的方式调用桥，也绝不谎报发送成功。
 BRIDGE_ENV = "VUTIDE_QIANNIU_SEND_BRIDGE"
+
+PAYLOAD_LENGTH_V2 = 0x10C2  # 4290B（--send-v2 / --prepare-v2）
+PAYLOAD_LENGTH_V1 = 0x10A1  # 4257B（--send / --prepare）
+SUPPORTED_COMMANDS = frozenset({
+    "--send", "--send-v2", "--prepare", "--prepare-v2", "--state", "--inspect-v2"})
 
 
 def bridge_path(explicit: str | os.PathLike | None = None) -> Path | None:
@@ -446,12 +457,38 @@ def bridge_path(explicit: str | os.PathLike | None = None) -> Path | None:
     return None
 
 
+def find_bridge_target() -> dict[str, Any]:
+    """自研进程枚举（intel §5：OneDesk 侧枚举逻辑需自行实现）。
+
+    返回 ``{"pid", "thread_id", "identity", "missing": [...]}``：
+    pid/thread_id 可由窗口枚举得到；identity 是桥内 sub_140015410(进程句柄)
+    的哈希值，算法未逆向——恒为 None，导致发送 fail-closed。
+    """
+    missing: list[str] = []
+    pids = [pid for pid in running_pids()
+            if find_window(windows_for([pid]), RECEPTION_TITLE_HINTS)]
+    if not pids:
+        missing.append("QIANNIU_RECEPTION_WINDOW")
+        return {"pid": None, "thread_id": None, "identity": None, "missing": missing}
+    pid = pids[0]
+    window = find_window(windows_for([pid]), RECEPTION_TITLE_HINTS)
+    import ctypes.wintypes as wt
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    thread_id = int(user32.GetWindowThreadProcessId(window.hwnd, None))
+    if thread_id <= 0:
+        missing.append("QIANNIU_UI_THREAD_UNRESOLVED")
+    missing.append("QIANNIU_IDENTITY_ALGORITHM_UNREVERSED")
+    return {"pid": pid, "thread_id": thread_id, "identity": None, "missing": missing}
+
+
 def send_via_bridge(buyer: str, text: str, *, exe: str | os.PathLike | None = None,
                     timeout: float = 20.0) -> dict[str, Any]:
-    """通过桥发送一条消息。
+    """通过桥发送一条消息（真实 CLI 协议，fail-closed）。
 
-    返回 ``verified`` 只有一种情况为真：桥进程 0 退出且 stdout 回执里 ok=true。
-    其余一律如实失败——发送未经确认就报成功，比报错更危险。
+    返回 ``verified`` 只有一种情况为真：桥进程 0 退出且 stdout 回执 ok=true。
+    identity/payload 算法未逆向，因此当前实现恒以
+    ``QIANNIU_PAYLOAD_UNAVAILABLE`` 拒发——发送未经确认就报成功，比报错更危险。
+    解除条件：逆向 payload 序列化格式与 identity 算法，并经千牛真机验证。
     """
     if not isinstance(buyer, str) or not buyer.strip():
         return {"sent": False, "reason": "BUYER_UNVERIFIED"}
@@ -460,26 +497,13 @@ def send_via_bridge(buyer: str, text: str, *, exe: str | os.PathLike | None = No
     path = bridge_path(exe)
     if path is None:
         return {"sent": False, "reason": "QIANNIU_BRIDGE_MISSING"}
-    try:
-        completed = subprocess.run(
-            [str(path), "--buyer", buyer, "--text", text],
-            capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return {"sent": False, "reason": "QIANNIU_BRIDGE_TIMEOUT"}
-    except Exception as error:
-        return {"sent": False, "reason": "QIANNIU_BRIDGE_FAILED:%s" % type(error).__name__}
-
-    receipt: dict[str, Any] = {}
-    if completed.stdout.strip():
-        try:
-            receipt = json.loads(completed.stdout.strip().splitlines()[-1])
-        except Exception:
-            receipt = {}
-    ok = completed.returncode == 0 and receipt.get("ok") is True
-    return {
-        "sent": ok,
-        "verified": ok,
-        "reason": "OK" if ok else "QIANNIU_BRIDGE_UNVERIFIED",
-        "returncode": completed.returncode,
-        "receipt": receipt,
-    }
+    target = find_bridge_target()
+    if target["pid"] is None or not target["thread_id"]:
+        return {"sent": False, "reason": "QIANNIU_TARGET_UNRESOLVED",
+                "target": target}
+    # payload 构造器未实现（OneDesk AI.dll 混淆未逆向），fail-closed。
+    return {"sent": False, "verified": False,
+            "reason": "QIANNIU_PAYLOAD_UNAVAILABLE",
+            "target": {"pid": target["pid"], "thread_id": target["thread_id"],
+                       "identity": target["identity"],
+                       "missing": target["missing"]}}

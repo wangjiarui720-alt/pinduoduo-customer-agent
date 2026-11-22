@@ -81,5 +81,11 @@ argv[2] 用于 `OpenProcess`、argv[4] 传入核心发送函数 `sub_140001710`�
 |---|---|---|
 | qn-client-send 调用协议 | 已逆向记录（CLI + 防注入链 + 共享内存结构） | 完成 |
 | 二进制复制进仓库 | 不复制，路径引用 + 指纹/版本锁 | 关闭 |
-| 桌面千牛客户端发送 | 未来支持时参考本协议，需自研进程枚举 + 实机验证 | 挂起 |
+| 调用方定位（2026-11-23 补） | OneDesk 主程序为 .NET（`OneDesk AI.dll` 42MB，ConfuserEx 混淆）；DLL 内证实含 `qn-client-send.exe/.dll`、`identityCreationRetries` 等字符串（UTF-8），payload 构造与 identity（sub_140015410）算法在混淆体内，未逆向 | 挂起（深逆向） |
+| 桥发送实现（2026-11-23） | `core/reception_qianniu_host.py`：按真实 CLI 协议重写（`--send-v2 <pid> <identity> <threadId> [version]` + stdin 4290B payload），自研进程枚举 `find_bridge_target()`（pid/线程 id 已通，identity 恒 None）；payload 未逆向前 **fail-closed**（`QIANNIU_PAYLOAD_UNAVAILABLE`，绝不谎报成功），测试 20 项锁定 | 完成（fail-closed 形态） |
+| 网页版千牛 profile（2026-11-23） | `reception_dom.DEFAULT_PROFILES["taobao"/"tmall"]` 只读识别条目（同小红书口径）：聊天页=客户端内嵌 H5 market.m.taobao.com/app/crs-qn/Intelligent-customer-service/index.html；无网页登录档案未做 DOM 测量，不声明发送选择器 | 完成（待真机测量升级） |
 | 网页版千牛（现有 `reception_qianniu.py`） | 与本次链路无关，保持不变 | 关闭 |
+
+**解除 fail-closed 的两个前置**（缺一不发）：
+1. 逆向 `OneDesk AI.dll`（ILSpy + 反混淆）中 payload 4290B 序列化格式与 `sub_140015410` identity 哈希；
+2. 千牛 9.52.00N 真机端到端验证（桥 0 退出 + 回执 ok=true 才算成功）。

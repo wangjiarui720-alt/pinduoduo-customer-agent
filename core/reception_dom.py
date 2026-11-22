@@ -96,7 +96,20 @@ DEFAULT_PROFILES = {
         "reader": "xhs_cdp_dispatch_v1", "send_protocol": "cdp_script_v1",
         "revision": "xiaohongshu-cdp-20261121-v1-read-only",
         "evidence": "CDP-managed Electron client (千帆客服工作台 v1.2.6, Chrome/128): workspace walle.xiaohongshu.com/cstools/seller/dashboard measured live; session items .chat-item[data-key]; messages .message-bubble-carrier[id^=jarvis-msg-] with data-self/data-sender-type direction; composer textarea#jarvis-reply-textarea and 发送 button. No QtWebEngine page exists (SPA depends on Electron preload), so no DOM selector contract is claimed; reading uses core/reception_xiaohongshu_native_ingress.js over CDP. Read-only until a snapshot/send script is wired and verified."},
+    # 2026-11-23 淘宝/天猫（千牛）：聊天工作台是千牛客户端内嵌 H5
+    # market.m.taobao.com/app/crs-qn/Intelligent-customer-service/index.html
+    # （客户端日志实测）；网页版可在本应用浏览器打开，但当前无登录档案，
+    # 未做实机 DOM 测量，故只声明只读识别（同小红书 fail-closed 口径）。
+    # 桌面桥路线（qn-client-send，docs/parity/ONEDESK_QN_CLIENT_SEND_INTEL_20261120.md）：
+    # CLI 协议已逆向，payload 序列化与 identity 算法（OneDesk AI.dll 混淆）
+    # 未逆向，发送 fail-closed（core/reception_qianniu_host.py）。
+    "taobao": {"verified": True, "read_only": True, "allow_send": False,
+        "reader": "qianniu_imsdk_probe_v1", "send_protocol": "pending_measurement",
+        "revision": "qianniu-web-20261123-v1-read-only",
+        "evidence": "Chat page URL measured from AliWorkbench 9.52.00N client logs; core/reception_qianniu.py imsdk.invoke read-only probe validated the web page loads; no live DOM contract (no logged-in web session at audit time), so no send selectors claimed. Desktop bridge path documented but fail-closed pending payload/identity RE."},
 }
+DEFAULT_PROFILES["tmall"] = dict(DEFAULT_PROFILES["taobao"], revision="qianniu-web-20261123-v1-read-only-tmall")
+
 _SOURCE = Path(__file__).with_suffix(".js")
 
 # Embedded Pinduoduo merchant page identity probe. The live merchant/operator

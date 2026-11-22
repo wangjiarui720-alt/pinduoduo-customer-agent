@@ -121,6 +121,8 @@ class ReadTests(unittest.TestCase):
 
 
 class BridgeTests(unittest.TestCase):
+    """桥发送走逆向真实 CLI 协议，payload/identity 未逆向前必须 fail-closed。"""
+
     def test_send_rejects_empty_buyer(self):
         self.assertEqual(host.send_via_bridge("", "hi")["reason"], "BUYER_UNVERIFIED")
 
@@ -133,37 +135,46 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(result["sent"])
         self.assertEqual(result["reason"], "QIANNIU_BRIDGE_MISSING")
 
-    def test_send_requires_receipt_ok(self):
-        completed = mock.Mock(returncode=0, stdout='{"ok": true}', stderr="")
+    def test_send_without_target_process_fails_closed(self):
+        """无千牛接待窗口：枚举失败即拒发，不碰桥进程。"""
         with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
-                mock.patch.object(host.subprocess, "run", return_value=completed):
-            result = host.send_via_bridge("汐海", "在的")
-        self.assertTrue(result["sent"])
-        self.assertTrue(result["verified"])
-
-    def test_send_zero_exit_without_receipt_is_unverified(self):
-        completed = mock.Mock(returncode=0, stdout="", stderr="")
-        with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
-                mock.patch.object(host.subprocess, "run", return_value=completed):
+                mock.patch.object(host, "running_pids", return_value=()):
             result = host.send_via_bridge("汐海", "在的")
         self.assertFalse(result["sent"])
-        self.assertEqual(result["reason"], "QIANNIU_BRIDGE_UNVERIFIED")
+        self.assertEqual(result["reason"], "QIANNIU_TARGET_UNRESOLVED")
+        self.assertIn("QIANNIU_RECEPTION_WINDOW", result["target"]["missing"])
 
-    def test_send_timeout(self):
+    def test_send_payload_unavailable_fails_closed(self):
+        """桥在、目标在、但 payload/identity 算法未逆向：绝不调用桥发送。"""
         with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
-                mock.patch.object(host.subprocess, "run",
-                                  side_effect=host.subprocess.TimeoutExpired("x", 1)):
+                mock.patch.object(host, "running_pids", return_value=(4242,)), \
+                mock.patch.object(host, "windows_for", return_value=(
+                    host.HostWindow(hwnd=1, pid=4242, title="tb001-接待中心",
+                                    size=(1200, 800), visible=True),)), \
+                mock.patch.object(host, "find_window",
+                                  return_value=host.HostWindow(hwnd=1, pid=4242,
+                                                               title="tb001-接待中心",
+                                                               size=(1200, 800),
+                                                               visible=True)), \
+                mock.patch("ctypes.WinDLL", create=True,
+                           **{"return_value.GetWindowThreadProcessId.return_value": 99}), \
+                mock.patch.object(host.subprocess, "run") as run_mock:
             result = host.send_via_bridge("汐海", "在的")
-        self.assertEqual(result["reason"], "QIANNIU_BRIDGE_TIMEOUT")
+        self.assertFalse(result["sent"])
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["reason"], "QIANNIU_PAYLOAD_UNAVAILABLE")
+        self.assertEqual(result["target"]["pid"], 4242)
+        self.assertIsNone(result["target"]["identity"])
+        self.assertIn("QIANNIU_IDENTITY_ALGORITHM_UNREVERSED",
+                      result["target"]["missing"])
+        run_mock.assert_not_called()  # fail-closed：绝不以未验证方式调用桥
 
-    def test_send_receipt_parsing_takes_last_line(self):
-        completed = mock.Mock(returncode=0, stderr="",
-                              stdout='noise\n{"ok": true, "msg_id": 7}')
-        with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
-                mock.patch.object(host.subprocess, "run", return_value=completed):
-            result = host.send_via_bridge("汐海", "在的")
-        self.assertTrue(result["sent"])
-        self.assertEqual(result["receipt"]["msg_id"], 7)
+    def test_cli_protocol_constants_match_intel(self):
+        """CLI 常量与逆向情报一致（intel §2/§4）。"""
+        self.assertEqual(host.PAYLOAD_LENGTH_V2, 4290)
+        self.assertEqual(host.PAYLOAD_LENGTH_V1, 4257)
+        self.assertIn("--send-v2", host.SUPPORTED_COMMANDS)
+        self.assertIn("--state", host.SUPPORTED_COMMANDS)
 
 
 if __name__ == "__main__":
