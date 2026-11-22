@@ -22,17 +22,15 @@
     const imageURL=value=>{if(typeof value!=='string'||!value.length||value.length>8192||/[\x00-\x20\x7f]/.test(value))return '';
       try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password&&!u.hash&&(!u.port||u.port==='443')&&
        ['p3-pigeon-sign.ecombdimg.com','p6-pigeon-sign.ecombdimg.com','p9-pigeon-sign.ecombdimg.com'].includes(u.hostname)?value:'';}catch(_){return '';}};
-    const map=v=>{try{Map.prototype.has.call(v,null);return v;}catch(_){}
-        const m=own(v,'data_');Map.prototype.has.call(m,null);return m;};
-    const get=(m,k)=>{const v=Map.prototype.get.call(m,k);checks.push(()=>Map.prototype.get.call(m,k)===v);return v;};
-    const admin=o=>{
-        if(!object(o))return undefined;
-        const keys=Object.getOwnPropertySymbols(o);if(keys.length>8)bad('SDK_TARGET_SCHEMA_CHANGED');
-        const s=keys.filter(k=>/mobx/i.test(String(k)));if(s.length!==1)return undefined;
-        return own(own(o,s[0]),'values_');
-    };
-    const stored=e=>path(e,['value_','storedValue']);
-    const field=(o,k)=>stored(get(admin(o),k));
+    // 2026-11-20 MobX 6 适配：飞鸽页面从 MobX 5 升级后，ObservableObject 字段
+    // 是直接属性 getter（无 $mobx.values_ → value_ → storedValue 链），
+    // ObservableMap 提供 .size/.get/.entries() 但 instanceof Map === false。
+    const map=v=>{if(v==null)return undefined;
+        if(typeof v.size==='number'&&typeof v.entries==='function')return v;
+        return undefined;};
+    const get=(m,k)=>{const v=m.get(k);checks.push(()=>m.get(k)===v);return v;};
+    const stored=e=>e;
+    const field=(o,k)=>{if(o==null)return undefined;try{return o[k];}catch(_){return undefined;}};
     const knownNotice=m=>{
      const text=field(m,'content'),ext=field(m,'ext');
      if(field(m,'type')!==1000)return false;
@@ -54,6 +52,10 @@
   if(kind==='text'&&own(ext,'auto_welcome_tag')==='1'&&own(ext,'im_sender_role')==='2'&&
    own(ext,'houston_unread_type')==='0'&&own(ext,'ticktock_ignore')==='true')return scoped();
  }
+ // 2026-11-20 商品知识补充卡片/挽单方案配置：飞鸽系统卡片，ext.sender_role
+ // 被误标为 '1'（买家），真实角色是 im_sender_role='4'（系统）。识别为
+ // 系统通知，可安全跳过（不影响尾消息判定）。
+ if(kind==='template_card'&&own(ext,'im_sender_role')==='4')return true;
  if(role!=='4')return false;
  if(typeof text==='string'&&/^\[[^[\]]{1,14}卡片\]$/.test(text))return true;
  if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&(text.startsWith('当前会话长时间未回复')||
@@ -72,9 +74,8 @@
  // 不得封住下方的买家消息。
  return scene==='assist_solution_warning_tip'&&tpl==='pigeon_system_card';
     };
-    const computed=(o,k)=>{const c=get(admin(o),k);
-        if(own(c,'dependenciesState_')!==0||own(c,'isComputing_')!==false)bad('SDK_TARGET_MODEL_PENDING');
-        return own(c,'value_');};
+    // MobX 6 computed 字段是同步 getter，直接属性访问即取计算值。
+    const computed=(o,k)=>{if(o==null)return undefined;try{return o[k];}catch(_){return undefined;}};
     const source=fields=>({kind:'window_mobx_mst',global_key:'__monaGlobalStore',
         path:['data','initContextData','Store','instance'],mobx_fields:fields,evidence:p.evidence});
     const route=()=>location.protocol==='https:'&&location.hostname==='im.jinritemai.com'&&
@@ -94,23 +95,39 @@
         const conversation=stored(get(conversations,t.conversation_id)),group=stored(get(groups,t.conversation_id));
         if(field(conversation,'id')!==t.conversation_id||field(conversation,'buyerId')!==t.buyer_id)bad('SDK_TARGET_ASSOCIATION_CHANGED');
         if(field(conversation,'isPullingHistoryMessage')!==false)bad('SDK_TARGET_MODEL_PENDING');
+        // 2026-11-20 积压会话历史消息懒加载：group.map 可能为空（消息 model 未物化），
+        // 而页面不会主动拉取从未打开的会话，isPullingHistoryMessage 恒 false 但读不到
+        // 消息。主动 fire-and-forget 触发 pullMessagesByConversationId（同步置
+        // isPullingHistoryMessage=true，异步拉取最新消息后合并进 group.map），再返回
+        // SDK_TARGET_MODEL_PENDING 让 focus 侧重试——拉取完成后 isPullingHistoryMessage
+        // 回 false、group.map 有消息即正常读取，避免此前空 map 直接 fail 或死等超时。
+        const earlyMessages=map(field(group,'map'));
+        if(!earlyMessages||earlyMessages.size<=0){
+            const sdkIm=own(ctx,'im');
+            if(object(sdkIm)&&typeof sdkIm.pullMessagesByConversationId==='function'){
+                try{sdkIm.pullMessagesByConversationId(t.conversation_id);}catch(_){}
+            }
+            bad('SDK_TARGET_MODEL_PENDING');
+        }
         const closed=field(conversation,'closed'),other=field(conversation,'chattingWithOther');
         if(typeof closed!=='boolean'||typeof other!=='boolean')bad('SDK_TARGET_STATE_UNVERIFIED');
-        const ordered=computed(group,'sortedMessages'),latest=computed(conversation,'lastMessage');
-        if(!Array.isArray(ordered)||!ordered.length||ordered.length>1000)bad('SDK_TARGET_MESSAGES_UNAVAILABLE');
-        const data=Array.from({length:own(ordered,'length')},(_,i)=>own(ordered,String(i)));
-        if(data.at(-1)!==latest){
-            let suffix=data.length-1;while(suffix>=0&&knownNotice(data[suffix]))suffix--;
-            if(data.slice(suffix+1).filter(m=>m===latest).length!==1)bad('SDK_TARGET_TAIL_CHANGED');
-        }
+        // 2026-11-20 MobX 6 无 sortedMessages/lastMessage computed（group 已改版），
+        // 消息列表直接从 group.map 遍历（Map 按消息到达顺序插入）。members 集合
+        // 用于后续校验消息 model 归属；data 即真实消息 model 列表。
         const messages=map(field(group,'map')),seen=new Set(),notifications=[],notificationChecks=[];
-        // Match actual current ObjectNodes. A computed list alone is insufficient.
+        if(!messages)bad('SDK_TARGET_MESSAGES_UNAVAILABLE');
         const members=new Set();
-        const size=Object.getOwnPropertyDescriptor(Map.prototype,'size').get.call(messages);
-        if(size>4096)bad('SDK_TARGET_READ_LIMIT');
-        for(const [k,e] of Map.prototype.entries.call(messages))members.add(stored(get(messages,k)));
+        const size=messages.size;
+        if(!Number.isInteger(size)||size<=0||size>4096)bad('SDK_TARGET_MESSAGES_UNAVAILABLE');
+        const data=[];
+        for(const [k,e] of messages.entries()){members.add(e);data.push(e);}
         for(const m of data){
-            const server=field(m,'serverId'),conv=field(m,'conversationId'),ext=field(m,'ext'),role=own(ext,'sender_role');
+            const server=field(m,'serverId'),conv=field(m,'conversationId'),ext=field(m,'ext');
+            // 2026-11-20 飞鸽注入「商品知识补充卡片/挽单方案配置」系统卡片时，
+            // ext.sender_role 被误标为 '1'（买家），真实角色是 im_sender_role='4'
+            // （系统）。以 im_sender_role 为准纠正，避免误判 SDK_TARGET_BUYER_CHANGED。
+            let role=own(ext,'sender_role');
+            if(role==='1'&&own(ext,'im_sender_role')==='4')role='4';
             const sender=field(m,'sender'),text=field(m,'content'),type=field(m,'type');
             if(!members.has(m))bad('SDK_TARGET_MESSAGE_DETACHED');
             if(!id(server)||seen.has(server))bad('SDK_TARGET_MESSAGE_ID_UNVERIFIED');
@@ -181,7 +198,7 @@
         const again=readAccount();
         if(!route()||String(performance.timeOrigin)!==epoch||again.account_identity_verified!==true||
             again.identity.shop_id!==t.shop_id||again.identity.operator_id!==t.operator_id||notificationChecks.some(c=>!c())||checks.some(c=>!c())||
-            Object.getOwnPropertyDescriptor(Map.prototype,'size').get.call(messages)!==size)bad('SDK_TARGET_CHANGED_DURING_READ');
+            messages.size!==size)bad('SDK_TARGET_CHANGED_DURING_READ');
         out.replyable=out.send_enabled&&out.composer_empty&&!out.attachments_present&&
             out.latest_message===out.latest_inbound&&['text','image'].includes(out.latest_message.kind);
         return out;

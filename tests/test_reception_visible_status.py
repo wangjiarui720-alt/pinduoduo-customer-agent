@@ -6,8 +6,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from PyQt6.QtCore import QPoint, QRect, QSignalBlocker, Qt
 from PyQt6.QtTest import QTest
 from tests import test_native_reception as fixture
+from ui.native_reception import _PENDING_DETAIL_SKIP_KEYS
 
 
 class VisibleReceptionStatusTests(unittest.TestCase):
@@ -46,7 +48,7 @@ class VisibleReceptionStatusTests(unittest.TestCase):
         for pending, expected in [({'phase':'PARTIAL','candidate_count':0}, '部分待回复状态未核实'),
                                   ({'phase':'UNVERIFIED','candidate_count':0}, '待回复状态暂未核实'),
                                   ({'phase':'SOURCE_MANAGED','candidate_count':0}, '仅已加载部分'),
-                                  ({'phase':'READY','candidate_count':0}, '已加载会话待回复候选 0')]:
+                                  ({'phase':'READY','candidate_count':0,'scanned_count':0,'total_count':0,'read_count':1,'last_blocked_count':0,'skipped':dict.fromkeys(_PENDING_DETAIL_SKIP_KEYS,0),'diagnostics':[]}, '已加载会话待回复候选 0')]:
             with self.subTest(phase=pending['phase']):
                 text = self._runtime(pending)
                 self.assertEqual(text, ui.auto_status_label.text())
@@ -64,6 +66,46 @@ class VisibleReceptionStatusTests(unittest.TestCase):
                 ui._restore_auto_controls()
         self.assertIn('待核验', ui.reception_status_detail.text())
         self.assertNotIn('已获平台确认', ui.reception_status_detail.text())
+
+    def test_selection_change_during_status_read_does_not_publish_old_status(self):
+        ui = self.ui
+        with patch.object(ui, '_restore_auto_controls_for_shop',
+                          side_effect=lambda: ui.auto_status_label.setText('原店运行中')):
+            ui._restore_auto_controls()
+        other = next(ui.shop_list.item(i) for i in range(ui.shop_list.count())
+                     if ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole) == self.fx.a['session_id'])
+        original = ui._reception_status_binding
+        def read(sid):
+            binding = original(sid)
+            with QSignalBlocker(ui.shop_list):
+                ui.shop_list.setCurrentItem(other)
+            return binding
+        with patch.object(ui, '_reception_status_binding', side_effect=read):
+            ui._sync_reception_status_summary()
+        self.assertNotIn('原店运行中', ui.reception_status_detail.text())
+        self.assertIn('核对', ui.reception_status_detail.text())
+
+    def test_run_warning_remains_visible_when_detail_is_long_or_collapsed(self):
+        ui = self.ui
+        with patch.object(ui, '_restore_auto_controls_for_shop',
+                          side_effect=lambda: ui.auto_status_label.setText('状态待核验。' * 30)):
+            ui._auto_status_changed(ui.current_session_id, 'SENT_UNVERIFIED', 'synthetic unknown')
+            QTest.qWait(50)
+            warning = ui.reception_run_send_warning
+            self.assertTrue(warning.isVisible())
+            rect = QRect(warning.mapTo(ui.reception_status_summary, QPoint()), warning.size())
+            self.assertTrue(ui.reception_status_summary.rect().contains(rect))
+            ui.reception_status_toggle.setChecked(False)
+            self.assertTrue(warning.isVisible())
+            self.assertIn('不限定当前店铺', warning.accessibleName())
+            button = ui.reception_review_button
+            self.assertTrue(button.isVisible())
+            rect = QRect(button.mapTo(ui.reception_status_summary, QPoint()), button.size())
+            self.assertTrue(ui.reception_status_summary.rect().contains(rect))
+            routes = []
+            ui.tool_requested.connect(routes.append)
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            self.assertEqual(routes, ["pending_reviews"])
 
     def test_receive_and_delivery_warnings_remain_available_in_scrollable_panel(self):
         ui = self.ui
@@ -92,6 +134,8 @@ class VisibleReceptionStatusTests(unittest.TestCase):
             text = ui.reception_status_detail.text()
             self.assertIn('接收结果待核验', text)
             self.assertIn('发送结果待核验', text)
+            self.assertTrue(ui.reception_review_button.isVisible())
+            self.assertTrue(ui.reception_run_send_warning.isHidden())
             self.assertNotIn('已获平台确认', text)
             bar = ui.reception_status_scroll.verticalScrollBar()
             if bar.maximum():
@@ -145,8 +189,34 @@ class VisibleReceptionStatusTests(unittest.TestCase):
                                 pdd=SimpleNamespace(metadata=lambda _: {}))
         with patch.object(ui, 'fleet', fleet), patch.object(ui, 'store_runtime', None):
             ui._restore_auto_controls()
+            self.assertFalse(ui.reception_review_button.isHidden())
+            self.assertTrue(ui.reception_run_send_warning.isHidden())
+            ui._auto_status_changed(ui.current_session_id, 'SENT_UNVERIFIED', 'synthetic unknown')
+            self.assertFalse(ui.reception_run_send_warning.isHidden())
+            self.assertIn('不限定当前店铺', ui.reception_run_send_warning.toolTip())
         self.assertEqual(ui.reception_status_detail.text(), ui.auto_status_label.text())
         self.assertIn('发送结果待核验', ui.reception_status_detail.text())
+
+    def test_pdd_stop_unverified_can_open_review_without_send_event(self):
+        ui = self.ui
+        ui.open_session(self.fx.a["session_id"])
+        state = {"phase": "STOP_UNVERIFIED", "reason": "STOP_UNVERIFIED",
+                 "enabled": False, "ready": False}
+        fleet = SimpleNamespace(
+            store_metadata=lambda _: state,
+            pdd=SimpleNamespace(metadata=lambda _: {}),
+        )
+        routes = []
+        ui.tool_requested.connect(routes.append)
+        with patch.object(ui, "fleet", fleet), patch.object(ui, "store_runtime", None):
+            ui._restore_auto_controls()
+            self.assertFalse(ui.reception_review_button.isHidden())
+            self.assertTrue(ui.reception_run_send_warning.isHidden())
+            ui.reception_review_button.click()
+            state.update(phase="OFF", reason="NOT_ENABLED")
+            ui._restore_auto_controls()
+            self.assertTrue(ui.reception_review_button.isHidden())
+        self.assertEqual(routes, ["pending_reviews"])
 
     def test_page_mismatch_switch_failure_and_old_epoch_fail_closed(self):
         ui = self.ui
@@ -175,6 +245,14 @@ class VisibleReceptionStatusTests(unittest.TestCase):
         def reenter():
             ui.current_session_id = a
             ui._shop_card_menu_epoch += 1
+            # Model a completed nested navigation: the highlighted row must
+            # agree with the new page before its status can be displayed.
+            with QSignalBlocker(ui.shop_list):
+                for row in range(ui.shop_list.count()):
+                    item = ui.shop_list.item(row)
+                    if item.data(Qt.ItemDataRole.UserRole) == a:
+                        ui.shop_list.setCurrentItem(item)
+                        break
             ui._visible_auto_status_context = (a, ui._shop_card_menu_epoch, ui._reception_status_binding(a), 'A 已暂停')
             ui.pages.setCurrentWidget(ui.browsers[a])
             ui._sync_reception_status_summary()

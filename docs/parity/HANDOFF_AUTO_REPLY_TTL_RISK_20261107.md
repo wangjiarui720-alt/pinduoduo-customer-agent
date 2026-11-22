@@ -2,6 +2,16 @@
 
 核对时间：2026-11-07。范围是暂停期间新增提交 `d88b06f`、`00dbdce` 的代码与隔离验证需求；未修改生产账本、店铺状态或运行进程，未证明真实误发或漏收。
 
+## 2026-11-17 源码复核补充
+
+当前源码 `_sent_unverified_ttl_seconds()`（`core/reception_auto_reply.py:760`）默认值已由下文历史记录中的 6 小时变为 **0.05 小时，即 180 秒**；环境变量格式错误时回退 0.25 小时。构造时和店铺守卫检查路径都引用该函数。以上是当前源码观察，实际进程的环境变量和已加载版本需单独核验；超时本身仍不证明平台发送结果。请业务侧按下述方案处理，不以变更显示文字代替回执核对。
+
+同日复核接收侧：`ui/reception_store_source.py:351` 当前基础默认值为 **3 分钟**，环境变量格式错误也回退 180 秒；连续失败时按次数退避，最多 1800 秒。因此下文 10 分钟仅为 11 月 7 日历史快照。`_receive_result_unverified` 在相应超时分支仍调用解除标记，`current_scope()` 和 `metadata()` 等路径仍调用该检查；实际运行时配置和每次触发情况尚未确认。该源码观察不能证明消息实际漏收。
+
+15:40 后只读账本汇总：从当前进程 12:42:23 启动后，审计表出现 9 条以 180 秒条件结算的记录；按 message key 关联 `reception_receipts_v1` 均未找到对应回执行，8 条能关联聊天入站记录。两小时内新增 4 条此类结算；查询时持久守卫 0。这里只检查本地表的关联，不证明平台未发送、买家未收到或一定重复；账本状态亦非官方回执。该结果说明依赖上述超时解除的风险仍在，应优先由业务侧检查并在测试环境修复，不能为恢复而重发这些消息。
+
+同一次只读关联中，8 条可关联记录位于对应店铺最近 50 条聊天记录窗口内，另 1 条没有入站记录关联。学习工作台已有按店铺和平台查询最近 50 条的只读入口，但此统计不保证 UI 能展示全部 8 条，也不能由缺失关联推断该条不存在；当前服务可能不返回平台字段，界面须标记平台待核验。需业务侧提供按稳定消息身份定位历史账本和回执的明确只读接口，以覆盖超出窗口或无聊天映射的情况。
+
 ## 1. 发送结果未确认（P0）
 
 - `core/reception_auto_reply.py:697` 的 `_Ledger.settle_stale_unverified(ttl_seconds)` 查找超时 `SENT_UNVERIFIED`，在同一 SQLite 事务将其改成 `CANCELLED` 并删除对应 `reception_store_unverified_v1` 守卫。`ReceptionAutoReply` 构造时（约 791–798 行）默认使用 `PDD_SENT_UNVERIFIED_TTL_HOURS=6` 调用；值为 0 时禁用该 TTL 路径。查询不区分平台和单店。
@@ -23,3 +33,27 @@
 4. 上述两个变量设为 0 仅禁用对应 TTL 分支，不证明其他初始化、自动启动或旧数据恢复行为安全；真实加载前应审查整个启动链及当前处理中的状态。
 
 当前运行快照于本地约 21:41 显示进程 54456 存活、5 店 0 就绪、fleet OFF；进程启动时间约 19:08，不能仅由提交与启动时间推断哪些版本已加载、账本是否已变更或实际送达情况。状态会变化，后续需重新读取。
+
+## 2026-11-18 自动回复策略回归冲突
+
+离屏 tests.test_native_auto_reply 共 60 项，两项失败。空候选分别返回 ai_disabled、strategy_unavailable，期望 SKIPPED，实际准备了 fallback。core/reception_auto_reply.py 的 _NO_FALLBACK_REASONS 当前只包含 human_handoff、auto_reply_disabled，其余已识别的空候选原因进入 _fallback_reply。该分支可产生待发送候选，本次测试未证明真实发送。
+
+请服务侧核对关闭 AI 与无固定规则时是否允许自动兜底，分别覆盖明确启用兜底、关闭兜底、店铺自动回复关闭及人工接手。确认策略后再协调调整实现和测试。保留 JEV 建议模式。
+
+## 2026-11-18 抖音试运行中断回归
+
+离屏 tests.test_pilot_qt_cdp_integration 共 29 项，4 项失败。已取得完整断言的两项为路由退出导致试运行停止，以及同一路径上的未确认发送。停止、试运行状态提示及待核验保护的前置断言已通过，随后断言持久化 auto_reply_enabled 应为 False 时实际得到 True。ui/reception_fleet.py 的 pause 区分操作员显式停止与故障暂停，后者保留已保存的偏好。请核对试运行授权撤销、持久偏好和后续正式接待恢复是否严格隔离，并验证路由恢复后不会自行重启已撤销的试运行。离屏夹具无已观察到的发送，实店行为仍待验收。
+
+定向复跑：test_unverified_probe_then_verified_never_revives_pilot 通过，test_route_loss_reports_stopped_pilot_without_page_state_signal 仍在持久偏好断言失败。源码中的正式恢复扫描 _tick_restore 遍历本次运行的 _targets，并跳过显式暂停、接待未曾准入或仍有阻断的店铺。只有接待路由、账号和消息源重新核验通过才会进入后续准入。因此保存偏好为 True 单独不足以证明正式恢复。仍需在只用合成店铺的场景中校验试运行撤销后没有正式恢复资格，以及正式接待因可恢复故障暂停时能按原授权恢复。
+
+## 2026-11-18 当前运行决策抽样
+
+连续两次只读刷新运行快照。两家就绪抖音店的最近决策是 SKIPPED / duplicate_message，运行侧 EXISTING_CONTROLLER_OWNS_REPLY 对应已交给现有回复控制器处理，不是送达证明。另一个抖音接待会话首次抽样为 SOURCE_OR_PAGE_NOT_READY / RECEIVE_RESULT_UNVERIFIED，随后最近决策为 SENT_UNVERIFIED / delivery_unverified_no_retry。两次快照不能证明这些状态由同一买家消息触发。需按回执键独立核对平台，不应依据就绪、移交或去重推断漏回或送达。
+
+随后通过 SQLite 只读连接按消息键关联账本与回执表。当前全表有 1 条 SENT_UNVERIFIED，没有关联回执行。近 15 分钟有 9 条 BASELINE、1 条 CANCELLED、1 条 SENT_UNVERIFIED。账本在发出动作前便可预留 SENT_UNVERIFIED，因此这条记录既不能证明已发，也不能证明未发。未记录消息键、买家内容或店铺身份，未操作平台或补发。
+
+当前工作树定向复测：empty_candidate 三项中，关闭本店自动回复的用例通过；关闭 AI 生成和无固定规则仍进入 fallback，两个预期跳过的用例仍失败。_fallback_reply 在店铺兜底文案为空或读取异常时返回 DEFAULT_FALLBACK_REPLY，因此空文案不能作为已关闭兜底的验收输入。如需允许用户关闭兜底，服务输出需明确区分未配置、明确禁用和配置读取异常。
+
+全局兜底控制与接待分支：对当前 Python 源码检索 global_fallback，命中读取与写入均位于 ui/setting_ui.py 和 ui/onedesk_settings_cards.py。接待执行读取所选店铺的回复节奏，生成失败兜底还可能落到默认确认语。未找到全局配置被当前接待执行读取的代码证据。服务侧验收应验证全局时间段、等待时间、固定或 AI 兜底与单店配置的优先级，再核对关闭全局开关对上述两条本地接待分支的实际影响。
+
+超时兜底优先级：满足超时条件的店铺文案会写入任务 metadata，reception_reply_engine 再通过 fallback_text or strategy_text 选择直接回复。另一路径中，普通候选被回复策略拒绝时，prepare 仍可调用 _fallback_reply，且在超时到期前也可准备候选。隔离账本已验证第 299 秒无超时文案、第 300 秒可消费一次、后续无法再消费，已获回复不会新建超时任务。完整测试仍因普通候选的 policy_rejected 被替换为兜底而失败，需确认哪些业务拒绝应继续阻止发送，以及生成失败兜底和未答超时的文案优先级。

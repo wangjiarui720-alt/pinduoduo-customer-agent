@@ -5,12 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication
 
-from core.reception_reply_strategies import ReceptionReplyStrategyStore, read_tabular_rows, write_template_xlsx
+from core.reception_reply_strategies import (ReceptionReplyStrategyError, ReceptionReplyStrategyStore,
+                                             read_tabular_rows, write_template_xlsx)
 from ui.reception_strategy_editor import ReceptionStrategyEditorUI
 
 
@@ -82,6 +84,44 @@ class ExcelTemplateUITests(unittest.TestCase):
         txt.write_text("x", encoding='utf-8')
         self.assertFalse(self.ui.import_rules(path=str(txt)))
         self.assertIn("仅支持", self.ui.status.text())
+
+
+    def test_read_failure_disables_both_templates_and_refresh_restores(self):
+        with patch.object(self.store, "list_rules", side_effect=ReceptionReplyStrategyError("fake read failure")):
+            self.assertFalse(self.ui.refresh_rules())
+        self.assertFalse(self.ui.template_button.isEnabled())
+        self.assertFalse(self.ui.excel_template_button.isEnabled())
+        self.assertTrue(self.ui.refresh_button.isEnabled())
+        self.assertTrue(self.ui.refresh_rules())
+        self.assertTrue(self.ui.template_button.isEnabled())
+        self.assertTrue(self.ui.excel_template_button.isEnabled())
+
+    def test_unconfirmed_excel_write_disables_both_across_refresh(self):
+        with patch("ui.reception_strategy_editor.write_template_xlsx", side_effect=ReceptionReplyStrategyError("待核验")):
+            self.assertFalse(self.ui.download_excel_template(path=self.target))
+        self.assertTrue(self.ui._template_write_uncertain)
+        self.assertFalse(self.ui.template_button.isEnabled())
+        self.assertFalse(self.ui.excel_template_button.isEnabled())
+        self.assertTrue(self.ui.refresh_rules())
+        self.assertFalse(self.ui.template_button.isEnabled())
+        self.assertFalse(self.ui.excel_template_button.isEnabled())
+
+    def test_known_excel_failure_can_be_retried_without_locking_buttons(self):
+        with patch("ui.reception_strategy_editor.write_template_xlsx", side_effect=ReceptionReplyStrategyError("known failure")):
+            self.assertFalse(self.ui.download_excel_template(path=self.target))
+        self.assertFalse(self.ui._template_write_uncertain)
+        self.assertTrue(self.ui.template_button.isEnabled())
+        self.assertTrue(self.ui.excel_template_button.isEnabled())
+        self.assertTrue(self.ui.download_excel_template(path=self.target))
+        self.assertTrue(self.target.exists())
+
+    def test_unconfirmed_rule_write_requires_refresh_for_both_templates(self):
+        self.ui._require_refresh_after_write("fake unconfirmed rule write")
+        self.assertFalse(self.ui.template_button.isEnabled())
+        self.assertFalse(self.ui.excel_template_button.isEnabled())
+        self.assertTrue(self.ui.refresh_rules())
+        self.assertTrue(self.ui.template_button.isEnabled())
+        self.assertTrue(self.ui.excel_template_button.isEnabled())
 
 
 class CoreTemplateGuards(unittest.TestCase):

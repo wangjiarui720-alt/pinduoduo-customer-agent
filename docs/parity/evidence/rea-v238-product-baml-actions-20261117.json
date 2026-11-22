@@ -1,0 +1,851 @@
+{
+  "dll_sha256": "ba86ae7cecb8c3e99355b0ce95cecb24ea04254290fb25af8b415af4ecf88db9",
+  "resource": "views/controls/productlearncontrol.baml",
+  "baml_sha256": "62e4fd8656f5fae21250a46df7d7fa0d0ec3b38bdaac2e4c75105803362aacde",
+  "record_framing_complete": true,
+  "records": [
+    {
+      "offset": 9661,
+      "kind": 3,
+      "type_id": 65481,
+      "type": "known:55"
+    },
+    {
+      "offset": 9665,
+      "kind": 36,
+      "attribute_id": 20,
+      "value": "学习",
+      "attribute": "ToolTip"
+    },
+    {
+      "offset": 9678,
+      "kind": 36,
+      "attribute_id": 19,
+      "value": "Hand",
+      "attribute": "Cursor"
+    },
+    {
+      "offset": 9689,
+      "kind": 36,
+      "attribute_id": 65479,
+      "value": "32",
+      "attribute": "Width"
+    },
+    {
+      "offset": 9698,
+      "kind": 36,
+      "attribute_id": 65489,
+      "value": "28",
+      "attribute": "Height"
+    },
+    {
+      "offset": 9707,
+      "kind": 6,
+      "attribute_id": 65512,
+      "serializer": 744,
+      "raw": "01ffffff00",
+      "attribute": "known:24"
+    },
+    {
+      "offset": 9718,
+      "kind": 36,
+      "attribute_id": 65510,
+      "value": "0",
+      "attribute": "known:26"
+    },
+    {
+      "offset": 9726,
+      "kind": 7
+    },
+    {
+      "offset": 9729,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 9733,
+      "kind": 42
+    },
+    {
+      "offset": 9734,
+      "kind": 16,
+      "text": "DataContext.LearnCommand"
+    },
+    {
+      "offset": 9761,
+      "kind": 43
+    },
+    {
+      "offset": 9762,
+      "kind": 7
+    },
+    {
+      "offset": 9765,
+      "kind": 3,
+      "type_id": 65020,
+      "type": "known:516"
+    },
+    {
+      "offset": 9769,
+      "kind": 5,
+      "attribute_id": 9,
+      "value": "UserControl",
+      "attribute": "AncestorType"
+    },
+    {
+      "offset": 9785,
+      "kind": 4
+    },
+    {
+      "offset": 9786,
+      "kind": 8
+    },
+    {
+      "offset": 9787,
+      "kind": 4
+    },
+    {
+      "offset": 9788,
+      "kind": 8
+    },
+    {
+      "offset": 9789,
+      "kind": 7
+    },
+    {
+      "offset": 9792,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 9796,
+      "kind": 4
+    },
+    {
+      "offset": 9797,
+      "kind": 8
+    },
+    {
+      "offset": 9798,
+      "kind": 46
+    },
+    {
+      "offset": 9801,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 9805,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "📚",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 9816,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "14",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 9825,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 4,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 9832,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 9845,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 9858,
+      "kind": 4
+    },
+    {
+      "offset": 9859,
+      "kind": 7
+    },
+    {
+      "offset": 9862,
+      "kind": 3,
+      "type_id": 65428,
+      "type": "known:108"
+    },
+    {
+      "offset": 9866,
+      "kind": 34
+    },
+    {
+      "offset": 9871,
+      "kind": 46
+    },
+    {
+      "offset": 9874,
+      "kind": 3,
+      "type_id": 65486,
+      "type": "known:50"
+    },
+    {
+      "offset": 9878,
+      "kind": 36,
+      "attribute_id": 45,
+      "value": "Bd",
+      "attribute": "Name"
+    },
+    {
+      "offset": 9887,
+      "kind": 35,
+      "attribute_id": 65532,
+      "extension": 634,
+      "value_id": 65512,
+      "attribute": "known:4"
+    },
+    {
+      "offset": 9894,
+      "kind": 36,
+      "attribute_id": 2,
+      "value": "4",
+      "attribute": "CornerRadius"
+    },
+    {
+      "offset": 9902,
+      "kind": 46
+    },
+    {
+      "offset": 9905,
+      "kind": 3,
+      "type_id": 65434,
+      "type": "known:102"
+    },
+    {
+      "offset": 9909,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 9922,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 9935,
+      "kind": 4
+    },
+    {
+      "offset": 9936,
+      "kind": 4
+    },
+    {
+      "offset": 9937,
+      "kind": 11
+    },
+    {
+      "offset": 9940,
+      "kind": 3,
+      "type_id": 64848,
+      "type": "known:688"
+    },
+    {
+      "offset": 9944,
+      "kind": 6,
+      "attribute_id": 46,
+      "serializer": 16521,
+      "raw": "4afd0b49734d6f7573654f766572",
+      "attribute": "Property"
+    },
+    {
+      "offset": 9964,
+      "kind": 36,
+      "attribute_id": 47,
+      "value": "True",
+      "attribute": "Value"
+    },
+    {
+      "offset": 9975,
+      "kind": 46
+    },
+    {
+      "offset": 9978,
+      "kind": 3,
+      "type_id": 64980,
+      "type": "known:556"
+    },
+    {
+      "offset": 9982,
+      "kind": 36,
+      "attribute_id": 48,
+      "value": "Bd",
+      "attribute": "TargetName"
+    },
+    {
+      "offset": 9991,
+      "kind": 35,
+      "attribute_id": 28,
+      "extension": 603,
+      "value_id": 5,
+      "attribute": "Value"
+    },
+    {
+      "offset": 9998,
+      "kind": 6,
+      "attribute_id": 27,
+      "serializer": 137,
+      "raw": "fcff",
+      "attribute": "Property"
+    },
+    {
+      "offset": 10006,
+      "kind": 4
+    },
+    {
+      "offset": 10007,
+      "kind": 4
+    },
+    {
+      "offset": 10008,
+      "kind": 12
+    },
+    {
+      "offset": 10009,
+      "kind": 4
+    },
+    {
+      "offset": 10010,
+      "kind": 8
+    },
+    {
+      "offset": 10011,
+      "kind": 4
+    },
+    {
+      "offset": 10012,
+      "kind": 3,
+      "type_id": 65481,
+      "type": "known:55"
+    },
+    {
+      "offset": 10016,
+      "kind": 36,
+      "attribute_id": 20,
+      "value": "查看学习信息",
+      "attribute": "ToolTip"
+    },
+    {
+      "offset": 10041,
+      "kind": 36,
+      "attribute_id": 19,
+      "value": "Hand",
+      "attribute": "Cursor"
+    },
+    {
+      "offset": 10052,
+      "kind": 36,
+      "attribute_id": 65479,
+      "value": "32",
+      "attribute": "Width"
+    },
+    {
+      "offset": 10061,
+      "kind": 36,
+      "attribute_id": 65489,
+      "value": "28",
+      "attribute": "Height"
+    },
+    {
+      "offset": 10070,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "4,0,0,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 10084,
+      "kind": 6,
+      "attribute_id": 65512,
+      "serializer": 744,
+      "raw": "01ffffff00",
+      "attribute": "known:24"
+    },
+    {
+      "offset": 10095,
+      "kind": 36,
+      "attribute_id": 65510,
+      "value": "0",
+      "attribute": "known:26"
+    },
+    {
+      "offset": 10103,
+      "kind": 7
+    },
+    {
+      "offset": 10106,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 10110,
+      "kind": 42
+    },
+    {
+      "offset": 10111,
+      "kind": 16,
+      "text": "DataContext.ViewDetailCommand"
+    },
+    {
+      "offset": 10143,
+      "kind": 43
+    },
+    {
+      "offset": 10144,
+      "kind": 7
+    },
+    {
+      "offset": 10147,
+      "kind": 3,
+      "type_id": 65020,
+      "type": "known:516"
+    },
+    {
+      "offset": 10151,
+      "kind": 5,
+      "attribute_id": 9,
+      "value": "UserControl",
+      "attribute": "AncestorType"
+    },
+    {
+      "offset": 10167,
+      "kind": 4
+    },
+    {
+      "offset": 10168,
+      "kind": 8
+    },
+    {
+      "offset": 10169,
+      "kind": 4
+    },
+    {
+      "offset": 10170,
+      "kind": 8
+    },
+    {
+      "offset": 10171,
+      "kind": 7
+    },
+    {
+      "offset": 10174,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 10178,
+      "kind": 4
+    },
+    {
+      "offset": 10179,
+      "kind": 8
+    },
+    {
+      "offset": 10180,
+      "kind": 46
+    },
+    {
+      "offset": 10183,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 10187,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "👁",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 10198,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "13",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 10207,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 3,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 10214,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 10227,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 10240,
+      "kind": 4
+    },
+    {
+      "offset": 10241,
+      "kind": 7
+    },
+    {
+      "offset": 10244,
+      "kind": 3,
+      "type_id": 65428,
+      "type": "known:108"
+    },
+    {
+      "offset": 10248,
+      "kind": 34
+    },
+    {
+      "offset": 10253,
+      "kind": 46
+    },
+    {
+      "offset": 10256,
+      "kind": 3,
+      "type_id": 65486,
+      "type": "known:50"
+    },
+    {
+      "offset": 10260,
+      "kind": 36,
+      "attribute_id": 45,
+      "value": "Bd",
+      "attribute": "Name"
+    },
+    {
+      "offset": 10269,
+      "kind": 35,
+      "attribute_id": 65532,
+      "extension": 634,
+      "value_id": 65512,
+      "attribute": "known:4"
+    },
+    {
+      "offset": 10276,
+      "kind": 36,
+      "attribute_id": 2,
+      "value": "4",
+      "attribute": "CornerRadius"
+    },
+    {
+      "offset": 10284,
+      "kind": 46
+    },
+    {
+      "offset": 10287,
+      "kind": 3,
+      "type_id": 65434,
+      "type": "known:102"
+    },
+    {
+      "offset": 10291,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 10304,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 10317,
+      "kind": 4
+    },
+    {
+      "offset": 10318,
+      "kind": 4
+    },
+    {
+      "offset": 10319,
+      "kind": 11
+    },
+    {
+      "offset": 10322,
+      "kind": 3,
+      "type_id": 64848,
+      "type": "known:688"
+    },
+    {
+      "offset": 10326,
+      "kind": 6,
+      "attribute_id": 46,
+      "serializer": 16521,
+      "raw": "4afd0b49734d6f7573654f766572",
+      "attribute": "Property"
+    },
+    {
+      "offset": 10346,
+      "kind": 36,
+      "attribute_id": 47,
+      "value": "True",
+      "attribute": "Value"
+    },
+    {
+      "offset": 10357,
+      "kind": 46
+    },
+    {
+      "offset": 10360,
+      "kind": 3,
+      "type_id": 64980,
+      "type": "known:556"
+    },
+    {
+      "offset": 10364,
+      "kind": 36,
+      "attribute_id": 48,
+      "value": "Bd",
+      "attribute": "TargetName"
+    },
+    {
+      "offset": 10373,
+      "kind": 35,
+      "attribute_id": 28,
+      "extension": 603,
+      "value_id": 5,
+      "attribute": "Value"
+    },
+    {
+      "offset": 10380,
+      "kind": 6,
+      "attribute_id": 27,
+      "serializer": 137,
+      "raw": "fcff",
+      "attribute": "Property"
+    },
+    {
+      "offset": 10388,
+      "kind": 4
+    },
+    {
+      "offset": 10389,
+      "kind": 4
+    },
+    {
+      "offset": 10390,
+      "kind": 12
+    },
+    {
+      "offset": 10391,
+      "kind": 4
+    },
+    {
+      "offset": 10392,
+      "kind": 8
+    },
+    {
+      "offset": 10393,
+      "kind": 4
+    },
+    {
+      "offset": 10394,
+      "kind": 3,
+      "type_id": 65481,
+      "type": "known:55"
+    },
+    {
+      "offset": 10398,
+      "kind": 36,
+      "attribute_id": 20,
+      "value": "删除",
+      "attribute": "ToolTip"
+    },
+    {
+      "offset": 10411,
+      "kind": 36,
+      "attribute_id": 19,
+      "value": "Hand",
+      "attribute": "Cursor"
+    },
+    {
+      "offset": 10422,
+      "kind": 36,
+      "attribute_id": 65479,
+      "value": "32",
+      "attribute": "Width"
+    },
+    {
+      "offset": 10431,
+      "kind": 36,
+      "attribute_id": 65489,
+      "value": "28",
+      "attribute": "Height"
+    },
+    {
+      "offset": 10440,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "4,0,0,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 10454,
+      "kind": 6,
+      "attribute_id": 65512,
+      "serializer": 744,
+      "raw": "01ffffff00",
+      "attribute": "known:24"
+    },
+    {
+      "offset": 10465,
+      "kind": 36,
+      "attribute_id": 65510,
+      "value": "0",
+      "attribute": "known:26"
+    },
+    {
+      "offset": 10473,
+      "kind": 7
+    },
+    {
+      "offset": 10476,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 10480,
+      "kind": 42
+    },
+    {
+      "offset": 10481,
+      "kind": 16,
+      "text": "DataContext.DeleteCommand"
+    },
+    {
+      "offset": 10509,
+      "kind": 43
+    },
+    {
+      "offset": 10510,
+      "kind": 7
+    },
+    {
+      "offset": 10513,
+      "kind": 3,
+      "type_id": 65020,
+      "type": "known:516"
+    },
+    {
+      "offset": 10517,
+      "kind": 5,
+      "attribute_id": 9,
+      "value": "UserControl",
+      "attribute": "AncestorType"
+    },
+    {
+      "offset": 10533,
+      "kind": 4
+    },
+    {
+      "offset": 10534,
+      "kind": 8
+    },
+    {
+      "offset": 10535,
+      "kind": 4
+    },
+    {
+      "offset": 10536,
+      "kind": 8
+    },
+    {
+      "offset": 10537,
+      "kind": 7
+    },
+    {
+      "offset": 10540,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 10544,
+      "kind": 4
+    },
+    {
+      "offset": 10545,
+      "kind": 8
+    },
+    {
+      "offset": 10546,
+      "kind": 46
+    },
+    {
+      "offset": 10549,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 10553,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "🗑",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 10564,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "13",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 10573,
+      "kind": 6,
+      "attribute_id": 65427,
+      "serializer": 744,
+      "raw": "0209234646463532323244",
+      "attribute": "known:109"
+    },
+    {
+      "offset": 10590,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    }
+  ],
+  "limitations": "Known BAML IDs and custom serializers unresolved; ordered record excerpt is not rendered UI."
+}

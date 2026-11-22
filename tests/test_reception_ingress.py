@@ -108,6 +108,19 @@ class ReadonlyReceptionIngressTests(unittest.TestCase):
         self.assertIsNone(_scope_reason(pdd_scope))
         self.assertIsNone(_scope_reason(replace(pdd_scope,
             page_url="https://mms.pinduoduo.com/chat-merchant/index.html?page=chat#/")))
+        # 2026-11-21 小红书（CDP 托管千帆客服工作台）：SPA 会话页在
+        # /cstools/seller/<shop>/dashboard，/cstools 前缀内的子路径接受；
+        # 登录页、前缀外路径与站外域名仍必须拒绝。
+        xhs_scope = replace(self.scope, platform="xiaohongshu",
+            page_url="https://walle.xiaohongshu.com/cstools/seller/x/dashboard")
+        self.assertIsNone(_scope_reason(xhs_scope))
+        for url in ("https://walle.xiaohongshu.com/cstools/login",
+                    "https://walle.xiaohongshu.com/cstoolsx/seller/x/dashboard",
+                    "https://walle.xiaohongshu.com.evil.example/cstools/seller/x/dashboard",
+                    "http://walle.xiaohongshu.com/cstools/seller/x/dashboard"):
+            with self.subTest(url=url):
+                self.assertEqual(_scope_reason(replace(xhs_scope, page_url=url)),
+                                 "SCOPE_ROUTE_UNVERIFIED")
 
     def test_shop_conversation_and_customer_candidates_cannot_disagree(self):
         cases = ((self.payload(ext={"shop_id": "OTHER_SHOP"}), "SHOP_ID_CONFLICT"),

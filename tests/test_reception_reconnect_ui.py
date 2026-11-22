@@ -144,6 +144,31 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         self.assertEqual(self.ui.draft_text.toPlainText(), "尚未发送草稿")
         self.assertEqual(self.page.opens, 1)
 
+    def test_blocked_platform_and_unverified_identity_have_distinct_guidance(self):
+        blocked = {"phase": "BLOCKED", "enabled": False, "ready": False}
+        unsupported = self.ui._fleet_store_text({**blocked, "reason": "PLATFORM_UNSUPPORTED"})
+        identity = self.ui._fleet_store_text({**blocked, "reason": "IDENTITY_UNVERIFIED"})
+        self.assertIn("平台尚未接入自动接待", unsupported)
+        self.assertIn("人工处理", unsupported)
+        self.assertNotIn("扫码", unsupported)
+        self.assertIn("账号尚未核验", identity)
+
+    def test_unsupported_platform_disables_start_but_preserves_stop(self):
+        state = self.fleet.rows[self.sid]
+        state.update(phase="BLOCKED", reason="PLATFORM_UNSUPPORTED")
+        with patch.object(self.ui, "_auto_capability", return_value={
+            "mode": "auto", "can_observe": True, "can_send": True,
+        }):
+            self.ui._restore_auto_controls()
+            self.assertFalse(self.ui.auto_reply_button.isEnabled())
+            self.assertIn("平台尚未接入", self.ui.auto_reply_button.toolTip())
+            state.update(desired=True, requested=True)
+            self.ui._restore_auto_controls()
+            self.assertTrue(self.ui.auto_reply_button.isEnabled())
+            self.assertTrue(self.ui.auto_reply_button.isChecked())
+            self.ui.auto_reply_button.click()
+        self.assertEqual(self.calls, [("set_enabled", self.sid, False)])
+
     def test_reconnecting_intent_stays_checked_and_can_stop_without_capability(self):
         self.fleet.reconnect(self.sid)
         self.ui._restore_auto_controls()

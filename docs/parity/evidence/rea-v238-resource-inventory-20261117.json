@@ -1,0 +1,46 @@
+{
+  "evidence_id": "ev_2e9b3dda3b35109ba4997af3bdb3371e3ee3a406586c825547c5959245061fc4",
+  "artifact": {
+    "path": "G:\\客服软件\\OneDesk AI.dll",
+    "sha256": "ba86ae7cecb8c3e99355b0ce95cecb24ea04254290fb25af8b415af4ecf88db9",
+    "byte_length": 41574912,
+    "format": "pe"
+  },
+  "coverage": {
+    "state": "partial",
+    "issues": [
+      {
+        "code": "invalid-row",
+        "scope": "metadata.Module",
+        "offset": 3732964,
+        "detail": "Module table must contain exactly one row; found 2"
+      },
+      {
+        "code": "invalid-row",
+        "scope": "metadata.Assembly",
+        "offset": 5189364,
+        "detail": "Assembly table can contain at most one row; found 2"
+      },
+      {
+        "code": "invalid-guid",
+        "scope": "metadata.#GUID",
+        "offset": 6748432,
+        "detail": "GUID heap index is outside #GUID"
+      }
+    ]
+  },
+  "resources": [
+    {
+      "name": "OneDesk AI.g.resources",
+      "flags": 1,
+      "visibility": "public",
+      "implementation_token": null,
+      "embedded": true,
+      "declared_offset": 3334498,
+      "data_length": 31747177,
+      "data_sha256": "f2537a858853be2e9a6fe96eef05cbde0e816015dea48784ad232b179ef2797a",
+      "token": "0x28000002",
+      "row_offset": 5191562
+    }
+  ]
+}

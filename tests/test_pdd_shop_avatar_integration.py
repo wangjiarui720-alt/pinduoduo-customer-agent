@@ -67,6 +67,24 @@ class IntegrationTests(unittest.TestCase):
     def probe(self):
         self.assertTrue(self.host._probe_pdd_shop_avatar(self.sid, self.browser))
 
+    def test_probe_rejects_stale_browser_account(self):
+        self.browser.session['user_id'] = 'previous-operator'
+        self.assertFalse(self.host._probe_pdd_shop_avatar(self.sid, self.browser))
+        self.host.pdd_avatars.probe.assert_not_called()
+
+    def test_newly_verified_registry_can_probe_when_browser_snapshot_is_unbound(self):
+        self.browser.session.update(identity_verified=False, shop_id='', user_id='')
+        self.probe()
+        self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)), LOGO)
+
+    def test_account_change_after_probe_discards_late_logo(self):
+        self.probe()
+        self.browser.session['shop_id'] = 'different-shop'
+        self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        self.assertNotIn(self.sid, self.host._pdd_page_avatars)
+        self.host._schedule_refresh.assert_not_called()
+
     def test_verified_page_logo_wins_then_stale_context_uses_db(self):
         self.probe()
         self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
@@ -77,6 +95,30 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)),
                          'https://cdn.pddpic.com/db.png')
         self.assertNotIn(self.sid, self.host._pdd_page_avatars)
+
+    def test_logo_read_does_not_return_or_remove_reentrant_replacement(self):
+        for outcome in (False, True):
+            with self.subTest(outcome=outcome):
+                self.probe()
+                self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+                original = self.host._pdd_page_avatars[self.sid]
+                newer = (original[0], 'https://cdn.pddpic.com/new.png')
+                def replace(*_):
+                    self.host._pdd_page_avatars[self.sid] = newer
+                    return outcome
+                with patch.object(self.host, '_pdd_avatar_binding_current', side_effect=replace):
+                    self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)), '')
+                self.assertIs(self.host._pdd_page_avatars.get(self.sid), newer)
+
+    def test_logo_read_hides_cached_image_if_account_changes_during_check(self):
+        self.probe();self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        original = self.host._pdd_page_avatars[self.sid]
+        def change(*_):
+            self.host.account_states[self.sid] = 'unverified'
+            return True
+        with patch.object(self.host, '_pdd_avatar_binding_current', side_effect=change):
+            self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)), '')
+        self.assertIs(self.host._pdd_page_avatars.get(self.sid), original)
 
     def test_temporary_unverified_hides_but_restores_same_bound_logo(self):
         self.probe()
@@ -133,6 +175,24 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.host._avatar_url_for(actual), '')
         self.host._load_shop_logos.assert_called_once()
 
+    def test_db_logo_hidden_when_verified_browser_has_other_account(self):
+        self.browser.session['user_id'] = 'previous-operator'
+        self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)), '')
+        self.host._load_shop_logos.assert_not_called()
+
+    def test_db_logo_hidden_if_browser_account_changes_during_lookup(self):
+        def read_logos():
+            self.browser.session['user_id'] = 'previous-operator'
+            return {'shop-A': 'https://cdn.pddpic.com/db.png'}
+        self.host._load_shop_logos.side_effect = read_logos
+        self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)), '')
+        self.host._load_shop_logos.assert_called_once()
+
+    def test_db_logo_retains_unbound_new_browser_fallback(self):
+        self.browser.session.update(identity_verified=False, shop_id='', user_id='')
+        self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)),
+                         'https://cdn.pddpic.com/db.png')
+
     def test_two_verified_accounts_of_same_shop_remain_independent(self):
         other = self.host.registry.create('pinduoduo')
         self.host.registry.bind_verified_identity(other['session_id'],
@@ -158,6 +218,68 @@ class IntegrationTests(unittest.TestCase):
         self.host.account_states[self.sid] = 'verified'
         self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)),
                          'https://cdn.pddpic.com/db.png')
+
+    def test_late_navigation_event_keeps_current_verified_logo(self):
+        self.probe()
+        self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        self.host._invalidate_pilot_navigation = Mock(return_value=False)
+        current = self.host._pdd_page_avatars[self.sid]
+        NativeReceptionUI._pilot_location_observed(self.host, self.sid, self.browser,
+                                                   'https://mms.pinduoduo.com/old-page')
+        self.assertIs(self.host._pdd_page_avatars.get(self.sid), current)
+        self.host.pdd_avatars.cancel.assert_not_called()
+
+    def test_current_navigation_invalidates_previous_verified_logo(self):
+        self.probe()
+        self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        self.host._invalidate_pilot_navigation = Mock(return_value=False)
+        self.page.current_url = URL + '?next=1'
+        NativeReceptionUI._pilot_location_observed(self.host, self.sid, self.browser, self.page.current_url)
+        self.assertNotIn(self.sid, self.host._pdd_page_avatars)
+        self.host.pdd_avatars.cancel.assert_called_once()
+
+    def test_navigation_binding_check_does_not_cancel_reentrant_newer_result(self):
+        self.probe()
+        self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        self.host._invalidate_pilot_navigation = Mock(return_value=False)
+        old = self.host._pdd_page_avatars[self.sid]
+        newer = (old[0], 'https://cdn.pddpic.com/new.png')
+        def replace(*_):
+            self.host._pdd_page_avatars[self.sid] = newer
+            return False
+        self.host._pdd_avatar_binding_current = replace
+        NativeReceptionUI._pilot_location_observed(self.host, self.sid, self.browser,
+                                                   'https://mms.pinduoduo.com/old-page')
+        self.assertIs(self.host._pdd_page_avatars.get(self.sid), newer)
+        self.host.pdd_avatars.cancel.assert_not_called()
+
+    def test_new_page_pending_survives_stale_cached_avatar(self):
+        self.probe()
+        self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        self.page.current_url = URL + '?next=1'
+        self.probe()
+        current_binding = self.host._pdd_avatar_bindings[self.sid]
+        self.host._invalidate_pilot_navigation = Mock(return_value=False)
+        NativeReceptionUI._pilot_location_observed(self.host, self.sid, self.browser, self.page.current_url)
+        self.assertIs(self.host._pdd_avatar_bindings.get(self.sid), current_binding)
+        self.host.pdd_avatars.cancel.assert_not_called()
+        self.assertNotEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)), LOGO)
+        self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)), LOGO)
+
+    def test_current_cached_avatar_survives_stale_pending_binding(self):
+        self.probe()
+        old_binding = self.host._pdd_avatar_bindings[self.sid]
+        self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        self.page.current_url = URL + '?next=1'
+        self.probe()
+        self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
+        current = self.host._pdd_page_avatars[self.sid]
+        self.host._pdd_avatar_bindings[self.sid] = old_binding
+        self.host._invalidate_pilot_navigation = Mock(return_value=False)
+        NativeReceptionUI._pilot_location_observed(self.host, self.sid, self.browser, self.page.current_url)
+        self.assertIs(self.host._pdd_page_avatars.get(self.sid), current)
+        self.host.pdd_avatars.cancel.assert_not_called()
 
     def test_changed_binding_or_invalid_result_never_updates_ui(self):
         cases = (
@@ -230,8 +352,7 @@ class IntegrationTests(unittest.TestCase):
 
 class IdentityAdmissionTests(unittest.TestCase):
     def setUp(self):
-        self.fixture = identity_fixture.IdentityTimeoutTests(
-            'test_timer_timeout_captures_before_invalidation_and_next_probe_notifies')
+        self.fixture = identity_fixture.IdentityTimeoutTests('runTest')
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.record['platform'] = 'pinduoduo'
@@ -252,6 +373,48 @@ class IdentityAdmissionTests(unittest.TestCase):
         self.fixture.host._identity_epochs['a'] += 1
         self.fixture.callbacks[-1]({})
         self.fixture.host._probe_pdd_shop_avatar.assert_not_called()
+
+    def test_douyin_lookup_also_requires_fresh_verified_identity(self):
+        self.fixture.record['platform'] = 'douyin'
+        self.fixture.host._probe_douyin_shop_avatar = Mock()
+        with patch('core.reception_dom.normalize_account_identity',
+                   return_value={'verified': False, 'shop_id': '', 'user_id': ''}):
+            self.fixture.probe()
+            self.fixture.callbacks[-1]({})
+        self.fixture.host._probe_douyin_shop_avatar.assert_not_called()
+
+    def test_failed_identity_cancels_only_pending_avatar_and_preserves_grace(self):
+        for platform, bindings_name, cancel_name in (
+            ('pinduoduo', '_pdd_avatar_bindings', '_cancel_pdd_shop_avatar'),
+            ('douyin', '_douyin_avatar_bindings', '_cancel_douyin_shop_avatar'),
+        ):
+            with self.subTest(platform=platform):
+                self.fixture.record['platform'] = platform
+                self.fixture.host._identity_fail_streak.clear()
+                bindings = {'a': object(), 'other': object()}
+                setattr(self.fixture.host, bindings_name, bindings)
+                cancel = Mock(side_effect=RuntimeError('synthetic cancellation error'))
+                setattr(self.fixture.host, cancel_name, cancel)
+                with patch('core.reception_dom.normalize_account_identity',
+                           return_value={'verified': False, 'shop_id': '', 'user_id': ''}):
+                    self.fixture.probe()
+                    self.fixture.callbacks[-1]({})
+                self.assertNotIn('a', bindings)
+                self.assertIn('other', bindings)
+                cancel.assert_called_once()
+                self.assertEqual(self.fixture.host.account_states['a'], 'verified')
+
+    def test_identity_timeout_cancels_pending_avatar_before_grace(self):
+        bindings = {'a': object()}
+        self.fixture.host._pdd_avatar_bindings = bindings
+        self.fixture.host._cancel_pdd_shop_avatar = Mock()
+        self.fixture.probe()
+        self.fixture.now += 8
+        self.fixture.expirations[-1]()
+        self.assertNotIn('a', bindings)
+        self.fixture.host._cancel_pdd_shop_avatar.assert_called_once_with(
+            'a', clear_cached=False, transient=True)
+        self.assertEqual(self.fixture.host.account_states['a'], 'verified')
 
 
 if __name__ == '__main__': unittest.main()

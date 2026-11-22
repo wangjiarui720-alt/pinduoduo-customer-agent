@@ -20,7 +20,9 @@ def method(name):
     native = ast.ClassDef(name="NativeReceptionUI", bases=[], keywords=[],
                           body=nodes, decorator_list=[])
     scope = {}
-    module = ast.fix_missing_locations(ast.Module(body=[native], type_ignores=[]))
+    helper = copy.deepcopy(next(n for n in tree.body
+                                if isinstance(n, ast.FunctionDef) and n.name == '_with_ai_preference_notice'))
+    module = ast.fix_missing_locations(ast.Module(body=[helper, native], type_ignores=[]))
     exec(compile(module, str(SOURCE), "exec"), scope)
     return getattr(scope["NativeReceptionUI"], name)
 
@@ -51,6 +53,9 @@ class FakeButton:
 
     def setToolTip(self, value):
         self.tooltip = value
+
+    def setAccessibleDescription(self, value):
+        self.accessible_description = value
 
 
 class PddStatusTextTests(unittest.TestCase):
@@ -88,6 +93,35 @@ class PddStatusTextTests(unittest.TestCase):
             self.assertNotIn("已获平台", result)
             self.assertNotIn("已回复", result)
             self.assertNotIn("已通过", result)
+
+    def test_invalid_running_flags_do_not_report_a_stopped_store(self):
+        for changes in ({'enabled':None}, {'enabled':'false'}, {'enabled':1}, {'enabled':False},
+                        {'ready':None}, {'ready':1}, {'ready':False}):
+            with self.subTest(changes=changes):
+                result=text(dict(self.running, **changes))
+                self.assertIn('状态待核验', result)
+                self.assertNotIn('未开启', result)
+                self.assertNotIn('运行中', result)
+
+    def test_invalid_status_fields_fail_to_unknown_without_raising(self):
+        for field in ('phase', 'reason', 'last_reply_phase', 'last_reply_reason',
+                      'recovery_phase', 'recovery_reason', 'preflight_phase', 'preflight_reason'):
+            for value in ([], {}):
+                with self.subTest(field=field, value=value):
+                    result=text(dict(self.running, **{field:value}))
+                    self.assertIn('待核验', result)
+                    self.assertNotIn('已获平台', result)
+                    self.assertNotIn('自动接待未开启', result)
+                    self.assertNotIn('已提交', result)
+
+    def test_invalid_delivery_flags_do_not_imply_a_known_state(self):
+        for field in ('stop_unverified', 'unverified_dispatch', 'dispatch_pending', 'in_flight', 'reconnecting'):
+            for value in (None, 1, 'false', []):
+                with self.subTest(field=field, value=value):
+                    result=text(dict(self.running, **{field:value}))
+                    self.assertIn('状态待核验', result)
+                    self.assertNotIn('已提交', result)
+                    self.assertNotIn('运行中', result)
 
     def test_failed_submission_is_visible_but_does_not_claim_delivery_or_retry(self):
         reply = {"last_reply_phase": "SEND_FAILED", "last_reply_reason": "SUBMISSION_FAILED",
@@ -217,22 +251,93 @@ class PddControlsContractTests(unittest.TestCase):
         self.fake = SimpleNamespace(fleet=SimpleNamespace(store_metadata=lambda sid: dict(self.state),
             pdd=SimpleNamespace(metadata=metadata)), _disposed=False, auto_candidates={},
             auto_reply_button=FakeButton(), ai_generation_button=FakeButton(),
-            auto_status_label=FakeButton(), auto_review_button=FakeButton(),
+            auto_status_label=FakeButton(), auto_review_button=FakeButton(), reception_review_button=Mock(),
             _fleet_store_text=method("_fleet_store_text"), _refresh_risk_review_badge=Mock())
         self.fake._fleet_desired = MethodType(method("_fleet_desired"), self.fake)
+        self.fake._fleet_terminal_unknown = method("_fleet_terminal_unknown")
         self.session = {"session_id": "synthetic-session", "platform": "pinduoduo",
                         "ai_enabled": True, "legacy_account": {"synthetic": "reference"}}
+        self.fake.current_session_id = self.session['session_id']
+        self.fake._workspace_selection_revision = 0
 
     def restore(self):
         method("_restore_pdd_fleet_controls")(self.fake, self.session)
+
+    def test_old_store_metadata_return_after_switch_does_not_change_controls(self):
+        def switch(_sid):
+            self.fake.current_session_id = 'new-session'
+            return dict(self.state)
+        self.fake.fleet.store_metadata = switch
+        self.restore()
+        self.assertEqual(self.fake.auto_reply_button.calls, [])
+        self.assertEqual(self.fake.ai_generation_button.calls, [])
+        self.assertIsNone(self.fake.auto_status_label.text)
+
+    def test_backend_metadata_switch_away_and_back_invalidates_old_read(self):
+        def switch(_sid):
+            self.fake.current_session_id = 'new-session'
+            self.fake._workspace_selection_revision += 1
+            self.fake.current_session_id = self.session['session_id']
+            self.fake._workspace_selection_revision += 1
+            return self.reply
+        self.fake.fleet.pdd.metadata = switch
+        self.restore()
+        self.assertEqual(self.fake.auto_reply_button.calls, [])
+        self.assertEqual(self.fake.ai_generation_button.calls, [])
+        self.assertIsNone(self.fake.auto_status_label.text)
+
+    def test_store_metadata_failure_marks_controls_unknown(self):
+        def fail(_sid):
+            raise RuntimeError('synthetic')
+        self.fake.fleet.store_metadata = fail
+        self.restore()
+        self.assertFalse(self.fake.auto_reply_button.enabled)
+        self.assertFalse(self.fake.ai_generation_button.enabled)
+        self.assertIn('状态待核验', self.fake.auto_status_label.text)
+        self.assertIn('状态待核验', self.fake.auto_reply_button.text)
+
+    def test_store_metadata_invalid_shape_marks_controls_unknown(self):
+        for value in (None, [], 'RUNNING'):
+            with self.subTest(value=value):
+                self.fake.fleet.store_metadata = lambda _sid: value
+                self.restore()
+                self.assertFalse(self.fake.auto_reply_button.enabled)
+                self.assertIn('状态待核验', self.fake.auto_status_label.text)
+
+    def test_store_metadata_failure_after_switch_keeps_new_controls(self):
+        def switch_and_fail(_sid):
+            self.fake.current_session_id = 'new-session'
+            raise RuntimeError('synthetic')
+        self.fake.fleet.store_metadata = switch_and_fail
+        self.restore()
+        self.assertEqual(self.fake.auto_reply_button.calls, [])
+        self.assertIsNone(self.fake.auto_status_label.text)
+
+    def test_running_with_ai_preference_off_does_not_imply_reply_failure(self):
+        self.session["ai_enabled"] = False
+        self.restore()
+        self.assertFalse(self.fake.ai_generation_button.checked)
+        self.assertIn("AI 生成偏好关闭，规则与发送状态需另行核对", self.fake.auto_status_label.text)
+
+    def test_running_with_unknown_ai_preference_reports_unknown(self):
+        for value in (None, "false", 1):
+            with self.subTest(value=value):
+                self.session["ai_enabled"] = value
+                self.restore()
+                self.assertFalse(self.fake.ai_generation_button.checked)
+                self.assertEqual(self.fake.ai_generation_button.text, "AI 生成（待核验）")
+                self.assertIn("未能核验", self.fake.ai_generation_button.tooltip)
+                self.assertIn("请求暂停本店接待", self.fake.ai_generation_button.tooltip)
+                self.assertIn("AI 生成偏好待核验", self.fake.auto_status_label.text)
 
     def test_restore_reads_only_owned_backend_metadata_and_preserves_switch_state(self):
         before = copy.deepcopy(self.session)
         self.restore()
         self.fake._refresh_risk_review_badge.assert_called_once_with()
         self.assertEqual(self.metadata_calls, ["synthetic-session"])
-        self.assertEqual(self.fake.auto_status_label.text,
-                         "消息监听运行 · 上条为旧版 JVE 留审记录；当前 JVE 仅提供建议")
+        self.assertIn("消息监听运行 · 上条为旧版 JVE 留审记录；当前 JVE 仅提供建议",
+                      self.fake.auto_status_label.text)
+        self.assertIn("待回复扫描详情暂未核验", self.fake.auto_status_label.text)
         self.assertTrue(self.fake.auto_reply_button.checked)
         self.assertTrue(self.fake.ai_generation_button.checked)
         self.assertEqual(self.session, before)
@@ -252,6 +357,73 @@ class PddControlsContractTests(unittest.TestCase):
         self.restore()
         self.assertNotIn("synthetic-private", self.fake.auto_status_label.text)
         self.assertNotIn("草稿待人工", self.fake.auto_status_label.text)
+
+    def test_unavailable_or_malformed_reply_metadata_is_reported_without_changing_switch(self):
+        def failed(sid):
+            raise RuntimeError("synthetic-private-error")
+        for backend in (None, SimpleNamespace(metadata=failed),
+                        SimpleNamespace(metadata=lambda sid: []),
+                        SimpleNamespace(metadata=lambda sid: None),
+                        SimpleNamespace(metadata=lambda sid: {}),
+                        SimpleNamespace(metadata=lambda sid: {"last_reply_phase": ["private"]}),
+                        SimpleNamespace(metadata=lambda sid: {"in_flight": "true"})):
+            with self.subTest(backend=backend):
+                self.fake.fleet.pdd = backend
+                before = copy.deepcopy(self.session)
+                self.restore()
+                text = self.fake.auto_status_label.text
+                self.assertIn("回复及待回复详情暂未核验", text)
+                self.assertIn("请核对平台", text)
+                self.assertNotIn("synthetic-private", text)
+                self.assertNotIn("已获平台", text)
+                self.assertTrue(self.fake.auto_reply_button.checked)
+                self.assertTrue(self.fake.ai_generation_button.checked)
+                self.assertEqual(self.session, before)
+
+    def test_missing_metadata_keeps_delivery_uncertainty_and_stopped_state(self):
+        self.fake.fleet.pdd = None
+        for state in (dict(self.state, unverified_dispatch=True),
+                      dict(self.state, stop_unverified=True),
+                      dict(self.state, phase="OFF", enabled=False, ready=False, requested=False)):
+            with self.subTest(state=state):
+                self.state = state
+                self.restore()
+                self.assertIn("回复及待回复详情暂未核验", self.fake.auto_status_label.text)
+                self.assertNotIn("已获平台", self.fake.auto_status_label.text)
+                if state.get("unverified_dispatch") or state.get("stop_unverified"):
+                    self.assertIn("避免重复发送", self.fake.auto_status_label.text)
+                if state["phase"] == "OFF":
+                    self.assertFalse(self.fake.auto_reply_button.checked)
+
+    def test_partial_metadata_is_not_presented_as_complete(self):
+        cases = [
+            ({"in_flight": False}, "回复及待回复详情暂未核验"),
+            ({"draft_available": False}, "回复及待回复详情暂未核验"),
+            ({"last_reply_phase": "CONFIRMED", "last_reply_reason": "SERVER_HISTORY_CONFIRMED"},
+             "待回复扫描详情暂未核验"),
+            ({"pending_replies": {"phase": "READY", "candidate_count": 0}}, "回复详情暂未核验"),
+            ({"last_reply_phase": "CONFIRMED", "pending_replies": {"phase": "READY", "candidate_count": 0}},
+             "回复详情暂未核验"),
+            ({"last_reply_phase": "RUNNING", "last_reply_reason": "READY",
+              "pending_replies": {"phase": "READY", "candidate_count": 0}}, "回复详情暂未核验"),
+            ({"last_reply_phase": "CONFIRMED", "last_reply_reason": "READY",
+              "pending_replies": {"phase": "READY", "candidate_count": 0}}, "回复详情暂未核验"),
+            ({"last_reply_phase": "FUTURE_UNKNOWN", "last_reply_reason": "READY",
+              "pending_replies": {"phase": "READY", "candidate_count": 0}}, "回复详情暂未核验"),
+        ]
+        for reply, message in cases:
+            with self.subTest(reply=reply):
+                self.fake.fleet.pdd = SimpleNamespace(metadata=lambda sid: reply)
+                self.restore()
+                self.assertIn(message, self.fake.auto_status_label.text)
+                self.assertIn("请核对平台", self.fake.auto_status_label.text)
+                self.assertTrue(self.fake.auto_reply_button.checked)
+                self.assertTrue(self.fake.ai_generation_button.checked)
+
+    def test_valid_reply_and_pending_metadata_do_not_get_unavailable_warning(self):
+        self.reply["pending_replies"] = {"phase": "READY", "candidate_count": 3}
+        self.restore()
+        self.assertNotIn("详情暂未核验", self.fake.auto_status_label.text)
 
     def test_restore_does_not_enable_a_stopped_account_from_backend_ready(self):
         self.state.update(requested=False, enabled=False, ready=False, phase="OFF")
@@ -298,6 +470,7 @@ class PddControlsContractTests(unittest.TestCase):
         self.reply["pending_replies"] = {"phase": "WAIT", "candidate_count": 0}
         self.restore()
         self.assertIn("单页候选缓存 0", self.fake.auto_status_label.text)
+        self.assertIn("请在拼多多接待页查看待回复", self.fake.auto_status_label.text)
         self.assertIn("非全店待回复", self.fake.auto_status_label.text)
         self.assertIn("状态可能变化", self.fake.auto_status_label.text)
         self.assertNotIn("全部已回复", self.fake.auto_status_label.text)
@@ -365,6 +538,40 @@ class FocusPauseTextContractTests(unittest.TestCase):
 
     def pause_text(self):
         return method("_focus_pause_text")(self.fake)
+
+    def test_read_pause_explains_composer_only_after_identity_checks_pass(self):
+        self.focus["last_failure"] = {"phase": "READ", "reason": "LOCAL_REVOKED"}
+        self.focus["last_read_result"] = "NORMALIZED"
+        checks = self.focus["last_read_checks"]
+        checks.update(account_verified=True, shop_matches=True, operator_matches=True,
+                      document_matches=True, composer_empty=False, manual_absent=False)
+        self.assertIn("无法确认输入框为空且无人编辑", self.pause_text())
+        for codes, expected in (
+                (["COMPOSER_UNAVAILABLE"], "未读取到回复输入框"),
+                (["MANUAL_INPUT_PRESENT"], "检测到回复输入框有内容"),
+                (["COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT"], "无法确认输入框")):
+            self.focus["last_read_diagnostics"] = codes
+            self.assertIn(expected, self.pause_text())
+        checks["conversation_matches"] = False
+        self.assertNotIn("无法确认输入框", self.pause_text())
+
+    def test_current_page_pause_requires_matching_blocked_action(self):
+        self.focus["last_failure"] = {"reason": "LOCAL_REVOKED", "phase": "ACTION"}
+        result = {"status": "BLOCKED", "reason": "FOCUS_CURRENT_PAGE_UNVERIFIED"}
+        self.focus["last_action_result"] = result
+        self.assertNotIn("接待页未通过会话定位校验", self.pause_text())
+        result["invoked"] = False
+        self.assertIn("接待页未通过会话定位校验", self.pause_text())
+        self.focus["last_failure"]["phase"] = "READ"
+        self.assertNotIn("接待页未通过会话定位校验", self.pause_text())
+
+    def test_account_pause_requires_explicit_failed_account_check(self):
+        self.runtime["last_focus_rejection"] = "ACCOUNT_UNVERIFIED"
+        self.assertNotIn("账号复核", self.pause_text())
+        self.focus["last_read_checks"]["account_verified"] = False
+        self.assertIn("发送前账号复核未通过", self.pause_text())
+        self.focus["last_failure"] = {"reason": "DEADLINE_EXPIRED"}
+        self.assertIn("会话复核超时", self.pause_text())
 
     def test_explicit_original_failure_has_priority_and_does_not_query_runtime(self):
         self.focus["last_read_checks"].update(at_latest=False, is_unreplied=False)

@@ -138,7 +138,13 @@ function (cfg, mode, payload, candidate, readSnapshot) {
     };
     const method=(value,name)=>{const found=methodInfo(value,name);return found?found.fn:null;};
     const CONTEXT_PATH=["__monaGlobalStore","data","initContextData","im"];
-    const CONTEXT_SHAPE={sendText:4,checkCanSendMessage:1,sendTextByRobot:3,pullMessagesByConversationId:1,sendImage:6};
+    // 2026-11-19 飞鸽前端升级：sendText 4→5 参（新增引用消息 o 与尾参 i，
+    // 现有 3 参调用 [conversation_id, text, ext] 在新签名下兼容——o/i 均可
+    // 省略：`null==o?void 0:o.referenceMessageOrServerId`）、sendImage 6→7
+    // 参（尾参 pigeonBizType）。arity 改为候选白名单，兼容新旧两版。
+    const CONTEXT_SHAPE={sendText:[4,5],checkCanSendMessage:1,sendTextByRobot:3,pullMessagesByConversationId:1,sendImage:[6,7]};
+    const arityOK=(found,arity)=>Array.isArray(arity)
+        ?arity.includes(found.argument_count):found.argument_count===arity;
     const nativeContext=()=>{
         let value=window;
         for(const field of CONTEXT_PATH){
@@ -157,7 +163,7 @@ function (cfg, mode, payload, candidate, readSnapshot) {
         const methods={},shape={};
         for(const [name,arity]of Object.entries(CONTEXT_SHAPE)){
             const found=methodInfo(value,name);
-            if(!found||found.argument_count!==arity||found.prototype_depth!==1)
+            if(!found||!arityOK(found,arity)||found.prototype_depth!==1)
                 return {state:"invalid",reason:"SDK_NATIVE_CONTEXT_SHAPE_CHANGED"};
             methods[name]=found.fn;shape[name]={argument_count:found.argument_count,prototype_depth:found.prototype_depth};
         }

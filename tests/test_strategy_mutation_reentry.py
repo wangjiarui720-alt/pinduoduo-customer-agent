@@ -116,6 +116,86 @@ class StrategyMutationReentryTests(unittest.TestCase):
         self.assertEqual(next(x for x in self.store.list_rules() if x['id'] == self.a['id'])['reply'], 'A submitted')
         self.assert_b_after_refresh()
 
+    def test_saved_and_toggled_rules_warn_that_reception_may_pause(self):
+        calls = []
+        self.ui.rules_changed.connect(lambda: calls.append('changed'))
+        self.ui.reply_edit.setPlainText('修改后的规则')
+        self.assertTrue(self.ui.save_rule())
+        self.assertIn('可能暂停接待', self.ui.status.text())
+        self.assertNotIn('开关保持不变', self.ui.status.text())
+        self.assertTrue(self.ui.toggle_rule())
+        self.assertIn('可能暂停接待', self.ui.status.text())
+        self.assertNotIn('开关保持不变', self.ui.status.text())
+        self.assertEqual(calls, ['changed', 'changed'])
+
+    def test_delete_warns_that_reception_may_pause(self):
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            self.assertTrue(self.ui.delete_rule())
+        self.assertIn('可能暂停接待', self.ui.status.text())
+        self.assertIn('逐店核对', self.ui.status.text())
+
+    def test_save_reread_selection_change_preserves_new_draft(self):
+        self.ui.reply_edit.setPlainText('A submitted')
+        original = self.store.list_rules
+        seen = []
+        def read():
+            rules = original()
+            if not seen:
+                seen.append(True)
+                self.select_b_and_edit()
+            return rules
+        with patch.object(self.store, 'list_rules', side_effect=read), \
+                patch.object(self.store, 'save_rule', wraps=self.store.save_rule) as write:
+            self.assertFalse(self.ui.save_rule())
+            write.assert_called_once()
+        self.assertIn('规则已写入', self.ui.status.text())
+        self.assertFalse(self.ui.save_button.isEnabled())
+        self.assert_b_after_refresh()
+        rules = {rule['id']: rule for rule in self.store.list_rules()}
+        self.assertEqual(rules[self.a['id']]['reply'], 'A submitted')
+        self.assertEqual(rules[self.b['id']]['reply'], 'B saved')
+
+    def test_toggle_scope_reread_preserves_new_selection_and_draft(self):
+        registry = self.ui.native_host.registry
+        original = registry.list_sessions
+        seen = []
+        def read():
+            sessions = original()
+            if not seen:
+                seen.append(True)
+                self.select_b_and_edit()
+            return sessions
+        with patch.object(registry, 'list_sessions', side_effect=read), \
+                patch.object(self.store, 'set_enabled', wraps=self.store.set_enabled) as write:
+            self.assertFalse(self.ui.toggle_rule())
+            write.assert_called_once()
+        self.assertIn('规则启停状态已写入', self.ui.status.text())
+        self.assertFalse(self.ui.toggle_button.isEnabled())
+        self.assert_b_after_refresh()
+        self.assertTrue(next(rule for rule in self.store.list_rules() if rule['id'] == self.a['id'])['enabled'])
+
+    def test_save_scope_reread_same_rule_edit_remains_draft(self):
+        self.ui.reply_edit.setPlainText('A submitted')
+        registry = self.ui.native_host.registry
+        original = registry.list_sessions
+        seen = []
+        def read():
+            sessions = original()
+            if not seen:
+                seen.append(True)
+                self.ui.reply_edit.setPlainText('A newer draft')
+            return sessions
+        with patch.object(registry, 'list_sessions', side_effect=read):
+            self.assertFalse(self.ui.save_rule())
+        self.assertEqual(self.ui._current_id, self.a['id'])
+        self.assertEqual(self.ui.reply_edit.toPlainText(), 'A newer draft')
+        self.assertEqual(self.ui._drafts[self.a['id']]['reply'], 'A newer draft')
+        self.assertIn('规则已写入', self.ui.status.text())
+        self.assertTrue(self.ui.refresh_rules())
+        self.select(self.a['id'])
+        self.assertEqual(self.ui.reply_edit.toPlainText(), 'A newer draft')
+        self.assertEqual(next(rule for rule in self.store.list_rules() if rule['id'] == self.a['id'])['reply'], 'A submitted')
+
     def test_delete_callback_switch_preserves_other_draft(self):
         original = self.store.delete_rule
         def write(rule_id):
@@ -216,6 +296,7 @@ class StrategyMutationReentryTests(unittest.TestCase):
             self.assertFalse(self.ui.save_rule())
         self.assertTrue(self.ui._read_error)
         self.assertIn('未确认', self.ui.status.text())
+        self.assertIn('规则可能已变更，本次未发出变更通知', self.ui.status.text())
         self.assertFalse(self.ui.save_button.isEnabled())
 
     def test_delete_confirmation_reports_loss_of_target_draft(self):

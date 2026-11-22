@@ -75,12 +75,13 @@ class ProductCompactTests(unittest.TestCase):
                 child = cell.findChild(QLabel, name)
                 self.assertTrue(child.isVisible(), name)
                 self.assertTrue(cell.rect().contains(child.geometry()), name)
-            for text in ('复制商品', '查看学习信息', '删除'):
+            for text in ('复制商品', '学习', '查看学习信息', '删除'):
                 button = self.button(cell, text)
                 self.assertTrue(button.isVisible())
                 self.assertTrue(cell.rect().contains(button.geometry()), text)
             self.assertEqual(tooltip_text(cell.findChild(QLabel, 'compact-product-id')), '123456789123456789')
-            self.assertEqual(tooltip_text(cell.findChild(QLabel, 'compact-product-name')), self.products[1][0].goods_name)
+            self.assertEqual(tooltip_text(cell.findChild(QLabel, 'compact-product-name')).splitlines(),
+                             [self.products[1][0].goods_name, '平台：待核验', '店铺：待核验'])
             self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 1001)
         self.host.setFixedWidth(850)
         self.app.processEvents()
@@ -110,6 +111,93 @@ class ProductCompactTests(unittest.TestCase):
             page.shop_combo.setCurrentIndex(1)
             old_copy.click()
             self.assertEqual(clipboard.setText.call_count, 1)
+
+    def test_compact_learning_uses_existing_scoped_action_and_tracks_busy_state(self):
+        page = self.page
+        cell = page.product_table.cellWidget(0, 1)
+        learn = self.button(cell, '学习')
+        product = self.products[1][0]
+        with patch.object(page, '_product_page_action') as dispatch:
+            learn.click()
+            dispatch.assert_called_once_with('learn', page.current_shop_id,
+                                             product.goods_id, product.id,
+                                             page._thumbnail_generation)
+        page._learning_product_keys.add((product.shop_id, product.goods_id))
+        page._render_product_table()
+        self.app.processEvents()
+        busy = self.button(page.product_table.cellWidget(0, 1), '学习中')
+        self.assertFalse(busy.isEnabled())
+
+    def test_compact_old_learning_button_does_not_target_a_new_page(self):
+        page = self.page
+        learn = self.button(page.product_table.cellWidget(0, 1), '学习')
+        with patch.object(page, '_learn_product_identity') as start:
+            page.product_next_page_button.click()
+            learn.click()
+            start.assert_not_called()
+
+    def test_learning_rejects_rebound_shop_before_starting(self):
+        page = self.page
+        learn = self.button(page.product_table.cellWidget(0, 1), '学习')
+        with patch.object(page, '_verified_shop_identity', return_value=('different-platform', 'other-shop')), \
+             patch.object(page, '_learn_product_identity') as start:
+            learn.click()
+            start.assert_not_called()
+        self.assertTrue(page._show_message.called)
+
+    def test_learning_accepts_current_verified_product(self):
+        page = self.page
+        product = self.products[1][0]
+        learn = self.button(page.product_table.cellWidget(0, 1), '学习')
+        with patch.object(page, '_learn_product_identity') as start:
+            learn.click()
+            start.assert_called_once_with(page.current_shop_id, product.goods_id,
+                                          product.id, page._thumbnail_generation)
+
+    def test_wide_learning_also_rejects_rebound_shop(self):
+        page = self.page
+        self.host.setFixedWidth(1100)
+        self.app.processEvents()
+        learn = self.button(page.product_table.cellWidget(0, 5), '学习')
+        with patch.object(page, '_verified_shop_identity', return_value=('different-platform', 'other-shop')), \
+             patch.object(page, '_learn_product_identity') as start:
+            learn.click()
+            start.assert_not_called()
+
+    def test_learning_rejects_shop_switch_during_product_check(self):
+        page = self.page
+        learn = self.button(page.product_table.cellWidget(0, 1), '学习')
+        product = self.products[1][0]
+        def changed(*_args):
+            page._shop_view_epoch += 1
+            return product
+        with patch.object(page, '_product_for_identity', side_effect=changed), \
+             patch.object(page, '_learn_product_identity') as start:
+            learn.click()
+            start.assert_not_called()
+
+    def test_unknown_learning_status_is_visible_in_compact_row(self):
+        self.products[1][0].learn_status = 'future-unknown'
+        self.page._refresh_product_table()
+        self.app.processEvents()
+        cell = self.page.product_table.cellWidget(0, 1)
+        badge = cell.findChild(QLabel, 'compact-product-status')
+        self.assertEqual(badge.text(), '状态待核验')
+        self.assertIn('无法识别', badge.toolTip())
+        self.assertTrue(cell.rect().contains(badge.geometry()))
+
+    def test_same_product_number_in_other_shop_is_not_marked_busy(self):
+        page = self.page
+        self.products[2][0].goods_id = self.products[1][1].goods_id
+        page._learning_product_keys.add((1, self.products[1][1].goods_id))
+        page.shop_combo.setCurrentIndex(1)
+        self.app.processEvents()
+        for width in (320, 1100):
+            self.host.setFixedWidth(width)
+            self.app.processEvents()
+            cell = page.product_table.cellWidget(0, 1 if width == 320 else 5)
+            button = self.button(cell, '学习')
+            self.assertTrue(button.isEnabled())
 
     def test_wide_product_information_mouse_selection_and_bound_copy(self):
         page = self.page
@@ -168,7 +256,7 @@ class ProductCompactTests(unittest.TestCase):
             label = cell.findChild(QLabel, 'compact-product-name')
             self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
             self.assertEqual(label.accessibleName(), name)
-            self.assertEqual(tooltip_text(label), name)
+            self.assertEqual(tooltip_text(label).splitlines(), [name, '平台：待核验', '店铺：待核验'])
             for action in ('查看学习信息', '删除'):
                 button = self.button(cell, action)
                 self.assertEqual(tooltip_text(button), button.accessibleName())

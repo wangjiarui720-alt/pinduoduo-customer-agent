@@ -20,6 +20,8 @@
 店铺 / 商品策略 = 有 shop_id 或 goods_ids 的规则，只读展示。
 """
 import uuid
+from collections import Counter
+from html import escape
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel,
@@ -61,7 +63,7 @@ def split_ordinary_and_bound(rules, shop_id, platform):
 class ShopReplyStrategyDialog(QDialog):
     """店铺绑定策略对话框（原程序 420×520 结构 1:1）。"""
 
-    def __init__(self, store, session, parent=None):
+    def __init__(self, store, session, parent=None, *, scope_is_current=None):
         super().__init__(parent)
         self.setWindowTitle(DIALOG_TITLE)
         self.setModal(True)
@@ -72,7 +74,7 @@ class ShopReplyStrategyDialog(QDialog):
         self._shop_id = str(self._session.get("shop_id") or "")
         self._platform = str(self._session.get("platform") or "")
         self._checkboxes = []          # (rule, QCheckBox)
-        self._bound_by_ordinary = {}   # name -> 绑定行存在
+        self._scope_is_current = scope_is_current
         self.created = 0
 
         layout = QVBoxLayout(self)
@@ -97,6 +99,7 @@ class ShopReplyStrategyDialog(QDialog):
         self._ordinary_layout = QVBoxLayout(ordinary_host)
         self._ordinary_layout.setContentsMargins(0, 0, 0, 0)
         self._ordinary_layout.setSpacing(4)
+        self._ordinary_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         ordinary_scroll.setWidget(ordinary_host)
         layout.addWidget(ordinary_scroll, 3)
         self._ordinary_empty = QLabel(ORDINARY_EMPTY)
@@ -117,6 +120,7 @@ class ShopReplyStrategyDialog(QDialog):
         self._bound_layout = QVBoxLayout(bound_host)
         self._bound_layout.setContentsMargins(0, 0, 0, 0)
         self._bound_layout.setSpacing(4)
+        self._bound_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         bound_scroll.setWidget(bound_host)
         layout.addWidget(bound_scroll, 3)
         self._bound_empty = QLabel(BOUND_EMPTY)
@@ -127,6 +131,11 @@ class ShopReplyStrategyDialog(QDialog):
         footer.setStyleSheet("font-size:12px;color:#B87916;border:none;")
         layout.addWidget(footer)
 
+        self._save_status = QLabel()
+        self._save_status.setTextFormat(Qt.TextFormat.PlainText)
+        self._save_status.setWordWrap(True)
+        self._save_status.hide()
+        layout.addWidget(self._save_status)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel_button = QPushButton("取消")
@@ -134,6 +143,7 @@ class ShopReplyStrategyDialog(QDialog):
         cancel_button.clicked.connect(self.reject)
         ok_button = QPushButton("确定")
         ok_button.setFixedHeight(36)
+        self._confirm_button = ok_button
         ok_button.setDefault(True)
         ok_button.clicked.connect(self._on_confirm)
         buttons.addWidget(cancel_button)
@@ -146,31 +156,73 @@ class ShopReplyStrategyDialog(QDialog):
 
     def _load_rules(self):
         try:
-            return list(self._store.list_rules())
+            rules = list(self._store.list_rules())
         except Exception:
-            return []
+            return None
+        return rules if all(isinstance(rule, dict) for rule in rules) else None
+
+    def _show_save_status(self, message):
+        self._save_status.setText(message)
+        self._save_status.show()
+
+    def _bound_names(self, rules):
+        return {
+            str(rule.get("name") or "") for rule in rules
+            if str(rule.get("shop_id") or "") == self._shop_id
+            and str(rule.get("platform") or "all") in {"all", self._platform}
+            and not rule.get("goods_ids")
+        }
 
     def _fill_lists(self):
         rules = self._load_rules()
+        if rules is None:
+            self._show_save_status("策略读取失败，请重新打开后再试。")
+            self._confirm_button.setEnabled(False)
+            return
         ordinary, bound = split_ordinary_and_bound(rules, self._shop_id, self._platform)
-        bound_shop_names = {str(r.get("name")) for r in rules
-                            if str(r.get("shop_id") or "") == self._shop_id}
+        bound_shop_names = self._bound_names(rules)
         if ordinary:
+            name_counts = Counter(str(rule.get("name") or "未命名策略") for rule in ordinary)
             for rule in ordinary:
-                row = QCheckBox(str(rule.get("name") or "未命名策略"))
-                checked = str(rule.get("name")) in bound_shop_names
-                row.setChecked(checked)
+                name = str(rule.get("name") or "未命名策略")
+                if name_counts[name] > 1:
+                    platform = str(rule.get("platform") or "all")
+                    identifier = str(rule.get("id") or "")
+                    label = f"{name} · {platform} · {identifier[-8:]}"
+                    preview = str(rule.get("reply") or "")[:160]
+                    hint = "<br/>本店已有同名绑定，请在回复策略中核对。" if name in bound_shop_names else ""
+                    tooltip = f"<qt>{escape(name)}<br/>策略 ID：{escape(identifier)}<br/>{escape(preview)}{hint}</qt>"
+                else:
+                    label = name
+                    tooltip = f"<qt>{escape(name)}</qt>"
+                row = QCheckBox(label.replace("&", "&&"))
+                row.setAccessibleName(label)
+                row.setToolTip(tooltip)
+                ambiguous = name_counts[name] > 1 and name in bound_shop_names
+                row.setEnabled(not ambiguous)
+                row.setChecked(name in bound_shop_names and not ambiguous)
                 self._checkboxes.append((rule, row))
                 self._ordinary_layout.addWidget(row)
         else:
             self._ordinary_layout.addWidget(self._ordinary_empty)
         if bound:
             for rule in bound:
-                row = QLabel("%s · %s%s" % (
-                    rule.get("name") or "未命名策略",
-                    "本店" if str(rule.get("shop_id") or "") == self._shop_id else
-                    ("通用" if not rule.get("shop_id") else "其他店铺"),
-                    "（已启用）" if rule.get("enabled") is True else "（未启用）"))
+                platform = str(rule.get("platform") or "all")
+                shop = str(rule.get("shop_id") or "")
+                if platform not in {"all", self._platform}:
+                    scope = f"其他平台（{platform}）"
+                elif shop:
+                    scope = "本店" if shop == self._shop_id else "其他店铺"
+                else:
+                    scope = "通用"
+                goods = rule.get("goods_ids")
+                goods_scope = "不限定商品"
+                if goods:
+                    goods_scope = f"指定 {len(goods)} 项商品" if isinstance(goods, (list, tuple)) else "指定商品"
+                enabled = "已启用" if rule.get("enabled") is True else "未启用"
+                row = QLabel()
+                row.setTextFormat(Qt.TextFormat.PlainText)
+                row.setText(f"{rule.get('name') or '未命名策略'} · {scope} · {goods_scope}（{enabled}）")
                 row.setWordWrap(True)
                 row.setStyleSheet("font-size:12px;color:#142235;border:none;")
                 self._bound_layout.addWidget(row)
@@ -178,27 +230,49 @@ class ShopReplyStrategyDialog(QDialog):
             self._bound_layout.addWidget(self._bound_empty)
 
     def _on_confirm(self):
-        """保存：新勾选的普通策略创建店铺绑定行（enabled 沿用原规则，
-        与导入语义一致默认停用——绑定不等于生效）。"""
+        """为新勾选的普通策略创建默认停用的店铺绑定。"""
         rules = self._load_rules()
-        existing = {(str(r.get("name")), str(r.get("shop_id") or "")) for r in rules}
-        created = 0
-        for rule, checkbox in self._checkboxes:
-            name = str(rule.get("name") or "")
-            if not checkbox.isChecked() or not name:
-                continue
-            if (name, self._shop_id) in existing:
-                continue
+        if rules is None:
+            self._show_save_status("无法重新读取策略，当前选择已保留，请重试。")
+            return
+        existing = self._bound_names(rules)
+        selected = [
+            rule for rule, checkbox in self._checkboxes
+            if checkbox.isEnabled() and checkbox.isChecked() and rule.get("name") and str(rule["name"]) not in existing
+        ]
+        if len({str(rule["name"]) for rule in selected}) != len(selected):
+            self._show_save_status("选中了同名策略，请核对并只保留其中一条后再保存。")
+            return
+        for rule in selected:
+            current = [item for item in rules if item.get("id") == rule.get("id")]
+            if not rule.get("id") or len(current) != 1 or current[0] != rule:
+                self._show_save_status("所选源策略已变化，请重新打开并核对后再保存。")
+                return
+        for rule in selected:
+            name = str(rule["name"])
             payload = {key: value for key, value in rule.items()
                        if key not in ("id",)}
             # 复制行必须生成新 id（同 id 会被 save_rule 判为替换原规则）
             payload["id"] = uuid.uuid4().hex
             payload["shop_id"] = self._shop_id
+            payload["enabled"] = False
             payload["platform"] = self._platform or payload.get("platform") or "all"
+            if self._scope_is_current is not None:
+                try:
+                    current_scope = self._scope_is_current() is True
+                except Exception:
+                    current_scope = False
+                if not current_scope:
+                    self._show_save_status("店铺身份已变化或无法核验，尚未处理的策略已暂停保存。")
+                    return
             try:
-                if self._store.save_rule(payload):
-                    created += 1
+                saved = self._store.save_rule(payload)
             except Exception:
-                continue
-        self.created = created
+                saved = False
+            if not saved:
+                self._show_save_status(
+                    f"已确认保存 {self.created} 条。「{name}」的保存结果待核验，"
+                    "后续条目暂未处理。重试会先重新读取现有绑定。")
+                return
+            self.created += 1
         self.accept()

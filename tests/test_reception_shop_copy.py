@@ -86,9 +86,13 @@ class BasicCopyDialogTests(unittest.TestCase):
         self.commit.assert_not_called()
 
     def test_select_all_skips_drafts_and_only_copies_selected_scopes_once(self):
-        self.dialog._select_all(True)
+        self.assertIn("0 / 2", self.dialog.status.text())
+        self.dialog.select_all.click()
         self.assertEqual(self.dialog.selected_scopes(), [("douyin", "a"), ("douyin", "b")])
+        self.assertIn("2 / 2", self.dialog.status.text())
+        self.assertIn("1 家暂不可选", self.dialog.status.text())
         self.dialog.targets.item(2).setCheckState(Qt.CheckState.Unchecked)
+        self.assertIn("1 / 2", self.dialog.status.text())
         self.assertTrue(self.dialog.copy())
         self.commit.assert_called_once_with([("douyin", "a")])
         self.assertFalse(self.dialog.copy())

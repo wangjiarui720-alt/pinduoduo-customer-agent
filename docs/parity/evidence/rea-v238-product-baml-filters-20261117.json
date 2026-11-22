@@ -1,0 +1,885 @@
+{
+  "resource": "views/controls/productlearncontrol.baml",
+  "baml_sha256": "62e4fd8656f5fae21250a46df7d7fa0d0ec3b38bdaac2e4c75105803362aacde",
+  "framed": true,
+  "records": [
+    {
+      "offset": 2440,
+      "kind": 36,
+      "attribute_id": 2,
+      "value": "8",
+      "attribute": "CornerRadius"
+    },
+    {
+      "offset": 2448,
+      "kind": 36,
+      "attribute_id": 3,
+      "value": "16",
+      "attribute": "Padding"
+    },
+    {
+      "offset": 2457,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "24,0,24,10",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 2474,
+      "kind": 46
+    },
+    {
+      "offset": 2477,
+      "kind": 3,
+      "type_id": 65282,
+      "type": "known:254"
+    },
+    {
+      "offset": 2481,
+      "kind": 29
+    },
+    {
+      "offset": 2517,
+      "kind": 31
+    },
+    {
+      "offset": 2542,
+      "kind": 11
+    },
+    {
+      "offset": 2545,
+      "kind": 3,
+      "type_id": 65446,
+      "type": "known:90"
+    },
+    {
+      "offset": 2549,
+      "kind": 36,
+      "attribute_id": 65523,
+      "value": "Auto",
+      "attribute": "ColumnDefinition.Width"
+    },
+    {
+      "offset": 2560,
+      "kind": 4
+    },
+    {
+      "offset": 2561,
+      "kind": 3,
+      "type_id": 65446,
+      "type": "known:90"
+    },
+    {
+      "offset": 2565,
+      "kind": 36,
+      "attribute_id": 65523,
+      "value": "*",
+      "attribute": "ColumnDefinition.Width"
+    },
+    {
+      "offset": 2573,
+      "kind": 4
+    },
+    {
+      "offset": 2574,
+      "kind": 3,
+      "type_id": 65446,
+      "type": "known:90"
+    },
+    {
+      "offset": 2578,
+      "kind": 36,
+      "attribute_id": 65523,
+      "value": "Auto",
+      "attribute": "ColumnDefinition.Width"
+    },
+    {
+      "offset": 2589,
+      "kind": 4
+    },
+    {
+      "offset": 2590,
+      "kind": 3,
+      "type_id": 65446,
+      "type": "known:90"
+    },
+    {
+      "offset": 2594,
+      "kind": 36,
+      "attribute_id": 65523,
+      "value": "*",
+      "attribute": "ColumnDefinition.Width"
+    },
+    {
+      "offset": 2602,
+      "kind": 4
+    },
+    {
+      "offset": 2603,
+      "kind": 3,
+      "type_id": 65446,
+      "type": "known:90"
+    },
+    {
+      "offset": 2607,
+      "kind": 36,
+      "attribute_id": 65523,
+      "value": "Auto",
+      "attribute": "ColumnDefinition.Width"
+    },
+    {
+      "offset": 2618,
+      "kind": 4
+    },
+    {
+      "offset": 2619,
+      "kind": 3,
+      "type_id": 65446,
+      "type": "known:90"
+    },
+    {
+      "offset": 2623,
+      "kind": 36,
+      "attribute_id": 65523,
+      "value": "120",
+      "attribute": "ColumnDefinition.Width"
+    },
+    {
+      "offset": 2633,
+      "kind": 4
+    },
+    {
+      "offset": 2634,
+      "kind": 3,
+      "type_id": 65446,
+      "type": "known:90"
+    },
+    {
+      "offset": 2638,
+      "kind": 36,
+      "attribute_id": 65523,
+      "value": "Auto",
+      "attribute": "ColumnDefinition.Width"
+    },
+    {
+      "offset": 2649,
+      "kind": 4
+    },
+    {
+      "offset": 2650,
+      "kind": 3,
+      "type_id": 65446,
+      "type": "known:90"
+    },
+    {
+      "offset": 2654,
+      "kind": 36,
+      "attribute_id": 65523,
+      "value": "Auto",
+      "attribute": "ColumnDefinition.Width"
+    },
+    {
+      "offset": 2665,
+      "kind": 4
+    },
+    {
+      "offset": 2666,
+      "kind": 12
+    },
+    {
+      "offset": 2667,
+      "kind": 46
+    },
+    {
+      "offset": 2670,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 2674,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "0",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 2682,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "产品 ID",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 2698,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "13",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 2707,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 3,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 2714,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 2727,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "0,0,8,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 2741,
+      "kind": 4
+    },
+    {
+      "offset": 2742,
+      "kind": 3,
+      "type_id": 3,
+      "type": "HandyControl.Controls.TextBox"
+    },
+    {
+      "offset": 2746,
+      "kind": 29
+    },
+    {
+      "offset": 2786,
+      "kind": 31
+    },
+    {
+      "offset": 2809,
+      "kind": 31
+    },
+    {
+      "offset": 2828,
+      "kind": 36,
+      "attribute_id": 14,
+      "value": "True",
+      "attribute": "ShowClearButton"
+    },
+    {
+      "offset": 2839,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "1",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 2847,
+      "kind": 36,
+      "attribute_id": 65508,
+      "value": "13",
+      "attribute": "Control.FontSize"
+    },
+    {
+      "offset": 2856,
+      "kind": 36,
+      "attribute_id": 65501,
+      "value": "8,6",
+      "attribute": "known:35"
+    },
+    {
+      "offset": 2866,
+      "kind": 36,
+      "attribute_id": 65484,
+      "value": "32",
+      "attribute": "MinHeight"
+    },
+    {
+      "offset": 2875,
+      "kind": 36,
+      "attribute_id": 65498,
+      "value": "Center",
+      "attribute": "known:38"
+    },
+    {
+      "offset": 2888,
+      "kind": 36,
+      "attribute_id": 15,
+      "value": "请输入完整产品 ID",
+      "attribute": "Placeholder"
+    },
+    {
+      "offset": 2919,
+      "kind": 7
+    },
+    {
+      "offset": 2922,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 2926,
+      "kind": 31
+    },
+    {
+      "offset": 2953,
+      "kind": 42
+    },
+    {
+      "offset": 2954,
+      "kind": 16,
+      "text": "ProductIdSearchText"
+    },
+    {
+      "offset": 2976,
+      "kind": 43
+    },
+    {
+      "offset": 2977,
+      "kind": 36,
+      "attribute_id": 16,
+      "value": "PropertyChanged",
+      "attribute": "UpdateSourceTrigger"
+    },
+    {
+      "offset": 2999,
+      "kind": 4
+    },
+    {
+      "offset": 3000,
+      "kind": 8
+    },
+    {
+      "offset": 3001,
+      "kind": 4
+    },
+    {
+      "offset": 3002,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 3006,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "2",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 3014,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "商品名",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 3030,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "13",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 3039,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 3,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 3046,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 3059,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "16,0,8,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 3074,
+      "kind": 4
+    },
+    {
+      "offset": 3075,
+      "kind": 3,
+      "type_id": 3,
+      "type": "HandyControl.Controls.TextBox"
+    },
+    {
+      "offset": 3079,
+      "kind": 36,
+      "attribute_id": 14,
+      "value": "True",
+      "attribute": "ShowClearButton"
+    },
+    {
+      "offset": 3090,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "3",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 3098,
+      "kind": 36,
+      "attribute_id": 65508,
+      "value": "13",
+      "attribute": "Control.FontSize"
+    },
+    {
+      "offset": 3107,
+      "kind": 36,
+      "attribute_id": 65501,
+      "value": "8,6",
+      "attribute": "known:35"
+    },
+    {
+      "offset": 3117,
+      "kind": 36,
+      "attribute_id": 65484,
+      "value": "32",
+      "attribute": "MinHeight"
+    },
+    {
+      "offset": 3126,
+      "kind": 36,
+      "attribute_id": 65498,
+      "value": "Center",
+      "attribute": "known:38"
+    },
+    {
+      "offset": 3139,
+      "kind": 36,
+      "attribute_id": 15,
+      "value": "请输入商品名称",
+      "attribute": "Placeholder"
+    },
+    {
+      "offset": 3167,
+      "kind": 7
+    },
+    {
+      "offset": 3170,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 3174,
+      "kind": 42
+    },
+    {
+      "offset": 3175,
+      "kind": 16,
+      "text": "ProductSearchText"
+    },
+    {
+      "offset": 3195,
+      "kind": 43
+    },
+    {
+      "offset": 3196,
+      "kind": 36,
+      "attribute_id": 16,
+      "value": "PropertyChanged",
+      "attribute": "UpdateSourceTrigger"
+    },
+    {
+      "offset": 3218,
+      "kind": 4
+    },
+    {
+      "offset": 3219,
+      "kind": 8
+    },
+    {
+      "offset": 3220,
+      "kind": 4
+    },
+    {
+      "offset": 3221,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 3225,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "4",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 3233,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "学习状态",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 3252,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "13",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 3261,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 3,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 3268,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 3281,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "16,0,8,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 3296,
+      "kind": 4
+    },
+    {
+      "offset": 3297,
+      "kind": 3,
+      "type_id": 65444,
+      "type": "known:92"
+    },
+    {
+      "offset": 3301,
+      "kind": 31
+    },
+    {
+      "offset": 3326,
+      "kind": 31
+    },
+    {
+      "offset": 3347,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "5",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 3355,
+      "kind": 36,
+      "attribute_id": 65508,
+      "value": "13",
+      "attribute": "Control.FontSize"
+    },
+    {
+      "offset": 3364,
+      "kind": 36,
+      "attribute_id": 65501,
+      "value": "8,6",
+      "attribute": "known:35"
+    },
+    {
+      "offset": 3374,
+      "kind": 36,
+      "attribute_id": 65484,
+      "value": "32",
+      "attribute": "MinHeight"
+    },
+    {
+      "offset": 3383,
+      "kind": 36,
+      "attribute_id": 65498,
+      "value": "Center",
+      "attribute": "known:38"
+    },
+    {
+      "offset": 3396,
+      "kind": 36,
+      "attribute_id": 17,
+      "value": "DisplayName",
+      "attribute": "DisplayMemberPath"
+    },
+    {
+      "offset": 3414,
+      "kind": 7
+    },
+    {
+      "offset": 3417,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 3421,
+      "kind": 42
+    },
+    {
+      "offset": 3422,
+      "kind": 16,
+      "text": "LearnStatusOptions"
+    },
+    {
+      "offset": 3443,
+      "kind": 43
+    },
+    {
+      "offset": 3444,
+      "kind": 4
+    },
+    {
+      "offset": 3445,
+      "kind": 8
+    },
+    {
+      "offset": 3446,
+      "kind": 7
+    },
+    {
+      "offset": 3449,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 3453,
+      "kind": 42
+    },
+    {
+      "offset": 3454,
+      "kind": 16,
+      "text": "SelectedLearnStatus"
+    },
+    {
+      "offset": 3476,
+      "kind": 43
+    },
+    {
+      "offset": 3477,
+      "kind": 4
+    },
+    {
+      "offset": 3478,
+      "kind": 8
+    },
+    {
+      "offset": 3479,
+      "kind": 4
+    },
+    {
+      "offset": 3480,
+      "kind": 3,
+      "type_id": 65481,
+      "type": "known:55"
+    },
+    {
+      "offset": 3484,
+      "kind": 31
+    },
+    {
+      "offset": 3498,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "6",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 3506,
+      "kind": 36,
+      "attribute_id": 65522,
+      "value": "导入商品",
+      "attribute": "known:14"
+    },
+    {
+      "offset": 3525,
+      "kind": 36,
+      "attribute_id": 65508,
+      "value": "13",
+      "attribute": "Control.FontSize"
+    },
+    {
+      "offset": 3534,
+      "kind": 36,
+      "attribute_id": 65501,
+      "value": "16,6",
+      "attribute": "known:35"
+    },
+    {
+      "offset": 3545,
+      "kind": 36,
+      "attribute_id": 65484,
+      "value": "32",
+      "attribute": "MinHeight"
+    },
+    {
+      "offset": 3554,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "16,0,0,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 3569,
+      "kind": 36,
+      "attribute_id": 19,
+      "value": "Hand",
+      "attribute": "Cursor"
+    },
+    {
+      "offset": 3580,
+      "kind": 35,
+      "attribute_id": 65512,
+      "extension": 603,
+      "value_id": 4,
+      "attribute": "known:24"
+    },
+    {
+      "offset": 3587,
+      "kind": 6,
+      "attribute_id": 65504,
+      "serializer": 744,
+      "raw": "01ffffffff",
+      "attribute": "Control.Foreground"
+    },
+    {
+      "offset": 3598,
+      "kind": 36,
+      "attribute_id": 65510,
+      "value": "0",
+      "attribute": "known:26"
+    },
+    {
+      "offset": 3606,
+      "kind": 7
+    },
+    {
+      "offset": 3609,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 3613,
+      "kind": 42
+    },
+    {
+      "offset": 3614,
+      "kind": 16,
+      "text": "FetchProductsCommand"
+    },
+    {
+      "offset": 3637,
+      "kind": 43
+    },
+    {
+      "offset": 3638,
+      "kind": 4
+    },
+    {
+      "offset": 3639,
+      "kind": 8
+    },
+    {
+      "offset": 3640,
+      "kind": 4
+    },
+    {
+      "offset": 3641,
+      "kind": 3,
+      "type_id": 65481,
+      "type": "known:55"
+    },
+    {
+      "offset": 3645,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "7",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 3653,
+      "kind": 36,
+      "attribute_id": 65522,
+      "value": "任务进度",
+      "attribute": "known:14"
+    },
+    {
+      "offset": 3672,
+      "kind": 36,
+      "attribute_id": 65508,
+      "value": "13",
+      "attribute": "Control.FontSize"
+    },
+    {
+      "offset": 3681,
+      "kind": 36,
+      "attribute_id": 65501,
+      "value": "16,6",
+      "attribute": "known:35"
+    },
+    {
+      "offset": 3692,
+      "kind": 36,
+      "attribute_id": 65484,
+      "value": "32",
+      "attribute": "MinHeight"
+    },
+    {
+      "offset": 3701,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "8,0,0,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 3715,
+      "kind": 36,
+      "attribute_id": 19,
+      "value": "Hand",
+      "attribute": "Cursor"
+    },
+    {
+      "offset": 3726,
+      "kind": 35,
+      "attribute_id": 65512,
+      "extension": 603,
+      "value_id": 5,
+      "attribute": "known:24"
+    },
+    {
+      "offset": 3733,
+      "kind": 35,
+      "attribute_id": 65504,
+      "extension": 603,
+      "value_id": 6,
+      "attribute": "Control.Foreground"
+    },
+    {
+      "offset": 3740,
+      "kind": 36,
+      "attribute_id": 65510,
+      "value": "0",
+      "attribute": "known:26"
+    },
+    {
+      "offset": 3748,
+      "kind": 7
+    }
+  ],
+  "limitations": "Partial BAML decoding; unresolved known IDs and serializers."
+}

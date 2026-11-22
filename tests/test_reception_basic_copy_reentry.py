@@ -63,6 +63,69 @@ class BasicCopyReentryTests(unittest.TestCase):
         self.assertFalse(f.ui.save_button.isEnabled())
         self.assertFalse(f.ui.save_settings())
 
+    def test_old_copy_dialog_cannot_submit_after_switching_away_and_back(self):
+        f = self.f
+        dialog = f.ui.build_basic_copy_dialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog._select_all(True)
+        f.select(f.b)
+        f.select(f.a)
+        with patch.object(f.store, 'copy_basic_configuration', wraps=f.store.copy_basic_configuration) as copy:
+            self.assertFalse(dialog.copy())
+            copy.assert_not_called()
+        self.assertEqual(f.changed, [])
+
+    def test_partial_copy_receipt_keeps_all_targets_pending_verification(self):
+        f = self.f
+        other = f.registry.create('douyin', 'shop C')
+        f.registry.bind_verified_identity(other['session_id'], {
+            'success': True, 'platform': 'douyin', 'shop_id': 'other-id', 'user_id': 'operator'})
+        f.ui.refresh_sessions()
+        dialog = f.ui.build_basic_copy_dialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog._select_all(True)
+        scope = ('pinduoduo', 'same-official-id')
+        selected = [scope, ('douyin', 'other-id')]
+        self.assertCountEqual(dialog.selected_scopes(), selected)
+        saved_before = dict(f.ui._saved)
+        receipt = {scope: f.store.get(*scope)}
+        with patch.object(f.store, 'copy_basic_configuration', return_value=receipt) as copy:
+            self.assertFalse(dialog.copy())
+            self.assertFalse(dialog.copy())
+            copy.assert_called_once()
+        self.assertCountEqual(f.ui._unverified_writes, selected)
+        self.assertEqual(f.ui._saved, saved_before)
+        self.assertEqual(f.changed, [])
+        self.assertIn("结果未确认", dialog.status.text())
+        self.assertFalse(dialog.confirm.isEnabled())
+
+    def test_receipt_with_correct_target_but_missing_configuration_is_unverified(self):
+        f = self.f
+        dialog = f.ui.build_basic_copy_dialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog._select_all(True)
+        scope = ('pinduoduo', 'same-official-id')
+        with patch.object(f.store, 'copy_basic_configuration', return_value={scope: {}}):
+            self.assertFalse(dialog.copy())
+        self.assertIn(scope, f.ui._unverified_writes)
+        self.assertEqual(f.changed, [])
+        self.assertIn("结果未确认", dialog.status.text())
+
+    def test_receipt_that_changes_target_instructions_is_unverified(self):
+        f = self.f
+        dialog = f.ui.build_basic_copy_dialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog._select_all(True)
+        scope = ('pinduoduo', 'same-official-id')
+        source = f.store.get('douyin', 'same-official-id')
+        receipt = {scope: {**f.store.get(*scope), "instructions": "被错误覆盖",
+                           "reply_style": source["reply_style"], "service_profile": source["service_profile"]}}
+        with patch.object(f.store, 'copy_basic_configuration', return_value=receipt):
+            self.assertFalse(dialog.copy())
+        self.assertIn(scope, f.ui._unverified_writes)
+        self.assertEqual(f.changed, [])
+        self.assertIn("结果未确认", dialog.status.text())
+
     def test_clean_target_keeps_existing_copy_behavior(self):
         f = self.f
         dialog = f.ui.build_basic_copy_dialog()

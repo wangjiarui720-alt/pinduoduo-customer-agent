@@ -43,7 +43,7 @@ class ShopManagerFilterVisualTests(unittest.TestCase):
                 self.ui.show()
                 QTest.qWait(200)
                 color = self.ui.filter_card.grab().toImage().pixelColor(8, 10)
-                self.assertEqual(color.name(), '#f3f7fc')  # 2026-11-13 统一到 TOKENS.mist
+                self.assertEqual(color.name(), '#f3f4f6')  # 店铺管理筛选区的浅灰参考色
                 reset = self.ui.reset_button.grab().toImage().pixelColor(8, self.ui.reset_button.height() // 2)
                 search = self.ui.refresh_button.grab().toImage().pixelColor(8, self.ui.refresh_button.height() // 2)
                 self.assertEqual(reset.name(), '#e9f2fd')

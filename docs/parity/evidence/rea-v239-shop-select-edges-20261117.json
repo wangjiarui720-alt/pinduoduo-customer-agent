@@ -1,0 +1,259 @@
+{
+  "evidence_id": "ev_52aea42c2d41b2ac5b00875e8ea5a2a2f9071f8387be4db5e62a143618363edd",
+  "sha256": "02f7a1c7c2c6a41698cbf8a4e3581bb21467f17ba4ad84b73f247a6eb4d4e741",
+  "metadata_status": "partial",
+  "call_edges": [
+    {
+      "caller_token": "0x0600140f",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.wvvNzLYEVO",
+      "opcode": "call",
+      "target_token": "0x58362994",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x0600140f",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.wvvNzLYEVO",
+      "opcode": "call",
+      "target_token": "0x0a000242",
+      "target_kind": "member-ref",
+      "target_name": "Create",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x0600140f",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.wvvNzLYEVO",
+      "opcode": "call",
+      "target_token": "0x2b0005e7",
+      "target_kind": "method-spec",
+      "target_name": "Start",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x0600140f",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.wvvNzLYEVO",
+      "opcode": "call",
+      "target_token": "0x0a000244",
+      "target_kind": "member-ref",
+      "target_name": "get_Task",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "call",
+      "target_token": "0x49079f07",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "call",
+      "target_token": "0x060013fe",
+      "target_kind": "method-def",
+      "target_name": "get_IsAllSelected",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopManageViewModel"
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "call",
+      "target_token": "0x0a0003fe",
+      "target_kind": "member-ref",
+      "target_name": "GetValueOrDefault",
+      "target_declaring_type": "System.Nullable`1"
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "call",
+      "target_token": "0x060013f2",
+      "target_kind": "method-def",
+      "target_name": "get_FilteredShops",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopManageViewModel"
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "callvirt",
+      "target_token": "0x0a000ac8",
+      "target_kind": "member-ref",
+      "target_name": "GetEnumerator",
+      "target_declaring_type": "System.Collections.ObjectModel.Collection`1"
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "callvirt",
+      "target_token": "0x0a000ac9",
+      "target_kind": "member-ref",
+      "target_name": "get_Current",
+      "target_declaring_type": "System.Collections.Generic.IEnumerator`1"
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "callvirt",
+      "target_token": "0x060013e7",
+      "target_kind": "method-def",
+      "target_name": "set_IsSelected",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopRowItem"
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "callvirt",
+      "target_token": "0x0a000216",
+      "target_kind": "member-ref",
+      "target_name": "MoveNext",
+      "target_declaring_type": "System.Collections.IEnumerator"
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "callvirt",
+      "target_token": "0x0a000219",
+      "target_kind": "member-ref",
+      "target_name": "Dispose",
+      "target_declaring_type": "System.IDisposable"
+    },
+    {
+      "caller_token": "0x06001413",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.kpsHqI9ZDM",
+      "opcode": "call",
+      "target_token": "0x06001415",
+      "target_kind": "method-def",
+      "target_name": "oE7HbTHn56",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopManageViewModel"
+    },
+    {
+      "caller_token": "0x06001414",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.QByHxHil44",
+      "opcode": "call",
+      "target_token": "0x4646aff2",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x06001414",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.QByHxHil44",
+      "opcode": "call",
+      "target_token": "0x06001415",
+      "target_kind": "method-def",
+      "target_name": "oE7HbTHn56",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopManageViewModel"
+    },
+    {
+      "caller_token": "0x06001426",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_DeleteSelectedShopsCommand",
+      "opcode": "call",
+      "target_token": "0x2e697dd5",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x06001426",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_DeleteSelectedShopsCommand",
+      "opcode": "ldftn",
+      "target_token": "0x0600140f",
+      "target_kind": "method-def",
+      "target_name": "wvvNzLYEVO",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopManageViewModel"
+    },
+    {
+      "caller_token": "0x06001426",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_DeleteSelectedShopsCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a0002c0",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Func`1"
+    },
+    {
+      "caller_token": "0x06001426",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_DeleteSelectedShopsCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a000703",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "CommunityToolkit.Mvvm.Input.AsyncRelayCommand"
+    },
+    {
+      "caller_token": "0x0600142a",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_ToggleSelectAllCommand",
+      "opcode": "call",
+      "target_token": "0x5a378ad9",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x0600142a",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_ToggleSelectAllCommand",
+      "opcode": "ldftn",
+      "target_token": "0x06001413",
+      "target_kind": "method-def",
+      "target_name": "kpsHqI9ZDM",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopManageViewModel"
+    },
+    {
+      "caller_token": "0x0600142a",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_ToggleSelectAllCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a0002e4",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Action"
+    },
+    {
+      "caller_token": "0x0600142a",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_ToggleSelectAllCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a00049d",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "CommunityToolkit.Mvvm.Input.RelayCommand"
+    },
+    {
+      "caller_token": "0x0600142b",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_RowSelectionChangedCommand",
+      "opcode": "call",
+      "target_token": "0x552b0797",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x0600142b",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_RowSelectionChangedCommand",
+      "opcode": "ldftn",
+      "target_token": "0x06001414",
+      "target_kind": "method-def",
+      "target_name": "QByHxHil44",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopManageViewModel"
+    },
+    {
+      "caller_token": "0x0600142b",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_RowSelectionChangedCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a0002e4",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Action"
+    },
+    {
+      "caller_token": "0x0600142b",
+      "caller": "UniChatAI.ViewModels.ShopManageViewModel.get_RowSelectionChangedCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a00049d",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "CommunityToolkit.Mvvm.Input.RelayCommand"
+    }
+  ]
+}

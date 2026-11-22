@@ -78,7 +78,8 @@ class BaseRuleSaveStatusTests(unittest.TestCase):
             self.edit()
         self.service.update_base_rule.assert_called_once_with(42, **self.data)
         self.service.list_base_rules.assert_called_once_with()
-        self.page._show_message.assert_called_once_with('warning', '保存结果未确认，请刷新核对后再操作。')
+        self.page._show_message.assert_called_once_with(
+            'warning', '保存结果未确认。请先刷新核对，修改内容可在「查看全局草稿」中复制。')
         self.assertNotIn('synthetic private content', str(log.call_args))
 
     def assert_edit_blocked_until_explicit_refresh(self, uncertain_write):

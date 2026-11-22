@@ -110,6 +110,19 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.assertNotIn("PRIVATE-", json.dumps(data))
         self.assertNotIn("private-session", json.dumps(data))
 
+    def test_listener_readiness_and_unverified_reply_are_reported_independently(self):
+        from core.reception_auto_reply import ReplyOutcome
+        sid = "private-session-one"
+        self.host.auto_outcomes[sid] = ("ARMED", "PRIVATE-TEXT")
+        self.host.auto_controller = NS(core=NS(last_outcomes={
+            sid: ReplyOutcome("SENT_UNVERIFIED", "delivery_unverified_no_retry"),
+        }))
+        store = reception_health_snapshot(self.host)["stores"][0]
+        self.assertEqual(store["last_outcome"], "ARMED")
+        self.assertEqual(store["decision"]["last_status"], "SENT_UNVERIFIED")
+        self.assertEqual(store["decision"]["last_reason"], "delivery_unverified_no_retry")
+        self.assertNotIn("PRIVATE", json.dumps(store))
+
     def test_private_or_unavailable_decision_summary_never_enters_health(self):
         from core.reception_auto_reply import ReplyOutcome
         self.host.auto_controller = NS(core=NS(last_outcomes={"private-session-one":
@@ -438,6 +451,7 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.host.store_focus = NS(metadata=Mock(return_value={"phase":"IDLE", "fresh_capture_checks":4,
             "last_read_result":"NORMALIZED", "last_read_checks":{"at_latest":False,"is_unreplied":True,
                 "customer_matches":True,"shop_id":"PRIVATE-SHOP","untrusted_flag":True},
+            "last_read_diagnostics":["COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT", "PRIVATE-CONTENT", {}],
             "last_action_result":{"status":"FOCUS_INVOKED","invoked":True,"reason":"FOCUS_SNAPSHOT_REQUIRED",
                 "message_id":"PRIVATE-MESSAGE","text":"PRIVATE-TEXT"},
             "last_failure":{"reason":"LOCAL_REVOKED","phase":"READ","capture_reason":None,
@@ -447,6 +461,7 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.assertEqual(row["focus"]["last_read_checks"], {"at_latest":False,"is_unreplied":True,"customer_matches":True})
         self.assertEqual(row["focus"]["last_action_result"]["status"], "FOCUS_INVOKED")
         self.assertIsNone(row["focus"]["last_failure"]["capture_reason"])
+        self.assertEqual(row["focus"]["last_read_diagnostics"], ["COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT"])
         self.assertNotIn("PRIVATE", json.dumps(row))
         self.assertNotIn("untrusted_flag", json.dumps(row))
 
@@ -490,6 +505,29 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.assertEqual((result["scanned_count"], result["total_count"]), (32, 300))
         self.assertEqual(result["skipped"], {"latest_unverified": 12, "inactive": 20})
         self.assertEqual(result["diagnostics"], ["PENDING_LATEST_UNVERIFIED"])
+
+    def test_pending_samples_export_counts_without_identifiers_or_text(self):
+        identity = {"conversation_id": "private-conversation", "buyer_id": "private-buyer",
+                    "message_id": "private-message"}
+        self.host.store_source.metadata.return_value = {"pending_replies": {
+            "diagnostics": [],
+            "card_replies": [identity, {}],
+            "agent_tails": [identity],
+            "watchdog": [{"c": "private-prefix", "r": "user", "t": "text", "h": "private-preview"}],
+            "stuck": [{"c": "private-prefix", "s": "closed"}, {"c": "invalid", "s": []}],
+        }}
+        result = reception_health_snapshot(self.host)["stores"][0]["source"]["pending_replies"]
+        for key in ("card_replies", "agent_tails", "watchdog", "stuck"):
+            self.assertEqual(result[f"{key}_sample_count"], 1)
+            self.assertNotIn(key, result)
+        self.assertNotIn("private-", repr(result))
+        with tempfile.TemporaryDirectory() as folder:
+            reporter, _ = self.make_reporter(folder)
+            written = reporter.path.read_bytes()
+            persisted = json.loads(written)["stores"][0]["source"]["pending_replies"]
+            self.assertEqual(persisted, result)
+            for value in (*identity.values(), "private-prefix", "private-preview"):
+                self.assertNotIn(value.encode(), written)
         self.assertFalse(result["can_send"])
         self.assertNotIn("PRIVATE", json.dumps(result))
 

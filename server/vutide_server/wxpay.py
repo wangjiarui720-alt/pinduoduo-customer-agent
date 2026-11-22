@@ -87,13 +87,14 @@ def _load_private_key():
 
 
 def _authorization(method: str, path_with_query: str, body: str) -> str:
-    """WECHATPAY2-SHA256-With-RSA 签名头。"""
+    """WECHATPAY2-SHA256-RSA2048 签名头（认证类型名与官方 SDK 一致，
+    此前误写 WECHATPAY2-SHA256-With-RSA 导致 SIGN_ERROR 401）。"""
     timestamp = str(int(time.time()))
     nonce = uuid.uuid4().hex
     message = f"{method}\n{path_with_query}\n{timestamp}\n{nonce}\n{body}\n"
     signature = _load_private_key().sign(
         message.encode("utf-8"), padding.PKCS1v15(), hashes.SHA256())
-    return ("WECHATPAY2-SHA256-With-RSA "
+    return ("WECHATPAY2-SHA256-RSA2048 "
             f'mchid="{mchid()}",nonce_str="{nonce}",signature="'
             f'{base64.b64encode(signature).decode()}",timestamp="{timestamp}",'
             f'serial_no="{cert_serial()}"')

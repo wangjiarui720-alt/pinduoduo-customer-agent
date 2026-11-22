@@ -30,6 +30,7 @@ READER_CODES = frozenset({
     "NATIVE_MESSAGE_MODELS_UNAVAILABLE", "SELECTED_CONVERSATION_ID_AMBIGUOUS",
     "NATIVE_MESSAGE_DIRECTION_UNVERIFIED", "RENDERED_MESSAGE_MODEL_MISMATCH",
     "NATIVE_MESSAGE_ID_OR_CONTEXT_UNVERIFIED", "CURRENT_CUSTOMER_ID_AMBIGUOUS",
+    "COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT",
     "NATIVE_MST_READ_FAILED", "NATIVE_RENDER_PENDING", "NATIVE_TAIL_NOT_RENDERED",
     "NATIVE_FIBER_CURRENT_UNVERIFIED", "NATIVE_FIBER_CURRENT_BUDGET_EXHAUSTED", "NATIVE_FIBER_CURRENT_CHANGED",
 })
@@ -41,9 +42,9 @@ BOOLEAN_FIELDS = (
 COUNT_FIELDS = ("message_list_count", "message_count", "model_count", "rendered_message_count")
 
 
-def metadata_script(shop_id, operator_id):
+def metadata_script(shop_id, operator_id, *, platform="douyin"):
     from core.reception_dom import build_snapshot_script
-    reader = build_snapshot_script("douyin")
+    reader = build_snapshot_script(platform)
     binding = json.dumps([shop_id, operator_id], ensure_ascii=True)
     allowed = json.dumps(sorted(READER_CODES))
     return """(function(){
@@ -51,6 +52,7 @@ def metadata_script(shop_id, operator_id):
         const r=READER, binding=BINDING, allow=new Set(ALLOWED);
         if(!r || typeof r!=='object')return {raw_kind:'unavailable'};
         const identity=r.identity||{}, b=r.baseline||{}, p=r.position_proof||{};
+        const boolean=v=>typeof v==='boolean'?v:null;
         const present=v=>typeof v==='string'&&v.trim().length>0;
         const number=v=>Number.isInteger(v)&&v>=0&&v<=10000?v:null;
         const codes=[].concat(r.diagnostics||[],r.account_diagnostics||[],r.eligibility_diagnostics||[]);
@@ -60,13 +62,14 @@ def metadata_script(shop_id, operator_id):
             shop_identity_present:present(identity.shop_id),operator_identity_present:present(identity.operator_id),
             customer_identity_present:present(identity.customer_id),conversation_identity_present:present(identity.conversation_id),
             document_epoch_present:present(b.document_epoch),at_latest:r.at_latest===true,
-            composer_empty:r.composer_empty===true,render_pending:r.render_pending===true,
-            rendered_tail_matches_model:p.rendered_tail_matches_model===true,
-            message_list_count:document.querySelectorAll('.messageList').length,
+            composer_empty:r.composer_empty===true,render_pending:boolean(r.render_pending),
+            rendered_tail_matches_model:boolean(p.rendered_tail_matches_model),
+            message_list_count:COUNT_MESSAGE_LIST,
             message_count:Array.isArray(r.messages)?r.messages.length:null,
             model_count:number(p.model_count),rendered_message_count:number(p.rendered_message_count),
             codes:[...new Set(codes.map(c=>typeof c==='string'&&allow.has(c)?c:'OTHER_READER_GUARD'))]};
-    })()""".replace("READER", reader, 1).replace("BINDING", binding, 1).replace("ALLOWED", allowed, 1)
+    })()""".replace("COUNT_MESSAGE_LIST", "document.querySelectorAll('.messageList').length"
+                   if platform == "douyin" else "null", 1).replace("READER", reader, 1).replace("BINDING", binding, 1).replace("ALLOWED", allowed, 1)
 
 
 def sanitize_sample(raw):
@@ -123,8 +126,12 @@ def main(argv=None, *, complete_when=None, observer_factory=None, defer_initial_
         raise ValueError("normal_initial_login_must_be_bool")
     parser = argparse.ArgumentParser(description="平台接待限时只读运行诊断，不生成或发送回复")
     parser.add_argument("--session-id", type=_session_reference, required=True)
+    parser.add_argument("--platform", choices=("douyin", "pinduoduo"), default="douyin")
     parser.add_argument("--seconds", type=int, default=90)
+    parser.add_argument("--narrow-layout", action="store_true",
+                        help="以 880 × 600 打开诊断页，并记录窗口实际尺寸")
     args = parser.parse_args(argv)
+    window_size = (880, 600) if args.narrow_layout else (1400, 850)
     if not 10 <= args.seconds <= 300:
         parser.error("seconds must be between 10 and 300")
     os.chdir(ROOT)
@@ -274,6 +281,14 @@ def main(argv=None, *, complete_when=None, observer_factory=None, defer_initial_
             return
         sample = sanitize_sample(raw)
         sample["elapsed_seconds"] = round(time.monotonic() - started, 2)
+        if args.narrow_layout and sample["account_identity_verified"] is True and sample["binding_matches"] is True:
+            sample["layout"] = {
+                "window_width": ui.width(),
+                "window_height": ui.height(),
+                "shop_sidebar_width": ui.shops_panel.width() if ui.shops_panel.isVisible() else 0,
+                "page_width": held_browser.view.width(),
+                "zoom_factor": held_browser.page_zoom_factor(),
+            }
         result["samples"].append(sample)
         save()
         if sample["account_identity_verified"] is True and sample["binding_matches"] is not True:
@@ -336,15 +351,15 @@ def main(argv=None, *, complete_when=None, observer_factory=None, defer_initial_
         if ui._registry_error or ui._catalog_error:
             result["status"] = "registry_unavailable"
             return 2
-        session = choose_session(ui.registry, "douyin", session_id=args.session_id, create_if_missing=False)
+        session = choose_session(ui.registry, args.platform, session_id=args.session_id, create_if_missing=False)
         expected = (session.get("shop_id"), session.get("user_id"))
         if session.get("identity_verified") is not True or any(not isinstance(v, str) or not v.strip() for v in expected):
             result["status"] = "verified_binding_required"
             return 2
-        script = metadata_script(*expected)
+        script = metadata_script(*expected, platform=args.platform)
         ui._restored = True
         ui.setWindowTitle("多多智能客服 · 只读运行诊断 · 不发送")
-        ui.resize(1400, 850)
+        ui.resize(*window_size)
         ui.open_session(args.session_id)
         held_browser = ui.browsers.get(args.session_id)
         if held_browser is None:
@@ -374,6 +389,7 @@ def main(argv=None, *, complete_when=None, observer_factory=None, defer_initial_
         timer.timeout.connect(poll)
         timer.start()
         ui.show()
+        result["window_size"] = {"requested": list(window_size), "actual": [ui.width(), ui.height()]}
         diagnostics.lifecycle("event_loop_start")
         exit_code = app.exec()
         result["exit_code"] = exit_code

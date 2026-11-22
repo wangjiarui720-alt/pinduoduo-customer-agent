@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
 from ui.Knowledge_ui import KnowledgeUI
 
 
@@ -33,13 +34,25 @@ class KnowledgeShopStateTests(unittest.TestCase):
         self.page.deleteLater()
         self.app.processEvents()
 
+    def test_switch_shop_clears_product_and_scene_queries(self):
+        page = self.page
+        page.product_id_search.setText('123')
+        page.product_name_search.setText('旧店商品')
+        page.scene_product_search.setText('旧店场景商品')
+        page.shop_combo.setCurrentIndex(1)
+        self.assertEqual(page.current_shop_id, 2)
+        for field in (page.product_id_search, page.product_name_search, page.scene_product_search):
+            self.assertEqual(field.text(), '')
+        self.assertFalse(page._product_search_timer.isActive())
+        self.assertFalse(page._scene_search_timer.isActive())
+
     def test_reenter_keeps_selected_shop_tab_filter_and_case_identity(self):
         page = self.page
         page.shop_combo.setCurrentIndex(1)
         page._switch_to_cs_tab()
         page.tag_combo.setCurrentIndex(1)
         page.cs_table.selectRow(0)
-        before = self.service.filter_customer_service_by_tag.call_count
+        before = self.service.list_customer_service_with_disabled.call_count
         page.show()
         self.app.processEvents()
         self.assertEqual(page.current_shop_id, 2)
@@ -48,7 +61,78 @@ class KnowledgeShopStateTests(unittest.TestCase):
         self.assertEqual(page.tag_combo.currentText(), '物流')
         self.assertEqual(page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 31)
         self.assertEqual(page.cs_table.currentRow(), 0)
-        self.assertEqual(self.service.filter_customer_service_by_tag.call_count, before)
+        self.assertEqual(self.service.list_customer_service_with_disabled.call_count, before)
+
+    def test_tag_updates_wait_until_open_menu_closes(self):
+        page = self.page
+        page.show()
+        page._switch_to_cs_tab()
+        page.tag_combo.setCurrentIndex(1)
+        self.service.get_all_tags.return_value = ['物流', '尺码']
+        menu = SimpleNamespace(isVisible=lambda: True)
+        with patch.object(page.tag_combo, 'dropMenu', menu), \
+             patch.object(page.tag_combo, 'clear', wraps=page.tag_combo.clear) as clear:
+            page._refresh_cs_table()
+            clear.assert_not_called()
+            self.assertEqual(page.tag_combo.currentText(), '物流')
+            self.assertFalse(page.cs_table.isEnabled())
+            calls = self.service.get_all_tags.call_count
+            QTest.qWait(400)
+            self.assertEqual(self.service.get_all_tags.call_count, calls)
+            self.assertTrue(page._cs_search_timer.isActive())
+            menu.isVisible = lambda: False
+            QTest.qWait(400)
+            self.assertEqual(page.tag_combo.currentText(), '物流')
+            self.assertGreater(page.tag_combo.findText('尺码'), 0)
+            self.assertTrue(page.cs_table.isEnabled())
+
+    def test_switching_shop_closes_old_tag_menu_and_resets_filter(self):
+        page = self.page
+        page.show()
+        page._switch_to_cs_tab()
+        page.tag_combo.setCurrentIndex(1)
+        opened = [True]
+        def close():
+            opened[0] = False
+        menu = SimpleNamespace(isVisible=lambda: opened[0], close=Mock(side_effect=close))
+        with patch.object(page.tag_combo, 'dropMenu', menu):
+            page.shop_combo.setCurrentIndex(1)
+        menu.close.assert_called_once()
+        self.assertEqual(page.current_shop_id, 2)
+        self.assertEqual(page.tag_combo.currentText(), '全部')
+        self.assertTrue(page.cs_table.isEnabled())
+
+    def test_real_tag_popup_remains_open_then_automatically_refreshes(self):
+        page = self.page
+        page.resize(700, 600)
+        page.show()
+        page._switch_to_cs_tab()
+        self.app.processEvents()
+        page.tag_combo._showComboMenu()
+        menu = page.tag_combo.dropMenu
+        self.assertIsNotNone(menu)
+        self.assertTrue(menu.isVisible())
+        self.service.get_all_tags.return_value = ['物流', '尺码']
+        page._refresh_cs_table()
+        self.assertTrue(menu.isVisible())
+        self.assertFalse(page.cs_table.isEnabled())
+        menu.close()
+        QTest.qWait(450)
+        self.assertGreater(page.tag_combo.findText('尺码'), 0)
+        self.assertTrue(page.cs_table.isEnabled())
+
+    def test_case_controls_remain_visible_in_narrow_window(self):
+        page = self.page
+        page.resize(500, 650)
+        page.show()
+        page._switch_to_cs_tab()
+        QTest.qWait(50)
+        self.assertEqual(page.width(), 500)
+        for control in (page.add_cs_btn, page.batch_import_btn, page.tag_combo,
+                        page.cs_search_edit, page.cs_drafts_btn):
+            point = control.mapTo(page, control.rect().topLeft())
+            self.assertTrue(page.rect().contains(point), control.objectName())
+            self.assertTrue(page.rect().contains(point + control.rect().bottomRight()), control.objectName())
 
     def test_removed_shop_selects_remaining_and_resets_old_tag(self):
         page = self.page
@@ -73,6 +157,25 @@ class KnowledgeShopStateTests(unittest.TestCase):
         self.assertEqual(page.cs_table.rowCount(), 0)
         self.assertEqual(page.base_rules_table.rowCount(), 1)
         self.assertFalse(page._cs_loaded)
+
+    def test_enter_opens_only_selected_global_rule(self):
+        page = self.page
+        self.service.list_base_rules.return_value = [
+            SimpleNamespace(id=42, section_title='全局规则', scenario='规则',
+                            aliases='问法', answer='口径', enabled=True, updated_at=None)
+        ]
+        page._switch_to_base_rules_tab()
+        page.show()
+        table = page.base_rules_table
+        table.setFocus()
+        self.app.processEvents()
+        with patch.object(page, '_on_edit_base_rule') as edit:
+            table.clearSelection()
+            QTest.keyClick(table, Qt.Key.Key_Return)
+            edit.assert_not_called()
+            table.selectRow(0)
+            QTest.keyClick(table, Qt.Key.Key_Return)
+            edit.assert_called_once_with(0)
 
     def test_reenter_shared_rules_does_not_reload_for_shop_list(self):
         page = self.page

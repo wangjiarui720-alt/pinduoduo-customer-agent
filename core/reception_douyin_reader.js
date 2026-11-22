@@ -30,15 +30,11 @@ function (cfg, mode) {
         return keys.length===1 ? own(node,keys[0]) : undefined;
     };
     const currentValue = (model,field) => {
+        // 2026-11-20 MobX 6 适配：飞鸽页面从 MobX 5 升级后，ObservableObject
+        // 字段是直接属性 getter（无 $mobx.values_ → value_ → storedValue 链），
+        // 旧 MST 标量节点读取链已失效，改为直接属性访问（getter 触发即取当前值）。
         if (!model || typeof model!=="object") return undefined;
-        const symbols=Object.getOwnPropertySymbols(model).filter(symbol=>/mobx/i.test(String(symbol)));
-        if(symbols.length!==1)return undefined;
-        const values=own(own(model,symbols[0]),"values_");
-        if(!(values instanceof Map))return undefined;
-        const node=own(Map.prototype.get.call(values,field),"value_");
-        // MobX State Tree scalar nodes: storedValue is the current state.
-        // _initialSnapshot/_snapshotComputed are intentionally never used.
-        return own(node,"storedValue");
+        try { return model[field]; } catch(_) { return undefined; }
     };
     const source = (selector,ancestor,path,field) => ({kind:"react_mobx_mst",selector,ancestor,path,
         mobx_field:field,evidence:profile.evidence});

@@ -69,6 +69,30 @@ class WideReceptionStatusTests(unittest.TestCase):
         self.assertIn('最近一次读取', self.label(self.b['session_id']).toolTip())
         self.assertNotIn('已送达', self.label(self.a['session_id']).toolTip())
 
+    def test_receive_warning_keeps_reconnecting_state_visible(self):
+        sid = self.a["session_id"]
+        self.states[sid].update(phase="RECONNECTING", reconnecting=True, ready=False)
+        self.host._fleet_store_text = lambda state: (
+            "正在重连" if state.get("reconnecting") else "接待受阻"
+        )
+        self.host._receive_display_text = lambda target, base, preserve=False: (
+            "收消息异常" + (f"；{base}" if preserve else "") if target == sid else base
+        )
+        self.ui.refresh_sessions()
+        self.assertIn("收消息异常；正在重连", self.label(sid).toolTip())
+        self.assertIn("接待受阻", self.label(self.b["session_id"]).toolTip())
+        self.ui.table.selectRow(self.row(sid))
+        self.ui.resize(480, 650)
+        self.app.processEvents()
+        compact = self.ui.table.cellWidget(self.row(sid), 1).findChild(QLabel, "compact-shop-status")
+        self.assertTrue(compact.isVisible())
+        self.assertIn("收消息异常；正在重连", compact.toolTip())
+        self.assertEqual(self.ui._selected_sid(), sid)
+        self.ui.resize(1100, 700)
+        self.app.processEvents()
+        self.assertTrue(self.label(sid).isVisible())
+        self.assertIn("收消息异常；正在重连", self.label(sid).toolTip())
+
     def test_long_status_keeps_full_accessible_text(self):
         sid = self.a['session_id']
         long_text = '本轮回复等待平台回执，尚未确认送达，请勿重复发送'

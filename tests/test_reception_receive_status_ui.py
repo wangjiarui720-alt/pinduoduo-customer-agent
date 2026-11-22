@@ -172,6 +172,24 @@ class Integration(unittest.TestCase):
         self.assertNotIn('接收状态读取失败', self.row_text(self.other))
         self.assert_preserved()
 
+    def test_start_rejection_is_visible_only_for_current_failed_start(self):
+        state = {"enabled": False, "ready": False, "phase": "PAUSED", "reason": "SOURCE_START_REJECTED"}
+        self.ui.store_runtime.metadata = lambda sid: state if sid == self.sid else {}
+        read_source = self.source.metadata
+        self.source.metadata = lambda sid: (
+            {"ready": True, "phase": "READY", "start_rejection": "SOURCE_START_BUSY"}
+            if sid == self.sid else read_source(sid))
+        self.emit_and_wait(self.sid)
+        for text in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
+            self.assertIn("消息源已有运行或待完成的请求", text)
+        self.assertNotIn("待完成的请求", self.row_text(self.other))
+
+        state.update(enabled=True, ready=True, phase="RUNNING", reason="BASELINE_READY")
+        self.emit_and_wait(self.sid)
+        for text in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
+            self.assertNotIn("待完成的请求", text)
+        self.assert_preserved()
+
     def test_previous_unreadable_status_preserves_send_unknown(self):
         self.ui.store_runtime.metadata = lambda sid: {
             'enabled': False, 'ready': False, 'phase': 'PAUSED', 'reason': 'SOURCE_STATUS_UNVERIFIED'}
@@ -196,6 +214,16 @@ class Integration(unittest.TestCase):
             self.assertIn('接收结果待核验', value)
             self.assertIn('已提交结果或停止状态待核验', value)
         self.assertEqual(self.card_text(self.sid), '结果待核验')
+        self.assert_preserved()
+
+    def test_receive_unknown_does_not_hide_current_shop_reconnect(self):
+        self.source.rows[self.sid] = True
+        self.rows[self.sid].update(phase="RECONNECTING", ready=False)
+        self.emit_and_wait(self.sid)
+        for value in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
+            self.assertIn("接收结果待核验", value)
+            self.assertIn("正在重连", value)
+        self.assertEqual(self.card_text(self.sid), "重连中")
         self.assert_preserved()
 
     def test_receive_unknown_does_not_hide_pending_receipt(self):

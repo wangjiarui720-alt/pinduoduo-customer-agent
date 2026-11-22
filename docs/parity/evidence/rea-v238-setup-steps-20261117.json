@@ -1,0 +1,377 @@
+{
+  "dll_sha256": "ba86ae7cecb8c3e99355b0ce95cecb24ea04254290fb25af8b415af4ecf88db9",
+  "resource": "views/controls/shopaisetupcontrol.baml",
+  "baml_sha256": "92a5940eb03ac953102cecccac578839843be9d35982a6a429bca6e9fc59616d",
+  "record_framing_complete": true,
+  "records": [
+    {
+      "offset": 5960,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 5973,
+      "kind": 4
+    },
+    {
+      "offset": 5974,
+      "kind": 4
+    },
+    {
+      "offset": 5975,
+      "kind": 4
+    },
+    {
+      "offset": 5976,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 5980,
+      "kind": 36,
+      "attribute_id": 65473,
+      "value": "1",
+      "attribute": "Grid.Row"
+    },
+    {
+      "offset": 5988,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "0",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 5996,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "引导界面",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 6015,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "10",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 6024,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 6,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 6031,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 6044,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "0,4,0,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 6058,
+      "kind": 4
+    },
+    {
+      "offset": 6059,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 6063,
+      "kind": 36,
+      "attribute_id": 65473,
+      "value": "1",
+      "attribute": "Grid.Row"
+    },
+    {
+      "offset": 6071,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "1",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 6079,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "客服风格",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 6098,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "10",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 6107,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 6,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 6114,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 6127,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "0,4,0,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 6141,
+      "kind": 4
+    },
+    {
+      "offset": 6142,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 6146,
+      "kind": 36,
+      "attribute_id": 65473,
+      "value": "1",
+      "attribute": "Grid.Row"
+    },
+    {
+      "offset": 6154,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "2",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 6162,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "物流设置",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 6181,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "10",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 6190,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 6,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 6197,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 6210,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "0,4,0,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 6224,
+      "kind": 4
+    },
+    {
+      "offset": 6225,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 6229,
+      "kind": 36,
+      "attribute_id": 65473,
+      "value": "1",
+      "attribute": "Grid.Row"
+    },
+    {
+      "offset": 6237,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "3",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 6245,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "发货政策",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 6264,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "10",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 6273,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 6,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 6280,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 6293,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "0,4,0,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 6307,
+      "kind": 4
+    },
+    {
+      "offset": 6308,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 6312,
+      "kind": 36,
+      "attribute_id": 65473,
+      "value": "1",
+      "attribute": "Grid.Row"
+    },
+    {
+      "offset": 6320,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "4",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 6328,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "售后政策",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 6347,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "10",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 6356,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 6,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 6363,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 6376,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "0,4,0,0",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 6390,
+      "kind": 4
+    },
+    {
+      "offset": 6391,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 6395,
+      "kind": 36,
+      "attribute_id": 65473,
+      "value": "1",
+      "attribute": "Grid.Row"
+    },
+    {
+      "offset": 6403,
+      "kind": 36,
+      "attribute_id": 65475,
+      "value": "5",
+      "attribute": "Grid.Column"
+    },
+    {
+      "offset": 6411,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "完成设置",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 6430,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "10",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 6439,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 6,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 6446,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    }
+  ],
+  "limitations": "Static record excerpt; known IDs and serializers may be unresolved."
+}

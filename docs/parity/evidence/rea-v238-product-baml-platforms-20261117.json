@@ -1,0 +1,576 @@
+{
+  "resource": "views/controls/productlearncontrol.baml",
+  "baml_sha256": "62e4fd8656f5fae21250a46df7d7fa0d0ec3b38bdaac2e4c75105803362aacde",
+  "framed": true,
+  "records": [
+    {
+      "offset": 1672,
+      "kind": 45
+    },
+    {
+      "offset": 1677,
+      "kind": 36,
+      "attribute_id": 0,
+      "value": "RootGrid",
+      "attribute": "Name"
+    },
+    {
+      "offset": 1692,
+      "kind": 11
+    },
+    {
+      "offset": 1695,
+      "kind": 3,
+      "type_id": 64995,
+      "type": "known:541"
+    },
+    {
+      "offset": 1699,
+      "kind": 36,
+      "attribute_id": 65442,
+      "value": "Auto",
+      "attribute": "known:94"
+    },
+    {
+      "offset": 1710,
+      "kind": 4
+    },
+    {
+      "offset": 1711,
+      "kind": 3,
+      "type_id": 64995,
+      "type": "known:541"
+    },
+    {
+      "offset": 1715,
+      "kind": 36,
+      "attribute_id": 65442,
+      "value": "Auto",
+      "attribute": "known:94"
+    },
+    {
+      "offset": 1726,
+      "kind": 4
+    },
+    {
+      "offset": 1727,
+      "kind": 3,
+      "type_id": 64995,
+      "type": "known:541"
+    },
+    {
+      "offset": 1731,
+      "kind": 36,
+      "attribute_id": 65442,
+      "value": "Auto",
+      "attribute": "known:94"
+    },
+    {
+      "offset": 1742,
+      "kind": 4
+    },
+    {
+      "offset": 1743,
+      "kind": 3,
+      "type_id": 64995,
+      "type": "known:541"
+    },
+    {
+      "offset": 1747,
+      "kind": 36,
+      "attribute_id": 65442,
+      "value": "*",
+      "attribute": "known:94"
+    },
+    {
+      "offset": 1755,
+      "kind": 4
+    },
+    {
+      "offset": 1756,
+      "kind": 12
+    },
+    {
+      "offset": 1757,
+      "kind": 46
+    },
+    {
+      "offset": 1760,
+      "kind": 3,
+      "type_id": 65486,
+      "type": "known:50"
+    },
+    {
+      "offset": 1764,
+      "kind": 31
+    },
+    {
+      "offset": 1784,
+      "kind": 31
+    },
+    {
+      "offset": 1799,
+      "kind": 36,
+      "attribute_id": 65473,
+      "value": "0",
+      "attribute": "Grid.Row"
+    },
+    {
+      "offset": 1807,
+      "kind": 35,
+      "attribute_id": 65532,
+      "extension": 603,
+      "value_id": 0,
+      "attribute": "known:4"
+    },
+    {
+      "offset": 1814,
+      "kind": 36,
+      "attribute_id": 2,
+      "value": "8",
+      "attribute": "CornerRadius"
+    },
+    {
+      "offset": 1822,
+      "kind": 36,
+      "attribute_id": 3,
+      "value": "12,10",
+      "attribute": "Padding"
+    },
+    {
+      "offset": 1834,
+      "kind": 36,
+      "attribute_id": 65487,
+      "value": "24,20,24,10",
+      "attribute": "Margin"
+    },
+    {
+      "offset": 1852,
+      "kind": 46
+    },
+    {
+      "offset": 1855,
+      "kind": 3,
+      "type_id": 64935,
+      "type": "known:601"
+    },
+    {
+      "offset": 1859,
+      "kind": 31
+    },
+    {
+      "offset": 1878,
+      "kind": 36,
+      "attribute_id": 4,
+      "value": "Horizontal",
+      "attribute": "Orientation"
+    },
+    {
+      "offset": 1895,
+      "kind": 46
+    },
+    {
+      "offset": 1898,
+      "kind": 3,
+      "type_id": 65207,
+      "type": "known:329"
+    },
+    {
+      "offset": 1902,
+      "kind": 7
+    },
+    {
+      "offset": 1905,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 1909,
+      "kind": 42
+    },
+    {
+      "offset": 1910,
+      "kind": 16,
+      "text": "PlatformTabs"
+    },
+    {
+      "offset": 1925,
+      "kind": 43
+    },
+    {
+      "offset": 1926,
+      "kind": 4
+    },
+    {
+      "offset": 1927,
+      "kind": 8
+    },
+    {
+      "offset": 1928,
+      "kind": 7
+    },
+    {
+      "offset": 1931,
+      "kind": 3,
+      "type_id": 65206,
+      "type": "known:330"
+    },
+    {
+      "offset": 1935,
+      "kind": 46
+    },
+    {
+      "offset": 1938,
+      "kind": 3,
+      "type_id": 64935,
+      "type": "known:601"
+    },
+    {
+      "offset": 1942,
+      "kind": 36,
+      "attribute_id": 4,
+      "value": "Horizontal",
+      "attribute": "Orientation"
+    },
+    {
+      "offset": 1959,
+      "kind": 4
+    },
+    {
+      "offset": 1960,
+      "kind": 4
+    },
+    {
+      "offset": 1961,
+      "kind": 8
+    },
+    {
+      "offset": 1962,
+      "kind": 7
+    },
+    {
+      "offset": 1965,
+      "kind": 3,
+      "type_id": 65416,
+      "type": "known:120"
+    },
+    {
+      "offset": 1969,
+      "kind": 29
+    },
+    {
+      "offset": 2014,
+      "kind": 31
+    },
+    {
+      "offset": 2030,
+      "kind": 34
+    },
+    {
+      "offset": 2035,
+      "kind": 46
+    },
+    {
+      "offset": 2038,
+      "kind": 3,
+      "type_id": 65033,
+      "type": "known:503"
+    },
+    {
+      "offset": 2042,
+      "kind": 31
+    },
+    {
+      "offset": 2059,
+      "kind": 31
+    },
+    {
+      "offset": 2076,
+      "kind": 36,
+      "attribute_id": 6,
+      "value": "LearnPlatform",
+      "attribute": "GroupName"
+    },
+    {
+      "offset": 2096,
+      "kind": 35,
+      "attribute_id": 65481,
+      "extension": 603,
+      "value_id": 1,
+      "attribute": "known:55"
+    },
+    {
+      "offset": 2103,
+      "kind": 7
+    },
+    {
+      "offset": 2106,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 2110,
+      "kind": 42
+    },
+    {
+      "offset": 2111,
+      "kind": 16,
+      "text": "DisplayName"
+    },
+    {
+      "offset": 2125,
+      "kind": 43
+    },
+    {
+      "offset": 2126,
+      "kind": 4
+    },
+    {
+      "offset": 2127,
+      "kind": 8
+    },
+    {
+      "offset": 2128,
+      "kind": 7
+    },
+    {
+      "offset": 2131,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 2135,
+      "kind": 31
+    },
+    {
+      "offset": 2157,
+      "kind": 42
+    },
+    {
+      "offset": 2158,
+      "kind": 16,
+      "text": "DataContext.SelectPlatformCommand"
+    },
+    {
+      "offset": 2194,
+      "kind": 43
+    },
+    {
+      "offset": 2195,
+      "kind": 7
+    },
+    {
+      "offset": 2198,
+      "kind": 3,
+      "type_id": 65020,
+      "type": "known:516"
+    },
+    {
+      "offset": 2202,
+      "kind": 31
+    },
+    {
+      "offset": 2222,
+      "kind": 5,
+      "attribute_id": 9,
+      "value": "UserControl",
+      "attribute": "AncestorType"
+    },
+    {
+      "offset": 2238,
+      "kind": 4
+    },
+    {
+      "offset": 2239,
+      "kind": 8
+    },
+    {
+      "offset": 2240,
+      "kind": 4
+    },
+    {
+      "offset": 2241,
+      "kind": 8
+    },
+    {
+      "offset": 2242,
+      "kind": 7
+    },
+    {
+      "offset": 2245,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 2249,
+      "kind": 42
+    },
+    {
+      "offset": 2250,
+      "kind": 16,
+      "text": "Key"
+    },
+    {
+      "offset": 2256,
+      "kind": 43
+    },
+    {
+      "offset": 2257,
+      "kind": 4
+    },
+    {
+      "offset": 2258,
+      "kind": 8
+    },
+    {
+      "offset": 2259,
+      "kind": 7
+    },
+    {
+      "offset": 2262,
+      "kind": 3,
+      "type_id": 65120,
+      "type": "known:416"
+    },
+    {
+      "offset": 2266,
+      "kind": 31
+    },
+    {
+      "offset": 2283,
+      "kind": 31
+    },
+    {
+      "offset": 2295,
+      "kind": 35,
+      "attribute_id": 10,
+      "extension": 603,
+      "value_id": 2,
+      "attribute": "Converter"
+    },
+    {
+      "offset": 2302,
+      "kind": 36,
+      "attribute_id": 11,
+      "value": "OneWay",
+      "attribute": "Mode"
+    },
+    {
+      "offset": 2315,
+      "kind": 46
+    },
+    {
+      "offset": 2318,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 2322,
+      "kind": 31
+    },
+    {
+      "offset": 2334,
+      "kind": 36,
+      "attribute_id": 12,
+      "value": "DataContext.SelectedPlatformKey",
+      "attribute": "Path"
+    },
+    {
+      "offset": 2372,
+      "kind": 7
+    },
+    {
+      "offset": 2375,
+      "kind": 3,
+      "type_id": 65020,
+      "type": "known:516"
+    },
+    {
+      "offset": 2379,
+      "kind": 5,
+      "attribute_id": 9,
+      "value": "UserControl",
+      "attribute": "AncestorType"
+    },
+    {
+      "offset": 2395,
+      "kind": 4
+    },
+    {
+      "offset": 2396,
+      "kind": 8
+    },
+    {
+      "offset": 2397,
+      "kind": 4
+    },
+    {
+      "offset": 2398,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 2402,
+      "kind": 36,
+      "attribute_id": 12,
+      "value": "Key",
+      "attribute": "Path"
+    },
+    {
+      "offset": 2412,
+      "kind": 4
+    },
+    {
+      "offset": 2413,
+      "kind": 4
+    },
+    {
+      "offset": 2414,
+      "kind": 8
+    },
+    {
+      "offset": 2415,
+      "kind": 4
+    },
+    {
+      "offset": 2416,
+      "kind": 4
+    },
+    {
+      "offset": 2417,
+      "kind": 8
+    },
+    {
+      "offset": 2418,
+      "kind": 4
+    },
+    {
+      "offset": 2419,
+      "kind": 4
+    },
+    {
+      "offset": 2420,
+      "kind": 4
+    },
+    {
+      "offset": 2421,
+      "kind": 3,
+      "type_id": 65486,
+      "type": "known:50"
+    },
+    {
+      "offset": 2425,
+      "kind": 36,
+      "attribute_id": 65473,
+      "value": "1",
+      "attribute": "Grid.Row"
+    }
+  ],
+  "limitations": "Partial BAML decoding; unresolved known IDs and serializers."
+}

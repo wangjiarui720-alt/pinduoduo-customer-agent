@@ -1,0 +1,334 @@
+{
+  "reader": "REA 6.7.0 static PE/CIL parsers",
+  "sha256": "ba86ae7cecb8c3e99355b0ce95cecb24ea04254290fb25af8b415af4ecf88db9",
+  "results": [
+    {
+      "evidence_id": "ev_c684b4e37d5672ca03ce93433370ea63b0a6528d607dcc75f040630a7cfbdadd",
+      "type": "UniChatAI.ViewModels.ShopManageViewModel",
+      "token": "0x060013df",
+      "il_sha256": "0a31d76fcda57a2c06557cdbe5b982314ff793701ca9c4edfb2ad8e4e62f8b31",
+      "instruction_count": 53,
+      "decoded_count": 53,
+      "instructions": [
+        {
+          "offset": 0,
+          "opcode": "br.s",
+          "operandKind": "branch",
+          "operand": "7"
+        },
+        {
+          "offset": 2,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x3c384f63"
+        },
+        {
+          "offset": 7,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 8,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060013bc"
+        },
+        {
+          "offset": 13,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a000ab1"
+        },
+        {
+          "offset": 18,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "36"
+        },
+        {
+          "offset": 23,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 24,
+          "opcode": "ldc.i4.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 25,
+          "opcode": "newobj",
+          "operandKind": "method",
+          "operand": "0x0a0003eb"
+        },
+        {
+          "offset": 30,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060013c9"
+        },
+        {
+          "offset": 35,
+          "opcode": "ret",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 36,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 37,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060013bc"
+        },
+        {
+          "offset": 42,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x040014ed"
+        },
+        {
+          "offset": 47,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 48,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "76"
+        },
+        {
+          "offset": 53,
+          "opcode": "pop",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 54,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x040014e5"
+        },
+        {
+          "offset": 59,
+          "opcode": "ldftn",
+          "operandKind": "method",
+          "operand": "0x06001405"
+        },
+        {
+          "offset": 65,
+          "opcode": "newobj",
+          "operandKind": "method",
+          "operand": "0x0a000ab2"
+        },
+        {
+          "offset": 70,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 71,
+          "opcode": "stsfld",
+          "operandKind": "field",
+          "operand": "0x040014ed"
+        },
+        {
+          "offset": 76,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x2b0005d7"
+        },
+        {
+          "offset": 81,
+          "opcode": "brfalse",
+          "operandKind": "branch",
+          "operand": "99"
+        },
+        {
+          "offset": 86,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 87,
+          "opcode": "ldc.i4.1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 88,
+          "opcode": "newobj",
+          "operandKind": "method",
+          "operand": "0x0a0003eb"
+        },
+        {
+          "offset": 93,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060013c9"
+        },
+        {
+          "offset": 98,
+          "opcode": "ret",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 99,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 100,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060013bc"
+        },
+        {
+          "offset": 105,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x040014ee"
+        },
+        {
+          "offset": 110,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 111,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "139"
+        },
+        {
+          "offset": 116,
+          "opcode": "pop",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 117,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x040014e5"
+        },
+        {
+          "offset": 122,
+          "opcode": "ldftn",
+          "operandKind": "method",
+          "operand": "0x06001406"
+        },
+        {
+          "offset": 128,
+          "opcode": "newobj",
+          "operandKind": "method",
+          "operand": "0x0a000ab2"
+        },
+        {
+          "offset": 133,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 134,
+          "opcode": "stsfld",
+          "operandKind": "field",
+          "operand": "0x040014ee"
+        },
+        {
+          "offset": 139,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x2b0005d8"
+        },
+        {
+          "offset": 144,
+          "opcode": "brfalse",
+          "operandKind": "branch",
+          "operand": "165"
+        },
+        {
+          "offset": 149,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 150,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "0"
+        },
+        {
+          "offset": 152,
+          "opcode": "initobj",
+          "operandKind": "type",
+          "operand": "0x1b0000be"
+        },
+        {
+          "offset": 158,
+          "opcode": "ldloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 159,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060013c9"
+        },
+        {
+          "offset": 164,
+          "opcode": "ret",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 165,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 166,
+          "opcode": "ldc.i4.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 167,
+          "opcode": "newobj",
+          "operandKind": "method",
+          "operand": "0x0a0003eb"
+        },
+        {
+          "offset": 172,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060013c9"
+        },
+        {
+          "offset": 177,
+          "opcode": "ret",
+          "operandKind": "none",
+          "operand": null
+        }
+      ]
+    }
+  ]
+}

@@ -4,6 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from PyQt6.QtCore import QCoreApplication, QEvent, Qt, QPoint
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
@@ -48,10 +49,12 @@ class SharedShopSidebarTests(unittest.TestCase):
             self.window.switchTo(target)
             QTest.qWait(600)
             self.assertTrue(shop_list.isVisible())
-            self.assertTrue(self.window.return_to_chat_button.isVisible())
+            return_button = (self.window.titleBar.shortcut_buttons["chat"]
+                             if target is self.window.knowledge_view else self.window.return_to_chat_button)
+            self.assertTrue(return_button.isVisible())
             self.assertIs(native.shop_list, shop_list)
             self.assertEqual(native.current_session_id, self.a["session_id"])
-            self.window.return_to_chat_button.click()
+            return_button.click()
             QTest.qWait(600)
             self.assertIs(self.window.stackedWidget.currentWidget(), native)
             self.assertIs(native.pages.currentWidget(), browser)
@@ -59,6 +62,51 @@ class SharedShopSidebarTests(unittest.TestCase):
             self.assertEqual(native.draft_text.toPlainText(), "保留的草稿")
         self.assertEqual(self.registry.path.read_bytes(), stored)
         self.assertEqual(native._splitter.indexOf(native.shops_panel), -1)
+
+    def test_shared_sidebar_width_recovers_after_repeated_window_resizes(self):
+        browser = self.native.pages.currentWidget()
+        self.native.draft_text.setPlainText("保留草稿")
+        sidebar = self.window._shared_shop_sidebar
+        for width, expected in ((1280, 280), (1024, 236), (960, 220),
+                                (1024, 236), (1280, 280)):
+            with self.subTest(width=width):
+                self.window.resize(width, 660)
+                QTest.qWait(60)
+                self.assertEqual(sidebar.width(), expected)
+                self.assertIs(self.native.pages.currentWidget(), browser)
+                self.assertEqual(self.native.draft_text.toPlainText(), "保留草稿")
+        self.assertEqual(browser.loads, 1)
+
+    def test_small_window_more_menu_returns_to_existing_chat_and_draft(self):
+        window, native = self.window, self.native
+        window.resize(960, 600)
+        native.draft_text.setPlainText("窄窗口未发送草稿")
+        browser = native.pages.currentWidget()
+        window.switchTo(window.knowledge_view)
+        QTest.qWait(600)
+        self.assertTrue(window.titleBar.more_button.isVisible())
+        action = window.titleBar.more_actions["chat"]
+        self.assertTrue(action.isEnabled())
+        action.trigger()
+        QTest.qWait(600)
+        self.assertIs(window.stackedWidget.currentWidget(), native)
+        self.assertIs(native.pages.currentWidget(), browser)
+        self.assertEqual(native.draft_text.toPlainText(), "窄窗口未发送草稿")
+
+    def test_jve_settings_route_targets_current_store_in_shared_shell(self):
+        native = self.native
+        native.draft_text.setPlainText('未发送草稿')
+        native.ai_button.setChecked(True)
+        button = native.findChild(QPushButton, 'jveShopSettings')
+        target = self.window.reception_shop_settings_view
+        with patch.object(target, 'select_current_shop', return_value=True) as select:
+            button.click()
+            self.app.processEvents()
+        self.assertIs(self.window.stackedWidget.currentWidget(), target)
+        self.assertEqual(select.call_args.args, (self.a['session_id'],))
+        self.assertTrue(select.call_args.kwargs['scope_guard']())
+        self.assertEqual(native.current_session_id, self.a['session_id'])
+        self.assertEqual(native.draft_text.toPlainText(), '未发送草稿')
 
     def test_collapse_and_restore_work_from_configuration_and_chat(self):
         self.window.switchTo(self.window.reception_shop_manager_view)

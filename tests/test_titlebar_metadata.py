@@ -5,6 +5,7 @@ import unittest
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QCoreApplication, QEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QWidget
+from core.version import APP_VERSION
 from ui.main_ui import VutideTitleBar
 
 
@@ -24,7 +25,8 @@ class TitlebarMetadataTests(unittest.TestCase):
         try:
             self.assertIsNone(bar.findChild(QLabel, 'shell-status-badge'))
             version = bar.findChild(QLabel, 'shell-version-label')
-            self.assertEqual(version.text(), '版本未设置')
+            self.assertEqual(version.text(), APP_VERSION)
+            self.assertNotEqual(version.text(), '99.88.77-python')
         finally:
             bar.close()
             parent.close()

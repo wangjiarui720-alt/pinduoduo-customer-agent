@@ -9,7 +9,7 @@ from PyQt6.QtGui import QKeyEvent, QTextDocument
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 from qfluentwidgets import CheckBox
-from ui.reception_strategy_overview import ReceptionStrategyOverview
+from ui.reception_strategy_overview import ReceptionStrategyOverview, _StrategySummaryLabel
 
 
 def rule(rule_id, reply):
@@ -49,6 +49,26 @@ class StrategyOverviewVisualTests(unittest.TestCase):
         actions = self.view.table.cellWidget(1, 4)
         next(button for button in actions.findChildren(QPushButton) if button.text() == '编辑').click()
         edit.assert_called_once_with('second')
+
+    def test_compact_summary_refits_after_font_change_without_resize(self):
+        value = '这是一段用于验证字体变化的较长策略回复内容'
+        label = _StrategySummaryLabel(value, '完整提示')
+        self.addCleanup(label.close)
+        label.resize(150, 30)
+        label.show()
+        self.app.processEvents()
+        old_text = label.text()
+        old_size = label.size()
+        font = label.font()
+        font.setPointSize(24)
+        label.setFont(font)
+        self.app.processEvents()
+        self.assertEqual(label.size(), old_size)
+        self.assertNotEqual(label.text(), old_text)
+        self.assertEqual(label.text(), label.fontMetrics().elidedText(
+            value, Qt.TextElideMode.ElideRight, label.width()))
+        self.assertEqual(label.accessibleName(), value)
+        self.assertEqual(label.toolTip(), '完整提示')
 
     def test_tooltips_show_rule_text_literally_in_wide_and_compact_layouts(self):
         first = rule('first', '<b>实物</b> &amp; 条件\n第二行')

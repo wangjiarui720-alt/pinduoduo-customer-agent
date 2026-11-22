@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6 import sip
 from PyQt6.QtWidgets import (QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                             QPlainTextEdit, QPushButton, QVBoxLayout, QScrollArea, QWidget,
@@ -37,6 +37,8 @@ class ReceptionShopSettingsUI(QFrame):
         self._conflicts = set()
         self._unverified_writes = set()
         self._selection_epoch = 0
+        self._sessions_refresh_revision = 0
+        self._knowledge_sources_revision = 0
         # Ordinary modal wizards retain their widgets, including invalid or
         # unfinished input, until saved or explicitly discarded. Embedded
         # wizards have their own lifetime and are intentionally separate.
@@ -230,8 +232,11 @@ class ReceptionShopSettingsUI(QFrame):
             self.knowledge_source_note.setText("直接读取多多智能客服原数据库中的本店知识。")
 
     def refresh_knowledge_sources(self):
-        combo, previous = self.knowledge_source_combo, self.knowledge_source_combo.currentData()
+        self._knowledge_sources_revision += 1
+        revision = self._knowledge_sources_revision
+        combo = self.knowledge_source_combo
         references, labels = [], []
+        failed = False
         try:
             records = self._knowledge_source_loader()
             if type(records) is not list:
@@ -246,11 +251,15 @@ class ReceptionShopSettingsUI(QFrame):
                     continue
                 references.append(reference)
                 labels.append(f"{row['platform']} · {row['display_name']} · {row['shop_id']}")
-            self._knowledge_sources_failed = False
-            self.knowledge_source_note.setText("直接读取多多智能客服原数据库；选择来源后复用通用客服知识，商品专属内容仍须匹配当前商品。")
         except Exception:
-            self._knowledge_sources_failed = True
-            self.knowledge_source_note.setText("原数据库知识来源暂未读到；已保存的选择和草稿保留。请刷新后选择，或改为使用本店知识。")
+            failed = True
+        if (sip.isdeleted(self) or sip.isdeleted(combo)
+                or revision != self._knowledge_sources_revision):
+            return False
+        # A loader may re-enter the UI. Preserve the most recent choice, not
+        # the one present when the read started.
+        previous = combo.currentData()
+        self._knowledge_sources_failed = failed
         self._knowledge_sources = references
         combo.blockSignals(True)
         try:
@@ -320,16 +329,33 @@ class ReceptionShopSettingsUI(QFrame):
         return "本店配置已在外部变化，草稿保留；请复制所需内容后选择放弃并重读。"
 
     def refresh_sessions(self):
+        self._sessions_refresh_revision += 1
+        revision = self._sessions_refresh_revision
+        registry = self.registry
+        def current():
+            return (not sip.isdeleted(self) and self._sessions_refresh_revision == revision
+                    and self.registry is registry)
         self._stash()
+        if not current():
+            return False
         self.refresh_knowledge_sources()
-        previous = self._selected_scope
+        if not current():
+            return False
         try:
             sessions = self._verified_sessions()
         except Exception:
+            if not current():
+                return False
             self._load_failed = True
             self._update_enabled()
             self.status_label.setText("已核验店铺列表读取失败，当前草稿保留，不能保存或复制。")
             return False
+        if not current():
+            return False
+        # Read after the service call: it may re-enter the UI and the user
+        # could have changed either selection while the list was loading.
+        previous = self._selected_scope
+        previous_target = self.target_combo.currentData()
         self.shop_combo.blockSignals(True)
         self.target_combo.blockSignals(True)
         self.shop_combo.clear()
@@ -344,27 +370,58 @@ class ReceptionShopSettingsUI(QFrame):
             seen.add(scope)
             label = f"{session.get('platform_name', session['platform'])} · {session.get('display_name', '')} · {session['shop_id']}"
             self.shop_combo.addItem(label, scope)
+            self.shop_combo.setItemData(self.shop_combo.count() - 1,
+                                        session.get('platform_name') or session['platform'],
+                                        Qt.ItemDataRole.UserRole + 1)
             self.target_combo.addItem(label, scope)
         index = self._scope_index(self.shop_combo, previous) if previous is not None else 0
         self.shop_combo.setCurrentIndex(max(0, index))
+        target_index = self._scope_index(self.target_combo, previous_target) if previous_target is not None else 0
+        self.target_combo.setCurrentIndex(max(0, target_index))
         self.shop_combo.blockSignals(False)
         self.target_combo.blockSignals(False)
         self._selection_changed()
-        return True
+        return current()
 
-    def select_current_shop(self, session_id=None):
-        self.refresh_sessions()
+    def select_current_shop(self, session_id=None, scope_guard=None):
+        if self.refresh_sessions() is not True:
+            return False
         sid = session_id if isinstance(session_id, str) else getattr(self.native_host, "current_session_id", "")
+        epoch, revision, registry = self._selection_epoch, self._sessions_refresh_revision, self.registry
+        def current():
+            try:
+                return ((scope_guard is None or scope_guard() is True)
+                        and not sip.isdeleted(self) and self._selection_epoch == epoch
+                        and self._sessions_refresh_revision == revision and self.registry is registry
+                        and (isinstance(session_id, str) or getattr(self.native_host, "current_session_id", "") == sid))
+            except Exception:
+                return False
+        if not current():
+            return False
         try:
             session = next((item for item in self._verified_sessions() if item["session_id"] == sid), None)
         except Exception:
-            session = None
+            if current():
+                self._load_failed = True
+                self._update_enabled()
+                self.status_label.setText("已核验店铺列表读取失败，当前草稿保留，不能定位或保存。")
+            return False
+        if not current():
+            return False
         if session is None:
             self.shop_combo.setCurrentIndex(0)
             self.status_label.setText("当前接待店铺尚未核验官方身份，请先在原生接待完成核验；原草稿仍保留。")
             return False
-        self.shop_combo.setCurrentIndex(self._scope_index(self.shop_combo, (session["platform"], session["shop_id"])))
-        return True
+        scope = (session["platform"], session["shop_id"])
+        index = self._scope_index(self.shop_combo, scope)
+        if not current():
+            return False
+        if index < 1:
+            self.status_label.setText("店铺列表已变化，请刷新后重新定位；当前草稿保留。")
+            return False
+        self.shop_combo.setCurrentIndex(index)
+        return (self.shop_combo.currentData() == scope and self._selected_scope == scope
+                and not self._load_failed)
 
     def _discard_current_draft(self):
         self._selection_changed(discard=True)
@@ -598,7 +655,8 @@ class ReceptionShopSettingsUI(QFrame):
             return self.open_basic_copy_dialog(context_guard=context_guard)
 
         dialog = ReceptionShopSetupDialog(self.shop_combo.currentText(), original_fields, save, self,
-                                           copy_callback=copy_basic)
+                                           copy_callback=copy_basic,
+                                           platform_label=self.shop_combo.currentData(Qt.ItemDataRole.UserRole + 1))
         return dialog
 
     def open_setup_wizard(self, *, context_guard=None):
@@ -826,7 +884,8 @@ class ReceptionShopSettingsUI(QFrame):
                 self._settings_write_in_flight = False
 
         def commit_once(selected):
-            epoch = self._selection_epoch
+            if self._selection_epoch != epoch:
+                return False
             try:
                 self._stash()
                 current_scopes = self._verified_scopes()
@@ -862,9 +921,19 @@ class ReceptionShopSettingsUI(QFrame):
             except Exception:
                 self._mark_settings_writes_unverified(selected, "基础配置复制")
                 raise
-            if sip.isdeleted(self):
-                return True
             try:
+                expected_result = {
+                    target: {
+                        **(expected[target] or DEFAULT_SETTINGS),
+                        "reply_style": saved_source["reply_style"],
+                        "service_profile": saved_source["service_profile"],
+                    }
+                    for target in selected
+                }
+                if not isinstance(result, dict) or result != expected_result:
+                    raise ReceptionShopSettingsError("基础配置复制回执未确认")
+                if sip.isdeleted(self):
+                    return True
                 retained_drafts = 0
                 for target, settings in result.items():
                     # Keep new target drafts based on their original baseline.

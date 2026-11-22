@@ -189,6 +189,56 @@ class EmbeddedSetupGuardTests(unittest.TestCase):
         self.assertEqual(self.host.source_text.toPlainText(), "原店问题")
         self.assertEqual(self.host.draft_text.toPlainText(), "原店回复草稿")
 
+    def test_explicit_shell_return_to_chat_preserves_wizard_and_resume(self):
+        from ui.main_ui import MainWindow
+        original = self.host.pages.currentWidget()
+        state, dialog = self.open_setup()
+        dialog.set_step(3)
+        insurance = dialog.controls["insurance"]
+        insurance.setCurrentIndex(insurance.findData(True))
+        editor = dialog.controls["insurance_note"]
+        editor.setPlainText("尚未保存的保险说明")
+        self.window.activateWindow()
+        self.app.processEvents()
+        editor.setFocus()
+        self.app.processEvents()
+        self.assertTrue(editor.hasFocus())
+        self.assertIs(dialog._draft_focus, editor)
+        cursor = editor.textCursor()
+        cursor.setPosition(2)
+        cursor.setPosition(6, cursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+        self.window.switchTo(self.view)
+        switch = self.window.switchTo
+        status_before = dialog.status.text()
+        def switch_with_notice(view):
+            switch(view)
+            if view is self.host:
+                self.host._notify_embedded_shop_setup_context()
+        with patch.object(self.window, "switchTo", side_effect=switch_with_notice):
+            MainWindow._return_to_reception_chat(self.window)
+        self.assertIs(self.window.stackedWidget.currentWidget(), self.host)
+        self.assertIs(self.host.pages.currentWidget(), original)
+        self.assertIs(self.host._embedded_shop_setup, state)
+        self.assertEqual(editor.toPlainText(), "尚未保存的保险说明")
+        self.assertTrue(self.host.embedded_setup_resume.isVisible())
+        self.assertFalse(self.store.path.exists())
+        self.assertTrue(self.host._resume_embedded_shop_setup())
+        self.app.processEvents()
+        self.assertIs(self.host.pages.currentWidget(), dialog)
+        self.assertEqual(editor.toPlainText(), "尚未保存的保险说明")
+        self.assertIs(dialog._draft_focus, editor)
+        self.assertTrue(editor.hasFocus())
+        cursor = editor.textCursor()
+        self.assertEqual((cursor.anchor(), cursor.position()), (2, 6))
+        self.host.search.setFocus()
+        self.app.processEvents()
+        self.assertTrue(self.host.search.hasFocus())
+        self.assertTrue(state["guard"]())
+        self.assertEqual(dialog.status.text(), status_before)
+        self.host._discard_embedded_shop_setup(force=True)
+        self.assert_untouched()
+
     def test_escape_returns_to_chat_and_preserves_embedded_draft(self):
         original = self.host.pages.currentWidget()
         _state, dialog = self.open_setup()

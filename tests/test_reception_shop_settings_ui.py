@@ -65,6 +65,188 @@ class ReceptionShopSettingsUiTests(unittest.TestCase):
         self.host.auto_controller.set_enabled.assert_not_called()
         self.assertEqual(self.registry.path.read_bytes(), self.registry_before)
 
+    def test_refresh_preserves_existing_copy_target_and_draft(self):
+        self.select(self.a)
+        self.target(self.b)
+        self.ui.instructions_edit.setPlainText('尚未保存的指令')
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.shop_combo.currentData(), ('douyin', 'same-official-id'))
+        self.assertEqual(self.ui.target_combo.currentData(), ('pinduoduo', 'same-official-id'))
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '尚未保存的指令')
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.changed, [])
+
+    def test_refresh_clears_copy_target_that_is_no_longer_verified(self):
+        self.select(self.a)
+        self.target(self.b)
+        self.registry.remove(self.b['session_id'])
+        self.ui.refresh_sessions()
+        self.assertIsNone(self.ui.target_combo.currentData())
+        self.assertFalse(self.ui.copy_button.isEnabled())
+        self.assertFalse(self.path.exists())
+
+    def test_refresh_keeps_target_changed_while_verified_list_is_read(self):
+        self.select(self.a)
+        self.target(self.b)
+        original = self.ui._verified_sessions
+        changed = []
+        def read():
+            if not changed:
+                changed.append(True)
+                self.target(self.a)
+            return original()
+        with patch.object(self.ui, '_verified_sessions', side_effect=read):
+            self.ui.refresh_sessions()
+        self.assertTrue(changed)
+        self.assertEqual(self.ui.target_combo.currentData(), ('douyin', 'same-official-id'))
+        self.assertFalse(self.ui.copy_button.isEnabled())
+        self.assertFalse(self.path.exists())
+
+    def test_refresh_keeps_shop_changed_during_list_read_and_both_drafts(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText('店 A 草稿')
+        original = self.ui._verified_sessions
+        changed = []
+        def read():
+            if not changed:
+                changed.append(True)
+                self.select(self.b)
+                self.ui.instructions_edit.setPlainText('店 B 草稿')
+            return original()
+        with patch.object(self.ui, '_verified_sessions', side_effect=read):
+            self.ui.refresh_sessions()
+        self.assertEqual(self.ui.shop_combo.currentData(), ('pinduoduo', 'same-official-id'))
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 B 草稿')
+        self.select(self.a)
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 A 草稿')
+        self.assertFalse(self.path.exists())
+
+    def test_newer_refresh_is_not_overwritten_by_older_list_result(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText('店 A 草稿')
+        original = self.ui._verified_sessions
+        entered = []
+        def read():
+            snapshot = original()
+            if not entered:
+                entered.append(True)
+                third = self.registry.create('douyin', 'shop C')
+                self.registry.bind_verified_identity(third['session_id'], {
+                    'success': True, 'platform': 'douyin', 'shop_id': 'third-shop', 'user_id': 'operator'})
+                self.ui.refresh_sessions()
+            return snapshot
+        with patch.object(self.ui, '_verified_sessions', side_effect=read):
+            self.ui.refresh_sessions()
+        scopes = [self.ui.shop_combo.itemData(i) for i in range(self.ui.shop_combo.count())]
+        self.assertIn(('douyin', 'third-shop'), scopes)
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 A 草稿')
+        self.assertFalse(self.path.exists())
+
+    def test_old_refresh_error_does_not_override_newer_success(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText('店 A 草稿')
+        original = self.ui._verified_sessions
+        entered = []
+        def read():
+            if not entered:
+                entered.append(True)
+                self.ui.refresh_sessions()
+                raise RuntimeError('old read failed')
+            return original()
+        with patch.object(self.ui, '_verified_sessions', side_effect=read):
+            self.ui.refresh_sessions()
+        self.assertFalse(self.ui._load_failed)
+        self.assertNotIn('列表读取失败', self.ui.status_label.text())
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 A 草稿')
+        self.assertFalse(self.path.exists())
+
+    def test_locate_current_shop_does_not_switch_after_list_read_failure(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText('店 A 草稿')
+        self.host.current_session_id = self.b['session_id']
+        original = self.ui._verified_sessions
+        calls = []
+        def read():
+            calls.append(True)
+            if len(calls) == 1:
+                raise RuntimeError('list unavailable')
+            return original()
+        with patch.object(self.ui, '_verified_sessions', side_effect=read):
+            self.assertFalse(self.ui.select_current_shop())
+        self.assertEqual(self.ui.shop_combo.currentData(), ('douyin', 'same-official-id'))
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 A 草稿')
+        self.assertTrue(self.ui._load_failed)
+        self.assertFalse(self.ui.save_button.isEnabled())
+        self.assertFalse(self.path.exists())
+
+    def test_locate_current_shop_distinguishes_second_read_error_from_unverified(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText('店 A 草稿')
+        self.host.current_session_id = self.b['session_id']
+        with patch.object(self.ui, 'refresh_sessions', return_value=True), \
+             patch.object(self.ui, '_verified_sessions', side_effect=RuntimeError('read error')):
+            self.assertFalse(self.ui.select_current_shop())
+        self.assertEqual(self.ui.shop_combo.currentData(), ('douyin', 'same-official-id'))
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 A 草稿')
+        self.assertIn('读取失败', self.ui.status_label.text())
+        self.assertFalse(self.ui.save_button.isEnabled())
+
+    def test_locate_does_not_override_new_selection_during_identity_read(self):
+        self.select(self.a)
+        original = self.ui._verified_sessions
+        entered = []
+        def read():
+            if not entered:
+                entered.append(True)
+                self.select(self.b)
+                self.ui.instructions_edit.setPlainText('店 B 草稿')
+            return original()
+        with patch.object(self.ui, 'refresh_sessions', return_value=True), \
+             patch.object(self.ui, '_verified_sessions', side_effect=read):
+            self.assertFalse(self.ui.select_current_shop(self.a['session_id']))
+        self.assertEqual(self.ui.shop_combo.currentData(), ('pinduoduo', 'same-official-id'))
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 B 草稿')
+        self.assertFalse(self.path.exists())
+
+    def test_explicit_shop_guard_prevents_old_selection_after_refresh(self):
+        self.select(self.b)
+        self.ui.instructions_edit.setPlainText('店 B 草稿')
+        self.host.current_session_id = self.a['session_id']
+        def refresh_and_switch():
+            self.host.current_session_id = self.b['session_id']
+            return True
+        with patch.object(self.ui, 'refresh_sessions', side_effect=refresh_and_switch):
+            self.assertFalse(self.ui.select_current_shop(
+                self.a['session_id'], scope_guard=lambda: self.host.current_session_id == self.a['session_id']))
+        self.assertEqual(self.ui.shop_combo.currentData(), ('pinduoduo', 'same-official-id'))
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 B 草稿')
+        self.assertFalse(self.path.exists())
+
+    def test_locate_requires_current_identity_to_exist_in_displayed_list(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText('店 A 草稿')
+        self.host.current_session_id = 'new-session'
+        session = {'session_id': 'new-session', 'platform': 'douyin', 'shop_id': 'new-shop'}
+        with patch.object(self.ui, 'refresh_sessions', return_value=True), \
+             patch.object(self.ui, '_verified_sessions', return_value=[session]):
+            self.assertFalse(self.ui.select_current_shop())
+        self.assertEqual(self.ui.shop_combo.currentData(), ('douyin', 'same-official-id'))
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 A 草稿')
+        self.assertIn('刷新', self.ui.status_label.text())
+        self.assertFalse(self.path.exists())
+
+    def test_locate_does_not_report_success_if_target_settings_fail_to_load(self):
+        self.select(self.a)
+        self.ui.instructions_edit.setPlainText('店 A 草稿')
+        self.host.current_session_id = self.b['session_id']
+        with patch.object(self.ui, 'refresh_sessions', return_value=True), \
+             patch.object(self.store, 'get', side_effect=RuntimeError('read error')):
+            self.assertFalse(self.ui.select_current_shop())
+        self.assertTrue(self.ui._load_failed)
+        self.assertFalse(self.ui.save_button.isEnabled())
+        self.select(self.a)
+        self.assertEqual(self.ui.instructions_edit.toPlainText(), '店 A 草稿')
+
     def test_compact_form_can_scroll_without_saving_or_losing_draft(self):
         self.select(self.a)
         self.ui.resize(480, 525)

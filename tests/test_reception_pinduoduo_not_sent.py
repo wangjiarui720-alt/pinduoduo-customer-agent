@@ -36,5 +36,21 @@ class PddNotSentReceiptTests(unittest.TestCase):
                 self.assertNotIn('verified_not_sent',self.result(mode))
 
 
+class ReadOnlyProfileSendTests(unittest.TestCase):
+    """只读 profile 必须在本地拒绝，绝不把通用 DOM 脚本交给页面执行。"""
+
+    def test_read_only_profile_is_rejected_without_touching_the_page(self):
+        called, results = [], []
+        page = SimpleNamespace(runJavaScript=lambda *args, **kwargs: called.append(args))
+        OwnedPageTransport().send(page, {"platform": "xiaohongshu"}, None, {}, "candidate",
+                                  results.append)
+        self.assertEqual(called, [])
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["status"], "BLOCKED")
+        self.assertTrue(results[0]["verified_not_sent"])
+        self.assertIs(results[0]["side_effect_started"], False)
+        self.assertEqual(results[0]["diagnostics"], ["READ_ONLY_PROFILE_CANNOT_SEND"])
+
+
 if __name__=='__main__':
     unittest.main()

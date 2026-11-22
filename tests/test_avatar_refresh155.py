@@ -85,6 +85,20 @@ class AvatarRefreshTest(unittest.TestCase):
   with patch('urllib.request.build_opener') as factory, patch('ui.native_reception.time.monotonic',side_effect=[0,16]):
    factory.return_value.open.return_value=response
    self.assertEqual(NativeReceptionUI._read_avatar_refresh_bytes(self.url,True,False),b''); response.read1.assert_not_called()
+ def test_refresh_rejects_response_when_final_read_exceeds_deadline(self):
+  response=MagicMock(); response.__enter__.return_value=response; response.__exit__.return_value=False; response.getcode.return_value=200
+  response.read1.side_effect=[self.blue,b'']; response.getheader.return_value=str(len(self.blue))
+  with patch('urllib.request.build_opener') as factory, patch('ui.native_reception.time.monotonic',side_effect=[0,0,1,1,16]):
+   factory.return_value.open.return_value=response
+   self.assertEqual(NativeReceptionUI._read_avatar_refresh_bytes(self.url,True,False),b'')
+   self.assertEqual(response.read1.call_count,2)
+ def test_refresh_rejects_response_when_data_read_exceeds_deadline(self):
+  response=MagicMock(); response.__enter__.return_value=response; response.__exit__.return_value=False; response.getcode.return_value=200
+  response.read1.return_value=self.blue
+  with patch('urllib.request.build_opener') as factory, patch('ui.native_reception.time.monotonic',side_effect=[0,0,16]):
+   factory.return_value.open.return_value=response
+   self.assertEqual(NativeReceptionUI._read_avatar_refresh_bytes(self.url,True,False),b'')
+   response.read1.assert_called_once()
  def test_worker_signal_is_delivered_on_gui_thread(self):
   class Relay(QObject):
    done=pyqtSignal(object)

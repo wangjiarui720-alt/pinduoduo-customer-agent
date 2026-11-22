@@ -4,11 +4,11 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QIcon
+from PyQt6.QtGui import QIcon, QTextDocument
 from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication, QPushButton
 
-from ui.native_reception import _ShopCard
+from ui.native_reception import _ShopCard, _ShopElidedLabel
 
 
 class ShopCardStateTests(unittest.TestCase):
@@ -38,6 +38,17 @@ class ShopCardStateTests(unittest.TestCase):
                 self.assertEqual(len(requested), 1)
                 self.assertEqual(card.toggle.isChecked(), ai_enabled)
                 card.close()
+
+    def test_login_required_tooltip_preserves_platform_text_literally(self):
+        card = _ShopCard(QIcon(), '测试店铺', False, '<b>平台提示</b> &amp;', False,
+                         login_required=True, identity_status='未登录')
+        state = next(label for label in card.findChildren(_ShopElidedLabel)
+                     if label.full_text.startswith('未登录'))
+        document = QTextDocument()
+        document.setHtml(state.toolTip())
+        self.assertIn('<b>平台提示</b> &amp;', document.toPlainText())
+        self.assertIn('重新扫码登录', document.toPlainText())
+        card.close()
 
 
 if __name__ == "__main__":

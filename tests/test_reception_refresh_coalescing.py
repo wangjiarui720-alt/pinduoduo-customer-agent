@@ -2,7 +2,7 @@
 import os
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from ui.native_reception import NativeReceptionUI
@@ -22,8 +22,12 @@ class RefreshCoalescingTests(unittest.TestCase):
         metadata={"ready":3,"total":3,"preparing":0}
         ui=SimpleNamespace(_refresh_pending=True,current_session_id="selected",
             refresh_sessions=Mock(),_restore_auto_controls=Mock(),
+            _avatar_dirty_sids=set(), _avatar_dirty_keys=set(),
             _render_fleet_summary=Mock(),fleet=SimpleNamespace(metadata=Mock(return_value=metadata)))
-        NativeReceptionUI._flush_scheduled_refresh(ui)
+        # This case uses a lightweight fake rather than a QObject; model the
+        # existing non-deleted QObject state for its lifecycle guard.
+        with patch('PyQt6.sip.isdeleted', return_value=False):
+            NativeReceptionUI._flush_scheduled_refresh(ui)
         self.assertFalse(ui._refresh_pending)
         ui.refresh_sessions.assert_called_once_with()
         ui._restore_auto_controls.assert_called_once_with()

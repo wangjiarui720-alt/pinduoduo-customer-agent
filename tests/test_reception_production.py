@@ -258,7 +258,8 @@ class ReceptionProductionTests(unittest.TestCase):
         checked, fake, registry, session, controller = [], self.transport, self.registry, self.session, self.controller
 
         class RevokeAtLastBoundary(OwnedPageTransport):
-            def send(self, page, current_session, profile, expected, text, callback, *, authorized=None):
+            def send(self, page, current_session, profile, expected, text, callback, *,
+                     authorized=None, dispatch_nonce=None):
                 with patch.object(registry, "get", return_value={**session, "identity_verified": False}):
                     allowed = authorized()
                 checked.append(allowed)

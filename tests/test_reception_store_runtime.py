@@ -145,6 +145,20 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
             source="verified_nonreplaying_registration_cut",generation_verified=True,
             baseline_kind="nonreplaying_registration_cut",registration_sequence=10))
 
+    def test_controller_pause_snapshot_keeps_first_terminal_signal(self):
+        from ui.reception_status_reporter import _fixed_state
+
+        self.assertTrue(self.runtime.enable(self.sid, True)["ready"])
+        self.runtime._controller_status(self.sid, "ERROR", "private-detail")
+        self.runtime._controller_status(self.sid, "PAUSED", "cleanup")
+        state = _fixed_state(self.runtime.metadata(self.sid))
+
+        self.assertEqual(state["reason"], "CONTROLLER_PAUSED")
+        self.assertEqual(state["controller_pause_signal"], "ERROR")
+        self.assertNotIn("private-detail", repr(state))
+        self.assertTrue(self.runtime.enable(self.sid, True)["ready"])
+        self.assertNotIn("controller_pause_signal", _fixed_state(self.runtime.metadata(self.sid)))
+
     def test_recheck_records_fixed_failure_without_exception_payload(self):
         self.assertTrue(self.runtime.enable(self.sid, True)['ready'])
         run = self.runtime._runs[self.sid]
@@ -158,6 +172,51 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
             self.assertFalse(self.runtime._recheck(run))
         self.assertEqual(self.runtime.metadata(self.sid)['last_recheck_failure'], 'STORE_RUNTIME_RECHECK_FAILED')
         self.assertNotIn('PRIVATE_CUSTOMER_OR_TOKEN', str(self.runtime.metadata(self.sid)))
+
+    def test_xhs_scope_dispatches_to_cdp_capture_before_route_reason(self):
+        # 小红书托管通道的 page_url 是 /cstools/seller/dashboard，_scope_reason 会
+        # 判 SCOPE_ROUTE_UNVERIFIED（_SCOPE_ROUTES 只登记了 /cstools）。这条路径
+        # 必须在 reason 校验之前分派给 _capture_xhs，否则 enable 永远
+        # SOURCE_OR_SCOPE_UNVERIFIED（实测 reason=ValueError store_runtime_scope_unverified）。
+        xhs_scope = replace(self.scope, platform="xiaohongshu",
+                            page_url="https://walle.xiaohongshu.com/cstools/seller/dashboard")
+        self.source.scopes[self.sid] = (xhs_scope, 1)
+        sentinel = (xhs_scope, 1, ("held",))
+        with patch.object(self.runtime, "_capture_xhs", return_value=sentinel) as capture_xhs:
+            self.assertEqual(self.runtime._capture(self.sid, require_epoch=False), sentinel)
+        args = capture_xhs.call_args.args
+        self.assertEqual(args[:3], (self.sid, xhs_scope, 1))
+        self.assertIsInstance(args[3], tuple)  # source_contract
+        # 同样一条错误路由，非托管平台仍必须被 reason 校验拦下。
+        bad_scope = replace(self.scope, platform="douyin",
+                            page_url="https://walle.xiaohongshu.com/cstools/seller/dashboard")
+        self.source.scopes[self.sid] = (bad_scope, 1)
+        with patch.object(self.runtime, "_capture_xhs", return_value=sentinel) as capture_xhs:
+            with self.assertRaises(ValueError) as caught:
+                self.runtime._capture(self.sid, require_epoch=False)
+        self.assertEqual(str(caught.exception), "store_runtime_scope_unverified")
+        capture_xhs.assert_not_called()
+
+    def test_xhs_capture_reuses_injected_port_without_rescanning(self):
+        # _capture 在 tick 里每 250ms 跑一次，discover_port() 最坏 7s；必须优先
+        # 复用 fleet.prepare 注入 host.browsers[sid] 的端点端口。
+        from core.reception_xiaohongshu_cdp import EvaEndpoint
+        scope = replace(self.scope, platform="xiaohongshu", shop_id="Cat World",
+                        operator_id="xhs:Cat World",
+                        page_url="https://walle.xiaohongshu.com/cstools/seller/dashboard")
+        endpoint = EvaEndpoint(port=60177)
+        self.fixture.host.browsers[self.sid] = endpoint
+        self.addCleanup(self.fixture.host.browsers.pop, self.sid, None)
+        record = {"session_id": self.sid, "platform": "xiaohongshu", "shop_id": "Cat World",
+                  "user_id": "xhs:Cat World", "identity_verified": True,
+                  "auto_reply_enabled": True, "ai_enabled": True}
+        contract = ("owned_store_pdd_native_delivery_v1", "", "nonreplaying_registration_cut")
+        with patch("ui.reception_store_runtime.effective_session", return_value=record), \
+                patch("core.reception_xiaohongshu_cdp.discover_port") as discover:
+            captured_scope, generation, held = self.runtime._capture_xhs(self.sid, scope, 1, contract)
+        discover.assert_not_called()
+        self.assertEqual((captured_scope, generation), (scope, 1))
+        self.assertEqual(held[:4], (endpoint, endpoint, None, 0))
 
     def emit_sdk_cut(self, sid, token):
         scope, generation = self.source.current_scope(sid)

@@ -58,6 +58,7 @@ class ShutdownSafetyTests(unittest.TestCase):
     def test_sync_start_during_close_confirmation_blocks_before_pausing_reception(self):
         knowledge = Mock()
         knowledge._sync_is_busy.side_effect = [False, True]
+        knowledge._learning_is_busy.return_value = False
         reception = Mock(workers=[])
         reception._confirm_embedded_setup_close.return_value = True
         target = SimpleNamespace(logger=Mock(), _startup_timer=Mock(),
@@ -75,7 +76,8 @@ class ShutdownSafetyTests(unittest.TestCase):
 
     def test_nested_close_during_confirmation_does_not_pause_reception(self):
         target = SimpleNamespace(logger=Mock(), _startup_timer=Mock(),
-                                 knowledge_view=Mock(_sync_is_busy=Mock(return_value=False)),
+                                 knowledge_view=Mock(_sync_is_busy=Mock(return_value=False),
+                                                     _learning_is_busy=Mock(return_value=False)),
                                  _closing=False)
         reception = Mock(workers=[])
         target.native_reception_view = reception
@@ -105,6 +107,93 @@ class ShutdownSafetyTests(unittest.TestCase):
             self.assertEqual(warning.call_count, 2)
         self.assertEqual(event.ignore.call_count, 3)
         self.assertFalse(target._closing)
+
+    def test_running_draft_cancels_close_state_without_disposing(self):
+        worker = Mock(isRunning=Mock(return_value=True))
+        reception = Mock(workers=[worker])
+        reception._confirm_embedded_setup_close.return_value = True
+        target = SimpleNamespace(logger=Mock(), _startup_timer=Mock(), _closing=False,
+                                 knowledge_view=Mock(_sync_is_busy=Mock(return_value=False),
+                                                     _learning_is_busy=Mock(return_value=False)),
+                                 native_reception_view=reception)
+        event = Mock()
+        with patch('ui.main_ui.InfoBar.warning') as warning:
+            MainWindow.closeEvent(target, event)
+        event.ignore.assert_called_once_with()
+        event.accept.assert_not_called()
+        self.assertFalse(target._closing)
+        reception.pause_native_auto.assert_not_called()
+        target._startup_timer.stop.assert_not_called()
+        reception.dispose.assert_not_called()
+        self.assertIn('稍后关闭', reception.status.setText.call_args.args[0])
+        self.assertIn('草稿', warning.call_args.kwargs['content'])
+
+    def test_draft_close_notice_is_not_duplicated_and_can_reappear(self):
+        reception = Mock(workers=[Mock(isRunning=Mock(return_value=True))])
+        reception._confirm_embedded_setup_close.return_value = True
+        target = SimpleNamespace(logger=Mock(), _startup_timer=Mock(), _closing=False,
+                                 knowledge_view=Mock(_sync_is_busy=Mock(return_value=False),
+                                                     _learning_is_busy=Mock(return_value=False)),
+                                 native_reception_view=reception)
+        event = Mock()
+        with patch('ui.main_ui.InfoBar.warning') as warning:
+            warning.return_value.isVisible.return_value = True
+            MainWindow.closeEvent(target, event)
+            MainWindow.closeEvent(target, event)
+            warning.assert_called_once()
+            warning.return_value.isVisible.return_value = False
+            MainWindow.closeEvent(target, event)
+            self.assertEqual(warning.call_count, 2)
+        reception.pause_native_auto.assert_not_called()
+
+    def test_draft_started_during_pause_still_defers_shutdown(self):
+        worker = Mock(isRunning=Mock(side_effect=[False, True]))
+        reception = Mock(workers=[worker])
+        reception._confirm_embedded_setup_close.return_value = True
+        target = SimpleNamespace(logger=Mock(), _startup_timer=Mock(), _closing=False,
+                                 knowledge_view=Mock(_sync_is_busy=Mock(return_value=False),
+                                                     _learning_is_busy=Mock(return_value=False)),
+                                 native_reception_view=reception)
+        event = Mock()
+        with patch('ui.main_ui.InfoBar.warning') as warning:
+            MainWindow.closeEvent(target, event)
+        event.ignore.assert_called_once_with()
+        reception.pause_native_auto.assert_called_once_with()
+        reception.dispose.assert_not_called()
+        self.assertFalse(target._closing)
+        self.assertIn('接待状态', reception.status.setText.call_args.args[0])
+        self.assertIn('核对', warning.call_args.kwargs['content'])
+
+    def test_running_product_learning_blocks_before_reception_pause(self):
+        knowledge = SimpleNamespace(_sync_is_busy=Mock(return_value=False),
+                                    _learning_is_busy=Mock(return_value=True))
+        reception = Mock(workers=[])
+        target = SimpleNamespace(logger=Mock(), _startup_timer=Mock(), _closing=False,
+                                 knowledge_view=knowledge, native_reception_view=reception)
+        event = Mock()
+        with patch('ui.main_ui.InfoBar.warning') as warning:
+            MainWindow.closeEvent(target, event)
+        event.ignore.assert_called_once_with()
+        reception.pause_native_auto.assert_not_called()
+        target._startup_timer.stop.assert_not_called()
+        self.assertIn('学习', warning.call_args.kwargs['content'])
+
+    def test_pause_exception_keeps_window_open_and_reports_unknown(self):
+        reception = Mock(workers=[])
+        reception._confirm_embedded_setup_close.return_value = True
+        reception.pause_native_auto.side_effect = RuntimeError('simulated error')
+        target = SimpleNamespace(logger=Mock(), _startup_timer=Mock(), _closing=False,
+                                 knowledge_view=Mock(_sync_is_busy=Mock(return_value=False),
+                                                     _learning_is_busy=Mock(return_value=False)),
+                                 native_reception_view=reception)
+        event = Mock()
+        with patch('ui.main_ui.InfoBar.warning') as warning:
+            MainWindow.closeEvent(target, event)
+        event.ignore.assert_called_once_with()
+        event.accept.assert_not_called()
+        reception.dispose.assert_not_called()
+        self.assertFalse(target._closing)
+        self.assertIn('核对', warning.call_args.kwargs['content'])
 
 
 if __name__ == "__main__":

@@ -65,6 +65,46 @@ class SharedKnowledgeUITests(unittest.TestCase):
             self.assertIn(f"source-{index}", label)
         self.assertIsNone(self.ui.knowledge_source_combo.currentData())
 
+    def test_source_selection_changed_during_refresh_is_preserved(self):
+        self.ui.knowledge_source_combo.setCurrentIndex(1)
+        def read():
+            self.ui.knowledge_source_combo.setCurrentIndex(2)
+            return copy.deepcopy(self.rows)
+        self.loader.side_effect = read
+        self.ui.refresh_knowledge_sources()
+        self.assertEqual(self.ui.knowledge_source_combo.currentData(), self.ref(2))
+        self.assertFalse(self.store.path.exists())
+
+    def test_newer_source_refresh_is_not_overwritten_by_older_result(self):
+        entered = []
+        def read():
+            snapshot = copy.deepcopy(self.rows)
+            if not entered:
+                entered.append(True)
+                self.rows.append({'internal_id': 33, 'platform': 'douyin',
+                                  'shop_id': 'source-3', 'display_name': 'new source'})
+                self.ui.refresh_knowledge_sources()
+            return snapshot
+        self.loader.side_effect = read
+        self.ui.refresh_knowledge_sources()
+        self.assertIn({'internal_shop_id': 33, 'channel_name': 'douyin', 'official_shop_id': 'source-3'},
+                      self.ui._knowledge_sources)
+        self.assertFalse(self.store.path.exists())
+
+    def test_old_source_read_error_does_not_override_newer_success(self):
+        entered = []
+        def read():
+            if not entered:
+                entered.append(True)
+                self.ui.refresh_knowledge_sources()
+                raise RuntimeError('older source read failed')
+            return copy.deepcopy(self.rows)
+        self.loader.side_effect = read
+        self.ui.refresh_knowledge_sources()
+        self.assertFalse(self.ui._knowledge_sources_failed)
+        self.assertEqual(len(self.ui._knowledge_sources), 2)
+        self.assertFalse(self.store.path.exists())
+
     def test_explicit_source_is_a_reference_scoped_to_target_and_survives_switching(self):
         self.ui.knowledge_source_combo.setCurrentIndex(1)
         self.ui.instructions_edit.setPlainText("A preference")

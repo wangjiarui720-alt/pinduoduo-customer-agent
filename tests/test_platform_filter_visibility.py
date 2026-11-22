@@ -197,6 +197,52 @@ class PlatformFilterVisibilityTests(unittest.TestCase):
         self.assertFalse(ui.platform_filter.isHidden())
         self.assertEqual(ui.current_session_id, self.fx.a["session_id"])
 
+    def test_reentrant_count_update_keeps_new_search_counts(self):
+        ui = self.ui
+        ui._auto_filter_done = True
+        tab = ui.session_filter
+        original_set_count = tab.set_count
+        switched = []
+        def flags(session):
+            is_a = session['session_id'] == self.fx.a['session_id']
+            return {'duty': is_a, 'verified': is_a, 'pending': not is_a,
+                    'observing': False, 'login_required': False}
+        def set_count(index, count):
+            original_set_count(index, count)
+            if index == 0 and not switched:
+                switched.append(True)
+                ui.search.setText('测试店铺B')
+        with patch.object(ui, '_session_flags', side_effect=flags):
+            ui.search.setText('测试店铺A')
+            with patch.object(tab, 'set_count', side_effect=set_count):
+                ui.refresh_sessions()
+        self.assertEqual(ui.search.text(), '测试店铺B')
+        self.assertEqual([tab._counts[i] for i in range(3)], [0, 0, 1])
+        self.assertEqual(ui.current_session_id, self.fx.a['session_id'])
+        self.assertEqual(ui.draft_text.toPlainText(), '保留未发送草稿')
+
+    def test_filtered_fleet_changes_update_platform_visibility_without_rebuilding_rows(self):
+        ui = self.ui
+        ui.search.setText("测试店铺A")
+        ui.search.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.app.processEvents()
+        ui.refresh_sessions()
+        self.assertTrue(ui.platform_filter.isHidden())
+        page = ui.pages.currentWidget()
+        generation = ui._shop_card_generation
+        self.third()
+        ui.refresh_sessions()
+        self.assertFalse(ui.platform_filter.isHidden())
+        self.assertEqual(ui._shop_card_generation, generation)
+        third = next(s for s in self.registry.list_sessions() if s.get("platform") == "taobao")
+        self.registry.remove(third["session_id"])
+        ui.refresh_sessions()
+        self.assertTrue(ui.platform_filter.isHidden())
+        self.assertEqual(ui._shop_card_generation, generation)
+        self.assertEqual(ui.current_session_id, self.fx.a["session_id"])
+        self.assertIs(ui.pages.currentWidget(), page)
+        self.assertEqual(ui.draft_text.toPlainText(), "保留未发送草稿")
+
     def test_closing_with_filter_popup_and_pending_refresh_is_safe(self):
         # Run native Qt lifecycle checks separately so a failure cannot take
         # the test runner down or touch any live browser/profile.
@@ -206,6 +252,7 @@ class PlatformFilterVisibilityTests(unittest.TestCase):
             from PyQt6 import sip
             from PyQt6.QtCore import QCoreApplication, QEvent
             from PyQt6.QtWidgets import QApplication
+            from PyQt6.QtTest import QTest
             from core.embedded_sessions import EmbeddedSessionRegistry
             from tests.test_native_reception import FakeBrowser
             from ui.native_reception import NativeReceptionUI
@@ -221,11 +268,14 @@ class PlatformFilterVisibilityTests(unittest.TestCase):
                 ui.platform_filter.showPopup()
                 app.processEvents()
                 assert ui.platform_filter.view().isVisible()
+                ui._schedule_refresh()
+                assert ui._refresh_pending and ui._refresh_timer.isActive()
                 ui.close()
                 ui.deleteLater()
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 app.processEvents()
                 assert sip.isdeleted(ui)
+                QTest.qWait(350)
         """)
         # Avoid inheriting an unbounded environment block on Windows.
         env = {key: value for key, value in os.environ.items()

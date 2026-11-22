@@ -77,6 +77,22 @@ class ReviewRecoveryDraftTests(unittest.TestCase):
         self.assertEqual(page.tasks[page.list.currentRow()].task_id, "test-task")
         self.assertEqual(page.detail.verticalScrollBar().value(), position)
 
+    def test_timer_waits_while_amount_input_has_focus(self):
+        page = self.page
+        page.amount_edit.setValue(100)
+        page.amount_edit.setFocus()
+        self.app.processEvents()
+        self.assertTrue(page.amount_edit.hasFocus())
+        self.list_tasks.reset_mock()
+        page._reload_if_idle()
+        self.list_tasks.assert_not_called()
+        self.assertEqual(page.amount_edit.value(), 100)
+        page.list.setFocus()
+        self.app.processEvents()
+        page._reload_if_idle()
+        self.list_tasks.assert_called_once()
+        self.assertEqual(page.amount_edit.value(), 100)
+
     def test_compact_detail_scroll_keeps_note_and_save_accessible(self):
         page = self.page
         self.assertEqual((page.width(), page.height()), (900, 600))

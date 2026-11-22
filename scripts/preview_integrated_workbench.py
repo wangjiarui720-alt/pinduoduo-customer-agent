@@ -150,6 +150,9 @@ class PreviewWindow(MainWindow):
             ("compensation_policy_view", "补偿策略"), ("keyword_manager_view", "关键词管理"),
             ("user_manager_view", "账号管理"), ("knowledge_view", "KnowledgeUI"),
             ("chat_learning_view", "聊天学习"), ("settingInterface", "设置"),
+            ("membership_plans_view", "套餐购买"), ("membership_orders_view", "我的订单"),
+            ("power_usage_view", "算力消耗明细"), ("invite_reward_view", "邀请有奖"),
+            ("contact_us_view", "联系我们"),
         ):
             setattr(self, attribute, FixturePage(name, self))
         self.native_reception_view = NativeReceptionUI(
@@ -272,22 +275,49 @@ def main():
             stage("window_closed")
             app.quit()
 
-        def capture_rules_bottom():
-            stage("capture_rules_bottom")
+        def capture_rules_editor_bottom():
+            stage("capture_rules_editor_bottom")
             window.grab().save(str(output / "integrated-rules-preview-bottom.png"))
             window.open_tool("ai_settings")
             QTimer.singleShot(900, finish_capture)
 
+        def capture_rules_editor():
+            stage("capture_rules_editor")
+            strategy = window.reception_strategy_editor_view
+            if strategy.content_stack.currentIndex() != 1 or not strategy.editor_scroll.isVisible():
+                raise RuntimeError("strategy_editor_not_visible")
+            window.grab().save(str(output / "integrated-rules-editor-preview.png"))
+            scroll = strategy.editor_scroll.verticalScrollBar()
+            scroll.setValue(scroll.maximum())
+            QTimer.singleShot(80, capture_rules_editor_bottom)
+
         def capture_rules():
             stage("capture_rules")
+            # Keep the established overview filename for existing consumers.
             window.grab().save(str(output / "integrated-rules-preview.png"))
-            scroll = window.reception_strategy_editor_view.editor_scroll.verticalScrollBar()
-            scroll.setValue(scroll.maximum())
-            QTimer.singleShot(80, capture_rules_bottom)
+            strategy = window.reception_strategy_editor_view
+            item = strategy.rule_list.item(0)
+            if item is None:
+                raise RuntimeError("strategy_fixture_rule_missing")
+            strategy._overview_edit(item.data(Qt.ItemDataRole.UserRole))
+            QTimer.singleShot(80, capture_rules_editor)
 
         def capture_shops():
             stage("capture_shops")
             window.grab().save(str(output / "integrated-shop-manager-preview.png"))
+            window.resize(960, 600)
+            QTimer.singleShot(120, capture_compact_shops)
+
+        def capture_compact_shops():
+            table = window.reception_shop_manager_view.table
+            scroll = table.verticalScrollBar()
+            scroll.setValue(scroll.minimum())
+            window.grab().save(str(output / "integrated-shop-manager-preview-compact.png"))
+            table.scrollToBottom()
+            app.processEvents()
+            window.grab().save(str(output / "integrated-shop-manager-preview-compact-actions.png"))
+            scroll.setValue(scroll.minimum())
+            window.resize(1480, 768)
             window.switchTo(window.reception_strategy_editor_view)
             window.reception_strategy_editor_view.rule_list.setCurrentRow(0)
             QTimer.singleShot(900, capture_rules)

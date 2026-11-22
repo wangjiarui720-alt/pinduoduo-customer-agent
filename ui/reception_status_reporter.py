@@ -13,6 +13,19 @@ from PyQt6.QtCore import QTimer
 
 
 DEFAULT_STATUS_PATH = Path(__file__).resolve().parents[1] / "runtime/reception_fleet_status.json"
+
+
+def count_requested_reception_stores(report, total):
+    """Count each store once across preparing, reconnecting and admitted requests."""
+    stores = report.get("stores")
+    if type(stores) is not dict or len(stores) != total:
+        return None
+    if any(type(row) is not dict or type(row.get("requested")) is not bool
+           or type(row.get("desired", False)) is not bool for row in stores.values()):
+        return None
+    return sum(row["requested"] or row.get("desired", False) for row in stores.values())
+
+
 # Explicit codebook, never an uppercase-pattern pass-through for private data.
 _CODES = frozenset("""
     ACCOUNT_AND_SOURCE_READY ACCOUNT_CHANGED ACCOUNT_MISMATCH ACK ACTIVE ANSWER_PRESENT ARMED RECEIVE_RESULT_UNVERIFIED
@@ -222,6 +235,14 @@ def _fixed_state(raw, *, aggregate=False):
     if aggregate and type(raw.get("reconnecting")) is int and 0 <= raw["reconnecting"] <= 100000000:
         state["reconnecting"] = raw["reconnecting"]
     state.update({key: _code(raw[key]) if raw[key] is not None else None for key in _CODE_FIELDS if key in raw})
+    start_rejection = raw.get("start_rejection")
+    if type(start_rejection) is str and start_rejection in {
+            "SOURCE_UNAVAILABLE", "RECEIVE_RESULT_UNVERIFIED", "SOURCE_CONTEXT_MISSING", "SOURCE_START_BUSY"}:
+        state["start_rejection"] = start_rejection
+    if state.get("reason") == "CONTROLLER_PAUSED":
+        signal = raw.get("controller_pause_signal")
+        if type(signal) is str and signal in {"PAUSED", "ERROR", "UNAVAILABLE"}:
+            state["controller_pause_signal"] = signal
     for key, codebook in (("recovery_phase", _RECOVERY_PHASES), ("recovery_reason", _RECOVERY_REASONS)):
         if key in raw:
             value = raw[key]
@@ -244,6 +265,12 @@ def _fixed_state(raw, *, aggregate=False):
             value = raw[key]
             state[key] = (_fixed_state({k: value[k] for k in ("phase", "reason", "status", "capture_reason", "invoked", "can_send")
                                       if k in value}) if type(value) is dict else None)
+    read_diagnostics = raw.get("last_read_diagnostics")
+    if type(read_diagnostics) is list:
+        state["last_read_diagnostics"] = [
+            code for code in read_diagnostics[:16]
+            if type(code) is str and code in {"COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT"}
+        ]
     checks = raw.get("last_read_checks")
     if type(checks) is dict:
         state["last_read_checks"] = {key: checks[key] for key in _FOCUS_CHECKS if type(checks.get(key)) is bool}
@@ -269,27 +296,17 @@ def _fixed_state(raw, *, aggregate=False):
             if type(diagnostics) is list:
                 target["diagnostics"] = [code for code in diagnostics[:len(PENDING_DIAGNOSTICS)]
                     if type(code) is str and code in PENDING_DIAGNOSTICS]
-            cards = pending.get("system_cards")
-            if type(cards) is list:
-                # Bounded platform-template descriptors (already validated by
-                # the scanner); re-check so a hostile upstream cannot widen it.
-                target["system_cards"] = [row for row in cards[:8] if _system_cards_ok([row])]
-            rows = pending.get("watchdog")
-            if type(rows) is list:
-                # 超时未回复巡查行（消息形态，非客户内容），同样二次校验。
-                target["watchdog"] = [row for row in rows[:8] if _watchdog_ok([row])]
-            marks = pending.get("stuck")
-            if type(marks) is list:
-                # 平台侧积压标记（关闭/他人接待 + 买家尾），仅会话前缀与标记。
-                target["stuck"] = [row for row in marks[:16] if _stuck_ok([row])]
-            replies = pending.get("card_replies")
-            if type(replies) is list:
-                # 系统卡尾收尾候选（会话级身份，非客户内容），同样二次校验。
-                target["card_replies"] = [row for row in replies[:8] if _card_replies_ok([row])]
-            tails = pending.get("agent_tails")
-            if type(tails) is list:
-                # 客服尾主动收尾候选（会话级身份，非客户内容），同样二次校验。
-                target["agent_tails"] = [row for row in tails[:8] if _agent_tails_ok([row])]
+            # Keep only aggregate diagnostics in the persisted status snapshot.
+            for key, limit, validate in (
+                    ("system_cards", 8, _system_cards_ok), ("watchdog", 8, _watchdog_ok),
+                    ("stuck", 16, _stuck_ok), ("card_replies", 8, _card_replies_ok),
+                    ("agent_tails", 8, _agent_tails_ok)):
+                rows = pending.get(key)
+                if type(rows) is list:
+                    target[f"{key}_sample_count"] = sum(
+                        validate([row]) for row in rows[:limit]
+                        if type(row) is dict and all(type(value) is str for value in row.values())
+                    )
         for key in ("io_busy", "armed", "running", "disposed"):
             if type(pending.get(key)) is bool:
                 target[key] = pending[key]
@@ -354,7 +371,8 @@ def _receipt_recovery_state(controller):
             result["last_reason"] = (reason if type(reason) is str and
                                      (reason in RECEIPT_DIAGNOSTIC_REASONS or reason in {"NONE", "UNREPORTED"})
                                      else "UNREPORTED")
-        for key, codes in (("last_detail", {"NONE", "CONTEXT_CHANGED", "DEADLINE_EXPIRED", "UNREPORTED"}),
+        for key, codes in (("last_detail", {"NONE", "CONTEXT_CHANGED", "DEADLINE_EXPIRED", "UNREPORTED",
+                                          "TICKET_SCOPE_REJECTED", "TICKET_LEDGER_CHANGED", "TICKET_CAPACITY"}),
                            ("last_stage", {"NONE", "identity", "history", "final_identity", "UNREPORTED"})):
             if key in raw:
                 value = raw[key]
@@ -469,7 +487,11 @@ def reception_health_snapshot(host, *, host_state="running"):
         # The owned-store runtime/source/focus blocks serve both embedded
         # platforms; pinduoduo additionally keeps the legacy backend block
         # above, which honestly shows the Titan backend not started.
-        if session["platform"] in {"douyin", "pinduoduo"}:
+        # 2026-11-21 小红书/快语/微信小店：托管与内嵌页平台共用同一套
+        # store_runtime/source/focus 状态块；此前只对 douyin/pinduoduo 暴露，
+        # 新平台的 enable 失败在现场完全不可见（只能靠日志猜）。
+        if session["platform"] in {"douyin", "pinduoduo", "kuaishou", "weixin_store",
+                                   "xiaohongshu"}:
             if host.store_runtime is not None:
                 row["runtime"] = _read(host.store_runtime, "metadata", sid)
             if host.store_source is not None:

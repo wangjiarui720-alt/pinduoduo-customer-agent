@@ -158,7 +158,9 @@ class ReceptionStoreWiringTests(unittest.TestCase):
         self.bundle.runtime.states[self.sid]["ready"] = True
         self.bundle.runtime.status_changed.emit(self.sid, self.bundle.runtime.metadata(self.sid))
         self.assertTrue(self.ui._session_flags(self.registry.get(self.sid))["duty"])
-        self.assertIn("全店接待运行中", self.ui.auto_status_label.text())
+        self.assertIn("本店接待运行中", self.ui.auto_status_label.text())
+        self.assertNotIn("全店接待运行中", self.ui.auto_status_label.text())
+        self.assertIn("待回复覆盖范围待核验", self.ui.auto_status_label.text())
 
     def test_ai_change_manual_and_scope_pause_revoke_the_runtime_first(self):
         self.ready()
@@ -202,6 +204,17 @@ class ReceptionStoreWiringTests(unittest.TestCase):
         self.assertIn("核对平台，避免重复发送", self.ui.auto_status_label.text())
         self.assertNotIn("再开启", self.ui.auto_status_label.text())
         self.assertFalse(self.ui.auto_reply_button.isEnabled())
+
+    def test_controller_pause_signal_explains_current_store_status(self):
+        state = {"enabled": False, "ready": False, "phase": "PAUSED", "reason": "CONTROLLER_PAUSED"}
+        self.bundle.runtime.states[self.sid] = state
+        for signal, expected in (
+                ("ERROR", "控制器报告错误"), ("UNAVAILABLE", "控制器暂不可用"),
+                ("PAUSED", "控制器已发出暂停信号"), ([], "具体原因待核验")):
+            with self.subTest(signal=signal):
+                state["controller_pause_signal"] = signal
+                self.ui._restore_auto_controls()
+                self.assertIn(expected, self.ui.auto_status_label.text())
 
     def test_focus_timeout_is_explained_even_when_stopped_source_is_unavailable(self):
         self.bundle.runtime.states[self.sid] = {"enabled": False, "ready": False,

@@ -47,7 +47,8 @@ class KnowledgeTabHostTests(unittest.TestCase):
             if name == 'ui.Knowledge_ui':
                 continue
             module = types.ModuleType(name)
-            setattr(module, classname, FakeReception if name == 'ui.native_reception' else (cls or type(classname, (_View,), {})))
+            for class_name in classname.split(','):
+                setattr(module, class_name, FakeReception if name == 'ui.native_reception' else (cls or type(class_name, (_View,), {})))
             modules[name] = module
         for name, classname, cls in [('ui.reception_help', 'ReceptionHelpUI', FakeHelp),
                                     ('ui.reception_pacing_ui', 'ReceptionPacingUI', _View)]:
@@ -60,7 +61,7 @@ class KnowledgeTabHostTests(unittest.TestCase):
         service = Mock()
         service.get_all_shops.return_value = []
         service.list_base_rules.return_value = []
-        screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 800, 700))
+        screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 600, 700))
         with patch.dict(sys.modules, modules), patch('ui.Knowledge_ui.container.get', return_value=service), \
                 patch('ui.Knowledge_ui.ProductSyncService'), patch('ui.main_ui.QTimer.singleShot'), \
                 patch.object(MainWindow, 'screen', return_value=screen):
@@ -68,14 +69,15 @@ class KnowledgeTabHostTests(unittest.TestCase):
             try:
                 window._startup_timer.stop()
                 window.lazy_load_views()
+                self.assertTrue(window._views_loaded, '主窗口页面初始化未完成')
                 window.show()
                 window.switchTo(window.knowledge_view)
-                window.resize(800, 700)
+                window.resize(600, 700)
                 window.activateWindow()
                 QTest.qWait(100)
                 page = window.knowledge_view
                 self.assertIsInstance(page, KnowledgeUI)
-                self.assertEqual(window.width(), 800)
+                self.assertEqual(window.width(), 600)
                 self.assertEqual(page.width(), 320)
                 area = page.pivot_scroll
                 self.assertGreater(area.horizontalScrollBar().maximum(), 0)

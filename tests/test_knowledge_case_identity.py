@@ -59,6 +59,102 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.page._show_message.assert_called_with('warning', '案例状态已变化，请核对后重新操作。')
         self.assertEqual(self.page.cs_table.item(0, 3).text(), '禁用')
 
+    def test_disable_rejects_button_from_before_shop_context_changed(self):
+        button = next(b for b in self.page.cs_table.cellWidget(0, 5).findChildren(PushButton) if b.text() == '停用')
+        self.page._shop_view_epoch += 1  # Simulate switching away and back to the same shop.
+        button.click()
+        self.service.update_customer_service.assert_not_called()
+        self.assertIn('已变化', self.page._show_message.call_args.args[1])
+
+    def test_disable_rejects_shop_roundtrip_during_case_read(self):
+        def read(case_id):
+            self.page._shop_view_epoch += 1
+            return self.cases.get(case_id)
+        self.service.get_customer_service_by_id.side_effect = read
+        self.page._toggle_cs_identity(1, 10, expected_enabled=True)
+        self.service.update_customer_service.assert_not_called()
+        self.assertIn('身份已变化', self.page._show_message.call_args.args[1])
+
+    def test_unknown_case_enabled_state_never_toggles(self):
+        self.cases[10].enabled = None
+        self.page._refresh_cs_table()
+        self.assertEqual(self.page.cs_table.item(0, 3).text(), "待核验")
+        buttons = self.page.cs_table.cellWidget(0, 5).findChildren(PushButton)
+        self.assertFalse(next(button for button in buttons if button.text() == "启用").isEnabled())
+        self.page._toggle_cs_identity(1, 10)
+        self.service.update_customer_service.assert_not_called()
+
+    def test_case_delete_confirmation_identifies_record_and_suggests_disabling(self):
+        self.cases[11].title = "<b>同名案例</b>"
+        with patch("ui.Knowledge_ui.QMessageBox.question",
+                   return_value=QMessageBox.StandardButton.No) as confirm:
+            self.page._delete_cs_identity(1, 11)
+        _, _, prompt, _, default = confirm.call_args.args
+        self.assertIn("案例 ID：11", prompt)
+        self.assertIn("&lt;b&gt;同名案例&lt;/b&gt;", prompt)
+        self.assertIn("停用", prompt)
+        self.assertEqual(default, QMessageBox.StandardButton.No)
+        self.service.delete_customer_service.assert_not_called()
+
+    def test_edit_and_delete_reject_buttons_from_previous_shop_context(self):
+        cell = self.page.cs_table.cellWidget(0, 5)
+        buttons = {button.text(): button for button in cell.findChildren(PushButton)}
+        self.page._shop_view_epoch += 1
+        with patch('ui.Knowledge_ui.CsAddEditDialog') as editor, \
+             patch('ui.Knowledge_ui.QMessageBox.question') as confirm:
+            buttons['编辑'].click()
+            buttons['删除'].click()
+            self.app.processEvents()
+        editor.assert_not_called()
+        confirm.assert_not_called()
+        self.service.update_customer_service.assert_not_called()
+        self.service.delete_customer_service.assert_not_called()
+
+    def test_edit_and_delete_reject_shop_roundtrip_during_case_read(self):
+        def read(case_id):
+            self.page._shop_view_epoch += 1
+            return self.cases.get(case_id)
+        self.service.get_customer_service_by_id.side_effect = read
+        with patch('ui.Knowledge_ui.CsAddEditDialog') as editor, \
+             patch('ui.Knowledge_ui.QMessageBox.question') as confirm:
+            self.page._edit_cs_identity(1, 10)
+            self.page._delete_cs_identity(1, 10)
+        editor.assert_not_called()
+        confirm.assert_not_called()
+        self.service.update_customer_service.assert_not_called()
+        self.service.delete_customer_service.assert_not_called()
+
+    def test_queued_case_edit_coalesces_clicks_and_respects_navigation(self):
+        cell = self.page.cs_table.cellWidget(0, 5)
+        button = next(button for button in cell.findChildren(PushButton) if button.text() == '编辑')
+        with patch.object(self.page, '_edit_cs_identity') as editor:
+            button.click(); button.click()
+            editor.assert_not_called()
+            self.app.processEvents()
+            editor.assert_called_once()
+            editor.reset_mock()
+            button.click()
+            self.page._switch_to_product_tab()
+            self.app.processEvents()
+            editor.assert_not_called()
+
+    def test_queued_case_edit_is_cancelled_by_search_or_refresh(self):
+        with patch.object(self.page, '_edit_cs_identity') as editor:
+            button = next(button for button in self.page.cs_table.cellWidget(0, 5).findChildren(PushButton)
+                          if button.text() == '编辑')
+            button.click()
+            self.page.cs_search_edit.setText('新搜索')
+            self.app.processEvents()
+            editor.assert_not_called()
+            self.page.cs_search_edit.clear()
+            self.page._refresh_cs_table()
+            button = next(button for button in self.page.cs_table.cellWidget(0, 5).findChildren(PushButton)
+                          if button.text() == '编辑')
+            button.click()
+            self.page._refresh_cs_table()
+            self.app.processEvents()
+            editor.assert_not_called()
+
     def test_edit_conflicts_preserve_raw_draft_without_overwriting_same_named_case(self):
         for field, new_value in [('enabled', False), ('content', '另一人更新'), ('tags', '新标签')]:
             with self.subTest(field=field):
@@ -100,6 +196,46 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
                 self.service.update_customer_service.assert_not_called()
                 self.assertEqual(self.page._cs_drafts[-1]['snapshot']['content'], ' 内容 ')
 
+    def test_case_search_can_find_records_beyond_table_display_limit(self):
+        self.page.show()
+        self.app.processEvents()
+        rows = [case(case_id) for case_id in range(1, 502)]
+        rows[-1].content = '唯一的发货查询线索'
+        self.service.list_customer_service_with_disabled.return_value = rows
+        self.page._refresh_cs_table()
+        table = self.page.cs_table
+        self.assertEqual(table.rowCount(), 500)
+        self.assertIn('共 501 条', self.page.cs_hint_label.text())
+        self.assertNotIn(501, [table.item(i, 0).data(Qt.ItemDataRole.UserRole) for i in range(500)])
+
+        self.page.cs_search_edit.setText('唯一的发货查询线索')
+        QTest.qWait(360)
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 501)
+        self.assertIn('匹配 1 条', self.page.cs_hint_label.text())
+
+    def test_search_preserves_selected_case_id_then_clears_filtered_selection(self):
+        self.page.show()
+        self.app.processEvents()
+        self.cases[10].content = '尺码问题'
+        self.cases[11].content = '物流问题'
+        self.page._refresh_cs_table()
+        table = self.page.cs_table
+        table.setCurrentCell(1, 1)
+        search = self.page.cs_search_edit
+        search.setText('物流')
+        QTest.qWait(360)
+        self.assertEqual(table.currentRow(), 0)
+        self.assertEqual(table.currentColumn(), 1)
+        self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 11)
+        self.assertTrue(table.selectionModel().selectedRows(0))
+
+        search.setText('尺码')
+        QTest.qWait(360)
+        self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 10)
+        self.assertEqual(table.currentRow(), -1)
+        self.assertFalse(table.selectionModel().selectedRows(0))
+
     def test_debounced_search_reorders_rows_while_edit_is_open(self):
         self.cases[10].title = '甲案例'
         self.cases[11].title = '乙案例'
@@ -117,6 +253,7 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
             dialog.return_value.exec.side_effect = wait_for_search
             dialog.return_value.get_data.return_value = dict(title='乙案例', content='修改后', tags='', enabled=True)
             edit.click()
+            self.app.processEvents()
         self.service.update_customer_service.assert_called_once_with(11, title='乙案例', content='修改后', tags='', enabled=True)
 
     def test_edit_aborts_after_modal_shop_switch_or_identity_replacement(self):
@@ -296,6 +433,16 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.service.update_customer_service.assert_not_called()
         self.service.delete_customer_service.assert_not_called()
 
+    def test_row_without_record_id_never_falls_back_to_a_duplicate_title(self):
+        self.service.get_session.reset_mock()
+        self.page.cs_table.item(0, 0).setData(Qt.ItemDataRole.UserRole, None)
+        self.page._on_edit_cs(0)
+        self.page._on_toggle_cs(0)
+        self.page._on_delete_cs(0)
+        self.service.get_session.assert_not_called()
+        self.service.update_customer_service.assert_not_called()
+        self.service.delete_customer_service.assert_not_called()
+
     def test_case_identity_read_failure_reports_and_never_writes(self):
         self.service.get_customer_service_by_id.side_effect = RuntimeError('read unavailable')
         self.page._edit_cs_identity(1, 10)
@@ -466,6 +613,9 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.page._refresh_cs_table()
         self.page.tag_combo.setCurrentIndex(1)
         self.page.cs_search_edit.setText('保留搜索')
+        self.assertEqual(self.page.cs_search_edit.accessibleName(), "搜索客服案例标题或内容")
+        self.assertEqual(self.page.tag_combo.accessibleName(), "按案例标签筛选")
+        self.assertIs(self.page.tag_label.buddy(), self.page.tag_combo)
         self.assertEqual(self.page._cs_search_timer.interval(), 300)
         self.assertTrue(self.page._cs_search_timer.isActive())
         host = QWidget()
@@ -745,6 +895,18 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.assertEqual(self.page.current_shop_id, 2)
         self.assertEqual(self.page.tag_combo.count(), 1)
         self.assertIsNone(self.page.tag_combo.currentData())
+
+    def test_switch_shop_discards_pending_case_search_from_previous_shop(self):
+        self.service.list_customer_service_with_disabled.side_effect = (
+            lambda shop_id: list(self.cases.values()) if shop_id == 1 else [case(20, 2)]
+        )
+        self.page.cs_search_edit.setText('旧店专用关键词')
+        self.assertTrue(self.page._cs_search_timer.isActive())
+        self.page.shop_combo.setCurrentIndex(1)
+        QTest.qWait(350)
+        self.assertEqual(self.page.cs_search_edit.text(), '')
+        self.assertEqual(self.page.cs_table.rowCount(), 1)
+        self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 20)
 
 
 if __name__ == '__main__':

@@ -7,7 +7,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QScrollArea  # noqa: E402
 
 from ui.membership_plans import (  # noqa: E402
     CUSTOM_UNIT_PRICE, CUSTOM_MAX_UNITS, PLANS, PLAN_FEATURES,
@@ -30,6 +30,25 @@ class MembershipPlansTests(unittest.TestCase):
         customs = [w for w in view.findChildren(object)
                    if w.__class__.__name__ == "_CustomQuotaCard"]
         self.assertEqual(len(customs), 1)
+
+    def test_narrow_window_can_scroll_to_all_plan_cards(self):
+        view = MembershipPlansView()
+        try:
+            view.resize(500, 700)
+            view.show()
+            self.app.processEvents()
+            scroll = view.findChild(QScrollArea, 'membership-plans-scroll')
+            self.assertEqual(view.width(), 500)
+            self.assertGreater(scroll.horizontalScrollBar().maximum(), 0)
+            scroll.horizontalScrollBar().setValue(scroll.horizontalScrollBar().maximum())
+            self.app.processEvents()
+            custom = next(w for w in view.findChildren(object)
+                          if w.__class__.__name__ == '_CustomQuotaCard')
+            self.assertTrue(scroll.viewport().rect().intersects(
+                custom.rect().translated(custom.mapTo(scroll.viewport(), custom.rect().topLeft()))))
+        finally:
+            view.close()
+            view.deleteLater()
 
     def test_half_price(self):
         """折后价为原版 50%：99/1699/3399。"""

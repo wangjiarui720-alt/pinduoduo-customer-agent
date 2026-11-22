@@ -6,6 +6,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QCheckBox
 from tests import test_shop_manager_compact_rows as fixtures
+from tests.manager_policy_test_helpers import pump_policy_inputs
 
 class CompactPolicyScopeTests(unittest.TestCase):
     @classmethod
@@ -13,6 +14,7 @@ class CompactPolicyScopeTests(unittest.TestCase):
         fixtures.ShopManagerCompactRowsTests.setUpClass()
         cls.app=fixtures.ShopManagerCompactRowsTests.app
     def setUp(self):
+        pump_policy_inputs(self, self.app)
         self.f=fixtures.ShopManagerCompactRowsTests(methodName='runTest')
         self.f.setUp()
         self.ui,self.host,self.registry=self.f.ui,self.f.host,self.f.registry

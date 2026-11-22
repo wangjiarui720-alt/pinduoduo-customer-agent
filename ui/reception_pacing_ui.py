@@ -232,7 +232,10 @@ class ReceptionPacingUI(QFrame):
         form.addRow(delays)
         self.fallback_check = WrappedCheckBox("未答超时后发送兜底回复（每条消息最多一次）")
         form.addRow("超时兜底", self.fallback_check)
-        self.fallback_scope_note = CaptionLabel("仅对上方选择的店铺保存此配置，不是全局兜底设置；实际回复请核对店铺接待和平台状态。")
+        self.fallback_scope_note = CaptionLabel(
+            "此配置只保存至所选店铺。关闭本项会停止未答超时兜底。"
+            "生成失败时，接待仍可能使用默认确认语，请在平台会话中核对实际回复。"
+        )
         self.fallback_scope_note.setWordWrap(True)
         form.addRow("", self.fallback_scope_note)
         self.fallback_seconds = QSpinBox()

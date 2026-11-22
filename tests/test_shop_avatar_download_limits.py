@@ -1,4 +1,5 @@
 """Offline checks for bounded, complete shop-avatar downloads."""
+import base64
 import io
 import os
 import tempfile
@@ -34,6 +35,11 @@ class Response(io.BytesIO):
         self.read_sizes.append(size)
         return super().read(min(size, self.max_chunk) if self.max_chunk is not None else size)
 
+    def read1(self, size=-1):
+        # BytesIO.read1 bypasses our read override; route it through the fake
+        # response's accounting and short-read behaviour used by the tests.
+        return self.read(size)
+
 
 class ShopAvatarDownloadLimitsTests(unittest.TestCase):
     @classmethod
@@ -59,6 +65,28 @@ class ShopAvatarDownloadLimitsTests(unittest.TestCase):
         self.assertTrue(all(0 < size <= 64 * 1024 for size in response.read_sizes))
         self.host.avatar_loaded.emit.assert_called_once_with(prefix + url)
 
+    def png_bytes(self):
+        image = QImage(4, 4, QImage.Format.Format_RGB32)
+        image.fill(0xff1266cc)
+        data = QByteArray()
+        buffer = QBuffer(data)
+        self.assertTrue(buffer.open(QIODevice.OpenModeFlag.WriteOnly))
+        self.assertTrue(image.save(buffer, 'PNG'))
+        buffer.close()
+        return bytes(data)
+
+    def test_truncated_gif_is_not_cached_and_complete_gif_recovers(self):
+        gif = base64.b64decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7')
+        for platform in (0, 1):
+            with self.subTest(platform=platform):
+                self.fetch(gif[:-1], platform=platform)
+                self.assertFalse(self.path.exists())
+                self.host.avatar_loaded.emit.reset_mock()
+                self.fetch(gif, platform=platform)
+                self.assertEqual(self.path.read_bytes(), gif)
+                self.path.unlink()
+                self.host.avatar_loaded.emit.reset_mock()
+
     def test_complete_png_larger_than_old_limit_is_cached_and_decodable(self):
         raw = os.urandom(500 * 500 * 3)
         image = QImage(raw, 500, 500, 1500, QImage.Format.Format_RGB888)
@@ -75,7 +103,8 @@ class ShopAvatarDownloadLimitsTests(unittest.TestCase):
         self.assertFalse(QPixmap(str(self.path)).isNull())
 
     def test_exact_limit_is_accepted(self):
-        payload = b"x" * LIMIT
+        png = self.png_bytes()
+        payload = png + bytes(LIMIT - len(png))
         self.fetch(payload, length=str(LIMIT), platform=1)
         self.assertEqual(self.path.read_bytes(), payload)
 
@@ -91,11 +120,18 @@ class ShopAvatarDownloadLimitsTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_short_reads_are_accumulated_until_eof(self):
-        for length in (None, "10"):
+        png = self.png_bytes()
+        for length in (None, str(len(png))):
             with self.subTest(content_length=length):
                 self.host.avatar_loaded.emit.reset_mock()
-                self.fetch(b"0123456789", length=length, max_chunk=3)
-                self.assertEqual(self.path.read_bytes(), b"0123456789")
+                self.fetch(png, length=length, max_chunk=3)
+                self.assertEqual(self.path.read_bytes(), png)
+
+    def test_invalid_response_does_not_replace_existing_cache(self):
+        previous = self.png_bytes()
+        self.path.write_bytes(previous)
+        self.fetch(b'<html>temporarily unavailable</html>')
+        self.assertEqual(self.path.read_bytes(), previous)
 
     def test_legacy_truncated_size_isolated_but_new_same_size_reused(self):
         # The actual application path function stays inside this temporary tree.

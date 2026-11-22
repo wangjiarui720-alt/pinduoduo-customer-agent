@@ -82,7 +82,8 @@ class ReviewRecoveryUI(QFrame):
         if self._editor_baseline is not None and any(state[i] != self._editor_baseline[i] for i in (0, 1, 2, 4)):
             self.refresh_notice.setText("有未保存的修改，自动刷新暂缓；切换后可返回当前任务继续编辑。")
             return
-        if self.detail.hasFocus() or self.result_note_edit.hasFocus() or (self._order_worker and self._order_worker.isRunning()):
+        if (self.detail.hasFocus() or self.result_note_edit.hasFocus() or self.amount_edit.hasFocus()
+                or (self._order_worker and self._order_worker.isRunning())):
             return
         row = self.list.currentRow()
         selected = self.tasks[row].task_id if 0 <= row < len(self.tasks) else None
@@ -142,8 +143,8 @@ class ReviewRecoveryUI(QFrame):
             self.list.addItem(QListWidgetItem(f"{task.shop_id} · 客户 {task.customer_uid}\n{task.problem_type} / {task.risk_level} / {task.status}\n订单：{order_label}"))
         if self.tasks: self.list.setCurrentRow(next((i for i, task in enumerate(self.tasks) if task.task_id==selected),0))
         else:
-            self.list.addItem(QListWidgetItem("暂无评价恢复任务\n可点击右上角“人工创建任务”开始记录"))
-            self.detail.setPlainText("当前没有评价恢复任务。\n\n你可以：\n1. 点击“人工创建任务”\n2. 从聊天风险中自动生成任务\n3. 再进行人工审核和结果记录")
+            self.list.addItem(QListWidgetItem("当前筛选条件下没有评价恢复任务\n可点击右上角“人工创建任务”开始记录"))
+            self.detail.setPlainText("当前筛选条件下没有评价恢复任务。\n\n可点击“人工创建任务”，填写店铺、客户和问题，再审核并记录处理结果。")
             self.result_note_edit.clear()
             self.result_note_edit.setEnabled(False)
             self.order_status.setText("订单状态：未同步")

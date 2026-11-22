@@ -28,11 +28,25 @@ class PendingFormatTests(unittest.TestCase):
         self.assertIn('非平台全部', text)
         self.assertIn('本批扫描 6', text)
         self.assertIn('候选 1', text)
+        self.assertIn('当前页面缓存 8 个会话，其中 2 个未纳入本批', text)
         self.assertIn('会话信息未核实：1', text)
         self.assertIn('消息类型暂不支持：1', text)
         self.assertNotIn('inactive', text)
         self.assertNotIn('not_buyer', text)
         self.assertNotIn('已回复', text)
+
+    def test_last_dispatch_status_is_allowlisted_and_separate_from_delivery(self):
+        store = snapshot()
+        transitions = [{'status': 'HANDOFF_UNVERIFIED'}, {'status': 'CANCELLED'}]
+        store['dispatch_diagnostics'] = {'transitions': transitions}
+        text = _pending_scan_detail(store)
+        self.assertIn('最近调度记录：任务已取消。平台送达请另行核对。', text)
+        self.assertNotIn('交接结果待核验', text)
+
+        transitions.append({'status': 'unknown-private-value'})
+        text = _pending_scan_detail(store)
+        self.assertNotIn('最近调度记录', text)
+        self.assertNotIn('unknown-private-value', text)
 
     def test_nonfinal_missing_malformed_and_untrusted_are_unknown(self):
         cases = []
@@ -49,8 +63,14 @@ class PendingFormatTests(unittest.TestCase):
         pending['phase'] = 'READY'; pending['diagnostics'] = []
         pending['skipped']['conversation_unverified'] = 0
         pending['skipped']['unsupported_type'] = 0
+        pending['stuck'] = [{'c': 'private-prefix', 's': 'closed'}]
         text = _pending_scan_detail(value)
         self.assertIn('不代表没有待回复', text)
+        self.assertIn('平台会话已关闭或由其他客服接待：1', text)
+        self.assertIn('1 个末条仍为买家消息的线索', text)
+        self.assertIn('平台已关闭 1，其他客服接待 0', text)
+        self.assertNotIn('private-prefix', text)
+        self.assertIn('末条消息非买家消息：1', text)
         self.assertNotIn('未回复 2', text)
 
 
@@ -106,7 +126,8 @@ class PendingStatusUiTests(unittest.TestCase):
         self.refresh(snapshot())
         bad = snapshot(); bad['pending_replies']['phase'] = 'READING'
         self.refresh(bad)
-        self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
+        self.assertIn('正在扫描已加载会话', ui.reception_pending_detail.text())
+        self.assertIn('当前无本轮扫描统计', ui.reception_pending_detail.text())
         self.refresh(snapshot(), fleet={'enabled':True, 'ready':True, 'phase':'BLOCKED'})
         self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
         self.refresh(snapshot(), source={'ready':True, 'phase':'ACTIVE', 'receive_result_unverified':True})
@@ -183,7 +204,7 @@ class PendingStatusUiTests(unittest.TestCase):
                 switched[0] = True
                 ui.open_session(self.fx.a['session_id'])
             return snapshot()
-        controller = SimpleNamespace(has_unverified_dispatch=Mock(return_value=False))
+        controller = SimpleNamespace(has_unverified_dispatch=Mock(return_value=False), bind_browser=Mock())
         with patch.object(ui, '_store_factory_requested', True), \
              patch.object(ui, 'fleet', SimpleNamespace(store_metadata=lambda _: {'enabled':True,'ready':True,'phase':'RUNNING'})), \
              patch.object(ui, 'store_runtime', SimpleNamespace(metadata=get_store)), \
@@ -210,7 +231,7 @@ class PendingStatusUiTests(unittest.TestCase):
                     ui.auto_status_label.setText('新店状态')
                     ui.auto_reply_button.setEnabled(False)
             return {'ready': True, 'phase': 'ACTIVE'}
-        controller = SimpleNamespace(has_unverified_dispatch=Mock(return_value=False))
+        controller = SimpleNamespace(has_unverified_dispatch=Mock(return_value=False), bind_browser=Mock())
         with patch.object(ui, '_store_factory_requested', True), \
              patch.object(ui, 'fleet', SimpleNamespace(store_metadata=lambda _: {'enabled':True,'ready':True,'phase':'RUNNING'})), \
              patch.object(ui, 'store_runtime', SimpleNamespace(metadata=lambda _: snapshot())), \

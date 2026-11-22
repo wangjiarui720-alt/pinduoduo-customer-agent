@@ -48,6 +48,18 @@ class RetryTests(unittest.TestCase):
    return result()
   a,t=self.action(lifecycle);a.delete('one');a.delete('one');self.assertEqual(count['n'],1);t.until(.15)
   self.assertEqual(count,{'n':2,'clears':1});self.assertIn('已删除',a.host.status.setText.call_args.args[0]);t.until(1);self.assertEqual(count['clears'],1)
+ def test_only_confirmed_deletion_clears_target_shop_reply_cache(self):
+  responses = iter((result(), result("DELETED", False, True)))
+  action, clock = self.action(lambda sid: next(responses))
+  action.host.auto_outcomes = {"one": ("SENT_UNVERIFIED", "pending"), "other": ("SENT", "confirmed")}
+  action.host.auto_states = {"one": "pending", "other": "confirmed"}
+  action.delete("one")
+  self.assertIn("one", action.host.auto_outcomes)
+  self.assertIn("one", action.host.auto_states)
+  clock.until(0.15)
+  self.assertEqual(action.host.auto_outcomes, {"other": ("SENT", "confirmed")})
+  self.assertEqual(action.host.auto_states, {"other": "confirmed"})
+
  def test_dispose_stops_pending_callback(self):
   a,t=self.action(lambda sid:result());a.delete('one');a.host._disposed=True;t.until(.2)
   self.assertEqual(a.lifecycle.delete.call_count,1);self.assertFalse(a._delete_tokens);self.assertFalse(a._deadlines)

@@ -1,0 +1,136 @@
+{
+  "sha256": "648f40c83a17db5b2d20e505d34527eb6cea51f713347d7db26e6d0c89343f4c",
+  "complete_record_framing": true,
+  "keys": [
+    {
+      "offset": 1351,
+      "kind": 38,
+      "key_id": 0,
+      "deferred_offset": 0,
+      "key": "BrandColor"
+    },
+    {
+      "offset": 1481,
+      "kind": 38,
+      "key_id": 13,
+      "deferred_offset": 247,
+      "key": "TextSecondary"
+    },
+    {
+      "offset": 1551,
+      "kind": 38,
+      "key_id": 20,
+      "deferred_offset": 380,
+      "key": "BrandBrush"
+    },
+    {
+      "offset": 1733,
+      "kind": 38,
+      "key_id": 33,
+      "deferred_offset": 510,
+      "key": "TextSecondaryBrush"
+    }
+  ],
+  "color_texts": [
+    {
+      "offset": 1821,
+      "kind": 17,
+      "text": "#FF4E6EF2"
+    },
+    {
+      "offset": 1840,
+      "kind": 17,
+      "text": "#FF7B93F5"
+    },
+    {
+      "offset": 1859,
+      "kind": 17,
+      "text": "#FF3A54CC"
+    },
+    {
+      "offset": 1878,
+      "kind": 17,
+      "text": "#FFF5F7FA"
+    },
+    {
+      "offset": 1897,
+      "kind": 17,
+      "text": "#FFFFFFFF"
+    },
+    {
+      "offset": 1916,
+      "kind": 17,
+      "text": "#FFFFFFFF"
+    },
+    {
+      "offset": 1935,
+      "kind": 17,
+      "text": "#FFFFFFFF"
+    },
+    {
+      "offset": 1954,
+      "kind": 17,
+      "text": "#FFECF5FF"
+    },
+    {
+      "offset": 1973,
+      "kind": 17,
+      "text": "#FFD6E4FF"
+    },
+    {
+      "offset": 1992,
+      "kind": 17,
+      "text": "#FFEBF8F2"
+    },
+    {
+      "offset": 2011,
+      "kind": 17,
+      "text": "#FF3DBD7D"
+    },
+    {
+      "offset": 2030,
+      "kind": 17,
+      "text": "#FFF0F0F0"
+    },
+    {
+      "offset": 2049,
+      "kind": 17,
+      "text": "#FF2C3E50"
+    },
+    {
+      "offset": 2068,
+      "kind": 17,
+      "text": "#FF7F8C8D"
+    },
+    {
+      "offset": 2087,
+      "kind": 17,
+      "text": "#FFB0B8C1"
+    },
+    {
+      "offset": 2106,
+      "kind": 17,
+      "text": "#FF52C41A"
+    },
+    {
+      "offset": 2125,
+      "kind": 17,
+      "text": "#FFFAAD14"
+    },
+    {
+      "offset": 2144,
+      "kind": 17,
+      "text": "#FFBFBFBF"
+    },
+    {
+      "offset": 2163,
+      "kind": 17,
+      "text": "#FFF5222D"
+    },
+    {
+      "offset": 2182,
+      "kind": 17,
+      "text": "#FFE4E7ED"
+    }
+  ]
+}

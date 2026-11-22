@@ -7,6 +7,7 @@ HTML in a temporary profile, using its normal automatic page-fit API.
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 import math
 import os
@@ -54,10 +55,14 @@ background:#fff;border:1px solid #d7e3f0;border-radius:9px;padding:14px 18px;max
 <div class="order-block">售后工单 / 物流<br><span class="muted">仅保留右栏布局结构</span></div></aside></main></div></body></html>"""
 
 GEOMETRY_SCRIPT = """(()=>{const order=document.getElementById('layout-order-pane');
-if(!order)return null;const r=order.getBoundingClientRect();return {
+if(!order)return null;const r=order.getBoundingClientRect();
+// innerWidth is integer CSS pixels; allow at most one physical pixel of rounding.
+const rounding=1/window.devicePixelRatio;return {
 inner_width:window.innerWidth,client_width:document.documentElement.clientWidth,
 scroll_width:document.documentElement.scrollWidth,order_right:r.right,
-order_within_viewport:r.right<=window.innerWidth,layout_marker_present:document.title==='布局示意 · 未连接平台'};})()"""
+order_within_viewport:r.right<=window.innerWidth+rounding &&
+ document.documentElement.scrollWidth<=window.innerWidth,
+layout_marker_present:document.title==='布局示意 · 未连接平台'};})()"""
 
 
 def main(argv=None):
@@ -117,11 +122,20 @@ def main(argv=None):
 
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    result = {"schema_version": 1, "scope": "isolated_real_main_native_webengine_layout",
+    layout_sources = (
+        "scripts/preview_reception_layout.py",
+        "scripts/preview_integrated_workbench.py",
+        "ui/main_ui.py",
+        "ui/native_reception.py",
+        "ui/platform_browser.py",
+    )
+    result = {"schema_version": 2, "scope": "isolated_real_main_native_webengine_layout",
+        "source_sha256": {name: sha256((ROOT / name).read_bytes()).hexdigest() for name in layout_sources},
         "preview_only": True, "connected_accounts": 0, "platform_actions": 0,
         "model_calls": 0, "sender_calls": 0, "status": "PENDING", "samples": []}
-    with tempfile.TemporaryDirectory(prefix="reception-local-layout-") as temporary:
-        registry = EmbeddedSessionRegistry(Path(temporary) / "sessions.json")
+    temporary = tempfile.TemporaryDirectory(prefix="reception-local-layout-")
+    try:
+        registry = EmbeddedSessionRegistry(Path(temporary.name) / "sessions.json")
         first = registry.create("douyin", "示例服饰店（布局示意）")
         registry.create("pinduoduo", "示例家居店（布局示意）")
         original_fixture = integrated.PlatformFixture
@@ -137,9 +151,11 @@ def main(argv=None):
         browser = native.browsers[first["session_id"]]
         native.status.setText("布局示意 · 未连接平台 · 原生页面自动适应宽度")
         native.draft_status.setText("布局预览 · 未调用模型 · 未发送消息")
-        sizes = [(1480, 768), (1280, 720), (960, 600)]
+        cases = [(1480, 768, ""), (1280, 720, ""), (960, 600, ""),
+                 (920, 600, ""), (901, 600, ""),
+                 (880, 600, ""), (880, 600, "-collapsed"), (880, 600, "-restored")]
         state = {"index": 0, "pending": False, "stable": 0, "last": None,
-                 "deadline": time.monotonic() + 40, "finished": False}
+                 "deadline": time.monotonic() + 50, "finished": False}
 
         def finish(status):
             if state["finished"]:
@@ -166,24 +182,52 @@ def main(argv=None):
             state["last"] = signature
             if state["stable"] < 4:
                 return
-            width, height = sizes[state["index"]]
+            width, height, suffix = cases[state["index"]]
+            shops_visible = not native.shops_panel.isHidden()
+            shop_list = native.shop_list
+            viewport_width = shop_list.viewport().width()
+            rows_fit = None
+            if shops_visible:
+                rows_fit = shop_list.count() > 0 and all(
+                    0 < shop_list.visualItemRect(shop_list.item(index)).width() <= viewport_width
+                    and shop_list.itemWidget(shop_list.item(index)).minimumSizeHint().width() <= viewport_width
+                    for index in range(shop_list.count())
+                )
             sample = {"requested_width": width, "requested_height": height,
                 "app_width": window.width(), "app_height": window.height(),
                 "qt_view_width": browser.view.width(), "qt_view_height": browser.view.height(),
                 "zoom_factor": browser.page_zoom_factor(), "zoom_auto": browser.page_zoom_mode() is None,
-                "shops_visible": not native.shops_panel.isHidden(), "automatic_reply_enabled": False,
+                "shops_visible": shops_visible, "shop_rows_fit": rows_fit,
+                "automatic_reply_enabled": False,
                 "css_min_width": 1280, **raw}
-            path = output / f"reception-layout-{width}x{height}.png"
+            path = output / f"reception-layout-{width}x{height}{suffix}.png"
             if not window.grab().save(str(path)):
                 finish("SCREENSHOT_FAILED")
                 return
             result["samples"].append(sample)
             state["index"] += 1
-            if state["index"] == len(sizes):
-                finish("RENDERED" if all(s["order_within_viewport"] for s in result["samples"]) else "LAYOUT_OVERFLOW")
+            if state["index"] == len(cases):
+                narrow, collapsed, restored = result["samples"][-3:]
+                if not all(s["order_within_viewport"] for s in result["samples"]):
+                    finish("LAYOUT_OVERFLOW")
+                elif not all(s["shop_rows_fit"] is True for s in result["samples"] if s["shops_visible"]):
+                    finish("SIDEBAR_ROW_OVERFLOW")
+                elif (collapsed["shops_visible"] or not restored["shops_visible"]
+                      or collapsed["qt_view_width"] <= narrow["qt_view_width"]
+                      or collapsed["zoom_factor"] <= narrow["zoom_factor"]
+                      or restored["qt_view_width"] != narrow["qt_view_width"]
+                      or restored["zoom_factor"] != narrow["zoom_factor"]):
+                    finish("SIDEBAR_REFLOW_FAILED")
+                else:
+                    finish("RENDERED")
             else:
                 state["stable"], state["last"] = 0, None
-                window.resize(*sizes[state["index"]])
+                next_width, next_height, next_suffix = cases[state["index"]]
+                if next_suffix == "-collapsed":
+                    native.shops_button.setChecked(False)
+                elif next_suffix == "-restored":
+                    native.shops_restore_button.click()
+                window.resize(next_width, next_height)
 
         def poll():
             if time.monotonic() >= state["deadline"]:
@@ -195,7 +239,7 @@ def main(argv=None):
         timer = QTimer(app)
         timer.setInterval(250)
         timer.timeout.connect(poll)
-        window.resize(*sizes[0])
+        window.resize(*cases[0][:2])
         window.show()
         browser.set_page_zoom(None)  # Exercise the real auto-fit; never compute a substitute factor.
         timer.start()
@@ -207,6 +251,19 @@ def main(argv=None):
             window.deleteLater()
             app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             app.processEvents()
+    finally:
+        # Windows WebEngine can release its temporary storage handles shortly
+        # after Qt has processed the page and profile deletion events.
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                temporary.cleanup()
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in (32, 145) or time.monotonic() >= deadline:
+                    raise
+                app.processEvents()
+                time.sleep(0.1)
     print(json.dumps({"status": result["status"], "screenshots": len(result["samples"]),
                       "platform_actions": 0, "model_calls": 0, "sender_calls": 0}))
     return 0 if result["status"] == "RENDERED" else 2

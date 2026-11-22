@@ -12,6 +12,7 @@ from utils.logger_loguru import get_logger
 from ui.theme import apply_theme, get_ui_asset, preferred_font
 from core.version import APP_VERSION
 import time
+from datetime import datetime, timezone
 import json
 import os
 
@@ -403,18 +404,25 @@ class VutideTitleBar(FluentTitleBar):
     def _refresh_health(self):
         """值班健康度：fleet JSON 的 ready/total，真实数据，10s 周期刷新。
 
-        绿=全部值班中，橙=部分，红=无值班。读取失败静默保持上次值。
+        仅在取得有效的值班统计后展示横幅。
         """
         try:
             path = Path(__file__).resolve().parents[1] / "runtime" / "reception_fleet_status.json"
             with open(path, encoding="utf-8") as handle:
                 data = json.load(handle)
+            updated = datetime.fromisoformat(data["updated_at_utc"])
+            age = (datetime.now(timezone.utc) - updated).total_seconds()
+            # The reporter writes a heartbeat about every six seconds.
+            if data.get("host_state") != "running" or not 0 <= age <= 20:
+                raise ValueError("fleet status is not current")
             fleet = data.get("fleet") or {}
-            ready = int(fleet.get("ready", 0) or 0)
-            total = int(fleet.get("total", 0) or 0)
+            ready = fleet.get("ready")
+            total = fleet.get("total")
+            if type(ready) is not int or type(total) is not int or not 0 <= ready <= total:
+                raise ValueError("invalid fleet counts")
             self._refresh_banner(ready, total, fleet.get("phase", ""))
         except Exception:
-            pass  # 状态文件暂不可读时保持上次读数，不打扰运营。
+            self._refresh_banner(0, 0, "")
 
     def _refresh_banner(self, ready, total, phase):
         banner = getattr(self, "_status_banner", None)
@@ -1138,8 +1146,9 @@ class MainWindow(FluentWindow):
                 lambda sid: self.reception_strategy_editor_view.open_shop_binding_dialog(sid))
         from ui.reception_dashboard import ReceptionDashboard
         self.reception_dashboard_view = ReceptionDashboard(self.native_reception_view, self)
-        self.reception_dashboard_view.enter_reception.connect(lambda: self.switchTo(self.native_reception_view))
+        self.reception_dashboard_view.enter_reception.connect(self._return_to_reception_chat)
         self.reception_dashboard_view.open_shop.connect(self._open_dashboard_shop)
+        self.reception_dashboard_view.open_pending_reviews.connect(self._open_pending_reviews)
         from ui.reception_help import ReceptionHelpUI
         self.reception_help_view = ReceptionHelpUI(self)
         self.reception_help_view.return_requested.connect(self._return_to_reception_chat)
@@ -1205,12 +1214,27 @@ class MainWindow(FluentWindow):
                 and self.native_reception_view is not None):
             self.switchTo(self.native_reception_view)
 
+    def _open_pending_reviews(self):
+        workspace = self.learning_workspace_view
+        sequence = self._navigation_sequence + 1
+        self.switchTo(workspace)
+        if (not sip.isdeleted(self) and not sip.isdeleted(workspace)
+                and self._navigation_sequence == sequence
+                and self.stackedWidget.currentWidget() is workspace):
+            workspace.open_pending_reviews()
+
     def _open_dashboard_shop(self, session_id):
-        """从数据概览排名行点击进入该店客户接待。"""
-        if not session_id or self.native_reception_view is None:
+        """Open the dashboard's selected shop after reaching reception."""
+        reception = self.native_reception_view
+        if not session_id or reception is None or sip.isdeleted(reception):
             return
-        self.switchTo(self.native_reception_view)
-        self.native_reception_view.open_session(session_id)
+        expected_sequence = getattr(self, "_navigation_sequence", 0) + 1
+        self._return_to_reception_chat()
+        if (not sip.isdeleted(self) and not sip.isdeleted(reception)
+                and self._navigation_sequence == expected_sequence
+                and self.native_reception_view is reception
+                and self.stackedWidget.currentWidget() is reception):
+            reception.open_session(session_id)
 
     # 初始化导航栏
     def initNavigation(self):
@@ -1828,17 +1852,15 @@ class MainWindow(FluentWindow):
         """Open an unsaved product strategy only for one verified store mapping."""
         knowledge = self.knowledge_view
         editor = self.reception_strategy_editor_view
+        navigation_sequence = getattr(self, '_navigation_sequence', 0)
         try:
             shop_id, goods_id, product_id, identity, epoch, generation = request
-            navigation_sequence = getattr(self, '_navigation_sequence', 0)
-            if self.stackedWidget.currentWidget() is not knowledge:
+            if getattr(self, '_closing', False) or self.stackedWidget.currentWidget() is not knowledge:
                 return False
             from core.reception_reply_engine import list_shared_knowledge_sources
             sources = list_shared_knowledge_sources()
             matches = [row for row in sources if isinstance(row, dict)
-                       and row.get('internal_id') == shop_id
-                       and (row.get('platform'), row.get('shop_id')) in editor._verified_scopes
-                       and row.get('shop_id') == identity[1]]
+                       and row.get('internal_id') == shop_id and row.get('shop_id') == identity[1]]
             if (len(matches) != 1 or knowledge._shop_view_epoch != epoch
                     or knowledge._thumbnail_generation != generation
                     or knowledge._product_search_timer.isActive()
@@ -1852,23 +1874,38 @@ class MainWindow(FluentWindow):
                         and knowledge._thumbnail_generation == generation
                         and knowledge.current_shop_id == shop_id
                         and knowledge._current_shop_identity == identity
+                        and not getattr(self, '_closing', False)
                         and getattr(self, '_navigation_sequence', 0) == navigation_sequence
                         and self.stackedWidget.currentWidget() is knowledge
                         and not knowledge._product_search_timer.isActive())
+            if not request_current():
+                return False
+            if getattr(editor, '_mutation_in_flight', False):
+                raise ValueError('策略正在保存或更新，请完成后重试。')
+            if scope not in editor._verified_scopes:
+                if not editor.refresh_rules(select_id=editor._current_id) or not request_current():
+                    raise ValueError('策略或店铺状态无法更新，请刷新后重试。')
+                if scope not in editor._verified_scopes:
+                    raise ValueError('店铺身份尚未核验，请检查登录状态后重试。')
             if not editor.prepare_product_rule(scope, shop_id, goods_id, request_current=request_current):
                 raise ValueError(editor.status.text() or '策略草稿无法准备，请核对后重试。')
             if not request_current():
                 return False
-            self.open_tool('strategy')
+            if not self.open_tool('strategy'):
+                raise ValueError('策略草稿已准备，但页面未能打开；草稿已保留。')
             return True
         except Exception as exc:
-            if self.stackedWidget.currentWidget() is knowledge:
+            if (not getattr(self, '_closing', False)
+                    and getattr(self, '_navigation_sequence', 0) == navigation_sequence
+                    and self.stackedWidget.currentWidget() is knowledge):
                 knowledge._show_message('warning', str(exc) if isinstance(exc, ValueError)
                                         else '店铺或商品读取失败，请刷新后重试。')
             return False
 
     def open_tool(self, tool: str):
         """Shared entry for header shortcuts and the native JVE tool panel."""
+        if tool == "pending_reviews":
+            return self._open_pending_reviews()
         reception = getattr(self, "native_reception_view", None)
         explicit_manager_sid = getattr(reception, "management_session_id", "")
         setup_request = getattr(reception, "_pending_shop_setup_request", None)

@@ -61,6 +61,26 @@ class CombinedShopCardStatusTests(unittest.TestCase):
             self.assertEqual(label.toolTip(), label.accessibleName())
             self.assertFalse(self.ui._session_flags(self.registry.get(self.sid))['duty'])
 
+    def test_historical_send_warning_survives_receive_warning_and_stays_shop_scoped(self):
+        other = self.registry.create('douyin', '另一家模拟店铺')['session_id']
+        self.ui.session_filter.setCurrentIndex(2)
+        warning = '实时消息接收结果待核验，请检查平台待回复'
+        delivery = '最近一次发送结果待核验'
+        with patch.object(self.ui, '_receive_display_warning', return_value=warning):
+            self.ui.refresh_sessions()
+            self.assertNotIn(delivery, self.current_card()[0].toolTip())
+            self.ui._auto_status_changed(self.sid, 'SENT_UNVERIFIED', 'synthetic')
+            self.ui.refresh_sessions()
+            self.assertIn(warning, self.current_card()[0].toolTip())
+            self.assertIn(delivery, self.current_card()[0].toolTip())
+            other_item = next(self.ui.shop_list.item(i) for i in range(self.ui.shop_list.count())
+                              if self.ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole) == other)
+            self.assertNotIn(delivery, other_item.toolTip())
+            self.ui._auto_status_changed(self.sid, 'SENT', 'synthetic confirmed')
+            self.ui.refresh_sessions()
+            self.assertNotIn(delivery, self.current_card()[0].toolTip())
+            self.assertIn(warning, self.current_card()[0].toolTip())
+
     def test_accessibility_includes_ai_preference_without_hiding_unverified_send(self):
         self.ui.source_text.setPlainText('模拟客户问题')
         self.ui.draft_text.setPlainText('模拟未发送草稿')

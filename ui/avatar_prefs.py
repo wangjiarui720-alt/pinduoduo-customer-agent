@@ -6,10 +6,13 @@
 双实现漂移。JSON 结构：{"avatar": "icon_01.png"|null, "nickname": str}。
 """
 import json
+import tempfile
+import threading
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 _PROFILE_PATH = _ROOT / "runtime" / "user_profile.json"
+_PROFILE_LOCK = threading.RLock()
 
 
 def user_profile_path():
@@ -35,8 +38,8 @@ def load_custom_avatar():
 
 
 def save_custom_avatar(name):
-    """写 avatar 键（None=恢复默认），保留其他键（nickname）。失败静默。"""
-    _save_profile_key("avatar", name)
+    """写 avatar 键（None=恢复默认），保留其他键；返回是否成功。"""
+    return _save_profile_key("avatar", name)
 
 
 def load_nickname():
@@ -44,20 +47,57 @@ def load_nickname():
 
 
 def save_nickname(nickname):
-    _save_profile_key("nickname", nickname)
+    return _save_profile_key("nickname", nickname)
 
 
 def _save_profile_key(key, value):
-    try:
-        data = load_profile()
-        if value:
-            data[key] = value
-        else:
-            data.pop(key, None)
-        _PROFILE_PATH.write_text(json.dumps(data, ensure_ascii=False),
-                                 encoding="utf-8")
-    except Exception:
-        pass
+    """Atomically update a valid local profile; never replace unreadable data."""
+    temporary = None
+    with _PROFILE_LOCK:
+        try:
+            path = _PROFILE_PATH
+            if path.is_symlink():
+                return False
+            try:
+                before = path.read_bytes()
+            except FileNotFoundError:
+                before = None
+                data = {}
+            else:
+                data = json.loads(before.decode("utf-8"))
+                if not isinstance(data, dict):
+                    return False
+            if value:
+                data[key] = value
+            else:
+                data.pop(key, None)
+            encoded = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent,
+                                             prefix=".profile-", suffix=".tmp", delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(encoded)
+            # Detect observable changes before replacing; external writers are
+            # not bound by this process lock, so this is not an atomic CAS.
+            if path.is_symlink():
+                return False
+            try:
+                current = path.read_bytes()
+            except FileNotFoundError:
+                current = None
+            if current != before:
+                return False
+            temporary.replace(path)
+            temporary = None
+            return path.read_bytes() == encoded
+        except Exception:
+            return False
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def apply_avatar_to(widget, name, glyph="客"):

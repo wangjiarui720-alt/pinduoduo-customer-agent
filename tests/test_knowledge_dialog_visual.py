@@ -39,6 +39,54 @@ class KnowledgeDialogVisualTests(unittest.TestCase):
         box = dialog.findChild(QDialogButtonBox)
         self.assertLessEqual(box.mapTo(dialog, QPoint()).y() + box.height(), dialog.height())
 
+    def test_global_rule_save_keeps_dialog_open_until_answer_is_filled(self):
+        dialog = BaseRuleEditDialog(SimpleNamespace(
+            section_title="场景", scenario="保留场景", aliases="问法A|问法B",
+            answer="原始口径", enabled=False))
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.app.processEvents()
+        box = dialog.findChild(QDialogButtonBox)
+        save = box.button(QDialogButtonBox.StandardButton.Ok)
+        dialog.answer_edit.setPlainText("  \n ")
+        save.click()
+        self.assertTrue(dialog.isVisible())
+        self.assertTrue(dialog.answer_error.isVisible())
+        self.assertIs(dialog.focusWidget(), dialog.answer_edit)
+        self.assertEqual(dialog.scenario_edit.text(), "保留场景")
+        self.assertEqual(dialog.aliases_edit.toPlainText(), "问法A|问法B")
+        self.assertFalse(dialog.enabled_cb.isChecked())
+        dialog.answer_edit.setPlainText("补充口径")
+        self.assertTrue(dialog.answer_error.isHidden())
+        save.click()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.get_data()["answer"], "补充口径")
+
+    def test_scene_save_focuses_each_missing_field_before_accepting(self):
+        dialog = SceneKnowledgeEditDialog(dict(
+            section_title="物流", sub_intent="发货", aliases="", answer="",
+            priority=17, enabled=False))
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.app.processEvents()
+        save = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+        save.click()
+        self.assertTrue(dialog.isVisible())
+        self.assertIs(dialog.focusWidget(), dialog.aliases_edit)
+        self.assertEqual(dialog.required_field_hint.text(), "请填写买家问法。")
+        dialog.aliases_edit.setPlainText("什么时候发货")
+        dialog.answer_edit.setPlainText(" \n ")
+        save.click()
+        self.assertTrue(dialog.isVisible())
+        self.assertIs(dialog.focusWidget(), dialog.answer_edit)
+        self.assertEqual(dialog.required_field_hint.text(), "请填写答案。")
+        dialog.answer_edit.setPlainText("我帮您核实发货时间。")
+        save.click()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(dialog.get_data(), dict(
+            section_title="物流", sub_intent="发货", aliases="什么时候发货",
+            answer="我帮您核实发货时间。", priority=17, enabled=False))
+
     def test_all_editor_buttons_keep_accept_cancel_semantics(self):
         for dialog in (
             self.make_case(),

@@ -43,6 +43,7 @@ class AnswerPresentUiTests(unittest.TestCase):
              patch.object(self.ui, "_auto_capability", return_value={"mode": "send", "can_observe": True, "can_send": True}):
             self.ui._auto_status_changed(a, "SENT", "平台新增消息 ID 已确认")
             self.assertIn("最近一次回复已获平台确认", self.ui.auto_status_label.text())
+            self.assertIn("平台出站，买家收件待核对", self.ui.auto_status_label.text())
             self.ui._auto_status_changed(a, "ANSWER_PRESENT", "平台历史已确认存在回复，发送方未核实")
             self.assertEqual(self.ui.auto_outcomes[a][0], "ANSWER_PRESENT")
             self.assertIn("平台已有回复，发送方未核实", self.ui.auto_status_label.text())

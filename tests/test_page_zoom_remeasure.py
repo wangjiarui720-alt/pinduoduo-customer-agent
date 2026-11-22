@@ -123,6 +123,7 @@ class RemeasureActionTests(TestCase):
             page.remeasure_page_zoom = Mock()
         scope = ('shop', 'identity', page, 'epoch')
         combo = SimpleNamespace(itemData=lambda index: _ZOOM_REMEASURE,
+                                count=lambda: 2,
                                 isEnabled=lambda: enabled,
                                 navigation_only=False,
                                 model=lambda: SimpleNamespace(item=lambda index:

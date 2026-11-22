@@ -38,6 +38,233 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.ui.keywords_edit.setPlainText("发货\n物流")
         self.ui.reply_edit.setPlainText("请查看订单中的发货时间。")
 
+    def test_binding_entry_refreshes_saved_rows_without_replacing_editor_draft(self):
+        self.store.save_rule({"name": "发货策略", "keywords": ["发货"], "reply": "请查看订单"})
+        session = dict(self.host.registry.list_sessions()[0], session_id="sid")
+        self.host.registry.list_sessions = lambda: [session]
+        self.ui.name_edit.setText("未保存草稿")
+        from ui.shop_strategy_binding import ShopReplyStrategyDialog
+
+        def save_binding(dialog):
+            dialog._checkboxes[0][1].setChecked(True)
+            dialog._on_confirm()
+            return dialog.result()
+
+        with patch.object(ShopReplyStrategyDialog, "exec", new=save_binding):
+            self.ui.open_shop_binding_dialog("sid")
+        self.assertTrue(any(row["shop_id"] == "official-1" for row in self.ui._rules))
+        self.assertEqual(self.ui.name_edit.text(), "未保存草稿")
+        self.assertIn("已为 1 条普通策略创建店铺绑定", self.ui.status.text())
+
+    def test_binding_entry_rechecks_unique_shop_identity_before_writing(self):
+        session = dict(self.host.registry.list_sessions()[0], session_id="sid", user_id="seller-a")
+        sessions = [session]
+        self.host.registry.list_sessions = lambda: sessions
+        from ui.shop_strategy_binding import ShopReplyStrategyDialog
+
+        def identity_changes(dialog):
+            self.assertIsNotNone(dialog)
+            sessions.append(dict(session, user_id="seller-b"))
+            self.assertFalse(dialog._scope_is_current())
+            return 0
+
+        with patch.object(ShopReplyStrategyDialog, "exec", new=identity_changes):
+            self.ui.open_shop_binding_dialog("sid")
+        self.assertEqual(len(sessions), 2)
+        self.assertIsNone(self.ui._resolve_strategy_session("sid"))
+        self.assertIs(self.ui._list_shop_scope, False)
+        self.assertIn("暂不能确定适用规则", self.ui.shop_filter_note.text())
+
+    def test_name_counter_tracks_input_limit_and_preserves_draft(self):
+        self.ui.new_rule()
+        self.ui.name_edit.setText("尺码😀")
+        self.assertEqual(self.ui.name_count.text(), "4/80")
+        self.ui.name_edit.setText("甲" * 81)
+        self.assertEqual(self.ui.name_count.text(), "80/80")
+        self.ui._stash_draft()
+        self.ui.new_rule()
+        self.assertEqual(self.ui.name_edit.text(), "甲" * 80)
+        self.assertEqual(self.ui.name_count.text(), "80/80")
+
+    def test_product_rule_prepares_only_verified_scope_and_keeps_new_draft(self):
+        scope = ('douyin', 'official-1')
+        with patch.object(self.ui, '_product_picker_source', return_value=(12, [('goods-1', '样品')])):
+            self.assertTrue(self.ui.prepare_product_rule(scope, 12, 'goods-1'))
+            self.assertEqual(self.ui.scope_combo.currentData(), scope)
+            self.assertEqual(self.ui.goods_edit.toPlainText(), 'goods-1')
+            self.assertFalse(self.ui.enabled_check.isChecked())
+            self.assertEqual(self.store.list_rules(), [])
+            self.ui.name_edit.setText('未保存草稿')
+            self.assertFalse(self.ui.prepare_product_rule(scope, 12, 'goods-1'))
+            self.assertEqual(self.ui.name_edit.text(), '未保存草稿')
+
+    def test_product_rule_refuses_incorrect_mapping(self):
+        with patch.object(self.ui, '_product_picker_source', return_value=(99, [('goods-1', '样品')])):
+            self.assertFalse(self.ui.prepare_product_rule(('douyin', 'official-1'), 12, 'goods-1'))
+        self.assertEqual(self.store.list_rules(), [])
+
+    def test_product_rule_preserves_edit_made_during_product_read(self):
+        def read_with_edit(_scope):
+            self.ui.name_edit.setText('读取期间的草稿')
+            return 12, [('goods-1', '样品')]
+
+        with patch.object(self.ui, '_product_picker_source', side_effect=read_with_edit):
+            self.assertFalse(self.ui.prepare_product_rule(('douyin', 'official-1'), 12, 'goods-1'))
+        self.assertEqual(self.ui.name_edit.text(), '读取期间的草稿')
+        self.assertEqual(self.ui.goods_edit.toPlainText(), '')
+        self.assertEqual(self.store.list_rules(), [])
+
+    def test_product_rule_rechecks_store_and_product_before_preparing(self):
+        first = (12, [('goods-1', '样品')])
+        for second in ((99, [('goods-1', '样品')]), (12, []), (12, [('goods-1', '已变更')])):
+            with self.subTest(second=second), patch.object(self.ui, '_product_picker_source', side_effect=[first, second]):
+                self.assertFalse(self.ui.prepare_product_rule(('douyin', 'official-1'), 12, 'goods-1'))
+                self.assertEqual(self.ui.goods_edit.toPlainText(), '')
+                self.assertEqual(self.store.list_rules(), [])
+
+    def test_product_rule_cancels_when_origin_changes_during_read(self):
+        active = [True]
+        def read_and_change(_scope):
+            active[0] = False
+            return 12, [('goods-1', '样品')]
+        with patch.object(self.ui, '_product_picker_source', side_effect=read_and_change):
+            self.assertFalse(self.ui.prepare_product_rule(('douyin', 'official-1'), 12, 'goods-1',
+                                                          request_current=lambda: active[0]))
+        self.assertEqual(self.ui.goods_edit.toPlainText(), '')
+        self.assertEqual(self.store.list_rules(), [])
+
+    def test_product_rule_refuses_unverified_shop_and_missing_product(self):
+        with patch.object(self.ui, '_product_picker_source', return_value=(12, [('goods-2', '样品')])):
+            self.assertFalse(self.ui.prepare_product_rule(('douyin', 'fake-id'), 12, 'goods-2'))
+            self.assertFalse(self.ui.prepare_product_rule(('douyin', 'official-1'), 12, 'goods-1'))
+        self.assertEqual(self.store.list_rules(), [])
+
+    def test_product_rule_preserves_edit_made_while_selecting_shop(self):
+        def edit_when_selected(_index):
+            if self.ui.scope_combo.currentData() == ('douyin', 'official-1'):
+                self.ui.name_edit.setText('切店时的草稿')
+
+        self.ui.scope_combo.currentIndexChanged.connect(edit_when_selected)
+        with patch.object(self.ui, '_product_picker_source', return_value=(12, [('goods-1', '样品')])):
+            self.assertFalse(self.ui.prepare_product_rule(('douyin', 'official-1'), 12, 'goods-1'))
+        self.assertEqual(self.ui.name_edit.text(), '切店时的草稿')
+        self.assertEqual(self.ui.goods_edit.toPlainText(), '')
+        self.assertEqual(self.store.list_rules(), [])
+
+    def test_product_rule_preserves_scope_change_during_product_assignment(self):
+        def switch_scope():
+            if self.ui.goods_edit.toPlainText() == 'goods-1':
+                self.ui.scope_combo.setCurrentIndex(2)
+
+        self.ui.goods_edit.textChanged.connect(switch_scope)
+        with patch.object(self.ui, '_product_picker_source', return_value=(12, [('goods-1', '样品')])):
+            self.assertFalse(self.ui.prepare_product_rule(('douyin', 'official-1'), 12, 'goods-1'))
+        self.assertEqual(self.ui.scope_combo.currentData(), ('pinduoduo', 'official-1'))
+        self.assertEqual(self.ui._drafts[None]['goods_ids'], '')
+        self.assertEqual(self.store.list_rules(), [])
+
+    def test_product_rule_preserves_user_changed_goods_during_assignment(self):
+        def edit_goods():
+            if self.ui.goods_edit.toPlainText() == 'goods-1':
+                self.ui.scope_combo.setCurrentIndex(2)
+                self.ui.goods_edit.setPlainText('手动商品')
+
+        self.ui.goods_edit.textChanged.connect(edit_goods)
+        with patch.object(self.ui, '_product_picker_source', return_value=(12, [('goods-1', '样品')])):
+            self.assertFalse(self.ui.prepare_product_rule(('douyin', 'official-1'), 12, 'goods-1'))
+        self.assertEqual(self.ui._drafts[None]['goods_ids'], '手动商品')
+        self.assertEqual(self.store.list_rules(), [])
+
+    def test_product_navigation_refresh_keeps_existing_rule_draft(self):
+        from ui.main_ui import MainWindow
+        rule = self.store.save_rule({'name': '旧规则', 'keywords': ['物流'], 'reply': '原回复'})
+        self.assertTrue(self.ui.refresh_rules(select_id=rule['id']))
+        self.ui.reply_edit.setPlainText('尚未保存的回复')
+        self.ui._verified_scopes.clear()
+        knowledge = SimpleNamespace(_shop_view_epoch=3, _thumbnail_generation=7,
+                                    current_shop_id=12, _current_shop_identity=(1, 'official-1'),
+                                    _product_search_timer=SimpleNamespace(isActive=lambda: False),
+                                    _product_for_identity=Mock(return_value=object()), _show_message=Mock())
+        host = SimpleNamespace(knowledge_view=knowledge, reception_strategy_editor_view=self.ui,
+                               _navigation_sequence=0, stackedWidget=SimpleNamespace(currentWidget=lambda: knowledge),
+                               open_tool=Mock())
+        sources = [{'internal_id': 12, 'platform': 'douyin', 'shop_id': 'official-1'}]
+        with patch('core.reception_reply_engine.list_shared_knowledge_sources', return_value=sources), \
+             patch.object(self.ui, '_product_picker_source', return_value=(12, [('goods-1', '测试')])):
+            self.assertTrue(MainWindow._open_product_strategy(host, (12, 'goods-1', 31, (1, 'official-1'), 3, 7)))
+        self.assertEqual(self.ui._drafts[rule['id']]['reply'], '尚未保存的回复')
+        self.assertEqual(self.ui.goods_edit.toPlainText(), 'goods-1')
+        self.assertEqual(self.store.list_rules()[0]['reply'], '原回复')
+
+    def test_saved_target_hidden_by_search_keeps_identity_and_other_draft(self):
+        rule = self.store.save_rule({'name': 'Alpha', 'keywords': ['x'], 'reply': 'original'})
+        self.ui.refresh_rules(select_id=rule['id'])
+        self.ui._new_rule_from_overview()
+        self.ui.name_edit.setText('unsaved new')
+        self.ui.keywords_edit.setPlainText('draft-key')
+        self.ui.reply_edit.setPlainText('draft-reply')
+        self.ui._show_overview()
+        self.ui.search.setText('Alpha')
+        self.ui._overview_edit(rule['id'])
+        self.ui.name_edit.setText('Beta')
+        with patch.object(self.store, 'save_rule', wraps=self.store.save_rule) as save:
+            self.assertTrue(self.ui.save_rule())
+            save.assert_called_once()
+        self.assertEqual(self.ui._current_id, rule['id'])
+        self.assertEqual(self.ui.name_edit.text(), 'Beta')
+        self.assertIsNone(self.ui.rule_list.currentItem())
+        self.assertEqual(self.ui.search.text(), 'Alpha')
+        self.assertEqual(self.ui.overview.table.rowCount(), 0)
+        self.assertIn('筛选隐藏', self.ui.status.text())
+        self.assertEqual(self.ui._drafts[None]['name'], 'unsaved new')
+        self.ui.search.clear()
+        self.assertEqual(self.ui.rule_list.currentItem().data(Qt.ItemDataRole.UserRole), rule['id'])
+        self.ui.new_rule()
+        self.assertEqual(self.ui.name_edit.text(), 'unsaved new')
+
+    def test_saved_target_missing_after_write_keeps_form_and_requires_refresh(self):
+        a = self.store.save_rule({'name': 'Alpha', 'keywords': ['x'], 'reply': 'original'})
+        b = self.store.save_rule({'name': 'Other', 'keywords': ['y'], 'reply': 'other'})
+        self.ui.refresh_rules(select_id=a['id'])
+        self.ui.name_edit.setText('updated Alpha')
+        real_list = self.store.list_rules
+        with patch.object(self.store, 'list_rules', side_effect=lambda: [r for r in real_list() if r['id'] == b['id']]), \
+                patch.object(self.store, 'save_rule', wraps=self.store.save_rule) as save:
+            self.assertFalse(self.ui.save_rule())
+            save.assert_called_once()
+        self.assertEqual(self.ui._current_id, a['id'])
+        self.assertEqual(self.ui.name_edit.text(), 'updated Alpha')
+        self.assertTrue(self.ui._read_error)
+        self.assertFalse(self.ui.save_button.isEnabled())
+        self.assertIn('规则已写入', self.ui.status.text())
+        self.assertIn('未能唯一核验', self.ui.status.text())
+        self.assertIn('请勿重复操作', self.ui.status.text())
+        self.assertTrue(self.ui.refresh_rules())
+        self.assertEqual(self.ui._current_id, a['id'])
+        self.assertEqual(self.ui.name_edit.text(), 'updated Alpha')
+        self.assertTrue(self.ui.save_button.isEnabled())
+
+    def test_import_hidden_by_shop_scope_keeps_target_and_prior_rule_draft(self):
+        a = self.store.save_rule({'name': 'Visible A', 'keywords': ['x'], 'reply': 'A', 'platform': 'pinduoduo'})
+        path = self.exchange_file()
+        fake_shop = {'session_id': 'pdd-fake', 'identity_verified': True, 'platform': 'pinduoduo',
+                     'shop_id': 'official-1', 'display_name': 'fake pdd'}
+        with patch.object(self.host.registry, 'list_sessions', return_value=[fake_shop]):
+            self.ui.refresh_rules(select_id=a['id'])
+            self.ui.show_shop_rules('pdd-fake')
+            self.ui._overview_edit(a['id'])
+            self.ui.reply_edit.setPlainText('A unsaved draft')
+            self.assertTrue(self.ui.import_rules(path=path))
+        imported = next(rule for rule in self.store.list_rules() if rule['id'] != a['id'])
+        self.assertEqual(self.ui._current_id, imported['id'])
+        self.assertIsNone(self.ui.rule_list.currentItem())
+        self.assertEqual(self.ui._list_shop_scope, ('pinduoduo', 'official-1'))
+        self.assertEqual(self.ui._drafts[a['id']]['reply'], 'A unsaved draft')
+        self.assertIn('筛选隐藏', self.ui.status.text())
+        self.ui.clear_shop_filter()
+        self.ui._overview_edit(a['id'])
+        self.assertEqual(self.ui.reply_edit.toPlainText(), 'A unsaved draft')
+
     def test_compact_layout_preserves_draft_selection_and_explains_import(self):
         first, _ = self.saved_rules()
         self.ui.refresh_rules(select_id=first['id'])

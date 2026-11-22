@@ -55,9 +55,9 @@ class StrategyEntryTests(unittest.TestCase):
         for sid in self.ids:
             with self.subTest(state=self.states[sid]):
                 button = self.button(sid)
-                self.assertEqual(button.text(), "查看策略")
-                self.assertIn("不表示", button.toolTip())
-                self.assertIn("配置状态未核验", button.accessibleName())
+                self.assertEqual(button.text(), "查看策略\n策略状态待核验")
+                self.assertIn("策略状态暂未核验", button.toolTip())
+                self.assertIn("策略状态暂未核验", button.accessibleName())
 
     def test_same_name_entries_select_exact_session(self):
         for sid in self.ids[:2]:

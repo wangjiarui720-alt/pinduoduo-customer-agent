@@ -1,0 +1,797 @@
+{
+  "derived_summary": true,
+  "evidence_id": "ev_ef30135756068f7264cbf3c2ab359fab4f525fff2bf2d93d8e663fa50f7f1b33",
+  "subject": {
+    "name": "OneDesk AI.dll",
+    "digest": {
+      "sha256": "ba86ae7cecb8c3e99355b0ce95cecb24ea04254290fb25af8b415af4ecf88db9"
+    },
+    "local_path": "G:\\客服软件\\OneDesk AI.dll",
+    "format": "pe",
+    "architecture": "x86_64"
+  },
+  "provider": {
+    "id": "rea-dotnet-static",
+    "name": "REA managed static analysis provider",
+    "version": "1"
+  },
+  "metadata": {
+    "status": "partial",
+    "version": "v4.0.30319",
+    "table_row_counts": {
+      "Module": 2,
+      "TypeRef": 913,
+      "TypeDef": 3052,
+      "Field": 18993,
+      "MethodDef": 20911,
+      "Param": 20545,
+      "InterfaceImpl": 1591,
+      "MemberRef": 8432,
+      "Constant": 1243,
+      "CustomAttribute": 34956,
+      "FieldMarshal": 11,
+      "ClassLayout": 23,
+      "StandAloneSig": 4203,
+      "EventMap": 43,
+      "Event": 114,
+      "PropertyMap": 592,
+      "Property": 3704,
+      "MethodSemantics": 6211,
+      "MethodImpl": 2491,
+      "ModuleRef": 4,
+      "TypeSpec": 2852,
+      "ImplMap": 67,
+      "FieldRVA": 52,
+      "Assembly": 2,
+      "AssemblyRef": 76,
+      "ManifestResource": 8,
+      "NestedClass": 2368,
+      "GenericParam": 442,
+      "MethodSpec": 4810,
+      "GenericParamConstraint": 6
+    }
+  },
+  "coverage": {
+    "state": "partial",
+    "issues": [
+      {
+        "code": "invalid-row",
+        "scope": "metadata.Module",
+        "offset": 3732964,
+        "detail": "Module table must contain exactly one row; found 2"
+      },
+      {
+        "code": "invalid-row",
+        "scope": "metadata.Assembly",
+        "offset": 5189364,
+        "detail": "Assembly table can contain at most one row; found 2"
+      },
+      {
+        "code": "invalid-guid",
+        "scope": "metadata.#GUID",
+        "offset": 6748432,
+        "detail": "GUID heap index is outside #GUID"
+      }
+    ]
+  },
+  "selection": {
+    "type_names": [
+      "UniChatAI.ViewModels.SessionListViewModel"
+    ],
+    "unmatched_type_names": []
+  },
+  "limitations": [
+    "Metadata tokens are build-local coordinates and are only meaningful with the reported artifact SHA-256 and MVID.",
+    "CIL instruction anchors are decoded from file-backed method bodies only; no target assembly is loaded or executed.",
+    "Exported types are reported from ExportedType rows as declared; forwarded types are not resolved in their implementing assemblies.",
+    "User strings are the #US literals loaded by ldstr in the inspected method bodies, with their own coverage; instruction anchors and normalized CIL digests keep their build-local tokens.",
+    "Member signatures decode ECMA-335 primitive, class, valuetype, generic instantiation, generic variable, pointer, byref, single-dimension and general array, function pointer, custom modifier, and typed reference forms; class and valuetype operands keep their encoded TypeDefOrRefOrSpec values, and unsupported forms such as vararg sentinels retain raw signature hashes.",
+    "Types, fields, methods, call edges, field accesses, and user strings cover only the selected declaring types; coverage describes that selection. Edge targets outside it keep their names but are not described."
+  ],
+  "methods": [
+    {
+      "token": "0x0600114d",
+      "row_offset": 4066688,
+      "declaring_type_token": "0x0200029e",
+      "declaring_type": "UniChatAI.ViewModels.SessionListViewModel",
+      "name": "get_FilteredSessions",
+      "rva": 334952,
+      "impl_flags": 0,
+      "flags": 2182,
+      "signature": {
+        "raw_length": 10,
+        "raw_sha256": "e5ed8a60ceae92c04842cd7862528ac697265df9d0d3af71c490cc0ed4543b20",
+        "resolved_sha256": "dc741f752e275ba1ae960d04edfd33b289d54da8d2111b80d7d68583e696ad10",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 0,
+        "return_type": "class:2808<class:3364>",
+        "parameter_types": [],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "tiny",
+        "rva": 334952,
+        "file_offset": 327272,
+        "max_stack": 8,
+        "init_locals": false,
+        "local_var_sig_token": null,
+        "il_size": 7,
+        "il_sha256": "bc4310e2077e3e71501d9f2d842644e93749d23aab4552bdacca27ccd90c5df4",
+        "normalized_il_sha256": "784b496861d2103ceb37763a551c0de27a5d4031edf19cb8d8e9307d89154865",
+        "instruction_count": 3,
+        "decoded_instruction_count": 3,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "ldarg.0": 1,
+          "ldfld": 1,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 1,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001294"
+          }
+        ],
+        "exception_regions": [],
+        "issue": null
+      }
+    },
+    {
+      "token": "0x0600114e",
+      "row_offset": 4066706,
+      "declaring_type_token": "0x0200029e",
+      "declaring_type": "UniChatAI.ViewModels.SessionListViewModel",
+      "name": "get_FilteredSessionEntries",
+      "rva": 334960,
+      "impl_flags": 0,
+      "flags": 2182,
+      "signature": {
+        "raw_length": 8,
+        "raw_sha256": "8822a2fbb5f061dbc1ca658f74d708af2c3df20bef8f260def26e6c6d5ada359",
+        "resolved_sha256": "f15ebc71d93ab37b01c23c710dc32a06d2273aaee8e6fb90bfd76058d24b858d",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 0,
+        "return_type": "class:2808<object>",
+        "parameter_types": [],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "tiny",
+        "rva": 334960,
+        "file_offset": 327280,
+        "max_stack": 8,
+        "init_locals": false,
+        "local_var_sig_token": null,
+        "il_size": 7,
+        "il_sha256": "3a60da6d4a9533551f9b5c5a3a4bd8d6cc317322227443cb6ba77b08d1ff2043",
+        "normalized_il_sha256": "3933bb1dab832dd72ce671c4a5936ace96efad5b1605f03def6944a2550dfcec",
+        "instruction_count": 3,
+        "decoded_instruction_count": 3,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "ldarg.0": 1,
+          "ldfld": 1,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 1,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001295"
+          }
+        ],
+        "exception_regions": [],
+        "issue": null
+      }
+    },
+    {
+      "token": "0x06001177",
+      "row_offset": 4067444,
+      "declaring_type_token": "0x0200029e",
+      "declaring_type": "UniChatAI.ViewModels.SessionListViewModel",
+      "name": "TZta0puDgb",
+      "rva": 339684,
+      "impl_flags": 0,
+      "flags": 129,
+      "signature": {
+        "raw_length": 6,
+        "raw_sha256": "ae30330a2dd1a5d7372f8d03692adceaf61986707eccf342919820f6e15e452c",
+        "resolved_sha256": "6889c7ca4e88a0c7bf49485a8e351084279c7cf53687e6a38d1515ad9bd3c168",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 1,
+        "return_type": "class:389",
+        "parameter_types": [
+          "object"
+        ],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "fat",
+        "rva": 339684,
+        "file_offset": 332004,
+        "max_stack": 3,
+        "init_locals": true,
+        "local_var_sig_token": "0x110003e8",
+        "il_size": 63,
+        "il_sha256": "2182db4d891be0957096bf7985ff5e0bbba618a828b2e81af333899d662b6bf3",
+        "normalized_il_sha256": "ef51ee8c48c012b19a4382c3f10bba0c413e5250939604f9c7c6aaa7559b43ba",
+        "instruction_count": 20,
+        "decoded_instruction_count": 20,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "ldloca.s": 7,
+          "call": 3,
+          "stfld": 4,
+          "ldarg.0": 1,
+          "ldarg.1": 1,
+          "ldc.i4.m1": 1,
+          "ldflda": 2,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 0,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 2,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a000242"
+          },
+          {
+            "il_offset": 7,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001380"
+          },
+          {
+            "il_offset": 12,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 15,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001381"
+          },
+          {
+            "il_offset": 20,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 23,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001382"
+          },
+          {
+            "il_offset": 28,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 31,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137f"
+          },
+          {
+            "il_offset": 36,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 38,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001380"
+          },
+          {
+            "il_offset": 43,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 45,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x2b00053b"
+          },
+          {
+            "il_offset": 50,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 52,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001380"
+          },
+          {
+            "il_offset": 57,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a000244"
+          }
+        ],
+        "exception_regions": [],
+        "issue": null
+      }
+    },
+    {
+      "token": "0x06001178",
+      "row_offset": 4067462,
+      "declaring_type_token": "0x0200029e",
+      "declaring_type": "UniChatAI.ViewModels.SessionListViewModel",
+      "name": "GxMamJXPpy",
+      "rva": 339760,
+      "impl_flags": 0,
+      "flags": 129,
+      "signature": {
+        "raw_length": 6,
+        "raw_sha256": "ae30330a2dd1a5d7372f8d03692adceaf61986707eccf342919820f6e15e452c",
+        "resolved_sha256": "6889c7ca4e88a0c7bf49485a8e351084279c7cf53687e6a38d1515ad9bd3c168",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 1,
+        "return_type": "class:389",
+        "parameter_types": [
+          "object"
+        ],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "fat",
+        "rva": 339760,
+        "file_offset": 332080,
+        "max_stack": 3,
+        "init_locals": true,
+        "local_var_sig_token": "0x110003e9",
+        "il_size": 63,
+        "il_sha256": "96b48eae48d5f622c3ae0a63f2b9db6b345cfa101cb99e8528ad354b71667d84",
+        "normalized_il_sha256": "7c799e64f92ed5760bde3450590efb1c656d6bc45334e056ebc7b5ae0ac3c1a7",
+        "instruction_count": 20,
+        "decoded_instruction_count": 20,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "ldloca.s": 7,
+          "call": 3,
+          "stfld": 4,
+          "ldarg.0": 1,
+          "ldarg.1": 1,
+          "ldc.i4.m1": 1,
+          "ldflda": 2,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 0,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 2,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a000242"
+          },
+          {
+            "il_offset": 7,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 12,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 15,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001376"
+          },
+          {
+            "il_offset": 20,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 23,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001377"
+          },
+          {
+            "il_offset": 28,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 31,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 36,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 38,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 43,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 45,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x2b00053c"
+          },
+          {
+            "il_offset": 50,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "0"
+          },
+          {
+            "il_offset": 52,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 57,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a000244"
+          }
+        ],
+        "exception_regions": [],
+        "issue": null
+      }
+    },
+    {
+      "token": "0x060011b4",
+      "row_offset": 4068542,
+      "declaring_type_token": "0x0200029e",
+      "declaring_type": "UniChatAI.ViewModels.SessionListViewModel",
+      "name": "get_ToggleAutoReplyCommand",
+      "rva": 344640,
+      "impl_flags": 0,
+      "flags": 2182,
+      "signature": {
+        "raw_length": 8,
+        "raw_sha256": "14f26e3990cfa46954f80049b2601e424e8fb23d2aa517d55b66c7c889bcd57a",
+        "resolved_sha256": "23926275f209b0496b4c3910b03f7840b4c6b91fdeff329c73354aaecbef6c3b",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 0,
+        "return_type": "class:1825<object>",
+        "parameter_types": [],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "fat",
+        "rva": 344640,
+        "file_offset": 336960,
+        "max_stack": 4,
+        "init_locals": true,
+        "local_var_sig_token": "0x110003fe",
+        "il_size": 40,
+        "il_sha256": "939e2d59cd8d63a9d5a507798450d47406b30a46a4dfaa192fa946b19e8e8a3d",
+        "normalized_il_sha256": "5d3ab6ba932043058d83352a66c4bd221f76285fc4ee3e33b469ffcb77137c30",
+        "instruction_count": 15,
+        "decoded_instruction_count": 15,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "ldarg.0": 3,
+          "ldfld": 1,
+          "dup": 2,
+          "brtrue": 1,
+          "pop": 1,
+          "ldftn": 1,
+          "newobj": 2,
+          "stloc.0": 1,
+          "stfld": 1,
+          "ldloc.0": 1,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 1,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x040012b6"
+          },
+          {
+            "il_offset": 7,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "39"
+          },
+          {
+            "il_offset": 15,
+            "opcode": "ldftn",
+            "operand_kind": "method",
+            "operand": "0x06001177"
+          },
+          {
+            "il_offset": 21,
+            "opcode": "newobj",
+            "operand_kind": "method",
+            "operand": "0x0a000a11"
+          },
+          {
+            "il_offset": 26,
+            "opcode": "newobj",
+            "operand_kind": "method",
+            "operand": "0x0a000a12"
+          },
+          {
+            "il_offset": 33,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x040012b6"
+          }
+        ],
+        "exception_regions": [],
+        "issue": null
+      }
+    },
+    {
+      "token": "0x060011b5",
+      "row_offset": 4068560,
+      "declaring_type_token": "0x0200029e",
+      "declaring_type": "UniChatAI.ViewModels.SessionListViewModel",
+      "name": "get_ToggleAiCommand",
+      "rva": 344692,
+      "impl_flags": 0,
+      "flags": 2182,
+      "signature": {
+        "raw_length": 8,
+        "raw_sha256": "14f26e3990cfa46954f80049b2601e424e8fb23d2aa517d55b66c7c889bcd57a",
+        "resolved_sha256": "23926275f209b0496b4c3910b03f7840b4c6b91fdeff329c73354aaecbef6c3b",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 0,
+        "return_type": "class:1825<object>",
+        "parameter_types": [],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "fat",
+        "rva": 344692,
+        "file_offset": 337012,
+        "max_stack": 4,
+        "init_locals": true,
+        "local_var_sig_token": "0x110003fe",
+        "il_size": 40,
+        "il_sha256": "bd2903c85afd43ec78b4c3ad1720a52da97197176c76a58cc3313240e763aff6",
+        "normalized_il_sha256": "e904f4ae972a3be1852f44568817a34b83994b7211ab47eabfe65ae25920428d",
+        "instruction_count": 15,
+        "decoded_instruction_count": 15,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "ldarg.0": 3,
+          "ldfld": 1,
+          "dup": 2,
+          "brtrue": 1,
+          "pop": 1,
+          "ldftn": 1,
+          "newobj": 2,
+          "stloc.0": 1,
+          "stfld": 1,
+          "ldloc.0": 1,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 1,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x040012b7"
+          },
+          {
+            "il_offset": 7,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "39"
+          },
+          {
+            "il_offset": 15,
+            "opcode": "ldftn",
+            "operand_kind": "method",
+            "operand": "0x06001178"
+          },
+          {
+            "il_offset": 21,
+            "opcode": "newobj",
+            "operand_kind": "method",
+            "operand": "0x0a000a11"
+          },
+          {
+            "il_offset": 26,
+            "opcode": "newobj",
+            "operand_kind": "method",
+            "operand": "0x0a000a12"
+          },
+          {
+            "il_offset": 33,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x040012b7"
+          }
+        ],
+        "exception_regions": [],
+        "issue": null
+      }
+    }
+  ],
+  "call_edges": [
+    {
+      "caller_token": "0x06001177",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.TZta0puDgb",
+      "opcode": "call",
+      "target_token": "0x0a000242",
+      "target_kind": "member-ref",
+      "target_name": "Create",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001177",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.TZta0puDgb",
+      "opcode": "call",
+      "target_token": "0x2b00053b",
+      "target_kind": "method-spec",
+      "target_name": "Start",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001177",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.TZta0puDgb",
+      "opcode": "call",
+      "target_token": "0x0a000244",
+      "target_kind": "member-ref",
+      "target_name": "get_Task",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001178",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.GxMamJXPpy",
+      "opcode": "call",
+      "target_token": "0x0a000242",
+      "target_kind": "member-ref",
+      "target_name": "Create",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001178",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.GxMamJXPpy",
+      "opcode": "call",
+      "target_token": "0x2b00053c",
+      "target_kind": "method-spec",
+      "target_name": "Start",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001178",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.GxMamJXPpy",
+      "opcode": "call",
+      "target_token": "0x0a000244",
+      "target_kind": "member-ref",
+      "target_name": "get_Task",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x060011b4",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.get_ToggleAutoReplyCommand",
+      "opcode": "ldftn",
+      "target_token": "0x06001177",
+      "target_kind": "method-def",
+      "target_name": "TZta0puDgb",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x060011b4",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.get_ToggleAutoReplyCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a000a11",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Func`2"
+    },
+    {
+      "caller_token": "0x060011b4",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.get_ToggleAutoReplyCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a000a12",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "CommunityToolkit.Mvvm.Input.AsyncRelayCommand`1"
+    },
+    {
+      "caller_token": "0x060011b5",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.get_ToggleAiCommand",
+      "opcode": "ldftn",
+      "target_token": "0x06001178",
+      "target_kind": "method-def",
+      "target_name": "GxMamJXPpy",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x060011b5",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.get_ToggleAiCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a000a11",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Func`2"
+    },
+    {
+      "caller_token": "0x060011b5",
+      "caller": "UniChatAI.ViewModels.SessionListViewModel.get_ToggleAiCommand",
+      "opcode": "newobj",
+      "target_token": "0x0a000a12",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "CommunityToolkit.Mvvm.Input.AsyncRelayCommand`1"
+    }
+  ]
+}

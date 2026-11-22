@@ -12,7 +12,7 @@ import time
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 
 from core.reception_dom import build_account_identity_script, normalize_account_identity
-from core.reception_receipts import PddReceiptContext, PddReceiptStore, build_pdd_receipt_reconcile_script
+from core.reception_receipts import PddReceiptContext, PddReceiptStore, ReceiptConflict, build_pdd_receipt_reconcile_script
 
 
 # Fixed diagnostic vocabulary only. Never expose arbitrary result reasons,
@@ -167,7 +167,8 @@ class PddReceiptRecovery(QObject):
         # let diagnostics change the recovery state or expose page contents.
         try:
             self._diagnostic_last_detail = (diagnostic_detail if type(diagnostic_detail) is str
-                and diagnostic_detail in {"NONE", "CONTEXT_CHANGED", "DEADLINE_EXPIRED"} else "UNREPORTED")
+                and diagnostic_detail in {"NONE", "CONTEXT_CHANGED", "DEADLINE_EXPIRED",
+                                          "TICKET_SCOPE_REJECTED", "TICKET_LEDGER_CHANGED", "TICKET_CAPACITY"} else "UNREPORTED")
             stage = work.get("phase") if type(work) is dict else None
             self._diagnostic_last_stage = stage if stage in {"identity", "history", "final_identity"} else "UNREPORTED"
             waiting = work.get("waiting") if type(work) is dict else None
@@ -347,7 +348,16 @@ class PddReceiptRecovery(QObject):
                 "status": "CONFIRMED", "resume_permit": self._resume_permits.pop(record.receipt_id, None)}
             self.receipt_confirmed.emit(work["sid"], payload)
             return
-        work["ticket"] = self.store.begin_history_read(work["record"].receipt_id, live_identity=identity)
+        try:
+            work["ticket"] = self.store.begin_history_read(work["record"].receipt_id, live_identity=identity)
+        except ReceiptConflict as exc:
+            detail = {
+                "receipt_read_scope_rejected": "TICKET_SCOPE_REJECTED",
+                "receipt_ledger_not_unverified": "TICKET_LEDGER_CHANGED",
+                "receipt_read_capacity": "TICKET_CAPACITY",
+            }.get(str(exc), "NONE")
+            self._end("RECEIPT_READ_UNVERIFIED", diagnostic_detail=detail, expected_work=work)
+            return
         work["phase"] = "history"
         self._diagnostic_state = "CHECKING_HISTORY"
         self._read_history(work)

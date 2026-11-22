@@ -8,6 +8,8 @@ import sys
 from types import SimpleNamespace as Row
 from unittest.mock import Mock, patch
 
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QDialog
 from qfluentwidgets import PushButton
 
@@ -24,6 +26,7 @@ class SyncConfirmationTests(unittest.TestCase):
         self.fixture = fixture.KnowledgeProductFilterTests(methodName='runTest')
         self.fixture.setUp()
         self.page = self.fixture.page
+        self.page._shop_name_platform_map = Mock(return_value={1: ('测试店', 'pinduoduo')})
         self.original = Row(id=1, channel_id=1, shop_id='shop-a', shop_name='测试店',
                             accounts=[Row(id=12, user_id='account-a')])
         self.state = {'shop': self.original}
@@ -65,6 +68,84 @@ class SyncConfirmationTests(unittest.TestCase):
                 worker.start.assert_called_once()
                 self.assertEqual(create.call_args.kwargs['is_full_sync'], mode == '全量同步')
                 message.assert_not_called()
+
+    def test_worker_start_error_releases_sync_controls(self):
+        worker = Mock()
+        worker.start.side_effect = RuntimeError
+        worker.isRunning.return_value = False
+        with patch.object(self.page, "_get_shop_by_id", return_value=self.original), \
+             patch("ui.Knowledge_ui.SyncWorker", return_value=worker), \
+             patch.object(self.page, "_show_message") as message:
+            self.page._start_sync(self.original, False, choice_guard=lambda: True)
+        self.assertTrue(self.page.sync_btn.isEnabled())
+        self.assertTrue(self.page.progress_bar.isHidden())
+        worker.deleteLater.assert_called_once()
+        message.assert_called_once_with("warning", "同步线程未启动，请重试。")
+
+    def test_enter_in_sync_dialog_selects_incremental_mode(self):
+        original_exec = QDialog.exec
+
+        def press_enter(dialog):
+            QTimer.singleShot(0, lambda: QTest.keyClick(dialog, Qt.Key.Key_Return))
+            timeout = QTimer(dialog)
+            timeout.setSingleShot(True)
+            timeout.timeout.connect(dialog.reject)
+            timeout.start(800)
+            try:
+                return original_exec(dialog)
+            finally:
+                timeout.stop()
+
+        with patch.object(self.page, "_get_shop_by_id", return_value=self.original), \
+             patch.object(self.page, "_start_sync") as start, \
+             patch.object(QDialog, "exec", new=press_enter):
+            self.page._on_sync_clicked()
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args, (self.original, False))
+
+    def test_second_account_added_during_confirmation_blocks_sync(self):
+        def add_account():
+            self.state['shop'] = Row(id=1, channel_id=1, shop_id='shop-a', accounts=[
+                self.original.accounts[0], Row(id=13, user_id='account-b')])
+
+        worker, create, message = self._run_choice('增量同步', add_account)
+        create.assert_not_called()
+        worker.start.assert_not_called()
+        self.assertIn('未启动同步', message.call_args.args[1])
+
+    def test_known_douyin_store_never_opens_pinduoduo_sync_dialog(self):
+        with patch.object(self.page, '_get_shop_by_id', return_value=self.original), \
+                patch.object(self.page, '_shop_name_platform_map', return_value={1: ('测试店', 'douyin')}), \
+                patch.object(QDialog, 'exec') as dialog, patch.object(self.page, '_show_message') as message:
+            self.page._on_sync_clicked()
+        dialog.assert_not_called()
+        self.assertIn('仅支持拼多多', message.call_args.args[1])
+
+    def test_unknown_platform_never_opens_sync_dialog(self):
+        with patch.object(self.page, '_get_shop_by_id', return_value=self.original), \
+                patch.object(self.page, '_shop_name_platform_map', return_value={}), \
+                patch.object(QDialog, 'exec') as dialog, patch.object(self.page, '_show_message') as message:
+            self.page._on_sync_clicked()
+        dialog.assert_not_called()
+        self.assertIn('无法核对店铺平台', message.call_args.args[1])
+
+    def test_platform_mapping_lost_during_confirmation_blocks_sync(self):
+        def lose_mapping():
+            self.page._shop_name_platform_map.return_value = {}
+
+        worker, create, message = self._run_choice('增量同步', lose_mapping)
+        create.assert_not_called()
+        worker.start.assert_not_called()
+        self.assertIn('未启动同步', message.call_args.args[1])
+        self.assertIn('平台', message.call_args.args[1])
+
+    def test_missing_account_points_to_shop_management_before_confirmation(self):
+        self.original.accounts = []
+        with patch.object(self.page, '_get_shop_by_id', return_value=self.original), \
+                patch.object(QDialog, 'exec') as dialog, patch.object(self.page, '_show_message') as message:
+            self.page._on_sync_clicked()
+        dialog.assert_not_called()
+        self.assertIn('店铺管理', message.call_args.args[1])
 
     def test_shop_away_and_back_rejects_old_confirmation_for_both_modes(self):
         def switch_back():
@@ -250,6 +331,8 @@ class SyncConfirmationTests(unittest.TestCase):
                 message.assert_called_once()
                 refresh.assert_called_once()
                 self.assertIn('已取消' if cancelled else '成功 1', message.call_args.args[1])
+                if cancelled:
+                    self.assertIn('报告成功 1、失败 0', message.call_args.args[1])
                 self.assertTrue(self.page.sync_btn.isEnabled())
 
     def test_worker_replaced_during_scope_read_does_not_change_new_state(self):
@@ -401,6 +484,8 @@ with patch('ui.Knowledge_ui.SyncWorker', Slow), \
     assert not page.close()
     assert not page._thumbnail_closed
     page._on_cancel_sync()
+    assert page.cancel_sync_btn.text() == "正在停止…"
+    page._on_cancel_sync()
     page.product_sync.cancel.assert_called_once()
     assert not window.close()
     notice.assert_called_once()
@@ -496,6 +581,7 @@ def select(dialog):
     return QDialog.DialogCode.Rejected
 with patch.object(page, '_get_shop_by_id', return_value=row), \
      patch.object(page, '_show_message') as message, \
+     patch.object(page, '_shop_name_platform_map', return_value={1: ('test', 'pinduoduo')}), \
      patch('ui.Knowledge_ui.QDialog.exec', new=select), \
      patch('ui.Knowledge_ui.SyncWorker', side_effect=make_worker):
     page._on_sync_clicked()

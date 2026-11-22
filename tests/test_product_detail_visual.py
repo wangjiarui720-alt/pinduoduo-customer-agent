@@ -5,15 +5,29 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from types import SimpleNamespace
 import unittest
 
-from PyQt6.QtCore import QPoint
-from PyQt6.QtWidgets import QApplication, QDialog, QDialogButtonBox
-from ui.Knowledge_ui import ProductDetailDialog
+from PyQt6.QtCore import QPoint, QRect, QSize
+from PyQt6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QWidget
+from ui.Knowledge_ui import ProductDetailDialog, _product_detail_initial_size
 
 
 class ProductDetailVisualTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_initial_size_tracks_available_screen_with_edge_margin(self):
+        self.assertEqual(_product_detail_initial_size(QRect(0, 0, 1920, 1080)), QSize(940, 740))
+        self.assertEqual(_product_detail_initial_size(QRect(-800, 0, 800, 600)), QSize(768, 568))
+
+    def test_dialog_uses_owner_screen_for_initial_size(self):
+        class Owner(QWidget):
+            def screen(self):
+                return SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 800, 600))
+        owner = Owner()
+        dialog = ProductDetailDialog(SimpleNamespace(goods_name='商品', extracted_content=''), owner)
+        self.addCleanup(dialog.close)
+        self.addCleanup(owner.deleteLater)
+        self.assertEqual(dialog.size(), QSize(768, 568))
 
     def test_compact_editor_keeps_facts_and_draft_without_mutating_product(self):
         product = SimpleNamespace(goods_id=12345, goods_name="演示商品", extracted_content="原始知识")
@@ -42,6 +56,7 @@ class ProductDetailVisualTests(unittest.TestCase):
         dialog = ProductDetailDialog(SimpleNamespace(goods_name="商品", extracted_content=None))
         self.addCleanup(dialog.close)
         self.assertEqual(dialog.get_data(), {"goods_name": "商品", "extracted_content": ""})
+        self.assertEqual(dialog.learning_status_label.text(), "知识库学习状态：待核验")
         dialog.content_edit.setPlainText("  新知识  ")
         dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)

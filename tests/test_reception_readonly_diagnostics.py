@@ -9,6 +9,24 @@ from scripts.run_reception_readonly_diagnostics import callback_status, metadata
 
 
 class ReadonlyMetadataTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node required for the synthetic DOM")
+    def test_pdd_sample_distinguishes_missing_composer_and_nonempty_draft(self):
+        from tests.test_reception_pinduoduo_send_closure import PddReaderHarnessTests
+
+        harness = PddReaderHarnessTests()
+        script = metadata_script("shop-actual-1", "synthetic-operator", platform="pinduoduo")
+        for composer, code in ((None, "COMPOSER_UNAVAILABLE"), ("synthetic-draft", "MANUAL_INPUT_PRESENT")):
+            with self.subTest(code=code):
+                output = harness.run_harness(script, composer=composer)
+                sample = sanitize_sample(output["result"])
+                self.assertIn(code, sample["codes"])
+                self.assertIsNone(sample["message_list_count"])
+                self.assertIs(sample["render_pending"], False)
+                self.assertIsNone(sample["rendered_tail_matches_model"])
+                self.assertEqual(output["clicks"], 0)
+                self.assertEqual(output["composer"], composer or "")
+                self.assertNotIn("synthetic-draft", json.dumps(output["result"]))
+
     def test_late_or_previous_document_callbacks_are_rejected_at_receive_time(self):
         values = dict(now=14.9, started=0, duration=90, requested_at=10,
             request_generation=3, current_generation=3, page_ready=True, official_route=True)
@@ -52,7 +70,8 @@ class ReadonlyMetadataTests(unittest.TestCase):
         with patch("core.reception_dom.build_snapshot_script", return_value=json.dumps(raw)):
             script = metadata_script("PRIVATE_SHOP", "PRIVATE_OPERATOR")
         program = "globalThis.document={querySelectorAll:()=>[{}]};console.log(JSON.stringify(" + script + "));"
-        completed = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True)
+        completed = subprocess.run([shutil.which("node"), "-"], input=program,
+                                   capture_output=True, encoding="utf-8", check=True)
         value = sanitize_sample(json.loads(completed.stdout))
         self.assertTrue(value["account_identity_verified"])
         self.assertTrue(value["binding_matches"])
@@ -69,7 +88,8 @@ class ReadonlyMetadataTests(unittest.TestCase):
         # credentials are used; this executes the real wrapper and reader.
         program = "globalThis.location={protocol:'https:',hostname:'example.invalid',port:'',pathname:'/'};" \
             "globalThis.document={querySelectorAll:()=>[]};console.log(JSON.stringify(" + script + "));"
-        completed = subprocess.run([shutil.which("node"), "-e", program], capture_output=True, text=True, check=True)
+        completed = subprocess.run([shutil.which("node"), "-"], input=program,
+                                   capture_output=True, encoding="utf-8", check=True)
         value = json.loads(completed.stdout)
         self.assertEqual(value["raw_kind"], "metadata")
         self.assertFalse(value["account_identity_verified"])

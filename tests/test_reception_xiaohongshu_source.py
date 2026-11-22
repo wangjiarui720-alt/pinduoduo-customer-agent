@@ -167,7 +167,9 @@ class CaptureXhsTests(unittest.TestCase):
         from ui.reception_store_runtime import StoreReceptionRuntime
         runtime = mock.MagicMock()
         runtime._capture_xhs = _types.MethodType(StoreReceptionRuntime._capture_xhs, runtime)
-        runtime.host = SimpleNamespace(_identity_epochs={SID: 3})
+        # browsers 为空 -> _capture_xhs 走 discover_port() 回退（真实 host 一定
+        # 有该字典，fleet.prepare 会把端点提示端口注入其中）。
+        runtime.host = SimpleNamespace(_identity_epochs={SID: 3}, browsers={})
         runtime.controller = SimpleNamespace(_epochs={SID: 2}, core=SimpleNamespace())
         return runtime
 

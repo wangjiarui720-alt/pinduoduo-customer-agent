@@ -1666,19 +1666,14 @@ class CustomerWorkspaceUI(QFrame):
         # it visible on the inbound bubble so a failed/uncertain send cannot
         # look like an ordinary received message.  Blank state is intentional
         # for legacy ChatRecord rows which have no Inbox delivery semantics.
-        reply_state = str(getattr(record, "reply_status", "") or "").upper()
-        inbox_state = str(getattr(record, "inbox_status", "") or "").upper()
-        reply_label = {
-            "SENT_UNVERIFIED": "发送待确认",
-            "UNKNOWN_SEND_RESULT": "发送结果未知",
-            "FAILED": "回复失败",
-            "VERIFY_FAILED": "确认失败",
-            "VERIFIED": "平台已确认",
-        }.get(reply_state)
-        if reply_label is None and inbox_state == "FAILED":
-            reply_label = "处理失败"
-        if reply_label:
-            parts.append(reply_label)
+        if lane == "customer":
+            state = cls._platform_sync_label([record])
+            if state == "待确认":
+                state = "发送待确认"
+            elif state == "结果未知":
+                state = "发送结果未知"
+            if state != "回复状态未知":
+                parts.append(state)
         if stamp:
             parts.append(stamp)
         if repeat_count > 1:

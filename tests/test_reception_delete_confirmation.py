@@ -197,9 +197,11 @@ class ReceptionDeleteConfirmationTests(unittest.TestCase):
     def test_delete_request_exception_releases_lock_for_retry(self):
         self.ui.delete_session.side_effect = RuntimeError("synthetic failure")
         with patch("ui.native_reception._confirm_shop_delete", return_value=QMessageBox.StandardButton.Yes):
-            with self.assertRaises(RuntimeError):
-                self.ui.delete_shop()
+            self.assertIsNone(self.ui.delete_shop())
+        self.assertIn("删除请求结果待核验", self.ui.status.text())
         self.assertFalse(self.ui._delete_confirmation_in_progress)
+        self.ui.delete_session.assert_called_once_with(self.a)
+        self.assertIsNotNone(self.registry.get(self.a))
         self.ui.delete_session.reset_mock(side_effect=True)
         with patch("ui.native_reception._confirm_shop_delete", return_value=QMessageBox.StandardButton.Yes):
             self.ui.delete_shop()

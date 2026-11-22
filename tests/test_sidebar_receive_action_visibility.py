@@ -67,6 +67,23 @@ class SidebarReceiveActionVisibilityTests(unittest.TestCase):
         self.assertIn("已提交结果或停止状态待核验", label.toolTip())
         self.assert_full_evidence_preserved(label)
 
+    def test_pdd_login_remains_visible_with_unverified_delivery_and_no_receive_warning(self):
+        h = self.harness
+        h.ui.page_states[h.sid] = ("ready", "")
+        h.ui.browsers[h.sid].current_route_kind = "login"
+        h.rows[h.sid].update(phase="STOP_UNVERIFIED", stop_unverified=True, reason="DELIVERY_UNVERIFIED")
+        h.source.rows[h.sid] = False
+        flags = {"duty": False, "verified": True, "pending": False,
+                 "observing": False, "login_required": False}
+        with patch.object(h.ui, "_session_flags", return_value=flags):
+            h.ui.session_filter.setCurrentIndex(1)
+            card = self.card()
+        label = next(label for label in card.findChildren(_ShopElidedLabel)
+                     if "接待页待登录" in label.full_text)
+        self.assertIn("接待页待登录", label.text())
+        self.assertIn("已提交结果或停止状态待核验", label.toolTip())
+        self.assertEqual(card.findChild(QPushButton, "receptionCardState").text(), "结果待核验")
+
     def test_pdd_chat_login_requirement_remains_visible(self):
         h = self.harness
         h.ui.page_states[h.sid] = ("ready", "")

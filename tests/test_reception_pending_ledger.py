@@ -50,8 +50,14 @@ class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.core.status_for(pending), "GENERATING")
 
     def test_every_previously_attempted_or_uncertain_state_remains_closed(self):
+        # 2026-11-19 语义更新：CANCELLED 移出关闭列表——pending ticket 的实时
+        # 三重证据（官方待回复授权 + 调度器新鲜聚焦 + 扫描器「最后业务消息是
+        # 买家」页面判定）构成未送达证明，期间买家发来、从未收到回复的
+        # CANCELLED 消息（早期事件过期/TTL 结算作废）必须复活，否则抖音
+        # 积压会话被永久 duplicate 锁死。已送达场景由候选语义防重：我方回复
+        # 落页面尾部后扫描器不再产生候选。其余不确定状态保持关闭。
         for status in ("SENT", "SENT_UNVERIFIED", "GENERATING", "PREPARED", "DRAFT_REVIEW",
-                       "CANCELLED", "ERROR", "SKIPPED", "NOT_SENT"):
+                       "ERROR", "SKIPPED", "NOT_SENT"):
             with self.subTest(status=status):
                 folder = Path(self.folder.name) / (status + ".sqlite")
                 core = ReceptionAutoReply(ledger_path=folder, reply_engine=self.engine, clock=lambda: self.now)
@@ -61,6 +67,17 @@ class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
                 self.establish(core)
                 self.assertIsNone(core.observe(pending))
                 self.assertEqual(core.status_for(pending), status)
+
+    def test_cancelled_unreplied_message_revives_under_a_fresh_pending_ticket(self):
+        folder = Path(self.folder.name) / "cancel-revive.sqlite"
+        core = ReceptionAutoReply(ledger_path=folder, reply_engine=self.engine, clock=lambda: self.now)
+        core.set_enabled("session-a", True)
+        pending = self.snapshot(pending_reply_authorized=True)
+        core._ledger.claim(_message_key(pending), "CANCELLED")
+        self.establish(core)
+        job = core.observe(pending)
+        self.assertIsNotNone(job)
+        self.assertEqual(core.status_for(pending), "GENERATING")
 
     def test_ordinary_live_route_cannot_promote_a_baseline(self):
         self.establish()

@@ -41,7 +41,7 @@ class MissingFleetReceptionStatusTests(unittest.TestCase):
         row = self.ui._row(self.record)
         self.assertIn("待核验", row[4])
         self.assertNotIn("未运行", row[4])
-        self.assertIn("已提交操作结果", row[4])
+        self.assertIn("发送结果待核验", row[4])
 
     def test_armed_controller_is_not_reported_as_running(self):
         self.host.auto_controller.has_unverified_dispatch.return_value = False

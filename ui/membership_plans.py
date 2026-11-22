@@ -19,7 +19,7 @@
 """
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QImage, QPixmap
-from PyQt6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget, QDialog
+from PyQt6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget, QDialog, QScrollArea
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget,
                             InfoBar, PrimaryPushButton, PushButton,
                             StrongBodyLabel, SubtitleLabel)
@@ -305,6 +305,7 @@ class MembershipPlansView(QWidget):
 
         hint = CaptionLabel("根据您的业务需求选择合适的套餐，所有套餐均提供基础功能支持")
         hint.setStyleSheet("QLabel { color:#66758A; }")
+        hint.setWordWrap(True)
         layout.addWidget(hint)
 
         grid_host = QFrame()
@@ -320,13 +321,22 @@ class MembershipPlansView(QWidget):
             grid.setColumnStretch(index, 1)
         grid.addWidget(_CustomQuotaCard(self._buy), 0, 3)
         grid.setColumnStretch(3, 1)
-        layout.addWidget(grid_host)
+        plans_scroll = QScrollArea()
+        plans_scroll.setObjectName('membership-plans-scroll')
+        plans_scroll.setWidgetResizable(True)
+        plans_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        plans_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        plans_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        plans_scroll.setMinimumWidth(0)
+        plans_scroll.setWidget(grid_host)
+        layout.addWidget(plans_scroll)
         layout.addStretch(1)
 
         note = CaptionLabel(
             "以上价格仅为原版 50%%（限时优惠）；自定义额度 ¥%d/万次，多买多惠。"
             % CUSTOM_UNIT_PRICE)
         note.setStyleSheet("QLabel { color:#66758A; }")
+        note.setWordWrap(True)
         layout.addWidget(note)
 
     def _open_orders(self):

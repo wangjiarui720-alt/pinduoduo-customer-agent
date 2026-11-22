@@ -1,0 +1,18 @@
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+const base='file:///C:/Users/Administrator/AppData/Local/npm-cache/_npx/af752b90495482d7/node_modules/rea-agents/dist/dotnet/';
+const {readManagedPeLayout}=await import(base+'ManagedPeReader.js');
+const {methodBody}=await import(base+'ManagedMethodBodyReader.js');
+const {decodeInstructions}=await import(base+'ManagedMemberInstructionDecoder.js');
+const bytes=await readFile('G:/客服软件/OneDesk AI.dll');
+if(createHash('sha256').update(bytes).digest('hex')!=='ba86ae7cecb8c3e99355b0ce95cecb24ea04254290fb25af8b415af4ecf88db9') throw Error('different assembly');
+const data=JSON.parse((await readFile(process.env.TEMP+'/onedesk-chat-avatar-1117.json','utf8')).replace(/^\uFEFF/,''));
+const m=data.data.normalized_result.methods.find(x=>x.token==='0x06001806');
+if(!m) throw Error('constructor absent');
+const b=methodBody(bytes,readManagedPeLayout(bytes),m.rva,{implFlags:m.impl_flags,flags:m.flags}).body;
+if(b.status!=='present') throw Error('constructor body unavailable');
+const o=b.file_offset,h=(bytes[o]&3)===2?1:(bytes.readUInt16LE(o)>>>12)*4;
+const d=decodeInstructions(bytes.subarray(o+h,o+h+b.il_size));
+const out=[];
+for(let i=0;i<d.parsed.length;i++) if(JSON.stringify(d.parsed[i]).toLowerCase().includes('0400178')) out.push(d.parsed.slice(Math.max(0,i-3),i+2));
+console.log(JSON.stringify({count:b.instruction_count,decoded:d.parsed.length,issues:d.issues,windows:out}));

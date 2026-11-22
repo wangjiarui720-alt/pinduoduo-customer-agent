@@ -74,6 +74,19 @@ class ShopManagerCompactRowsTests(unittest.TestCase):
         self.host.tool_requested.emit.assert_called_once_with('shop_strategy')
         self.assertEqual(self.host.open_calls, [])
 
+    def test_compact_action_labels_have_separation_and_remain_reachable(self):
+        panel = self.panel(self.b['session_id'])
+        buttons = [panel.findChild(QPushButton, f'compact-shop-{key}')
+                   for key in ('strategy', 'settings', 'delete')]
+        for first, second in zip(buttons, buttons[1:]):
+            first_right = first.mapTo(panel, QPoint(first.width(), 0)).x()
+            second_left = second.mapTo(panel, QPoint()).x()
+            self.assertGreaterEqual(second_left - first_right, 6)
+        viewport = self.ui.table.viewport()
+        for button in buttons:
+            rect = button.rect().translated(button.mapTo(viewport, QPoint()))
+            self.assertTrue(viewport.rect().contains(rect), button.objectName())
+
     def test_long_reception_status_and_account_are_distinct(self):
         self.host._fleet_store_text = lambda _status: '发送结果未确认，请先核对后重试' * 3
         self.ui._row_snapshot = None
@@ -87,12 +100,24 @@ class ShopManagerCompactRowsTests(unittest.TestCase):
         self.assertEqual(account.text(), '账号：待核验')
         self.assertIn('发送结果未确认', status.toolTip())
         self.assertEqual(self.ui.table.horizontalScrollBar().maximum(), 0)
+        self.assertIn("每个店铺行内", self.ui.table.accessibleDescription())
 
     def test_same_name_switch_targets_its_own_session(self):
         panel = self.panel(self.b['session_id'])
         panel.findChild(QCheckBox, 'compact-shop-auto').click()
+        self.app.processEvents()
         self.host.fleet.set_enabled.assert_called_once_with(self.b['session_id'], True)
         self.assertEqual(self.host.open_calls, [])
+
+    def test_empty_filter_is_distinct_from_empty_store_list(self):
+        self.ui.search_edit.setText('no matching session')
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.table.rowCount(), 0)
+        self.assertIn('没有符合当前筛选条件', self.ui.status_label.text())
+        with patch.object(self.registry, 'list_sessions', return_value=[]):
+            self.ui.refresh_sessions()
+        self.assertEqual(self.ui.table.rowCount(), 0)
+        self.assertIn('暂无店铺', self.ui.status_label.text())
 
     def test_read_error_disables_compact_controls(self):
         panel = self.panel(self.b['session_id'])
@@ -156,6 +181,7 @@ class ShopManagerCompactRowsTests(unittest.TestCase):
             return original(value)
         with patch.object(self.registry, 'get', side_effect=lookup):
             switch.click()
+            self.app.processEvents()
         self.host.fleet.set_enabled.assert_not_called()
 
     def test_ai_pause_rebind_does_not_modify_new_binding(self):
@@ -169,6 +195,7 @@ class ShopManagerCompactRowsTests(unittest.TestCase):
                                                        'shop_id': 'new-shop', 'user_id': 'new-user'})
         self.host.fleet.pause.side_effect = pause
         switch.click()
+        self.app.processEvents()
         self.host.fleet.pause.assert_called_once_with([sid])
         self.host.fleet.set_ai_enabled.assert_not_called()
         self.assertIn('待核验', self.ui.status_label.text())

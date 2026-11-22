@@ -1,0 +1,11 @@
+{
+  "evidence_id": "ev_8fffba2c404d8fdd2a150bc43445140c7accc7592bff09f4e126b0517958117e",
+  "sha256": "02f7a1c7c2c6a41698cbf8a4e3581bb21467f17ba4ad84b73f247a6eb4d4e741",
+  "metadata_status": "partial",
+  "methods": [
+    {
+      "name": "get_IsSelected",
+      "token": "0x060013e6"
+    }
+  ]
+}

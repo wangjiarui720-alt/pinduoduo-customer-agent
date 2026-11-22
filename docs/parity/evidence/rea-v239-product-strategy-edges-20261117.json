@@ -1,0 +1,543 @@
+{
+  "evidence_id": "ev_bfaf0057cd5e60618b10d0dc581dfd275e0644759855ebd99a548e268455daef",
+  "sha256": "02f7a1c7c2c6a41698cbf8a4e3581bb21467f17ba4ad84b73f247a6eb4d4e741",
+  "metadata_status": "partial",
+  "types": [
+    {
+      "token": "0x02000252",
+      "row_offset": 3824578,
+      "namespace": "",
+      "name": "<OpenProductStrategySafelyAsync>d__96",
+      "full_name": "<OpenProductStrategySafelyAsync>d__96",
+      "name_sha256": "dc0544358ab80e549a311478c81791c941ab51ef49fd9db5c00ef198b631fabb",
+      "flags": 1048835,
+      "extends_token": "0x0100001a",
+      "enclosing_type_token": "0x0200023e",
+      "field_list": {
+        "first_row": 4284,
+        "last_row": 4295,
+        "count": 12
+      },
+      "method_list": {
+        "first_row": 3890,
+        "last_row": 3891,
+        "count": 2
+      }
+    }
+  ],
+  "call_edges": [
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x612c3ac0",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06000e7d",
+      "target_kind": "method-def",
+      "target_name": "get_SupportsProductStrategy",
+      "target_declaring_type": "UniChatAI.ViewModels.ProductLearnItem"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0600284e",
+      "target_kind": "method-def",
+      "target_name": "GetCurrentOwnerSessionAsync",
+      "target_declaring_type": "UniChatAI.Services.DatabaseService"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000599",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task`1"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00059a",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b00049d",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00059b",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06000e6e",
+      "target_kind": "method-def",
+      "target_name": "get_Id",
+      "target_declaring_type": "UniChatAI.ViewModels.ProductLearnItem"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060028bd",
+      "target_kind": "method-def",
+      "target_name": "GetProductByIdAsync",
+      "target_declaring_type": "UniChatAI.Services.DatabaseService"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a0008cc",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task`1"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0008cd",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b00049e",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0008ce",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001bfd",
+      "target_kind": "method-def",
+      "target_name": "get_IsDeleted",
+      "target_declaring_type": "UniChatAI.Models.ShopProduct"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000926",
+      "target_kind": "member-ref",
+      "target_name": "Invoke",
+      "target_declaring_type": "System.Action`2"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06002967",
+      "target_kind": "method-def",
+      "target_name": "get_OwnerUserId",
+      "target_declaring_type": "OwnerSessionSnapshot"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00033d",
+      "target_kind": "member-ref",
+      "target_name": "IsNullOrWhiteSpace",
+      "target_declaring_type": "System.String"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001bc8",
+      "target_kind": "method-def",
+      "target_name": "get_OwnerUserId",
+      "target_declaring_type": "UniChatAI.Models.ShopProduct"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06002967",
+      "target_kind": "method-def",
+      "target_name": "get_OwnerUserId",
+      "target_declaring_type": "OwnerSessionSnapshot"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0003b5",
+      "target_kind": "member-ref",
+      "target_name": "op_Inequality",
+      "target_declaring_type": "System.String"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0600284f",
+      "target_kind": "method-def",
+      "target_name": "IsCurrentOwnerSessionAsync",
+      "target_declaring_type": "UniChatAI.Services.DatabaseService"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000374",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task`1"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000375",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b00049f",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000376",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000926",
+      "target_kind": "member-ref",
+      "target_name": "Invoke",
+      "target_declaring_type": "System.Action`2"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06002942",
+      "target_kind": "method-def",
+      "target_name": "RequireVerifiedProductShopAsync",
+      "target_declaring_type": "UniChatAI.Services.DatabaseService"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a0002fb",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002fc",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b0004a0",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002fd",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001bc4",
+      "target_kind": "method-def",
+      "target_name": "get_ShopAccountId",
+      "target_declaring_type": "UniChatAI.Models.ShopProduct"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001bc0",
+      "target_kind": "method-def",
+      "target_name": "get_ProductId",
+      "target_declaring_type": "UniChatAI.Models.ShopProduct"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000927",
+      "target_kind": "member-ref",
+      "target_name": "Invoke",
+      "target_declaring_type": "System.Func`3"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a0002fb",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002fc",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b0004a0",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002fd",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000926",
+      "target_kind": "member-ref",
+      "target_name": "Invoke",
+      "target_declaring_type": "System.Action`2"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a00032f",
+      "target_kind": "member-ref",
+      "target_name": "get_Message",
+      "target_declaring_type": "System.Exception"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000232",
+      "target_kind": "member-ref",
+      "target_name": "Concat",
+      "target_declaring_type": "System.String"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06005173",
+      "target_kind": "method-def",
+      "target_name": "Warning",
+      "target_declaring_type": "UniChatAI.Helpers.LogHelper"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a00032f",
+      "target_kind": "member-ref",
+      "target_name": "get_Message",
+      "target_declaring_type": "System.Exception"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00027c",
+      "target_kind": "member-ref",
+      "target_name": "Concat",
+      "target_declaring_type": "System.String"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000926",
+      "target_kind": "member-ref",
+      "target_name": "Invoke",
+      "target_declaring_type": "System.Action`2"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06005174",
+      "target_kind": "method-def",
+      "target_name": "Error",
+      "target_declaring_type": "UniChatAI.Helpers.LogHelper"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000926",
+      "target_kind": "member-ref",
+      "target_name": "Invoke",
+      "target_declaring_type": "System.Action`2"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002b5",
+      "target_kind": "member-ref",
+      "target_name": "SetException",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06000f32",
+      "caller": "<OpenProductStrategySafelyAsync>d__96.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002b6",
+      "target_kind": "member-ref",
+      "target_name": "SetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    }
+  ]
+}

@@ -83,6 +83,24 @@ class ShopAvatarDpiTests(unittest.TestCase):
         self.assertFalse(label.pixmap().isNull())
         self.assertEqual(label.accessibleName(), "店铺头像占位")
 
+    def test_identity_invalidation_clears_image_and_recovery_renders_new_image(self):
+        original = QPixmap(100, 100)
+        original.fill(QColor("red"))
+        replacement = QPixmap(100, 100)
+        replacement.fill(QColor("blue"))
+        label = _ShopAvatarLabel(QIcon(), "示例店", original)
+        with patch.object(label, "devicePixelRatioF", return_value=1.5), \
+                patch.object(label, "setPixmap", wraps=label.setPixmap) as set_pixmap:
+            label.set_avatar_source(None)
+            self.assertEqual(label.accessibleName(), "店铺头像占位")
+            placeholder = label.pixmap().toImage().pixelColor(33, 33)
+            self.assertNotEqual((placeholder.red(), placeholder.green(), placeholder.blue()), (255, 0, 0))
+            label.set_avatar_source(replacement)
+            self.assertEqual(label.accessibleName(), "店铺头像")
+            result = set_pixmap.call_args.args[0]
+            self.assertEqual((result.width(), result.height(), result.devicePixelRatioF()), (66, 66, 1.5))
+            self.assertGreater(result.toImage().pixelColor(33, 33).blue(), 200)
+
 
 if __name__ == "__main__":
     unittest.main()

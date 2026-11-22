@@ -33,6 +33,33 @@ class ShopManagerRowDensityTests(unittest.TestCase):
     def assert_read_only(self):
         return self.case.assert_read_only()
 
+    def test_filter_search_expands_to_use_wide_toolbar(self):
+        self.ui.resize(1350, 650)
+        self.ui.show()
+        self.app.processEvents()
+        toolbar = self.ui.filter_scroll
+        self.assertEqual(toolbar.horizontalScrollBar().maximum(), 0)
+        right = self.ui.reset_button.mapTo(toolbar.viewport(), QPoint(self.ui.reset_button.width(), 0)).x()
+        self.assertLessEqual(toolbar.viewport().width() - right, 4)
+        self.assert_read_only()
+
+    def test_long_local_id_keeps_status_and_copy_visible_in_wide_layout(self):
+        sid = self.a['session_id']
+        with patch('core.reception_shop_directory.ReceptionShopDirectory.synchronize',
+                   return_value={sid: 1234567890123456789}):
+            self.ui.refresh_sessions()
+        self.ui.resize(1000, 650); self.ui.show(); self.app.processEvents()
+        box = self.ui.table.cellWidget(self.row(sid), 1)
+        status = box.findChild(QLabel, 'wide-shop-reception-status')
+        copy = next(button for button in box.findChildren(QPushButton) if button.text() == '复制')
+        self.assertGreaterEqual(status.width(), status.fontMetrics().horizontalAdvance('接待：…'))
+        self.assertTrue(box.rect().contains(copy.geometry()))
+        from PyQt6.QtGui import QTextDocument
+        document = QTextDocument()
+        document.setHtml(status.toolTip())
+        self.assertTrue(document.toPlainText().startswith('接待：'))
+        self.assert_read_only()
+
     def test_wide_action_buttons_fit_large_fonts_and_can_be_reached(self):
         self.ui.show(); self.ui.activateWindow(); self.app.processEvents(); self.choose(self.a['session_id'])
         for width in (860, 1000, 1350):
@@ -138,11 +165,11 @@ class ShopManagerRowDensityTests(unittest.TestCase):
                 self.assertTrue(box.rect().contains(widget.rect().translated(widget.mapTo(box, QPoint()))))
                 self.assertGreaterEqual(widget.height(), widget.fontMetrics().height())
             self.assertEqual(self.ui._selected_sid(), sid)
-        self.assertEqual(self.ui.table.rowHeight(row), 76)
+        self.assertEqual(self.ui.table.rowHeight(row), 60)
         self.ui.resize(480, 650); self.app.processEvents()
         self.assertEqual(self.ui.table.rowHeight(row), 160)
         self.ui.resize(1350, 650); self.app.processEvents()
-        self.assertEqual(self.ui.table.rowHeight(row), 76)
+        self.assertEqual(self.ui.table.rowHeight(row), 60)
         self.assertEqual(self.ui._selected_sid(), sid)
         self.assert_read_only()
     def test_font_change_preserves_visible_anchor_and_selection(self):
@@ -165,7 +192,10 @@ class ShopManagerRowDensityTests(unittest.TestCase):
         self.ui.refresh_sessions(); self.ui.resize(1350, 650); self.ui.show();self.app.processEvents()
         self.choose(self.a['session_id']);row=self.row(self.a['session_id'])
         box=self.ui.table.cellWidget(row,1)
-        name=next(label for label in box.findChildren(QLabel) if label.text()==long_name)
+        name=box.findChild(QLabel, 'manager-shop-name')
+        self.assertIsNotNone(name)
+        self.assertEqual(name.accessibleName(), long_name)
+        self.assertTrue(name.text().endswith('…'))
         status=next(label for label in box.findChildren(QLabel) if label.objectName()=='wide-shop-reception-status')
         self.assertIn(long_name,name.toolTip())
         self.assertGreaterEqual(name.height(),name.fontMetrics().height())

@@ -92,6 +92,32 @@ class WorkspaceNarrowTests(heading_fixture.ReceptionWorkspaceHeadingTests):
             self.assertTrue(ui.workspace_header.rect().contains(rect), (width, rect))
             self.assertIs(ui.pages.currentWidget(), page)
 
+    def test_closing_jve_recovers_width_without_losing_draft(self):
+        ui = self.ui
+        ui.resize(880, 600)
+        ui.ai_button.setChecked(False)
+        QTest.qWait(35)
+        page = ui.pages.currentWidget()
+        store = ui.current_session_id
+        initial_width = page.width()
+        initial_zoom = ui.page_zoom.currentIndex()
+
+        ui.jve_shortcut.click()
+        QTest.qWait(35)
+        self.assertTrue(ui.ai_panel.isVisible())
+        self.assertLess(page.width(), initial_width)
+        ui.draft_text.setPlainText('unsent draft')
+        self.assertIn('JVE', ui.page_zoom.toolTip())
+
+        ui.jve_shortcut.click()
+        QTest.qWait(35)
+        self.assertTrue(ui.ai_panel.isHidden())
+        self.assertEqual(page.width(), initial_width)
+        self.assertIs(ui.pages.currentWidget(), page)
+        self.assertEqual(ui.current_session_id, store)
+        self.assertEqual(ui.page_zoom.currentIndex(), initial_zoom)
+        self.assertEqual(ui.draft_text.toPlainText(), 'unsent draft')
+
     def test_editor_focus_and_selection_survive_narrow_header_relayout(self):
         ui = self.ui
         ui.ai_panel.show()

@@ -186,7 +186,8 @@ class NativeShopActions:
         if host.fleet is not None and host.fleet.forget_session(sid) is not True:
             return False
         for mapping in (host.page_states, host.draft_states, host.auto_states, host.auto_outcomes,
-                        host.auto_candidates, host.account_states, host._identity_pending):
+                        host.auto_candidates, getattr(host, "_auto_candidate_bindings", {}),
+                        host.account_states, host._identity_pending):
             mapping.pop(sid, None)
         host._deleting_sessions.discard(sid)
         self._held.pop(sid, None)
@@ -233,6 +234,10 @@ class NativeShopActions:
         if result["deleted"] and result["status"] == "DELETED":
             self._delete_tokens.pop(sid, None)
             self._deadlines.pop(sid, None)
+            for name in ("auto_states", "auto_outcomes"):
+                cache = getattr(self.host, name, None)
+                if isinstance(cache, dict):
+                    cache.pop(sid, None)
             self.host.status.setText("店铺已删除，可点击 + 重新添加")
         elif getattr(self, "_forget_states", {}).get(sid) == "UNKNOWN":
             self._delete_tokens.pop(sid, None)

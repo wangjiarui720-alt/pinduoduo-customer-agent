@@ -51,7 +51,7 @@ class DouyinImageRetryTests(unittest.TestCase):
     def fail(self):
         NativeReceptionUI._on_avatar_loaded(self.host, KEY)
 
-    def test_one_retry_only_after_thirty_seconds(self):
+    def test_repeated_failures_back_off_after_thirty_seconds(self):
         self.render(); self.fail()
         self.assertEqual(self.timer_callbacks[0][0], 30_000)
         self.assertEqual(self.threads.call_count, 1)
@@ -67,7 +67,11 @@ class DouyinImageRetryTests(unittest.TestCase):
         self.fail(); self.now += 60
         self.render(); self.render()
         self.assertEqual(self.threads.call_count, 2)
-        self.assertEqual(len(self.timer_callbacks), 2)
+        self.assertEqual(self.timer_callbacks[2][0], 120_000)
+        self.now += 60
+        self.timer_callbacks[2][1]()
+        self.render()
+        self.assertEqual(self.threads.call_count, 3)
 
     def test_retry_requires_current_verified_card(self):
         self.render(); self.fail(); self.now += 30
@@ -84,6 +88,18 @@ class DouyinImageRetryTests(unittest.TestCase):
         self.render(); self.fail(); self.now += 30
         NativeReceptionUI._avatar_pixmap_for(self.host, URL, douyin=True, session=None)
         self.assertEqual(self.threads.call_count, 1)
+
+    def test_worker_start_failure_does_not_leave_download_stuck(self):
+        self.threads.return_value.start.side_effect = RuntimeError('no worker')
+        self.render()
+        self.assertNotIn(KEY, self.host._avatar_fetching)
+        self.assertIn(KEY, self.host._avatar_failed)
+        self.assertEqual(self.timer_callbacks[0][0], 30_000)
+        self.now += 30
+        self.render()
+        self.assertEqual(self.threads.call_count, 2)
+        self.assertNotIn(KEY, self.host._avatar_fetching)
+        self.assertEqual(self.timer_callbacks[1][0], 120_000)
 
     def test_successful_decode_clears_retry_and_failed_state(self):
         self.render(); self.fail(); self.now += 30; self.render()

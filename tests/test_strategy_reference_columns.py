@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtWidgets import QApplication, QPushButton
+from PyQt6.QtWidgets import QApplication, QPushButton, QLabel
 from PyQt6.QtGui import QTextDocument
 from ui.reception_strategy_overview import ReceptionStrategyOverview
 
@@ -27,6 +27,31 @@ class StrategyReferenceColumnTests(unittest.TestCase):
         self.view.show()
         self.addCleanup(self.view.close)
         self.app.processEvents()
+
+    def test_reference_name_header_survives_compact_layout_and_retains_scope(self):
+        rows = [fake_rule('first', '第一条回复'), fake_rule('second', '第二条回复')]
+        rows[1]['shop_id'] = 'synthetic-shop'
+        self.view.set_rules(rows)
+        table = self.view.table
+        for width in (1100, 500, 1100):
+            self.view.resize(width, 320)
+            self.app.processEvents()
+            self.assertEqual(table.horizontalHeaderItem(0).text(), '策略名称')
+            self.assertEqual([table.horizontalHeaderItem(i).text() for i in range(1, 5)],
+                             ['启用', '匹配条件', '回复内容', '操作'])
+            self.assertEqual(table.item(1, 0).data(Qt.ItemDataRole.UserRole), 'second')
+            document = QTextDocument()
+            document.setHtml(table.item(1, 0).toolTip())
+            self.assertIn('synthetic-shop', document.toPlainText())
+            self.assertIn('douyin', document.toPlainText())
+            self.assertEqual(table.item(1, 3).data(Qt.ItemDataRole.UserRole), '第二条回复')
+            if width == 500:
+                self.assertTrue(table.compact)
+                self.assertTrue(table.isColumnHidden(2))
+                self.assertTrue(table.isColumnHidden(3))
+                cell = table.cellWidget(1, 0)
+                self.assertIsNotNone(cell.findChild(QLabel, 'strategy-compact-condition'))
+                self.assertIsNotNone(cell.findChild(QLabel, 'strategy-compact-reply'))
 
     def test_wide_layout_prioritizes_reply_without_changing_rule_identity(self):
         self.view.resize(1100, 320)

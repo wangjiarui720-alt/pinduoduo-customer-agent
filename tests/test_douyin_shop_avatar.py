@@ -56,6 +56,23 @@ class DouyinShopAvatarTests(unittest.TestCase):
         self.f.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED', logo_url='https://ecombdimg.com/img')
         self.assertEqual(self.results, [])
 
+    def test_transient_identity_cancel_discards_late_result_and_retries_once(self):
+        self.begin()
+        self.controller.cancel(self.f.sid, transient=True)
+        self.f.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED',
+                          logo_url='https://ecombdimg.com/old.png')
+        self.assertEqual(self.results, [])
+        self.f.f.now[0] += 29.9
+        self.assertFalse(self.controller.probe(self.f.sid, self.f.browser))
+        self.f.f.now[0] += .1
+        self.begin()
+        self.f.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED',
+                          logo_url='https://ecombdimg.com/new.png')
+        self.assertEqual(self.results, [(self.f.sid, 'shop-A', 'operator-A', 4,
+                                        'https://ecombdimg.com/new.png')])
+        self.f.f.now[0] += 60
+        self.assertFalse(self.controller.probe(self.f.sid, self.f.browser))
+
     def test_url_validation(self):
         for url in ('https://ecombdimg.com/a', 'https://a.b.ecombdimg.com:443/a?x=1'):
             self.assertTrue(valid_douyin_logo_url(url))

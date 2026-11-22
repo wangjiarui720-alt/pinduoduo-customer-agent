@@ -12,7 +12,7 @@ from threading import Lock
 
 from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont
-from PyQt6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QTableView, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QTableView, QVBoxLayout, QWidget
 from qfluentwidgets import ComboBox, LineEdit, PushButton
 
 from utils.logger_loguru import logger
@@ -84,10 +84,10 @@ class LogUI(QFrame):
         self._sink_id = None
         self._setup_ui()
         self._sink_id = logger.add(self._sink, level="DEBUG", catch=True)
+        self.destroyed.connect(lambda: self._detach_sink())
         self._flush_timer = QTimer(self)
         self._flush_timer.setInterval(250)
         self._flush_timer.timeout.connect(self._flush)
-        self._flush_timer.start()
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
         self._filter_timer.setInterval(250)
@@ -126,6 +126,7 @@ class LogUI(QFrame):
         self.pause_btn = PushButton("暂停", self)
         self.clear_btn = PushButton("清空", self)
         self.export_btn = PushButton("导出", self)
+        self.export_btn.setToolTip("导出当前列表中的日志记录。")
         for button in (self.pause_btn, self.clear_btn, self.export_btn):
             button.setFixedWidth(64)
         heading.addWidget(title)
@@ -236,11 +237,25 @@ class LogUI(QFrame):
         filtered = [item for item in self._logs
                     if (level == "全部" or item.level == level)
                     and (not search or search in f"{item.source} {item.message}".casefold())]
-        self.model.replace(filtered[-self.MAX_VISIBLE:])
+        visible = filtered[-self.MAX_VISIBLE:]
+        scroll = self.table.verticalScrollBar()
+        old_position = scroll.value()
+        following_tail = old_position >= scroll.maximum() and not search
+        selected_rows = self.table.selectionModel().selectedRows()
+        selected = (self.model.items[selected_rows[0].row()]
+                    if len(selected_rows) == 1 and 0 <= selected_rows[0].row() < len(self.model.items)
+                    else None)
+        self.model.replace(visible)
+        if selected is not None:
+            row = next((i for i, item in enumerate(visible) if item is selected), None)
+            if row is not None:
+                self.table.selectRow(row)
         self.count_label.setText(f"{len(filtered)} 条 · 最多保留 {self.MAX_LOGS} 条")
         self._dirty = False
-        if filtered and not search:
+        if filtered and following_tail:
             self.table.scrollToBottom()
+        else:
+            scroll.setValue(old_position)
 
     def _toggle_pause(self):
         self._paused = not self._paused
@@ -258,22 +273,40 @@ class LogUI(QFrame):
         self._dirty = False
 
     def _export(self):
+        records = tuple(self.model.items)
         path, _ = QFileDialog.getSaveFileName(self, "导出运行日志", "runtime_logs.csv", "CSV 文件 (*.csv)")
         if not path:
             return
-        with Path(path).open("w", encoding="utf-8-sig", newline="") as handle:
-            writer = csv.writer(handle)
-            writer.writerow(RuntimeLogModel.HEADERS)
-            writer.writerows((item.time, item.level, item.source, item.message) for item in self.model.items)
+        try:
+            with Path(path).open("w", encoding="utf-8-sig", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(RuntimeLogModel.HEADERS)
+                writer.writerows((item.time, item.level, item.source, item.message) for item in records)
+        except (OSError, UnicodeError):
+            QMessageBox.warning(self, "导出失败", "无法写入日志文件，请检查路径和权限后重试。")
 
     def showEvent(self, event):
         super().showEvent(event)
+        # closeEvent detaches the sink; reopening this same panel must resume
+        # receiving logs rather than showing a permanently stale table.
+        if self._sink_id is None:
+            self._sink_id = logger.add(self._sink, level="DEBUG", catch=True)
+        if not self._flush_timer.isActive():
+            self._flush_timer.start()
+        self._flush()
         if self._dirty:
             self._render()
 
+    def hideEvent(self, event):
+        self._flush_timer.stop()
+        super().hideEvent(event)
+
     def closeEvent(self, event):
         self._flush_timer.stop()
+        self._detach_sink()
+        super().closeEvent(event)
+
+    def _detach_sink(self):
         if self._sink_id is not None:
             logger.remove(self._sink_id)
             self._sink_id = None
-        super().closeEvent(event)

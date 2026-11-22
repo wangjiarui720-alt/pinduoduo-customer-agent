@@ -1,0 +1,687 @@
+{
+  "evidence_id": "ev_9dccf86a2e1f1dde6288ed9f7bd07282f29c1ecad4ac78533c9c693cc7b4093d",
+  "sha256": "02f7a1c7c2c6a41698cbf8a4e3581bb21467f17ba4ad84b73f247a6eb4d4e741",
+  "metadata_status": "partial",
+  "types": [
+    {
+      "token": "0x02000300",
+      "row_offset": 3827710,
+      "namespace": "",
+      "name": "<DeleteSelectedShops>d__69",
+      "full_name": "<DeleteSelectedShops>d__69",
+      "name_sha256": "bfa9093aaaa29bee83673b86e0b572bce06a549a1a57205e7210b4b7471d05ff",
+      "flags": 1048835,
+      "extends_token": "0x0100001a",
+      "enclosing_type_token": "0x020002f2",
+      "field_list": {
+        "first_row": 5436,
+        "last_row": 5443,
+        "count": 8
+      },
+      "method_list": {
+        "first_row": 5210,
+        "last_row": 5211,
+        "count": 2
+      }
+    }
+  ],
+  "call_edges": [
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x4650e297",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060013f2",
+      "target_kind": "method-def",
+      "target_name": "get_FilteredShops",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopManageViewModel"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "ldftn",
+      "target_token": "0x0600143a",
+      "target_kind": "method-def",
+      "target_name": "dBqVui2Q4rI",
+      "target_declaring_type": "<>c"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "newobj",
+      "target_token": "0x0a000acb",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Func`2"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b0005ee",
+      "target_kind": "method-spec",
+      "target_name": "Where",
+      "target_declaring_type": "System.Linq.Enumerable"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b0005ef",
+      "target_kind": "method-spec",
+      "target_name": "ToList",
+      "target_declaring_type": "System.Linq.Enumerable"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000ae1",
+      "target_kind": "member-ref",
+      "target_name": "get_Count",
+      "target_declaring_type": "System.Collections.Generic.List`1"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06002cee",
+      "target_kind": "method-def",
+      "target_name": "ShowToast",
+      "target_declaring_type": "UniChatAI.Services.DialogService"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "newobj",
+      "target_token": "0x0a000233",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000234",
+      "target_kind": "member-ref",
+      "target_name": "AppendLiteral",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000ae1",
+      "target_kind": "member-ref",
+      "target_name": "get_Count",
+      "target_declaring_type": "System.Collections.Generic.List`1"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000084",
+      "target_kind": "method-spec",
+      "target_name": "AppendFormatted",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000234",
+      "target_kind": "member-ref",
+      "target_name": "AppendLiteral",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000237",
+      "target_kind": "member-ref",
+      "target_name": "ToStringAndClear",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06002cf7",
+      "target_kind": "method-def",
+      "target_name": "ShowDualConfirm",
+      "target_declaring_type": "UniChatAI.Services.DialogService"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000ad1",
+      "target_kind": "member-ref",
+      "target_name": "GetEnumerator",
+      "target_declaring_type": "System.Collections.Generic.List`1"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000ad2",
+      "target_kind": "member-ref",
+      "target_name": "get_Current",
+      "target_declaring_type": "Enumerator"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060013e1",
+      "target_kind": "method-def",
+      "target_name": "get_Shop",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopRowItem"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001b2c",
+      "target_kind": "method-def",
+      "target_name": "get_Id",
+      "target_declaring_type": "UniChatAI.Models.ShopAccount"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06002875",
+      "target_kind": "method-def",
+      "target_name": "DeleteShopAsync",
+      "target_declaring_type": "UniChatAI.Services.DatabaseService"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a0002fb",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002fc",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b0005f4",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002fd",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060013e1",
+      "target_kind": "method-def",
+      "target_name": "get_Shop",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopRowItem"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001b2c",
+      "target_kind": "method-def",
+      "target_name": "get_Id",
+      "target_declaring_type": "UniChatAI.Models.ShopAccount"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000637",
+      "target_kind": "member-ref",
+      "target_name": "Invoke",
+      "target_declaring_type": "System.Action`1"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "newobj",
+      "target_token": "0x0a000233",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000234",
+      "target_kind": "member-ref",
+      "target_name": "AppendLiteral",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060013e1",
+      "target_kind": "method-def",
+      "target_name": "get_Shop",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopRowItem"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001b2c",
+      "target_kind": "method-def",
+      "target_name": "get_Id",
+      "target_declaring_type": "UniChatAI.Models.ShopAccount"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000084",
+      "target_kind": "method-spec",
+      "target_name": "AppendFormatted",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000234",
+      "target_kind": "member-ref",
+      "target_name": "AppendLiteral",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000237",
+      "target_kind": "member-ref",
+      "target_name": "ToStringAndClear",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06005174",
+      "target_kind": "method-def",
+      "target_name": "Error",
+      "target_declaring_type": "UniChatAI.Helpers.LogHelper"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000ad4",
+      "target_kind": "member-ref",
+      "target_name": "MoveNext",
+      "target_declaring_type": "Enumerator"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000219",
+      "target_kind": "member-ref",
+      "target_name": "Dispose",
+      "target_declaring_type": "System.IDisposable"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06001406",
+      "target_kind": "method-def",
+      "target_name": "fDTNeu6tJL",
+      "target_declaring_type": "UniChatAI.ViewModels.ShopManageViewModel"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a0002fb",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002fc",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b0005f4",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002fd",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000ae1",
+      "target_kind": "member-ref",
+      "target_name": "get_Count",
+      "target_declaring_type": "System.Collections.Generic.List`1"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "newobj",
+      "target_token": "0x0a000233",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000234",
+      "target_kind": "member-ref",
+      "target_name": "AppendLiteral",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000084",
+      "target_kind": "method-spec",
+      "target_name": "AppendFormatted",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000234",
+      "target_kind": "member-ref",
+      "target_name": "AppendLiteral",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000ae1",
+      "target_kind": "member-ref",
+      "target_name": "get_Count",
+      "target_declaring_type": "System.Collections.Generic.List`1"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000084",
+      "target_kind": "method-spec",
+      "target_name": "AppendFormatted",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000234",
+      "target_kind": "member-ref",
+      "target_name": "AppendLiteral",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000237",
+      "target_kind": "member-ref",
+      "target_name": "ToStringAndClear",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "newobj",
+      "target_token": "0x0a000233",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000234",
+      "target_kind": "member-ref",
+      "target_name": "AppendLiteral",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000084",
+      "target_kind": "method-spec",
+      "target_name": "AppendFormatted",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060052fa",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000234",
+      "target_kind": "member-ref",
+      "target_name": "AppendLiteral",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000237",
+      "target_kind": "member-ref",
+      "target_name": "ToStringAndClear",
+      "target_declaring_type": "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000ae1",
+      "target_kind": "member-ref",
+      "target_name": "get_Count",
+      "target_declaring_type": "System.Collections.Generic.List`1"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06002cee",
+      "target_kind": "method-def",
+      "target_name": "ShowToast",
+      "target_declaring_type": "UniChatAI.Services.DialogService"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002b5",
+      "target_kind": "member-ref",
+      "target_name": "SetException",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x0600145a",
+      "caller": "<DeleteSelectedShops>d__69.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002b6",
+      "target_kind": "member-ref",
+      "target_name": "SetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    }
+  ]
+}

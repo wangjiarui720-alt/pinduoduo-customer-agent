@@ -10,7 +10,7 @@ from core.reception_auto_reply import _message_key
 from tests import test_native_auto_reply as native_fixture
 from tests import test_reception_receive_status_ui as ui_fixture
 
-DUPLICATE_TEXT = '此消息已有处理记录，本轮未重复发送；请核对会话回复状态'
+DUPLICATE_TEXT = '本轮未取得此消息的处理权，未发起发送。请在平台会话中核对是否已有回复。'
 IDLE_TEXT = '仅观察本店页面当前打开的会话；没有可处理的新消息'
 
 

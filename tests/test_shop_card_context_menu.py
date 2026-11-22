@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtGui import QContextMenuEvent
+from PyQt6.QtCore import QBuffer, QIODevice, QPoint, Qt
+from PyQt6.QtGui import QColor, QContextMenuEvent, QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel
 
@@ -68,19 +68,66 @@ class ShopCardContextMenuTests(unittest.TestCase):
     def trigger(menu, key):
         next(a for a in menu.actions() if a.objectName() == "shopCardMenu_" + key).trigger()
 
+    def test_loaded_avatars_update_cards_without_replacing_open_menu(self):
+        pdd_id, douyin_id = self.a["session_id"], self.b["session_id"]
+        urls = {
+            pdd_id: "https://img.pddpic.com/synthetic.png",
+            douyin_id: "https://img.ecombdimg.com/synthetic.png",
+        }
+        # Simulate the verified, store-scoped loader with in-flight downloads.
+        with patch.object(self.ui, "_avatar_url_for", side_effect=lambda row: urls[row["session_id"]]), \
+                patch.object(self.ui, "_pdd_avatar_binding", return_value=("pdd-binding",)), \
+                patch.object(self.ui, "_douyin_avatar_binding", return_value=("douyin-binding",)), \
+                patch.object(self.ui, "_avatar_refresh_context_current", return_value=True), \
+                patch("threading.Thread"):
+            self.ui._shop_list_signature = None
+            self.ui.refresh_sessions()
+            cards = {sid: self.card(sid)[1] for sid in urls}
+            labels = {sid: card.findChild(QLabel, "shop-card-avatar") for sid, card in cards.items()}
+            self.assertTrue(all(label.accessibleName() == "店铺头像占位" for label in labels.values()))
+            menu = self.menu(douyin_id)
+            generation = self.ui._shop_card_generation
+            page = self.ui.pages.currentWidget()
+            for sid, color in ((pdd_id, "red"), (douyin_id, "blue")):
+                image = QPixmap(32, 32)
+                image.fill(QColor(color))
+                buffer = QBuffer()
+                self.assertTrue(buffer.open(QIODevice.OpenModeFlag.WriteOnly))
+                self.assertTrue(image.save(buffer, "PNG"))
+                token = self.ui._manager_avatar_pending[sid][0]
+                self.ui._on_manager_avatar_loaded((sid, token, bytes(buffer.data())))
+            self.ui._refresh_timer.stop()
+            self.ui._flush_scheduled_refresh()
+
+            self.assertIs(self.ui._shop_card_menu, menu)
+            self.assertEqual(self.ui._shop_card_generation, generation)
+            self.assertIs(self.ui.pages.currentWidget(), page)
+            self.assertEqual(self.ui.draft_text.toPlainText(), "原店草稿")
+            for sid, color in ((pdd_id, "red"), (douyin_id, "blue")):
+                self.assertIs(self.card(sid)[1], cards[sid])
+                self.assertEqual(labels[sid].accessibleName(), "店铺头像")
+                rendered = labels[sid].pixmap().toImage()
+                self.assertEqual(rendered.pixelColor(rendered.width() // 2, rendered.height() // 2), QColor(color))
+            self.trigger(menu, "shop_manager")
+            self.assertEqual(self.routes, ["shop_manager"])
+            self.assertEqual(self.ui.management_session_id, douyin_id)
+
     def test_reference_glyphs_keep_action_order_and_noncurrent_guards(self):
         menu = self.menu(self.b["session_id"])
         actions = menu.actions()
         self.assertEqual([a.objectName() for a in actions if not a.isSeparator()], [
-            "shopCardMenu_shop_manager", "shopCardMenu_shop_setup",
-            "shopCardMenu_shop_settings", "shopCardMenu_shop_strategy",
-            "shopCardMenu_shop_fallback",
-            "shopCardMenu_reload", "shopCardMenu_login",
+            "shopCardMenu_shop_setup", "shopCardMenu_shop_settings", "shopCardMenu_reload",
+            "shopCardMenu_shop_manager", "shopCardMenu_shop_strategy", "shopCardMenu_shop_fallback",
+            "shopCardMenu_login", "shopCardMenu_delete",
         ])
-        self.assertEqual([i for i, a in enumerate(actions) if a.isSeparator()], [5, 7])
+        self.assertEqual([i for i, a in enumerate(actions) if a.isSeparator()], [2, 7])
+        self.assertEqual([a.text() for a in actions if a.objectName() in {
+            'shopCardMenu_shop_setup', 'shopCardMenu_shop_settings', 'shopCardMenu_shop_strategy'
+        }], ['基础设置', 'AI设置', '回复策略'])
         self.assertTrue(all(not a.icon().isNull() for a in actions if not a.isSeparator()))
         self.assertFalse(next(a for a in actions if a.objectName() == "shopCardMenu_reload").isEnabled())
         self.assertFalse(next(a for a in actions if a.objectName() == "shopCardMenu_login").isEnabled())
+        self.assertFalse(next(a for a in actions if a.objectName() == "shopCardMenu_delete").isEnabled())
         self.trigger(menu, "shop_manager")
         self.assertEqual(self.routes, ["shop_manager"])
         self.assertEqual(self.ui.management_session_id, self.b["session_id"])
@@ -118,6 +165,14 @@ class ShopCardContextMenuTests(unittest.TestCase):
         self.registry.bind_verified_identity(self.b["session_id"], {
             "success": True, "platform": "douyin", "shop_id": "test-shop", "user_id": "test-user"})
         self.trigger(menu, "shop_settings")
+        self.assertEqual(self.routes, [])
+        item, card = self.card(self.b["session_id"])
+        self.ui._show_shop_card_menu(self.b["session_id"], item, card, QPoint(10, 10))
+        self.assertIsNone(self.ui._shop_card_menu)
+        self.assertTrue(self.ui._shop_menu_notice.isVisible())
+        self.assertEqual(self.routes, [])
+        self.ui._shop_menu_notice_retry.click()
+        self.assertIn('已请求刷新', self.ui._shop_menu_notice_label.text())
         self.assertEqual(self.routes, [])
         menu = self.menu(self.b["session_id"])
         with patch.object(self.registry, "get", return_value=None):

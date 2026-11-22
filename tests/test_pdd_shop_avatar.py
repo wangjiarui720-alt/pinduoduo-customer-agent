@@ -345,6 +345,57 @@ class PddAvatarTests(unittest.TestCase):
         self.assertEqual(self.host._shop_logos['shop-a'], 'https://a.pddpic.com/original.png')
         self.assertIn('pdd:https://a.pddpic.com/original.png', self.host._avatar_failed)
 
+    def test_login_completion_status_requires_matching_verified_identity(self):
+        self.host._disposed, self.host._deleting_sessions = False, set()
+        self.host.browsers = {}
+        self.host.registry = SimpleNamespace(get=Mock(return_value=self.session))
+        self.host._avatar_failed = set()
+        self.host.current_session_id = 's1'
+        self.host.status = SimpleNamespace(setText=Mock())
+        self.host.refresh_sessions = Mock()
+        self.host._restore_auto_controls = Mock()
+        good = dict(self.session, success=True)
+        for result in (None, dict(good, success=False), dict(good, identity_verified=False), dict(good, platform='douyin'),
+                       dict(good, session_id='other'), dict(good, shop_id='other'),
+                       dict(good, user_id='other')):
+            with self.subTest(result=result):
+                NativeReceptionUI._shop_login_completed(self.host, 's1', result)
+                text = self.host.status.setText.call_args.args[0]
+                self.assertIn('待确认', text)
+                self.assertNotIn('已核验', text)
+        NativeReceptionUI._shop_login_completed(self.host, 's1', good)
+        self.assertIn('账号已核验', self.host.status.setText.call_args.args[0])
+
+    def test_login_completion_rechecks_identity_after_avatar_lookup(self):
+        self.host._disposed, self.host._deleting_sessions = False, set()
+        self.host.browsers = {}
+        self.host.registry = SimpleNamespace(get=Mock(return_value=self.session))
+        self.host._avatar_failed = set()
+        self.host.current_session_id = 's1'
+        self.host.status = SimpleNamespace(setText=Mock())
+        self.host.refresh_sessions = Mock()
+        self.host._restore_auto_controls = Mock()
+        def change(_session):
+            self.host.account_states['s1'] = 'unverified'
+            return ''
+        with patch.object(self.host, '_avatar_url_for', side_effect=change):
+            NativeReceptionUI._shop_login_completed(self.host, 's1', dict(self.session, success=True))
+        self.assertIn('待确认', self.host.status.setText.call_args.args[0])
+        self.assertNotIn('已核验', self.host.status.setText.call_args.args[0])
+
+    def test_login_completion_rechecks_registry_binding_after_lookup(self):
+        self.host._disposed, self.host._deleting_sessions = False, set()
+        self.host.browsers = {}
+        self.host.registry = SimpleNamespace(get=Mock(side_effect=[self.session, dict(self.session, user_id='new-user')]))
+        self.host._avatar_failed = set()
+        self.host.current_session_id = 's1'
+        self.host.status = SimpleNamespace(setText=Mock())
+        self.host.refresh_sessions = Mock()
+        self.host._restore_auto_controls = Mock()
+        with patch.object(self.host, '_avatar_url_for', return_value=''):
+            NativeReceptionUI._shop_login_completed(self.host, 's1', dict(self.session, success=True))
+        self.assertIn('待确认', self.host.status.setText.call_args.args[0])
+
 
 if __name__ == '__main__':
     unittest.main()

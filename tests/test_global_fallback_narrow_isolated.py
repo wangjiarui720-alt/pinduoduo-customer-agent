@@ -1,0 +1,211 @@
+"""Global fallback settings layout regression, in a disposable Qt child process."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+_RUNNER = r'''
+
+import asyncio, copy, importlib.util, json, os, pathlib, platform, socket, sqlite3, subprocess, sys, tempfile, threading, types, unittest
+from unittest.mock import patch
+ROOT=pathlib.Path(os.environ.get('CODEX_PROJECT_ROOT', r'F:\文档\ChatGPT\多多智能客服\pinduoduo-customer-agent'))
+CANDIDATE=pathlib.Path(os.environ.get('CODEX_SETTINGS_CANDIDATE', r'C:\Users\Administrator\AppData\Local\Temp\codex-settings-review-candidate.py'))
+tmp=tempfile.TemporaryDirectory(prefix='codex-settings-independent-')
+os.environ['QT_QPA_PLATFORM']='offscreen'
+for name in ('USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP'):os.environ[name]=tmp.name
+platform.release=lambda:'10'
+def block(*a,**k):raise AssertionError('network/database/process blocked by test')
+socket.socket.connect=block;socket.socket.connect_ex=block;socket.create_connection=block;socket.getaddrinfo=block;sqlite3.connect=block
+subprocess.Popen=block
+from PyQt6.QtWidgets import QApplication,QWidget
+from PyQt6.QtGui import QFont
+from PyQt6.QtCore import QCoreApplication,QEvent,QPoint
+from PyQt6.QtNetwork import QNetworkAccessManager
+QNetworkAccessManager.get=block;QNetworkAccessManager.post=block;QNetworkAccessManager.put=block;QNetworkAccessManager.deleteResource=block;QNetworkAccessManager.head=block;QNetworkAccessManager.sendCustomRequest=block
+app=QApplication.instance() or QApplication([])
+sys.path.insert(0,str(ROOT))
+dark=types.ModuleType('darkdetect');dark.theme=lambda:'Light';sys.modules['darkdetect']=dark
+core=types.ModuleType('core');core.__path__=[str(ROOT/'core')];sys.modules['core']=core
+quota=types.ModuleType('core.quota_client');quota.quota_client=lambda:None;sys.modules['core.quota_client']=quota
+utils=types.ModuleType('utils');utils.__path__=[];sys.modules['utils']=utils
+logmod=types.ModuleType('utils.logger_loguru');logmod.get_logger=lambda *_:types.SimpleNamespace(info=lambda *a:None,error=lambda *a:None);sys.modules['utils.logger_loguru']=logmod
+runtime=types.ModuleType('utils.runtime_path');runtime.get_resource_path=lambda *a:pathlib.Path(tmp.name).joinpath(*a);sys.modules['utils.runtime_path']=runtime
+cfg=types.ModuleType('config');cfg.config_base={};sys.modules['config']=cfg
+class FakeConfig:
+ def __init__(self,data):
+  self._lock=threading.RLock();self.data=copy.deepcopy(data);self.saved=None;self.fail_get=None;self.fail_save=False
+  self.config_path=pathlib.Path(tmp.name)/('fake-config-'+str(id(self))+'.json');self.sync()
+ @property
+ def _config(self):return self.data
+ def sync(self):self.config_path.write_text(json.dumps(self.data,ensure_ascii=False),encoding='utf8')
+ def get(self,key,default=None):
+  if key==self.fail_get:raise IOError('fake read failure')
+  val=self.data
+  for part in key.split('.'):
+   if not isinstance(val,dict) or part not in val:return default
+   val=val[part]
+  return val
+ def update(self,data,save=False):
+  if self.fail_save:raise IOError('fake write failure')
+  def merge(old,new):
+   result=old.copy()
+   for k,v in new.items():result[k]=merge(result[k],v) if k in result and isinstance(result[k],dict) and isinstance(v,dict) else v
+   return result
+  self.saved=merge(self.data,data)
+  self.data=copy.deepcopy(self.saved);self.sync()
+  return self.saved
+cfg.config=FakeConfig({})
+config_raw=(ROOT/'config.py').read_text(encoding='utf8').partition('\nconfig = Config()\n')[0]
+config_ns={'__name__':'fake_config_class_only'};exec(compile(config_raw,'fake_config.py','exec'),config_ns)
+cfg.ConfigModel=config_ns['ConfigModel']
+import ui.onedesk_settings_cards as cards
+cards._fleet_store_states=lambda:[]
+for name in ('QuotaPurchaseCard','MyOrdersCard'):setattr(cards,name,QWidget)
+mem=types.ModuleType('ui.membership_panel');mem.MembershipAccountCard=QWidget;sys.modules['ui.membership_panel']=mem
+profile=types.ModuleType('ui.setting_profile_cards');profile.PasswordChangeCard=QWidget;profile.UserProfileCard=QWidget;sys.modules['ui.setting_profile_cards']=profile
+s=importlib.util.spec_from_file_location('setting_under_test',CANDIDATE);u=importlib.util.module_from_spec(s);s.loader.exec_module(u)
+u.ScenePromptConfigCard.loadPrompts=lambda self:None
+u.ScenePromptConfigCard.validatePrompts=lambda self:True
+u.ScenePromptConfigCard.savePrompts=lambda self:None
+u.InfoBar.success=lambda **k:None
+u.QMessageBox.warning=lambda *a,**k:None;u.QMessageBox.critical=lambda *a,**k:None
+BASE={'llm':{'api_key':'fake','model_name':'fake'},'shipping_policy':{'origin':'fake','dispatch_hours':48,'presale_rule':'fake','carrier':'fake'},
+'cross_shop_notice':{'mode':'realtime'},'auto_reply_marker':{'enabled':True,'text':'AI'},'reply_time':{'normal':1,'first':1},'human_coop':{'enabled':False,'wait':66},'keyword_handoff':{'keywords':['alpha','beta']},'handoff_notify':{'voice_enabled':True,'order_note_enabled':True},'global_fallback':{'enabled':True,'start':'01:00:00','end':'22:00:00','delay':60,'ai_fallback':False,'content':'FAKE'}}
+KEYS=('cross_shop_notice','auto_reply_marker','reply_time','human_coop','keyword_handoff','handoff_notify','global_fallback')
+
+from PyQt6.QtGui import QFontDatabase
+from PyQt6.QtWidgets import QLabel,QVBoxLayout,QPushButton
+from ui.theme import apply_theme
+font_id=QFontDatabase.addApplicationFont('C:/Windows/Fonts/msyh.ttc')
+if font_id >= 0: app.setFont(QFont('Microsoft YaHei UI',10))
+BASE['keyword_handoff']={'keywords':['人工','转人工','客服','投诉','差评','举报','平台介入']}
+BASE['business_hours']={'start':'09:00','enforce':True}
+BASE['prompt']={'instructions':['假数据：请以实际商品信息为准']}
+BASE['shipping_policy']={'origin':'示例地','dispatch_hours':48,'presale_rule':'示例规则','carrier':'示例快递'}
+u.config=FakeConfig(BASE)
+shell=QWidget();shell.setObjectName('fakeShell');apply_theme(shell);shell.setAttribute(u.Qt.WidgetAttribute.WA_StyledBackground,True);shell.setStyleSheet(shell.styleSheet()+'\nQWidget#fakeShell { background: #F3F7FC; }');shell_layout=QVBoxLayout(shell);shell_layout.setContentsMargins(0,0,0,0)
+ui=u.SettingUI(shell);shell_layout.addWidget(ui);shell.resize(int(os.environ['PREVIEW_W']),int(os.environ['PREVIEW_H']));ui.cache_manage_card._dir_value.setText('C:/示例/运行数据');shell.show();app.processEvents()
+assert ui._settings_load_ok
+def settle():
+ for _ in range(5):app.processEvents()
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QLineEdit,QAbstractButton,QLabel,QComboBox,QTextEdit
+from PyQt6.QtTest import QTest
+
+ui.show_settings_section(5);settle();scroll=ui._settings_scroll
+scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);settle()
+cards=ui._section_pages[5][3];assert len(cards)==2
+
+def assert_card_geometry():
+ assert scroll.horizontalScrollBar().maximum()==0,(scroll.viewport().width(),scroll.widget().width(),scroll.horizontalScrollBar().maximum())
+ for card in cards:
+  scroll.ensureWidgetVisible(card,0,0);settle()
+  for child in card.findChildren(QWidget):
+   if child.isVisible() and isinstance(child,(QLabel,QLineEdit,QAbstractButton,QComboBox,QTextEdit)):
+    p=child.mapTo(scroll.viewport(),QPoint(0,0))
+    assert p.x()>=-1,(type(card).__name__,type(child).__name__,p.x())
+    assert p.x()+child.width()<=scroll.viewport().width()+1,(type(card).__name__,type(child).__name__,p.x(),child.width(),scroll.viewport().width())
+    if isinstance(child,QLabel) and child.wordWrap() and child.heightForWidth(child.width())>0:
+     assert child.height()+1>=child.heightForWidth(child.width()),(type(card).__name__,child.text())
+
+fallback=ui.global_fallback_card;llm=ui.llm_fallback_config_card
+# Reference layout: the enable strip is pale and both switches follow their
+# labels. Scope warnings remain visible and no configuration is saved here.
+from PyQt6.QtCore import QRect
+panel=fallback.findChild(QWidget,'globalFallbackEnablePanel')
+assert panel is not None
+assert 'background-color: #FFFFFF' in scroll.widget().styleSheet()
+assert 'background-color: transparent' in ui._page_scrolls[3].widget().styleSheet()
+before_config=u.config.config_path.read_bytes()
+for width in (300,1200):
+ shell.resize(width,700);settle();scroll.ensureWidgetVisible(panel);settle()
+ label=next(x for x in panel.findChildren(QLabel) if x.text()=='启用全局兜底回复')
+ title_rect=QRect(label.mapTo(fallback,QPoint()),label.size())
+ switch_rect=QRect(fallback.enable_switch.mapTo(fallback,QPoint()),fallback.enable_switch.size())
+ ai_label=next(x for x in fallback.findChildren(QLabel) if x.text()=='是否开启 AI 兜底回复')
+ ai_rect=QRect(ai_label.mapTo(fallback,QPoint()),ai_label.size())
+ ai_switch_rect=QRect(fallback.ai_switch.mapTo(fallback,QPoint()),fallback.ai_switch.size())
+ delay_heading=next(x for x in fallback.findChildren(QLabel) if x.text()=='兜底回复时间')
+ delay_description=next(x for x in fallback.findChildren(QLabel) if x.text()=='收到消息后等待')
+ heading_rect=QRect(delay_heading.mapTo(fallback,QPoint()),delay_heading.size())
+ description_rect=QRect(delay_description.mapTo(fallback,QPoint()),delay_description.size())
+ assert heading_rect.bottom()<description_rect.top(),(width,heading_rect,description_rect)
+ assert title_rect.right()<switch_rect.left(),(width,title_rect,switch_rect)
+ assert ai_rect.right()<ai_switch_rect.left(),(width,ai_rect,ai_switch_rect)
+ assert fallback.enable_switch.indicator.accessibleName()=='启用全局兜底回复'
+ assert fallback.ai_switch.indicator.accessibleName()=='是否开启 AI 兜底回复'
+ image=panel.grab();dpr=image.devicePixelRatioF();image=image.toImage()
+ assert image.pixelColor(int(5*dpr),int(panel.height()/2*dpr)).name()=='#f2f5f9'
+ assert any('尚未确认' in x.text() for x in panel.findChildren(QLabel))
+assert u.config.config_path.read_bytes()==before_config
+# Missing-field status must remain visible and complete even at narrow width.
+llm.setConfig({'request_timeout_seconds':20,'fallback':{'enabled':True,'api_base':'https://example.invalid','api_key':'','model_name':'','timeout_seconds':25}})
+settle();assert llm.fallback_warning.isVisible() and len(llm.missing_fallback_fields())==2
+for width in (300,1200,300):
+ shell.resize(width,700);settle();assert_card_geometry()
+ # Normal width preserves a single row; narrow must flow onto additional rows.
+ start=fallback.start_edit.mapTo(fallback,QPoint(0,0));end=fallback.end_edit.mapTo(fallback,QPoint(0,0))
+ if width==1200: assert start.y()==end.y(),(start.y(),end.y())
+ else: assert start.y()<end.y(),(start.y(),end.y())
+ assert llm.fallback_warning.isVisible()
+
+fallback.setConfig({'global_fallback':{'enabled':True,'start':'01:02:03','end':'21:22:23','delay':73,'ai_fallback':False,'content':'temporary fallback draft'}})
+llm.setConfig({'request_timeout_seconds':22,'fallback':{'enabled':True,'api_base':'https://example.invalid','api_key':'fake-key','model_name':'fake-model','timeout_seconds':25}})
+settle();assert not llm.fallback_warning.isVisible() and not llm.missing_fallback_fields()
+expected_fallback=fallback.getConfig();expected_llm=llm.getConfig()
+scroll.ensureWidgetVisible(fallback.enable_switch);fallback.enable_switch.indicator.setFocus();settle()
+assert fallback.enable_switch.indicator.hasFocus()
+QTest.keyClick(fallback.enable_switch.indicator,Qt.Key.Key_Tab);settle()
+assert fallback.start_edit.hasFocus(),type(app.focusWidget()).__name__
+scroll.ensureWidgetVisible(fallback.ai_switch);fallback.ai_switch.indicator.setFocus();settle()
+assert fallback.ai_switch.indicator.hasFocus()
+QTest.keyClick(fallback.ai_switch.indicator,Qt.Key.Key_Tab);settle()
+assert fallback.content_edit.hasFocus(),type(app.focusWidget()).__name__
+scroll.ensureWidgetVisible(fallback.delay_edit);fallback.delay_edit.setFocus();settle();assert fallback.delay_edit.hasFocus()
+for width in (300,1200,300,1200):
+ shell.resize(width,700);settle();assert fallback.delay_edit.hasFocus() and fallback.delay_edit.text()=='73'
+scroll.ensureWidgetVisible(fallback.start_edit);fallback.start_edit.setFocus();settle();assert fallback.start_edit.hasFocus()
+QTest.keyClick(fallback.start_edit,Qt.Key.Key_Tab);settle();assert fallback.end_edit.hasFocus(),type(app.focusWidget()).__name__
+QTest.keyClick(fallback.end_edit,Qt.Key.Key_Tab);settle();assert fallback.delay_edit.hasFocus(),type(app.focusWidget()).__name__
+ui.show_settings_section(4);settle();ui.show_settings_section(5);settle()
+assert fallback.getConfig()==expected_fallback and llm.getConfig()==expected_llm
+assert not llm.fallback_warning.isVisible()
+llm.fallback_api_key_edit.clear();settle();assert llm.fallback_warning.isVisible() and len(llm.missing_fallback_fields())==1
+shell.close();shell.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete);app.processEvents()
+print('GLOBAL_FALLBACK_NARROW_OK',flush=True)
+'''
+
+class GlobalFallbackNarrowIsolated(unittest.TestCase):
+    def test_page_at_supported_scales(self):
+        source = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix="ai-settings-layout-") as temp:
+            root = Path(temp)
+            (root / "ui").mkdir()
+            (root / "core").mkdir()
+            (root / "ui" / "__init__.py").write_text("", encoding="utf8")
+            for name in ("theme.py", "setting_ui.py", "onedesk_settings_cards.py"):
+                shutil.copy2(source / "ui" / name, root / "ui" / name)
+            shutil.copy2(source / "config.py", root / "config.py")
+            shutil.copy2(source / "core" / "reception_business_hours.py", root / "core" / "reception_business_hours.py")
+            script = root / "runner.py"
+            script.write_text(_RUNNER, encoding="utf8")
+            env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH", "COMSPEC") if key in os.environ}
+            env.update({"QT_QPA_PLATFORM": "offscreen", "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
+                        "CODEX_PROJECT_ROOT": str(root), "CODEX_SETTINGS_CANDIDATE": str(root / "ui" / "setting_ui.py"),
+                        "PREVIEW_W": "300", "PREVIEW_H": "700"})
+            for key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+                env[key] = str(root)
+            for scale in ("1", "1.5"):
+                with self.subTest(scale=scale):
+                    env["QT_SCALE_FACTOR"] = scale
+                    result = subprocess.run([sys.executable, str(script)], cwd=root, env=env, capture_output=True,
+                                            text=True, encoding="utf8", errors="replace", timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
+                    self.assertIn("GLOBAL_FALLBACK_NARROW_OK", result.stdout)
+
+if __name__ == "__main__":
+    unittest.main()

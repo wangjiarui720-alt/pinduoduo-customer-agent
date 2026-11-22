@@ -73,6 +73,14 @@ class CustomerWorkspaceRecordTests(unittest.TestCase):
         self.assertFalse(live)
         self.assertEqual(CustomerWorkspaceUI._message_role(SimpleNamespace(role="system")), "system")
 
+    def test_message_caption_agrees_with_conversation_during_new_processing(self):
+        record = self._record(11, "customer", "新咨询", 10)
+        record.inbox_status = "PROCESSING"
+        record.reply_status = "VERIFIED"
+        caption, _, _ = CustomerWorkspaceUI._message_caption(record, "测试店铺")
+        self.assertIn(CustomerWorkspaceUI._platform_sync_label([record]), caption)
+        self.assertNotIn("平台已确认", caption)
+
     def test_message_caption_exposes_inbox_reply_state(self):
         cases = (
             ("SENT_UNVERIFIED", "发送待确认"),

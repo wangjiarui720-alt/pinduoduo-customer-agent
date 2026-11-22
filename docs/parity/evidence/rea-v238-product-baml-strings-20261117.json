@@ -1,0 +1,31 @@
+{
+  "resource": "views/controls/productlearncontrol.baml",
+  "raw_type": "ResourceTypeCode.Stream",
+  "raw_bytes": 15338,
+  "sha256": "ebfa0147936854a6a7fe57322efa1b9bc0c2ff7e361ed39e5e18a1aa18112ef6",
+  "encoding": "ASCII byte sequence search; offsets include the ResourceReader raw stream prefix",
+  "matches": {
+    "DataContext.LearnCommand": [
+      9741
+    ],
+    "DataContext.ViewDetailCommand": [
+      10118
+    ],
+    "DataContext.DeleteCommand": [
+      10488
+    ],
+    "DataContext.ConfigureProductStrategyCommand": [
+      9265
+    ],
+    "Products.Count": [
+      11042
+    ],
+    "PrevPageCommand": [
+      11401
+    ],
+    "HasPrev": [
+      11430
+    ]
+  },
+  "limitations": "Raw byte occurrences only; element ancestry, binding direction and rendering require BAML record decoding."
+}

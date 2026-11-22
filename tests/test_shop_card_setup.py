@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtWidgets import QApplication, QStackedWidget, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QStackedWidget, QWidget
 
 from core.embedded_sessions import EmbeddedSessionRegistry
 from core.reception_shop_settings import ReceptionShopSettingsStore
@@ -88,6 +88,19 @@ class ShopCardSetupTests(unittest.TestCase):
                 self.host._show_shop_card_menu(sid, item, self.host.shop_list.itemWidget(item), QPoint(10, 10))
                 return self.host._shop_card_menu
         self.fail("目标店铺未显示")
+
+    def test_setup_badge_tracks_selected_platform_without_saving(self):
+        for session in (self.a, self.b):
+            self.assertTrue(self.view.select_current_shop(session['session_id']))
+            wizard = self.view.build_setup_wizard()
+            try:
+                badge = wizard.findChild(QLabel, 'setup-platform-badge')
+                self.assertIsNotNone(badge)
+                self.assertEqual(badge.text(), self.registry.get(session['session_id'])['platform_name'])
+            finally:
+                wizard.close()
+        self.assertFalse(self.store.path.exists())
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
 
     @staticmethod
     def trigger(menu):

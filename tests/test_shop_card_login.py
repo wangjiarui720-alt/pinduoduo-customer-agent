@@ -118,6 +118,28 @@ class ShopCardLoginTests(unittest.TestCase):
                 with patch.object(self.ui, "_navigate_platform") as navigate:
                     action.trigger()
                 navigate.assert_not_called()
+                if change == "identity":
+                    item, card = self.card(sid)
+                    self.ui._show_shop_card_menu(sid, item, card, QPoint(10, 10))
+                    self.assertIsNone(self.ui._shop_card_menu)
+                    self.assertTrue(self.ui._shop_menu_notice.isVisible())
+                    navigate.assert_not_called()
+                    retry_fleet = SimpleNamespace(pause=Mock(), start=Mock(), metadata=lambda: {},
+                                                  store_metadata=lambda _sid: {})
+                    with patch.object(self.ui, "_navigate_platform") as retry_navigate, \
+                         patch.object(self.ui, "_set_auto_enabled") as retry_auto, \
+                         patch.object(self.ui, "shop_login") as retry_login, \
+                         patch.object(self.ui, "fleet", retry_fleet):
+                        self.ui._shop_menu_notice_retry.click()
+                    retry_navigate.assert_not_called()
+                    retry_auto.assert_not_called()
+                    retry_login.authorize.assert_not_called()
+                    retry_fleet.pause.assert_not_called()
+                    retry_fleet.start.assert_not_called()
+                    self.browser.login.assert_not_called()
+                    self.assertIn('已请求刷新', self.ui._shop_menu_notice_label.text())
+                    navigate.assert_not_called()
+                    self.assertEqual(self.ui.current_session_id, sid)
                 self.ui.search.clear()
                 self.ui.pages.setCurrentWidget(old_page)
                 other.deleteLater()

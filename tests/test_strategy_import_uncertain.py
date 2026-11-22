@@ -48,6 +48,40 @@ class StrategyImportUncertainTests(unittest.TestCase):
                 return
         self.fail('rule not visible')
 
+    def test_manual_refresh_does_not_replace_edit_made_during_read(self):
+        original = self.store.list_rules
+        def read():
+            result = original()
+            self.ui.reply_edit.setPlainText('读取期间的新草稿')
+            return result
+        with patch.object(self.store, 'list_rules', side_effect=read):
+            self.assertFalse(self.ui.refresh_rules())
+        self.assertEqual(self.ui.reply_edit.toPlainText(), '读取期间的新草稿')
+        self.assertEqual(self.ui._drafts[self.a['id']]['reply'], '读取期间的新草稿')
+        self.assertTrue(self.ui._read_error)
+
+    def test_manual_refresh_preserves_new_selection_even_when_read_fails(self):
+        def read():
+            self.select(self.b['id'])
+            self.ui.reply_edit.setPlainText('另一规则的新草稿')
+            raise ReceptionReplyStrategyError('synthetic')
+        with patch.object(self.store, 'list_rules', side_effect=read):
+            self.assertFalse(self.ui.refresh_rules())
+        self.assertEqual(self.ui._current_id, self.b['id'])
+        self.assertEqual(self.ui.reply_edit.toPlainText(), '另一规则的新草稿')
+        self.assertEqual(self.ui._drafts[self.b['id']]['reply'], '另一规则的新草稿')
+        self.assertFalse(self.ui.save_button.isEnabled())
+
+    def test_manual_refresh_preserves_edit_made_during_shop_scope_read(self):
+        def read_scopes():
+            self.ui.reply_edit.setPlainText('店铺范围读取期间的草稿')
+            return []
+        with patch.object(self.ui.native_host.registry, 'list_sessions', side_effect=read_scopes):
+            self.assertFalse(self.ui.refresh_rules())
+        self.assertEqual(self.ui._drafts[self.a['id']]['reply'], '店铺范围读取期间的草稿')
+        self.assertEqual(self.ui.reply_edit.toPlainText(), '店铺范围读取期间的草稿')
+        self.assertFalse(self.ui.save_button.isEnabled())
+
     def test_write_then_unconfirmed_blocks_retry_preserves_draft(self):
         original = self.store._write
         def write_then_error(rules):
@@ -59,6 +93,7 @@ class StrategyImportUncertainTests(unittest.TestCase):
             self.assertEqual(writer.call_count, 1)
             self.assertIn('结果未确认', self.ui.status.text())
             self.assertIn('接待状态请另行核对', self.ui.status.text())
+            self.assertIn('规则可能已变更，本次未发出变更通知', self.ui.status.text())
             self.assertFalse(self.ui.import_button.isEnabled())
             self.assertFalse(self.ui.save_button.isEnabled())
             self.assertFalse(self.ui.import_rules(path=self.exchange))
@@ -66,6 +101,32 @@ class StrategyImportUncertainTests(unittest.TestCase):
         self.changed.assert_not_called()
         self.assertTrue(self.ui.refresh_rules(select_id=self.a['id']))
         self.assertEqual(self.ui.reply_edit.toPlainText(), 'A draft')
+
+    def test_scope_reread_after_import_preserves_new_selection_and_draft(self):
+        registry = self.ui.native_host.registry
+        original = registry.list_sessions
+        seen = []
+        def read():
+            sessions = original()
+            if not seen:
+                seen.append(True)
+                self.select(self.b['id'])
+                self.ui.reply_edit.setPlainText('B newer draft')
+            return sessions
+        with patch.object(registry, 'list_sessions', side_effect=read), \
+                patch.object(self.store, 'import_rules', wraps=self.store.import_rules) as write:
+            self.assertFalse(self.ui.import_rules(path=self.exchange))
+            write.assert_called_once()
+        self.assertEqual(len(self.store.list_rules()), 3)
+        self.assertEqual(self.ui._current_id, self.b['id'])
+        self.assertEqual(self.ui.reply_edit.toPlainText(), 'B newer draft')
+        self.assertEqual(self.ui._drafts[self.b['id']]['reply'], 'B newer draft')
+        self.assertIn('规则已导入', self.ui.status.text())
+        self.assertFalse(self.ui.import_button.isEnabled())
+        self.assertTrue(self.ui.refresh_rules())
+        self.select(self.b['id'])
+        self.assertEqual(self.ui.reply_edit.toPlainText(), 'B newer draft')
+        self.changed.assert_called_once_with()
 
     def test_bad_exchange_is_known_rejection_and_keeps_controls(self):
         self.exchange.write_text('invalid json', encoding='utf-8')
@@ -152,6 +213,12 @@ class StrategyImportUncertainTests(unittest.TestCase):
         self.assertTrue(self.ui._read_error)
         self.assertTrue(self.ui.refresh_rules(select_id=self.a['id']))
         self.assertEqual(self.ui.reply_edit.toPlainText(), 'A newer draft')
+
+    def test_successful_import_warns_reception_may_pause(self):
+        self.assertTrue(self.ui.import_rules(path=self.exchange))
+        self.changed.assert_called_once_with()
+        self.assertIn('可能暂停接待', self.ui.status.text())
+        self.assertIn('逐店核对', self.ui.status.text())
 
     def test_clearing_search_reentry_preserves_new_selection(self):
         self.ui.search.setText('A')

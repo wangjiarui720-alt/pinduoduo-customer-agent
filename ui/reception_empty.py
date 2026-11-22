@@ -122,7 +122,7 @@ class _ReceptionDiagram(QWidget):
         right_y = 4 if self._reference_spread_enabled() else 63
         return ((QRectF(max(8, logical_width * .08), 18 - spread / 2, 125, 36), "抖音 · 咨询", "#2864E8"),
                 (QRectF(min(logical_width - 106, logical_width * .76), right_y, 98, 36), "拼多多 · 咨询", "#E84D5D"),
-                (QRectF(max(8, logical_width * .10), 115 + spread, 110, 36), "商品咨询", "#3BA67B"))
+                (QRectF(max(8, logical_width * .10), 115 + spread, 110, 36), "订单咨询", "#3BA67B"))
 
     def _consultation_cards(self):
         return tuple((self._map_rect(rect), label, color)
@@ -191,7 +191,7 @@ class _ReceptionDiagram(QWidget):
         painter.drawText(QRectF(cx - 44, 44, 88, 34), Qt.AlignmentFlag.AlignCenter, "AI")
         font.setPixelSize(13); font.setBold(False); painter.setFont(font)
         painter.setPen(QColor("#536B89"))
-        painter.drawText(QRectF(cx - 46, 80, 92, 25), Qt.AlignmentFlag.AlignCenter, "客服工作台")
+        painter.drawText(QRectF(cx - 46, 80, 92, 25), Qt.AlignmentFlag.AlignCenter, "接待中枢")
         font.setPixelSize(12); font.setBold(False); painter.setFont(font)
         for rect, label, color in self._logical_cards():
             painter.setBrush(QColor("#FFFFFF")); painter.setPen(QPen(QColor("#DCE5FA"), 1))
@@ -245,13 +245,22 @@ class ReceptionEmptyPage(QScrollArea):
         title.setObjectName("reception-title"); title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title.setStyleSheet("font-size: 20px; font-weight: 600; color: #19365B;")
         layout.addWidget(title)
-        note = QLabel("选择抖音或拼多多并登录后，打开平台客服聊天。\n登录状态有效时可恢复；失效后需要重新登录。")
+        note = QLabel("左侧添加店铺并完成扫码登录后，Vutide Agent 会在这里加载客服工作台。登录失效后需要重新登录。")
         note.setAlignment(Qt.AlignmentFlag.AlignCenter); note.setWordWrap(True)
         note.setStyleSheet("color:#647C9B;")
         layout.addWidget(note)
         self.add_button = _AddShopButton("添加店铺 / 扫码登录")
         self.add_button.setObjectName("receptionEmptyAddShop")
+        self.add_button.setMinimumHeight(32)
         self.add_button.setMaximumWidth(240)
+        self.add_button.setStyleSheet(
+            "QPushButton { background:#FFFFFF; color:#4265F5; border:1px solid #4265F5;"
+            " border-radius:6px; padding:4px 16px; }"
+            "QPushButton:hover { background:#EEF3FF; }"
+            "QPushButton:pressed { background:#DFE9FF; }"
+            "QPushButton:focus { border:2px solid #315FCE; }"
+            "QPushButton:disabled { color:#9AA5B1; border-color:#D7E3F0; background:#F3F7FC; }"
+        )
         self.add_button.clicked.connect(add_shop)
         layout.addWidget(self.add_button, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(1)

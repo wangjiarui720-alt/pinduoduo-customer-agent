@@ -139,10 +139,10 @@ class PasswordChangeCardTests(unittest.TestCase):
         self.assertIn("登录", card.message_label.text())
 
     def test_submit_validates_lengths_and_match(self):
-        card = self._card()
         from core.quota_client import QuotaClient
         with patch.object(QuotaClient, "logged_in", return_value=True), \
                 patch.object(QuotaClient, "phone", return_value="18813965334"):
+            card = self._card()
             card.new_edit.setText("short")
             card.confirm_edit.setText("short")
             card._on_submit()
@@ -153,29 +153,34 @@ class PasswordChangeCardTests(unittest.TestCase):
             self.assertIn("不一致", card.message_label.text())
 
     def test_submit_success_clears_and_reports(self):
-        card = self._card()
         from core.quota_client import QuotaClient
-        card.new_edit.setText("newpassword1")
-        card.confirm_edit.setText("newpassword1")
-        card.old_edit.setText("oldpassword1")
         with patch.object(QuotaClient, "logged_in", return_value=True), \
+                patch.object(QuotaClient, "phone", return_value="FAKE_PHONE"), \
                 patch.object(QuotaClient, "change_password",
                              return_value=True) as change:
+            card = self._card()
+            card.new_edit.setText("newpassword1")
+            card.confirm_edit.setText("newpassword1")
+            card.old_edit.setText("oldpassword1")
             card._on_submit()
         change.assert_called_once_with("oldpassword1", "newpassword1")
         self.assertIn("密码已更新", card.message_label.text())
         self.assertEqual(card.new_edit.text(), "")
 
-    def test_submit_error_from_server_shown(self):
-        card = self._card()
+    def test_submit_error_from_server_is_unconfirmed_and_not_exposed(self):
         from core.quota_client import QuotaClient
-        card.new_edit.setText("newpassword1")
-        card.confirm_edit.setText("newpassword1")
         with patch.object(QuotaClient, "logged_in", return_value=True), \
+                patch.object(QuotaClient, "phone", return_value="FAKE_PHONE"), \
                 patch.object(QuotaClient, "change_password",
-                             side_effect=ValueError("old_password_unverified")):
+                             side_effect=ValueError("fake_sensitive_error")):
+            card = self._card()
+            card.new_edit.setText("newpassword1")
+            card.confirm_edit.setText("newpassword1")
             card._on_submit()
-        self.assertIn("old_password_unverified", card.message_label.text())
+        # A request exception may be ambiguous and must not echo sensitive text.
+        self.assertIn("未能确认", card.message_label.text())
+        self.assertNotIn("fake_sensitive_error", card.message_label.text())
+        self.assertEqual(card.new_edit.text(), "newpassword1")
         self.assertTrue(card.submit_button.isEnabled())
 
 

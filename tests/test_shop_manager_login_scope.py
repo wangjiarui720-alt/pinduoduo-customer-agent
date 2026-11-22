@@ -59,6 +59,18 @@ class ShopManagerLoginScopeTests(unittest.TestCase):
         self.policy.stop()
         self.folder.cleanup()
 
+    def test_manual_reception_remains_reachable_when_automatic_reception_is_unsupported(self):
+        self.host.fleet.store_metadata = lambda _: {
+            "phase": "BLOCKED", "reason": "PLATFORM_UNSUPPORTED",
+            "desired": False, "enabled": False, "ready": False,
+        }
+        self.ui.refresh_sessions()
+        self.assertTrue(self.ui.select_current_shop(self.b))
+        self.ui.open_selected()
+        self.assertEqual(self.host.open_calls, [self.b])
+        self.assertEqual(self.activated, [True])
+        self.assertEqual(self.events, [])
+
     def test_relogin_delegates_owned_shop_pause_authorize_and_navigation_in_order(self):
         self.assertTrue(self.ui.select_current_shop(self.b))
         self.ui.login_selected()

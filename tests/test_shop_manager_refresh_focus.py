@@ -5,7 +5,7 @@ import subprocess
 import sys
 import unittest
 from unittest.mock import Mock, patch
-from PyQt6.QtCore import Qt, QEvent, QSignalBlocker
+from PyQt6.QtCore import Qt, QEvent, QPoint, QSignalBlocker
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QPushButton, QCheckBox
 from PyQt6 import sip
@@ -148,6 +148,49 @@ class ShopManagerRefreshFocusTests(unittest.TestCase):
         panel = self.ui.table.cellWidget(row, 1)._compact_panel
         new = next(b for b in panel.findChildren(QPushButton) if b.text() == '设置')
         self.assertTrue(new.hasFocus())
+
+    def test_compact_keyboard_focus_reveals_last_row_action(self):
+        self.ui.resize(480, 425)
+        QTest.qWait(120)
+        table = self.ui.table
+        viewport = table.viewport()
+        panel = table.cellWidget(table.rowCount() - 1, 1)._compact_panel
+        button = panel.findChild(QPushButton, "compact-shop-settings")
+        self.ui.search_edit.setFocus()
+        table.scrollToTop()
+        self.assertGreater(button.mapTo(viewport, QPoint()).y() + button.height(), viewport.height())
+        for _ in range(64):
+            focused = self.app.focusWidget()
+            if focused is button or focused is None:
+                break
+            QTest.keyClick(focused, Qt.Key.Key_Tab)
+            self.app.processEvents()
+        top = button.mapTo(viewport, QPoint()).y()
+        self.assertTrue(button.hasFocus())
+        self.assertGreaterEqual(top, 0)
+        self.assertLessEqual(top + button.height(), viewport.height())
+
+    def test_compact_backtab_reveals_first_row_action(self):
+        self.ui.resize(480, 340)
+        QTest.qWait(120)
+        table = self.ui.table
+        viewport = table.viewport()
+        first = table.cellWidget(0, 1)._compact_panel.findChild(QPushButton, "compact-shop-settings")
+        self.ui.search_edit.setFocus()
+        table.scrollToBottom()
+        self.app.processEvents()
+        self.assertLess(first.mapTo(viewport, QPoint()).y(), 0)
+
+        for _ in range(64):
+            focused = self.app.focusWidget()
+            if focused is first or focused is None:
+                break
+            QTest.keyClick(focused, Qt.Key.Key_Backtab)
+            self.app.processEvents()
+        top = first.mapTo(viewport, QPoint()).y()
+        self.assertTrue(first.hasFocus())
+        self.assertGreaterEqual(top, 0)
+        self.assertLessEqual(top + first.height(), viewport.height())
 
     def test_wide_switch_keeps_focus_without_toggling(self):
         row = self.fixture.row(self.sid)

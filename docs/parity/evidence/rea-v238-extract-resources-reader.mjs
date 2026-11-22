@@ -1,0 +1,14 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+const base='file:///C:/Users/Administrator/AppData/Local/npm-cache/_npx/af752b90495482d7/node_modules/rea-agents/dist/dotnet/';
+const {readManagedPeLayout}=await import(base+'ManagedPeReader.js');
+const b=await readFile('G:/客服软件/OneDesk AI.dll');
+if(createHash('sha256').update(b).digest('hex')!=='ba86ae7cecb8c3e99355b0ce95cecb24ea04254290fb25af8b415af4ecf88db9') throw Error('target changed');
+const pe=readManagedPeLayout(b), r=pe.cli.resources;
+const start=pe.rvaToOffset(r.rva,r.size,'cli.resources')+3334498;
+const len=b.readUInt32LE(start);
+if(len!==31747177) throw Error('resource length mismatch');
+const data=b.subarray(start+4,start+4+len);
+if(createHash('sha256').update(data).digest('hex')!=='f2537a858853be2e9a6fe96eef05cbde0e816015dea48784ad232b179ef2797a') throw Error('resource hash mismatch');
+await writeFile(process.env.TEMP+'/codex-onedesk-current.resources',data);
+console.log('Verified resource container copied to temporary storage');

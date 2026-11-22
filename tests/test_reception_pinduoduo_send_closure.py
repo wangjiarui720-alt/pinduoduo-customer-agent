@@ -181,7 +181,7 @@ conv.className='chat-item-box active';
 const ta=new El('TEXTAREA'); ta.value='';
 const send=new El('DIV'); send.textContent='发送'; send.className='send-btn';
 app.children['.chat-item-box']=[conv];
-app.children['textarea#replyTextarea']=[ta];
+if(p.composer!==null){ta.value=p.composer;app.children['textarea#replyTextarea']=[ta];}
 app.children['DIV.send-btn']=[send];
 global.document={querySelector:sel=>sel==='#app'?app:app.querySelector(sel), querySelectorAll:sel=>app.querySelectorAll(sel)};
 global.Event=class{constructor(t,o){this.type=t;}};
@@ -194,9 +194,9 @@ const result=eval(p.script);
 process.stdout.write(JSON.stringify({result, clicks:global.__clicks, composer:ta.value}));
 """
 
-    def run_harness(self, script, loaded=None, last=None):
+    def run_harness(self, script, loaded=None, last=None, *, composer=""):
         proc = subprocess.run([shutil.which("node"), "-e", self.HARNESS],
-            input=json.dumps({"script": script, "loaded": loaded, "last": last}), text=True, encoding="utf-8",
+            input=json.dumps({"script": script, "loaded": loaded, "last": last, "composer": composer}), text=True, encoding="utf-8",
             capture_output=True, timeout=10, check=True)
         return json.loads(proc.stdout)
 
@@ -209,6 +209,17 @@ process.stdout.write(JSON.stringify({result, clicks:global.__clicks, composer:ta
         self.assertEqual(data["messages"][0]["direction"], "inbound")
         self.assertFalse(data["diagnostics"])
         self.assertEqual(data["baseline"]["model_message_ids"], ["m1"])
+
+    def test_reader_distinguishes_missing_composer_from_existing_draft(self):
+        for composer, code in ((None, "COMPOSER_UNAVAILABLE"), ("synthetic draft", "MANUAL_INPUT_PRESENT")):
+            with self.subTest(code=code):
+                out = self.run_harness(build_snapshot_script("pinduoduo"), composer=composer)
+                data = normalize_snapshot(out["result"], "pinduoduo")
+                self.assertEqual(out["clicks"], 0)
+                self.assertFalse(data["replyable"])
+                self.assertEqual(set(data["diagnostics"]) & {
+                    "COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT"}, {code})
+                self.assertEqual(out["composer"], composer or "")
 
     def test_source_hint_preserves_question_but_not_newer_reply_or_unknown_card(self):
         question = dict(msg_id="100", type=0, content="fabric?",

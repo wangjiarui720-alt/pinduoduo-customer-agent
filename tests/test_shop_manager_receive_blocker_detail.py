@@ -92,6 +92,24 @@ class ManagerReceiveBlockerDetailTests(unittest.TestCase):
         self.assertIn("接待页面或消息来源未就绪", text)
         self.assertNotIn("已获平台确认", text)
 
+    def test_unsupported_platform_preserves_manual_guidance_when_receive_is_unknown(self):
+        self.states["source"].update(phase="BLOCKED", reason="PLATFORM_UNSUPPORTED")
+        self.ui.refresh_sessions()
+        text = self.status("source")
+        self.assertIn("接收结果待核验", text)
+        self.assertIn("平台尚未接入自动接待，可在平台页面人工处理", text)
+        self.assertNotIn("扫码", text)
+        row = self.row("source")
+        self.assertFalse(self.ui.table.cellWidget(row, 3).findChild(ReceptionSwitch).isEnabled())
+        panel = self.ui.table.cellWidget(row, 1)._compact_panel
+        self.assertFalse(panel.findChild(ReceptionSwitch, "compact-shop-auto").isEnabled())
+        self.states["source"].update(phase="OFF", reason="NOT_ENABLED")
+        self.ui.refresh_sessions()
+        row = self.row("source")
+        self.assertTrue(self.ui.table.cellWidget(row, 3).findChild(ReceptionSwitch).isEnabled())
+        panel = self.ui.table.cellWidget(row, 1)._compact_panel
+        self.assertTrue(panel.findChild(ReceptionSwitch, "compact-shop-auto").isEnabled())
+
     def test_unknown_send_and_guard_keep_distinct_not_resend_warnings(self):
         text = self.status("stop")
         self.assertIn("接收结果待核验", text)
@@ -133,7 +151,7 @@ class ManagerReceiveBlockerDetailTests(unittest.TestCase):
         self.assertEqual(self.ui._selected_sid(), sid)
         self.assertIn("接收结果待核验", text)
         self.assertIn("发送结果待核验", text)
-        self.assertNotIn("全店接待运行中", text)
+        self.assertNotIn("本店接待运行中", text)
         self.assertNotIn("已获平台确认", text)
         for name in ("start", "pause", "set_enabled", "set_ai_enabled", "preflight"):
             getattr(self.host.fleet, name).assert_not_called()
@@ -223,7 +241,7 @@ class ManagerReceiveBlockerDetailTests(unittest.TestCase):
                 self.ui.refresh_sessions()
                 text = self.status("running")
                 self.assertIn("接收结果待核验", text)
-                self.assertNotIn("全店接待运行中", text)
+                self.assertNotIn("本店接待运行中", text)
 
     def test_source_exception_preserves_specific_auth_blocker(self):
         text = self.status("auth")

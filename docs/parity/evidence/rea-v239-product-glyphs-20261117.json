@@ -1,0 +1,247 @@
+{
+  "baml_sha256": "37d9a74f749bf8343784dba3c8bc5e3fa342f16aa613d686196d59941468f80a",
+  "records": [
+    {
+      "offset": 9792,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 9796,
+      "kind": 4
+    },
+    {
+      "offset": 9797,
+      "kind": 8
+    },
+    {
+      "offset": 9798,
+      "kind": 46
+    },
+    {
+      "offset": 9801,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 9805,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "📚",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 9816,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "14",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 9825,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 4,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 9832,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 9845,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 9858,
+      "kind": 4
+    },
+    {
+      "offset": 9859,
+      "kind": 7
+    },
+    {
+      "offset": 9862,
+      "kind": 3,
+      "type_id": 65428,
+      "type": "known:108"
+    },
+    {
+      "offset": 9866,
+      "kind": 34
+    },
+    {
+      "offset": 10167,
+      "kind": 4
+    },
+    {
+      "offset": 10168,
+      "kind": 8
+    },
+    {
+      "offset": 10169,
+      "kind": 4
+    },
+    {
+      "offset": 10170,
+      "kind": 8
+    },
+    {
+      "offset": 10171,
+      "kind": 7
+    },
+    {
+      "offset": 10174,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 10178,
+      "kind": 4
+    },
+    {
+      "offset": 10179,
+      "kind": 8
+    },
+    {
+      "offset": 10180,
+      "kind": 46
+    },
+    {
+      "offset": 10183,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 10187,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "👁",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 10198,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "13",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 10207,
+      "kind": 35,
+      "attribute_id": 65427,
+      "extension": 603,
+      "value_id": 3,
+      "attribute": "known:109"
+    },
+    {
+      "offset": 10214,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 10227,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    },
+    {
+      "offset": 10240,
+      "kind": 4
+    },
+    {
+      "offset": 10533,
+      "kind": 4
+    },
+    {
+      "offset": 10534,
+      "kind": 8
+    },
+    {
+      "offset": 10535,
+      "kind": 4
+    },
+    {
+      "offset": 10536,
+      "kind": 8
+    },
+    {
+      "offset": 10537,
+      "kind": 7
+    },
+    {
+      "offset": 10540,
+      "kind": 3,
+      "type_id": 65516,
+      "type": "known:20"
+    },
+    {
+      "offset": 10544,
+      "kind": 4
+    },
+    {
+      "offset": 10545,
+      "kind": 8
+    },
+    {
+      "offset": 10546,
+      "kind": 46
+    },
+    {
+      "offset": 10549,
+      "kind": 3,
+      "type_id": 64898,
+      "type": "known:638"
+    },
+    {
+      "offset": 10553,
+      "kind": 36,
+      "attribute_id": 65426,
+      "value": "🗑",
+      "attribute": "known:110"
+    },
+    {
+      "offset": 10564,
+      "kind": 36,
+      "attribute_id": 65431,
+      "value": "13",
+      "attribute": "known:105"
+    },
+    {
+      "offset": 10573,
+      "kind": 6,
+      "attribute_id": 65427,
+      "serializer": 744,
+      "raw": "0209234646463532323244",
+      "attribute": "known:109"
+    },
+    {
+      "offset": 10590,
+      "kind": 36,
+      "attribute_id": 65488,
+      "value": "Center",
+      "attribute": "known:48"
+    },
+    {
+      "offset": 10603,
+      "kind": 36,
+      "attribute_id": 65480,
+      "value": "Center",
+      "attribute": "known:56"
+    }
+  ]
+}

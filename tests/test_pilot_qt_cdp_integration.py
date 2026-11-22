@@ -313,6 +313,26 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.assertFalse(self.fixture.registry.get(self.sid)['auto_reply_enabled'])
         self.assertEqual(self.fixture.transport.sends, [])
 
+    def test_route_recovery_does_not_convert_revoked_pilot_to_formal_reception(self):
+        self.start_pilot()
+        self.fixture.browser.current_route_kind = 'other'
+        for _ in range(5):
+            self.fixture.app.processEvents()
+            self.ui.fleet.tick()
+        self.assertFalse(self.fixture.core.pilot_active(self.sid))
+        self.assertFalse(self.runtime.metadata(self.sid)['enabled'])
+
+        self.fixture.browser.current_route_kind = 'chat_url'
+        self.fixture.now += 180
+        for _ in range(5):
+            self.fixture.app.processEvents()
+            self.ui.fleet.tick()
+        state = self.ui.fleet.fleet.metadata([self.sid])['stores'][self.sid]
+        self.assertFalse(state['requested'])
+        self.assertFalse(self.runtime.metadata(self.sid)['enabled'])
+        self.assertFalse(self.fixture.core.pilot_active(self.sid))
+        self.assertEqual(self.fixture.transport.sends, [])
+
     def test_route_loss_does_not_report_unverified_send_stopped(self):
         self.start_pilot()
         uncertain = {'enabled': False, 'pending': False, 'in_flight': False, 'unverified_dispatch': True}

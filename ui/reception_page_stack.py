@@ -10,10 +10,24 @@ class ReceptionPageStack(QStackedWidget):
         self.layout().setStackingMode(QStackedLayout.StackingMode.StackAll)
         self._redirecting_focus = False
         self._last_allowed_focus = None
+        self._empty_page = None
+        self.currentChanged.connect(self._sync_empty_page)
         # A window, rather than the intermediate stack, owns Qt's tab traversal.
         # Watch its final FocusIn target, including dynamically created renderer
         # focus proxies, without changing any page's focus policy or visibility.
         QApplication.instance().installEventFilter(self)
+
+    def set_empty_page(self, page):
+        """Hide the guide behind browser pages without hiding live browsers."""
+        if self.indexOf(page) < 0:
+            raise ValueError('empty page must belong to the stack')
+        self._empty_page = page
+        self._sync_empty_page()
+
+    def _sync_empty_page(self, *_args):
+        page = self._empty_page
+        if page is not None:
+            page.setVisible(self.currentWidget() is page)
 
     def _is_covered_page(self, widget):
         if not isinstance(widget, QWidget) or widget.window() is not self.window():

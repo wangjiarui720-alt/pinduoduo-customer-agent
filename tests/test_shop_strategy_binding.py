@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -56,6 +57,31 @@ class DialogTests(unittest.TestCase):
             store.save_rule(payload)
         return store
 
+    def test_binding_preview_distinguishes_same_shop_id_on_other_platform(self):
+        store = self._store([
+            _rule(name="当前策略", shop_id="123", platform="pinduoduo", goods_ids=["101", "102"]),
+            _rule(name="跨平台策略", shop_id="123", platform="douyin"),
+        ])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        from PyQt6.QtWidgets import QLabel
+        labels = [w.text() for w in dialog.findChildren(QLabel)]
+        self.assertIn("当前策略 · 本店 · 指定 2 项商品（未启用）", labels)
+        self.assertIn("跨平台策略 · 其他平台（douyin） · 不限定商品（未启用）", labels)
+
+    def test_long_strategy_name_is_available_without_expanding_dialog(self):
+        name = "发货策略" * 15 + " <样例> & 物流"
+        store = self._store([_rule(name=name)])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        dialog.show()
+        self.app.processEvents()
+        checkbox = dialog._checkboxes[0][1]
+        self.assertEqual(dialog.width(), 420)
+        self.assertEqual(checkbox.accessibleName(), name)
+        self.assertIn("&lt;样例&gt; &amp; 物流", checkbox.toolTip())
+        dialog.close()
+
     def test_lists_and_texts(self):
         store = self._store([_rule(id="a", name="通用策略"),
                              _rule(id="b", name="本店绑定", shop_id="348438542",
@@ -89,6 +115,38 @@ class DialogTests(unittest.TestCase):
         self.assertIn(ORDINARY_EMPTY, labels)
         self.assertIn(BOUND_EMPTY, labels)
 
+    def test_same_name_binding_on_other_platform_does_not_block_current_shop(self):
+        store = self._store([
+            _rule(name="发货策略"),
+            _rule(name="发货策略", shop_id="123", platform="douyin"),
+        ])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        _, checkbox = dialog._checkboxes[0]
+        self.assertFalse(checkbox.isChecked())
+        checkbox.setChecked(True)
+        dialog._on_confirm()
+        self.assertEqual(dialog.created, 1)
+        platforms = {row["platform"] for row in store.list_rules() if row["shop_id"] == "123"}
+        self.assertEqual(platforms, {"douyin", "pinduoduo"})
+
+    def test_product_scoped_binding_does_not_count_as_whole_shop_binding(self):
+        store = self._store([
+            _rule(name="发货策略"),
+            _rule(name="发货策略", shop_id="123", platform="pinduoduo", goods_ids=["101"]),
+        ])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        _, checkbox = dialog._checkboxes[0]
+        self.assertFalse(checkbox.isChecked())
+        checkbox.setChecked(True)
+        dialog._on_confirm()
+        self.assertEqual(dialog.created, 1)
+        self.assertCountEqual(
+            [row["goods_ids"] for row in store.list_rules() if row["shop_id"] == "123"],
+            [[], ["101"]],
+        )
+
     def test_confirm_creates_shop_binding(self):
         store = self._store([_rule(id="a", name="通用策略")])
         dialog = ShopReplyStrategyDialog(
@@ -104,6 +162,117 @@ class DialogTests(unittest.TestCase):
         binding = [r for r in store.list_rules() if r.get("shop_id") == "348438542"]
         self.assertEqual(len(binding), 1)
         self.assertFalse(binding[0]["enabled"])   # 绑定不等于生效
+
+    def test_existing_binding_does_not_claim_both_same_named_sources(self):
+        store = self._store([
+            _rule(name="发货"),
+            _rule(name="发货", reply="次日发出"),
+            _rule(name="发货", shop_id="123", platform="pinduoduo"),
+        ])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(len(dialog._checkboxes), 2)
+        for _, checkbox in dialog._checkboxes:
+            self.assertFalse(checkbox.isChecked())
+            self.assertFalse(checkbox.isEnabled())
+            self.assertIn("本店已有同名绑定", checkbox.toolTip())
+
+    def test_two_new_same_named_sources_require_explicit_selection(self):
+        store = self._store([_rule(name="发货"), _rule(name="发货", reply="次日发出")])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(len({checkbox.text() for _, checkbox in dialog._checkboxes}), 2)
+        for rule, checkbox in dialog._checkboxes:
+            self.assertIn(rule["id"], checkbox.toolTip())
+            self.assertIn(rule["reply"], checkbox.toolTip())
+        for _, checkbox in dialog._checkboxes:
+            checkbox.setChecked(True)
+        with patch.object(store, "save_rule") as save:
+            dialog._on_confirm()
+        save.assert_not_called()
+        self.assertIn("同名策略", dialog._save_status.text())
+        dialog._checkboxes[0][1].setChecked(False)
+        dialog._on_confirm()
+        binding = next(row for row in store.list_rules() if row["shop_id"] == "123")
+        self.assertEqual(binding["reply"], dialog._checkboxes[1][0]["reply"])
+
+    def test_partial_save_keeps_dialog_open_and_retry_skips_confirmed_binding(self):
+        store = self._store([_rule(name="第一条"), _rule(name="第二条")])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        for _, checkbox in dialog._checkboxes:
+            checkbox.setChecked(True)
+        real_save = store.save_rule
+        first, second = [rule["name"] for rule, _ in dialog._checkboxes]
+
+        def fail_second(payload):
+            if payload["name"] == second:
+                raise OSError("synthetic failure")
+            return real_save(payload)
+
+        with patch.object(store, "save_rule", side_effect=fail_second):
+            dialog._on_confirm()
+        self.assertEqual(dialog.created, 1)
+        self.assertIn(second, dialog._save_status.text())
+        with patch.object(store, "save_rule", wraps=real_save) as save:
+            dialog._on_confirm()
+        self.assertEqual(save.call_count, 1)
+        self.assertEqual(save.call_args.args[0]["name"], second)
+        self.assertEqual(dialog.created, 2)
+        self.assertCountEqual([row["name"] for row in store.list_rules() if row["shop_id"] == "123"],
+                              [first, second])
+
+    def test_changed_shop_blocks_saving_checked_strategy(self):
+        store = self._store([_rule(name="普通策略")])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"},
+                                         scope_is_current=lambda: False)
+        self.addCleanup(dialog.deleteLater)
+        _, checkbox = dialog._checkboxes[0]
+        checkbox.setChecked(True)
+        with patch.object(store, "save_rule") as save:
+            dialog._on_confirm()
+        save.assert_not_called()
+        self.assertTrue(checkbox.isChecked())
+        self.assertIn("店铺身份已变化", dialog._save_status.text())
+
+    def test_changed_source_blocks_all_new_bindings(self):
+        store = self._store([_rule(name="第一条"), _rule(name="第二条")])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        for _, checkbox in dialog._checkboxes:
+            checkbox.setChecked(True)
+        changed = dict(dialog._checkboxes[-1][0], reply="新内容")
+        store.save_rule(changed)
+        with patch.object(store, "save_rule") as save:
+            dialog._on_confirm()
+        save.assert_not_called()
+        self.assertIn("源策略已变化", dialog._save_status.text())
+        self.assertTrue(all(checkbox.isChecked() for _, checkbox in dialog._checkboxes))
+
+    def test_confirm_preserves_checked_selection_when_read_fails(self):
+        store = self._store([_rule(name="普通策略")])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        _, checkbox = dialog._checkboxes[0]
+        checkbox.setChecked(True)
+        with patch.object(store, "list_rules", side_effect=OSError), patch.object(store, "save_rule") as save:
+            dialog._on_confirm()
+            save.assert_not_called()
+        self.assertTrue(checkbox.isChecked())
+        self.assertIn("无法重新读取", dialog._save_status.text())
+        dialog._on_confirm()
+        self.assertEqual(dialog.created, 1)
+
+    def test_binding_an_enabled_source_creates_disabled_copy(self):
+        store = self._store([_rule(name="已启用的普通策略", enabled=True)])
+        dialog = ShopReplyStrategyDialog(store, {"shop_id": "123", "platform": "pinduoduo"})
+        self.addCleanup(dialog.deleteLater)
+        _, checkbox = dialog._checkboxes[0]
+        checkbox.setChecked(True)
+        dialog._on_confirm()
+        by_shop = {row["shop_id"]: row for row in store.list_rules()}
+        self.assertTrue(by_shop[""]["enabled"])
+        self.assertFalse(by_shop["123"]["enabled"])
 
     def test_confirm_idempotent(self):
         store = self._store([_rule(id="a", name="通用策略")])

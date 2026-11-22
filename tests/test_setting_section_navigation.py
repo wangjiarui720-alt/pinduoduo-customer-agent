@@ -9,7 +9,7 @@ from PyQt6.QtCore import Qt, QTime
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from ui.setting_ui import SettingUI
+from ui.setting_ui import SettingUI, _other_widget_fingerprints
 REAL_SAVE = SettingUI.onSaveConfig
 
 
@@ -26,6 +26,15 @@ class SettingSectionNavigationTests(unittest.TestCase):
         self.save_mock = self.save.start()
         self.reset_mock = self.reset.start()
         self.page = SettingUI()
+        snapshot = patch("ui.setting_ui._read_verified_config_file", return_value=("fixture", {}))
+        snapshot.start()
+        self.addCleanup(snapshot.stop)
+        # These tests exercise field-level validation after a verified load.
+        self.page._settings_load_ok = True
+        self.page._settings_disk_digest = "fixture"
+        self.page._settings_other_fingerprints = _other_widget_fingerprints(
+            self.page.prompt_config_card, self.page.shipping_policy_card,
+            self.page.business_hours_card, self.page.night_mode_card)
         self.page.resize(1050, 700)
         self.page.show()
         self.app.processEvents()

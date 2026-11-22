@@ -8,6 +8,7 @@ from unittest.mock import Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import Qt, QPoint
 from PyQt6.QtTest import QTest
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtWidgets import QApplication, QLabel
 
 from core.embedded_sessions import EmbeddedSessionRegistry
@@ -56,8 +57,10 @@ class ShopManagerLoginStatusTests(unittest.TestCase):
         item = self.ui.table.item(0, 6)
         self.assertIn("当前账号已核验", item.text())
         self.assertEqual(item.foreground().color().alpha(), 0)
-        self.assertTrue(box.toolTip().startswith(item.text() + '\n'))
-        self.assertIn('不代表平台客服在线或自动接待正在运行', box.toolTip())
+        tooltip = QTextDocument()
+        tooltip.setHtml(box.toolTip())
+        self.assertTrue(tooltip.toPlainText().startswith(item.text() + '\n'))
+        self.assertIn('不代表平台客服在线或自动接待正在运行', tooltip.toPlainText())
         self.assertEqual(box.accessibleName(), item.text())
         self.assertIn('不代表平台客服在线或自动接待正在运行', box.accessibleDescription())
         self.assertEqual(self.registry.path.read_bytes(), self.before)
@@ -78,7 +81,7 @@ class ShopManagerLoginStatusTests(unittest.TestCase):
 
     def test_login_header_and_compact_account_explain_scope(self):
         header = self.ui.table.horizontalHeaderItem(6)
-        self.assertEqual(header.text(), '登录状态')
+        self.assertEqual(header.text(), '在线状态')
         self.assertIn('不代表平台客服在线或自动接待正在运行', header.toolTip())
         self.ui.resize(480, 450)
         self.ui.show()

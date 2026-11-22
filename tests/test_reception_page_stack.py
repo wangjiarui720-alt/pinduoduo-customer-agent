@@ -113,6 +113,48 @@ class ReceptionPageStackTests(unittest.TestCase):
         self.assertEqual(self.background_edit.text(), "background draft")
         self.assertIs(self.stack.currentWidget(), self.current)
 
+    def test_empty_guide_hidden_when_real_page_is_current(self):
+        self.stack.set_empty_page(self.empty)
+        self.app.processEvents()
+        self.assertTrue(self.empty.isHidden())
+        self.assertTrue(self.current.isVisible())
+        self.assertTrue(self.background.isVisible())
+        self.stack.setCurrentWidget(self.empty)
+        self.app.processEvents()
+        self.assertTrue(self.empty.isVisible())
+        self.stack.setCurrentWidget(self.background)
+        self.app.processEvents()
+        self.assertTrue(self.empty.isHidden())
+        self.assertTrue(self.current.isVisible())
+        self.assertTrue(self.background.isVisible())
+        self.assertEqual(self.last.text(), 'unsent draft')
+
+    def test_guide_stays_hidden_after_window_restore_and_page_added(self):
+        self.stack.set_empty_page(self.empty)
+        new_page = QWidget()
+        self.stack.addWidget(new_page)
+        self.window.hide()
+        self.window.show()
+        self.app.processEvents()
+        self.assertIs(self.stack.currentWidget(), self.current)
+        self.assertTrue(self.empty.isHidden())
+        self.assertTrue(self.current.isVisible())
+        self.assertTrue(self.background.isVisible())
+        self.assertTrue(new_page.isVisible())
+        self.stack.setCurrentWidget(self.empty)
+        self.app.processEvents()
+        self.assertTrue(self.empty.isVisible())
+        self.assertEqual(self.last.text(), 'unsent draft')
+
+    def test_guide_reappears_when_last_browser_page_is_removed(self):
+        self.stack.set_empty_page(self.empty)
+        self.stack.removeWidget(self.background)
+        self.stack.removeWidget(self.current)
+        self.app.processEvents()
+        self.assertIs(self.stack.currentWidget(), self.empty)
+        self.assertTrue(self.empty.isVisible())
+        self.assertTrue(self.empty_button.isVisible())
+
     def test_selecting_background_makes_it_focusable_without_recreation(self):
         self.stack.setCurrentWidget(self.background)
         self.app.processEvents()

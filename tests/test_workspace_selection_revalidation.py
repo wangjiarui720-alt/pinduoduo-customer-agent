@@ -46,6 +46,87 @@ class WorkspaceSelectionRevalidationTests(unittest.TestCase):
             zoom.assert_called_once()
         self.assertEqual(ui.draft_text.toPlainText(), '保留未发送草稿')
 
+    def test_silently_selected_other_shop_cannot_authorize_old_workspace(self):
+        ui = self.ui
+        page = ui.pages.currentWidget()
+        with QSignalBlocker(ui.shop_list):
+            ui.shop_list.setCurrentItem(self.item(self.fx.fx.b['session_id']))
+        self.assertIs(ui.pages.currentWidget(), page)
+        self.assertIsNone(ui._workspace_bound_record())
+        self.assertIsNone(ui._workspace_zoom_scope())
+        ui._sync_workspace_title()
+        self.assertFalse(ui.page_zoom.isEnabled())
+        self.assertIn('待核验', ui.workspace_title.accessibleName())
+        self.assertEqual(ui.draft_text.toPlainText(), '保留未发送草稿')
+
+    def test_silent_selection_during_workspace_read_rejects_old_record(self):
+        ui = self.ui
+        original = ui.registry.get
+        def read(sid):
+            record = original(sid)
+            with QSignalBlocker(ui.shop_list):
+                ui.shop_list.setCurrentItem(self.item(self.fx.fx.b['session_id']))
+            return record
+        with patch.object(ui.registry, 'get', side_effect=read):
+            self.assertIsNone(ui._workspace_bound_record())
+        self.assertEqual(ui.draft_text.toPlainText(), '保留未发送草稿')
+
+    def test_silent_selection_roundtrip_during_workspace_read_is_rejected(self):
+        ui = self.ui
+        first = self.item(self.fx.fx.a['session_id'])
+        other = self.item(self.fx.fx.b['session_id'])
+        original = ui.registry.get
+        def read(sid):
+            record = original(sid)
+            with QSignalBlocker(ui.shop_list):
+                ui.shop_list.setCurrentItem(other)
+                ui.shop_list.setCurrentItem(first)
+            return record
+        with patch.object(ui.registry, 'get', side_effect=read):
+            self.assertIsNone(ui._workspace_bound_record())
+        self.assertEqual(ui.draft_text.toPlainText(), '保留未发送草稿')
+
+    def test_silent_selection_updates_heading_without_user_action(self):
+        ui = self.ui
+        page = ui.pages.currentWidget()
+        with patch.object(ui, '_restore_auto_controls_for_shop', side_effect=lambda: ui.auto_status_label.setText('原店运行中')):
+            ui._restore_auto_controls()
+        self.assertEqual(ui.reception_status_detail.text(), '原店运行中')
+        with QSignalBlocker(ui.shop_list):
+            ui.shop_list.setCurrentItem(self.item(self.fx.fx.b['session_id']))
+        self.app.processEvents()
+        self.assertIn('待核验', ui.workspace_title.accessibleName())
+        self.assertNotIn('原店运行中', ui.reception_status_detail.text())
+        self.assertIn('核对', ui.reception_status_detail.text())
+        self.assertFalse(ui.page_zoom.isEnabled())
+        self.assertIs(ui.pages.currentWidget(), page)
+        self.assertEqual(ui.draft_text.toPlainText(), '保留未发送草稿')
+
+    def test_reentrant_title_refresh_does_not_schedule_an_endless_loop(self):
+        ui = self.ui
+        first = self.item(self.fx.fx.a['session_id'])
+        other = self.item(self.fx.fx.b['session_id'])
+        def refresh():
+            with QSignalBlocker(ui.shop_list):
+                ui.shop_list.setCurrentItem(first)
+                ui.shop_list.setCurrentItem(other)
+        with patch.object(ui, '_sync_workspace_title', side_effect=refresh) as sync:
+            with QSignalBlocker(ui.shop_list):
+                ui.shop_list.setCurrentItem(other)
+            self.app.processEvents()
+            self.app.processEvents()
+            sync.assert_called_once()
+
+    def test_coalesced_title_refresh_uses_latest_selection(self):
+        ui = self.ui
+        with QSignalBlocker(ui.shop_list):
+            ui.shop_list.setCurrentItem(self.item(self.fx.fx.b['session_id']))
+            ui.shop_list.setCurrentItem(self.item(self.fx.fx.a['session_id']))
+        self.app.processEvents()
+        self.assertIn('测试店铺A', ui.workspace_title.accessibleName())
+        self.assertTrue(ui.page_zoom.isEnabled())
+        self.assertEqual(ui.draft_text.toPlainText(), '保留未发送草稿')
+
     def test_old_popup_is_not_authorized_by_group_selection(self):
         ui = self.ui
         page = ui.pages.currentWidget()
@@ -175,6 +256,64 @@ class WorkspaceSelectionRevalidationTests(unittest.TestCase):
             QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
         fleet.set_enabled.assert_not_called()
         self.assertFalse(button.isChecked())
+
+    def test_silent_shop_change_during_reception_press_rejects_old_press(self):
+        ui = self.ui
+        button = ui.auto_reply_button
+        button.setEnabled(True)
+        with QSignalBlocker(button):
+            button.setChecked(False)
+        fleet = SimpleNamespace(set_enabled=Mock())
+        with patch.object(ui, 'fleet', fleet), patch.object(ui, '_restore_auto_controls'), \
+             patch.object(ui, '_cancel_pilot_once'):
+            QTest.mousePress(button, Qt.MouseButton.LeftButton)
+            with QSignalBlocker(ui.shop_list):
+                ui.shop_list.setCurrentItem(self.item(self.fx.fx.b['session_id']))
+            QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+        fleet.set_enabled.assert_not_called()
+        self.assertFalse(button.isChecked())
+
+    def test_silent_selection_roundtrip_during_reception_press_is_rejected(self):
+        ui = self.ui
+        button = ui.auto_reply_button
+        button.setEnabled(True)
+        with QSignalBlocker(button):
+            button.setChecked(False)
+        first = self.item(self.fx.fx.a['session_id'])
+        other = self.item(self.fx.fx.b['session_id'])
+        fleet = SimpleNamespace(set_enabled=Mock())
+        with patch.object(ui, 'fleet', fleet), patch.object(ui, '_restore_auto_controls'), \
+             patch.object(ui, '_cancel_pilot_once'):
+            QTest.mousePress(button, Qt.MouseButton.LeftButton)
+            with QSignalBlocker(ui.shop_list):
+                ui.shop_list.setCurrentItem(other)
+                ui.shop_list.setCurrentItem(first)
+            QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+        fleet.set_enabled.assert_not_called()
+        self.assertFalse(button.isChecked())
+
+    def test_silent_shop_change_during_ai_press_does_not_change_policy(self):
+        ui = self.ui
+        button = ui.ai_generation_button
+        button.setEnabled(True)
+        with QSignalBlocker(button):
+            button.setChecked(True)
+        fleet = SimpleNamespace(set_ai_enabled=Mock(), pause=Mock())
+        with patch.object(ui, 'fleet', fleet), patch.object(ui, '_restore_auto_controls'), \
+             patch.object(ui, '_cancel_pilot_once'):
+            QTest.mousePress(button, Qt.MouseButton.LeftButton)
+            with QSignalBlocker(ui.shop_list):
+                ui.shop_list.setCurrentItem(self.item(self.fx.fx.b['session_id']))
+            QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+        fleet.set_ai_enabled.assert_not_called()
+        fleet.pause.assert_not_called()
+        self.assertTrue(button.isChecked())
+
+    def test_unreadable_selection_does_not_authorize_reception_press(self):
+        ui = self.ui
+        scope = ui._capture_reception_press()
+        with patch.object(ui.shop_list, 'currentItem', side_effect=RuntimeError('deleted')):
+            self.assertFalse(ui._reception_press_is_current(scope))
 
     def test_list_read_failure_can_recover_unchanged_page_without_old_status(self):
         ui = self.ui

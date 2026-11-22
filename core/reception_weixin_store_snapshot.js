@@ -40,6 +40,10 @@ function (cfg, mode, expected, text) {
         return {
             schema_version: cfg.schema_version, platform: PLATFORM,
             adapter_verified: true, read_only: profile.read_only === true,
+            // 2026-11-19 focus 契约字段（focus JS 的 accountOk 校验需要，
+            // 此前缺失导致 onTarget/safe 恒 false → FOCUS_CURRENT_PAGE_UNVERIFIED）。
+            account_identity_verified: false, account_diagnostics: [],
+            account_state: {login_expired: false, network_error: false},
             identity: {shop_id: "", operator_id: "", customer_id: "", conversation_id: ""},
             identity_sources: {}, messages: [], latest_inbound: null, latest_message: null,
             history: [],
@@ -97,7 +101,7 @@ function (cfg, mode, expected, text) {
         return (root.textContent || "").trim().slice(0, 4096);
     }
 
-    function collectMessages(result) {
+    function collectMessages(result, roomId) {
         var roots = Array.prototype.slice.call(document.querySelectorAll("div.msg[id][data-type]"));
         var messages = [];
         for (var i = 0; i < roots.length; i++) {
@@ -108,10 +112,15 @@ function (cfg, mode, expected, text) {
             var text = messageText(root);
             if (!text) { problem(result, "MESSAGE_TEXT_UNREADABLE"); continue; }
             var direction = messageDirection(root) || "inbound";
+            // 2026-11-19 对齐 normalize_snapshot 契约：id_kind=platform，
+            // conversation_id/customer_id 必须等于当前打开会话（此前为空，
+            // MESSAGE_ID_DIRECTION_OR_CONTEXT_UNVERIFIED → identity_verified
+            // False → focus READ 阶段恒失败）。
             messages.push({
                 message_id: id,
-                conversation_id: "",
-                customer_id: "",
+                id_kind: "platform",
+                conversation_id: roomId,
+                customer_id: roomId,
                 direction: direction,
                 kind: "text",
                 text: text,
@@ -170,24 +179,41 @@ function (cfg, mode, expected, text) {
             return result;
         }
         var identity = cachedIdentity();
+        result.account_identity_verified = !!identity;
+        result.account_diagnostics = identity ? [] : ["ACCOUNT_READ_FAILED"];
+        result.account_state = {login_expired: !identity, network_error: false};
         if (identity) {
             result.identity.shop_id = identity.shop_id;
             result.identity.operator_id = identity.operator_id;
-            result.identity_sources.shop_id = {kind: "window_state",
+            // 2026-11-19 source kind 必须是 _identity_source 白名单里的
+            // window_descriptor（global_key），此前 "window_state" 不被识别
+            // → ACCOUNT_IDENTITY_UNVERIFIED → account_identity_verified False。
+            result.identity_sources.shop_id = {kind: "window_descriptor",
                 path: ["__INITIAL_STATE__", "acctInfo", "appId"],
+                global_key: "__INITIAL_STATE__",
                 evidence: "live __INITIAL_STATE__.acctInfo.appId"};
-            result.identity_sources.operator_id = {kind: "window_state",
+            result.identity_sources.operator_id = {kind: "window_descriptor",
                 path: ["__INITIAL_STATE__", "kfInfo", "openid"],
+                global_key: "__INITIAL_STATE__",
                 evidence: "live __INITIAL_STATE__.kfInfo.openid"};
         }
         var editorBox = composerState(result);
-        var opened = collectMessages(result);
         var roomId = openedRoomId();
+        var opened = collectMessages(result, roomId);
         if (roomId) {
             result.identity.customer_id = roomId;
             result.identity.conversation_id = roomId;
-            result.identity_sources.customer_id = {kind: "session_card",
-                path: ["data-room-id"], evidence: "current session card room id"};
+            // customer/conversation 用 dom_attribute 白名单 kind（selector +
+            // data- 属性），此前 "session_card" 不被识别 →
+            // IDENTITY_UNVERIFIED → identity_verified False。
+            result.identity_sources.customer_id = {kind: "dom_attribute",
+                selector: "li.session-item-container .session-list-card.current",
+                attribute: "data-room-id",
+                evidence: "current session card room id"};
+            result.identity_sources.conversation_id = {kind: "dom_attribute",
+                selector: "li.session-item-container .session-list-card.current",
+                attribute: "data-room-id",
+                evidence: "current session card room id"};
         }
         if (!opened) {
             problem(result, "CONVERSATION_NOT_OPEN");
@@ -200,9 +226,17 @@ function (cfg, mode, expected, text) {
         result.at_latest = !!(result.latest_message
             && (result.latest_message.direction === "inbound"
                 || result.latest_message.direction === "outbound"));
+        var allIds = result.messages.map(function (m) { return m.message_id; });
         result.baseline = {
             document_epoch: String(performance.timeOrigin),
-            message_ids: result.messages.map(function (m) { return m.message_id; }),
+            message_ids: allIds,
+            // 2026-11-19 nonreplaying_registration_cut 语义需要 model tail：
+            // host 侧 _snapshot 用 baseline.model_message_ids 作为完整消息帧，
+            // 从其中排除触发消息得到历史基线。此前缺失 → ids=None →
+            // store_target_cut_baseline_unverified → CONTROLLER_PAUSED。
+            model_message_ids: allIds,
+            model_count: allIds.length,
+            tail_server_id: allIds.length ? allIds[allIds.length - 1] : "",
             latest_message_id: result.latest_message ? result.latest_message.message_id : "",
             latest_inbound_id: result.latest_inbound ? result.latest_inbound.message_id : "",
             latest_inbound_text: result.latest_inbound ? result.latest_inbound.text : "",
@@ -217,16 +251,35 @@ function (cfg, mode, expected, text) {
     function doSend(expected, text) {
         var result = baseResult();
         result.sent = false;
+        // 2026-11-19 send 契约：host 侧 normalize_send_result 只认
+        // submitted(bool)，不认 sent。此前微信店/快语 doSend 返回 sent=true
+        // 而 submitted 缺失 → normalize 判 submitted=False → 落到 else →
+        // SENT_UNVERIFIED，即便 Enter 已真实发出消息也从不进入 confirm 核验。
+        result.status = "BLOCKED";
+        result.submitted = false;
+        result.confirmed = false;
         if (!routeOk()) {
             problem(result, "ROUTE_MISMATCH");
             return result;
         }
+        // 2026-11-19 lease 契约对齐：build_send_script 注入的 dispatch_lease
+        // 只含 {nonce, issued_ms, expires_ms}（5 秒单次派发租约）。此前误按
+        // snapshot 的 baseline 结构读 lease.document_epoch /
+        // lease.expected_last_message_id → 恒 LEASE_MISSING → 发送永不进入
+        // confirm 核验。上下文守卫字段（document_epoch / 消息前缀 / 最新消息）
+        // 全部来自 expected.baseline，而非 lease。
         var lease = expected && expected.dispatch_lease;
-        if (!lease || !lease.document_epoch) {
+        var leaseCurrent = !!lease && /^[0-9a-f]{32}$/.test(lease.nonce || "")
+            && Number.isSafeInteger(lease.issued_ms) && Number.isSafeInteger(lease.expires_ms)
+            && lease.expires_ms > lease.issued_ms && lease.expires_ms - lease.issued_ms <= 5000
+            && Date.now() >= lease.issued_ms && Date.now() < lease.expires_ms;
+        if (!leaseCurrent) {
             problem(result, "LEASE_MISSING");
             return result;
         }
-        if (String(performance.timeOrigin) !== String(lease.document_epoch)) {
+        var baseline = (expected && expected.baseline) || {};
+        var epoch = baseline.document_epoch || "";
+        if (!epoch || String(performance.timeOrigin) !== String(epoch)) {
             problem(result, "DOCUMENT_REPLACED");
             return result;
         }
@@ -236,16 +289,17 @@ function (cfg, mode, expected, text) {
             return result;
         }
         // 上下文守卫：预期消息仍在 DOM 且前缀顺序未变（无新消息插入）。
-        var baselineIds = (expected && expected.baseline && expected.baseline.message_ids) || [];
+        var baselineIds = baseline.message_ids || [];
         var currentIds = result.messages.map(function (m) { return m.message_id; });
         if (baselineIds.length && baselineIds.join("|") !== currentIds.slice(0, baselineIds.length).join("|")) {
             problem(result, "BASELINE_DRIFTED");
             return result;
         }
-        if (lease.expected_last_message_id
+        var expectedLast = baseline.latest_message_id;
+        if (expectedLast
                 && result.latest_message
-                && result.latest_message.message_id !== lease.expected_last_message_id
-                && baselineIds.indexOf(lease.expected_last_message_id) >= 0) {
+                && result.latest_message.message_id !== expectedLast
+                && baselineIds.indexOf(expectedLast) >= 0) {
             problem(result, "LATEST_CHANGED");
             return result;
         }
@@ -275,8 +329,21 @@ function (cfg, mode, expected, text) {
             problem(result, "COMPOSER_MISMATCH");
             return result;
         }
-        editorBox.button.click();
+        // 2026-11-19 微信店发送机制实测：点击「发送」按钮（合成 click 与
+        // CDP 真实鼠标点击）均不触发发送；真正的发送由 textarea 的 Enter
+        // keydown 处理（keyCode 13）驱动。此前 button.click() 导致
+        // result.sent 乐观置 true 但消息从未发出 → SENT_UNVERIFIED →
+        // 买家始终收不到回复。
+        var enter = {key: "Enter", code: "Enter", keyCode: 13, which: 13,
+                     bubbles: true, cancelable: true};
+        editor.dispatchEvent(new KeyboardEvent("keydown", enter));
+        editor.dispatchEvent(new KeyboardEvent("keyup", enter));
         result.sent = true;
+        // 提交边界：Enter keydown 已派发即视为已提交（异步落库），进入
+        // confirm 核验（等待新增 outbound 消息 id）。
+        result.status = "SENT_UNVERIFIED";
+        result.submitted = true;
+        result.confirmed = false;
         result.sent_text = body;
         result.composer_after_click = (editor.value || "").trim();
         return result;

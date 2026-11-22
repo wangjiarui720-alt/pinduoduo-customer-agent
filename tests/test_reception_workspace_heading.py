@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtGui import QFont
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QWidget, QStyle, QStyleOptionComboBox
 from tests import test_native_reception as fixture
@@ -60,11 +61,54 @@ class ReceptionWorkspaceHeadingTests(unittest.TestCase):
         self.assertEqual(page.loads, 1)
         ui.open_session(self.fx.b['session_id'])
         self.assertIn('测试店铺B', ui.workspace_title.accessibleName())
-        self.assertIs(ui.pages.currentWidget(), ui.browsers[self.fx.b['session_id']])
+        other_page = ui.browsers[self.fx.b['session_id']]
+        self.assertIs(ui.pages.currentWidget(), other_page)
+        self.assertIsNone(ui.page_zoom.currentData())
+        ui.page_zoom.setCurrentIndex(ui.page_zoom.findData(1.0))
+        self.assertEqual(other_page.zoom_mode, 1.0)
+        self.assertEqual(page.zoom_mode, 0.9)
         ui.open_session(self.fx.a['session_id'])
         self.assertEqual(ui.draft_text.toPlainText(), '保留未发送草稿')
         self.assertEqual(ui.source_text.toPlainText(), '保留客户问题')
         self.assertEqual(ui.page_zoom.currentData(), 0.9)
+
+    def test_header_keeps_platform_height_and_controls_usable(self):
+        ui = self.ui
+        self.assertLessEqual(ui.workspace_header.height(), 36)
+        for control in (ui.workspace_title, ui.page_zoom, ui.jve_shortcut):
+            bounds = control.rect().translated(control.mapTo(ui.workspace_header, QPoint()))
+            self.assertTrue(ui.workspace_header.rect().contains(bounds))
+        self.assertEqual(ui.pages.y(), ui.workspace_header.height())
+
+    def test_header_refits_for_larger_inherited_fonts(self):
+        ui = self.ui
+        page = ui.pages.currentWidget()
+        ui.draft_text.setPlainText('保留草稿')
+        for points in (10, 18, 24, 10):
+            ui.workspace_header.setFont(QFont('Microsoft YaHei', points))
+            QTest.qWait(50)
+            for control in (ui.workspace_title, ui.page_zoom, ui.jve_shortcut):
+                bounds = control.rect().translated(control.mapTo(ui.workspace_header, QPoint()))
+                self.assertTrue(ui.workspace_header.rect().contains(bounds), (points, control.objectName()))
+                self.assertGreaterEqual(control.height(), control.fontMetrics().height(), (points, control.objectName()))
+            self.assertIs(ui.pages.currentWidget(), page)
+            self.assertEqual(ui.draft_text.toPlainText(), '保留草稿')
+
+    def test_empty_guide_yields_to_the_selected_store_page(self):
+        ui = self.ui
+        page = ui.browsers[self.fx.a['session_id']]
+        self.assertIs(ui.pages.currentWidget(), page)
+        self.assertTrue(ui.empty.isHidden())
+        ui.draft_text.setPlainText('保留草稿')
+        ui.open_session(self.fx.b['session_id'])
+        self.app.processEvents()
+        self.assertTrue(ui.empty.isHidden())
+        self.assertFalse(page.isHidden())
+        ui.open_session(self.fx.a['session_id'])
+        self.app.processEvents()
+        self.assertIs(ui.pages.currentWidget(), page)
+        self.assertTrue(ui.empty.isHidden())
+        self.assertEqual(ui.draft_text.toPlainText(), '保留草稿')
 
     def test_rebinding_unreadable_and_page_mismatch_do_not_show_old_name_or_zoom(self):
         ui = self.ui
@@ -109,8 +153,10 @@ class ReceptionWorkspaceHeadingTests(unittest.TestCase):
             self.assertEqual(ui.page_zoom.currentIndex(), 0)
             ui.page_zoom.setFocus()
             QTest.keyClick(ui.page_zoom, Qt.Key.Key_Down)
-            zoom.assert_called_once()
-        self.assertEqual(page_b.zoom_mode, 0.75)
+            # The first manual option is now 50%; the contract is that the
+            # new shop receives the keyboard choice, not a stale 75% fixture.
+            zoom.assert_called_once_with(0.5)
+        self.assertEqual(page_b.zoom_mode, 0.5)
 
     def test_status_read_failure_does_not_disable_current_browser_zoom(self):
         ui = self.ui
@@ -131,7 +177,7 @@ class ReceptionWorkspaceHeadingTests(unittest.TestCase):
                                                        'shop_id': 'new-shop', 'user_id': 'new-operator'})
         ui.account_states[sid] = 'verified'
         ui._restore_auto_controls()
-        self.assertIn('店铺备注：刚添加的店 · 身份待核验', ui.workspace_title.accessibleName())
+        self.assertIn('身份待核验 · 店铺备注：刚添加的店', ui.workspace_title.accessibleName())
         self.assertIs(ui.pages.currentWidget(), page)
         self.assertTrue(ui.page_zoom.isEnabled())
 
@@ -150,6 +196,57 @@ class ReceptionWorkspaceHeadingTests(unittest.TestCase):
         ui.browsers[sid].current_route_kind = 'login'
         ui.refresh_sessions()
         self.assertIn('身份待核验', ui.workspace_title.accessibleName())
+        self.assertIn('平台登录页', ui.workspace_title.accessibleName())
+        for route, label in (('merchant', '商家后台'), ('other', '接待入口待核验')):
+            ui.browsers[sid].current_route_kind = route
+            ui._sync_workspace_title()
+            self.assertIn('身份待核验', ui.workspace_title.accessibleName())
+            self.assertIn(label, ui.workspace_title.accessibleName())
+            self.assertTrue(ui.workspace_title.text().startswith(label + ' · 身份待核验'))
+
+    def test_switching_to_cached_shop_does_not_keep_previous_page_title(self):
+        ui = self.ui
+        previous = ui.browsers[self.fx.a['session_id']]
+        target = self.fx.b['session_id']
+        ui.ensure_session_browser(target)
+        previous.page_title.emit('previous platform page')
+        self.assertIn('previous platform page', ui.status.toolTip())
+
+        ui.open_session(target)
+        self.app.processEvents()
+        self.assertEqual(ui.current_session_id, target)
+        self.assertNotIn('previous platform page', ui.status.toolTip())
+
+    def test_replaced_browser_cannot_update_title_or_zoom(self):
+        ui = self.ui
+        sid = self.fx.a['session_id']
+        browser = ui.browsers[sid]
+        browser.page_title.emit("<b>title</b>")
+        self.assertIn("&lt;b&gt;title&lt;/b&gt;", ui.status.toolTip())
+
+        with patch.object(ui, "_restore_page_zoom") as refresh:
+            old_browser = object()
+            ui._title_changed(sid, old_browser, "old title")
+            ui._page_zoom_changed(sid, old_browser)
+            refresh.assert_not_called()
+            self.assertNotIn("old title", ui.status.toolTip())
+            browser.page_zoom_changed.emit(0.8)
+            refresh.assert_called_once_with()
+
+    def test_page_route_signal_updates_heading_without_rebuilding_shop_list(self):
+        ui = self.ui
+        sid = self.fx.a['session_id']
+        browser = ui.browsers[sid]
+        with patch.object(ui, '_schedule_refresh'):
+            browser.current_route_kind = 'merchant'
+            browser.page_state.emit('ready', '商家后台')
+            self.app.processEvents()
+            self.assertIn('商家后台', ui.workspace_title.accessibleName())
+            browser.current_route_kind = 'chat_url'
+            browser.page_state.emit('ready', '接待页')
+            self.app.processEvents()
+            self.assertIn('测试店铺A · 客服工作台', ui.workspace_title.accessibleName())
+        self.assertIs(ui.pages.currentWidget(), browser)
 
     def test_embedded_setup_disables_zoom_and_returns_to_same_page_and_draft(self):
         ui = self.ui
@@ -204,7 +301,9 @@ class ReceptionWorkspaceHeadingTests(unittest.TestCase):
                     QStyle.ComplexControl.CC_ComboBox, option,
                     QStyle.SubControl.SC_ComboBoxEditField, ui.page_zoom)
                 self.assertGreaterEqual(text_rect.width(),
-                                        ui.page_zoom.fontMetrics().horizontalAdvance(ui.page_zoom.currentText()))
+                                        ui.page_zoom.fontMetrics().horizontalAdvance(ui.page_zoom.currentText()),
+                                        (width, ui.workspace_header.size(), ui.page_zoom.size(),
+                                         ui.jve_shortcut.size(), ui.page_zoom.currentText()))
                 self.assertTrue(ui.workspace_header.rect().contains(
                     ui.page_zoom.rect().translated(ui.page_zoom.mapTo(ui.workspace_header, QPoint()))))
 

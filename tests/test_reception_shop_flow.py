@@ -266,7 +266,32 @@ class NativeShopFlowTests(unittest.TestCase):
         self.assertEqual((after["shop_id"], after["user_id"], after["legacy_account"]),
                          (before["shop_id"], before["user_id"], before["legacy_account"]))
         self.assertEqual(self.ui.account_states[sid], "mismatch")
-        self.assertFalse(after["auto_reply_enabled"])
+        self.assertEqual(after["auto_reply_enabled"], before["auto_reply_enabled"])
+        flags = self.ui._session_flags(after)
+        self.assertFalse(flags["verified"])
+        self.assertFalse(flags["duty"])
+
+    def test_pdd_identity_mismatch_requests_runtime_stop_without_changing_saved_preference(self):
+        shop = self.ui.create_shop("pinduoduo")
+        sid = shop["session_id"]
+        self.finish_scan(sid)
+        before = self.registry.get(sid)
+        self.ui._identity_probe_enabled = True
+        identity = {"verified": True, "shop_id": "synthetic-other-shop", "user_id": "synthetic-other-user"}
+        fleet = SimpleNamespace(pause=Mock())
+        with patch("core.reception_dom.build_account_identity_script", return_value="synthetic-read"), \
+             patch("core.reception_dom.normalize_account_identity", return_value=identity), \
+             patch("ui.reception_native_input.run_owned_page_script", side_effect=lambda page, script, callback, **kw: callback({})), \
+             patch.object(self.ui, 'fleet', fleet), patch.object(self.ui, 'auto_controller', object()), \
+             patch.object(self.ui, '_set_auto_enabled') as stop, \
+             patch.object(self.ui, '_restore_auto_controls'):
+            self.ui._probe_account_identity(sid, self.ui.browsers[sid])
+        fleet.pause.assert_called_once_with([sid], explicit=False)
+        stop.assert_called_once_with(sid, False)
+        after = self.registry.get(sid)
+        self.assertEqual(self.ui.account_states[sid], 'mismatch')
+        self.assertEqual(after['auto_reply_enabled'], before['auto_reply_enabled'])
+        self.assertEqual((after['shop_id'], after['user_id']), (before['shop_id'], before['user_id']))
 
     def test_pdd_stale_dom_callback_after_identity_epoch_does_not_change_binding(self):
         a = self.ui.create_shop("pinduoduo")

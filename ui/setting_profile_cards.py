@@ -22,7 +22,7 @@ from ui.avatar_prefs import (apply_avatar_to, load_custom_avatar,
                              save_nickname)
 from ui.membership_avatar import MemberAvatar
 
-_AVATAR_NOTE = "头像更换后立即保存，仅用于本机当前账号，不上传服务器。"
+_AVATAR_NOTE = "头像更换后立即保存，供本机工作台共用，不上传服务器。"
 
 
 class UserProfileCard(CardWidget):
@@ -81,6 +81,11 @@ class UserProfileCard(CardWidget):
         right.addWidget(self.phone_value)
         note = CaptionLabel(_AVATAR_NOTE)
         right.addWidget(note)
+        self._profile_errors = set()
+        self.profile_message = CaptionLabel("")
+        self.profile_message.setWordWrap(True)
+        self.profile_message.setStyleSheet("color:#B87916;")
+        right.addWidget(self.profile_message)
         right.addStretch(1)
         root.addLayout(right, 1)
 
@@ -90,17 +95,40 @@ class UserProfileCard(CardWidget):
         picker = AvatarPicker(current_name=load_custom_avatar(), parent=self)
         if picker.exec() == QDialog.DialogCode.Accepted:
             name = picker.result_name()
-            save_custom_avatar(name)
+            if not save_custom_avatar(name):
+                self._set_profile_error("avatar", True)
+                return
+            self._set_profile_error("avatar", False)
             apply_avatar_to(self.avatar, name)
             self.avatar_changed.emit()
 
     def _reset_avatar(self):
-        save_custom_avatar(None)
+        if not save_custom_avatar(None):
+            self._set_profile_error("avatar", True)
+            return
+        self._set_profile_error("avatar", False)
         apply_avatar_to(self.avatar, None)
         self.avatar_changed.emit()
 
     def _save_nickname(self):
-        save_nickname(self.nickname_edit.text().strip())
+        if not save_nickname(self.nickname_edit.text().strip()):
+            self._set_profile_error("nickname", True)
+            return
+        self._set_profile_error("nickname", False)
+
+    def _set_profile_error(self, field, failed):
+        if failed:
+            self._profile_errors.add(field)
+        else:
+            self._profile_errors.discard(field)
+        labels = [name for key, name in (("avatar", "头像"), ("nickname", "昵称"))
+                  if key in self._profile_errors]
+        self.profile_message.setText("、".join(labels) + "保存状态未确认，请检查本地资料后重试。" if labels else "")
+
+    def sync_avatar_from_titlebar(self, name):
+        """Apply the avatar already confirmed by the title bar, without reloading drafts."""
+        apply_avatar_to(self.avatar, name)
+        self._set_profile_error("avatar", False)
 
     def refresh_profile(self):
         """登录态变化后刷新手机号行（重新进入设置页时调用）。"""
@@ -140,6 +168,8 @@ class PasswordChangeCard(CardWidget):
 
         self.account_edit = QLineEdit(self)
         self.account_edit.setFixedHeight(34)
+        self.account_edit.setReadOnly(True)
+        self.account_edit.setToolTip("显示当前已登录账号；密码修改仅作用于该账号。")
         try:
             client = quota_client()
             self.account_edit.setText(client.phone() or "" if client.logged_in() else "")
@@ -180,10 +210,20 @@ class PasswordChangeCard(CardWidget):
     def _on_submit(self):
         try:
             client = quota_client()
+            if client is None or not client.logged_in():
+                self._set_message("登录后才能设置密码；请先在上方会员账户登录。")
+                return
+            phone = client.phone()
+            if not isinstance(phone, str) or not phone.strip():
+                self._set_message("当前登录账号无法核验，未提交修改。")
+                return
+            phone = phone.strip()
         except Exception:
-            client = None
-        if client is None or not client.logged_in():
-            self._set_message("登录后才能设置密码；请先在上方会员账户登录。")
+            self._set_message("当前登录账号无法核验，未提交修改。")
+            return
+        if self.account_edit.text().strip() != phone:
+            self.account_edit.setText(phone)
+            self._set_message("登录账号已变化，请确认显示的账号后再次提交。")
             return
         new_password = self.new_edit.text()
         if not (8 <= len(new_password) <= 64):
@@ -195,12 +235,27 @@ class PasswordChangeCard(CardWidget):
         self.submit_button.setEnabled(False)
         self._set_message("正在提交…")
         try:
-            client.change_password(self.old_edit.text(), new_password)
-        except Exception as exc:
+            # Check again immediately before calling the existing token-bound API.
+            current_phone = client.phone()
+            if (not client.logged_in() or not isinstance(current_phone, str)
+                    or current_phone.strip() != phone):
+                self.submit_button.setEnabled(True)
+                self._set_message("登录账号已变化，请重新确认后再提交。")
+                return
+        except Exception:
             self.submit_button.setEnabled(True)
-            self._set_message("修改失败：" + str(exc))
+            self._set_message("当前登录账号无法核验，未提交修改。")
+            return
+        try:
+            result = client.change_password(self.old_edit.text(), new_password)
+        except Exception:
+            self.submit_button.setEnabled(True)
+            self._set_message("未能确认密码修改结果，请先核对账户状态后再决定是否重试。")
             return
         self.submit_button.setEnabled(True)
+        if result is not True:
+            self._set_message("未能确认密码修改结果，请先核对账户状态后再决定是否重试。")
+            return
         self.old_edit.clear()
         self.new_edit.clear()
         self.confirm_edit.clear()

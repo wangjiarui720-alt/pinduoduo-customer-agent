@@ -15,6 +15,18 @@ class ShopCopySourceWrapTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_short_source_leaves_room_for_targets(self):
+        dialog = ReceptionShopCopyDialog("示例服饰店", [{"label": "目标店", "scope": ("douyin", "2")}], Mock())
+        self.addCleanup(dialog.deleteLater)
+        dialog.resize(500, 420)
+        dialog.show()
+        self.app.processEvents()
+        self.app.processEvents()
+        area = dialog.findChild(QScrollArea, "copy-source-scroll")
+        self.assertEqual(area.height(), 40)
+        self.assertEqual(area.verticalScrollBar().maximum(), 0)
+        dialog.close()
+
     def test_long_source_wraps_or_scrolls_without_hiding_actions(self):
         for name in ('W' * 500, '测试店铺' * 150, '<b>' + 'W' * 500 + '</b>'):
             with self.subTest(name=name):

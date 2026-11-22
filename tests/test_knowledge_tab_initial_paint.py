@@ -48,8 +48,9 @@ class KnowledgeFirstPaintTests(unittest.TestCase):
             if name == 'ui.Knowledge_ui':
                 continue
             module = types.ModuleType(name)
-            setattr(module, classname, FakeReception if name == 'ui.native_reception'
-                    else (cls or type(classname, (_View,), {})))
+            for class_name in classname.split(','):
+                setattr(module, class_name, FakeReception if name == 'ui.native_reception'
+                        else (cls or type(class_name, (_View,), {})))
             self.modules[name] = module
         for name, classname, cls in (
             ('ui.reception_help', 'ReceptionHelpUI', FakeHelp),
@@ -112,7 +113,9 @@ class KnowledgeFirstPaintTests(unittest.TestCase):
         self.assertEqual(area.horizontalScrollBar().maximum(), 0)
 
     def test_narrow_scroll_remains_available_and_selected_tab_visible(self):
-        window, page, recorder = self._make_host(800)
+        # The configuration rail is hidden on this page; 600px host leaves
+        # the same 320px content width after the shared shop sidebar.
+        window, page, recorder = self._make_host(600)
         window.switchTo(page)
         QTest.qWait(200)
         area = page.pivot_scroll
@@ -142,7 +145,7 @@ class KnowledgeFirstPaintTests(unittest.TestCase):
         window.resize(1280, 700)
         QTest.qWait(80)
         self.assertEqual(area.horizontalScrollBar().maximum(), 0)
-        window.resize(800, 700)
+        window.resize(600, 700)
         QTest.qWait(80)
         self.assertGreater(area.horizontalScrollBar().maximum(), 0)
         self.assertEqual(page.pivot.currentRouteKey(), 'base_rules')

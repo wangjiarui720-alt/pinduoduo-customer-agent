@@ -48,11 +48,26 @@ class ShopSetupMenuResumeTests(unittest.TestCase):
         dialog.controls["origins"].setPlainText("仍未保存")
         dialog.reject()
         get_record = self.registry.get
+        list_records = self.registry.list_sessions
+        sid = self.b["session_id"]
+
+        def new_operator(record):
+            return {**record, "user_id": "new-operator"} if record["session_id"] == sid else record
+
         def rebound(sid):
             record = get_record(sid)
-            return {**record, "user_id": "new-operator"} if sid == self.b["session_id"] else record
-        with patch.object(self.registry, "get", side_effect=rebound):
-            self.trigger(self.menu(self.b["session_id"]))
+            return new_operator(record) if record is not None else None
+
+        def rebound_list(*args, **kwargs):
+            return [new_operator(record) for record in list_records(*args, **kwargs)]
+
+        with patch.object(self.registry, "get", side_effect=rebound), \
+                patch.object(self.registry, "list_sessions", side_effect=rebound_list):
+            # The previous card is stale, so the operator must refresh before reopening its menu.
+            self.assertIsNone(self.menu(sid))
+            self.assertTrue(self.host._shop_menu_notice.isVisible())
+            self.host._retry_stale_shop_menu()
+            self.trigger(self.menu(sid))
             self.app.processEvents()
             self.assertIs(self.host._embedded_shop_setup, state)
             self.assertFalse(state["guard"]())

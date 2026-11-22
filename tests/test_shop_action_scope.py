@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PyQt6.QtCore import QEvent, QPoint, Qt
+from PyQt6.QtCore import QEvent, QPoint, Qt, QSignalBlocker
 from PyQt6.QtGui import QFocusEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
@@ -36,7 +36,8 @@ class ShopActionScopeTests(unittest.TestCase):
         self.ui.open_session(self.b)
         self.ui.open_session(self.a)
         self.app.processEvents()
-        self.ui.fleet = SimpleNamespace(pause=Mock())
+        self.ui.fleet = SimpleNamespace(pause=Mock(),
+                                        store_metadata=lambda _sid: {'phase': 'OFF', 'enabled': False, 'ready': False})
         self.ui._set_auto_enabled = Mock()
         self.registry.set_reply_policy = Mock()
         for browser in self.ui.browsers.values():
@@ -65,6 +66,102 @@ class ShopActionScopeTests(unittest.TestCase):
             browser.login.assert_not_called()
             browser.open_workbench.assert_not_called()
             browser.reload.assert_not_called()
+
+    def test_silent_selection_changes_invalidate_shop_action(self):
+        ui = self.ui
+        rows = {ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole): ui.shop_list.item(i)
+                for i in range(ui.shop_list.count())}
+        for roundtrip in (False, True):
+            with self.subTest(roundtrip=roundtrip):
+                with QSignalBlocker(ui.shop_list):
+                    ui.shop_list.setCurrentItem(rows[self.a])
+                scope = ui._capture_shop_action_scope()
+                self.assertIsNotNone(scope)
+                with QSignalBlocker(ui.shop_list):
+                    ui.shop_list.setCurrentItem(rows[self.b])
+                    if roundtrip:
+                        ui.shop_list.setCurrentItem(rows[self.a])
+                self.assertFalse(ui._shop_action_scope_current(scope))
+        self.assert_no_action()
+
+    def test_refresh_press_rejects_silent_selection_roundtrip(self):
+        ui = self.ui
+        rows = {ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole): ui.shop_list.item(i)
+                for i in range(ui.shop_list.count())}
+        button = ui.refresh_button
+        QTest.mousePress(button, Qt.MouseButton.LeftButton)
+        with QSignalBlocker(ui.shop_list):
+            ui.shop_list.setCurrentItem(rows[self.b])
+            ui.shop_list.setCurrentItem(rows[self.a])
+        QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
+        self.assert_no_action()
+
+    def test_rename_dialog_cannot_write_to_newly_selected_shop(self):
+        def switch_during_dialog(*_args, **_kwargs):
+            self.ui.open_session(self.b)
+            return '错误目标备注', True
+        with patch('ui.native_reception.QInputDialog.getText', side_effect=switch_during_dialog), \
+                patch.object(self.registry, 'rename') as rename:
+            self.ui.rename_shop()
+        rename.assert_not_called()
+
+    def test_rename_dialog_rejects_silent_selection_roundtrip(self):
+        ui = self.ui
+        rows = {ui.shop_list.item(i).data(Qt.ItemDataRole.UserRole): ui.shop_list.item(i)
+                for i in range(ui.shop_list.count())}
+        def switch_during_dialog(*_args, **_kwargs):
+            with QSignalBlocker(ui.shop_list):
+                ui.shop_list.setCurrentItem(rows[self.b])
+                ui.shop_list.setCurrentItem(rows[self.a])
+            return '旧范围备注', True
+        with patch('ui.native_reception.QInputDialog.getText', side_effect=switch_during_dialog), \
+                patch.object(self.registry, 'rename') as rename:
+            ui.rename_shop()
+        rename.assert_not_called()
+
+    def test_rename_current_shop_saves_and_keeps_other_shop(self):
+        with patch('ui.native_reception.QInputDialog.getText', return_value=('新备注', True)):
+            self.ui.rename_shop()
+        self.assertEqual(self.registry.get(self.a)['display_name'], '新备注')
+        self.assertEqual(self.registry.get(self.b)['display_name'], '测试店铺B')
+        self.assertEqual(self.ui.browsers[self.a].session['display_name'], '新备注')
+
+    def test_rename_selected_shop_without_loaded_browser(self):
+        self.assertIsNotNone(self.ui._capture_delete_scope(), 'fixture must have a selected current shop')
+        browser = self.ui.browsers.pop(self.a)
+        try:
+            with patch('ui.native_reception.QInputDialog.getText', return_value=('未加载页面备注', True)):
+                self.ui.rename_shop()
+            self.assertEqual(self.registry.get(self.a)['display_name'], '未加载页面备注')
+            self.assertEqual(self.registry.get(self.b)['display_name'], '测试店铺B')
+        finally:
+            self.ui.browsers[self.a] = browser
+
+    def test_rename_dialog_rejects_concurrent_name_change(self):
+        original = self.registry.rename
+        def external_rename(*_args, **_kwargs):
+            original(self.a, '其他操作的备注')
+            return '旧弹窗备注', True
+        with patch('ui.native_reception.QInputDialog.getText', side_effect=external_rename):
+            self.ui.rename_shop()
+        self.assertEqual(self.registry.get(self.a)['display_name'], '其他操作的备注')
+
+    def test_rename_error_after_submit_is_reported_as_unknown(self):
+        def uncertain(*_args):
+            raise RuntimeError('write result unknown')
+        with patch('ui.native_reception.QInputDialog.getText', return_value=('新备注', True)), \
+                patch.object(self.registry, 'rename', side_effect=uncertain):
+            self.ui.rename_shop()
+        self.assertIn('待核验', self.ui.status.text())
+
+    def test_rename_dialog_reentry_does_not_open_a_second_dialog(self):
+        def prompt(*_args, **_kwargs):
+            self.ui.rename_shop()
+            return '新备注', True
+        with patch('ui.native_reception.QInputDialog.getText', side_effect=prompt) as dialog:
+            self.ui.rename_shop()
+        dialog.assert_called_once()
+        self.assertEqual(self.registry.get(self.a)['display_name'], '新备注')
 
     def test_mouse_switch_and_roundtrip_never_operate_on_either_store(self):
         for button in self.buttons:

@@ -23,6 +23,16 @@ class _CopyReadableLabel(_PlainWrapLabel):
         return super().heightForWidth(text_width) + margins.top() + margins.bottom()
 
 
+class _CopySourceScroll(QScrollArea):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        source = self.widget()
+        if source is not None:
+            height = max(40, min(80, source.heightForWidth(self.viewport().width())))
+            if self.maximumHeight() != height:
+                self.setMaximumHeight(height)
+
+
 class ReceptionShopCopyDialog(QDialog):
     def _available_screen_rect(self):
         screen = self.screen()
@@ -88,7 +98,7 @@ class ReceptionShopCopyDialog(QDialog):
         source.setObjectName("copy-source-label")
         source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         source.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        source_scroll = QScrollArea()
+        source_scroll = _CopySourceScroll()
         source_scroll.setObjectName("copy-source-scroll")
         source_scroll.setWidgetResizable(True)
         source_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -222,7 +232,11 @@ class ReceptionShopCopyDialog(QDialog):
         elif self._copy_in_flight:
             self.status.setText("正在提交复制，请等待结果；不要重复操作。")
         else:
-            self.status.setText(f"已选择 {selected} 家目标店铺。" if count else "暂无可复制的目标店铺；请先核验其他店铺并处理未保存草稿。")
+            summary = f"已选择 {selected} / {count} 家可复制的店铺。"
+            unavailable = self.targets.count() - count
+            if unavailable:
+                summary += f" {unavailable} 家暂不可选。"
+            self.status.setText(summary if count else "暂无可复制的目标店铺，请先核验店铺并处理未保存草稿。")
 
     def reject(self):
         # A modal close during a synchronous, reentrant callback cannot
@@ -265,6 +279,8 @@ class ReceptionShopCopyDialog(QDialog):
         if sip.isdeleted(self):
             return result is True
         self.cancel_button.setEnabled(True)
+        if type(result) is not bool:
+            self._copy_result_unknown = True
         if self._copy_result_unknown:
             self._restore_attempted_selection()
             self._update()

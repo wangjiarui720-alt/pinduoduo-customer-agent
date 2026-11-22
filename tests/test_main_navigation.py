@@ -4,6 +4,7 @@ import os
 import sys
 import types
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -16,7 +17,7 @@ from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QStackedW
 from PyQt6.QtTest import QTest
 from qfluentwidgets import NavigationTreeWidget
 
-from ui.main_ui import MainWindow
+from ui.main_ui import MainWindow, VutideTitleBar
 from ui.theme import APP_QSS
 
 
@@ -112,6 +113,28 @@ _FAKES = {
 }
 
 
+class DutyBannerTests(unittest.TestCase):
+    def test_titlebar_hides_stale_duty_banner_on_invalid_counts(self):
+        titlebar = Mock()
+        now = datetime.now(timezone.utc)
+        status = {"host_state": "running", "updated_at_utc": now.isoformat()}
+        with patch("builtins.open"), patch("ui.main_ui.json.load") as load:
+            for ready, total in ((2, 1), (True, 2), ("1", 2), (None, 2)):
+                with self.subTest(ready=ready, total=total):
+                    load.return_value = {**status, "fleet": {"ready": ready, "total": total}}
+                    VutideTitleBar._refresh_health(titlebar)
+                    titlebar._refresh_banner.assert_called_with(0, 0, "")
+            good = {**status, "fleet": {"ready": 1, "total": 2, "phase": "RUNNING"}}
+            for invalid in ({"host_state": "closing"},
+                            {"updated_at_utc": (now - timedelta(minutes=1)).isoformat()}):
+                load.return_value = {**good, **invalid}
+                VutideTitleBar._refresh_health(titlebar)
+                titlebar._refresh_banner.assert_called_with(0, 0, "")
+            load.return_value = good
+            VutideTitleBar._refresh_health(titlebar)
+            titlebar._refresh_banner.assert_called_with(1, 2, "RUNNING")
+
+
 class MainNavigationTests(unittest.TestCase):
     retained_windows = []  # 见 tearDown：窗口不做 deleteLater，由进程退出统一回收
 
@@ -127,6 +150,13 @@ class MainNavigationTests(unittest.TestCase):
         self.assertTrue(predicate(), "Qt startup did not finish within 3 seconds")
 
     def setUp(self):
+        quota = Mock()
+        quota.snapshot.return_value = {}
+        quota.logged_in.return_value = False
+        quota.orders.return_value = []
+        quota_patch = patch("core.quota_client.quota_client", return_value=quota)
+        quota_patch.start()
+        self.addCleanup(quota_patch.stop)
         modules = {}
         for module_name, (class_name, cls) in _FAKES.items():
             module = types.ModuleType(module_name)
@@ -204,6 +234,61 @@ class MainNavigationTests(unittest.TestCase):
             window.switchTo(page)
             self.assertIs(window.stackedWidget.currentWidget(), page)
 
+    def test_dashboard_and_reception_open_pending_reviews(self):
+        window = self.window
+        workspace = window.learning_workspace_view
+        workspace.open_pending_reviews = Mock()
+        window.switchTo(window.reception_dashboard_view)
+        window.reception_dashboard_view.review_button.click()
+        self.assertIs(window.stackedWidget.currentWidget(), workspace)
+        workspace.open_pending_reviews.assert_called_once_with()
+        workspace.open_pending_reviews.reset_mock()
+        reception = window.native_reception_view
+        window.switchTo(reception)
+        reception.tool_requested.emit("pending_reviews")
+        self.assertIs(window.stackedWidget.currentWidget(), workspace)
+        workspace.open_pending_reviews.assert_called_once_with()
+
+    def test_dashboard_shop_opens_only_after_current_navigation_reaches_reception(self):
+        window = QWidget()
+        self.addCleanup(window.deleteLater)
+        window.stackedWidget = QStackedWidget(window)
+        dashboard = QFrame()
+        reception = QFrame()
+        reception.open_session = Mock()
+        window.native_reception_view = reception
+        window._return_to_reception_chat = types.MethodType(MainWindow._return_to_reception_chat, window)
+        reception.pages = QStackedWidget(reception)
+        chat, wizard = QWidget(), QWidget()
+        reception.pages.addWidget(chat)
+        reception.pages.addWidget(wizard)
+        reception.pages.setCurrentWidget(wizard)
+        reception._embedded_shop_setup = {"dialog": wizard}
+        reception._defer_embedded_shop_setup = Mock(
+            side_effect=lambda _state: reception.pages.setCurrentWidget(chat))
+        window.stackedWidget.addWidget(dashboard)
+        window.stackedWidget.addWidget(reception)
+        window._navigation_sequence = 0
+
+        def switch_to(target):
+            window._navigation_sequence += 1
+            window.stackedWidget.setCurrentWidget(target)
+
+        window.switchTo = switch_to
+        MainWindow._open_dashboard_shop(window, "shop-1")
+        reception._defer_embedded_shop_setup.assert_called_once_with(reception._embedded_shop_setup)
+        self.assertIs(reception.pages.currentWidget(), chat)
+        reception.open_session.assert_called_once_with("shop-1")
+
+        def interrupted_switch(target):
+            switch_to(target)
+            switch_to(dashboard)
+            switch_to(reception)
+
+        window.switchTo = interrupted_switch
+        MainWindow._open_dashboard_shop(window, "shop-2")
+        reception.open_session.assert_called_once_with("shop-1")
+
     def test_help_return_buttons_preserve_open_setup_and_return_to_chat(self):
         reception = self.window.native_reception_view
         reception.pages = QStackedWidget(reception)
@@ -215,26 +300,29 @@ class MainNavigationTests(unittest.TestCase):
         reception.current_session_id = "fake-shop"
         reception._defer_embedded_shop_setup = Mock(
             side_effect=lambda _state: reception.pages.setCurrentWidget(chat))
-        pairs = ((self.window.manual_view, self.window.manual_view.back_btn),
-                 (self.window.reception_help_view, self.window.reception_help_view.back_button))
-        for page, button in pairs:
+        pairs = (
+            (self.window.manual_view, self.window.manual_view.back_btn.click),
+            (self.window.reception_help_view, self.window.reception_help_view.back_button.click),
+            (self.window.reception_dashboard_view, self.window.reception_dashboard_view.enter_reception.emit),
+        )
+        for page, return_to_chat in pairs:
             with self.subTest(page=page.objectName(), open_wizard=True):
                 reception.pages.setCurrentWidget(wizard)
                 self.window.switchTo(page)
-                button.click()
+                return_to_chat()
                 self.assertIs(self.window.stackedWidget.currentWidget(), reception)
                 self.assertIs(reception.pages.currentWidget(), chat)
                 self.assertIs(reception._embedded_shop_setup, state)
-        self.assertEqual(reception._defer_embedded_shop_setup.call_count, 2)
+        self.assertEqual(reception._defer_embedded_shop_setup.call_count, len(pairs))
         reception._embedded_shop_setup = None
-        for page, button in pairs:
+        for page, return_to_chat in pairs:
             with self.subTest(page=page.objectName(), open_wizard=False):
                 reception.pages.setCurrentWidget(chat)
                 self.window.switchTo(page)
-                button.click()
+                return_to_chat()
                 self.assertIs(self.window.stackedWidget.currentWidget(), reception)
                 self.assertIs(reception.pages.currentWidget(), chat)
-        self.assertEqual(reception._defer_embedded_shop_setup.call_count, 2)
+        self.assertEqual(reception._defer_embedded_shop_setup.call_count, len(pairs))
 
     def test_reply_pacing_tooltip_describes_review_not_platform_transfer(self):
         window = self.window
@@ -584,7 +672,7 @@ class MainNavigationTests(unittest.TestCase):
             # 2026-11-17 侧栏按页面区分：AI 配置系页面保持「AI配置」侧栏，
             # 其余页面（说明书/轻页面等）隐藏，入口走顶栏快捷与更多菜单。
             self.assertEqual(window.navigationInterface.isHidden(),
-                             page not in ai_management_pages)
+                             page not in ai_management_pages, page.objectName())
         # 客户接待页从"数据概览"仪表盘的"进入客户接待"入口进入，导航栏隐藏。
         window.reception_dashboard_view.enter_reception.emit()
         self.app.processEvents()

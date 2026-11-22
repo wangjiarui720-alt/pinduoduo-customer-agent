@@ -1,0 +1,340 @@
+{
+  "dll_sha256": "02f7a1c7c2c6a41698cbf8a4e3581bb21467f17ba4ad84b73f247a6eb4d4e741",
+  "baml_sha256": "37d9a74f749bf8343784dba3c8bc5e3fa342f16aa613d686196d59941468f80a",
+  "complete_record_framing": true,
+  "records_count": 1952,
+  "actions": [
+    {
+      "command": "DataContext.LearnCommand",
+      "records": [
+        {
+          "offset": 9661,
+          "kind": 3,
+          "type_id": 65481,
+          "type": "known:55"
+        },
+        {
+          "offset": 9665,
+          "kind": 36,
+          "attribute_id": 20,
+          "value": "学习",
+          "attribute": "ToolTip"
+        },
+        {
+          "offset": 9678,
+          "kind": 36,
+          "attribute_id": 19,
+          "value": "Hand",
+          "attribute": "Cursor"
+        },
+        {
+          "offset": 9689,
+          "kind": 36,
+          "attribute_id": 65479,
+          "value": "32",
+          "attribute": "Width"
+        },
+        {
+          "offset": 9698,
+          "kind": 36,
+          "attribute_id": 65489,
+          "value": "28",
+          "attribute": "Height"
+        },
+        {
+          "offset": 9707,
+          "kind": 6,
+          "attribute_id": 65512,
+          "serializer": 744,
+          "raw": "01ffffff00",
+          "attribute": "known:24"
+        },
+        {
+          "offset": 9718,
+          "kind": 36,
+          "attribute_id": 65510,
+          "value": "0",
+          "attribute": "known:26"
+        },
+        {
+          "offset": 9726,
+          "kind": 7
+        },
+        {
+          "offset": 9729,
+          "kind": 3,
+          "type_id": 65516,
+          "type": "known:20"
+        },
+        {
+          "offset": 9733,
+          "kind": 42
+        },
+        {
+          "offset": 9734,
+          "kind": 16,
+          "text": "DataContext.LearnCommand"
+        },
+        {
+          "offset": 9761,
+          "kind": 43
+        },
+        {
+          "offset": 9762,
+          "kind": 7
+        },
+        {
+          "offset": 9765,
+          "kind": 3,
+          "type_id": 65020,
+          "type": "known:516"
+        },
+        {
+          "offset": 9769,
+          "kind": 5,
+          "attribute_id": 9,
+          "value": "UserControl",
+          "attribute": "AncestorType"
+        },
+        {
+          "offset": 9785,
+          "kind": 4
+        },
+        {
+          "offset": 9786,
+          "kind": 8
+        },
+        {
+          "offset": 9787,
+          "kind": 4
+        },
+        {
+          "offset": 9788,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "command": "DataContext.ViewDetailCommand",
+      "records": [
+        {
+          "offset": 10016,
+          "kind": 36,
+          "attribute_id": 20,
+          "value": "查看学习信息",
+          "attribute": "ToolTip"
+        },
+        {
+          "offset": 10041,
+          "kind": 36,
+          "attribute_id": 19,
+          "value": "Hand",
+          "attribute": "Cursor"
+        },
+        {
+          "offset": 10052,
+          "kind": 36,
+          "attribute_id": 65479,
+          "value": "32",
+          "attribute": "Width"
+        },
+        {
+          "offset": 10061,
+          "kind": 36,
+          "attribute_id": 65489,
+          "value": "28",
+          "attribute": "Height"
+        },
+        {
+          "offset": 10070,
+          "kind": 36,
+          "attribute_id": 65487,
+          "value": "4,0,0,0",
+          "attribute": "Margin"
+        },
+        {
+          "offset": 10084,
+          "kind": 6,
+          "attribute_id": 65512,
+          "serializer": 744,
+          "raw": "01ffffff00",
+          "attribute": "known:24"
+        },
+        {
+          "offset": 10095,
+          "kind": 36,
+          "attribute_id": 65510,
+          "value": "0",
+          "attribute": "known:26"
+        },
+        {
+          "offset": 10103,
+          "kind": 7
+        },
+        {
+          "offset": 10106,
+          "kind": 3,
+          "type_id": 65516,
+          "type": "known:20"
+        },
+        {
+          "offset": 10110,
+          "kind": 42
+        },
+        {
+          "offset": 10111,
+          "kind": 16,
+          "text": "DataContext.ViewDetailCommand"
+        },
+        {
+          "offset": 10143,
+          "kind": 43
+        },
+        {
+          "offset": 10144,
+          "kind": 7
+        },
+        {
+          "offset": 10147,
+          "kind": 3,
+          "type_id": 65020,
+          "type": "known:516"
+        },
+        {
+          "offset": 10151,
+          "kind": 5,
+          "attribute_id": 9,
+          "value": "UserControl",
+          "attribute": "AncestorType"
+        },
+        {
+          "offset": 10167,
+          "kind": 4
+        },
+        {
+          "offset": 10168,
+          "kind": 8
+        },
+        {
+          "offset": 10169,
+          "kind": 4
+        },
+        {
+          "offset": 10170,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "command": "DataContext.DeleteCommand",
+      "records": [
+        {
+          "offset": 10398,
+          "kind": 36,
+          "attribute_id": 20,
+          "value": "删除",
+          "attribute": "ToolTip"
+        },
+        {
+          "offset": 10411,
+          "kind": 36,
+          "attribute_id": 19,
+          "value": "Hand",
+          "attribute": "Cursor"
+        },
+        {
+          "offset": 10422,
+          "kind": 36,
+          "attribute_id": 65479,
+          "value": "32",
+          "attribute": "Width"
+        },
+        {
+          "offset": 10431,
+          "kind": 36,
+          "attribute_id": 65489,
+          "value": "28",
+          "attribute": "Height"
+        },
+        {
+          "offset": 10440,
+          "kind": 36,
+          "attribute_id": 65487,
+          "value": "4,0,0,0",
+          "attribute": "Margin"
+        },
+        {
+          "offset": 10454,
+          "kind": 6,
+          "attribute_id": 65512,
+          "serializer": 744,
+          "raw": "01ffffff00",
+          "attribute": "known:24"
+        },
+        {
+          "offset": 10465,
+          "kind": 36,
+          "attribute_id": 65510,
+          "value": "0",
+          "attribute": "known:26"
+        },
+        {
+          "offset": 10473,
+          "kind": 7
+        },
+        {
+          "offset": 10476,
+          "kind": 3,
+          "type_id": 65516,
+          "type": "known:20"
+        },
+        {
+          "offset": 10480,
+          "kind": 42
+        },
+        {
+          "offset": 10481,
+          "kind": 16,
+          "text": "DataContext.DeleteCommand"
+        },
+        {
+          "offset": 10509,
+          "kind": 43
+        },
+        {
+          "offset": 10510,
+          "kind": 7
+        },
+        {
+          "offset": 10513,
+          "kind": 3,
+          "type_id": 65020,
+          "type": "known:516"
+        },
+        {
+          "offset": 10517,
+          "kind": 5,
+          "attribute_id": 9,
+          "value": "UserControl",
+          "attribute": "AncestorType"
+        },
+        {
+          "offset": 10533,
+          "kind": 4
+        },
+        {
+          "offset": 10534,
+          "kind": 8
+        },
+        {
+          "offset": 10535,
+          "kind": 4
+        },
+        {
+          "offset": 10536,
+          "kind": 8
+        }
+      ]
+    }
+  ]
+}

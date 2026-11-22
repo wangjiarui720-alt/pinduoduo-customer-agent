@@ -76,6 +76,51 @@ class DouyinShopAvatarUiTests(unittest.TestCase):
         self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.b[0])), LOGO_B)
         self.assertEqual(self.host._schedule_refresh.call_count, 2)
 
+    def test_logo_read_does_not_return_or_remove_reentrant_replacement(self):
+        sid = self.a[0]
+        for outcome in (False, True):
+            with self.subTest(outcome=outcome):
+                self.receive(self.a, 'shop-A', 'user-A', 7, LOGO_A)
+                original = self.host._douyin_page_avatars[sid]
+                newer = (original[0], 'https://img.ecombdimg.com/new.png')
+                def replace(*_):
+                    self.host._douyin_page_avatars[sid] = newer
+                    return outcome
+                with patch.object(self.host, '_douyin_avatar_binding_current', side_effect=replace):
+                    self.assertEqual(self.host._avatar_url_for(self.host.registry.get(sid)), '')
+                self.assertIs(self.host._douyin_page_avatars.get(sid), newer)
+
+    def test_logo_read_hides_cached_image_if_account_changes_during_check(self):
+        self.receive(self.a, 'shop-A', 'user-A', 7, LOGO_A)
+        sid = self.a[0]; original = self.host._douyin_page_avatars[sid]
+        def change(*_):
+            self.host.account_states[sid] = 'unverified'
+            return True
+        with patch.object(self.host, '_douyin_avatar_binding_current', side_effect=change):
+            self.assertEqual(self.host._avatar_url_for(self.host.registry.get(sid)), '')
+        self.assertIs(self.host._douyin_page_avatars.get(sid), original)
+
+    def test_probe_rejects_stale_browser_account(self):
+        sid, browser = self.a
+        browser.session['user_id'] = 'previous-operator'
+        self.assertFalse(self.host._probe_douyin_shop_avatar(sid, browser))
+        self.host.douyin_avatar_probe.probe.assert_not_called()
+
+    def test_newly_verified_registry_can_probe_when_browser_snapshot_is_unbound(self):
+        sid, browser = self.a
+        browser.session.update(identity_verified=False, shop_id='', user_id='')
+        self.assertTrue(self.host._probe_douyin_shop_avatar(sid, browser))
+        self.host._on_douyin_avatar_verified(sid, 'shop-A', 'user-A', 7, LOGO_A)
+        self.assertEqual(self.host._avatar_url_for(self.host.registry.get(sid)), LOGO_A)
+
+    def test_account_change_after_probe_discards_late_logo(self):
+        sid, browser = self.a
+        self.assertTrue(self.host._probe_douyin_shop_avatar(sid, browser))
+        browser.session['shop_id'] = 'different-shop'
+        self.host._on_douyin_avatar_verified(sid, 'shop-A', 'user-A', 7, LOGO_A)
+        self.assertNotIn(sid, self.host._douyin_page_avatars)
+        self.host._schedule_refresh.assert_not_called()
+
     def test_invalid_identity_epoch_and_host_cannot_update_other_store(self):
         for shop, user, epoch, url in (('shop-B', 'user-A', 7, LOGO_A),
                                        ('shop-A', 'user-B', 7, LOGO_A),

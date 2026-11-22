@@ -1,0 +1,3274 @@
+{
+  "derived_summary": true,
+  "evidence_id": "ev_b91becbc81f068ef625ed5f0e31836a7c438bf1e6f82d6e670e0ee1e1745fb56",
+  "subject": {
+    "name": "OneDesk AI.dll",
+    "digest": {
+      "sha256": "ba86ae7cecb8c3e99355b0ce95cecb24ea04254290fb25af8b415af4ecf88db9"
+    },
+    "local_path": "G:\\客服软件\\OneDesk AI.dll",
+    "format": "pe",
+    "architecture": "x86_64"
+  },
+  "provider": {
+    "id": "rea-dotnet-static",
+    "name": "REA managed static analysis provider",
+    "version": "1"
+  },
+  "coverage": {
+    "state": "partial",
+    "issues": [
+      {
+        "code": "invalid-row",
+        "scope": "metadata.Module",
+        "offset": 3732964,
+        "detail": "Module table must contain exactly one row; found 2"
+      },
+      {
+        "code": "invalid-row",
+        "scope": "metadata.Assembly",
+        "offset": 5189364,
+        "detail": "Assembly table can contain at most one row; found 2"
+      },
+      {
+        "code": "invalid-guid",
+        "scope": "metadata.#GUID",
+        "offset": 6748432,
+        "detail": "GUID heap index is outside #GUID"
+      }
+    ]
+  },
+  "selection": {
+    "type_names": [
+      "<ToggleAi>d__106",
+      "<ToggleAutoReply>d__105"
+    ],
+    "unmatched_type_names": []
+  },
+  "limitations": [
+    "Metadata tokens are build-local coordinates and are only meaningful with the reported artifact SHA-256 and MVID.",
+    "CIL instruction anchors are decoded from file-backed method bodies only; no target assembly is loaded or executed.",
+    "Exported types are reported from ExportedType rows as declared; forwarded types are not resolved in their implementing assemblies.",
+    "User strings are the #US literals loaded by ldstr in the inspected method bodies, with their own coverage; instruction anchors and normalized CIL digests keep their build-local tokens.",
+    "Member signatures decode ECMA-335 primitive, class, valuetype, generic instantiation, generic variable, pointer, byref, single-dimension and general array, function pointer, custom modifier, and typed reference forms; class and valuetype operands keep their encoded TypeDefOrRefOrSpec values, and unsupported forms such as vararg sentinels retain raw signature hashes.",
+    "Types, fields, methods, call edges, field accesses, and user strings cover only the selected declaring types; coverage describes that selection. Edge targets outside it keep their names but are not described."
+  ],
+  "types": [
+    {
+      "token": "0x020002bc",
+      "row_offset": 3754700,
+      "namespace": "",
+      "name": "<ToggleAi>d__106",
+      "full_name": "<ToggleAi>d__106",
+      "name_sha256": "5876e2690a921fe61dfa195f9bbf071801aa29c0847d23adba7aa188009657fd",
+      "flags": 1048835,
+      "extends_token": "0x0100001a",
+      "enclosing_type_token": "0x0200029e",
+      "field_list": {
+        "first_row": 4980,
+        "last_row": 4990,
+        "count": 11
+      },
+      "method_list": {
+        "first_row": 4678,
+        "last_row": 4679,
+        "count": 2
+      }
+    },
+    {
+      "token": "0x020002bd",
+      "row_offset": 3754718,
+      "namespace": "",
+      "name": "<ToggleAutoReply>d__105",
+      "full_name": "<ToggleAutoReply>d__105",
+      "name_sha256": "7d32b38eca9c5ea19c4a3cc01a86624b6d1aff87af6e9ff98462018a7c998121",
+      "flags": 1048835,
+      "extends_token": "0x0100001a",
+      "enclosing_type_token": "0x0200029e",
+      "field_list": {
+        "first_row": 4991,
+        "last_row": 4999,
+        "count": 9
+      },
+      "method_list": {
+        "first_row": 4680,
+        "last_row": 4681,
+        "count": 2
+      }
+    }
+  ],
+  "methods": [
+    {
+      "token": "0x06001246",
+      "row_offset": 4071170,
+      "declaring_type_token": "0x020002bc",
+      "declaring_type": "<ToggleAi>d__106",
+      "name": "MoveNext",
+      "rva": 2353516,
+      "impl_flags": 0,
+      "flags": 481,
+      "signature": {
+        "raw_length": 3,
+        "raw_sha256": "0c9373898d2dd1c85902837a9e979cb88484e2548a008ad2b2176cc7119d09df",
+        "resolved_sha256": "0c9373898d2dd1c85902837a9e979cb88484e2548a008ad2b2176cc7119d09df",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 0,
+        "return_type": "void",
+        "parameter_types": [],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "fat",
+        "rva": 2353516,
+        "file_offset": 2345836,
+        "max_stack": 5,
+        "init_locals": true,
+        "local_var_sig_token": "0x1100040f",
+        "il_size": 1257,
+        "il_sha256": "0c094d9eb2bb80f92fa8ad02eec833dda20477e4dbee5baadb48aff88179d300",
+        "normalized_il_sha256": "8df75821842be97e797a322782f640e666c85ebdb0e4caab9d17697586e3fdf5",
+        "instruction_count": 386,
+        "decoded_instruction_count": 386,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "br.s": 1,
+          "call": 34,
+          "ldarg.0": 61,
+          "ldfld": 43,
+          "stloc.0": 9,
+          "stloc.1": 1,
+          "ldloc.0": 2,
+          "switch": 1,
+          "ldloc.1": 18,
+          "brtrue": 13,
+          "leave": 14,
+          "isinst": 1,
+          "stfld": 20,
+          "callvirt": 26,
+          "nop": 1,
+          "brfalse": 7,
+          "stloc.3": 2,
+          "ldloca.s": 16,
+          "ldc.i4.0": 5,
+          "dup": 9,
+          "ldloc.3": 1,
+          "ldflda": 10,
+          "initobj": 6,
+          "ldc.i4.m1": 4,
+          "stloc.2": 1,
+          "ldloc.2": 1,
+          "stloc.s": 12,
+          "ldc.i4": 16,
+          "sub": 1,
+          "xor": 11,
+          "ldsfld": 5,
+          "ldloc.s": 10,
+          "ldnull": 3,
+          "shr": 1,
+          "ldc.i4.2": 3,
+          "ceq": 4,
+          "br": 3,
+          "ldc.i4.1": 2,
+          "newobj": 2,
+          "pop": 1,
+          "and": 1,
+          "ldc.i4.3": 1,
+          "ldc.i4.s": 2,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 0,
+            "opcode": "br.s",
+            "operand_kind": "branch",
+            "operand": "7"
+          },
+          {
+            "il_offset": 2,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x5a599ef1"
+          },
+          {
+            "il_offset": 8,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 15,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001376"
+          },
+          {
+            "il_offset": 22,
+            "opcode": "switch",
+            "operand_kind": "switch",
+            "operand": "4"
+          },
+          {
+            "il_offset": 44,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001287"
+          },
+          {
+            "il_offset": 50,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001288"
+          },
+          {
+            "il_offset": 55,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x060032b3"
+          },
+          {
+            "il_offset": 60,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "70"
+          },
+          {
+            "il_offset": 65,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1230"
+          },
+          {
+            "il_offset": 72,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001377"
+          },
+          {
+            "il_offset": 77,
+            "opcode": "isinst",
+            "operand_kind": "type",
+            "operand": "0x02000349"
+          },
+          {
+            "il_offset": 82,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 88,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 93,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "103"
+          },
+          {
+            "il_offset": 98,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1230"
+          },
+          {
+            "il_offset": 104,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 109,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06001801"
+          },
+          {
+            "il_offset": 114,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "817"
+          },
+          {
+            "il_offset": 121,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001287"
+          },
+          {
+            "il_offset": 126,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060028d6"
+          },
+          {
+            "il_offset": 131,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137a"
+          },
+          {
+            "il_offset": 138,
+            "opcode": "brfalse",
+            "operand_kind": "branch",
+            "operand": "218"
+          },
+          {
+            "il_offset": 144,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001287"
+          },
+          {
+            "il_offset": 150,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 155,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060017e7"
+          },
+          {
+            "il_offset": 160,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060027ff"
+          },
+          {
+            "il_offset": 165,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a000362"
+          },
+          {
+            "il_offset": 171,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "3"
+          },
+          {
+            "il_offset": 173,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a000363"
+          },
+          {
+            "il_offset": 178,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "246"
+          },
+          {
+            "il_offset": 187,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 194,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137c"
+          },
+          {
+            "il_offset": 200,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 205,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "3"
+          },
+          {
+            "il_offset": 208,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x2b000570"
+          },
+          {
+            "il_offset": 213,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1256"
+          },
+          {
+            "il_offset": 219,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x0400137c"
+          },
+          {
+            "il_offset": 226,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x0400137c"
+          },
+          {
+            "il_offset": 231,
+            "opcode": "initobj",
+            "operand_kind": "type",
+            "operand": "0x1b0000ad"
+          },
+          {
+            "il_offset": 241,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 246,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "3"
+          },
+          {
+            "il_offset": 248,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a000364"
+          },
+          {
+            "il_offset": 256,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137b"
+          },
+          {
+            "il_offset": 261,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "423"
+          },
+          {
+            "il_offset": 266,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "4"
+          },
+          {
+            "il_offset": 268,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "-1030050709"
+          },
+          {
+            "il_offset": 273,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "-1168043734"
+          },
+          {
+            "il_offset": 279,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "847729223"
+          },
+          {
+            "il_offset": 285,
+            "opcode": "ldsfld",
+            "operand_kind": "field",
+            "operand": "0x040049d6"
+          },
+          {
+            "il_offset": 290,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x040049d5"
+          },
+          {
+            "il_offset": 296,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600518b"
+          },
+          {
+            "il_offset": 301,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "4"
+          },
+          {
+            "il_offset": 303,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a00029f"
+          },
+          {
+            "il_offset": 308,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a0002a0"
+          },
+          {
+            "il_offset": 313,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a000232"
+          },
+          {
+            "il_offset": 319,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x06005005"
+          },
+          {
+            "il_offset": 325,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x040012af"
+          },
+          {
+            "il_offset": 330,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "418"
+          },
+          {
+            "il_offset": 336,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600114c"
+          },
+          {
+            "il_offset": 342,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 347,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a0009e9"
+          },
+          {
+            "il_offset": 352,
+            "opcode": "brfalse",
+            "operand_kind": "branch",
+            "operand": "418"
+          },
+          {
+            "il_offset": 358,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 363,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06001800"
+          },
+          {
+            "il_offset": 369,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001288"
+          },
+          {
+            "il_offset": 374,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "520893369"
+          },
+          {
+            "il_offset": 379,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "5"
+          },
+          {
+            "il_offset": 385,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "96693759"
+          },
+          {
+            "il_offset": 391,
+            "opcode": "ldsfld",
+            "operand_kind": "field",
+            "operand": "0x040049d6"
+          },
+          {
+            "il_offset": 396,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04004a27"
+          },
+          {
+            "il_offset": 402,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600518b"
+          },
+          {
+            "il_offset": 408,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "2000"
+          },
+          {
+            "il_offset": 413,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06002c7b"
+          },
+          {
+            "il_offset": 418,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1230"
+          },
+          {
+            "il_offset": 424,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x040012af"
+          },
+          {
+            "il_offset": 429,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "459"
+          },
+          {
+            "il_offset": 435,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600114c"
+          },
+          {
+            "il_offset": 441,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 446,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a0009e9"
+          },
+          {
+            "il_offset": 454,
+            "opcode": "br",
+            "operand_kind": "branch",
+            "operand": "460"
+          },
+          {
+            "il_offset": 460,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "5"
+          },
+          {
+            "il_offset": 462,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "5"
+          },
+          {
+            "il_offset": 464,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "582"
+          },
+          {
+            "il_offset": 470,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001287"
+          },
+          {
+            "il_offset": 476,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x0400137a"
+          },
+          {
+            "il_offset": 481,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060027dc"
+          },
+          {
+            "il_offset": 486,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a00035b"
+          },
+          {
+            "il_offset": 491,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 493,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 495,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00035c"
+          },
+          {
+            "il_offset": 500,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "570"
+          },
+          {
+            "il_offset": 509,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 515,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 517,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137d"
+          },
+          {
+            "il_offset": 523,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 528,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 531,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x2b000571"
+          },
+          {
+            "il_offset": 536,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1256"
+          },
+          {
+            "il_offset": 542,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x0400137d"
+          },
+          {
+            "il_offset": 547,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 550,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x0400137d"
+          },
+          {
+            "il_offset": 555,
+            "opcode": "initobj",
+            "operand_kind": "type",
+            "operand": "0x1b0000ab"
+          },
+          {
+            "il_offset": 565,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 570,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 572,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00035d"
+          },
+          {
+            "il_offset": 580,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "5"
+          },
+          {
+            "il_offset": 582,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "5"
+          },
+          {
+            "il_offset": 584,
+            "opcode": "brfalse",
+            "operand_kind": "branch",
+            "operand": "594"
+          },
+          {
+            "il_offset": 589,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1230"
+          },
+          {
+            "il_offset": 595,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x0400137b"
+          },
+          {
+            "il_offset": 600,
+            "opcode": "brfalse",
+            "operand_kind": "branch",
+            "operand": "627"
+          },
+          {
+            "il_offset": 606,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 612,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x0400137b"
+          },
+          {
+            "il_offset": 617,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06001b08"
+          },
+          {
+            "il_offset": 622,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060017ff"
+          },
+          {
+            "il_offset": 628,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 633,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06001800"
+          },
+          {
+            "il_offset": 639,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 644,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06001801"
+          },
+          {
+            "il_offset": 649,
+            "opcode": "brfalse",
+            "operand_kind": "branch",
+            "operand": "703"
+          },
+          {
+            "il_offset": 655,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001288"
+          },
+          {
+            "il_offset": 660,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "-1273019018"
+          },
+          {
+            "il_offset": 665,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "-261670858"
+          },
+          {
+            "il_offset": 671,
+            "opcode": "ldsfld",
+            "operand_kind": "field",
+            "operand": "0x040049d6"
+          },
+          {
+            "il_offset": 676,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04004a12"
+          },
+          {
+            "il_offset": 682,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600518b"
+          },
+          {
+            "il_offset": 688,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "2000"
+          },
+          {
+            "il_offset": 693,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06002c7b"
+          },
+          {
+            "il_offset": 698,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1230"
+          },
+          {
+            "il_offset": 704,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001288"
+          },
+          {
+            "il_offset": 710,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 715,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060017ef"
+          },
+          {
+            "il_offset": 720,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x06004a22"
+          },
+          {
+            "il_offset": 725,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "768"
+          },
+          {
+            "il_offset": 730,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "2023850789"
+          },
+          {
+            "il_offset": 735,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "1944308382"
+          },
+          {
+            "il_offset": 741,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "1216120262"
+          },
+          {
+            "il_offset": 747,
+            "opcode": "ldsfld",
+            "operand_kind": "field",
+            "operand": "0x040049d6"
+          },
+          {
+            "il_offset": 752,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x040049e5"
+          },
+          {
+            "il_offset": 758,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600518b"
+          },
+          {
+            "il_offset": 763,
+            "opcode": "br",
+            "operand_kind": "branch",
+            "operand": "795"
+          },
+          {
+            "il_offset": 768,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "-1865937658"
+          },
+          {
+            "il_offset": 773,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "-1816154597"
+          },
+          {
+            "il_offset": 779,
+            "opcode": "ldsfld",
+            "operand_kind": "field",
+            "operand": "0x040049d6"
+          },
+          {
+            "il_offset": 784,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x040049e1"
+          },
+          {
+            "il_offset": 790,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600518b"
+          },
+          {
+            "il_offset": 796,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "2000"
+          },
+          {
+            "il_offset": 801,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06002c7b"
+          },
+          {
+            "il_offset": 807,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600116d"
+          },
+          {
+            "il_offset": 812,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1230"
+          },
+          {
+            "il_offset": 819,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 824,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060017fe"
+          },
+          {
+            "il_offset": 832,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001379"
+          },
+          {
+            "il_offset": 839,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 845,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001379"
+          },
+          {
+            "il_offset": 850,
+            "opcode": "newobj",
+            "operand_kind": "method",
+            "operand": "0x0a0003eb"
+          },
+          {
+            "il_offset": 855,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "7"
+          },
+          {
+            "il_offset": 857,
+            "opcode": "initobj",
+            "operand_kind": "type",
+            "operand": "0x1b0000be"
+          },
+          {
+            "il_offset": 863,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "7"
+          },
+          {
+            "il_offset": 865,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x06001179"
+          },
+          {
+            "il_offset": 870,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a00035b"
+          },
+          {
+            "il_offset": 875,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 877,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 879,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00035c"
+          },
+          {
+            "il_offset": 884,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "954"
+          },
+          {
+            "il_offset": 893,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 899,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 901,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137d"
+          },
+          {
+            "il_offset": 907,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 912,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 915,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x2b000571"
+          },
+          {
+            "il_offset": 920,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1256"
+          },
+          {
+            "il_offset": 926,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x0400137d"
+          },
+          {
+            "il_offset": 931,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 934,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x0400137d"
+          },
+          {
+            "il_offset": 939,
+            "opcode": "initobj",
+            "operand_kind": "type",
+            "operand": "0x1b0000ab"
+          },
+          {
+            "il_offset": 949,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 954,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 956,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00035d"
+          },
+          {
+            "il_offset": 961,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "971"
+          },
+          {
+            "il_offset": 966,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1230"
+          },
+          {
+            "il_offset": 972,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 978,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001379"
+          },
+          {
+            "il_offset": 983,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060017ff"
+          },
+          {
+            "il_offset": 989,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600116d"
+          },
+          {
+            "il_offset": 995,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001379"
+          },
+          {
+            "il_offset": 1000,
+            "opcode": "brfalse",
+            "operand_kind": "branch",
+            "operand": "1093"
+          },
+          {
+            "il_offset": 1006,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600115e"
+          },
+          {
+            "il_offset": 1012,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "1033"
+          },
+          {
+            "il_offset": 1018,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "10"
+          },
+          {
+            "il_offset": 1020,
+            "opcode": "initobj",
+            "operand_kind": "type",
+            "operand": "0x1b0000b1"
+          },
+          {
+            "il_offset": 1026,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "10"
+          },
+          {
+            "il_offset": 1028,
+            "opcode": "br",
+            "operand_kind": "branch",
+            "operand": "1043"
+          },
+          {
+            "il_offset": 1033,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x060017e7"
+          },
+          {
+            "il_offset": 1038,
+            "opcode": "newobj",
+            "operand_kind": "method",
+            "operand": "0x0a00036a"
+          },
+          {
+            "il_offset": 1043,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "8"
+          },
+          {
+            "il_offset": 1046,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 1051,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060017e7"
+          },
+          {
+            "il_offset": 1056,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "9"
+          },
+          {
+            "il_offset": 1058,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "8"
+          },
+          {
+            "il_offset": 1060,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00036b"
+          },
+          {
+            "il_offset": 1065,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "9"
+          },
+          {
+            "il_offset": 1069,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "8"
+          },
+          {
+            "il_offset": 1071,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00036c"
+          },
+          {
+            "il_offset": 1077,
+            "opcode": "brfalse",
+            "operand_kind": "branch",
+            "operand": "1093"
+          },
+          {
+            "il_offset": 1083,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x040012ad"
+          },
+          {
+            "il_offset": 1088,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06001c5c"
+          },
+          {
+            "il_offset": 1094,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x060011ac"
+          },
+          {
+            "il_offset": 1099,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a0002e0"
+          },
+          {
+            "il_offset": 1104,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "11"
+          },
+          {
+            "il_offset": 1106,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "11"
+          },
+          {
+            "il_offset": 1108,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a0002e1"
+          },
+          {
+            "il_offset": 1113,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "1183"
+          },
+          {
+            "il_offset": 1122,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 1128,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "11"
+          },
+          {
+            "il_offset": 1130,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137e"
+          },
+          {
+            "il_offset": 1136,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 1141,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "11"
+          },
+          {
+            "il_offset": 1144,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x2b000572"
+          },
+          {
+            "il_offset": 1149,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1256"
+          },
+          {
+            "il_offset": 1155,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x0400137e"
+          },
+          {
+            "il_offset": 1160,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "11"
+          },
+          {
+            "il_offset": 1163,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x0400137e"
+          },
+          {
+            "il_offset": 1168,
+            "opcode": "initobj",
+            "operand_kind": "type",
+            "operand": "0x010000a4"
+          },
+          {
+            "il_offset": 1178,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 1183,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "11"
+          },
+          {
+            "il_offset": 1185,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a0002e3"
+          },
+          {
+            "il_offset": 1190,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1230"
+          },
+          {
+            "il_offset": 1195,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "12"
+          },
+          {
+            "il_offset": 1198,
+            "opcode": "ldc.i4.s",
+            "operand_kind": "constant",
+            "operand": "-2"
+          },
+          {
+            "il_offset": 1200,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 1207,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 1213,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 1218,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "12"
+          },
+          {
+            "il_offset": 1220,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a0002b5"
+          },
+          {
+            "il_offset": 1225,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "1256"
+          },
+          {
+            "il_offset": 1231,
+            "opcode": "ldc.i4.s",
+            "operand_kind": "constant",
+            "operand": "-2"
+          },
+          {
+            "il_offset": 1233,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001374"
+          },
+          {
+            "il_offset": 1240,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001378"
+          },
+          {
+            "il_offset": 1246,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 1251,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a0002b6"
+          }
+        ],
+        "exception_regions": [
+          {
+            "flags": 0,
+            "try_offset": 137,
+            "try_length": 129,
+            "handler_offset": 266,
+            "handler_length": 157,
+            "class_token": "0x01000023",
+            "filter_offset": null
+          },
+          {
+            "flags": 0,
+            "try_offset": 21,
+            "try_length": 1174,
+            "handler_offset": 1195,
+            "handler_length": 35,
+            "class_token": "0x01000023",
+            "filter_offset": null
+          }
+        ],
+        "issue": null
+      }
+    },
+    {
+      "token": "0x06001247",
+      "row_offset": 4071188,
+      "declaring_type_token": "0x020002bc",
+      "declaring_type": "<ToggleAi>d__106",
+      "name": "SetStateMachine",
+      "rva": 2354840,
+      "impl_flags": 0,
+      "flags": 481,
+      "signature": {
+        "raw_length": 6,
+        "raw_sha256": "db49a6da32046a656134ec0dd4ef22a54f8971df6a4ef5d14d8400f2298f5aa9",
+        "resolved_sha256": "4e77b2f1469e6ef7206644922694969fbc2837367dff4487b16d438619655db9",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 1,
+        "return_type": "void",
+        "parameter_types": [
+          "class:489"
+        ],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "tiny",
+        "rva": 2354840,
+        "file_offset": 2347160,
+        "max_stack": 8,
+        "init_locals": false,
+        "local_var_sig_token": null,
+        "il_size": 20,
+        "il_sha256": "53c1ebbcc2b1251a76233bfe907fdbc33d8d1687e690b028cc0df3fd0d97904f",
+        "normalized_il_sha256": "25e8b5ccb8488c25004ed331a5b7b05f4a8650123f1cac9b1b1840f0bd25e618",
+        "instruction_count": 7,
+        "decoded_instruction_count": 7,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "br.s": 1,
+          "call": 2,
+          "ldarg.0": 1,
+          "ldflda": 1,
+          "ldarg.1": 1,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 0,
+            "opcode": "br.s",
+            "operand_kind": "branch",
+            "operand": "7"
+          },
+          {
+            "il_offset": 2,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x6928a56f"
+          },
+          {
+            "il_offset": 8,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001375"
+          },
+          {
+            "il_offset": 14,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a0002b7"
+          }
+        ],
+        "exception_regions": [],
+        "issue": null
+      }
+    },
+    {
+      "token": "0x06001248",
+      "row_offset": 4071206,
+      "declaring_type_token": "0x020002bd",
+      "declaring_type": "<ToggleAutoReply>d__105",
+      "name": "MoveNext",
+      "rva": 2354864,
+      "impl_flags": 0,
+      "flags": 481,
+      "signature": {
+        "raw_length": 3,
+        "raw_sha256": "0c9373898d2dd1c85902837a9e979cb88484e2548a008ad2b2176cc7119d09df",
+        "resolved_sha256": "0c9373898d2dd1c85902837a9e979cb88484e2548a008ad2b2176cc7119d09df",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 0,
+        "return_type": "void",
+        "parameter_types": [],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "fat",
+        "rva": 2354864,
+        "file_offset": 2347184,
+        "max_stack": 5,
+        "init_locals": true,
+        "local_var_sig_token": "0x11000410",
+        "il_size": 509,
+        "il_sha256": "3120f9540dd255a34952b202658b35ca0079501a96010c0fedd141ee8cb91b0d",
+        "normalized_il_sha256": "d50998620ce442594dc5d7753c2fd62e95e5ff2fd2f14178e9867e51459caf24",
+        "instruction_count": 171,
+        "decoded_instruction_count": 171,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "br.s": 1,
+          "call": 12,
+          "ldarg.0": 35,
+          "ldfld": 17,
+          "stloc.0": 5,
+          "stloc.1": 1,
+          "ldloc.0": 3,
+          "brfalse": 1,
+          "ldc.i4.1": 3,
+          "beq": 2,
+          "ldloc.1": 6,
+          "brtrue": 5,
+          "leave": 9,
+          "isinst": 1,
+          "stfld": 14,
+          "callvirt": 7,
+          "ldc.i4.0": 3,
+          "ceq": 1,
+          "newobj": 1,
+          "stloc.3": 1,
+          "ldloca.s": 7,
+          "initobj": 3,
+          "ldloc.s": 4,
+          "ldloc.3": 1,
+          "stloc.2": 2,
+          "dup": 4,
+          "ldloc.2": 1,
+          "ldflda": 6,
+          "ldc.i4.m1": 2,
+          "nop": 1,
+          "stloc.s": 4,
+          "ldc.i4": 1,
+          "ldnull": 3,
+          "pop": 1,
+          "ldc.i4.s": 2,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 0,
+            "opcode": "br.s",
+            "operand_kind": "branch",
+            "operand": "7"
+          },
+          {
+            "il_offset": 2,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x3325fcee"
+          },
+          {
+            "il_offset": 8,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x0400137f"
+          },
+          {
+            "il_offset": 15,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001381"
+          },
+          {
+            "il_offset": 22,
+            "opcode": "brfalse",
+            "operand_kind": "branch",
+            "operand": "202"
+          },
+          {
+            "il_offset": 29,
+            "opcode": "beq",
+            "operand_kind": "branch",
+            "operand": "270"
+          },
+          {
+            "il_offset": 35,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001287"
+          },
+          {
+            "il_offset": 41,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001288"
+          },
+          {
+            "il_offset": 46,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x060032b3"
+          },
+          {
+            "il_offset": 51,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "61"
+          },
+          {
+            "il_offset": 56,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "482"
+          },
+          {
+            "il_offset": 63,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001382"
+          },
+          {
+            "il_offset": 68,
+            "opcode": "isinst",
+            "operand_kind": "type",
+            "operand": "0x02000349"
+          },
+          {
+            "il_offset": 73,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001383"
+          },
+          {
+            "il_offset": 79,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001383"
+          },
+          {
+            "il_offset": 84,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "94"
+          },
+          {
+            "il_offset": 89,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "482"
+          },
+          {
+            "il_offset": 96,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001383"
+          },
+          {
+            "il_offset": 101,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060017fb"
+          },
+          {
+            "il_offset": 109,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001384"
+          },
+          {
+            "il_offset": 116,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001383"
+          },
+          {
+            "il_offset": 122,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001384"
+          },
+          {
+            "il_offset": 127,
+            "opcode": "newobj",
+            "operand_kind": "method",
+            "operand": "0x0a0003eb"
+          },
+          {
+            "il_offset": 133,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "4"
+          },
+          {
+            "il_offset": 135,
+            "opcode": "initobj",
+            "operand_kind": "type",
+            "operand": "0x1b0000be"
+          },
+          {
+            "il_offset": 141,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "4"
+          },
+          {
+            "il_offset": 144,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x06001179"
+          },
+          {
+            "il_offset": 149,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a00035b"
+          },
+          {
+            "il_offset": 155,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "2"
+          },
+          {
+            "il_offset": 157,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00035c"
+          },
+          {
+            "il_offset": 162,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "230"
+          },
+          {
+            "il_offset": 171,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137f"
+          },
+          {
+            "il_offset": 178,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001385"
+          },
+          {
+            "il_offset": 184,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001380"
+          },
+          {
+            "il_offset": 189,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "2"
+          },
+          {
+            "il_offset": 192,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x2b000573"
+          },
+          {
+            "il_offset": 197,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "508"
+          },
+          {
+            "il_offset": 203,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001385"
+          },
+          {
+            "il_offset": 210,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001385"
+          },
+          {
+            "il_offset": 215,
+            "opcode": "initobj",
+            "operand_kind": "type",
+            "operand": "0x1b0000ab"
+          },
+          {
+            "il_offset": 225,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137f"
+          },
+          {
+            "il_offset": 230,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "2"
+          },
+          {
+            "il_offset": 232,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00035d"
+          },
+          {
+            "il_offset": 237,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "247"
+          },
+          {
+            "il_offset": 242,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "482"
+          },
+          {
+            "il_offset": 248,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001383"
+          },
+          {
+            "il_offset": 254,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001384"
+          },
+          {
+            "il_offset": 259,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060017fc"
+          },
+          {
+            "il_offset": 265,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0600116d"
+          },
+          {
+            "il_offset": 273,
+            "opcode": "beq",
+            "operand_kind": "branch",
+            "operand": "367"
+          },
+          {
+            "il_offset": 280,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001288"
+          },
+          {
+            "il_offset": 285,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001386"
+          },
+          {
+            "il_offset": 291,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001287"
+          },
+          {
+            "il_offset": 297,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001383"
+          },
+          {
+            "il_offset": 302,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060017e7"
+          },
+          {
+            "il_offset": 307,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x060028e8"
+          },
+          {
+            "il_offset": 312,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x0a00043a"
+          },
+          {
+            "il_offset": 317,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 319,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 321,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00043b"
+          },
+          {
+            "il_offset": 326,
+            "opcode": "brtrue",
+            "operand_kind": "branch",
+            "operand": "396"
+          },
+          {
+            "il_offset": 335,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137f"
+          },
+          {
+            "il_offset": 341,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 343,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001387"
+          },
+          {
+            "il_offset": 349,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001380"
+          },
+          {
+            "il_offset": 354,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 357,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x2b000574"
+          },
+          {
+            "il_offset": 362,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "508"
+          },
+          {
+            "il_offset": 368,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001387"
+          },
+          {
+            "il_offset": 373,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 376,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001387"
+          },
+          {
+            "il_offset": 381,
+            "opcode": "initobj",
+            "operand_kind": "type",
+            "operand": "0x1b0000d6"
+          },
+          {
+            "il_offset": 391,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137f"
+          },
+          {
+            "il_offset": 396,
+            "opcode": "ldloca.s",
+            "operand_kind": "variable",
+            "operand": "6"
+          },
+          {
+            "il_offset": 398,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a00043c"
+          },
+          {
+            "il_offset": 403,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "5"
+          },
+          {
+            "il_offset": 406,
+            "opcode": "ldfld",
+            "operand_kind": "field",
+            "operand": "0x04001386"
+          },
+          {
+            "il_offset": 411,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "5"
+          },
+          {
+            "il_offset": 414,
+            "opcode": "ldc.i4",
+            "operand_kind": "constant",
+            "operand": "3000"
+          },
+          {
+            "il_offset": 419,
+            "opcode": "callvirt",
+            "operand_kind": "method",
+            "operand": "0x06002c7b"
+          },
+          {
+            "il_offset": 426,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001386"
+          },
+          {
+            "il_offset": 431,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "442"
+          },
+          {
+            "il_offset": 437,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "442"
+          },
+          {
+            "il_offset": 442,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "482"
+          },
+          {
+            "il_offset": 447,
+            "opcode": "stloc.s",
+            "operand_kind": "variable",
+            "operand": "7"
+          },
+          {
+            "il_offset": 450,
+            "opcode": "ldc.i4.s",
+            "operand_kind": "constant",
+            "operand": "-2"
+          },
+          {
+            "il_offset": 452,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137f"
+          },
+          {
+            "il_offset": 459,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001383"
+          },
+          {
+            "il_offset": 465,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001380"
+          },
+          {
+            "il_offset": 470,
+            "opcode": "ldloc.s",
+            "operand_kind": "variable",
+            "operand": "7"
+          },
+          {
+            "il_offset": 472,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a0002b5"
+          },
+          {
+            "il_offset": 477,
+            "opcode": "leave",
+            "operand_kind": "branch",
+            "operand": "508"
+          },
+          {
+            "il_offset": 483,
+            "opcode": "ldc.i4.s",
+            "operand_kind": "constant",
+            "operand": "-2"
+          },
+          {
+            "il_offset": 485,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x0400137f"
+          },
+          {
+            "il_offset": 492,
+            "opcode": "stfld",
+            "operand_kind": "field",
+            "operand": "0x04001383"
+          },
+          {
+            "il_offset": 498,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001380"
+          },
+          {
+            "il_offset": 503,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a0002b6"
+          }
+        ],
+        "exception_regions": [
+          {
+            "flags": 0,
+            "try_offset": 271,
+            "try_length": 165,
+            "handler_offset": 436,
+            "handler_length": 6,
+            "class_token": "0x01000018",
+            "filter_offset": null
+          },
+          {
+            "flags": 0,
+            "try_offset": 21,
+            "try_length": 426,
+            "handler_offset": 447,
+            "handler_length": 35,
+            "class_token": "0x01000023",
+            "filter_offset": null
+          }
+        ],
+        "issue": null
+      }
+    },
+    {
+      "token": "0x06001249",
+      "row_offset": 4071224,
+      "declaring_type_token": "0x020002bd",
+      "declaring_type": "<ToggleAutoReply>d__105",
+      "name": "SetStateMachine",
+      "rva": 2355440,
+      "impl_flags": 0,
+      "flags": 481,
+      "signature": {
+        "raw_length": 6,
+        "raw_sha256": "db49a6da32046a656134ec0dd4ef22a54f8971df6a4ef5d14d8400f2298f5aa9",
+        "resolved_sha256": "4e77b2f1469e6ef7206644922694969fbc2837367dff4487b16d438619655db9",
+        "kind": "method",
+        "parse_status": "decoded",
+        "calling_convention": "default has-this",
+        "generic_parameter_count": null,
+        "parameter_count": 1,
+        "return_type": "void",
+        "parameter_types": [
+          "class:489"
+        ],
+        "field_type": null,
+        "issue": null
+      },
+      "body": {
+        "status": "present",
+        "header_format": "tiny",
+        "rva": 2355440,
+        "file_offset": 2347760,
+        "max_stack": 8,
+        "init_locals": false,
+        "local_var_sig_token": null,
+        "il_size": 20,
+        "il_sha256": "896c350d7d266261eeaaa7cfc1a5ce5688998aeea398e5947f30873a02a39d7c",
+        "normalized_il_sha256": "0687cb6743d0febabe270cdab644b1ec43725ab2c13a47cf54d901accf9111ef",
+        "instruction_count": 7,
+        "decoded_instruction_count": 7,
+        "truncated_instructions": 0,
+        "opcode_counts": {
+          "br.s": 1,
+          "call": 2,
+          "ldarg.0": 1,
+          "ldflda": 1,
+          "ldarg.1": 1,
+          "ret": 1
+        },
+        "anchors": [
+          {
+            "il_offset": 0,
+            "opcode": "br.s",
+            "operand_kind": "branch",
+            "operand": "7"
+          },
+          {
+            "il_offset": 2,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x30069d8b"
+          },
+          {
+            "il_offset": 8,
+            "opcode": "ldflda",
+            "operand_kind": "field",
+            "operand": "0x04001380"
+          },
+          {
+            "il_offset": 14,
+            "opcode": "call",
+            "operand_kind": "method",
+            "operand": "0x0a0002b7"
+          }
+        ],
+        "exception_regions": [],
+        "issue": null
+      }
+    }
+  ],
+  "call_edges": [
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x5a599ef1",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060032b3",
+      "target_kind": "method-def",
+      "target_name": "AllowShopOperation",
+      "target_declaring_type": "UniChatAI.Services.MembershipNotice"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001801",
+      "target_kind": "method-def",
+      "target_name": "get_IsOnline",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060028d6",
+      "target_kind": "method-def",
+      "target_name": "CaptureReportingOwner",
+      "target_declaring_type": "UniChatAI.Services.DatabaseService"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060017e7",
+      "target_kind": "method-def",
+      "target_name": "get_ShopAccountId",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060027ff",
+      "target_kind": "method-def",
+      "target_name": "GetOwnedShopByIdAsync",
+      "target_declaring_type": "UniChatAI.Services.DatabaseService"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a000362",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000363",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000570",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000364",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600518b",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a00029f",
+      "target_kind": "member-ref",
+      "target_name": "GetType",
+      "target_declaring_type": "System.Exception"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a0002a0",
+      "target_kind": "member-ref",
+      "target_name": "get_Name",
+      "target_declaring_type": "System.Reflection.MemberInfo"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a000232",
+      "target_kind": "member-ref",
+      "target_name": "Concat",
+      "target_declaring_type": "System.String"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06005005",
+      "target_kind": "method-def",
+      "target_name": "Warning",
+      "target_declaring_type": "UniChatAI.Helpers.LogHelper"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600114c",
+      "target_kind": "method-def",
+      "target_name": "get_Sessions",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a0009e9",
+      "target_kind": "member-ref",
+      "target_name": "Contains",
+      "target_declaring_type": "System.Collections.ObjectModel.Collection`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001800",
+      "target_kind": "method-def",
+      "target_name": "RefreshAiEnabledPresentation",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600518b",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06002c7b",
+      "target_kind": "method-def",
+      "target_name": "ShowToast",
+      "target_declaring_type": "UniChatAI.Services.DialogService"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600114c",
+      "target_kind": "method-def",
+      "target_name": "get_Sessions",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a0009e9",
+      "target_kind": "member-ref",
+      "target_name": "Contains",
+      "target_declaring_type": "System.Collections.ObjectModel.Collection`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060027dc",
+      "target_kind": "method-def",
+      "target_name": "IsCurrentOwnerSessionAsync",
+      "target_declaring_type": "UniChatAI.Services.DatabaseService"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a00035b",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00035c",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000571",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00035d",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001b08",
+      "target_kind": "method-def",
+      "target_name": "get_AiEnabled",
+      "target_declaring_type": "UniChatAI.Models.ShopAccount"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060017ff",
+      "target_kind": "method-def",
+      "target_name": "set_AiEnabled",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001800",
+      "target_kind": "method-def",
+      "target_name": "RefreshAiEnabledPresentation",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001801",
+      "target_kind": "method-def",
+      "target_name": "get_IsOnline",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600518b",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06002c7b",
+      "target_kind": "method-def",
+      "target_name": "ShowToast",
+      "target_declaring_type": "UniChatAI.Services.DialogService"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060017ef",
+      "target_kind": "method-def",
+      "target_name": "get_Platform",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06004a22",
+      "target_kind": "method-def",
+      "target_name": "IsSupported",
+      "target_declaring_type": "UniChatAI.Services.Qianniu.QianniuPlatform"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600518b",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600518b",
+      "target_kind": "method-def",
+      "target_name": "GQb61Dp8v",
+      "target_declaring_type": "rWnS3jhtluk6aI2FFA.K2GjGtsh1ADmwDcIiU"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06002c7b",
+      "target_kind": "method-def",
+      "target_name": "ShowToast",
+      "target_declaring_type": "UniChatAI.Services.DialogService"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600116d",
+      "target_kind": "method-def",
+      "target_name": "gxgaj8elr4",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060017fe",
+      "target_kind": "method-def",
+      "target_name": "get_AiEnabled",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "newobj",
+      "target_token": "0x0a0003eb",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Nullable`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06001179",
+      "target_kind": "method-def",
+      "target_name": "IDLaeqMpGg",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a00035b",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00035c",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000571",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00035d",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060017ff",
+      "target_kind": "method-def",
+      "target_name": "set_AiEnabled",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600116d",
+      "target_kind": "method-def",
+      "target_name": "gxgaj8elr4",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600115e",
+      "target_kind": "method-def",
+      "target_name": "get_SelectedSession",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060017e7",
+      "target_kind": "method-def",
+      "target_name": "get_ShopAccountId",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "newobj",
+      "target_token": "0x0a00036a",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Nullable`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060017e7",
+      "target_kind": "method-def",
+      "target_name": "get_ShopAccountId",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00036b",
+      "target_kind": "member-ref",
+      "target_name": "GetValueOrDefault",
+      "target_declaring_type": "System.Nullable`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00036c",
+      "target_kind": "member-ref",
+      "target_name": "get_HasValue",
+      "target_declaring_type": "System.Nullable`1"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06001c5c",
+      "target_kind": "method-def",
+      "target_name": "Reopen",
+      "target_declaring_type": "UniChatAI.Models.ShopSetupReminderVisit"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060011ac",
+      "target_kind": "method-def",
+      "target_name": "RefreshSetupStateAsync",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a0002e0",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002e1",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000572",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002e3",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002b5",
+      "target_kind": "member-ref",
+      "target_name": "SetException",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001246",
+      "caller": "<ToggleAi>d__106.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002b6",
+      "target_kind": "member-ref",
+      "target_name": "SetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001247",
+      "caller": "<ToggleAi>d__106.SetStateMachine",
+      "opcode": "call",
+      "target_token": "0x6928a56f",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x06001247",
+      "caller": "<ToggleAi>d__106.SetStateMachine",
+      "opcode": "call",
+      "target_token": "0x0a0002b7",
+      "target_kind": "member-ref",
+      "target_name": "SetStateMachine",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x3325fcee",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x060032b3",
+      "target_kind": "method-def",
+      "target_name": "AllowShopOperation",
+      "target_declaring_type": "UniChatAI.Services.MembershipNotice"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060017fb",
+      "target_kind": "method-def",
+      "target_name": "get_AutoReplyEnabled",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "newobj",
+      "target_token": "0x0a0003eb",
+      "target_kind": "member-ref",
+      "target_name": ".ctor",
+      "target_declaring_type": "System.Nullable`1"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x06001179",
+      "target_kind": "method-def",
+      "target_name": "IDLaeqMpGg",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a00035b",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task`1"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00035c",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000573",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00035d",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060017fc",
+      "target_kind": "method-def",
+      "target_name": "set_AutoReplyEnabled",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0600116d",
+      "target_kind": "method-def",
+      "target_name": "gxgaj8elr4",
+      "target_declaring_type": "UniChatAI.ViewModels.SessionListViewModel"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060017e7",
+      "target_kind": "method-def",
+      "target_name": "get_ShopAccountId",
+      "target_declaring_type": "UniChatAI.Models.ChatSession"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x060028e8",
+      "target_kind": "method-def",
+      "target_name": "GetShopStrategyHintAsync",
+      "target_declaring_type": "UniChatAI.Services.DatabaseService"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x0a00043a",
+      "target_kind": "member-ref",
+      "target_name": "GetAwaiter",
+      "target_declaring_type": "System.Threading.Tasks.Task`1"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00043b",
+      "target_kind": "member-ref",
+      "target_name": "get_IsCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x2b000574",
+      "target_kind": "method-spec",
+      "target_name": "AwaitUnsafeOnCompleted",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a00043c",
+      "target_kind": "member-ref",
+      "target_name": "GetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.TaskAwaiter`1"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "callvirt",
+      "target_token": "0x06002c7b",
+      "target_kind": "method-def",
+      "target_name": "ShowToast",
+      "target_declaring_type": "UniChatAI.Services.DialogService"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002b5",
+      "target_kind": "member-ref",
+      "target_name": "SetException",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001248",
+      "caller": "<ToggleAutoReply>d__105.MoveNext",
+      "opcode": "call",
+      "target_token": "0x0a0002b6",
+      "target_kind": "member-ref",
+      "target_name": "SetResult",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    },
+    {
+      "caller_token": "0x06001249",
+      "caller": "<ToggleAutoReply>d__105.SetStateMachine",
+      "opcode": "call",
+      "target_token": "0x30069d8b",
+      "target_kind": "unknown",
+      "target_name": null,
+      "target_declaring_type": null
+    },
+    {
+      "caller_token": "0x06001249",
+      "caller": "<ToggleAutoReply>d__105.SetStateMachine",
+      "opcode": "call",
+      "target_token": "0x0a0002b7",
+      "target_kind": "member-ref",
+      "target_name": "SetStateMachine",
+      "target_declaring_type": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder"
+    }
+  ]
+}

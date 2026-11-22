@@ -135,6 +135,20 @@ class ShopCardFleetBlockerTests(unittest.TestCase):
         self.assertNotIn("消息来源未就绪", label.full_text)
         self.assertNotIn("需要核对账号和消息源", item.data(Qt.ItemDataRole.AccessibleTextRole))
 
+    def test_missing_or_invalid_fleet_core_fields_are_not_reported_as_off(self):
+        sid = self.ids[0]
+        for state in ({"phase": "OFF", "ready": False},
+                      {"phase": "OFF", "enabled": None, "ready": False},
+                      {"phase": "OFF", "enabled": False},
+                      {"phase": None, "enabled": False, "ready": False}):
+            with self.subTest(state=state):
+                self.states[sid] = state
+                self._refresh()
+                item, card, label = self._card(sid)
+                self.assertEqual(card.findChild(QPushButton, "receptionCardState").text(), "状态待核验")
+                self.assertIn("本店接待状态待核验", label.full_text)
+                self.assertIn("本店接待状态待核验", item.data(Qt.ItemDataRole.AccessibleTextRole))
+
 
 if __name__ == "__main__":
     unittest.main()

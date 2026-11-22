@@ -21,6 +21,7 @@ import weakref
 from sqlalchemy import create_engine, select, insert
 from sqlalchemy.orm import sessionmaker
 from bridge.context import Context, ContextType, ChannelType
+from core.customer_query import extract_customer_question, extract_goods_id, has_goods_context, is_card_only_context
 from core.message_source import WebSocketSource
 from core.reception_pdd_pending import PddPendingReference
 from core.reception_pdd_pending_tail import FreshPddPendingProof, PddPendingTailObservation
@@ -31,7 +32,9 @@ ROOT = Path(__file__).resolve().parents[1]
 STATE = NS(CONNECTED='connected', ERROR='error', DISCONNECTED='disconnected', RECONNECTING='reconnecting')
 SCOPE = dict(asyncio=asyncio, threading=threading, weakref=weakref, ContextVar=ContextVar,
     Mapping=Mapping, inspect=inspect, SimpleNamespace=NS, time=time, json=json, os=os, math=math,
-    PDDChatMessage=object,
+    PDDChatMessage=object, is_card_only_context=is_card_only_context,
+    extract_customer_question=extract_customer_question, extract_goods_id=extract_goods_id,
+    has_goods_context=has_goods_context,
     Context=Context, ContextType=ContextType, ChannelType=ChannelType, ConnectionState=STATE,
     MODE='pdd_native_strict_v1', ReceptionReplyEngine=lambda: object(),
     _state_writer=lambda *a, **k: 0, _sender_factory=Mock(), _review_writer=Mock(),

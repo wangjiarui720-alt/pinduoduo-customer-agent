@@ -75,15 +75,19 @@ class ShopSidebarReadFailureTests(unittest.TestCase):
         complete_count = self.ui.shop_list.count()
         calls = 0
 
-        def fail_second(_sid):
+        from ui.native_reception import _ShopCard
+        def fail_second(*args, **kwargs):
             nonlocal calls
             calls += 1
             if calls == 2:
                 raise RuntimeError("synthetic read failure")
-            return {"phase": "OFF", "reason": "NOT_ENABLED", "enabled": False, "ready": False}
+            return _ShopCard(*args, **kwargs)
 
-        self.meta.side_effect = fail_second
-        self.ui.refresh_sessions()
+        # Fleet state is now snapshotted before clearing rows. Inject an actual
+        # mid-build failure to retain the partial-row recovery assertion.
+        self.ui._shop_list_signature = None
+        with patch('ui.native_reception._ShopCard', side_effect=fail_second):
+            self.ui.refresh_sessions()
         self.app.processEvents()
         self.assertLess(self.ui.shop_list.count(), complete_count)
         self.assertTrue(self.ui.shop_list_error.isVisible())
@@ -117,6 +121,50 @@ class ShopSidebarReadFailureTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(self.ui.shop_list_error.isVisible())
         self.assertTrue(self.ui.shop_list.isEnabled())
+        self.assert_preserved(page)
+
+    def test_fleet_snapshot_failure_keeps_old_rows_inert_and_retry_restores(self):
+        page = self.ui.pages.currentWidget()
+        before_count = self.ui.shop_list.count()
+        item = self.ui.shop_list.currentItem()
+        self.assertIsNotNone(item)
+        card = self.ui.shop_list.itemWidget(item)
+        self.ui._show_shop_card_menu(self.sid, item, card, self.ui.mapToGlobal(QPoint(40, 40)))
+        menu = self.ui._shop_card_menu
+        self.assertIsNotNone(menu)
+        action = menu.findChild(type(menu.actions()[0]), "shopCardMenu_shop_manager")
+        self.assertIsNotNone(action)
+        routes = []
+        self.ui.tool_requested.connect(routes.append)
+        calls = 0
+        def fail_second(_sid):
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                raise RuntimeError("synthetic fleet read failure")
+            return {"phase": "OFF", "reason": "NOT_ENABLED", "enabled": False, "ready": False}
+        self.meta.side_effect = fail_second
+        self.ui.refresh_sessions()
+        self.app.processEvents()
+        self.assertEqual(self.ui.shop_list.count(), before_count)
+        self.assertTrue(self.ui.shop_list_error.isVisible())
+        self.assertIn("可能不完整", self.ui.shop_list_error_label.text())
+        self.assertFalse(self.ui.shop_list.isEnabled())
+        self.assertFalse(menu.isVisible())
+        with patch.object(self.ui, "open_session") as open_page:
+            self.ui._activate_shop_item(item, self.sid)
+            QTest.mouseClick(card, Qt.MouseButton.LeftButton)
+            card.manage_requested.emit()
+            action.trigger()
+        open_page.assert_not_called()
+        self.assertEqual(routes, [])
+        self.assert_preserved(page)
+        self.meta.side_effect = None
+        self.ui.shop_list_error_retry.click()
+        self.app.processEvents()
+        self.assertFalse(self.ui.shop_list_error.isVisible())
+        self.assertTrue(self.ui.shop_list.isEnabled())
+        self.assertEqual(self.ui.shop_list.count(), before_count)
         self.assert_preserved(page)
 
     def test_collapsed_sidebar_announces_failure_without_changing_page(self):

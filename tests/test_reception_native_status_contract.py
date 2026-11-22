@@ -16,7 +16,7 @@ def _native_method(name):
                 if isinstance(node, ast.FunctionDef) and node.name == name)
 
 
-def _status_text(state):
+def _status_text(state, reply_state=None):
     # Keep the actual helper and its class lookup while omitting Qt bases and
     # unrelated UI methods. Both static methods come from the current source.
     methods = [copy.deepcopy(_native_method(name)) for name in
@@ -26,7 +26,7 @@ def _status_text(state):
     module = ast.fix_missing_locations(ast.Module(body=[native], type_ignores=[]))
     scope = {}
     exec(compile(module, str(_SOURCE), "exec"), scope)
-    return scope["NativeReceptionUI"]._fleet_store_text(state)
+    return scope["NativeReceptionUI"]._fleet_store_text(state, reply_state)
 
 
 def _attribute_path(node):
@@ -38,6 +38,60 @@ def _attribute_path(node):
 
 
 class NativeReceptionStatusContractTests(unittest.TestCase):
+    def test_controller_pause_reason_is_visible_without_masking_delivery_warning(self):
+        state = {"phase": "PAUSED", "reason": "CONTROLLER_PAUSED"}
+        self.assertIn("接待控制器已暂停", _status_text(state))
+        self.assertIn("避免重复发送", _status_text(dict(state, unverified_dispatch=True)))
+
+    def test_live_identity_blocker_names_current_login(self):
+        state = {"phase": "BLOCKED", "reason": "LIVE_IDENTITY_UNVERIFIED"}
+        self.assertIn("当前页面的登录身份未通过核验", _status_text(state))
+        self.assertIn("避免重复发送", _status_text(dict(state, stop_unverified=True)))
+
+    def test_partial_reply_snapshot_does_not_borrow_previous_confirmation(self):
+        state = {'phase': 'RUNNING', 'enabled': True, 'ready': True,
+                 'last_reply_phase': 'CONFIRMED', 'last_reply_reason': 'SERVER_HISTORY_CONFIRMED'}
+        for reply in ({'last_reply_phase': 'CONFIRMED'},
+                      {'last_reply_reason': 'SERVER_HISTORY_CONFIRMED'},
+                      {'last_reply_phase': 'CONFIRMED', 'last_reply_reason': None}):
+            with self.subTest(reply=reply):
+                text = _status_text(state, reply)
+                self.assertIn('回复详情待核验', text)
+                self.assertNotIn('已获平台历史确认', text)
+                self.assertIn('等待平台回执', _status_text(dict(state, dispatch_pending=True), reply))
+        self.assertIn('待核验', _status_text(state, {'last_reply_phase': 'SENT_UNVERIFIED'}))
+        self.assertIn('已获平台历史确认', _status_text(
+            {'phase': 'RUNNING', 'enabled': True, 'ready': True},
+            {'last_reply_phase': 'CONFIRMED', 'last_reply_reason': 'SERVER_HISTORY_CONFIRMED'}))
+
+    def test_conflicting_reply_snapshots_are_not_reported_as_confirmation(self):
+        state = {'phase': 'RUNNING', 'enabled': True, 'ready': True,
+                 'last_reply_phase': 'HELD', 'last_reply_reason': 'policy_rejected'}
+        reply = {'last_reply_phase': 'CONFIRMED', 'last_reply_reason': 'SERVER_HISTORY_CONFIRMED'}
+        text = _status_text(state, reply)
+        self.assertIn('回复状态来源不一致', text)
+        self.assertNotIn('已获平台历史确认', text)
+        self.assertIn('等待平台回执', _status_text(dict(state, dispatch_pending=True), reply))
+        self.assertIn('已获平台历史确认', _status_text(
+            dict(state, last_reply_phase='CONFIRMED', last_reply_reason='SERVER_HISTORY_CONFIRMED'), reply))
+        self.assertIn('未自动发送', _status_text(state, {}))
+
+    def test_reply_snapshot_cannot_erase_fleet_inflight_or_unverified(self):
+        state = {'phase': 'RUNNING', 'enabled': True, 'ready': True, 'in_flight': True}
+        stale_reply = {'in_flight': False, 'last_reply_phase': 'CONFIRMED',
+                       'last_reply_reason': 'SERVER_HISTORY_CONFIRMED'}
+        text = _status_text(state, stale_reply)
+        self.assertIn('消息处理', text)
+        self.assertNotIn('已获平台历史确认', text)
+        text = _status_text(dict(state, in_flight=False), {'in_flight': True})
+        self.assertIn('消息处理', text)
+        text = _status_text(dict(state, in_flight='invalid'), stale_reply)
+        self.assertIn('状态待核验', text)
+        state.update(in_flight=False, last_reply_phase='SENT_UNVERIFIED')
+        text = _status_text(state, stale_reply)
+        self.assertIn('待核验', text)
+        self.assertNotIn('已获平台历史确认', text)
+
     def assert_unknown(self, state):
         text = _status_text(state)
         self.assertIn("待核验", text)

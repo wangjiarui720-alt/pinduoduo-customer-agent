@@ -103,7 +103,7 @@ class _SetupFinishPage(QWidget):
             # Draw a quiet local equivalent; it contains no shop data.
             width, height = self.width(), self.height()
             painter.fillRect(self.rect(), QColor('#F3F7FC'))
-            painter.setPen(QPen(QColor('#F3F7FC'), max(4.0, min(12.0, width * 0.012)),
+            painter.setPen(QPen(QColor('#E1EDFA'), max(4.0, min(12.0, width * 0.012)),
                                 Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             center_x, center_y = width * 0.13, height * 0.93
             unit = float(min(width, height))
@@ -112,7 +112,7 @@ class _SetupFinishPage(QWidget):
                 painter.drawArc(QRectF(center_x - diameter / 2, center_y - diameter / 2,
                                        diameter, diameter), 0, 155 * 16)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor('#F3F7FC'))
+            painter.setBrush(QColor('#DFEAF9'))
             for x, y, radius in ((0.08, 0.78, 0.04), (0.73, 0.31, 0.055), (0.93, 0.70, 0.035)):
                 r = unit * radius
                 painter.drawEllipse(QRectF(width * x - r, height * y - r, 2 * r, 2 * r))
@@ -224,7 +224,7 @@ class ReceptionShopSetupDialog(QDialog):
         screen = self.screen()
         return screen.availableGeometry() if screen else QRect()
 
-    def __init__(self, shop_label, settings, save_callback, parent=None, *, copy_callback=None):
+    def __init__(self, shop_label, settings, save_callback, parent=None, *, copy_callback=None, platform_label=""):
         super().__init__(parent)
         self.save_callback = save_callback
         self.copy_callback = copy_callback
@@ -287,7 +287,23 @@ class ReceptionShopSetupDialog(QDialog):
         heading_layout.setSpacing(4)
         heading = QLabel("店铺信息助手")
         heading.setStyleSheet("font-size:20px;font-weight:600;color:#142235")
-        heading_layout.addWidget(heading)
+        heading_row = QHBoxLayout()
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading_row.setSpacing(10)
+        heading_row.addWidget(heading)
+        if type(platform_label) is str and platform_label.strip():
+            full_platform_label = platform_label.strip()
+            badge = QLabel()
+            badge.setObjectName("setup-platform-badge")
+            badge.setTextFormat(Qt.TextFormat.PlainText)
+            badge.setStyleSheet("background:#2464F7;color:white;font-size:12px;font-weight:600;"
+                                "border-radius:4px;padding:3px 8px;")
+            badge.setText(badge.fontMetrics().elidedText(full_platform_label, Qt.TextElideMode.ElideRight, 120))
+            badge.setToolTip(full_platform_label)
+            badge.setAccessibleName(full_platform_label)
+            heading_row.addWidget(badge)
+        heading_row.addStretch(1)
+        heading_layout.addLayout(heading_row)
         shop = _PlainWrapLabel(shop_label)
         shop.setObjectName("setup-shop-label")
         heading_layout.addWidget(shop)
@@ -323,9 +339,10 @@ class ReceptionShopSetupDialog(QDialog):
             form = QFormLayout()
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
             form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            form.setHorizontalSpacing(12)
             form.setVerticalSpacing(14)
-            layout.addLayout(form)
-            layout.addStretch(1)
+            layout.addLayout(form, 1 if index == len(self.STEPS) - 1 else 0)
+            layout.addStretch(0 if index == len(self.STEPS) - 1 else 1)
             scroll.setWidget(page)
             self.pages.addWidget(scroll)
             forms.append(form)
@@ -333,6 +350,7 @@ class ReceptionShopSetupDialog(QDialog):
         intro.setWordWrap(True)
         forms[0].addRow(intro)
         start = QPushButton("开始设置")
+        start.setMinimumHeight(32)
         start.clicked.connect(lambda: self.set_step(1))
         forms[0].addRow(start)
         self._build_style_step(forms[1], settings)
@@ -341,6 +359,7 @@ class ReceptionShopSetupDialog(QDialog):
         self._bool(forms[2], "custom_courier", "支持客户指定快递")
         self._text(forms[2], "allowed_couriers", "可指定的快递", "每行一个名称；支持指定快递时至少填写一项")
         shipping = QComboBox()
+        shipping.setMinimumHeight(32)
         shipping.setEditable(True)
         shipping.addItems(["", "24小时内", "48小时内", "72小时内", "14点前下单，当天发货"])
         shipping.setCurrentText(self.profile["shipping_time"])
@@ -359,12 +378,14 @@ class ReceptionShopSetupDialog(QDialog):
         self._text(forms[4], "gift_process", "参与／领取流程")
         self._bool(forms[4], "compensation", "支持小额补偿")
         amount = QLineEdit(self.profile["compensation_limit"])
+        amount.setMinimumHeight(32)
         amount.setMaxLength(13)
         amount.setPlaceholderText("金额上限，最多两位小数；具体赔付仍由人工处理")
         self.controls["compensation_limit"] = amount
         forms[4].addRow("小额补偿上限（元）", amount)
         self._text(forms[4], "compensation_note", "补偿说明")
         summary_wrap = QWidget()
+        summary_wrap.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         summary_row = QHBoxLayout(summary_wrap)
         summary_row.setContentsMargins(0, 8, 0, 8)
         self.summary_card = QFrame()
@@ -386,6 +407,7 @@ class ReceptionShopSetupDialog(QDialog):
         summary_row.addStretch(1)
         forms[5].addRow(summary_wrap)
         self.copy_button = QPushButton("复制配置到其他店铺")
+        self.copy_button.setMinimumHeight(32)
         self.copy_button.setEnabled(callable(copy_callback))
         self.copy_button.clicked.connect(self.copy_settings)
         forms[5].addRow(self.copy_button)
@@ -454,7 +476,7 @@ class ReceptionShopSetupDialog(QDialog):
                     self._draft_selection = (cursor.position(), cursor.anchor())
         return super().eventFilter(watched, event)
 
-    def _restore_draft_focus_on_show(self):
+    def _restore_draft_focus_on_show(self, *, immediate=False):
         editor, selection = self._draft_focus, self._draft_selection
         serial = self._draft_user_focus_serial
         if editor is None or sip.isdeleted(editor):
@@ -479,7 +501,10 @@ class ReceptionShopSetupDialog(QDialog):
                 cursor.setPosition(anchor)
                 cursor.setPosition(position, cursor.MoveMode.KeepAnchor)
                 editor.setTextCursor(cursor)
-        QTimer.singleShot(0, restore)
+        if immediate:
+            restore()
+        else:
+            QTimer.singleShot(0, restore)
 
     def _raw_draft_state(self):
         """Capture unvalidated control contents, not normalized service values."""
@@ -518,6 +543,7 @@ class ReceptionShopSetupDialog(QDialog):
         if settings["reply_style"] in LEGACY_REPLY_STYLES:
             self.style_combo.addItem(settings["reply_style"])
             self.legacy_style_button = QPushButton("保留已有风格：" + settings["reply_style"] + "（兼容）", options)
+            self.legacy_style_button.setMinimumHeight(32)
             self.legacy_style_button.setCheckable(True)
             self.legacy_style_button.setAutoExclusive(True)
             self.legacy_style_button.clicked.connect(lambda: self.style_combo.setCurrentText(self.initial_style))
@@ -685,6 +711,7 @@ class ReceptionShopSetupDialog(QDialog):
 
     def _combo(self, form, key, label, choices):
         combo = QComboBox()
+        combo.setMinimumHeight(32)
         for title, value in choices:
             combo.addItem(title, value)
         # findData(None) is unreliable on some Qt bindings; compare in Python.

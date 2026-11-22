@@ -32,7 +32,8 @@ class KnowledgeHeaderVisualTests(unittest.TestCase):
 
     def test_all_four_headers_keep_columns_and_item_ids(self):
         tables = (
-            (self.page.product_tab, self.page.product_table, ['商品ID', '产品信息', '价格', '创建时间', '学习状态', '操作']),
+            (self.page.product_tab, self.page.product_table,
+             ['商品ID', '产品信息', '价格', '记录时间', '学习状态', '操作', '平台', '店铺名称']),
             (self.page.cs_tab, self.page.cs_table, ['标题', '内容', '标签', '状态', '更新时间', '操作']),
             (self.page.scene_tab, self.page.scene_product_table, ['商品ID', '商品名称', '价格', '售前', '售中', '售后']),
             (self.page.base_rules_tab, self.page.base_rules_table, ['场景', '买家问法', '处理口径', '状态']),
@@ -51,6 +52,8 @@ class KnowledgeHeaderVisualTests(unittest.TestCase):
                 self.assertEqual(header.defaultAlignment(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 self.assertEqual(header.grab().toImage().pixelColor(10, 4).name(), '#ecf4ff')
         self.service.assert_not_called()
+        header = self.page.product_table.horizontalHeader()
+        self.assertEqual((header.visualIndex(6), header.visualIndex(7)), (2, 3))
 
     def test_search_debounce_and_limit_contract_remain(self):
         from types import SimpleNamespace

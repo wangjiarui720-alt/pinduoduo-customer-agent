@@ -66,6 +66,15 @@ class ShopCopyUncertainDialogTests(unittest.TestCase):
         self.assertIn('结果未确认', self.dialog.status.text())
         self.assertEqual(self.callback.call_count, 1)
 
+    def test_missing_callback_result_requires_verification_before_retry(self):
+        self.callback.return_value = None
+        self.assertFalse(self.dialog.copy())
+        self.assertIn("结果未确认", self.dialog.status.text())
+        self.assertEqual(self.dialog.selected_scopes(), [("douyin", "a")])
+        self.assertFalse(self.dialog.confirm.isEnabled())
+        self.assertFalse(self.dialog.copy())
+        self.callback.assert_called_once_with([("douyin", "a")])
+
     def test_definite_false_preserves_selection_and_allows_retry(self):
         self.callback.side_effect = [False, True]
         self.assertFalse(self.dialog.copy())

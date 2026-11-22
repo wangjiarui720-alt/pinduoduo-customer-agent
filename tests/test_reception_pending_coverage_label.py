@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from tests import test_native_reception as fixtures
-from ui.native_reception import NativeReceptionUI
+from ui.native_reception import NativeReceptionUI, _PENDING_DETAIL_SKIP_KEYS, _with_ai_preference_notice
 
 
 class PendingCoverageLabelTests(TestCase):
@@ -44,16 +44,49 @@ class PendingCoverageLabelTests(TestCase):
         self.assertNotIn("新咨询和待回复自动处理", text)
         self.assertNotIn("全部已回复", text)
 
+    def test_running_status_discloses_disabled_ai_preference_for_each_platform(self):
+        for shop in (self.fixture.a, self.fixture.b):
+            with self.subTest(platform=shop['platform']):
+                self.fixture.registry.set_reply_policy(shop['session_id'], ai_enabled=False)
+                text = self.render(shop, {'phase': 'SOURCE_MANAGED'})
+                self.assertIn('AI 生成偏好关闭', text)
+                self.assertIn('规则与发送状态需另行核对', text)
+                self.assertNotIn('全部已回复', text)
+        self.assertIn('AI 生成偏好待核验', _with_ai_preference_notice('运行中', {}, True))
+        self.assertEqual(_with_ai_preference_notice('运行中', {'ai_enabled': True}, True), '运行中')
+
     def test_ready_counts_are_limited_to_loaded_conversations_on_both_platforms(self):
         for shop in (self.fixture.a, self.fixture.b):
             with self.subTest(platform=shop["platform"]):
-                text = self.render(shop, {"phase": "READY", "candidate_count": 0})
-                self.assertIn("已加载会话待回复候选 0，排队 0", text)
+                text = self.render(shop, {"phase": "READY", "candidate_count": 0, "scanned_count": 0, "total_count": 0, "read_count": 1, "last_blocked_count": 0, "skipped": dict.fromkeys(_PENDING_DETAIL_SKIP_KEYS, 0), "diagnostics": []})
+                self.assertIn("已加载会话待回复候选 0 · 当前队列 0", text)
                 self.assertIn("待回复覆盖范围待核验", text)
                 self.assertNotIn("全部已回复", text)
 
+    def test_invalid_ai_preference_is_not_shown_as_enabled(self):
+        shop = self.fixture.a
+        lookup = self.fixture.registry.get
+        for value in (None, 'false', 1, True, False):
+            with self.subTest(value=value):
+                def sample(sid):
+                    record = lookup(sid)
+                    if record is not None and sid == shop['session_id']:
+                        record = dict(record, ai_enabled=value)
+                    return record
+                with patch.object(self.fixture.registry, 'get', side_effect=sample):
+                    self.render(shop, {'phase': 'SOURCE_MANAGED'})
+                button = self.ui.ai_generation_button
+                self.assertEqual(button.isChecked(), value is True)
+                self.assertEqual(button.text(), 'AI 生成' if type(value) is bool else 'AI 生成（待核验）')
+                self.assertIn('请求暂停本店接待', button.toolTip())
+                self.assertEqual(button.accessibleDescription(), button.toolTip())
+
     def test_partial_and_unverified_never_show_stale_counts(self):
         for phase, expected in (("PARTIAL", "部分待回复状态未核实"),
+                                ("READING", "正在扫描已加载会话"),
+                                ("WAIT", "等待下一轮待回复扫描"),
+                                ("OFF", "待回复扫描未开启"),
+                                ("PARTIAL_UNIDENTIFIED_SCAN", "部分待回复状态未核实"),
                                 ("UNVERIFIED", "待回复状态暂未核实"),
                                 ("READ_TIMEOUT", "待回复状态暂未核实")):
             with self.subTest(phase=phase):
@@ -73,6 +106,14 @@ class PendingCoverageLabelTests(TestCase):
                 self.assertIn("已加载会话待回复状态暂未核实", text)
                 self.assertNotIn("待回复候选 3", text)
                 self.assertNotIn("接待设置暂不可用", text)
+
+    def test_non_mapping_pending_state_never_claims_full_coverage(self):
+        for pending in (None, False, 0, [], 'READY'):
+            with self.subTest(pending=pending):
+                text = self.render(self.fixture.a, pending)
+                self.assertIn('待回复覆盖范围待核验', text)
+                self.assertNotIn('全部已回复', text)
+                self.assertNotIn('待回复候选 0', text)
 
     def test_unverified_delivery_is_not_turned_into_confirmed(self):
         sid = self.fixture.a["session_id"]

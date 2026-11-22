@@ -34,9 +34,18 @@ _ENGINE_REASONS = {"ready", "empty_source", "invalid_context", "llm_unavailable"
                    "ai_disabled", "auto_reply_disabled", "strategy_unavailable", "policy_rejected", "shop_settings_unavailable",
                    "unverified_action_claim", "image_reference_unverified", "image_download_failed",
                    "image_recognition_unavailable", "risk_handoff", "human_handoff"}
-# 这些 reason 表示商家明确不自动回复，兜底也不应代答：
-# human_handoff=商家规则转人工；auto_reply_disabled=商家关闭自动回复。
-_NO_FALLBACK_REASONS = {"human_handoff", "auto_reply_disabled"}
+# 这些 reason 表示商家配置/策略/安全门禁决定"本轮不发送"，兜底也不应代答：
+#   human_handoff          = 商家规则明确转人工
+#   auto_reply_disabled    = 商家关闭了自动回复
+#   ai_disabled            = 商家关闭了 AI 生成且没有命中的固定回复规则
+#   strategy_unavailable   = 策略层无法给出可用固定回复（规则冲突/解析异常）
+#   policy_rejected        = 当前回复范围禁止自动发送
+#   unverified_action_claim= 候选声称已执行未核实的平台操作
+# 以上用固定兜底文案代答都等于绕过商家配置/安全门禁，因此 fail-closed：
+# 状态 SKIPPED（无候选）或 DRAFT_REVIEW（候选保留人工核对），绝不自动发送。
+# 只有真正的技术性失败（llm_unavailable / empty_candidate 等）才兜底先回复。
+_NO_FALLBACK_REASONS = {"human_handoff", "auto_reply_disabled", "ai_disabled", "strategy_unavailable",
+                        "policy_rejected", "unverified_action_claim"}
 
 
 @dataclass(frozen=True)

@@ -928,7 +928,9 @@ class FleetPreflightClassificationTests(unittest.TestCase):
 class CompositeSourceSummaryTests(unittest.TestCase):
     def test_source_ready_uses_facade_metadata_without_requiring_states_attribute(self):
         rows={"douyin":{"ready":True,"phase":"ACTIVE"},"pdd":{"ready":True,"phase":"READY"},
-              "off":{"ready":False,"phase":"STOPPED"}}
+              "off":{"ready":False,"phase":"STOPPED"},
+              "uncertain":{"ready":True,"phase":"ACTIVE","receive_result_unverified":True},
+              "malformed":{"ready":True,"phase":"ACTIVE","receive_result_unverified":"false"}}
         source=SimpleNamespace(metadata=lambda sid:rows[sid])
         coordinator=SimpleNamespace(_targets=set(rows),_pending={},_disposed=False,
             host=SimpleNamespace(store_source=source),store_metadata=lambda sid:{

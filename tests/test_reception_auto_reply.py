@@ -339,15 +339,16 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(reservation, SendReservation)
         self.assertFalse(self.flow.validate_reservation(reservation, replace(current, auto_reply_enabled=False))[0])
 
-    async def test_non_jve_engine_failure_falls_back_to_default_reply(self):
+    async def test_non_jve_engine_failure_keeps_the_candidate_for_manual_review(self):
         self.engine.return_value = {"text": "自动回复文案", "jev_available": True, "may_auto_send": True, "reason": "strategy_unavailable"}
         prepared, current = await self.prepared()
-        # 引擎策略不可用（非转人工）→ 兜底先回复，保证 3 分钟回复率。
-        self.assertTrue(prepared.may_auto_send)
-        self.assertEqual(prepared.status, "PREPARED")
-        self.assertEqual(prepared.reason, "fallback")
-        self.assertEqual(prepared.candidate_text, "好的，收到～")
-        self.assertIsInstance(self.flow.reserve_send(prepared, current), SendReservation)
+        # 策略层不可用属配置/策略拒绝：兜底文案代答会绕过策略，因此不发送，
+        # 已生成的候选保留供人工核对。
+        self.assertFalse(prepared.may_auto_send)
+        self.assertEqual(prepared.status, "DRAFT_REVIEW")
+        self.assertEqual(prepared.reason, "strategy_unavailable")
+        self.assertEqual(prepared.candidate_text, "自动回复文案")
+        self.assertEqual(self.flow.reserve_send(prepared, current).status, "DRAFT_REVIEW")
 
     async def test_intervening_changed_observation_cannot_be_hidden_by_old_snapshot(self):
         prepared, current = await self.prepared()
@@ -469,8 +470,23 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flow.status_for(current), "SKIPPED")
         self.assertIsNotNone(flow.observe(replace(current, message_id="next-after-blocked")))
 
+    async def test_empty_candidate_config_refusals_are_skipped_instead_of_falling_back(self):
+        # ai_disabled=商家关闭 AI 生成且无固定规则；strategy_unavailable=策略层
+        # 给不出可用固定回复。二者都是配置/策略拒绝，用兜底文案代答等于绕过
+        # 商家配置，因此必须 SKIPPED 且把消息留给人工。
+        for index, reason in enumerate(("ai_disabled", "strategy_unavailable")):
+            with self.subTest(reason=reason):
+                engine = AsyncMock(return_value={"text": "", "jev_available": False, "may_auto_send": False, "reason": reason})
+                flow = ReceptionAutoReply(ledger_path=self.path.with_name(f"config-refusal-{index}.db"),
+                                          reply_engine=engine, clock=lambda: self.now)
+                prepared, current = await self.prepared(flow)
+                self.assertEqual((prepared.status, prepared.reason, prepared.candidate_text), ("SKIPPED", reason, ""))
+                self.assertFalse(prepared.may_auto_send)
+                self.assertEqual(flow.status_for(current), "SKIPPED")
+                self.assertIsNotNone(flow.observe(replace(current, message_id="next-after-blocked")))
+
     async def test_technical_block_reasons_fall_back_to_default_reply_and_release_shop_worker(self):
-        reasons = ("ai_disabled", "strategy_unavailable", "llm_unavailable", "empty_candidate")
+        reasons = ("llm_unavailable", "empty_candidate")
         for index, reason in enumerate(reasons):
             with self.subTest(reason=reason):
                 engine = AsyncMock(return_value={"text": "", "jev_available": False, "may_auto_send": False, "reason": reason})

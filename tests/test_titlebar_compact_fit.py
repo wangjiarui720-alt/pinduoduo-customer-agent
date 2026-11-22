@@ -34,6 +34,20 @@ class TitleBarCompactFitTests(unittest.TestCase):
         QTest.qWait(150)
         self.app.processEvents()
 
+    def test_return_chat_shortcut_and_overflow_use_main_window_handler(self):
+        button = self.bar.shortcut_buttons['chat']
+        with patch.object(self.window, '_return_to_reception_chat') as back:
+            button.click()
+            back.assert_called_once_with()
+        self.bar._layout_titlebar(400)
+        self.app.processEvents()
+        action = self.bar._menu_aliases.get('chat')
+        self.assertIs(action, self.bar.more_actions['chat'])
+        self.assertNotIn('chat', self.bar._overflow_actions)
+        with patch.object(self.window, 'switchTo') as switch:
+            action.trigger()
+            switch.assert_called_once_with(self.window.native_reception_view)
+
     def test_titlebar_style_is_initialized_without_account_status_update(self):
         initial = self.bar.styleSheet()
         self.assertIn('VutideTitleBar#main-shell-titlebar', initial)
@@ -180,7 +194,7 @@ class TitleBarCompactFitTests(unittest.TestCase):
             self.assertIn(raw, self.bar._user_name.toolTip())
             self.assertIn(raw, self.bar._user_widget.toolTip())
             self.assertIn(raw, self.bar._user_widget.accessibleName())
-            if width >= 1480:
+            if self.bar._user_name.fontMetrics().horizontalAdvance(raw) <= self.bar._user_name.maximumWidth():
                 self.assertEqual(self.bar._user_name.text(), raw)
             elif self.bar._user_name.text() != raw:
                 self.assertTrue(self.bar._user_name.text().endswith('…'))
@@ -200,7 +214,8 @@ class TitleBarCompactFitTests(unittest.TestCase):
         for text in ('本地模式', '今日额度已用完', '额度状态未知'):
             self.bar.set_user_status(text)
             self.settle()
-            self.assertEqual(self.bar._user_name.text(), text)
+            self.assertEqual(self.bar._user_name.accessibleName(), text)
+            self.assertIn(text, self.bar._user_name.toolTip())
             self.check_layout()
 
     def test_font_and_width_changes_preserve_focus_and_routes(self):
@@ -251,13 +266,18 @@ class TitleBarCompactFitTests(unittest.TestCase):
                     action = self.bar._menu_aliases.get(key) or self.bar._overflow_actions.get(key)
                     self.assertIsNotNone(action, key)
                     self.assertTrue(action.isEnabled(), key)
-                    with patch.object(self.window, 'open_tool') as opened:
-                        action.trigger()
-                        opened.assert_called_once_with(key)
+                    if key == 'chat':
+                        with patch.object(self.window, 'switchTo') as switched:
+                            action.trigger()
+                            switched.assert_called_once_with(self.window.native_reception_view)
+                    else:
+                        with patch.object(self.window, 'open_tool') as opened:
+                            action.trigger()
+                            opened.assert_called_once_with(key)
         self.window.resize(1480, 650)
         self.settle()
         self.check_layout()
-        self.assertFalse(self.bar.more_button.isVisibleTo(self.bar))
+        self.assertTrue(self.bar.more_button.isVisibleTo(self.bar))
 
     def test_open_menu_resize_and_focus_preserves_routes(self):
         self.window.resize(1480, 650)
@@ -277,12 +297,14 @@ class TitleBarCompactFitTests(unittest.TestCase):
         self.window.resize(1480, 650)
         self.settle()
         self.assertFalse(self.bar.more_menu.isVisible())
-        self.assertFalse(self.bar.more_button.isVisibleTo(self.bar))
+        self.assertTrue(self.bar.more_button.isVisibleTo(self.bar))
         target = self.app.focusWidget()
         self.assertTrue(target.isVisibleTo(self.bar))
-        with patch.object(self.window, 'open_tool') as opened:
-            QTest.keyClick(target, Qt.Key.Key_Space)
-            self.assertTrue(opened.called)
+        self.assertIs(target, self.bar.more_button)
+        QTest.keyClick(target, Qt.Key.Key_Space)
+        self.settle()
+        self.assertTrue(self.bar.more_menu.isVisible())
+        self.bar.more_menu.close()
         self.window.resize(720, 650)
         self.settle()
         self.assertTrue(self.bar.more_button.isVisibleTo(self.bar))
@@ -305,9 +327,11 @@ class TitleBarCompactFitTests(unittest.TestCase):
         self.assertTrue(target.isVisibleTo(self.bar))
         self.assertTrue(target.isEnabled())
         self.assertFalse(contact.isEnabled())
-        with patch.object(self.window, 'open_tool') as opened:
-            QTest.keyClick(target, Qt.Key.Key_Space)
-            self.assertTrue(opened.called)
+        self.assertIs(target, self.bar.more_button)
+        QTest.keyClick(target, Qt.Key.Key_Space)
+        self.settle()
+        self.assertTrue(self.bar.more_menu.isVisible())
+        self.bar.more_menu.close()
 
     def test_expansion_with_disabled_shortcuts_uses_window_focus(self):
         self.window.resize(720, 650)
@@ -321,7 +345,7 @@ class TitleBarCompactFitTests(unittest.TestCase):
         self.assertIs(self.app.focusWidget(), self.bar.more_button)
         self.window.resize(1480, 650)
         self.settle()
-        self.assertIs(self.app.focusWidget(), self.bar.minBtn)
+        self.assertIs(self.app.focusWidget(), self.bar.more_button)
         self.assertTrue(all(not button.isEnabled() for button in self.bar.shortcut_buttons.values()))
 
     def test_each_visible_shortcut_remains_keyboard_operable(self):
@@ -330,12 +354,19 @@ class TitleBarCompactFitTests(unittest.TestCase):
         self.window.activateWindow()
         with patch.object(self.window, 'open_tool') as opened:
             for key, button in self.bar.shortcut_buttons.items():
+                if not button.isVisibleTo(self.bar):
+                    continue
                 button.setFocus(Qt.FocusReason.OtherFocusReason)
                 self.settle()
                 self.assertIs(self.app.focusWidget(), button)
-                QTest.keyClick(button, Qt.Key.Key_Space)
-                opened.assert_called_with(key)
-        self.assertFalse(self.bar.more_button.isVisibleTo(self.bar))
+                if key == 'chat':
+                    with patch.object(self.window, '_return_to_reception_chat') as back:
+                        QTest.keyClick(button, Qt.Key.Key_Space)
+                        back.assert_called_once_with()
+                else:
+                    QTest.keyClick(button, Qt.Key.Key_Space)
+                    opened.assert_called_with(key)
+        self.assertTrue(self.bar.more_button.isVisibleTo(self.bar))
 
 if __name__ == '__main__':
     unittest.main()

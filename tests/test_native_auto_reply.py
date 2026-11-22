@@ -319,10 +319,15 @@ class NativeAutoReplyTests(unittest.TestCase):
                    account_state={"login_expired": False, "network_error": False})
         page, results = ConstantResultPage(), []
         OwnedPageTransport().send(page, self.b, None, raw, "candidate", results.append, authorized=lambda: True)
-        self.assertEqual(len(page.calls), 1)
+        # 只读 profile 在本地即拒：连"常量结果"脚本都不再提交给页面，渲染器里
+        # 因此不存在任何可执行命令（verified_not_sent），收尾不会被记成
+        # SENT_UNVERIFIED 保护行。
+        self.assertEqual(page.calls, [])
         self.assertEqual(results[0]["status"], "BLOCKED")
         self.assertFalse(results[0]["submitted"])
-        self.assertIn("NATIVE_SEND_NOT_APPROVED", results[0]["diagnostics"])
+        self.assertIs(results[0]["verified_not_sent"], True)
+        self.assertIs(results[0]["side_effect_started"], False)
+        self.assertEqual(results[0]["diagnostics"], ["READ_ONLY_PROFILE_CANNOT_SEND"])
 
     def test_sdk_transport_requires_current_authorization_and_never_falls_back(self):
         page = QueuedCommitPage()
@@ -526,6 +531,20 @@ class NativeAutoReplyTests(unittest.TestCase):
         self.engine.assert_not_called()
         self.assertEqual(self.transport.sends, [])
 
+    def test_duplicate_message_reports_platform_check_without_sending(self):
+        sid = self.a["session_id"]
+        self.arm_and_baseline()
+        self.controller.tick()
+        with patch.object(self.core._ledger, "claim_owned", return_value=False) as claim:
+            self.transport.respond(sid, snapshot(self.a, "duplicate-inbound"))
+        claim.assert_called_once()
+        self.assertEqual(self.statuses[-1][1], "SKIPPED")
+        self.assertIn("本轮未取得此消息的处理权，未发起发送", self.statuses[-1][2])
+        self.assertIn("请在平台会话中核对是否已有回复", self.statuses[-1][2])
+        self.engine.assert_not_called()
+        self.assertEqual(self.drafts, [])
+        self.assertEqual(self.transport.sends, [])
+
     def test_non_text_or_disabled_send_control_never_generates(self):
         sid = self.a["session_id"]
         self.arm_and_baseline()
@@ -550,31 +569,67 @@ class NativeAutoReplyTests(unittest.TestCase):
         self.assertTrue(any(values[1] == "UNAVAILABLE" for values in self.statuses))
         self.engine.assert_not_called()
 
-    def test_unavailable_jev_keeps_candidate_without_send(self):
-        self.engine.return_value = {"text": "manual candidate", "jev_available": False, "may_auto_send": False,
-                                    "reason": "jev_unavailable"}
+    def test_unavailable_jev_does_not_block_engine_approved_candidate(self):
+        self.engine.return_value = {
+            "text": "engine approved candidate",
+            "jev_available": False,
+            "may_auto_send": True,
+            "reason": "ready",
+        }
         raw = self.generate_to_fresh_check()
         self.transport.respond(self.a["session_id"], raw)
-        self.assertEqual(self.transport.sends, [])
-        self.assertEqual(self.drafts[0][2], "manual candidate")
-        self.assertEqual(self.statuses[-1][1], "DRAFT_REVIEW")
+        self.assertEqual(len(self.transport.sends), 1)
+        self.assertEqual(self.drafts[0][2], "engine approved candidate")
 
-    def test_known_empty_block_reasons_are_readable_and_do_not_cache_empty_candidates(self):
+    def test_timeout_fallback_draft_discloses_its_source_before_send(self):
+        sentence = "演示超时兜底文案"
+        self.engine.return_value = {
+            "text": sentence, "jev_available": False, "may_auto_send": True,
+            "reason": "ready",
+        }
+        with patch.object(self.core, "_consume_fallback", return_value=sentence):
+            self.generate_to_fresh_check()
+        self.assertEqual(self.drafts[0][2], sentence)
+        self.assertIn("未答超时兜底候选", self.drafts[0][3])
+        self.assertNotIn("通用兜底候选", self.drafts[0][3])
+        self.assertEqual(self.transport.sends, [])
+
+    def test_fallback_draft_discloses_its_source_before_send(self):
+        self.engine.return_value = {
+            "text": "", "jev_available": False, "may_auto_send": False, "reason": "llm_unavailable",
+            "verdict_summary": "模型服务暂不可用",
+        }
+        self.generate_to_fresh_check()
+        self.assertIn("通用兜底候选", self.drafts[0][3])
+        self.assertIn("兜底前的评估记录：\n模型服务暂不可用", self.drafts[0][3])
+        self.assertEqual(self.transport.sends, [])
+
+    def _assert_empty_candidate_skipped(self, reason, description):
         self.arm_and_baseline()
         sid = self.a["session_id"]
-        cases = (("ai_disabled", "AI 生成未开启"), ("auto_reply_disabled", "本店自动回复已关闭"),
-                 ("strategy_unavailable", "没有可用的固定回复规则"))
-        for index, (reason, description) in enumerate(cases):
-            with self.subTest(reason=reason):
-                self.statuses.clear()
-                self.engine.return_value = {"text": "", "jev_available": False, "may_auto_send": False, "reason": reason}
-                self.controller.tick()
-                self.transport.respond(sid, snapshot(self.a, f"blocked-{index}"))
-                self.spin(lambda: not self.host.workers and any(values[1] == "SKIPPED" and description in values[2]
-                                                               for values in self.statuses))
-                self.assertEqual(self.drafts, [])
-                self.assertEqual(self.controller._prepared, {})
-                self.assertEqual(self.transport.sends, [])
+        self.statuses.clear()
+        self.engine.return_value = {
+            "text": "", "jev_available": False, "may_auto_send": False, "reason": reason,
+        }
+        self.controller.tick()
+        self.transport.respond(sid, snapshot(self.a, "blocked-inbound"))
+        self.spin(lambda: not self.host.workers)
+        self.assertTrue(any(status == "SKIPPED" and description in text
+                            for _, status, text in self.statuses),
+                        f"{reason}: statuses={[row[1] for row in self.statuses]}, "
+                        f"prepared={getattr(self.controller._prepared.get(sid), 'reason', None)}")
+        self.assertEqual(self.drafts, [])
+        self.assertEqual(self.controller._prepared, {})
+        self.assertEqual(self.transport.sends, [])
+
+    def test_empty_candidate_with_auto_reply_disabled_is_skipped(self):
+        self._assert_empty_candidate_skipped("auto_reply_disabled", "本店自动回复已关闭")
+
+    def test_empty_candidate_with_ai_disabled_is_skipped(self):
+        self._assert_empty_candidate_skipped("ai_disabled", "AI 生成未开启")
+
+    def test_empty_candidate_with_no_fixed_reply_is_skipped(self):
+        self._assert_empty_candidate_skipped("strategy_unavailable", "没有可用的固定回复规则")
 
     def test_live_disabled_auto_preference_is_explained_without_generating(self):
         self.arm_and_baseline()

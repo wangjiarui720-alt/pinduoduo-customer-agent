@@ -50,7 +50,7 @@ class AvatarImageRetryTests(unittest.TestCase):
     def fail(self):
         NativeReceptionUI._on_avatar_loaded(self.host, KEY)
 
-    def test_failure_retries_once_only_after_delay_with_current_binding(self):
+    def test_repeated_failures_back_off_and_retry_with_current_binding(self):
         self.render()
         self.assertEqual(self.threads.call_count, 1)
         self.fail()
@@ -64,10 +64,14 @@ class AvatarImageRetryTests(unittest.TestCase):
         self.render()
         self.assertEqual(self.threads.call_count, 2)
         self.fail()
+        self.assertEqual(self.timer_callbacks[1][0], 120_000)
         self.now += 60
         for _ in range(3): self.render()
         self.assertEqual(self.threads.call_count, 2)
-        self.assertEqual(len(self.timer_callbacks), 1)
+        self.now += 60
+        self.timer_callbacks[1][1]()
+        self.render()
+        self.assertEqual(self.threads.call_count, 3)
 
     def test_unverified_deleted_or_switched_store_never_retries(self):
         self.session.update(platform='pinduoduo', identity_verified=True,
@@ -90,6 +94,18 @@ class AvatarImageRetryTests(unittest.TestCase):
         self.host.registry.get.return_value = self.session.copy()
         self.render()
         self.assertEqual(self.threads.call_count, 2)
+
+    def test_old_timer_cannot_override_later_failure_and_delay_is_capped(self):
+        self.render(); self.fail()
+        old = self.timer_callbacks[0][1]
+        for delay in (30, 120, 600, 1800):
+            self.now += delay
+            self.render()
+            self.fail()
+        self.assertEqual(self.timer_callbacks[-1][0], 1_800_000)
+        self.host._schedule_refresh.reset_mock()
+        old()
+        self.host._schedule_refresh.assert_not_called()
 
     def test_successful_decode_resets_retry_budget(self):
         self.render(); self.fail(); self.now += 30; self.render()
@@ -120,6 +136,18 @@ class AvatarImageRetryTests(unittest.TestCase):
         self.host._schedule_refresh.assert_called_once()
         self.render()
         self.assertEqual(self.threads.call_count, 2)
+
+    def test_worker_start_failure_does_not_leave_download_stuck(self):
+        self.threads.return_value.start.side_effect = RuntimeError('no worker')
+        self.render()
+        self.assertNotIn(KEY, self.host._avatar_fetching)
+        self.assertIn(KEY, self.host._avatar_failed)
+        self.assertEqual(self.timer_callbacks[0][0], 30_000)
+        self.now += 30
+        self.render()
+        self.assertEqual(self.threads.call_count, 2)
+        self.assertNotIn(KEY, self.host._avatar_fetching)
+        self.assertEqual(self.timer_callbacks[1][0], 120_000)
 
     def test_timer_does_not_keep_disposed_widget_running(self):
         self.render(); self.fail(); self.host._disposed = True

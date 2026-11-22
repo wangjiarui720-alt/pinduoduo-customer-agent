@@ -1,0 +1,2224 @@
+{
+  "reader": "REA 6.7.0 static PE/CIL parsers",
+  "sha256": "02f7a1c7c2c6a41698cbf8a4e3581bb21467f17ba4ad84b73f247a6eb4d4e741",
+  "results": [
+    {
+      "evidence_id": "ev_bfaf0057cd5e60618b10d0dc581dfd275e0644759855ebd99a548e268455daef",
+      "type": "<OpenProductStrategySafelyAsync>d__96",
+      "token": "0x06000f32",
+      "il_sha256": "3f6aaa2ad0f4a028b2204750d81da0e17650a0385d166f60cc20f78e756a1a98",
+      "instruction_count": 368,
+      "decoded_count": 368,
+      "instructions": [
+        {
+          "offset": 0,
+          "opcode": "br.s",
+          "operandKind": "branch",
+          "operand": "7"
+        },
+        {
+          "offset": 2,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x612c3ac0"
+        },
+        {
+          "offset": 7,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 8,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 13,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 14,
+          "opcode": "ldloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 15,
+          "opcode": "ldc.i4.4",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 16,
+          "opcode": "ble.un",
+          "operandKind": "branch",
+          "operand": "53"
+        },
+        {
+          "offset": 21,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 22,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010be"
+        },
+        {
+          "offset": 27,
+          "opcode": "brfalse",
+          "operandKind": "branch",
+          "operand": "48"
+        },
+        {
+          "offset": 32,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 33,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010be"
+        },
+        {
+          "offset": 38,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x06000e7d"
+        },
+        {
+          "offset": 43,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "53"
+        },
+        {
+          "offset": 48,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1164"
+        },
+        {
+          "offset": 53,
+          "opcode": "nop",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 54,
+          "opcode": "ldloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 55,
+          "opcode": "switch",
+          "operandKind": "switch",
+          "operand": "5"
+        },
+        {
+          "offset": 80,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 81,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010bf"
+        },
+        {
+          "offset": 86,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0600284e"
+        },
+        {
+          "offset": 91,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a000599"
+        },
+        {
+          "offset": 96,
+          "opcode": "stloc.2",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 97,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "2"
+        },
+        {
+          "offset": 99,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a00059a"
+        },
+        {
+          "offset": 104,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "172"
+        },
+        {
+          "offset": 109,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 110,
+          "opcode": "ldc.i4.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 111,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 112,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 113,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 118,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 119,
+          "opcode": "ldloc.2",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 120,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010c4"
+        },
+        {
+          "offset": 125,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 126,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010bd"
+        },
+        {
+          "offset": 131,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "2"
+        },
+        {
+          "offset": 133,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 134,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x2b00049d"
+        },
+        {
+          "offset": 139,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1183"
+        },
+        {
+          "offset": 144,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 145,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c4"
+        },
+        {
+          "offset": 150,
+          "opcode": "stloc.2",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 151,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 152,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010c4"
+        },
+        {
+          "offset": 157,
+          "opcode": "initobj",
+          "operandKind": "type",
+          "operand": "0x1b000125"
+        },
+        {
+          "offset": 163,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 164,
+          "opcode": "ldc.i4.m1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 165,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 166,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 167,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 172,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "2"
+        },
+        {
+          "offset": 174,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a00059b"
+        },
+        {
+          "offset": 179,
+          "opcode": "stloc.1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 180,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 181,
+          "opcode": "ldloc.1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 182,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010c2"
+        },
+        {
+          "offset": 187,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 188,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010bf"
+        },
+        {
+          "offset": 193,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 194,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010be"
+        },
+        {
+          "offset": 199,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x06000e6e"
+        },
+        {
+          "offset": 204,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x060028bd"
+        },
+        {
+          "offset": 209,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a0008cc"
+        },
+        {
+          "offset": 214,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "4"
+        },
+        {
+          "offset": 216,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "4"
+        },
+        {
+          "offset": 218,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a0008cd"
+        },
+        {
+          "offset": 223,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "293"
+        },
+        {
+          "offset": 228,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 229,
+          "opcode": "ldc.i4.1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 230,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 231,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 232,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 237,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 238,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "4"
+        },
+        {
+          "offset": 240,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010c5"
+        },
+        {
+          "offset": 245,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 246,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010bd"
+        },
+        {
+          "offset": 251,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "4"
+        },
+        {
+          "offset": 253,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 254,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x2b00049e"
+        },
+        {
+          "offset": 259,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1183"
+        },
+        {
+          "offset": 264,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 265,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c5"
+        },
+        {
+          "offset": 270,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "4"
+        },
+        {
+          "offset": 272,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 273,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010c5"
+        },
+        {
+          "offset": 278,
+          "opcode": "initobj",
+          "operandKind": "type",
+          "operand": "0x1b00025b"
+        },
+        {
+          "offset": 284,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 285,
+          "opcode": "ldc.i4.m1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 286,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 287,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 288,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 293,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "4"
+        },
+        {
+          "offset": 295,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a0008ce"
+        },
+        {
+          "offset": 300,
+          "opcode": "stloc.3",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 301,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 302,
+          "opcode": "ldloc.3",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 303,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010c3"
+        },
+        {
+          "offset": 308,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 309,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c3"
+        },
+        {
+          "offset": 314,
+          "opcode": "brfalse",
+          "operandKind": "branch",
+          "operand": "335"
+        },
+        {
+          "offset": 319,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 320,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c3"
+        },
+        {
+          "offset": 325,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x06001bfd"
+        },
+        {
+          "offset": 330,
+          "opcode": "brfalse",
+          "operandKind": "branch",
+          "operand": "379"
+        },
+        {
+          "offset": 335,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 336,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c0"
+        },
+        {
+          "offset": 341,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-416539432"
+        },
+        {
+          "offset": 346,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-1787500561"
+        },
+        {
+          "offset": 351,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 352,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x04004b1e"
+        },
+        {
+          "offset": 357,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x04004b29"
+        },
+        {
+          "offset": 362,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 363,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060052fa"
+        },
+        {
+          "offset": 368,
+          "opcode": "ldc.i4.2",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 369,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a000926"
+        },
+        {
+          "offset": 374,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1164"
+        },
+        {
+          "offset": 379,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 380,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010c2"
+        },
+        {
+          "offset": 385,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x06002967"
+        },
+        {
+          "offset": 390,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a00033d"
+        },
+        {
+          "offset": 395,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "432"
+        },
+        {
+          "offset": 400,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 401,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c3"
+        },
+        {
+          "offset": 406,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x06001bc8"
+        },
+        {
+          "offset": 411,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 412,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010c2"
+        },
+        {
+          "offset": 417,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x06002967"
+        },
+        {
+          "offset": 422,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a0003b5"
+        },
+        {
+          "offset": 427,
+          "opcode": "br",
+          "operandKind": "branch",
+          "operand": "433"
+        },
+        {
+          "offset": 432,
+          "opcode": "ldc.i4.1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 433,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "5"
+        },
+        {
+          "offset": 435,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "5"
+        },
+        {
+          "offset": 437,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "555"
+        },
+        {
+          "offset": 442,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 443,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010bf"
+        },
+        {
+          "offset": 448,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 449,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c2"
+        },
+        {
+          "offset": 454,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0600284f"
+        },
+        {
+          "offset": 459,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a000374"
+        },
+        {
+          "offset": 464,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "6"
+        },
+        {
+          "offset": 466,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "6"
+        },
+        {
+          "offset": 468,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a000375"
+        },
+        {
+          "offset": 473,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "543"
+        },
+        {
+          "offset": 478,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 479,
+          "opcode": "ldc.i4.2",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 480,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 481,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 482,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 487,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 488,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "6"
+        },
+        {
+          "offset": 490,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010c6"
+        },
+        {
+          "offset": 495,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 496,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010bd"
+        },
+        {
+          "offset": 501,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "6"
+        },
+        {
+          "offset": 503,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 504,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x2b00049f"
+        },
+        {
+          "offset": 509,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1183"
+        },
+        {
+          "offset": 514,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 515,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c6"
+        },
+        {
+          "offset": 520,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "6"
+        },
+        {
+          "offset": 522,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 523,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010c6"
+        },
+        {
+          "offset": 528,
+          "opcode": "initobj",
+          "operandKind": "type",
+          "operand": "0x1b0000b5"
+        },
+        {
+          "offset": 534,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 535,
+          "opcode": "ldc.i4.m1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 536,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 537,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 538,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 543,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "6"
+        },
+        {
+          "offset": 545,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a000376"
+        },
+        {
+          "offset": 550,
+          "opcode": "ldc.i4.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 551,
+          "opcode": "ceq",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 553,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "5"
+        },
+        {
+          "offset": 555,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "5"
+        },
+        {
+          "offset": 557,
+          "opcode": "brfalse",
+          "operandKind": "branch",
+          "operand": "606"
+        },
+        {
+          "offset": 562,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 563,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c0"
+        },
+        {
+          "offset": 568,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "223593663"
+        },
+        {
+          "offset": 573,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "1153012043"
+        },
+        {
+          "offset": 578,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 579,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x04004b1e"
+        },
+        {
+          "offset": 584,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x04004b1a"
+        },
+        {
+          "offset": 589,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 590,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060052fa"
+        },
+        {
+          "offset": 595,
+          "opcode": "ldc.i4.2",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 596,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a000926"
+        },
+        {
+          "offset": 601,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1164"
+        },
+        {
+          "offset": 606,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 607,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010bf"
+        },
+        {
+          "offset": 612,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 613,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c3"
+        },
+        {
+          "offset": 618,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x06002942"
+        },
+        {
+          "offset": 623,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a0002fb"
+        },
+        {
+          "offset": 628,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 630,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 632,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a0002fc"
+        },
+        {
+          "offset": 637,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "707"
+        },
+        {
+          "offset": 642,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 643,
+          "opcode": "ldc.i4.3",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 644,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 645,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 646,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 651,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 652,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 654,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010c7"
+        },
+        {
+          "offset": 659,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 660,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010bd"
+        },
+        {
+          "offset": 665,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 667,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 668,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x2b0004a0"
+        },
+        {
+          "offset": 673,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1183"
+        },
+        {
+          "offset": 678,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 679,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c7"
+        },
+        {
+          "offset": 684,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 686,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 687,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010c7"
+        },
+        {
+          "offset": 692,
+          "opcode": "initobj",
+          "operandKind": "type",
+          "operand": "0x010000ae"
+        },
+        {
+          "offset": 698,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 699,
+          "opcode": "ldc.i4.m1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 700,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 701,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 702,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 707,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 709,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a0002fd"
+        },
+        {
+          "offset": 714,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 715,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c1"
+        },
+        {
+          "offset": 720,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 721,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c3"
+        },
+        {
+          "offset": 726,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x06001bc4"
+        },
+        {
+          "offset": 731,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 732,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c3"
+        },
+        {
+          "offset": 737,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x06001bc0"
+        },
+        {
+          "offset": 742,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a000927"
+        },
+        {
+          "offset": 747,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a0002fb"
+        },
+        {
+          "offset": 752,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 754,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 756,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a0002fc"
+        },
+        {
+          "offset": 761,
+          "opcode": "brtrue",
+          "operandKind": "branch",
+          "operand": "831"
+        },
+        {
+          "offset": 766,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 767,
+          "opcode": "ldc.i4.4",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 768,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 769,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 770,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 775,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 776,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 778,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010c7"
+        },
+        {
+          "offset": 783,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 784,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010bd"
+        },
+        {
+          "offset": 789,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 791,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 792,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x2b0004a0"
+        },
+        {
+          "offset": 797,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1183"
+        },
+        {
+          "offset": 802,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 803,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c7"
+        },
+        {
+          "offset": 808,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 810,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 811,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010c7"
+        },
+        {
+          "offset": 816,
+          "opcode": "initobj",
+          "operandKind": "type",
+          "operand": "0x010000ae"
+        },
+        {
+          "offset": 822,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 823,
+          "opcode": "ldc.i4.m1",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 824,
+          "opcode": "dup",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 825,
+          "opcode": "stloc.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 826,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 831,
+          "opcode": "ldloca.s",
+          "operandKind": "variable",
+          "operand": "7"
+        },
+        {
+          "offset": 833,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a0002fd"
+        },
+        {
+          "offset": 838,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 839,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010c2"
+        },
+        {
+          "offset": 844,
+          "opcode": "initobj",
+          "operandKind": "type",
+          "operand": "0x020004ed"
+        },
+        {
+          "offset": 850,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 851,
+          "opcode": "ldnull",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 852,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010c3"
+        },
+        {
+          "offset": 857,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1131"
+        },
+        {
+          "offset": 862,
+          "opcode": "pop",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 863,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 864,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c0"
+        },
+        {
+          "offset": 869,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-1870255642"
+        },
+        {
+          "offset": 874,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-1138213726"
+        },
+        {
+          "offset": 879,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 880,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x04004b1e"
+        },
+        {
+          "offset": 885,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x04004b4a"
+        },
+        {
+          "offset": 890,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 891,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060052fa"
+        },
+        {
+          "offset": 896,
+          "opcode": "ldc.i4.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 897,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a000926"
+        },
+        {
+          "offset": 902,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1131"
+        },
+        {
+          "offset": 907,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "8"
+        },
+        {
+          "offset": 909,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-345367781"
+        },
+        {
+          "offset": 914,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-1955875893"
+        },
+        {
+          "offset": 919,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 920,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "1917522740"
+        },
+        {
+          "offset": 925,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 926,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x04004b1e"
+        },
+        {
+          "offset": 931,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x04004b0c"
+        },
+        {
+          "offset": 936,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 937,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060052fa"
+        },
+        {
+          "offset": 942,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "8"
+        },
+        {
+          "offset": 944,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a00032f"
+        },
+        {
+          "offset": 949,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a000232"
+        },
+        {
+          "offset": 954,
+          "opcode": "ldnull",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 955,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x06005173"
+        },
+        {
+          "offset": 960,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 961,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c0"
+        },
+        {
+          "offset": 966,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "2091432583"
+        },
+        {
+          "offset": 971,
+          "opcode": "not",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 972,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-1664375727"
+        },
+        {
+          "offset": 977,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 978,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x04004b1e"
+        },
+        {
+          "offset": 983,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x04004b08"
+        },
+        {
+          "offset": 988,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 989,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060052fa"
+        },
+        {
+          "offset": 994,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "8"
+        },
+        {
+          "offset": 996,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a00032f"
+        },
+        {
+          "offset": 1001,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "1097816041"
+        },
+        {
+          "offset": 1006,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-99965377"
+        },
+        {
+          "offset": 1011,
+          "opcode": "sub",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1012,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "1771284786"
+        },
+        {
+          "offset": 1017,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1018,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x04004b1e"
+        },
+        {
+          "offset": 1023,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x04004b38"
+        },
+        {
+          "offset": 1028,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1029,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060052fa"
+        },
+        {
+          "offset": 1034,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a00027c"
+        },
+        {
+          "offset": 1039,
+          "opcode": "ldc.i4.2",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1040,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a000926"
+        },
+        {
+          "offset": 1045,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1131"
+        },
+        {
+          "offset": 1050,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "9"
+        },
+        {
+          "offset": 1052,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-580075589"
+        },
+        {
+          "offset": 1057,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "-1182434170"
+        },
+        {
+          "offset": 1062,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1063,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x04004b1e"
+        },
+        {
+          "offset": 1068,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x04004b14"
+        },
+        {
+          "offset": 1073,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1074,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060052fa"
+        },
+        {
+          "offset": 1079,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "9"
+        },
+        {
+          "offset": 1081,
+          "opcode": "ldnull",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1082,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x06005174"
+        },
+        {
+          "offset": 1087,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1088,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x040010c0"
+        },
+        {
+          "offset": 1093,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "456860668"
+        },
+        {
+          "offset": 1098,
+          "opcode": "ldc.i4",
+          "operandKind": "constant",
+          "operand": "1090595846"
+        },
+        {
+          "offset": 1103,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1104,
+          "opcode": "ldsfld",
+          "operandKind": "field",
+          "operand": "0x04004b1e"
+        },
+        {
+          "offset": 1109,
+          "opcode": "ldfld",
+          "operandKind": "field",
+          "operand": "0x04004b23"
+        },
+        {
+          "offset": 1114,
+          "opcode": "xor",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1115,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x060052fa"
+        },
+        {
+          "offset": 1120,
+          "opcode": "ldc.i4.3",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1121,
+          "opcode": "callvirt",
+          "operandKind": "method",
+          "operand": "0x0a000926"
+        },
+        {
+          "offset": 1126,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1131"
+        },
+        {
+          "offset": 1131,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1164"
+        },
+        {
+          "offset": 1136,
+          "opcode": "stloc.s",
+          "operandKind": "variable",
+          "operand": "10"
+        },
+        {
+          "offset": 1138,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1139,
+          "opcode": "ldc.i4.s",
+          "operandKind": "constant",
+          "operand": "-2"
+        },
+        {
+          "offset": 1141,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 1146,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1147,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010bd"
+        },
+        {
+          "offset": 1152,
+          "opcode": "ldloc.s",
+          "operandKind": "variable",
+          "operand": "10"
+        },
+        {
+          "offset": 1154,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a0002b5"
+        },
+        {
+          "offset": 1159,
+          "opcode": "leave",
+          "operandKind": "branch",
+          "operand": "1183"
+        },
+        {
+          "offset": 1164,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1165,
+          "opcode": "ldc.i4.s",
+          "operandKind": "constant",
+          "operand": "-2"
+        },
+        {
+          "offset": 1167,
+          "opcode": "stfld",
+          "operandKind": "field",
+          "operand": "0x040010bc"
+        },
+        {
+          "offset": 1172,
+          "opcode": "ldarg.0",
+          "operandKind": "none",
+          "operand": null
+        },
+        {
+          "offset": 1173,
+          "opcode": "ldflda",
+          "operandKind": "field",
+          "operand": "0x040010bd"
+        },
+        {
+          "offset": 1178,
+          "opcode": "call",
+          "operandKind": "method",
+          "operand": "0x0a0002b6"
+        },
+        {
+          "offset": 1183,
+          "opcode": "ret",
+          "operandKind": "none",
+          "operand": null
+        }
+      ]
+    }
+  ]
+}

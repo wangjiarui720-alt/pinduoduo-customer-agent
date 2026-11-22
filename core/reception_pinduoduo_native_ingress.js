@@ -28,9 +28,21 @@
     const ROUTE_PROTOCOL="https:",ROUTE_HOST="mms.pinduoduo.com",ROUTE_PATH="/chat-merchant/index.html";
     const LIST_SELECTOR=".chat-list",ITEM_SELECTOR=".chat-item-box",TEXT_SELECTOR=".chat-message-content",APP_SELECTOR="#app";
     const TEXT_MESSAGE_TYPE=0; // 0 = plain text; 31/64 are system notices
+    // 2026-11-20 拼多多买家售后诉求 type=8：官方待回复面板把买家售后
+    // 场景下的诉求标为 type=8（非 0 纯文本），此前「只认 type=0」把它
+    // 当非文本漏掉，导致售后诉求积压。type=8 仍是 from=user→to=mall_cs
+    // 的真实买家消息（非 31/64 系统通知），应纳入回复；系统通知仍由
+    // hint 字段与 from.role 双重排除。
+    const isBuyerTextType=t=>t===0||t===8;
     const MAX_EVENTS_PER_POLL=16;
     const HISTORY_LIMIT=11,HISTORY_TIMEOUT_MS=1500,HISTORY_FRESH_MS=3000,HISTORY_RETRY_MS=2000;
     const MAX_HISTORY_READS=4,MAX_HISTORY_CACHE=256;
+    const UNREPLY_PATH="/plateau/chat/unreply_conversations";
+    const PANEL_PAGE_SIZE=100,PANEL_POLL_MS=20000,PANEL_MAX_CACHE=256;
+    // 官方待回复面板接口（unreply_conversations）比单会话 list 慢得多，需
+    // 独立更长超时；用 1.5s 的 HISTORY_TIMEOUT_MS 会导致接口刚发起就被
+    // abort（实测 03:09 店铺恢复后 candidates 恒 0、diag 全是 AbortError）。
+    const PANEL_TIMEOUT_MS=6000;
     const w=window,d=w.document||{};
     const own=(o,k)=>{if(!o||(typeof o!=="object"&&typeof o!=="function"))return undefined;
         const desc=Object.getOwnPropertyDescriptor(o,k);return desc&&"value"in desc?desc.value:undefined;};
@@ -55,7 +67,8 @@
     const state=()=>has(w,BRAND)?w[BRAND]:null;
     const createState=()=>{const st={token:str(cfg&&cfg.ownerToken),epoch:str(cfg&&cfg.documentEpoch||epoch()),
         seq:0,cut:0,loaded:0,observer:null,disconnected:false,pending:[],known:{},emitted:{},
-        histories:new Map(),historyReads:0,historyRequestId:0,historyControllers:new Set(),historyCursor:0,diag:[]};
+        histories:new Map(),historyReads:0,historyRequestId:0,historyControllers:new Set(),historyCursor:0,diag:[],
+        panelCandidates:new Map(),panelKnown:{},panelHistories:new Map(),panelBusy:false,panelLast:0};
         try{w[BRAND]=st;}catch(_){/* readonly window in odd sandboxes */}return state()||st;};
     const owned=st=>st&&st.token===str(cfg&&cfg.ownerToken)&&st.epoch===str(cfg&&cfg.documentEpoch||epoch());
     const ensureHistoryState=st=>{
@@ -65,6 +78,9 @@
             st.histories=new Map();st.historyReads=0;st.historyRequestId=0;
             st.historyControllers=new Set();st.historyCursor=0;
         }
+        if(!(st.panelCandidates instanceof Map))st.panelCandidates=new Map();
+        if(!(st.panelHistories instanceof Map))st.panelHistories=new Map();
+        if(typeof st.panelKnown!=="object"||st.panelKnown===null)st.panelKnown={};
     };
 
     const account=()=>{try{const a=readAccount&&readAccount();
@@ -196,9 +212,9 @@
             }
             ids.add(id);if(id===mid)candidate=row;
         }
-        if(!candidate||firstActionable!==mid||candidate.type!==TEXT_MESSAGE_TYPE||
+        if(!candidate||firstActionable!==mid||!isBuyerTextType(candidate.type)||
             candidate.from.role!=="user"||typeof candidate.content!=="string"||candidate.content!==content||
-            has(candidate,"context")||has(candidate,"mall_context"))return false;
+            (candidate.type===TEXT_MESSAGE_TYPE&&(has(candidate,"context")||has(candidate,"mall_context"))))return false;
         return !historyHintFields.some(key=>has(candidate,key)&&candidate[key]!==0);
     };
     const stopHistory=st=>{if(!st)return;
@@ -208,7 +224,7 @@
         const record=storeConversation(info.conv),message=businessTail(record,info.conv),nativeTail=record&&record.lastMessage;
         const content=message&&(typeof message.content==="string"?message.content:typeof message.text==="string"?message.text:"");
         const now=Date.now();
-        const dlog=m=>{try{if(st&&st.diag&&st.diag.length<80)st.diag.push({t:now,m:m});}catch(_){}};
+        const dlog=m=>{try{if(st&&st.diag){st.diag.push({t:now,m:m});while(st.diag.length>80)st.diag.shift();}}catch(_){}};
         if(!decimalId(mid)||!content||!Number.isSafeInteger(now)||now<=0){dlog('basefail mid='+mid+' content='+!!content);return false;}
         const current=()=>state()===st&&owned(st)&&!st.disconnected&&routeOk()&&epoch()===st.epoch&&account().ok&&
             storeConversation(info.conv)===record&&record.lastMessage===nativeTail&&businessTail(record,info.conv)===message&&str(message.msg_id)===mid&&
@@ -251,6 +267,166 @@
         }catch(_){w.clearTimeout(timer);held.busy=false;st.historyReads=Math.max(0,st.historyReads-1);st.historyControllers.delete(controller);}
         return false;
     };
+
+    // ---- Official "待回复" panel fallback ----
+    // The DOM scan only sees conversations already rendered into .chat-list;
+    // historical unanswered conversations that the page has not loaded are
+    // invisible to it. The official unreply panel endpoint lists every
+    // unanswered conversation server-side, so it is polled (same-origin,
+    // throttled, bounded) and each candidate's tail is re-verified against
+    // /plateau/chat/list via the exact same historyTailMatches proof before it
+    // is queued. Candidates enter st.pending as ordinary inbound events; no
+    // send endpoint is ever involved and no credentials leave the session.
+    const panelRowValid=(row)=>{
+        if(!row||typeof row!=="object")return null;
+        // type=0 带 context/mall_context 是卡片/富消息（非纯文本），排除。
+        // type=8 是买家售后诉求，其 context/mall_context 是售后上下文
+        // （订单/售后单等附加数据），content 才是买家文本诉求——应回复。
+        if(row.type===TEXT_MESSAGE_TYPE&&(has(row,"context")||has(row,"mall_context")))return null;
+        for(let i=0;i<historyHintFields.length;i++){
+            if(has(row,historyHintFields[i])&&row[historyHintFields[i]]!==0)return null;
+        }
+        const from=row.from,to=row.to,info=row.user_info;
+        if(!from||!to||!info||typeof from!=="object"||typeof to!=="object"||typeof info!=="object")return null;
+        if(from.role!=="user"||to.role!=="mall_cs")return null;
+        const buyer=decimalId(from.uid),mid=decimalId(row.msg_id),shop=str(cfg&&cfg.shopId);
+        if(!buyer||!mid||decimalId(info.uid)!==buyer)return null;
+        if(decimalId(to.uid)!==shop)return null;
+        if(has(to,"mall_id")&&decimalId(to.mall_id)!==shop)return null;
+        const content=row.content,unreply=row.last_unreply_time;
+        if(!isBuyerTextType(row.type)||typeof content!=="string"||!content.trim()||
+            content.length>20000||!Number.isInteger(unreply)||unreply<=0)return null;
+        return{buyer:buyer,mid:mid,content:content.trim()};
+    };
+    const panelCandidates=(raw)=>{
+        if(!raw||typeof raw!=="object"||raw.success!==true)return[];
+        const data=raw.result;
+        if(!data||typeof data!=="object")return[];
+        for(const node of [raw,data]){
+            if(has(node,"success")&&node.success!==true)return[];
+            for(const key of ["error_code","errorCode"])
+                if(has(node,key)&&(!Number.isInteger(node[key])||[0,1000000].indexOf(node[key])<0))return[];
+            if(historyErrorFields.some(k=>has(node,k)&&node[k]!==null&&node[k]!==false&&node[k]!==""))return[];
+        }
+        const rows=data.conversations;
+        if(!Array.isArray(rows)||rows.length>PANEL_PAGE_SIZE)return[];
+        // A buyer or message id appearing twice invalidates the whole group,
+        // mirroring the server-side parser's duplicate exclusion.
+        const buyerCount={},midCount={};
+        for(let i=0;i<rows.length;i++){
+            const row=rows[i];
+            if(!row||typeof row!=="object")return[];
+            const buyers=new Set();
+            for(const key of ["from","to"]){
+                const v=row[key];
+                if(v&&typeof v==="object"&&v.role==="user"){
+                    const b=decimalId(v.uid);if(b)buyers.add(b);
+                }
+            }
+            if(row.user_info&&typeof row.user_info==="object"){
+                const b=decimalId(row.user_info.uid);if(b)buyers.add(b);
+            }
+            buyers.forEach(b=>{buyerCount[b]=(buyerCount[b]||0)+1;});
+            const m=decimalId(row.msg_id);
+            if(m)midCount[m]=(midCount[m]||0)+1;
+        }
+        const out=[];
+        for(let i=0;i<rows.length;i++){
+            const ref=panelRowValid(rows[i]);
+            if(!ref)continue;
+            if(buyerCount[ref.buyer]!==1||midCount[ref.mid]!==1)continue;
+            out.push(ref);
+        }
+        return out;
+    };
+    const panelVerifyTail=(st,ref)=>{
+        const now=Date.now();
+        const dlog=m=>{try{if(st&&st.diag){st.diag.push({t:now,m:m});while(st.diag.length>80)st.diag.shift();}}catch(_){}};
+        if(!ref||!decimalId(ref.mid)||!ref.content||!Number.isSafeInteger(now)||now<=0){dlog('panel-basefail');return false;}
+        const current=()=>state()===st&&owned(st)&&!st.disconnected&&routeOk()&&epoch()===st.epoch&&account().ok;
+        if(!current()){dlog('panel-currentfail');return false;}
+        ensureHistoryState(st);
+        let held=st.panelHistories.get(ref.buyer);
+        if(held&&held.mid===ref.mid&&held.content===ref.content){
+            if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=HISTORY_FRESH_MS){dlog('panel-verified-true');return true;}
+            if(held.busy||now<held.nextAt){dlog('panel-held-wait');return false;}
+        }else if(held&&held.busy){dlog('panel-held-mismatch-busy');return false;}
+        if(st.historyReads>=MAX_HISTORY_READS||typeof w.fetch!=="function"||typeof w.AbortController!=="function"){dlog('panel-iolimit');return false;}
+        if(!held&&st.panelHistories.size>=PANEL_MAX_CACHE){
+            for(const [key,value] of st.panelHistories){if(!value.busy){st.panelHistories.delete(key);break;}}
+            if(st.panelHistories.size>=PANEL_MAX_CACHE){dlog('panel-cachefull');return false;}
+        }
+        const controller=new w.AbortController(),requestId=Math.max(now,st.historyRequestId+1);
+        st.historyRequestId=requestId;
+        held={mid:ref.mid,content:ref.content,busy:true,verified:false,checkedAt:0,nextAt:now+HISTORY_RETRY_MS};
+        st.panelHistories.set(ref.buyer,held);st.historyReads+=1;st.historyControllers.add(controller);
+        dlog('panel-fetch-start');
+        const timer=w.setTimeout(()=>controller.abort(),HISTORY_TIMEOUT_MS);
+        try{
+            w.fetch('/plateau/chat/list',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',signal:controller.signal,
+                headers:{'Content-Type':'application/json'},body:JSON.stringify({client:'WEB',data:{cmd:'list',request_id:requestId,
+                    list:{with:{role:'user',id:ref.buyer},start_msg_id:null,start_index:0,size:HISTORY_LIMIT},notUpdateUnreplyTs:true}})})
+            .then(async response=>{
+                if(response.status!==200||controller.signal.aborted||!current()){dlog('panel-resp-currentfail');return;}
+                const raw=await response.json(),finished=Date.now();
+                if(controller.signal.aborted||!current()||st.panelHistories.get(ref.buyer)!==held||
+                    !Number.isSafeInteger(finished)||finished<now||finished-now>HISTORY_TIMEOUT_MS){dlog('panel-resp-currentfail2');return;}
+                held.verified=historyTailMatches(raw,requestId,ref.buyer,ref.mid,ref.content);
+                held.checkedAt=finished;held.nextAt=finished+(held.verified?HISTORY_FRESH_MS:HISTORY_RETRY_MS);
+                dlog('panel-resp-verified='+held.verified);
+            }).catch(e=>{dlog('panel-resp-catch '+String(e).slice(0,30));}).finally(()=>{
+                w.clearTimeout(timer);held.busy=false;st.historyReads=Math.max(0,st.historyReads-1);st.historyControllers.delete(controller);
+            });
+        }catch(_){w.clearTimeout(timer);held.busy=false;st.historyReads=Math.max(0,st.historyReads-1);st.historyControllers.delete(controller);}
+        return false;
+    };
+    const panelEmit=(st,ref)=>{if(!ref||st.panelKnown[ref.buyer]===ref.mid||st.emitted[ref.buyer]===ref.mid
+        ||st.pending.length>=256||!panelVerifyTail(st,ref))return false;
+        const event={shop_id:str(cfg&&cfg.shopId),buyer_id:ref.buyer,conversation_id:ref.buyer,message_id:ref.mid};
+        st.pending.push({event:event,order:++st.seq,panel:true,content:ref.content});
+        st.panelKnown[ref.buyer]=ref.mid;st.emitted[ref.buyer]=ref.mid;return true;};
+    const scanPanel=st=>{try{
+        const now=Date.now();
+        const dlog=m=>{try{if(st&&st.diag){st.diag.push({t:now,m:m});while(st.diag.length>80)st.diag.shift();}}catch(_){}};
+        if(!Number.isSafeInteger(now)||st.panelBusy||now<st.panelLast+PANEL_POLL_MS)return;
+        const current=()=>state()===st&&owned(st)&&!st.disconnected&&routeOk()&&epoch()===st.epoch&&account().ok;
+        if(!current()){dlog('panel-scan-currentfail');return;}
+        if(st.historyReads>=MAX_HISTORY_READS)return; // never starve tail verification
+        st.panelLast=now;st.panelBusy=true;
+        const controller=new w.AbortController();
+        const timer=w.setTimeout(()=>controller.abort(),PANEL_TIMEOUT_MS);
+        try{
+            w.fetch(UNREPLY_PATH,{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',signal:controller.signal,
+                headers:{'Content-Type':'application/json'},body:JSON.stringify({page:1,size:PANEL_PAGE_SIZE})})
+            .then(async response=>{
+                if(response.status!==200||controller.signal.aborted||!current()){dlog('panel-scan-status='+response.status);return;}
+                const raw=await response.json(),finished=Date.now();
+                if(controller.signal.aborted||!current()||!Number.isSafeInteger(finished)||finished<now||finished-now>PANEL_TIMEOUT_MS){dlog('panel-scan-currentfail2');return;}
+                st.diag=[]; // 只保留本轮诊断，避免历史残留掩盖当前过滤原因
+                const refs=panelCandidates(raw);
+                const rawRows=(raw&&raw.result&&Array.isArray(raw.result.conversations))?raw.result.conversations.length:-1;
+                dlog('panel rows='+rawRows+' refs='+refs.length);
+                if(rawRows>0){
+                    for(let i=0;i<rawRows&&i<3;i++){
+                        const r=raw.result.conversations[i];
+                        const rc=(r&&r.content)?String(r.content).slice(0,10):'';
+                        dlog('r'+i+' fr='+(r&&r.from&&r.from.role)+' to='+(r&&r.to&&r.to.role)+' ty='+(r&&r.type)
+                            +' fuid='+(r&&r.from&&r.from.uid?String(r.from.uid).slice(0,10):'')
+                            +' tuid='+(r&&r.to&&r.to.uid?String(r.to.uid).slice(0,10):'')
+                            +' iuid='+(r&&r.user_info&&r.user_info.uid?String(r.user_info.uid).slice(0,10):'')
+                            +' un='+(r&&r.last_unreply_time)+' c='+rc);
+                    }
+                }
+                if(!refs.length)return;
+                // Replace the retained candidate set; already-queued buyers stay
+                // deduplicated via panelKnown/emitted in panelEmit.
+                st.panelCandidates=new Map();
+                for(let i=0;i<refs.length;i++)st.panelCandidates.set(refs[i].buyer,refs[i]);
+            }).catch(e=>{dlog('panel-scan-catch '+String(e).slice(0,30));}).finally(()=>{
+                w.clearTimeout(timer);st.panelBusy=false;
+            });
+        }catch(_){w.clearTimeout(timer);st.panelBusy=false;}
+        }catch(_){/* noop */}};
 
     const emit=(st,info,mid)=>{const event=buyerEvent(info);
         if(!event||event.message_id!==mid||st.emitted[info.conv]===mid||st.pending.length>=256||
@@ -372,23 +548,34 @@
         if(!account().ok)return result("BLOCKED",{active:false,diagnostics:["INGRESS_ACCOUNT_UNVERIFIED"],cleanup_reason:"account_changed"});
         ensureHistoryState(st);
         scan(st,false);
+        scanPanel(st);
+        for(const ref of st.panelCandidates.values())panelEmit(st,ref);
         const events=[];let dropped=0;
+        const deqLog=[];
+        const dlog=m=>{try{if(st&&st.diag){st.diag.push({t:Date.now(),m:m});while(st.diag.length>80)st.diag.shift();}}catch(_){}};
         while(st.pending.length&&events.length<MAX_EVENTS_PER_POLL){const item=st.pending.shift();
             if(item.order>st.cut){
                 const conv=item.event.conversation_id,mid=item.event.message_id;
                 // A mutation callback can queue before the next poll. Recheck
                 // its proof age and the same native record before handoff.
-                if(officialTailReady(st,{conv},mid))events.push(Object.assign({},item.event,{seq:item.order}));
+                const ready=item.panel?panelVerifyTail(st,{buyer:conv,mid:mid,content:item.content}):officialTailReady(st,{conv},mid);
+                if(item.panel)deqLog.push(conv.slice(0,6)+'='+(ready?'1':'0')+'@'+item.order);
+                if(ready)events.push(Object.assign({},item.event,{seq:item.order}));
                 else{
                     if(st.emitted[conv]===mid)delete st.emitted[conv];
                     if(st.known[conv]===mid)delete st.known[conv];
+                    if(st.panelKnown[conv]===mid)delete st.panelKnown[conv];
                 }
             }else dropped+=1;}
         if(dropped)st.seq-=dropped;
+        let panelVerified=0;st.panelHistories.forEach(v=>{if(v.verified)panelVerified+=1;});
         return result("ACTIVE",{account_verified:true,source_verified:true,document_matches:true,
             active:true,subscription_installed:true,handle_verified:true,start_acknowledged:true,
             loaded_id_exclusion_verified:true,loaded_id_count:st.loaded,registration_cut:st.cut,
-            last_sequence:st.seq,pending_count:st.pending.length,events:events,cleanup_reason:"none"});}
+            last_sequence:st.seq,pending_count:st.pending.length,events:events,cleanup_reason:"none",
+            panel_candidates:st.panelCandidates.size,panel_known:Object.keys(st.panelKnown).length,
+            panel_verified:panelVerified,panel_busy:st.panelBusy,
+            panel_diag:"VER2|ev="+events.length+"|deq="+deqLog.join(",")+"|pend="+st.pending.length+"|"+(st.diag||[]).slice(-8).map(function(x){return x.m;}).join("|")});}
 
     if(action==="stop"){
         const st=state();

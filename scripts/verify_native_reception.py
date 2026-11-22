@@ -5,6 +5,8 @@ calls, or customer messages are used. Output includes a UI preview and JSON.
 """
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.environ["QT_QPA_PLATFORM"] == "offscreen":
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 import argparse
 import json
 import sys

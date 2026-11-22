@@ -31,6 +31,19 @@ class ReceptionSwitch(QCheckBox):
         painter.drawRoundedRect(QRectF(0, 0, width, height), radius, radius)
         painter.setBrush(QColor('white'))
         painter.drawEllipse(QRectF(width - thumb - 2 if self.isChecked() else 2, 2, thumb, thumb))
+        if self.property("showAiMark") is True:
+            # The label distinguishes the AI preference from the adjacent
+            # auto-reception switch, without changing checkbox semantics.
+            mark_width = width - thumb - 4
+            mark_left = 2 if self.isChecked() else thumb + 2
+            font = painter.font()
+            font.setPixelSize(8)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.setPen(QColor('white'))
+            painter.drawText(QRectF(mark_left, 0, mark_width, height),
+                             Qt.AlignmentFlag.AlignCenter,
+                             '?' if self.property('aiPreferenceUnknown') is True else 'AI')
         if self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QColor(PALETTE['BrandDarkColor']))

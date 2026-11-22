@@ -52,7 +52,10 @@ class PddSendFailedUiTests(unittest.TestCase):
             self.assertNotIn('已获平台历史确认', text)
             self.assertNotIn('买家已收到', text)
             self.ui._restore_pdd_fleet_controls(self.b)
-            self.assertIn('已获平台历史确认', self.ui.auto_status_label.text())
+            self.assertEqual(self.ui.auto_status_label.text(), text)
+            with patch.object(self.ui, 'current_session_id', b):
+                self.ui._restore_pdd_fleet_controls(self.b)
+                self.assertIn('已获平台历史确认', self.ui.auto_status_label.text())
             self.ui._restore_pdd_fleet_controls(self.a)
             self.assertIn('上一轮发送结果异常', self.ui.auto_status_label.text())
             reply[a]['in_flight'] = True

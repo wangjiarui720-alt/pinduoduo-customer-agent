@@ -49,6 +49,18 @@ class ProductDetailThumbnailTests(unittest.TestCase):
         with patch.object(ProductDetailDialog, 'exec', callback):
             self.page._view_product_identity(1, 123, 7)
 
+    def test_detail_shows_verified_shop_snapshot_without_changing_product(self):
+        def inspect(dialog):
+            dialog.show()
+            self.app.processEvents()
+            label = dialog.product_id_label
+            self.assertEqual(label.accessibleName(), '商品 ID：123 · 店铺：A')
+            self.assertIn('店铺：A', label.text())
+            self.assertEqual(dialog.get_data(), {'goods_name': '商品', 'extracted_content': '内容'})
+            return QDialog.DialogCode.Rejected
+        self._open(inspect)
+        self.service.update_product.assert_not_called()
+
     def test_current_visible_image_is_copied_as_snapshot_without_network(self):
         def inspect(dialog):
             self.assertEqual(dialog.product_image.accessibleName(), '商品图片')

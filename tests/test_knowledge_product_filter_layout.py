@@ -22,8 +22,8 @@ class KnowledgeProductFilterLayoutTests(unittest.TestCase):
         self.service.get_all_shops.return_value = [Row(id=1, shop_name='模拟店', channel_id=1, shop_id='shop-a')]
         self.service.list_base_rules.return_value = []
         self.service.list_products_by_shop.return_value = [
-            Row(id=101, shop_id=1, goods_id=101, goods_name='Alpha', extracted_content='知识', price='29', last_extracted_at=None),
-            Row(id=102, shop_id=1, goods_id=102, goods_name='Beta', extracted_content='', price='29', last_extracted_at=None),
+            Row(id=101, shop_id=1, goods_id=101, goods_name='Alpha', extracted_content='知识', learn_status='learned', price='29', last_extracted_at=None),
+            Row(id=102, shop_id=1, goods_id=102, goods_name='Beta', extracted_content='', learn_status='pending', price='29', last_extracted_at=None),
         ]
         with patch('ui.Knowledge_ui.container.get', return_value=self.service), \
                 patch('ui.Knowledge_ui.ProductSyncService'):
@@ -53,7 +53,11 @@ class KnowledgeProductFilterLayoutTests(unittest.TestCase):
             with self.subTest(width=width):
                 self.page.resize(width, 650)
                 QTest.qWait(35)
-                self.assertEqual(self.page.width(), width)
+                self.assertEqual(self.page.width(), width, (
+                    self.page.minimumSize().width(), self.page.minimumSizeHint().width(),
+                    self.page.product_tab.minimumSizeHint().width(),
+                    self.page._product_filters.minimumSize().width(),
+                    self.page._product_toolbar.minimumSize().width()))
                 self.assertEqual(self.page._product_filters_wide, wide)
                 first_y = self.page.product_id_search.y()
                 status_y = self.page.product_content_filter.y()
@@ -68,7 +72,7 @@ class KnowledgeProductFilterLayoutTests(unittest.TestCase):
                     self.assertTrue(self.page.rect().contains(point))
                     self.assertTrue(self.page.rect().contains(point + control.rect().bottomRight()))
                 self.assertEqual(self.page.product_name_search.text(), 'Beta')
-                self.assertEqual(self.page.product_content_filter.currentData(), 'empty')
+                self.assertEqual(self.page.product_content_filter.currentData(), 'unlearned')
                 self.assertEqual(self.page.current_shop_id, 1)
                 self.assertEqual(self.page.product_table.rowCount(), 1)
                 self.assertEqual(self.page.product_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 102)

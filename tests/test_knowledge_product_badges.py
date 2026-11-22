@@ -21,7 +21,8 @@ class ProductBadgeTests(unittest.TestCase):
         self.service.get_all_shops.return_value = [Row(id=1, shop_name='模拟店', channel_id=1, shop_id='shop-a')]
         self.service.list_base_rules.return_value = []
         self.service.list_products_by_shop.return_value = [
-            Row(id=i, shop_id=1, goods_id=i, goods_name='同名', extracted_content=content, price='29', last_extracted_at=None)
+            Row(id=i, shop_id=1, goods_id=i, goods_name='同名', extracted_content=content,
+                learn_status='learned' if content else 'pending', price='29', last_extracted_at=None)
             for i, content in ((101, '知识'), (102, ''))]
         with patch('ui.Knowledge_ui.container.get', return_value=self.service), patch('ui.Knowledge_ui.ProductSyncService'):
             self.page = KnowledgeUI()
@@ -96,6 +97,18 @@ class ProductBadgeTests(unittest.TestCase):
             painter.end()
             colors.append(image.pixelColor(2, 25).name())
         self.assertNotEqual(colors[0], colors[1])
+
+    def test_unknown_badge_uses_warning_color_without_losing_identity(self):
+        self.service.list_products_by_shop.return_value[0].learn_status = None
+        self.page._refresh_product_table()
+        item = self.page.product_table.item(0, 4)
+        self.assertEqual(item.text(), '状态待核验')
+        self.page.resize(1200, 700)
+        self.app.processEvents()
+        table = self.page.product_table
+        self.assertGreaterEqual(table.columnWidth(4), table.fontMetrics().horizontalAdvance(item.text()) + 26)
+        self.assertEqual(item.background().color().name(), '#fff4e5')
+        self.assertEqual(self.page.product_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 101)
 
 
 if __name__ == '__main__':

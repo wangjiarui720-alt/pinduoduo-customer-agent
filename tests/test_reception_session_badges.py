@@ -4,9 +4,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont, QFontDatabase
-from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics
+from PyQt6.QtTest import QTest, QSignalSpy
+from PyQt6.QtWidgets import QApplication, QToolButton
 
 from ui.native_reception import _SessionFilterTabs
 
@@ -112,11 +112,11 @@ class SessionBadgeTests(unittest.TestCase):
         self.tabs.setCurrentIndex(1)
         self.tabs.clearFocus()
         self.app.processEvents()
-        before = self.colored_pixels(1, "#315FCE")
+        before = self.colored_pixels(1, "#3D5BD6")
         self.tabs.setFocus(Qt.FocusReason.TabFocusReason)
         self.app.processEvents()
         self.assertTrue(self.tabs.hasFocus())
-        self.assertGreater(self.colored_pixels(1, "#315FCE"), before)
+        self.assertGreater(self.colored_pixels(1, "#3D5BD6"), before)
 
     def test_long_pending_label_and_badge_fit_all_tabs_in_sidebar(self):
         for index, (title, count) in enumerate((("值班中", 1), ("已登录", 99), ("未通过核验", 1234))):
@@ -127,10 +127,82 @@ class SessionBadgeTests(unittest.TestCase):
             title = self.tabs.tabText(index).rsplit(' ', 1)[0]
             count = self.tabs._counts[index]
             badge = '99+' if count > 99 else str(count)
-            required = (self.tabs.fontMetrics().horizontalAdvance(title) + 10
-                        + max(14, self.tabs.fontMetrics().horizontalAdvance(badge) + 4))
+            badge_font = QFont(self.tabs.font()); badge_font.setPixelSize(10); badge_font.setBold(True)
+            badge_width = max(14, QFontMetrics(badge_font).horizontalAdvance(badge) + 4)
+            required = self.tabs.fontMetrics().horizontalAdvance(title) + 8 + badge_width
             self.assertGreaterEqual(self.tabs.tabRect(index).width(), required)
             self.assertTrue(self.tabs.rect().contains(self.tabs.tabRect(index)))
+
+
+    def test_large_counts_fit_and_keep_complete_accessibility(self):
+        for count in (0,1,99,100,999,999999):
+            for index,title in enumerate(("值班中","已登录","未通过核验")):
+                self.tabs.setTabText(index, f"{title} {count}")
+                self.tabs.set_count(index,count)
+            self.app.processEvents()
+            for index,title in enumerate(("值班中","已登录","未通过核验")):
+                badge = "" if count == 0 else str(count) if count < 100 else "99+"
+                badge_font=QFont(self.tabs.font());badge_font.setPixelSize(10);badge_font.setBold(True)
+                width=max(14,QFontMetrics(badge_font).horizontalAdvance(badge)+4) if badge else 0
+                self.assertEqual(self.tabs.accessibleTabName(index),f"{title} {count}")
+                rect=self.tabs.tabRect(index)
+                self.assertTrue(self.tabs.rect().contains(rect), (count,index,rect,self.tabs.rect()))
+                self.assertGreaterEqual(rect.width(),self.tabs.fontMetrics().horizontalAdvance(title)+(8 if badge else 0)+width)
+            self.tabs.setCurrentIndex(1)
+            self.assertEqual(self.tabs.tabData(self.tabs.currentIndex()),"verified")
+
+    def test_count_alone_redraws_and_fits(self):
+        self.tabs.setCurrentIndex(1)
+        spy=QSignalSpy(self.tabs.currentChanged)
+        self.tabs.set_count(2,999)
+        self.app.processEvents()
+        badge_font=QFont(self.tabs.font());badge_font.setPixelSize(10);badge_font.setBold(True)
+        width=max(14,QFontMetrics(badge_font).horizontalAdvance("99+")+4)
+        required=self.tabs.fontMetrics().horizontalAdvance("未通过核验")+8+width
+        self.assertGreaterEqual(self.tabs.tabRect(2).width(),required)
+        self.assertEqual(self.tabs.currentIndex(),1)
+        self.assertEqual(len(spy),0)
+
+    def test_same_count_keeps_user_scroll_and_current_selection(self):
+        self.tabs.resize(120,40)
+        titles=("值班中","已登录","未通过核验")
+        for index,title in enumerate(titles):
+            self.tabs.setTabText(index,f"{title} 999")
+            self.tabs.set_count(index,999)
+        self.tabs.setCurrentIndex(0);self.app.processEvents()
+        right=self.tabs.findChild(QToolButton,"ScrollRightButton")
+        self.assertIsNotNone(right);self.assertTrue(right.isVisible())
+        for _ in range(5): right.click();self.app.processEvents()
+        before=[self.tabs.tabRect(i) for i in range(3)]
+        self.assertLess(before[0].x(),0)
+        spy=QSignalSpy(self.tabs.currentChanged)
+        for index in range(3): self.tabs.set_count(index,999)
+        self.app.processEvents()
+        self.assertEqual([self.tabs.tabRect(i) for i in range(3)],before)
+        self.assertEqual(self.tabs.currentIndex(),0);self.assertEqual(len(spy),0)
+        for index,title in enumerate(titles):
+            self.assertEqual(self.tabs.tabText(index),f"{title} 999")
+            self.assertEqual(self.tabs.accessibleTabName(index),f"{title} 999")
+        self.tabs.setTabText(2,"未通过核验 1000");self.tabs.set_count(2,1000)
+        self.app.processEvents()
+        self.assertEqual(self.tabs.tabText(2),"未通过核验 1000")
+        self.assertEqual(self.tabs.accessibleTabName(2),"未通过核验 1000")
+        self.assertEqual(self.tabs._counts[2],1000)
+        self.assertEqual(self.tabs.tabData(self.tabs.currentIndex()),"duty")
+        self.assertEqual(len(spy),0)
+
+    def test_narrow_scroll_preserves_selection_and_full_count(self):
+        self.tabs.resize(120,40)
+        for index,title in enumerate(("值班中","已登录","未通过核验")):
+            self.tabs.setTabText(index,f"{title} 999")
+            self.tabs.set_count(index,999)
+        self.tabs.setCurrentIndex(0);self.tabs.setFocus();self.app.processEvents()
+        QTest.keyClick(self.tabs,Qt.Key.Key_Right)
+        self.assertEqual(self.tabs.tabData(self.tabs.currentIndex()),"verified")
+        QTest.keyClick(self.tabs,Qt.Key.Key_Right)
+        self.assertEqual(self.tabs.tabData(self.tabs.currentIndex()),"pending")
+        self.assertEqual(self.tabs.accessibleTabName(2),"未通过核验 999")
+        self.assertTrue(self.tabs.rect().intersects(self.tabs.tabRect(2)))
 
 
 if __name__ == "__main__":

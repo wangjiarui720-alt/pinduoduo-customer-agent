@@ -1,0 +1,87 @@
+{
+  "evidence_id": "ev_52aea42c2d41b2ac5b00875e8ea5a2a2f9071f8387be4db5e62a143618363edd",
+  "sha256": "02f7a1c7c2c6a41698cbf8a4e3581bb21467f17ba4ad84b73f247a6eb4d4e741",
+  "metadata_status": "partial",
+  "methods": [
+    {
+      "name": "add_ShopDeleted",
+      "token": "0x060013f0"
+    },
+    {
+      "name": "remove_ShopDeleted",
+      "token": "0x060013f1"
+    },
+    {
+      "name": "get_FilteredShops",
+      "token": "0x060013f2"
+    },
+    {
+      "name": "get_SelectedPlatformIndex",
+      "token": "0x060013f6"
+    },
+    {
+      "name": "set_SelectedPlatformIndex",
+      "token": "0x060013f7"
+    },
+    {
+      "name": "get_SelectedPlatformDisplay",
+      "token": "0x060013f8"
+    },
+    {
+      "name": "get_SearchText",
+      "token": "0x060013f9"
+    },
+    {
+      "name": "set_SearchText",
+      "token": "0x060013fa"
+    },
+    {
+      "name": "get_SelectedStatusIndex",
+      "token": "0x060013fb"
+    },
+    {
+      "name": "set_SelectedStatusIndex",
+      "token": "0x060013fc"
+    },
+    {
+      "name": "get_SelectedStatusDisplay",
+      "token": "0x060013fd"
+    },
+    {
+      "name": "get_IsAllSelected",
+      "token": "0x060013fe"
+    },
+    {
+      "name": "set_IsAllSelected",
+      "token": "0x060013ff"
+    },
+    {
+      "name": "get_ResetSearchCommand",
+      "token": "0x06001422"
+    },
+    {
+      "name": "get_SelectPlatformCommand",
+      "token": "0x06001423"
+    },
+    {
+      "name": "get_SelectStatusCommand",
+      "token": "0x06001424"
+    },
+    {
+      "name": "get_DeleteSelectedShopsCommand",
+      "token": "0x06001426"
+    },
+    {
+      "name": "get_DeleteShopCommand",
+      "token": "0x06001427"
+    },
+    {
+      "name": "get_ToggleSelectAllCommand",
+      "token": "0x0600142a"
+    },
+    {
+      "name": "get_RowSelectionChangedCommand",
+      "token": "0x0600142b"
+    }
+  ]
+}

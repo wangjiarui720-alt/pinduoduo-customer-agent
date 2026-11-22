@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 from PyQt6.QtWidgets import QApplication, QMessageBox
 from qfluentwidgets import InfoBar
-from ui.setting_ui import SettingUI
+from ui.setting_ui import SettingUI, config
 
 
 class FallbackTests(unittest.TestCase):
@@ -21,8 +21,11 @@ class FallbackTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.load = patch.object(SettingUI, "loadConfig")
-        self.load.start()
+        config.update({
+            "llm": {"api_key": "primary-test-key", "model_name": "primary-model"},
+            "shipping_policy": {"origin": "test", "dispatch_hours": 24,
+                                "presale_rule": "test", "carrier": "test"},
+        }, save=True)
         self.widget = SettingUI()
         self.widget.llm_config_card.setConfig({"api_key": "primary-test-key", "model_name": "primary-model"})
         self.widget.shipping_policy_card.setConfig({"shipping_policy": {
@@ -36,11 +39,12 @@ class FallbackTests(unittest.TestCase):
         self.widget.close()
         self.widget.deleteLater()
         self.app.processEvents()
-        self.load.stop()
 
     def configure(self, enabled, key, model):
-        self.card.setConfig({"fallback": {"enabled": enabled, "api_key": key,
-                                          "model_name": model, "api_base": ""}})
+        config.update({"llm": {"fallback": {"enabled": enabled, "api_key": key,
+                                             "model_name": model, "api_base": ""}}}, save=True)
+        self.widget.loadConfig()
+        self.assertTrue(self.widget._settings_load_ok)
         self.app.processEvents()
 
     def save(self):

@@ -4,6 +4,7 @@ import unittest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtWidgets import QApplication
 
 from ui.native_reception import _ShopElidedLabel as Label
@@ -43,7 +44,8 @@ class ElisionTests(unittest.TestCase):
             self.full, Qt.TextElideMode.ElideRight, max(0, label.contentsRect().width()))
         self.assertEqual(label.text(), expected)
         self.assertLessEqual(label.fontMetrics().horizontalAdvance(label.text()), label.contentsRect().width())
-        self.assertEqual(label.toolTip(), self.full)
+        tooltip = QTextDocument(); tooltip.setHtml(label.toolTip())
+        self.assertEqual(tooltip.toPlainText(), self.full)
         self.assertEqual(label.accessibleName(), self.full)
         self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
         self.assertLess(label.change_count, 20, 'font/style changes must not recurse')
@@ -94,10 +96,21 @@ class ElisionTests(unittest.TestCase):
         expected = label.fontMetrics().elidedText(label.full_text, Qt.TextElideMode.ElideRight, label.contentsRect().width())
         self.assertEqual(label.text(), expected)
         self.assertLessEqual(label.fontMetrics().horizontalAdvance(label.text()), label.contentsRect().width())
-        self.assertEqual(label.toolTip(), label.full_text)
+        tooltip = QTextDocument(); tooltip.setHtml(label.toolTip())
+        self.assertEqual(tooltip.toPlainText(), label.full_text)
         self.assertEqual(label.accessibleName(), label.full_text)
         self.assertLess(label.change_count, 20)
         label.close()
+
+    def test_markup_in_store_text_remains_literal_in_tooltip(self):
+        name = '<b>示例 & 店铺</b>'
+        label = TrackedLabel(name)
+        try:
+            tooltip = QTextDocument(); tooltip.setHtml(label.toolTip())
+            self.assertEqual(tooltip.toPlainText(), name)
+            self.assertEqual(label.accessibleName(), name)
+        finally:
+            label.close()
 
 
 if __name__ == '__main__':

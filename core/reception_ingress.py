@@ -149,10 +149,18 @@ def _scope_reason(scope):
     try:
         url = scope.page_url
         parsed = urlsplit(url) if type(url) is str and 0 < len(url) <= 2048 and url == url.strip() else None
+        path = parsed.path.rstrip("/") if parsed is not None else ""
+        route_ok = path == expected_path
+        if not route_ok and scope.platform == "xiaohongshu":
+            # 2026-11-21 小红书（CDP 托管千帆客服工作台）：该工作台是 SPA，
+            # 登录后页面落在 /cstools/seller/<shop>/dashboard 这类子路径下
+            # （<shop> 段随店铺变化），不能用单一固定路径精确匹配。只接受
+            # /cstools 前缀内的子路径，且 /cstools/login 仍是未登录页必须拒绝。
+            route_ok = path.startswith(expected_path + "/") and path != expected_path + "/login"
         if (parsed is None or any(ord(char) < 32 for char in url) or parsed.scheme != "https"
                 or parsed.username or parsed.password or parsed.port not in (None, 443)
                 or parsed.hostname != expected_host
-                or parsed.path.rstrip("/") != expected_path):
+                or not route_ok):
             return "SCOPE_ROUTE_UNVERIFIED"
     except (ValueError, TypeError):
         return "SCOPE_ROUTE_UNVERIFIED"

@@ -209,6 +209,9 @@ class ShopCardFocusRefreshTests(CombinedShopCardStatusTests):
 
         self.app.focusChanged.connect(moved_on_focus)
         try:
+            # Unchanged snapshots intentionally keep existing cards and do
+            # not park focus. Change one name to exercise a real rebuild.
+            self.registry.rename(last['session_id'], '模拟店铺更新')
             self.ui.refresh_sessions()
         finally:
             self.app.focusChanged.disconnect(moved_on_focus)

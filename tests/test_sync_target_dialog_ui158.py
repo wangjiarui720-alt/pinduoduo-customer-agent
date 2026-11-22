@@ -63,6 +63,7 @@ class SyncTargetDialogTests(unittest.TestCase):
             return QDialog.DialogCode.Rejected
         with patch.object(self.page,'_get_shop_by_id',return_value=shop), \
              patch('ui.Knowledge_ui.QDialog.exec',new=inspect), \
+             patch.object(self.page, '_shop_name_platform_map', return_value={local_id: (name, 'pinduoduo')}), \
              patch.object(self.page,'_start_sync') as start, \
              patch.object(self.page,'_show_message'):
             self.page._on_sync_clicked()

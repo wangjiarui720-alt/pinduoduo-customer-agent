@@ -1,0 +1,58 @@
+[
+  {
+    "Id": 105,
+    "Member": "System.Windows.Documents.TextElement.FontSize"
+  },
+  {
+    "Id": 109,
+    "Member": "System.Windows.Documents.TextElement.Foreground"
+  },
+  {
+    "Id": 110,
+    "Member": "System.Windows.Controls.TextBlock.Text"
+  },
+  {
+    "Id": 14,
+    "Member": "System.Windows.Controls.ContentControl.Content"
+  },
+  {
+    "Id": 24,
+    "Member": "System.Windows.Controls.Panel.Background"
+  },
+  {
+    "Id": 25,
+    "Member": "System.Windows.Controls.Border.BorderBrush"
+  },
+  {
+    "Id": 26,
+    "Member": "System.Windows.Controls.Border.BorderThickness"
+  },
+  {
+    "Id": 35,
+    "Member": "System.Windows.Controls.Control.Padding"
+  },
+  {
+    "Id": 81,
+    "Type": "System.Windows.Media.Color"
+  },
+  {
+    "Id": 578,
+    "Type": "System.Windows.Media.SolidColorBrush"
+  },
+  {
+    "Id": 638,
+    "Type": "System.Windows.Controls.TextBlock"
+  },
+  {
+    "Id": 38,
+    "Record": "DefAttributeKeyString"
+  },
+  {
+    "Id": 55,
+    "Record": "OptimizedStaticResource"
+  },
+  {
+    "Id": 56,
+    "Record": "PropertyWithStaticResourceId"
+  }
+]

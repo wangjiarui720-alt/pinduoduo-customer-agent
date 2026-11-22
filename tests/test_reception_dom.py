@@ -840,5 +840,24 @@ class NativeScrollGeometryTests(unittest.TestCase):
         self.assertFalse(current["replyable"])
 
 
+class XiaohongshuCdpProfileTests(unittest.TestCase):
+    """小红书 CDP 托管通道的 profile 只允许只读声明。"""
+
+    def test_default_profile_is_read_only_and_approved(self):
+        profile = copy.deepcopy(DEFAULT_PROFILES["xiaohongshu"])
+        verified, errors = validate_profile(profile)
+        self.assertEqual(errors, [])
+        self.assertIsNotNone(verified)
+        self.assertIs(verified["read_only"], True)
+        self.assertIs(verified["allow_send"], False)
+
+    def test_claiming_send_is_rejected_until_a_snapshot_script_exists(self):
+        profile = copy.deepcopy(DEFAULT_PROFILES["xiaohongshu"])
+        profile.update(read_only=False, allow_send=True)
+        verified, errors = validate_profile(profile)
+        self.assertIsNone(verified)
+        self.assertIn("XHS_CDP_SEND_NOT_VERIFIED", errors)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -133,6 +133,25 @@ class TimeoutFallbackFlowTests(unittest.IsolatedAsyncioTestCase):
         third = self.flow.observe(self.incoming(observed_at=self.now))
         self.assertIsNone(third.metadata if third else None)
 
+    def test_timeout_sentence_is_consumed_at_exact_deadline_and_only_once(self):
+        key = "synthetic-timeout-boundary"
+        self.flow._ledger.note_first_seen(key, self.now)
+        self.advance(299)
+        self.assertEqual(self.flow._consume_fallback(self.incoming(), key), "")
+        self.advance(1)
+        self.assertEqual(self.flow._consume_fallback(self.incoming(), key), FALLBACK)
+        self.advance(1)
+        self.assertEqual(self.flow._consume_fallback(self.incoming(), key), "")
+        self.engine.assert_not_called()
+
+    def test_timeout_does_not_create_job_after_conversation_was_answered(self):
+        self.flow.set_enabled("session-1", True)
+        self.assertIsNone(self.flow.observe(self.snapshot()))
+        self.assertIsNotNone(self.flow.observe(self.incoming()))
+        self.advance(400)
+        self.assertIsNone(self.flow.observe(self.incoming(observed_at=self.now, is_unreplied=False)))
+        self.engine.assert_not_called()
+
     def test_disabled_fallback_never_injects_text(self):
         self.timing = validate_timing(timing())
         self.flow.set_enabled("session-1", True)

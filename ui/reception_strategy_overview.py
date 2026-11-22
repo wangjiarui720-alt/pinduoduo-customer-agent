@@ -53,6 +53,11 @@ class _StrategySummaryLabel(QLabel):
         super().resizeEvent(event)
         self._fit()
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit()
+
 
 class _StrategyCheckBox(CheckBox):
     """Keep the existing Fluent interaction while lightening the idle outline."""
@@ -254,8 +259,8 @@ class _StrategyTable(QTableWidget):
                                                       QItemSelectionModel.SelectionFlag.NoUpdate)
             self.setColumnHidden(2, compact)
             self.setColumnHidden(3, compact)
-            # OneDesk 1:1（replystrategycontrol 首列「策略 / 范围」两行结构）
-            self.horizontalHeaderItem(0).setText('策略 / 范围')
+            # The bundled OneDesk guide shows the first header as 策略名称.
+            self.horizontalHeaderItem(0).setText('策略名称')
             if compact:
                 self.setColumnWidth(0, max(66, self.viewport().width() - self.columnWidth(1) - self.columnWidth(4)))
             else:
@@ -357,7 +362,7 @@ class ReceptionStrategyOverview(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.table = _StrategyTable()
-        self.table.setHorizontalHeaderLabels(['策略 / 范围', '启用', '匹配条件', '回复内容', '操作'])
+        self.table.setHorizontalHeaderLabels(['策略名称', '启用', '匹配条件', '回复内容', '操作'])
         self.table.setItemDelegateForColumn(0, _StrategyNameDelegate(self.table))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

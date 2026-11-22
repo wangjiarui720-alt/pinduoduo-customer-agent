@@ -13,6 +13,7 @@ from ui.Knowledge_ui import KnowledgeUI
 
 def product(goods_id, name, content, shop_id=1):
     return Row(id=goods_id, shop_id=shop_id, goods_id=goods_id, goods_name=name, extracted_content=content,
+               learn_status='learned' if content.strip() else 'pending',
                price='¥29', price_min=None, price_max=None, sold_quantity=None, thumb_url=None,
                specifications=None, created_at=None, updated_at=None, last_extracted_at=None)
 
@@ -103,6 +104,17 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         dialog.assert_called_once_with(target, self.page)
         self.service.delete_product.assert_not_called()
 
+    def test_product_id_requires_complete_identifier(self):
+        self.page.product_id_search.setText('10')
+        self.page._product_search_timer.stop()
+        self.page._render_product_table()
+        self.assertEqual(self.page.product_table.rowCount(), 0)
+        self.page.product_id_search.setText(' 102 ')
+        self.page._product_search_timer.stop()
+        self.page._render_product_table()
+        self.assertEqual(self.page.product_table.rowCount(), 1)
+        self.assertEqual(self.page.product_table.item(0, 0).text(), '102')
+
     def test_product_row_carries_db_identity_and_rejects_replaced_record(self):
         from PyQt6.QtCore import Qt
         self.assertEqual(self.page.product_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 101)
@@ -187,13 +199,15 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         controls = (self.page.sync_btn, self.page.clear_btn,
                     self.page.product_retry_btn, self.page.product_drafts_btn)
         try:
-            for width in (320, 480, 800, 320):
+            for width in (1100, 320, 480, 800, 320, 1100):
                 with self.subTest(width=width):
                     host.setFixedSize(width, 650)
                     host.show()
                     self.page.show()
                     self.app.processEvents()
                     self.assertEqual(self.page.width(), width)
+                    self.assertEqual(self.page._product_toolbar.indexOf(self.page.batch_learn_btn), -1)
+                    self.assertFalse(self.page.batch_learn_btn.isVisibleTo(host))
                     bounds = []
                     for control in controls:
                         self.assertTrue(control.isVisible())

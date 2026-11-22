@@ -111,6 +111,8 @@ class ShopFallbackNavigationTests(unittest.TestCase):
         self.trigger(self.menu(self.b['session_id']))
         self.assertIs(self.window.stackedWidget.currentWidget(), self.pacing)
         self.assertEqual(self.pacing._current_shop(), ('douyin', 'official-b'))
+        self.assertIn('店铺 ID：official-b', self.pacing.shop_combo.accessibleDescription())
+        self.assertNotIn('official-a', self.pacing.shop_combo.accessibleDescription())
         self.assertEqual(self.pacing._timing_drafts[('douyin', 'official-a')]['fallback_text'], '原店节奏草稿')
         self.assertIsNone(getattr(self.host, '_pending_shop_fallback_request', None))
         self.assertIsNone(getattr(self.pacing, '_shop_route_token', None))
@@ -125,6 +127,7 @@ class ShopFallbackNavigationTests(unittest.TestCase):
         self.trigger(self.menu(target['session_id']))
         self.assertIs(self.window.stackedWidget.currentWidget(), self.pacing)
         self.assertEqual(self.pacing._current_shop(), ('pinduoduo', 'official-p'))
+        self.assertIn('店铺 ID：official-p', self.pacing.shop_combo.accessibleDescription())
         self.assertEqual(self.pacing._timing_drafts[('douyin', 'official-a')]['fallback_text'], '原店节奏草稿')
         self.unchanged()
 
@@ -195,6 +198,15 @@ class ShopFallbackNavigationTests(unittest.TestCase):
             self.trigger(menu)
         self.assertFalse(self.pacing.save_button.isEnabled())
         self.window.switchTo(self.host)
+        # The displayed card predates the new identity epoch. No old menu is
+        # usable until the operator explicitly refreshes and retries.
+        self.assertIsNone(self.menu(self.b['session_id']))
+        self.assertTrue(self.host._shop_menu_notice.isVisible())
+        self.assertIs(self.window.stackedWidget.currentWidget(), self.host)
+        self.assertEqual(self.host.current_session_id, self.a['session_id'])
+        self.host._shop_menu_notice_retry.click()
+        self.assertIn('已请求刷新', self.host._shop_menu_notice_label.text())
+        self.assertIs(self.window.stackedWidget.currentWidget(), self.host)
         self.trigger(self.menu(self.b['session_id']))
         self.assertIs(self.window.stackedWidget.currentWidget(), self.pacing)
         self.assertEqual(self.pacing._current_shop(), ('douyin', 'official-b'))

@@ -70,6 +70,16 @@ class FleetSummaryTruthTests(unittest.TestCase):
         self.assertIn("准备中 1 店", text)
         self.assertNotIn("检查中 3 店", text)
 
+    def test_start_requests_are_distinct_from_ready_stores(self):
+        metadata = {"ready": 1, "total": 2, "stores": {
+            "a": {"requested": True, "desired": True},
+            "b": {"requested": False, "desired": True},
+        }}
+        self.assertIn("接待状态就绪 1 / 2 店", self.render(metadata))
+        self.assertIn("已请求接待 2 店", self.render(metadata))
+        metadata["stores"]["b"]["requested"] = "True"
+        self.assertNotIn("已请求接待", self.render(metadata))
+
     def test_invalid_or_missing_total_never_displays_any_runtime_counts(self):
         for total in (None, True, -1, "2"):
             with self.subTest(total=total):
@@ -132,6 +142,20 @@ class ShopManagerSummaryTruthTests(unittest.TestCase):
                 self.assertNotIn("消息源就绪 9", self.ui.status_label.text())
                 self.assertFalse(self.ui._read_failed)
                 self.assertEqual(self.ui._selected_sid(), self.sid)
+
+    def test_manager_summary_counts_pending_request_separately(self):
+        self.host.fleet.metadata.return_value = {
+            "ready": 0, "total": 1, "preparing": 1, "source_ready": 0, "reconnecting": 1,
+            "stores": {self.sid: {"requested": False, "desired": True}},
+        }
+        self.ui.refresh_sessions()
+        self.assertIn("接待状态就绪 0 店 · 已请求接待 1 店", self.ui.status_label.text())
+        self.assertIn("准备中 1 店 · 重连中 1 店", self.ui.status_label.text())
+        self.host.fleet.metadata.return_value["reconnecting"] = None
+        self.ui.refresh_sessions()
+        self.assertNotIn("重连中 1 店", self.ui.status_label.text())
+        self.assertIn("重连状态待核验", self.ui.status_label.text())
+        self.assertFalse(self.ui._read_failed)
 
     def test_absent_or_invalid_total_does_not_invent_counts_or_disable_controls(self):
         for total in (None, True, -1, "1"):
