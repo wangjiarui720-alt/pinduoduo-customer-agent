@@ -190,9 +190,29 @@
     // 启动/运行中积压的历史未回复消息、实时新到达的消息）。
     var SESSION_CARD_SELECTOR = "[class*=SessionBaseCard]";
 
+    // 2026-11-22 快语改版：默认落在「我的当前接待」标签（0 会话），会话实际在
+    // 「全部会话」标签下（实测 bodyText 显示「全部会话 (1001)」）。会话列表不
+    // 显示，reader 就永远扫不到会话卡。这里确保「全部会话」标签被选中。
+    function ensureSessionList() {
+        var tabs = document.querySelectorAll("[class*=tabItem]");
+        for (var i = 0; i < tabs.length; i++) {
+            if (/全部会话/.test(tabs[i].textContent || "")) {
+                var cls = (tabs[i].className || "").toString();
+                if (cls.indexOf("active") < 0) {
+                    try {
+                        tabs[i].click();
+                    } catch (err) {}
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
     function unreadSessionCards() {
-        // 未回复标识实测：会话卡 topHeadTime 显示 "超时X小时"（普通会话为
-        // 日期时间）；colorHighLight 是选中/高亮态，仅作 fallback。
+        // 2026-11-22 快语改版：未回复会话 topHeadTime 从「超时X小时」变成
+        // 「下午/上午 HH:MM」（今日时分）；已回复/历史会话为「YYYY/MM/DD」日期。
+        // 用今日时分标记识别待回复会话；colorHighLight 高亮作 fallback。
         var cards = document.querySelectorAll(SESSION_CARD_SELECTOR);
         var unread = [];
         for (var i = 0; i < cards.length; i++) {
@@ -200,7 +220,7 @@
             if (!c.querySelector) continue;
             var timeEl = c.querySelector("[class*=topHeadTime]");
             var t = timeEl ? (timeEl.innerText || timeEl.textContent || "") : "";
-            if (/超时|未回复/.test(t)) unread.push(c);
+            if (/超时|未回复|分钟|刚刚|上午|下午/.test(t)) unread.push(c);
         }
         if (!unread.length) {
             unread = Array.prototype.slice.call(
@@ -224,6 +244,7 @@
     function autoOpenUnread(st) {
         // 已有打开的消息容器（lrWrapper>0）时不打断当前会话。
         if (document.querySelectorAll(MESSAGE_WRAPPER_SELECTOR).length > 0) return 0;
+        ensureSessionList();
         var cards = unreadSessionCards();
         if (!cards.length) return 0;
         if (openSessionCard(cards[0])) {
