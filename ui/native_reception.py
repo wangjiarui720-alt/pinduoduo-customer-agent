@@ -8278,6 +8278,9 @@ class NativeReceptionUI(QFrame):
             browser._avatar_guard_factory = lambda sid=session_id, owned_browser=browser: self._avatar_request_guard(sid, owned_browser)
             browser.avatar_ready.connect(lambda reported_sid, url, sid=session_id, owned_browser=browser:
                                          self._owned_avatar_ready(sid, owned_browser, reported_sid, url))
+            # 2026-11-22 快手/视频号店铺名同步：提取结果由 host 决策。
+            browser.shop_name_ready.connect(lambda reported_sid, name, sid=session_id, owned_browser=browser:
+                                            self._on_shop_name_ready(sid, owned_browser, reported_sid, name))
             browser.page_title.connect(lambda title, sid=session_id, owned_browser=browser:
                                        self._title_changed(sid, owned_browser, title))
             zoom_signal = getattr(browser, "page_zoom_changed", None)
@@ -8328,6 +8331,34 @@ class NativeReceptionUI(QFrame):
             except Exception:
                 return False
         return current
+
+    def _on_shop_name_ready(self, sid, browser, reported_sid, name):
+        """快手/视频号：页面店铺名就绪后，仅当 registry 仍为占位名时自动识别。
+
+        2026-11-22 pdd（登录回执）/douyin（ShopLabelController）各有店名识别，
+        H5 平台此前缺失——占位名"快手店铺 xxxxxx"永不更新。用户手填备注
+        优先，非占位名绝不覆盖（与既有识别语义一致）。
+        """
+        if reported_sid != sid or self._disposed:
+            return
+        name = str(name or "").strip()
+        if len(name) < 2:
+            return
+        try:
+            record = self.registry.get(sid)
+        except Exception:
+            return
+        if type(record) is not dict or record.get("platform") not in ("kuaishou", "weixin_store"):
+            return
+        spec = (self.registry.platforms().get(record.get("platform")) or {})
+        placeholder = f"{spec.get('name', '')}店铺 {sid[:6]}"
+        if str(record.get("display_name") or "") != placeholder:
+            return
+        try:
+            self.registry.rename(sid, name[:80])
+        except Exception:
+            return
+        self.refresh_sessions()
 
     def _owned_avatar_ready(self, sid, browser, reported_sid, url):
         if reported_sid != sid:

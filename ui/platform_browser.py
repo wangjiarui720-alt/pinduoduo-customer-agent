@@ -105,6 +105,9 @@ class PlatformBrowser(QWidget):
     # Synchronous, internal URL observation; never logged or exported.
     location_observed = pyqtSignal(str)
     avatar_ready = pyqtSignal(str, str)  # session_id, avatar_url
+    # 2026-11-22 快手/视频号店铺名同步：页面店铺名提取结果由 host 决策
+    # （占位名才 rename，用户备注优先）。
+    shop_name_ready = pyqtSignal(str, str)  # session_id, shop_name
     page_title = pyqtSignal(str)
     page_zoom_changed = pyqtSignal(float)
 
@@ -435,6 +438,44 @@ class PlatformBrowser(QWidget):
         self._observe_main_location(self.view.url().toString())
         # 提取店铺头像
         QTimer.singleShot(1500, self._extract_shop_avatar)
+        # 2026-11-22 快手/视频号店铺名同步（pdd/douyin 各有专属识别链路，
+        # H5 平台此前没有——占位名永不自动识别）。
+        QTimer.singleShot(1500, self._extract_shop_name)
+
+    def _extract_shop_name(self, attempt=0):
+        """只读提取页面店铺名；rename 与否由 host 按占位名判定（备注优先）。"""
+        if self._disposed or self._page_loading or not hasattr(self, 'session'):
+            return
+        platform = str(self.session.get('platform') or '')
+        # pinduoduo/douyin 有各自的官方识别控制器，不重复提取。
+        if platform not in ('kuaishou', 'weixin_store'):
+            return
+        script = """(()=>{
+            // 快语实测（CDP）：左下角用户区 [class*=UserInfoManage] 内
+            // [class*=infoTop] 的文本即店铺名。微信小店选择器待登录实测后
+            // 收敛，先按语义 class 兜底。
+            const el = document.querySelector(
+                '[class*="UserInfoManage"] [class*="infoTop"],' +
+                '[class*="shopName"],[class*="shop-name"]');
+            return el ? (el.textContent || '').trim().slice(0, 80) : '';
+        })()"""
+
+        def done(raw):
+            name = str(raw or '').strip()
+            if not name or len(name) < 2:
+                # 店铺信息可能还没渲染：退避重试三次，而不是抓首屏随机文本。
+                if attempt < 3 and not self._disposed:
+                    QTimer.singleShot(2500 * (attempt + 1),
+                                      lambda: self._extract_shop_name(attempt + 1))
+                return
+            sid = str(self.session.get('session_id') or '')
+            if sid:
+                self.shop_name_ready.emit(sid, name)
+
+        try:
+            self.view.page().runJavaScript(script, done)
+        except RuntimeError:
+            pass
 
     def _extract_shop_avatar(self, attempt=0):
         if self._disposed or self._page_loading:
@@ -496,11 +537,21 @@ class PlatformBrowser(QWidget):
         platform = str(self.session.get("platform") or "")
         script = """(()=>{
             // 只认同平台 CDN 上的图，避免把别家店铺或买家头像当成本店 logo。
+            // 2026-11-22 修复快手/视频号店铺头像不同步：白名单原只覆盖
+            // pinduoduo/douyin，快手系 CDN（yximgs/kwimgs/eckwai/ecukwai，
+            // CDP 实测页面全部图片域名）不在表内 → hostOk 恒 false → 头像
+            // 永远抓不到、恒显示文字头像。微信小店为微信系 CDN（qpic/qlogo/
+            // qq），选择器待登录实测后收敛，先按域名放行。
             const PLAT = %s, NAME = %s;
             const HOSTS = PLAT === 'pinduoduo'
                 ? ['pddpic.com', 'yangkeduo.com', 'pinduoduo.com']
-                : ['douyinpic.com', 'byteimg.com', 'jinritemai.com', 'snssdk.com',
-                   'douyin.com', 'ecombdimg.com'];
+                : PLAT === 'kuaishou'
+                    ? ['yximgs.com', 'kwimgs.com', 'eckwai.com', 'ecukwai.com',
+                       'kwaixiaodian.com']
+                    : PLAT === 'weixin_store'
+                        ? ['qpic.cn', 'qlogo.cn', 'qq.com', 'weixinbridge.com']
+                        : ['douyinpic.com', 'byteimg.com', 'jinritemai.com', 'snssdk.com',
+                           'douyin.com', 'ecombdimg.com'];
             const src = el => el && (el.currentSrc || el.src) || '';
             const okUrl = u => typeof u === 'string' && /^https?:/i.test(u);
             const hostOk = u => HOSTS.some(h => u.indexOf(h) >= 0);
@@ -555,10 +606,16 @@ class PlatformBrowser(QWidget):
             let found = near(NAME, true);
             if (found) return found;
             // 2) 平台各自的店铺信息选择器
+            // 2026-11-22 快语实测：店铺头像=左下角用户区 [class*=UserInfoManage]
+            // 内的 img（46x46 uhead 图，URL base64 段即 shopId）；会话列表的
+            // 30x30 ant-avatar 是买家头像，已被 inBlock（SessionBaseCard 含
+            // "session"）拦掉。
             const SELECTORS = PLAT === 'pinduoduo'
                 ? ['[class*="shopInfo"] img', '[class*="shop-info"] img', '[class*="shopHeader"] img',
                    '[class*="mall"] img[class*="logo"]', 'img[class*="logo"]', 'img[src*="logo"]']
-                : ['img[class*="avatar"]', '.shop-avatar img', '.header-avatar img', 'img[alt*="店铺"]'];
+                : PLAT === 'kuaishou'
+                    ? ['[class*="UserInfoManage"] img', '[class*="userAvatar"] img']
+                    : ['img[class*="avatar"]', '.shop-avatar img', '.header-avatar img', 'img[alt*="店铺"]'];
             for (const sel of SELECTORS) {
                 for (const el of document.querySelectorAll(sel)) {
                     if (usable(el, true)) return src(el);
