@@ -1170,7 +1170,11 @@ class AutoReplyUI(QFrame):
             send_btn.clicked.connect(on_send)
 
             def on_save_rule():
-                """把人工答案沉淀成规则：下次同样的问题直接命中，不再等模型生成。"""
+                """把人工答案沉淀为知识案例：下次同类问题可直接检索命中。
+
+                三模块精简：原「回复规则」编辑器已删除，人工复核产物统一
+                进知识库（与自主学习同一入口），AI 回复时照常检索注入。
+                """
                 selected = table.selectedItems()
                 if not selected:
                     QMessageBox.information(dialog, "提示", "请先在列表中选择一条记录。")
@@ -1178,25 +1182,36 @@ class AutoReplyUI(QFrame):
                 record = rows[selected[0].row()]
                 # 优先用刚填的人工回复；没填就用当时那条 AI 回复当底稿再改
                 text = editor.toPlainText().strip() or str(record.get("ai_reply") or "")
-                if not text:
-                    QMessageBox.warning(dialog, "提示", "这条记录没有可用回复，请先在下方填写。")
+                question = str(record.get("question") or "").strip()
+                if not text or not question:
+                    QMessageBox.warning(dialog, "提示", "这条记录缺少问题或回复，无法沉淀。")
                     return
                 try:
-                    from ui.reception_rule_form import save_reviewed_reply
+                    from sqlalchemy import select
+                    from database.knowledge_service import KnowledgeService
+                    from database.models import Shop
+                    service = KnowledgeService()
+                    shop_key = str(record.get("shop_key") or "")
+                    with service.get_session() as session:
+                        shop = next((s for s in session.scalars(select(Shop))
+                                     if str(s.shop_id) == shop_key), None)
+                        shop_db_id = shop.id if shop is not None else None
+                    if shop_db_id is None:
+                        QMessageBox.warning(dialog, "无法保存", "未找到该店铺，请先在店铺管理中确认店铺。")
+                        return
+                    service.add_customer_service(shop_db_id, title=question,
+                                                 content=text, tags="人工复核")
                 except Exception as exc:
-                    QMessageBox.warning(dialog, "无法打开规则表单", str(exc))
+                    QMessageBox.warning(dialog, "保存失败", str(exc))
                     return
-                if save_reviewed_reply(
-                        dialog, question=str(record.get("question") or ""),
-                        reply=text, shop_id=str(record.get("shop_key") or "")):
-                    InfoBar.success(
-                        title="已存为回复规则",
-                        content="下次买家问到相同关键词，会直接命中这条规则。",
-                        parent=dialog,
-                        position=InfoBarPosition.TOP_RIGHT,
-                        duration=6000,
-                    )
-                    self._refresh_manual_review_badge()
+                InfoBar.success(
+                    title="已存入知识库",
+                    content="下次买家问到同类问题，AI 会检索到这条人工答案。",
+                    parent=dialog,
+                    position=InfoBarPosition.TOP_RIGHT,
+                    duration=6000,
+                )
+                self._refresh_manual_review_badge()
 
             rule_btn.clicked.connect(on_save_rule)
 

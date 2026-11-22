@@ -66,9 +66,6 @@ for name in ('CacheManageCard','NetworkDiagnosticsCard','QuotaPurchaseCard','MyO
 mem=types.ModuleType('ui.membership_panel');mem.MembershipAccountCard=QWidget;sys.modules['ui.membership_panel']=mem
 profile=types.ModuleType('ui.setting_profile_cards');profile.PasswordChangeCard=QWidget;profile.UserProfileCard=QWidget;sys.modules['ui.setting_profile_cards']=profile
 s=importlib.util.spec_from_file_location('setting_under_test',CANDIDATE);u=importlib.util.module_from_spec(s);s.loader.exec_module(u)
-u.ScenePromptConfigCard.loadPrompts=lambda self:None
-u.ScenePromptConfigCard.validatePrompts=lambda self:True
-u.ScenePromptConfigCard.savePrompts=lambda self:None
 u.InfoBar.success=lambda **k:None
 u.QMessageBox.warning=lambda *a,**k:None;u.QMessageBox.critical=lambda *a,**k:None
 BASE={'llm':{'api_key':'fake','model_name':'fake'},'shipping_policy':{'origin':'fake','dispatch_hours':48,'presale_rule':'fake','carrier':'fake'},

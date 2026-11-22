@@ -67,9 +67,6 @@ for name in ('QuotaPurchaseCard','MyOrdersCard'):setattr(cards,name,QWidget)
 mem=types.ModuleType('ui.membership_panel');mem.MembershipAccountCard=QWidget;sys.modules['ui.membership_panel']=mem
 profile=types.ModuleType('ui.setting_profile_cards');profile.PasswordChangeCard=QWidget;profile.UserProfileCard=QWidget;sys.modules['ui.setting_profile_cards']=profile
 s=importlib.util.spec_from_file_location('setting_under_test',CANDIDATE);u=importlib.util.module_from_spec(s);s.loader.exec_module(u)
-u.ScenePromptConfigCard.loadPrompts=lambda self:None
-u.ScenePromptConfigCard.validatePrompts=lambda self:True
-u.ScenePromptConfigCard.savePrompts=lambda self:None
 u.InfoBar.success=lambda **k:None
 u.QMessageBox.warning=lambda *a,**k:None;u.QMessageBox.critical=lambda *a,**k:None
 BASE={'llm':{'api_key':'fake','model_name':'fake'},'shipping_policy':{'origin':'fake','dispatch_hours':48,'presale_rule':'fake','carrier':'fake'},
@@ -87,7 +84,7 @@ BASE['prompt']={'instructions':['假数据：请以实际商品信息为准']}
 BASE['shipping_policy']={'origin':'示例地','dispatch_hours':48,'presale_rule':'示例规则','carrier':'示例快递'}
 u.config=FakeConfig(BASE)
 shell=QWidget();shell.setObjectName('fakeShell');apply_theme(shell);shell.setAttribute(u.Qt.WidgetAttribute.WA_StyledBackground,True);shell.setStyleSheet(shell.styleSheet()+'\nQWidget#fakeShell { background: #F3F7FC; }');shell_layout=QVBoxLayout(shell);shell_layout.setContentsMargins(0,0,0,0)
-ui=u.SettingUI(shell);shell_layout.addWidget(ui);shell.resize(int(os.environ['PREVIEW_W']),int(os.environ['PREVIEW_H']));ui.cache_manage_card._dir_value.setText('C:/示例/运行数据');shell.show();app.processEvents()
+ui=u.SettingUI(shell);shell_layout.addWidget(ui);shell.resize(int(os.environ['PREVIEW_W']),int(os.environ['PREVIEW_H']));shell.show();app.processEvents()
 assert ui._settings_load_ok
 def settle():
  for _ in range(5):app.processEvents()
@@ -96,9 +93,9 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLineEdit,QAbstractButton,QLabel,QComboBox,QTextEdit
 from PyQt6.QtTest import QTest
 
-ui.show_settings_section(5);settle();scroll=ui._settings_scroll
+ui.show_settings_section(3);settle();scroll=ui._settings_scroll
 scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);settle()
-cards=ui._section_pages[5][3];assert len(cards)==2
+cards=ui._section_pages[3][3];assert len(cards)==2
 
 def assert_card_geometry():
  assert scroll.horizontalScrollBar().maximum()==0,(scroll.viewport().width(),scroll.widget().width(),scroll.horizontalScrollBar().maximum())
@@ -119,7 +116,7 @@ from PyQt6.QtCore import QRect
 panel=fallback.findChild(QWidget,'globalFallbackEnablePanel')
 assert panel is not None
 assert 'background-color: #FFFFFF' in scroll.widget().styleSheet()
-assert 'background-color: transparent' in ui._page_scrolls[3].widget().styleSheet()
+assert 'background-color: transparent' in ui._page_scrolls[1].widget().styleSheet()
 before_config=u.config.config_path.read_bytes()
 for width in (300,1200):
  shell.resize(width,700);settle();scroll.ensureWidgetVisible(panel);settle()
@@ -171,7 +168,7 @@ for width in (300,1200,300,1200):
 scroll.ensureWidgetVisible(fallback.start_edit);fallback.start_edit.setFocus();settle();assert fallback.start_edit.hasFocus()
 QTest.keyClick(fallback.start_edit,Qt.Key.Key_Tab);settle();assert fallback.end_edit.hasFocus(),type(app.focusWidget()).__name__
 QTest.keyClick(fallback.end_edit,Qt.Key.Key_Tab);settle();assert fallback.delay_edit.hasFocus(),type(app.focusWidget()).__name__
-ui.show_settings_section(4);settle();ui.show_settings_section(5);settle()
+ui.show_settings_section(1);settle();ui.show_settings_section(3);settle()
 assert fallback.getConfig()==expected_fallback and llm.getConfig()==expected_llm
 assert not llm.fallback_warning.isVisible()
 llm.fallback_api_key_edit.clear();settle();assert llm.fallback_warning.isVisible() and len(llm.missing_fallback_fields())==1

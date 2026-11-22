@@ -273,14 +273,5 @@ class CustomerQueryTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(is_probe_message(text))
 
-    def test_ack_after_card_is_not_misread_as_card_price(self):
-        from core.after_sales_agent import build_safe_reply
-
-        merged = "商品卡片：商品：衬衫，商品ID：932751476312，价格：21.9\n发了已经"
-        reply = build_safe_reply(merged)
-        self.assertIn("已经看到", reply)
-        self.assertNotIn("售价约", reply)
-
-
 if __name__ == "__main__":
     unittest.main()

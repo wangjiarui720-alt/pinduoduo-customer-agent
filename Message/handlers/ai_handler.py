@@ -89,28 +89,8 @@ class AIReplyHandler(BaseHandler):
             except Exception as policy_error:
                 self.logger.warning(f"自动回复白名单判断失败，继续原流程: {policy_error}")
 
-            # 售后 Agent 优先接管风险消息：中高风险均使用安全安抚话术自动处理
-            # （不承诺退款/赔付金额），仅保留后台审计任务，不阻塞自动回复。
-            after_sales = None
-            try:
-                from core.after_sales_agent import assess_after_sales
-                from core.review_recovery import create_review_task
-                after_sales = assess_after_sales(customer_question)
-                if after_sales:
-                    kwargs = getattr(context, "kwargs", None)
-                    task = await asyncio.to_thread(
-                        create_review_task,
-                        shop_id=str(getattr(kwargs, "shop_id", None) or metadata.get("shop_id") or ""),
-                        customer_uid=str(getattr(kwargs, "from_uid", None) or metadata.get("from_uid") or ""),
-                        source="chat",
-                        text=customer_question,
-                    )
-                    self.logger.warning(
-                        f"售后Agent已接管: type={after_sales.problem_type}, "
-                        f"risk={after_sales.risk_level}, task={getattr(task, 'task_id', '')}"
-                    )
-            except Exception as after_sales_error:
-                self.logger.warning(f"售后Agent接管失败，继续原客服流程: {after_sales_error}")
+            # 三模块精简：售后 Agent / 评价恢复任务已随模块删除，风险消息
+            # 直接走既有 AI 回复链（先软后赔等策略由人设与兜底回复承担）。
 
             # V2.0.1 shadow mode only: classification cannot change customer-facing behavior.
             try:
@@ -161,7 +141,7 @@ class AIReplyHandler(BaseHandler):
                 reply = "收到啦，测试消息已进来。"
                 self.logger.info(f"P0_PROBE_REPLY shop_id={metadata.get('shop_id')}")
             else:
-                reply = after_sales.reply_draft if after_sales else await self._get_ai_reply(processed_content, context)
+                reply = await self._get_ai_reply(processed_content, context)
             if not reply:
                 self.logger.warning("AI回复生成失败，使用备用回复")
                 return await self._handle_fallback(context, metadata, shadow_event_id, "empty_ai_reply")
@@ -446,14 +426,11 @@ class AIReplyHandler(BaseHandler):
                 if value:
                     return str(value)
             except Exception as exc:
-                self.logger.debug(f"上下文兜底不可用，使用本轮安全话术: {exc}")
-        from core.after_sales_agent import build_safe_reply
+                self.logger.debug(f"上下文兜底不可用，使用本轮兜底话术: {exc}")
+        # 三模块精简：安全话术模块已删除，兜底统一取「全局兜底回复」。
         from config import get_config
-        return build_safe_reply(
-            query,
-            get_config("shipping_policy", metadata.get("shipping_policy", {})),
-            goods_context=card_present,
-        )
+        content = str(get_config("global_fallback.content", "") or "").strip()
+        return content or "亲，稍等一下，我确认后马上回复您～"
 
     @staticmethod
     def _extract_reply_message_id(value: Any) -> Optional[str]:
@@ -539,7 +516,6 @@ class AIReplyHandler(BaseHandler):
         # unhandled so the inbox can surface it for an explicit retry/review;
         # returning True here used to silently acknowledge failed messages and
         # made the consumer believe the customer had been answered.
-        from core.after_sales_agent import build_safe_reply
         from core.customer_query import has_goods_context
         raw_content = str(getattr(context, "content", "") or "")
         reply_text = self._contextual_safe_reply(

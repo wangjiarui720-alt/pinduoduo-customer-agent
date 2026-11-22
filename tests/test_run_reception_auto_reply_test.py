@@ -639,7 +639,7 @@ class QaControllerScopeTests(unittest.TestCase):
             controller.timer.stop()
             try:
                 # 运行时策略不改写注册表偏好（create() 现默认在线）。
-        self.assertTrue(controller._session(sid)["auto_reply_enabled"])
+                self.assertTrue(controller._session(sid)["auto_reply_enabled"])
                 controller.set_enabled(sid, True)
                 runtime = controller._session(sid)
                 self.assertTrue(runtime["auto_reply_enabled"])
@@ -654,7 +654,7 @@ class QaControllerScopeTests(unittest.TestCase):
                 controller.set_enabled(sid, True)
                 self.assertFalse(controller.is_enabled(sid))
                 # 运行时策略不改写注册表偏好（create() 现默认在线）。
-        self.assertTrue(controller._session(sid)["auto_reply_enabled"])
+                self.assertTrue(controller._session(sid)["auto_reply_enabled"])
                 self.assertEqual(registry.path.read_bytes(), original)
                 controller.dispose()
                 controller.set_enabled(sid, True)
@@ -689,7 +689,7 @@ class QaControllerScopeTests(unittest.TestCase):
                 self.assertFalse(current.identity_verified)
                 self.assertFalse(controller.is_enabled(sid))
                 # 运行时策略不改写注册表偏好（create() 现默认在线）。
-        self.assertTrue(controller._session(sid)["auto_reply_enabled"])
+                self.assertTrue(controller._session(sid)["auto_reply_enabled"])
                 controller.set_enabled(sid, True)
                 self.assertFalse(controller.is_enabled(sid))
                 self.assertFalse(engine.permit_path.exists())

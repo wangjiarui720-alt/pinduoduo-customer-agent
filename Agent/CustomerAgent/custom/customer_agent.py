@@ -454,42 +454,8 @@ class CustomerAgent(Bot):
         from core.customer_query import is_probe_message
         if is_probe_message(query):
             return "收到啦，测试消息已进来。"
-        combined_context = "\n".join(item for item in (recent_card_text, raw_query) if item).strip()
-        # When the buyer has just sent a card after being asked for a link,
-        # the current text is often only “发了已经”.  Reuse the session card
-        # instead of asking for the same link again.
-        if recent_card_text:
-            from core.after_sales_agent import _extract_goods_card_context, _reply_from_goods_card
-            card = _extract_goods_card_context(combined_context)
-            # Keep the intent source to the current turn.  Feeding the whole
-            # history here made a later “谢谢” inherit an earlier “什么材质”
-            # and repeat the material answer.
-            card_intent_markers = (
-                "材质", "面料", "成分", "多少钱", "价格", "售价", "优惠", "折扣",
-                "有货", "现货", "库存", "能拍", "可以拍", "发了", "已经", "看到了", "收到吗",
-            )
-            card_input = f"商品卡片上下文：{recent_card_text}\n客户消息：{query}" if query else recent_card_text
-            if card and any(marker in query for marker in card_intent_markers):
-                card_reply = _reply_from_goods_card(card_input, card)
-                if card_reply:
-                    return card_reply
-        recent_context = dependencies.get("_recent_card_context")
-        # A merged goods-card turn already identifies the product.  Do not
-        # fall back to the old "send me a link" template, which asks the
-        # buyer for information they have just supplied.
-        if recent_context:
-            from core.after_sales_agent import build_safe_reply
-            return build_safe_reply(
-                query,
-                get_config("shipping_policy", {}),
-                recent_context=recent_context,
-            )
-        if any(marker in combined_context for marker in ("商品卡片：", "商品ID：", "商品：")):
-            from core.after_sales_agent import _extract_goods_card_context, _reply_from_goods_card
-            card = _extract_goods_card_context(combined_context)
-            card_reply = _reply_from_goods_card(combined_context, card)
-            if card_reply:
-                return card_reply
+        # 三模块精简：商品卡片话术与安全话术模块已删除，兜底只保留模板
+        # 话术（发货/问候/售后/价格等常识型回复，不含任何承诺）。
         answer = answer_shipping_query(query, get_config("shipping_policy", {}))
         if answer:
             return answer

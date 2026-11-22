@@ -13,6 +13,10 @@ class AIReplyFallbackTests(unittest.TestCase):
         # cases so a successful fallback in one test cannot suppress another.
         from core.reply_guard import reply_frequency_guard
         reply_frequency_guard.clear()
+        # 人工待办写入真实库是历史污染源：降级路径不落库，仅断言状态。
+        review_patch = patch("core.manual_review.enqueue_review", return_value=None)
+        review_patch.start()
+        self.addCleanup(review_patch.stop)
         self.context = Context.create_pinduoduo_context(
             content="请帮我查一下订单",
             user_msg_type=ContextType.TEXT,

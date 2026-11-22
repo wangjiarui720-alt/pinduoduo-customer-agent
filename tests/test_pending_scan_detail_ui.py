@@ -9,7 +9,19 @@ from unittest.mock import Mock, patch
 
 from PyQt6.QtTest import QTest
 from tests import test_native_reception as fixture
+import ui.native_reception as _native_module
 from ui.native_reception import _PENDING_DETAIL_UNKNOWN, _pending_scan_detail
+
+
+def badge_gate(after_badge):
+    """风控角标已删：改用 _with_ai_preference_notice（状态更新后、额外 source 读前）作时序标记。"""
+    real = _native_module._with_ai_preference_notice
+
+    def notice(text, *rest, **kw):
+        after_badge[0] = True
+        return real(text, *rest, **kw)
+
+    return patch.object(_native_module, '_with_ai_preference_notice', notice)
 
 
 def snapshot():
@@ -218,13 +230,11 @@ class PendingStatusUiTests(unittest.TestCase):
     def test_extra_source_read_switch_cannot_overwrite_new_store_controls(self):
         ui = self.ui
         sid_b = self.fx.b['session_id']
-        after_badge = [False]
         changed = [False]
+        after_badge = [False]
         ui.draft_text.setPlainText('原店草稿')
         def source(sid):
             if sid == sid_b:
-                # The extra diagnostic read occurs after the existing status
-                # and badge updates; earlier reads belong to the old flow.
                 if after_badge[0] and not changed[0]:
                     changed[0] = True
                     ui.open_session(self.fx.a['session_id'])
@@ -237,7 +247,7 @@ class PendingStatusUiTests(unittest.TestCase):
              patch.object(ui, 'store_runtime', SimpleNamespace(metadata=lambda _: snapshot())), \
              patch.object(ui, 'store_source', SimpleNamespace(metadata=source)), \
              patch.object(ui, 'auto_controller', controller), \
-             patch.object(ui, '_refresh_risk_review_badge', side_effect=lambda: after_badge.__setitem__(0, True)), \
+             badge_gate(after_badge), \
              patch.object(ui, '_auto_capability', return_value={'mode':'send','can_observe':True,'can_send':True}):
             ui._restore_auto_controls()
         self.assertTrue(changed[0])
@@ -250,8 +260,8 @@ class PendingStatusUiTests(unittest.TestCase):
 
     def test_extra_source_read_page_epoch_change_discards_snapshot(self):
         ui = self.ui
-        after_badge = [False]
         changed = [False]
+        after_badge = [False]
         def source(_sid):
             if after_badge[0] and not changed[0]:
                 changed[0] = True
@@ -263,7 +273,7 @@ class PendingStatusUiTests(unittest.TestCase):
              patch.object(ui, 'store_runtime', SimpleNamespace(metadata=lambda _: snapshot())), \
              patch.object(ui, 'store_source', SimpleNamespace(metadata=source)), \
              patch.object(ui, 'auto_controller', controller), \
-             patch.object(ui, '_refresh_risk_review_badge', side_effect=lambda: after_badge.__setitem__(0, True)), \
+             badge_gate(after_badge), \
              patch.object(ui, '_auto_capability', return_value={'mode':'send','can_observe':True,'can_send':True}):
             ui._restore_auto_controls()
         self.assertTrue(changed[0])
@@ -271,8 +281,8 @@ class PendingStatusUiTests(unittest.TestCase):
 
     def test_nested_refresh_replaces_older_batch_and_is_not_overwritten(self):
         ui = self.ui
-        after_badge = [False]
         nested = [False]
+        after_badge = [False]
         old = snapshot()
         newer = snapshot()
         newer['pending_replies']['skipped']['conversation_unverified'] = 2
@@ -288,7 +298,7 @@ class PendingStatusUiTests(unittest.TestCase):
              patch.object(ui, 'store_runtime', SimpleNamespace(metadata=lambda _: newer if nested[0] else old)), \
              patch.object(ui, 'store_source', SimpleNamespace(metadata=source)), \
              patch.object(ui, 'auto_controller', controller), \
-             patch.object(ui, '_refresh_risk_review_badge', side_effect=lambda: after_badge.__setitem__(0, True)), \
+             badge_gate(after_badge), \
              patch.object(ui, '_auto_capability', return_value={'mode':'send','can_observe':True,'can_send':True}):
             ui._restore_auto_controls()
         self.assertTrue(nested[0])

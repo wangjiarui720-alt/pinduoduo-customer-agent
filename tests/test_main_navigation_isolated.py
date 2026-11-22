@@ -39,42 +39,13 @@ class Help(m._View):
 m._FAKES.update({
  'ui.reception_dashboard':('ReceptionDashboard',Dashboard),
  'ui.reception_help':('ReceptionHelpUI',Help),
- 'ui.reply_quality_ui':('ReplyQualityUI',None),
  'ui.membership_plans':('MembershipPlansView',None),
  'ui.membership_orders':('MembershipOrdersView',None),
 })
-class QualityNavigation(m.MainNavigationTests):
- def test_quality_route_reuses_registered_page(self):
-  window = self.window
-  quality = window.reply_quality_view
-  window.switchTo(quality)
-  self.assertIs(window.stackedWidget.currentWidget(), quality)
-  window.switchTo(window.native_reception_view)
-  self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
-  window.switchTo(quality)
-  self.assertIs(window.stackedWidget.currentWidget(), quality)
-
- def test_pending_reviews_does_not_refresh_after_nested_navigation(self):
-  window = self.window
-  workspace = window.learning_workspace_view
-  workspace.open_pending_reviews = m.Mock()
-  original = window.switchTo
-
-  def switch_and_interrupt(page):
-   original(page)
-   if page is workspace:
-    original(window.native_reception_view)
-
-  with m.patch.object(window, "switchTo", side_effect=switch_and_interrupt):
-   window._open_pending_reviews()
-  self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
-  workspace.open_pending_reviews.assert_not_called()
 
 suite=unittest.TestSuite([
- m.MainNavigationTests('test_more_menu_excludes_obsolete_login_and_shop_pages'),
- QualityNavigation('test_quality_route_reuses_registered_page'),
- QualityNavigation('test_pending_reviews_does_not_refresh_after_nested_navigation'),
- m.MainNavigationTests('test_dashboard_and_reception_open_pending_reviews'),
+ m.MainNavigationTests('test_three_core_modules_and_operational_pages_are_reachable'),
+ m.MainNavigationTests('test_removed_module_pages_no_longer_exist'),
 ])
 result=unittest.TextTestRunner(verbosity=2).run(suite)
 raise SystemExit(not result.wasSuccessful())
@@ -127,11 +98,9 @@ class MainNavigationIsolatedTests(unittest.TestCase):
                     errors='replace', timeout=60, check=False)
                 output = completed.stdout + completed.stderr
                 self.assertEqual(completed.returncode, 0, output)
-                self.assertIn('test_more_menu_excludes_obsolete_login_and_shop_pages', output)
-                self.assertIn('test_quality_route_reuses_registered_page', output)
-                self.assertIn('test_dashboard_and_reception_open_pending_reviews', output)
-                self.assertIn('test_pending_reviews_does_not_refresh_after_nested_navigation', output)
-                self.assertIn('Ran 4 tests', output)
+                self.assertIn('test_three_core_modules_and_operational_pages_are_reachable', output)
+                self.assertIn('test_removed_module_pages_no_longer_exist', output)
+                self.assertIn('Ran 2 tests', output)
                 self.assertIn('OK', output)
 
 

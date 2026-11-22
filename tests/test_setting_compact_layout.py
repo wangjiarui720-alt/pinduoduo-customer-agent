@@ -89,10 +89,6 @@ class SettingCompactLayoutTests(unittest.TestCase):
             ("llm_fallback_config_card", ("timeout_edit", "fallback_enabled_combo", "fallback_api_base_edit",
                                           "fallback_api_key_edit", "fallback_model_name_edit", "fallback_timeout_edit")),
             ("prompt_config_card", ("instructions_edit",)),
-            ("scene_prompt_config_card", ("presale_edit", "insale_edit", "aftersale_edit")),
-            ("business_hours_card", ("start_time_picker", "end_time_picker")),
-            ("night_mode_card", ("start_time_picker", "end_time_picker")),
-            ("shipping_policy_card", ("origin_edit", "dispatch_hours_edit", "presale_rule_edit", "carrier_edit")),
         )
         self.app.processEvents()
         for card_name, names in cards_and_fields:

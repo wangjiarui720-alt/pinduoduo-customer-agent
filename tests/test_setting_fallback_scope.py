@@ -28,8 +28,6 @@ class FallbackTests(unittest.TestCase):
         }, save=True)
         self.widget = SettingUI()
         self.widget.llm_config_card.setConfig({"api_key": "primary-test-key", "model_name": "primary-model"})
-        self.widget.shipping_policy_card.setConfig({"shipping_policy": {
-            "origin": "test", "dispatch_hours": 24, "presale_rule": "test", "carrier": "test"}})
         self.card = self.widget.llm_fallback_config_card
         self.widget.resize(480, 500)
         self.widget.show()
@@ -50,19 +48,17 @@ class FallbackTests(unittest.TestCase):
     def save(self):
         with patch("ui.setting_ui.config.update") as update, \
              patch("ui.setting_ui.config.get", return_value=""), \
-             patch.object(self.widget.scene_prompt_config_card, "savePrompts") as scenes, \
              patch.object(QMessageBox, "warning") as warning, \
              patch.object(InfoBar, "success") as success:
             self.widget.onSaveConfig()
-        return update, scenes, warning, success
+        return update, None, warning, success
 
     def test_existing_incomplete_allows_unrelated_changes_and_warns(self):
         self.configure(True, "", "")
         self.assertFalse(self.card.fallback_warning.isHidden())
         self.widget.prompt_config_card.instructions_edit.setPlainText("unrelated")
-        update, scenes, warning, success = self.save()
+        update, _, warning, success = self.save()
         update.assert_called_once()
-        scenes.assert_called_once()
         warning.assert_not_called()
         saved = update.call_args.args[0]["llm"]["fallback"]
         self.assertEqual((saved["enabled"], saved["api_key"], saved["model_name"]), (True, "", ""))
@@ -72,9 +68,8 @@ class FallbackTests(unittest.TestCase):
     def test_newly_enabled_incomplete_is_blocked_then_complete_can_save(self):
         self.configure(False, "", "")
         self.card.fallback_enabled_combo.setCurrentIndex(1)
-        update, scenes, warning, success = self.save()
+        update, _, warning, success = self.save()
         update.assert_not_called()
-        scenes.assert_not_called()
         success.assert_not_called()
         self.assertIn("API Key", warning.call_args.args[2])
         self.assertIn("模型名称", warning.call_args.args[2])

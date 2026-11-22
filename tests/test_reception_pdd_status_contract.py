@@ -252,7 +252,7 @@ class PddControlsContractTests(unittest.TestCase):
             pdd=SimpleNamespace(metadata=metadata)), _disposed=False, auto_candidates={},
             auto_reply_button=FakeButton(), ai_generation_button=FakeButton(),
             auto_status_label=FakeButton(), auto_review_button=FakeButton(), reception_review_button=Mock(),
-            _fleet_store_text=method("_fleet_store_text"), _refresh_risk_review_badge=Mock())
+            _fleet_store_text=method("_fleet_store_text"))
         self.fake._fleet_desired = MethodType(method("_fleet_desired"), self.fake)
         self.fake._fleet_terminal_unknown = method("_fleet_terminal_unknown")
         self.session = {"session_id": "synthetic-session", "platform": "pinduoduo",
@@ -333,7 +333,7 @@ class PddControlsContractTests(unittest.TestCase):
     def test_restore_reads_only_owned_backend_metadata_and_preserves_switch_state(self):
         before = copy.deepcopy(self.session)
         self.restore()
-        self.fake._refresh_risk_review_badge.assert_called_once_with()
+        
         self.assertEqual(self.metadata_calls, ["synthetic-session"])
         self.assertIn("消息监听运行 · 上条为旧版 JVE 留审记录；当前 JVE 仅提供建议",
                       self.fake.auto_status_label.text)
