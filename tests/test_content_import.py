@@ -14,6 +14,19 @@ from core.content_import import (ImportReport, extract_pairs_from_csv,
 
 
 class DialogueParseTests(unittest.TestCase):
+    def test_pairs_carry_scene_tags_for_retrieval(self):
+        """导入对必须带「售前/售中/售后」场景标签：检索排序对无场景标签
+        的行有 -35 惩罚，缺标签的导入内容 AI 永远检索不到（交付缺陷回归）。"""
+        text = ("买家：这款什么面料的\n"
+                "客服：涤纶面料，挺括不易变形。\n"
+                "买家：什么时候发货\n"
+                "客服：付款后48小时内发出。\n"
+                "买家：破了怎么办\n"
+                "客服：可以申请售后，帮您处理。\n")
+        parsed = extract_pairs_from_text(text, 'demo.txt')
+        self.assertEqual([p['tags'] for p in parsed.pairs],
+                         ['售前,内容导入', '售中,内容导入', '售后,内容导入'])
+
     def test_buyer_seller_dialogue_pairs(self):
         text = ("买家：这条裙子会缩水吗\n"
                 "客服：纯棉面料首次洗涤会有1-2cm正常缩水，建议冷水手洗自然晾干。\n"

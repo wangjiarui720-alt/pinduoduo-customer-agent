@@ -46,6 +46,24 @@ _QA_LINE_RE = re.compile(r"^\s*[\*\-\s]*([QqAa]|问|答)\s*[:：]\s*(.*)$")
 _HEADER_WORDS = {"title", "content", "question", "answer", "问题", "答案",
                  "话术标题", "话术内容", "问", "答"}
 
+# 场景标签：检索排序按「售前/售中/售后」主场景加权（缺场景标签的行会被
+# 场景惩罚扣分导致检索不到），导入内容必须带场景标签才可被 AI 命中。
+_AFTERSALE_HINT_RE = re.compile(
+    r"退|换|售后|退款|退货|质量|破损|色差|少发|发错|漏发|赔偿|补偿|投诉|差评|维修")
+_INSALE_HINT_RE = re.compile(
+    r"发货|物流|快递|运费|订单|签收|派送|打包|催单|发什么|几时发|多久发")
+
+
+def scene_label(question: str, answer: str) -> str:
+    """按问答文本推断场景（售后 > 售中 > 售前，与检索场景口径一致）。"""
+    text = f"{question} {answer}"
+    if _AFTERSALE_HINT_RE.search(text):
+        return "售后"
+    if _INSALE_HINT_RE.search(text):
+        return "售中"
+    return "售前"
+
+
 __all__ = [
     "ImportReport",
     "ParsedFile",
@@ -53,6 +71,7 @@ __all__ = [
     "extract_pairs_from_text",
     "import_file",
     "read_text_file",
+    "scene_label",
 ]
 
 
@@ -131,7 +150,11 @@ def _append_pair(parsed: ParsedFile, question: str, answer: str) -> None:
     if parsed.dialogue and not is_topic_matched(question, answer):
         parsed.reject("topic")
         return
-    parsed.pairs.append({"title": question[:MAX_TITLE_CHARS], "content": answer})
+    parsed.pairs.append({
+        "title": question[:MAX_TITLE_CHARS],
+        "content": answer,
+        "tags": f"{scene_label(question, answer)},内容导入",
+    })
 
 
 def extract_pairs_from_text(text: str, source: str = "") -> ParsedFile:
