@@ -252,7 +252,7 @@ class OwnedPageTransport:
         # 按钮 disabled）异步翻 false，无法单脚本同步完成。拆 prepare（前置校验
         # + 填入编辑器）与 commit（组合点击）两次同步 runJavaScript，中间 QTimer
         # 延迟让 React 同步按钮状态后再点。
-        from core.reception_dom import build_send_prepare_script, build_send_commit_script
+        from core.reception_dom import build_kuaishou_send_prepare_script, build_kuaishou_send_commit_script
         nonce = dispatch_nonce if (isinstance(dispatch_nonce, str)
                                    and re.fullmatch(r"[0-9a-f]{32}", dispatch_nonce)) else uuid.uuid4().hex
         done = False
@@ -269,8 +269,8 @@ class OwnedPageTransport:
                 return
             try:
                 page.runJavaScript(
-                    build_send_commit_script(session["platform"], expected, text, profile,
-                                             dispatch_nonce=nonce), received)
+                    build_kuaishou_send_commit_script(session["platform"], expected, text, profile,
+                                                      dispatch_nonce=nonce), received)
             except Exception:
                 finish({"status": "BLOCKED", "submitted": False, "confirmed": False,
                         "diagnostics": ["SEND_COMMIT_UNAVAILABLE"]})
@@ -289,9 +289,17 @@ class OwnedPageTransport:
             finish(receipt)
 
         try:
-            script = build_send_prepare_script(session["platform"], expected, text, profile,
-                                               dispatch_nonce=nonce)
-        except Exception:
+            script = build_kuaishou_send_prepare_script(session["platform"], expected, text, profile,
+                                                        dispatch_nonce=nonce)
+        except Exception as _exc:
+            try:
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[kuaishou_send] prepare_build_failed sid={} err={} expected_keys={}",
+                    session["session_id"][:12], repr(_exc)[:160],
+                    list(expected.keys()) if type(expected) is dict else type(expected).__name__)
+            except Exception:
+                pass
             finish({"status": "BLOCKED", "submitted": False, "confirmed": False,
                     "diagnostics": ["SEND_PREPARE_UNAVAILABLE"]})
             return
@@ -301,7 +309,14 @@ class OwnedPageTransport:
             return
         try:
             page.runJavaScript(script, received)
-        except Exception:
+        except Exception as _exc:
+            try:
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[kuaishou_send] prepare_runjs_failed sid={} err={}",
+                    session["session_id"][:12], repr(_exc)[:160])
+            except Exception:
+                pass
             finish({"status": "BLOCKED", "submitted": False, "confirmed": False,
                     "diagnostics": ["SEND_PREPARE_UNAVAILABLE"]})
 

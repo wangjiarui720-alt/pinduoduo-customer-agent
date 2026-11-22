@@ -601,14 +601,17 @@ def build_send_script(platform: str, expected_snapshot: dict, text: str,
     return _build_send_script(platform, expected_snapshot, text, profile, dispatch_nonce, "send")
 
 
-def build_send_prepare_script(platform: str, expected_snapshot: dict, text: str,
-                              profile: dict | None = None, *, dispatch_nonce: str | None = None) -> str:
+def build_kuaishou_send_prepare_script(platform: str, expected_snapshot: dict, text: str,
+                                       profile: dict | None = None, *, dispatch_nonce: str | None = None) -> str:
     # 2026-11-22 快语两步发送第一步：前置校验 + 填入编辑器，返回 PREPARED。
+    # 注意：不能复用抖音 native_sdk_v1 的 build_send_prepare_script（同名），
+    # 否则 Python 后定义覆盖先定义、快语会拿到抖音的 _native_phase_script 而
+    # 返回 NATIVE_SEND_PLATFORM_UNSUPPORTED。
     return _build_send_script(platform, expected_snapshot, text, profile, dispatch_nonce, "send_prepare")
 
 
-def build_send_commit_script(platform: str, expected_snapshot: dict, text: str,
-                             profile: dict | None = None, *, dispatch_nonce: str | None = None) -> str:
+def build_kuaishou_send_commit_script(platform: str, expected_snapshot: dict, text: str,
+                                      profile: dict | None = None, *, dispatch_nonce: str | None = None) -> str:
     # 2026-11-22 快语两步发送第二步：组合点击发送按钮，返回 SENT_UNVERIFIED。
     return _build_send_script(platform, expected_snapshot, text, profile, dispatch_nonce, "send_commit")
 
