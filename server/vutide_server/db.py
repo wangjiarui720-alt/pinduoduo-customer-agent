@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS verification_codes (
     expires_at REAL NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    inviter_id INTEGER NOT NULL REFERENCES users(id),
+    invited_user_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
+    reward_units INTEGER NOT NULL,
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -101,6 +108,7 @@ def connect() -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(_SCHEMA)
     _migrate_orders(con)
+    _migrate_users(con)
     for plan in _DEFAULT_PLANS:
         con.execute(
             "INSERT OR REPLACE INTO plans(id,name,daily_reply_limit,shop_limit,price_monthly)"
@@ -135,3 +143,48 @@ def _migrate_orders(con: sqlite3.Connection) -> None:
         if name not in existing:
             con.execute(f"ALTER TABLE orders ADD COLUMN {name} {sql_type}")
     con.commit()
+
+
+# 2026-11-23 邀请有奖：users 表补 invite_code 列（老库幂等 ALTER；首次
+# 请求时惰性生成唯一码，注册时可携带他人邀请码绑定奖励关系）。
+def _migrate_users(con: sqlite3.Connection) -> None:
+    existing = {row[1] for row in con.execute("PRAGMA table_info(users)")}
+    if not existing:
+        return
+    if "invite_code" not in existing:
+        con.execute("ALTER TABLE users ADD COLUMN invite_code TEXT")
+        con.commit()
+
+
+def invite_reward_units_wan() -> int:
+    """邀请奖励额度（万次）。可通过 VUTIDE_INVITE_REWARD_WAN 调整。"""
+    import os
+    try:
+        return max(0, int(os.environ.get("VUTIDE_INVITE_REWARD_WAN", "1")))
+    except ValueError:
+        return 1
+
+
+def get_or_create_invite_code(con: sqlite3.Connection, user_id: int) -> str:
+    """惰性生成 8 位唯一邀请码（大写字母+数字，去掉易混淆字符）。"""
+    import secrets
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    row = con.execute("SELECT invite_code FROM users WHERE id=?", (user_id,)).fetchone()
+    code = row["invite_code"] if row else None
+    while code is None:
+        candidate = "".join(secrets.choice(alphabet) for _ in range(8))
+        clash = con.execute("SELECT 1 FROM users WHERE invite_code=?",
+                            (candidate,)).fetchone()
+        if clash:
+            continue
+        con.execute("UPDATE users SET invite_code=? WHERE id=? AND invite_code IS NULL",
+                    (candidate, user_id))
+        con.commit()
+        row = con.execute("SELECT invite_code FROM users WHERE id=?", (user_id,)).fetchone()
+        code = row["invite_code"]
+    return code
+
+
+def user_id_by_invite_code(con: sqlite3.Connection, code: str) -> int | None:
+    row = con.execute("SELECT id FROM users WHERE invite_code=?", (code,)).fetchone()
+    return int(row["id"]) if row else None

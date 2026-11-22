@@ -15,16 +15,18 @@ def active_subscription(con: sqlite3.Connection, user_id: int) -> sqlite3.Row | 
 
 
 def _pack_daily_bonus(con: sqlite3.Connection, user_id: int) -> int:
-    """已支付自定义额度包的日摊提叠加（orders 表即额度包账本）。
+    """已支付额度包的日摊提叠加（orders 表即额度包账本）。
 
     购买 N 万次回复 = 30 天内每日 +N万/30 次（总量≈N 万次）；包过期后
     未用完的部分不再有效，与订阅时长语义一致。无有效订阅时不叠加。
+    邀请奖励（invite_reward）与购买额度包同口径入账。
     """
     now = time.time()
     window_start = now - db.CUSTOM_DURATION_DAYS * 86400
     row = con.execute(
         "SELECT COALESCE(SUM(quota_units),0) AS units FROM orders"
-        " WHERE user_id=? AND kind='custom_quota' AND status='paid'"
+        " WHERE user_id=? AND kind IN ('custom_quota','invite_reward')"
+        " AND status='paid'"
         " AND paid_at >= ? AND paid_at <= ?",
         (user_id, window_start, now)).fetchone()
     total_wan = int(row["units"])

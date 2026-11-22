@@ -187,12 +187,18 @@ class QuotaClient:
             raise ValueError("发送过于频繁，请稍后再试")
         raise ValueError(self._detail_text(response, "send_code_failed"))
 
-    def register(self, phone, code, password):
-        """Register with a texted code; on success behave exactly like login."""
+    def register(self, phone, code, password, invite_code=None):
+        """Register with a texted code; on success behave exactly like login.
+
+        invite_code：注册页可选填写的邀请码，原样透传服务端绑定奖励关系。
+        """
         if httpx is None:
             raise RuntimeError("httpx_unavailable")
+        payload = {"phone": phone, "code": code, "password": password}
+        if invite_code:
+            payload["invite_code"] = invite_code
         response = httpx.post(_base_url() + "/api/auth/register",
-                              json={"phone": phone, "code": code, "password": password},
+                              json=payload,
                               timeout=_REQUEST_TIMEOUT)
         if response.status_code != 200:
             detail = self._detail_text(response, "register_failed")
@@ -288,6 +294,43 @@ class QuotaClient:
         if isinstance(data, dict):
             return data.get("orders") if isinstance(data.get("orders"), list) else []
         return data if isinstance(data, list) else []
+
+    def usage_detail(self, limit=200, offset=0):
+        """GET /api/usage/detail 算力消耗逐条明细；失败返回 None。
+
+        逐条计费由服务端 usage_events 幂等记录，客户端不本地编造。
+        """
+        if httpx is None or not self.logged_in():
+            return None
+        try:
+            response = httpx.get(
+                _base_url() + "/api/usage/detail?limit=%d&offset=%d&_=%s"
+                % (limit, offset, int(time.time() * 1000)),
+                headers=self._auth_headers(), timeout=_REQUEST_TIMEOUT)
+            if response.status_code != 200:
+                return None
+            data = response.json()
+        except Exception:
+            return None
+        return data if isinstance(data, dict) and isinstance(data.get("events"), list) else None
+
+    def invite_info(self):
+        """GET /api/invite 邀请有奖页数据（专属码/邀请记录/奖励汇总）。
+
+        未登录或接口失败返回 None，页面保持空态，不编造数据。
+        """
+        if httpx is None or not self.logged_in():
+            return None
+        try:
+            response = httpx.get(
+                _base_url() + "/api/invite?_=" + str(int(time.time() * 1000)),
+                headers=self._auth_headers(), timeout=_REQUEST_TIMEOUT)
+            if response.status_code != 200:
+                return None
+            data = response.json()
+        except Exception:
+            return None
+        return data if isinstance(data, dict) and data.get("invite_code") else None
 
     def order_status(self, order_id):
         """GET /api/orders/{id} 单订单轮询（微信扫码支付确认）。

@@ -119,9 +119,14 @@ class PowerUsageView(QWidget):
         self.refresh()
 
     def refresh(self):
-        """从 quota 快照与发送账本刷新统计与明细（诚实口径）。"""
+        """从 quota 快照与算力明细刷新统计与明细（诚实口径）。
+
+        服务端逐条计费（usage_events）可用时优先展示（来源=云端计费）；
+        服务端不可用时回退到本地发送账本（来源=本地接待）。
+        """
         sent_ok = send_fail = 0
         used_today = 0
+        server_events = None
         try:
             from core.quota_client import quota_client
             snapshot = quota_client().snapshot() or {}
@@ -130,25 +135,36 @@ class PowerUsageView(QWidget):
                 str(max(0, int(snapshot.get("daily_limit") or 0) - used_today)))
             self.metric_labels["today_used"].setText(str(used_today))
             self.metric_labels["total_used"].setText(str(used_today))
+            server_events = quota_client().usage_detail(limit=200) or None
         except Exception:
             self.metric_labels["remaining"].setText("本地模式")
             self.metric_labels["today_used"].setText("—")
             self.metric_labels["total_used"].setText("—")
-        rows = _load_send_rows(self._root)
         selected = self.filter_combo.currentText()
         table_rows = []
-        for message_key, status, updated_at in rows:
-            ok = status == "SENT"
-            if ok:
-                sent_ok += 1
-            else:
-                send_fail += 1
-            usage = "回复成功" if ok else "发送失败"
-            if selected not in ("全部用途", usage):
-                continue
-            table_rows.append((time.strftime("%m-%d %H:%M", time.localtime(updated_at)),
-                               "成功" if ok else "失败", usage,
-                               message_key[:16], "本地接待", "1", ""))
+        if server_events:
+            for event in server_events.get("events", []):
+                usage = "回复成功"
+                if selected not in ("全部用途", usage):
+                    continue
+                table_rows.append((time.strftime("%m-%d %H:%M", time.localtime(event["created_at"])),
+                                   "成功", usage, str(event["client_msg_id"])[:16],
+                                   "云端计费", str(event["count"]), ""))
+            sent_ok = len(table_rows)
+        else:
+            rows = _load_send_rows(self._root)
+            for message_key, status, updated_at in rows:
+                ok = status == "SENT"
+                if ok:
+                    sent_ok += 1
+                else:
+                    send_fail += 1
+                usage = "回复成功" if ok else "发送失败"
+                if selected not in ("全部用途", usage):
+                    continue
+                table_rows.append((time.strftime("%m-%d %H:%M", time.localtime(updated_at)),
+                                   "成功" if ok else "失败", usage,
+                                   message_key[:16], "本地接待", "1", ""))
         self.metric_labels["sent_ok"].setText(str(sent_ok))
         self.metric_labels["send_fail"].setText(str(send_fail))
         self.table.setRowCount(len(table_rows))
@@ -183,7 +199,7 @@ class InviteRewardView(QWidget):
         from PyQt6.QtWidgets import QLineEdit
         self.invite_link = QLineEdit()
         self.invite_link.setReadOnly(True)
-        self.invite_link.setPlaceholderText("邀请功能开通后，这里会展示您的专属邀请链接")
+        self.invite_link.setPlaceholderText("登录后这里会展示您的专属邀请码")
         link_layout.addWidget(self.invite_link, 1)
         copy_button = QPushButton("复制链接")
         copy_button.setFixedHeight(34)
@@ -191,9 +207,18 @@ class InviteRewardView(QWidget):
         link_layout.addWidget(copy_button)
         layout.addWidget(link_card)
 
-        tip = CaptionLabel("邀请好友购买套餐，双方均可获得算力奖励；奖励与提现"
-                           "将在服务开通后展示。")
+        tip = CaptionLabel("邀请好友注册时填入您的邀请码，双方均可获得算力奖励；"
+                           "奖励按额度包口径每日摊提自动到账。")
         layout.addWidget(tip)
+
+        # 邀请记录表（服务端 /api/invite 就绪后展示真实记录）
+        invite_title = StrongBodyLabel("邀请记录")
+        layout.addWidget(invite_title)
+        self.invite_table = QTableWidget(0, 3)
+        self.invite_table.setHorizontalHeaderLabels(["时间", "好友", "奖励算力（万次）"])
+        self.invite_table.verticalHeader().setVisible(False)
+        self.invite_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        layout.addWidget(self.invite_table, 1)
 
         # 提现记录表（列头 1:1）
         withdraw_title = StrongBodyLabel("提现记录")
@@ -210,12 +235,36 @@ class InviteRewardView(QWidget):
         rules_layout.setContentsMargins(16, 12, 16, 12)
         rules_title = StrongBodyLabel("奖励规则")
         rules_layout.addWidget(rules_title)
-        for text in ("好友通过您的链接购买任意套餐后，奖励算力自动到账；",
-                     "奖励可在本页申请提现或抵扣续费；",
-                     "恶意刷单与退款订单不计入奖励。"):
+        for text in ("好友注册时填入您的邀请码，奖励算力自动到账；",
+                     "奖励与已购额度包同口径：30 天内每日摊提使用；",
+                     "同一好友仅计首次注册，恶意刷号不计入奖励。"):
             rules_layout.addWidget(CaptionLabel(text))
         layout.addWidget(rules_card)
         layout.addStretch(1)
+        self.refresh()
+
+    def refresh(self):
+        """从服务端拉取邀请码与邀请记录；未登录/失败保持空态。"""
+        try:
+            from core.quota_client import quota_client
+            info = quota_client().invite_info()
+        except Exception:
+            info = None
+        if not info:
+            self.invite_link.setText("")
+            return
+        code = str(info.get("invite_code") or "")
+        units = info.get("reward_units_wan")
+        self.invite_link.setText(
+            "邀请码 %s（好友注册时填入，每邀 1 人得 %s 万次算力）"
+            % (code, units if units is not None else "?"))
+        invited = info.get("invited") or []
+        self.invite_table.setRowCount(len(invited))
+        for r, item in enumerate(invited):
+            created = time.strftime("%m-%d %H:%M", time.localtime(item.get("created_at") or 0))
+            for c, value in enumerate((created, item.get("phone", ""),
+                                       str(item.get("reward_units", "")))):
+                self.invite_table.setItem(r, c, QTableWidgetItem(str(value)))
 
     def _copy_link(self):
         from PyQt6.QtWidgets import QApplication

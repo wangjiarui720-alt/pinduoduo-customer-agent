@@ -41,6 +41,8 @@ class CodeRequest(BaseModel):
 class RegisterRequest(CodeRequest):
     code: str = Field(min_length=6, max_length=6)
     password: str = Field(min_length=8, max_length=64)
+    # 邀请有奖：注册时可携带邀请人的邀请码（无效码静默忽略，不阻断注册）。
+    invite_code: str | None = Field(default=None, max_length=16)
 
 
 class LoginRequest(CodeRequest):
@@ -104,6 +106,7 @@ def register(body: RegisterRequest):
         con.execute(
             "INSERT INTO subscriptions(user_id,plan_id,starts_at,expires_at,status) VALUES(?,?,?,?,?)",
             (uid, "trial", now, now + config.trial_plan_days() * 86400, "active"))
+        _bind_invite(con, uid, body.invite_code)
         con.commit()
         token, expires_at = security.issue_token(uid)
         return {"token": token, "expires_at": expires_at}
@@ -179,6 +182,75 @@ def report_usage(body: UsageRequest, user=Depends(current_user)):
             return {**snapshot, "accepted": False}
         return {**quota.record_usage(con, user["id"], body.client_msg_id, body.count),
                 "accepted": True}
+    finally:
+        con.close()
+
+
+@app.get("/api/usage/detail")
+def usage_detail(limit: int = 100, offset: int = 0, user=Depends(current_user)):
+    """算力消耗逐条明细（OneDesk aipowerusagecontrol 数据口径）。
+
+    usage_events 由 /api/usage 幂等写入（UNIQUE(user_id, client_msg_id)），
+    本端点原样分页返回，客户端不本地编造。
+    """
+    limit = max(1, min(limit, 500))
+    con = db.connect()
+    try:
+        total = con.execute("SELECT COUNT(*) AS n FROM usage_events WHERE user_id=?",
+                            (user["id"],)).fetchone()["n"]
+        rows = con.execute(
+            "SELECT id, client_msg_id, count, created_at FROM usage_events"
+            " WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?",
+            (user["id"], limit, max(0, offset))).fetchall()
+        return {"total": int(total), "limit": limit, "offset": offset,
+                "events": [dict(r) for r in rows]}
+    finally:
+        con.close()
+
+
+def _bind_invite(con, invited_uid: int, invite_code: str | None) -> None:
+    """注册流程内绑定邀请：奖励以 invite_reward 额度包入账（orders 表），
+    与购买额度包同口径摊提；invited_user_id UNIQUE 保证幂等。"""
+    if not invite_code:
+        return
+    inviter_id = db.user_id_by_invite_code(con, invite_code.strip().upper())
+    if inviter_id is None or inviter_id == invited_uid:
+        return
+    units = db.invite_reward_units_wan()
+    if units <= 0:
+        return
+    now = time.time()
+    cur = con.execute(
+        "INSERT OR IGNORE INTO invites(inviter_id,invited_user_id,reward_units,created_at)"
+        " VALUES(?,?,?,?)", (inviter_id, invited_uid, units, now))
+    if cur.rowcount == 0:
+        return
+    con.execute(
+        "INSERT INTO orders(user_id,item,price,kind,plan_id,quota_units,status,created_at,paid_at)"
+        " VALUES(?,?,?,?,?,?, 'paid', ?, ?)",
+        (inviter_id, "邀请奖励 %d 万次算力" % units, 0.0, "invite_reward",
+         None, units, now, now))
+
+
+@app.get("/api/invite")
+def invite_overview(user=Depends(current_user)):
+    """邀请有奖页数据：专属码、已邀请列表（手机号脱敏）与奖励汇总。"""
+    con = db.connect()
+    try:
+        code = db.get_or_create_invite_code(con, user["id"])
+        rows = con.execute(
+            "SELECT u.phone AS phone, i.reward_units, i.created_at FROM invites i"
+            " JOIN users u ON u.id = i.invited_user_id"
+            " WHERE i.inviter_id=? ORDER BY i.id DESC LIMIT 200",
+            (user["id"],)).fetchall()
+        invited = [{"phone": str(r["phone"])[:3] + "****" + str(r["phone"])[-4:],
+                    "reward_units": int(r["reward_units"]),
+                    "created_at": float(r["created_at"])} for r in rows]
+        return {"invite_code": code,
+                "reward_units_wan": db.invite_reward_units_wan(),
+                "invited_count": len(invited),
+                "reward_total_units": sum(i["reward_units"] for i in invited),
+                "invited": invited}
     finally:
         con.close()
 
