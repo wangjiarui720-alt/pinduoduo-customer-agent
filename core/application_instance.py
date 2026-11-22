@@ -18,7 +18,7 @@ def ensure_single_instance():
         kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
         kernel32.CreateMutexW.restype = ctypes.c_void_p
         ctypes.set_last_error(0)
-        _mutex_handle = kernel32.CreateMutexW(None, False, "Global\\VutideCustomerAgentSingleInstance_v2")
+        _mutex_handle = kernel32.CreateMutexW(None, False, "Global\\VutideLiteSingleInstance_v1")
         # Preserve the ordinary app's behavior when Windows cannot create it.
         _result = True if not _mutex_handle else ctypes.get_last_error() != 183
     except Exception:

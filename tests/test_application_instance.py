@@ -22,7 +22,7 @@ class ApplicationInstanceTests(unittest.TestCase):
                 patch.object(instance.ctypes, "get_last_error", return_value=error, create=True):
             first = instance.ensure_single_instance()
             second = instance.ensure_single_instance()
-        kernel.CreateMutexW.assert_called_once_with(None, False, "Global\\VutideCustomerAgentSingleInstance_v2")
+        kernel.CreateMutexW.assert_called_once_with(None, False, "Global\\VutideLiteSingleInstance_v1")
         clear.assert_called_once_with(0)
         self.assertIs(first, second)
         return first
