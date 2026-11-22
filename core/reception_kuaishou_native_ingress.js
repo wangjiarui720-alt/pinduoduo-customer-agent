@@ -180,16 +180,13 @@
             return (typeof n === "number" && isFinite(n) && n >= 0) ? n : 0;
         } catch (err) { return 0; }
     }
-    function persistLastEmitted(id) {
-        try { sessionStorage.setItem(BRAND + "_lastEmitted", String(id)); } catch (err) {}
-    }
-    function restoreLastEmitted() {
-        try { return sessionStorage.getItem(BRAND + "_lastEmitted") || ""; } catch (err) { return ""; }
-    }
+    // 2026-11-22 lastEmitted 只作 window 内去重，不持久化——页面刷新后必须
+    // 重新 baseline emit，否则 host 在刷新时丢失的 events 永不重发、消息永久
+    // 卡住（实测 seq=14 持久化 + lastEmitted 持久化后 poll 恒 events=[]）。
     function createState(token) {
         return {token: token, epoch: epoch(), observer: null, disconnected: false,
                 seq: restoreSeq(), pending: [], emitted: {},
-                lastEmitted: restoreLastEmitted(), diagnostics: []};
+                lastEmitted: "", diagnostics: []};
     }
     function state() { try { return w[BRAND] || null; } catch (err) { return null; } }
     function owned(st) { return st && st.token === cfg.ownerToken; }
@@ -354,7 +351,7 @@
         // start 时默认「我的当前接待」0 会话（会话在「全部会话」标签下），
         // autoOpenUnread 异步点开会话，baseline 那次 scan roots=[]；会话点开后
         // MutationObserver 触发非 baseline scan 才读到消息，故 emit 判断要
-        // 覆盖所有 scan。用 st.lastEmitted 去重（持久化，防页面刷新重复 emit）。
+        // 覆盖所有 scan。st.lastEmitted 只做 window 内去重（页面刷新后重置）。
         if (lastInboundMsg && roots.length) {
             var lastRoot = roots[roots.length - 1];
             var lastIds = parseRoot({id: lastRoot.id});
@@ -362,7 +359,6 @@
                     && isInbound(lastRoot.wrap, account.user_id, lastIds)
                     && st.lastEmitted !== lastInboundMsg.message_id) {
                 st.lastEmitted = lastInboundMsg.message_id;
-                persistLastEmitted(st.lastEmitted);
                 st.seq += 1;
                 added += 1;
                 if (st.pending.length >= MAX_PENDING) { st.pending.shift(); }
