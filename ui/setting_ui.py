@@ -44,11 +44,13 @@ from utils.logger_loguru import get_logger
 from utils.runtime_path import get_resource_path
 
 
-# 2026-11-22 三模块精简：设置页仅保留「兜底回复」这一项可写配置
-# （模块一）。其余旧配置键（跨店提醒/自动回复标识/回复时长/人机协作/
-# 关键词转人工/转人工通知）不再由 UI 维护，磁盘上遗留的旧键由
-# Config.update 的深合并原样保留，不做删除，避免破坏旧配置。
 _PARITY_SETTINGS_SCHEMA = {
+    "cross_shop_notice": {"mode": str},
+    "auto_reply_marker": {"enabled": bool, "text": str},
+    "reply_time": {"normal": int, "first": int},
+    "human_coop": {"enabled": bool, "wait": int},
+    "keyword_handoff": {"keywords": list},
+    "handoff_notify": {"voice_enabled": bool, "order_note_enabled": bool},
     "global_fallback": {"enabled": bool, "start": str, "end": str,
                         "delay": int, "ai_fallback": bool, "content": str},
 }
@@ -65,6 +67,10 @@ def _read_parity_settings(config_obj):
         for field, typ in fields.items():
             if field in value and type(value[field]) is not typ:
                 raise ValueError("设置数据格式错误：" + key + "." + field)
+        if key == "cross_shop_notice" and value.get("mode", "30min") not in ("realtime", "off", "30min"):
+            raise ValueError("设置数据格式错误：cross_shop_notice.mode")
+        if key == "keyword_handoff" and any(not isinstance(w, str) for w in value.get("keywords", [])):
+            raise ValueError("设置数据格式错误：keyword_handoff.keywords")
         result[key] = value.copy()
     return result
 
@@ -89,13 +95,37 @@ def _read_verified_config_file(config_obj):
 
 def _validate_parity_display(data):
     """Validate using detached cards, leaving the displayed settings untouched."""
-    from ui.onedesk_settings_cards import GlobalFallbackCard
+    from ui.onedesk_settings_cards import (
+        AutoReplyMarkCard, CrossShopNoticeCard, GlobalFallbackCard,
+        HandoffNotifyCard, HumanCoopCard, KeywordHandoffCard, ReplyTimeCard,
+    )
+
+    # Cross-shop refresh reads runtime state; it is unnecessary for validation.
+    class _NoRefreshCrossShopNoticeCard(CrossShopNoticeCard):
+        def refresh(self):
+            pass
 
     values = _read_parity_settings(data)
     classes = {
+        'cross_shop_notice': _NoRefreshCrossShopNoticeCard,
+        'auto_reply_marker': AutoReplyMarkCard,
+        'reply_time': ReplyTimeCard,
+        'human_coop': HumanCoopCard,
+        'keyword_handoff': KeywordHandoffCard,
+        'handoff_notify': HandoffNotifyCard,
         'global_fallback': GlobalFallbackCard,
     }
     for key, original in values.items():
+        if key == "keyword_handoff":
+            # KeywordHandoffCard._add_keyword strips and discards blank or
+            # duplicate values; verify that round-trip directly without
+            # constructing a QLabel and button for every entry.
+            seen = set()
+            for word in original.get("keywords", []):
+                if not word or word.strip() != word or word in seen:
+                    raise ValueError("设置不能无损显示：keyword_handoff.keywords")
+                seen.add(word)
+            continue
         card = classes[key]()
         try:
             card.setConfig(data)
@@ -126,6 +156,19 @@ def _collect_loaded_config(config_obj):
         "prompt": {
             "instructions": config_obj.get("prompt.instructions", []),
         },
+        "business_hours": {
+            "start": config_obj.get("business_hours.start", "08:00"),
+            "end": config_obj.get("business_hours.end", "23:00"),
+            "enforce": config_obj.get("business_hours.enforce", False),
+        },
+        "night_mode": {
+            "start": config_obj.get("night_mode.start", "23:00"),
+            "end": config_obj.get("night_mode.end", "08:00"),
+        },
+        "shipping_policy": config_obj.get("shipping_policy", {
+            "origin": "广州", "dispatch_hours": 48,
+            "presale_rule": "按商品页面标注的预售时间发货", "carrier": "申通快递",
+        }),
     }
     loaded_config.update(_read_parity_settings(config_obj))
     return loaded_config
@@ -145,11 +188,14 @@ class _SnapshotConfig:
 
 
 def _validate_existing_cards(config_data):
-    # Match _validateAndSetConfig without touching the real controls.
+    # Match _validateAndSetConfig without touching the real controls or scene files.
     cards = (
         (LLMConfigCard, config_data["llm"]),
         (LLMFallbackConfigCard, config_data["llm"]),
         (PromptConfigCard, config_data["prompt"]),
+        (BusinessHoursCard, {"business_hours": config_data["business_hours"]}),
+        (NightModeCard, {"night_mode": config_data["night_mode"]}),
+        (ShippingPolicyCard, {"shipping_policy": config_data["shipping_policy"]}),
     )
     for cls, values in cards:
         card = cls()
@@ -203,17 +249,26 @@ def _preserve_unchanged_llm(values, original, baseline, current):
                 dest[key] = source[key]
 
 
-def _other_widget_fingerprints(prompt):
+def _other_widget_fingerprints(prompt, shipping, business, night):
     def digest(value):
         return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True).encode("utf-8")).digest()
     values = {
         ("prompt", "instructions"): prompt.instructions_edit.toPlainText(),
+        ("shipping_policy", "origin"): shipping.origin_edit.text(),
+        ("shipping_policy", "dispatch_hours"): shipping.dispatch_hours_edit.text(),
+        ("shipping_policy", "presale_rule"): shipping.presale_rule_edit.text(),
+        ("shipping_policy", "carrier"): shipping.carrier_edit.text(),
+        ("business_hours", "start"): business.start_time_picker.getTime().toString("HH:mm"),
+        ("business_hours", "end"): business.end_time_picker.getTime().toString("HH:mm"),
+        ("business_hours", "enforce"): business.enforce_switch.isChecked(),
+        ("night_mode", "start"): night.start_time_picker.getTime().toString("HH:mm"),
+        ("night_mode", "end"): night.end_time_picker.getTime().toString("HH:mm"),
     }
     return {key: digest(value) for key, value in values.items()}
 
 
 def _preserve_unchanged_other(values, original, baseline, current):
-    for section in ("prompt",):
+    for section in ("prompt", "shipping_policy", "business_hours", "night_mode"):
         source, dest = original.get(section), values.get(section)
         if not isinstance(source, dict) or not isinstance(dest, dict):
             continue
@@ -227,6 +282,16 @@ def _parity_widget_fingerprints(ui):
     def digest(value):
         return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True).encode("utf-8")).digest()
     values = {
+        ("cross_shop_notice", "mode"): ui.cross_shop_notice_card.getConfig()["cross_shop_notice"]["mode"],
+        ("auto_reply_marker", "enabled"): ui.auto_reply_mark_card.enable_switch.isChecked(),
+        ("auto_reply_marker", "text"): ui.auto_reply_mark_card.marker_edit.text(),
+        ("reply_time", "normal"): ui.reply_time_card.normal_edit.text(),
+        ("reply_time", "first"): ui.reply_time_card.first_edit.text(),
+        ("human_coop", "enabled"): ui.human_coop_card.enable_switch.isChecked(),
+        ("human_coop", "wait"): ui.human_coop_card.wait_edit.text(),
+        ("keyword_handoff", "keywords"): ui.keyword_handoff_card.getConfig()["keyword_handoff"]["keywords"],
+        ("handoff_notify", "voice_enabled"): ui.handoff_notify_card.voice_switch.isChecked(),
+        ("handoff_notify", "order_note_enabled"): ui.handoff_notify_card.note_switch.isChecked(),
         ("global_fallback", "enabled"): ui.global_fallback_card.enable_switch.isChecked(),
         ("global_fallback", "start"): ui.global_fallback_card.start_edit.text(),
         ("global_fallback", "end"): ui.global_fallback_card.end_edit.text(),
@@ -501,6 +566,247 @@ class ScenePromptSaveError(Exception):
     """A scene prompt write failed after zero or more earlier writes."""
 
 
+class ScenePromptConfigCard(CardWidget):
+    PROMPT_FILES = {
+        "presale": "runtime/scene_prompts_review/presale_prompt.txt",
+        "insale": "runtime/scene_prompts_review/insale_prompt.txt",
+        "aftersale": "runtime/scene_prompts_review/aftersale_prompt.txt",
+    }
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._failed_scenes = set()
+        self._conflict_scenes = set()
+        # Disk baselines include None for a missing file, distinct from an
+        # existing empty file. Editor baselines reflect Qt's text normalization.
+        self._prompt_baselines = {}
+        self._editor_baselines = {key: "" for key in self.PROMPT_FILES}
+        self.setupUI()
+
+    def setupUI(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(16)
+
+        title_label = StrongBodyLabel("场景Prompt配置")
+        title_label.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
+        layout.addWidget(title_label)
+
+        self.presale_edit = self._create_prompt_editor("售前场景Prompt")
+        self.insale_edit = self._create_prompt_editor("售中场景Prompt")
+        self.aftersale_edit = self._create_prompt_editor("售后场景Prompt")
+
+        layout.addWidget(QLabel("售前场景Prompt"))
+        layout.addWidget(self.presale_edit)
+        layout.addWidget(QLabel("售中场景Prompt"))
+        layout.addWidget(self.insale_edit)
+        layout.addWidget(QLabel("售后场景Prompt"))
+        layout.addWidget(self.aftersale_edit)
+
+        description_label = CaptionLabel(
+            "保存后写入场景 Prompt 文件，供旧版客服链路使用；当前原生全店接待不读取这些文件。"
+        )
+        description_label.setWordWrap(True)
+        description_label.setStyleSheet("color: #66758A; padding: 8px 0;")
+        layout.addWidget(description_label)
+
+        self.read_warning = CaptionLabel()
+        self.read_warning.setWordWrap(True)
+        self.read_warning.setStyleSheet("color: #b45309; padding: 4px 0;")
+        layout.addWidget(self.read_warning)
+        self.retry_read_btn = PushButton("重试读取失败的场景")
+        self.retry_read_btn.clicked.connect(self.retryFailedPrompts)
+        layout.addWidget(self.retry_read_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        self._refresh_read_warning()
+
+    @staticmethod
+    def _create_prompt_editor(placeholder: str) -> QTextEdit:
+        editor = QTextEdit()
+        editor.setPlaceholderText(placeholder)
+        editor.setMinimumHeight(220)
+        editor.setAcceptRichText(False)
+        editor.setStyleSheet("QTextEdit { color: #142235; background-color: #ffffff; }")
+        return editor
+
+    @staticmethod
+    def _read_prompt(relative_path: str) -> str | None:
+        try:
+            path = get_resource_path(relative_path)
+            return path.read_bytes().decode("utf-8")
+        except FileNotFoundError:
+            return None
+
+    @staticmethod
+    def _write_prompt(relative_path: str, content: str) -> None:
+        from pathlib import Path
+        import tempfile
+
+        path = get_resource_path(relative_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Avoid truncating the existing prompt when a write is interrupted.
+        # Do not replace a symlink itself, which would change its meaning.
+        if path.is_symlink():
+            raise OSError("场景 Prompt 路径是符号链接，不能安全替换")
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=f".{path.name}.", suffix=".tmp", delete=False,
+            ) as output:
+                temporary = Path(output.name)
+                output.write(str(content or "").strip() + "\n")
+            temporary.replace(path)
+            temporary = None
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _scene_editors(self):
+        return {"presale": ("售前", self.presale_edit),
+                "insale": ("售中", self.insale_edit),
+                "aftersale": ("售后", self.aftersale_edit)}
+
+    @staticmethod
+    def _written_prompt_text(content):
+        # Match TextIOWrapper's default platform newline conversion without
+        # rereading and accidentally accepting a concurrent external update.
+        return (str(content or "").strip() + "\n").replace("\n", os.linesep)
+
+    def _refresh_read_warning(self):
+        names = [name for key, (name, _) in self._scene_editors().items()
+                 if key in self._failed_scenes]
+        conflicts = [name for key, (name, _) in self._scene_editors().items()
+                     if key in self._conflict_scenes]
+        messages = []
+        if names:
+            messages.append("场景 Prompt 读取失败：" + "、".join(names) +
+                            "。已保留当前输入；请检查文件权限或编码后重试。")
+        if conflicts:
+            messages.append("场景 Prompt 文件已被其他程序修改：" + "、".join(conflicts) +
+                            "。已保留草稿，请处理后再保存。")
+        self.read_warning.setText("\n".join(messages))
+        self.read_warning.setVisible(bool(messages))
+        self.retry_read_btn.setVisible(bool(messages))
+        self.retry_read_btn.setText("处理读取失败或文件变更" if conflicts else "重试读取失败的场景")
+
+    @staticmethod
+    def _editor_text(content):
+        from PyQt6.QtGui import QTextDocument
+        document = QTextDocument()
+        document.setPlainText(content or "")
+        return document.toPlainText()
+
+    def loadPrompts(self):
+        """Load each scene independently; an unreadable file is not an empty file."""
+        for key, (_, editor) in self._scene_editors().items():
+            try:
+                content = self._read_prompt(self.PROMPT_FILES[key])
+            except Exception:
+                self._failed_scenes.add(key)
+                continue
+            editor.setPlainText(content or "")
+            self._prompt_baselines[key] = content
+            self._editor_baselines[key] = editor.toPlainText()
+            self._failed_scenes.discard(key)
+            self._conflict_scenes.discard(key)
+        self._refresh_read_warning()
+
+    def retryFailedPrompts(self):
+        """Retry only failed scenes; never silently replace a user's draft."""
+        for key, (name, editor) in self._scene_editors().items():
+            if key not in self._failed_scenes and key not in self._conflict_scenes:
+                continue
+            try:
+                content = self._read_prompt(self.PROMPT_FILES[key])
+            except Exception:
+                continue
+            if editor.document().isModified() or editor.toPlainText():
+                choice = self._choose_failed_scene_resolution(name)
+                if choice == "later":
+                    continue
+                if choice == "disk":
+                    editor.setPlainText(content or "")
+            else:
+                editor.setPlainText(content or "")
+            self._prompt_baselines[key] = content
+            self._editor_baselines[key] = self._editor_text(content)
+            self._failed_scenes.discard(key)
+            self._conflict_scenes.discard(key)
+        self._refresh_read_warning()
+
+    def _choose_failed_scene_resolution(self, name):
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setWindowTitle("处理未保存的场景输入")
+        dialog.setText(
+            f"{name}场景已有未保存输入。保留草稿后，下次保存将覆盖文件；"
+            "载入原文件会放弃该场景草稿；暂不处理将继续暂停保存。"
+            "其他场景的输入不会改变。"
+        )
+        keep = dialog.addButton("保留草稿", QMessageBox.ButtonRole.AcceptRole)
+        load = dialog.addButton("载入原文件", QMessageBox.ButtonRole.DestructiveRole)
+        later = dialog.addButton("暂不处理", QMessageBox.ButtonRole.RejectRole)
+        dialog.setDefaultButton(later)
+        dialog.exec()
+        if dialog.clickedButton() is keep:
+            return "draft"
+        if dialog.clickedButton() is load:
+            return "disk"
+        return "later"
+
+    def hasReadErrors(self):
+        return bool(self._failed_scenes)
+
+    def validatePrompts(self):
+        """Check edited scenes against their last explicitly accepted disk state."""
+        for key, (_, editor) in self._scene_editors().items():
+            if editor.toPlainText() == self._editor_baselines[key]:
+                self._conflict_scenes.discard(key)
+                continue
+            if key in self._failed_scenes:
+                continue
+            if key not in self._prompt_baselines:
+                self._failed_scenes.add(key)
+                continue
+            try:
+                current = self._read_prompt(self.PROMPT_FILES[key])
+            except Exception:
+                self._failed_scenes.add(key)
+                continue
+            if current != self._prompt_baselines[key]:
+                self._conflict_scenes.add(key)
+            else:
+                self._conflict_scenes.discard(key)
+        self._refresh_read_warning()
+        return not self._failed_scenes and not self._conflict_scenes
+
+    def savePrompts(self):
+        if not self.validatePrompts():
+            raise ScenePromptSaveError("场景 Prompt 读取失败或文件已更改，未写入文件。")
+        for key, (name, editor) in self._scene_editors().items():
+            content = editor.toPlainText()
+            if content == self._editor_baselines[key]:
+                continue
+            try:
+                # Recheck immediately before each replacement. This detects
+                # intervening changes but is not an interprocess atomic CAS.
+                current = self._read_prompt(self.PROMPT_FILES[key])
+                if current != self._prompt_baselines[key]:
+                    self._conflict_scenes.add(key)
+                    self._refresh_read_warning()
+                    raise ScenePromptSaveError(f"{name}场景文件已更改，之前的场景可能已保存；请处理后重试。")
+                self._write_prompt(self.PROMPT_FILES[key], content)
+                self._prompt_baselines[key] = self._written_prompt_text(content)
+                self._editor_baselines[key] = content
+            except ScenePromptSaveError:
+                raise
+            except Exception as exc:
+                raise ScenePromptSaveError(
+                    f"{name}场景写入失败，之前的场景可能已保存；请检查后重试。"
+                ) from exc
 
 
 def _parse_picker_time(value):
@@ -532,17 +838,259 @@ def _fit_time_card(card, width):
     card.updateGeometry()
 
 
+class BusinessHoursCard(CardWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUI()
+
+    def setupUI(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(16)
+
+        title_label = StrongBodyLabel("营业时间设置")
+        title_label.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
+        layout.addWidget(title_label)
+
+        form_layout = QFormLayout()
+        form_layout.setSpacing(12)
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form_layout.setFormAlignment(Qt.AlignmentFlag.AlignLeft)
+
+        self.start_time_picker = TimePicker()
+        self.start_time_picker.setTime(QTime(8, 0))
+        form_layout.addRow("开始时间:", self.start_time_picker)
+
+        self.end_time_picker = TimePicker()
+        self.end_time_picker.setTime(QTime(23, 0))
+        form_layout.addRow("结束时间:", self.end_time_picker)
+
+        layout.addLayout(form_layout)
+
+        self.enforce_switch = CheckBox("非营业时间暂停自动回复")
+        self.enforce_switch.setChecked(False)
+        layout.addWidget(self.enforce_switch)
+
+        self.scope_note = CaptionLabel(
+            "已保存且时间完整时，开启后营业时间外新买家消息不自动生成与发送；控件更改保存后生效。"
+        )
+        self.scope_note.setObjectName("business-hours-scope-note")
+        self.scope_note.setWordWrap(True)
+        self.scope_note.setToolTip(self.scope_note.text())
+        self.scope_note.setAccessibleName(self.scope_note.text())
+        self.scope_note.setStyleSheet("color: #66758A; padding: 8px 0;")
+        layout.addWidget(self.scope_note)
+        self.saved_status_note = CaptionLabel()
+        self.saved_status_note.setObjectName("business-hours-saved-status")
+        self.saved_status_note.setWordWrap(True)
+        self.saved_status_note.setStyleSheet("color: #B87916; padding: 4px 0;")
+        layout.addWidget(self.saved_status_note)
+        self.adopt_missing_times = CheckBox("保存当前显示时间以补全缺失项")
+        adopt_tip = ("勾选后，底部保存会将当前显示值写入缺失的起止时间；"
+                     "若已开启非营业时间暂停自动回复，保存后可能启用时间限制。")
+        self.adopt_missing_times.setToolTip(adopt_tip)
+        self.adopt_missing_times.setAccessibleDescription(adopt_tip)
+        layout.addWidget(self.adopt_missing_times)
+        self.adopt_times_note = CaptionLabel(
+            "勾选后，点击底部保存才会补全缺失时间；若开启暂停自动回复，保存后会按该时段限制。")
+        self.adopt_times_note.setWordWrap(True)
+        self.adopt_times_note.setStyleSheet("color: #B87916; padding: 4px 0;")
+        layout.addWidget(self.adopt_times_note)
+        self.adopt_missing_times.toggled.connect(self._refresh_adopt_times_note)
+        self.set_saved_status(None)
+
+    def _refresh_adopt_times_note(self, *_):
+        visible = not self.adopt_missing_times.isHidden() and self.adopt_missing_times.isChecked()
+        self.adopt_times_note.setVisible(visible)
+
+    def set_saved_status(self, saved_config, clear_adoption=False):
+        """Describe the last verified saved snapshot, not unsaved controls."""
+        unknown = "已保存的营业时间状态暂无法核验；控件更改保存后生效。"
+        known = False
+        if not isinstance(saved_config, dict):
+            text = unknown
+        else:
+            try:
+                snapshot = _SnapshotConfig(saved_config)
+                enforce = bool(snapshot.get("business_hours.enforce", False))
+                from core.reception_business_hours import business_hours_window
+                _start, _end, effective = business_hours_window(snapshot.get)
+                known = True
+                if enforce and not effective:
+                    if _start is None or _end is None:
+                        text = ("上次核验的已保存营业时间缺失或无效，该配置不限制自动回复；"
+                                "如需启用，请修改缺失的时间后保存，或勾选下方采用当前显示时间后保存。")
+                    elif _start == _end:
+                        text = ("上次核验的已保存营业时间起止相同，该配置不限制自动回复；"
+                                "如需启用，请调整起止时间并保存。")
+                    else:
+                        text = "上次核验的已保存营业时间配置不限制自动回复，请检查配置。"
+                else:
+                    text = ""
+            except Exception:
+                text = unknown
+        if clear_adoption:
+            self.adopt_missing_times.setChecked(False)
+        section = saved_config.get("business_hours") if isinstance(saved_config, dict) else None
+        missing = known and isinstance(saved_config, dict) and (
+            not isinstance(section, dict) or "start" not in section or "end" not in section)
+        self.adopt_missing_times.setVisible(missing)
+        self.adopt_missing_times.setEnabled(missing)
+        self._refresh_adopt_times_note()
+        self.saved_status_note.setText(text)
+        self.saved_status_note.setToolTip(text)
+        self.saved_status_note.setAccessibleName(text)
+        self.saved_status_note.setVisible(bool(text))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "start_time_picker") and hasattr(self, "end_time_picker"):
+            _fit_time_card(self, event.size().width())
+
+    def getConfig(self) -> dict:
+        enforce = self.enforce_switch.isChecked()
+        return {
+            "businessHours": {
+                "start": self.start_time_picker.getTime().toString("HH:mm"),
+                "end": self.end_time_picker.getTime().toString("HH:mm"),
+                "enforce": enforce,
+            },
+            "business_hours": {
+                "start": self.start_time_picker.getTime().toString("HH:mm"),
+                "end": self.end_time_picker.getTime().toString("HH:mm"),
+                "enforce": enforce,
+            },
+        }
+
+    def setConfig(self, config_data: dict):
+        business_hours = config_data.get("businessHours", config_data.get("business_hours", {}))
+        self.enforce_switch.setChecked(bool(business_hours.get("enforce", False)))
+        start_time = _parse_picker_time(business_hours.get("start", "08:00"))
+        if start_time.isValid():
+            self.start_time_picker.setTime(start_time)
+        end_time = _parse_picker_time(business_hours.get("end", "23:00"))
+        if end_time.isValid():
+            self.end_time_picker.setTime(end_time)
 
 
+class NightModeCard(CardWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setupUI()
+
+    def setupUI(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(16)
+
+        title_label = StrongBodyLabel("夜间不转人工设置")
+        title_label.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
+        layout.addWidget(title_label)
+
+        form_layout = QFormLayout()
+        form_layout.setSpacing(12)
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        form_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form_layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form_layout.setFormAlignment(Qt.AlignmentFlag.AlignLeft)
+
+        self.start_time_picker = TimePicker()
+        self.start_time_picker.setTime(QTime(23, 0))
+        form_layout.addRow("开始时间:", self.start_time_picker)
+
+        self.end_time_picker = TimePicker()
+        self.end_time_picker.setTime(QTime(8, 0))
+        form_layout.addRow("结束时间:", self.end_time_picker)
+
+        layout.addLayout(form_layout)
+
+        description_label = CaptionLabel(
+            "此时间供旧版客服链路使用；当前原生全店接待不读取此设置，不能据此确认是否回复或转人工。"
+        )
+        description_label.setWordWrap(True)
+        description_label.setStyleSheet("color: #66758A; padding: 8px 0;")
+        layout.addWidget(description_label)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "start_time_picker") and hasattr(self, "end_time_picker"):
+            _fit_time_card(self, event.size().width())
+
+    def getConfig(self) -> dict:
+        return {
+            "night_mode": {
+                "start": self.start_time_picker.getTime().toString("HH:mm"),
+                "end": self.end_time_picker.getTime().toString("HH:mm"),
+            }
+        }
+
+    def setConfig(self, config_data: dict):
+        night_mode = config_data.get("night_mode", {})
+        start_time = _parse_picker_time(night_mode.get("start", "23:00"))
+        if start_time.isValid():
+            self.start_time_picker.setTime(start_time)
+        end_time = _parse_picker_time(night_mode.get("end", "08:00"))
+        if end_time.isValid():
+            self.end_time_picker.setTime(end_time)
 
 
+class ShippingPolicyCard(CardWidget):
+    """所有店铺共用的基础发货事实，保存后注入客服提示词。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
+        title = StrongBodyLabel("基础发货规则（所有店铺共用）")
+        title.setWordWrap(True)
+        title.setFont(QFont("Microsoft YaHei UI", 12, QFont.Weight.Bold))
+        layout.addWidget(title)
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.origin_edit = LineEdit(); form.addRow("默认发货地:", self.origin_edit)
+        self.dispatch_hours_edit = LineEdit(); form.addRow("现货发出时限（小时）:", self.dispatch_hours_edit)
+        self.presale_rule_edit = LineEdit(); form.addRow("预售发货规则:", self.presale_rule_edit)
+        self.carrier_edit = LineEdit(); form.addRow("默认快递:", self.carrier_edit)
+        layout.addLayout(form)
+        description_label = CaptionLabel(
+            "发货或物流相关咨询时，这里作为默认参考；商品页专门标注和实际订单物流优先。"
+        )
+        description_label.setWordWrap(True)
+        layout.addWidget(description_label)
+
+    def getConfig(self) -> dict:
+        try:
+            hours = int(self.dispatch_hours_edit.text().strip())
+        except ValueError:
+            hours = 0
+        return {"shipping_policy": {
+            "origin": self.origin_edit.text().strip(),
+            "dispatch_hours": hours,
+            "presale_rule": self.presale_rule_edit.text().strip(),
+            "carrier": self.carrier_edit.text().strip(),
+        }}
+
+    def setConfig(self, data: dict):
+        policy = data.get("shipping_policy", {}) if isinstance(data, dict) else {}
+        self.origin_edit.setText(str(policy.get("origin", "广州")))
+        self.dispatch_hours_edit.setText(str(policy.get("dispatch_hours", 48)))
+        self.presale_rule_edit.setText(str(policy.get("presale_rule", "按商品页面标注的预售时间发货")))
+        self.carrier_edit.setText(str(policy.get("carrier", "申通快递")))
+
+    def isComplete(self) -> bool:
+        value = self.getConfig()["shipping_policy"]
+        return bool(value["origin"] and value["presale_rule"] and value["carrier"] and 1 <= value["dispatch_hours"] <= 720)
 
 
 class SettingUI(QFrame):
     # OneDesk 菜单图标名（settingscontrol BAML MenuIcon_*，按分区顺序），
     # 类属性：createContentWidget（页头）早于 _create_section_navigation 使用。
     _SETTINGS_MENU_ICONS = (
-        "user", "network", "ai", "fallback", "power", "order")
+        "user", "bell", "network", "settings", "ai",
+        "fallback", "power", "order")
 
     def __init__(self, parent=None):
         super().__init__(parent=parent)
@@ -634,16 +1182,29 @@ class SettingUI(QFrame):
         self.llm_config_card = LLMConfigCard()
         self.llm_fallback_config_card = LLMFallbackConfigCard()
         self.prompt_config_card = PromptConfigCard()
+        self.scene_prompt_config_card = ScenePromptConfigCard()
+        self.business_hours_card = BusinessHoursCard()
+        self.night_mode_card = NightModeCard()
+        self.shipping_policy_card = ShippingPolicyCard()
         from ui.membership_panel import MembershipAccountCard
         self.membership_card = MembershipAccountCard()
 
-        # 三模块精简后的设置页只保留三类配置：
-        # ①模型与人设（模块一基础能力的必需配置）②兜底回复（模块一）
-        # ③账号/算力/订单（运营必需）。其余旧配置卡全部删除。
+        # OneDesk 1:1（settingscontrol BAML 实拍 + 文案提取）：分区顺序 =
+        # 原程序通用设置菜单；每页 = 可选分区页头 + 原程序卡片 + 自有功能
+        # 卡（追加页尾，核心能力不丢）。
         from ui.onedesk_settings_cards import (
-            GlobalFallbackCard, MyOrdersCard, NetworkDiagnosticsCard,
-            QuotaPurchaseCard)
+            AutoReplyMarkCard, CacheManageCard, CrossShopNoticeCard,
+            GlobalFallbackCard, HandoffNotifyCard, HumanCoopCard,
+            KeywordHandoffCard, MyOrdersCard, NetworkDiagnosticsCard,
+            QuotaPurchaseCard, ReplyTimeCard)
+        self.cross_shop_notice_card = CrossShopNoticeCard()
         self.network_diagnostics_card = NetworkDiagnosticsCard()
+        self.cache_manage_card = CacheManageCard()
+        self.auto_reply_mark_card = AutoReplyMarkCard()
+        self.reply_time_card = ReplyTimeCard()
+        self.human_coop_card = HumanCoopCard()
+        self.keyword_handoff_card = KeywordHandoffCard()
+        self.handoff_notify_card = HandoffNotifyCard()
         self.global_fallback_card = GlobalFallbackCard()
         self.quota_purchase_card = QuotaPurchaseCard()
         self.my_orders_card = MyOrdersCard()
@@ -659,12 +1220,20 @@ class SettingUI(QFrame):
             ("用户信息设置", None, "",
              (self.user_profile_card, self.password_change_card,
               self.membership_card)),
+            ("消息提醒", "跨店铺消息提醒", "当前全店接待是否读取该提醒设置尚未确认",
+             (self.cross_shop_notice_card, self.night_mode_card)),
             ("网络诊断", "网络诊断", "查看服务端响应及店铺状态快照",
              (self.network_diagnostics_card,)),
-            ("AI设置", "AI设置", "配置大模型与回复人设，AI 据此接管会话。",
-             (self.llm_config_card, self.prompt_config_card)),
+            ("通用设置", None, "",
+             (self.cache_manage_card, self.business_hours_card,
+              self.shipping_policy_card)),
+            ("AI设置", "AI设置", "设置回复时间、人机协作、自动回复标识和关键词转人工。",
+             (self.auto_reply_mark_card, self.reply_time_card,
+              self.human_coop_card, self.keyword_handoff_card,
+              self.handoff_notify_card, self.llm_config_card,
+              self.prompt_config_card, self.scene_prompt_config_card)),
             ("全局兜底设置", "全局兜底回复设置",
-             "保存全局兜底回复配置：超时未答或生成失败时按此内容兜底。",
+             "保存全局兜底配置。当前店铺的超时兜底与生成失败兜底由接待流程另行处理。",
              (self.global_fallback_card, self.llm_fallback_config_card)),
             ("AI算力购买", None, "",
              (self.quota_purchase_card,)),
@@ -677,8 +1246,6 @@ class SettingUI(QFrame):
         stack.setObjectName("settingsSectionStack")
         self._page_scrolls = []
         for page_index, (name, header_title, description, cards) in enumerate(self._section_pages):
-            is_ai_page = name == "AI设置"
-            is_fallback_page = name == "全局兜底设置"
             scroll_area = ScrollArea()
             scroll_area.setWidgetResizable(True)
             # Some settings cards have wide form labels; keep every field
@@ -694,16 +1261,19 @@ class SettingUI(QFrame):
             container = QWidget()
             container.setObjectName("settingsPageContainer")
             layout = QVBoxLayout(container)
-            layout.setSpacing(10 if is_ai_page else 20)
+            layout.setSpacing(10 if page_index == 4 else 20)
             layout.setContentsMargins(20, 20, 20, 20)
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
             # OneDesk 1:1：分区页头 = 标题(16px/600) + 描述(12px)，无图标；
-            # header_title 为 None 的分区（用户信息设置/AI算力购买）不渲染
-            # 页头，内容卡片直接顶格。
+            # header_title 为 None 的分区（用户信息设置/通用设置/AI算力购买）
+            # 不渲染页头，内容卡片直接顶格。
+            if page_index == 4:
+                # Reference: the marker strip precedes the AI settings heading.
+                layout.addWidget(cards[0])
             if header_title:
                 heading = StrongBodyLabel(header_title)
-                if is_ai_page:
+                if page_index == 4:
                     heading.setObjectName("aiSettingsHeading")
                 heading.setStyleSheet(
                     "font-size:16px;font-weight:600;color:#142235;border:none;background:transparent;")
@@ -714,18 +1284,16 @@ class SettingUI(QFrame):
                 note.setWordWrap(True)
                 layout.addWidget(note)
 
-            for card in cards:
+            for card in (cards[1:] if page_index == 4 else cards):
                 layout.addWidget(card)
             layout.addStretch()
             # objectName 限定：QWidget 类型选择器会匹配全部后代（曾把
             # CardWidget 自绘背景透明化），只清容器自身。
-            white_page = is_ai_page or is_fallback_page
             container.setStyleSheet(
                 "QWidget#settingsPageContainer { background-color: "
-                + ("#FFFFFF" if white_page else "transparent") + "; border: none; }")
-            if white_page:
-                viewport_name = ("aiSettingsViewport" if is_ai_page
-                                 else "fallbackSettingsViewport")
+                + ("#FFFFFF" if page_index in (4, 5) else "transparent") + "; border: none; }")
+            if page_index in (4, 5):
+                viewport_name = "aiSettingsViewport" if page_index == 4 else "fallbackSettingsViewport"
                 scroll_area.viewport().setObjectName(viewport_name)
                 scroll_area.viewport().setStyleSheet(
                     f"QWidget#{viewport_name} {{ background-color:#FFFFFF; border:none; }}")
@@ -758,8 +1326,10 @@ class SettingUI(QFrame):
         # 该组第一张卡，同组其余卡在滚动页上紧随其后。
         self._settings_sections = (
             ("用户信息设置", self.user_profile_card),
+            ("消息提醒", self.cross_shop_notice_card),
             ("网络诊断", self.network_diagnostics_card),
-            ("AI设置", self.llm_config_card),
+            ("通用设置", self.cache_manage_card),
+            ("AI设置", self.auto_reply_mark_card),
             ("全局兜底设置", self.global_fallback_card),
             ("AI算力购买", self.quota_purchase_card),
             ("我的订单", self.my_orders_card),
@@ -1014,14 +1584,21 @@ class SettingUI(QFrame):
 
     def loadConfig(self):
         self._settings_load_ok = False
+        keyword_draft_revision = self.keyword_handoff_card._keyword_draft_revision
         try:
-            file_digest, _file_data = _read_verified_config_file(config)
+            file_digest, file_data = _read_verified_config_file(config)
             loaded_config = _collect_loaded_config(config)
             _validate_existing_cards(loaded_config)
             self._validateAndSetConfig(loaded_config)
             # Only keys actually present in the source must round-trip exactly.
             # Unknown fields are retained by Config.update's deep merge.
-            displayed = dict(self.global_fallback_card.getConfig())
+            cards = (self.cross_shop_notice_card, self.auto_reply_mark_card,
+                     self.reply_time_card, self.human_coop_card,
+                     self.keyword_handoff_card, self.handoff_notify_card,
+                     self.global_fallback_card)
+            displayed = {}
+            for card in cards:
+                displayed.update(card.getConfig())
             for key, fields in _PARITY_SETTINGS_SCHEMA.items():
                 original = loaded_config.get(key)
                 if original is None:
@@ -1033,17 +1610,24 @@ class SettingUI(QFrame):
                             or result[field] != original[field]):
                         raise ValueError("设置不能无损显示：" + key + "." + field)
             self._settings_other_fingerprints = _other_widget_fingerprints(
-                self.prompt_config_card)
+                self.prompt_config_card, self.shipping_policy_card,
+                self.business_hours_card, self.night_mode_card)
             self._settings_parity_fingerprints = _parity_widget_fingerprints(self)
             self._settings_llm_fingerprints = _llm_widget_fingerprints(
                 self.llm_config_card, self.llm_fallback_config_card)
             if _read_verified_config_file(config)[0] != file_digest:
                 raise ValueError("配置文件在加载期间发生变化，请重新加载")
             self._settings_disk_digest = file_digest
+            self.business_hours_card.set_saved_status(file_data, clear_adoption=True)
             self._settings_load_ok = True
+            # Cancel is committed only after the whole configuration was
+            # verified; a new edit during loading must not be discarded.
+            if self.keyword_handoff_card._keyword_draft_revision == keyword_draft_revision:
+                self.keyword_handoff_card.add_edit.clear()
             self.logger.info("配置加载成功")
         except Exception as e:
             self._settings_load_ok = False
+            self.business_hours_card.set_saved_status(None)
             self.logger.error(f"加载配置失败: {e}")
             QMessageBox.warning(self, "加载失败", f"加载配置失败：{str(e)}")
             # 保留原配置，禁止以未确认的默认值覆盖。
@@ -1057,16 +1641,47 @@ class SettingUI(QFrame):
         validated_config = {
             "llm": config_data.get("llm", {}),
             "prompt": config_data.get("prompt", {"instructions": []}),
+            "business_hours": config_data.get("business_hours", {"start": "08:00", "end": "23:00"}),
+            "night_mode": config_data.get("night_mode", {"start": "23:00", "end": "08:00"}),
+            "shipping_policy": config_data.get("shipping_policy", {
+                "origin": "广州", "dispatch_hours": 48,
+                "presale_rule": "按商品页面标注的预售时间发货", "carrier": "申通快递",
+            }),
         }
+
+        business_hours = validated_config["business_hours"]
+        if not isinstance(business_hours, dict):
+            business_hours = {"start": "08:00", "end": "23:00"}
+            validated_config["business_hours"] = business_hours
+
+        night_mode = validated_config["night_mode"]
+        if not isinstance(night_mode, dict):
+            night_mode = {"start": "23:00", "end": "08:00"}
+            validated_config["night_mode"] = night_mode
+
         self.llm_config_card.setConfig(validated_config["llm"])
         self.llm_fallback_config_card.setConfig(validated_config["llm"])
         self.prompt_config_card.setConfig(validated_config["prompt"])
-        # 兜底回复卡（模块一）：enabled/时段/延时/AI 兜底/兜底文案。
-        self.global_fallback_card.setConfig(config_data)
+        self.scene_prompt_config_card.loadPrompts()
+        self.business_hours_card.setConfig({"business_hours": business_hours})
+        self.night_mode_card.setConfig({"night_mode": night_mode})
+        self.shipping_policy_card.setConfig({"shipping_policy": validated_config["shipping_policy"]})
+        # OneDesk 1:1 新卡（配置键见各卡 getConfig/setConfig）。
+        for card in (self.cross_shop_notice_card, self.auto_reply_mark_card,
+                     self.reply_time_card, self.human_coop_card,
+                     self.keyword_handoff_card, self.handoff_notify_card,
+                     self.global_fallback_card):
+            card.setConfig(config_data)
 
     def onSaveConfig(self):
         if not getattr(self, "_settings_load_ok", False):
+            self.business_hours_card.set_saved_status(None)
             QMessageBox.warning(self, "无法保存", "配置未能安全加载，请检查原配置后重新加载。")
+            return
+        keyword_draft = self.keyword_handoff_card.add_edit
+        if keyword_draft.text().strip():
+            self._focus_settings_field(4, keyword_draft)
+            QMessageBox.warning(self, "关键词尚未添加", "请先添加输入框中的关键词，或清空输入框后再保存。")
             return
         write_requested = False
         try:
@@ -1074,17 +1689,26 @@ class SettingUI(QFrame):
             if current_digest != self._settings_disk_digest:
                 self._settings_load_ok = False
                 raise ValueError("配置文件已变更，请重新加载")
+            scene_card = self.scene_prompt_config_card
+            if not scene_card.validatePrompts():
+                QMessageBox.warning(self, "场景 Prompt 需要处理",
+                                    "为避免覆盖原文件，请检查读取失败或文件变更提示后再保存。")
+                self._focus_settings_field(4, scene_card.retry_read_btn)
+                return
             llm_config = self.llm_config_card.getConfig()
             llm_config.update(self.llm_fallback_config_card.getConfig())
             prompt_config = self.prompt_config_card.getConfig()
+            business_config = self.business_hours_card.getConfig()
+            night_mode_config = self.night_mode_card.getConfig()
+            shipping_config = self.shipping_policy_card.getConfig()
 
             if not llm_config.get("api_key"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM API Key")
-                self._focus_settings_field(2, self.llm_config_card.api_key_edit)
+                self._focus_settings_field(4, self.llm_config_card.api_key_edit)
                 return
             if not llm_config.get("model_name"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM模型名称")
-                self._focus_settings_field(2, self.llm_config_card.model_name_edit)
+                self._focus_settings_field(4, self.llm_config_card.model_name_edit)
                 return
             fallback_card = self.llm_fallback_config_card
             missing_fallback = fallback_card.missing_fallback_fields()
@@ -1092,11 +1716,47 @@ class SettingUI(QFrame):
                 field = (fallback_card.fallback_api_key_edit if "API Key" in missing_fallback
                          else fallback_card.fallback_model_name_edit)
                 # 多页面结构：切到「全局兜底设置」独立页再定位字段。
-                self._focus_settings_field(3, field)
+                self._focus_settings_field(5, field)
                 QMessageBox.warning(self, "兜底模型配置未完成",
                                     "请补全兜底 " + "、".join(missing_fallback) + "，或关闭兜底后保存。")
                 return
-            current_other_fingerprints = _other_widget_fingerprints(self.prompt_config_card)
+            current_other_fingerprints = _other_widget_fingerprints(
+                self.prompt_config_card, self.shipping_policy_card,
+                self.business_hours_card, self.night_mode_card)
+            shipping_legacy_unchanged = _legacy_section_unchanged(
+                "shipping_policy", ("origin", "dispatch_hours", "presale_rule", "carrier"),
+                original_file_config, self._settings_other_fingerprints, current_other_fingerprints)
+            if not self.shipping_policy_card.isComplete() and not shipping_legacy_unchanged:
+                QMessageBox.warning(self, "发货规则未完成", "请完整填写发货地、现货发出时限、预售规则和默认快递。")
+                policy = shipping_config["shipping_policy"]
+                field = (self.shipping_policy_card.origin_edit if not policy["origin"] else
+                         self.shipping_policy_card.dispatch_hours_edit if not 1 <= policy["dispatch_hours"] <= 720 else
+                         self.shipping_policy_card.presale_rule_edit if not policy["presale_rule"] else
+                         self.shipping_policy_card.carrier_edit)
+                self._focus_settings_field(3, field)
+                return
+
+            start_time = self.business_hours_card.start_time_picker.getTime()
+            end_time = self.business_hours_card.end_time_picker.getTime()
+            adopt_times_requested = (self.business_hours_card.adopt_missing_times.isEnabled()
+                                     and self.business_hours_card.adopt_missing_times.isChecked())
+            business_legacy_unchanged = _legacy_section_unchanged(
+                "business_hours", ("start", "end", "enforce"), original_file_config,
+                self._settings_other_fingerprints, current_other_fingerprints)
+            if start_time == end_time and (not business_legacy_unchanged or adopt_times_requested):
+                QMessageBox.warning(self, "时间设置错误", "开始时间和结束时间不能相同！")
+                self._focus_settings_field(3, self.business_hours_card.start_time_picker)
+                return
+
+            night_start_time = self.night_mode_card.start_time_picker.getTime()
+            night_end_time = self.night_mode_card.end_time_picker.getTime()
+            night_legacy_unchanged = _legacy_section_unchanged(
+                "night_mode", ("start", "end"), original_file_config,
+                self._settings_other_fingerprints, current_other_fingerprints)
+            if night_start_time == night_end_time and not night_legacy_unchanged:
+                QMessageBox.warning(self, "夜间模式时间错误", "夜间模式开始时间和结束时间不能相同！")
+                self._focus_settings_field(1, self.night_mode_card.start_time_picker)
+                return
 
             # 未编辑的 UI 字段恢复磁盘原值，避免归一化改写模型配置。
             _preserve_unchanged_llm(llm_config, original_file_config.get("llm"),
@@ -1105,17 +1765,29 @@ class SettingUI(QFrame):
             new_config = {
                 "llm": llm_config,
                 "prompt": prompt_config,
+                "business_hours": business_config.get("businessHours", {"start": "08:00", "end": "23:00"}),
+                "night_mode": night_mode_config.get("night_mode", {"start": "23:00", "end": "08:00"}),
+                "shipping_policy": shipping_config["shipping_policy"],
             }
-            new_config.update(self.global_fallback_card.getConfig())
+            for card in (self.cross_shop_notice_card, self.auto_reply_mark_card,
+                         self.reply_time_card, self.human_coop_card,
+                         self.keyword_handoff_card, self.handoff_notify_card,
+                         self.global_fallback_card):
+                new_config.update(card.getConfig())
             _preserve_unchanged_other(
                 new_config, original_file_config, self._settings_other_fingerprints,
-                _other_widget_fingerprints(self.prompt_config_card))
+                _other_widget_fingerprints(self.prompt_config_card, self.shipping_policy_card,
+                                           self.business_hours_card, self.night_mode_card))
             _omit_unchanged_missing(
                 new_config, original_file_config, self._settings_llm_fingerprints,
                 _llm_widget_fingerprints(self.llm_config_card, self.llm_fallback_config_card))
+            adopted_times = ({("business_hours", "start"), ("business_hours", "end")}
+                             if adopt_times_requested else ())
             _omit_unchanged_missing(
                 new_config, original_file_config, self._settings_other_fingerprints,
-                _other_widget_fingerprints(self.prompt_config_card))
+                _other_widget_fingerprints(self.prompt_config_card, self.shipping_policy_card,
+                                           self.business_hours_card, self.night_mode_card),
+                forced_markers=adopted_times)
             _omit_unchanged_missing(
                 new_config, original_file_config, self._settings_parity_fingerprints,
                 _parity_widget_fingerprints(self))
@@ -1126,14 +1798,24 @@ class SettingUI(QFrame):
                     raise ValueError("配置文件已变更，请重新加载")
                 write_requested = True
                 config.update(new_config, save=True)
-                self._settings_disk_digest, _saved_file_data = _read_verified_config_file(config)
-            # 配置文件已写入并核对，刷新本次编辑基线。
+                self._settings_disk_digest, saved_file_data = _read_verified_config_file(config)
+            self.business_hours_card.set_saved_status(saved_file_data, clear_adoption=True)
+            # 配置文件已写入并核对；场景保存另有失败路径，先刷新本次基线。
             self._settings_parity_fingerprints = _parity_widget_fingerprints(self)
             self._settings_other_fingerprints = _other_widget_fingerprints(
-                self.prompt_config_card)
+                self.prompt_config_card, self.shipping_policy_card,
+                self.business_hours_card, self.night_mode_card)
             self._settings_llm_fingerprints = _llm_widget_fingerprints(
                 self.llm_config_card, self.llm_fallback_config_card)
             fallback_card.mark_fallback_saved()
+            try:
+                scene_card.savePrompts()
+            except ScenePromptSaveError as exc:
+                QMessageBox.critical(
+                    self, "场景 Prompt 保存未完成",
+                    "配置保存请求已执行；" + str(exc),
+                )
+                return
             self.logger.info("配置保存成功")
 
             InfoBar.success(
@@ -1148,6 +1830,7 @@ class SettingUI(QFrame):
             )
         except Exception as e:
             self._settings_load_ok = False
+            self.business_hours_card.set_saved_status(None)
             self.logger.error(f"保存配置失败: {e}")
             if write_requested:
                 QMessageBox.critical(
@@ -1173,10 +1856,14 @@ class SettingUI(QFrame):
                 self.loadConfig()
                 if not self._settings_load_ok:
                     return
-                self.logger.info("配置重置完成")
-                InfoBar.success(
-                    title="重置成功",
-                    content="配置已重置为配置文件中的设置",
+                scene_failed = self.scene_prompt_config_card.hasReadErrors()
+                self.logger.info("配置重置完成，场景读取失败: {}", scene_failed)
+
+                notice = InfoBar.warning if scene_failed else InfoBar.success
+                notice(
+                    title="部分场景未重置" if scene_failed else "重置成功",
+                    content=("部分场景读取失败，已保留当前输入；请检查后重试。"
+                             if scene_failed else "配置已重置为配置文件中的设置"),
                     orient=Qt.Orientation.Horizontal,
                     isClosable=True,
                     position=InfoBarPosition.TOP,
@@ -1185,5 +1872,6 @@ class SettingUI(QFrame):
                 )
             except Exception as e:
                 self._settings_load_ok = False
+                self.business_hours_card.set_saved_status(None)
                 self.logger.error(f"重置配置失败: {e}")
                 QMessageBox.critical(self, "重置失败", f"重置配置失败：{str(e)}")

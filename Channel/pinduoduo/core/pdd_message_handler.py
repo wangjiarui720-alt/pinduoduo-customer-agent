@@ -674,7 +674,25 @@ class MessageHandlerMixin:
                             self.logger.warning(
                                 f"P0_COMFORT_ERROR shop_id={shop_id} buyer_id={from_uid}: {comfort_error}"
                             )
-                        # 三模块精简：物流工单模块已删除，催派/拦截/改地址不再建单。
+                        # 物流工单意图旁路（P1）：催派/拦截/改地址落工单供人工跟进，
+                        # 只记录不发送，不改消息主链路；同单同类型 24h 去重在存储层，
+                        # 与原生链观察路径共用去重键。
+                        try:
+                            from core.logistics_tickets import (create_ticket_from_text,
+                                                                 logistics_tickets_active)
+                            if logistics_tickets_active():
+                                ticket = create_ticket_from_text(
+                                    customer_content, platform="pinduoduo",
+                                    shop_id=str(shop_id), customer_uid=from_uid)
+                                if ticket is not None:
+                                    self.logger.info(
+                                        f"P0_LOGISTICS_TICKET shop_id={shop_id} buyer_id={from_uid} "
+                                        f"type={ticket['ticket_type']} id={ticket['id']}"
+                                    )
+                        except Exception as logistics_error:
+                            self.logger.warning(
+                                f"P0_LOGISTICS_TICKET_ERROR shop_id={shop_id} buyer_id={from_uid}: {logistics_error}"
+                            )
                         # 先写入统一 Inbox，再进入现有记录和 AI 链路；重复 WebSocket 包不会重复入库。
                         try:
                             from core.message_source import WebSocketSource
@@ -726,7 +744,24 @@ class MessageHandlerMixin:
                             role="customer",
                             content=customer_content,
                         )
-                        # 三模块精简：售后 Agent 与评价恢复任务已删除。
+                        try:
+                            from core.after_sales_agent import assess_after_sales
+                            from core.review_recovery import create_review_task
+                            assessment = assess_after_sales(customer_content)
+                            if assessment:
+                                self.logger.warning(
+                                    f"售后Agent识别风险: type={assessment.problem_type}, risk={assessment.risk_level}, human={assessment.requires_human}"
+                                )
+                            task = create_review_task(
+                                shop_id=str(shop_id), customer_uid=from_uid, source="chat",
+                                text=customer_content,
+                            )
+                            if task:
+                                self.logger.warning(
+                                    f"检测到评价风险，已创建人工处理任务: task_id={task.task_id}, shop_id={shop_id}, customer={from_uid}"
+                                )
+                        except Exception as recovery_error:
+                            self.logger.warning(f"评价风险任务创建失败: {recovery_error}")
                 except Exception as chat_record_error:
                     self.logger.warning(f"自动收集买家消息失败: {chat_record_error}")
 

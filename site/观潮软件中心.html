@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="zh-CN" data-type="software" data-radius="soft">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>观潮软件中心 · 多多申诉与多多智能客服下载</title>
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
+<meta name="description" content="多多申诉与多多智能客服的官方下载：Windows 解压即用，安装包直连 pdd-appeal.com/update，含版本与 SHA256。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231668D6'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='1.8'%3E%3Cpath d='M25 16a9 9 0 1 1-9-9c4 0 7.3 3.3 7.3 7.3'/%3E%3Cpath d='M16 20.6a4.6 4.6 0 1 0-4.6-4.6'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root{
+  --ground:#F3F7FA; --surface:#FFFFFF; --tend:#E9F1F9;
+  --ink:#0F1E2A; --body:#41525F; --muted:#6D7E8B;
+  --accent:#1668D6; --accent-deep:#0E4EA6;
+  --good:#0F6B58; --warn:#96601A;
+  --r-card:14px; --r-btn:10px; --r-chip:6px;
+  --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--ground);color:var(--body);font:400 16px/1.75 var(--sans);-webkit-font-smoothing:antialiased}
+img{display:block;max-width:100%}
+a{color:inherit;text-decoration:none}
+h1,h2,h3,h6,p,ul,li{list-style:none;margin:0;padding:0}
+.wrap{width:min(1160px,100% - 40px);margin-inline:auto}
+@media (min-width:768px){.wrap{width:min(1160px,100% - 96px)}}
+.num{font-variant-numeric:tabular-nums}
+
+/* 顶栏：靠底色分层，不画线 */
+.nav{position:sticky;top:0;z-index:30;background:var(--surface)}
+.nav-in{display:flex;align-items:center;gap:8px;height:58px}
+@media (min-width:768px){.nav-in{height:68px;gap:18px}}
+.brand{display:flex;align-items:center;gap:9px;margin-right:auto}
+.brand svg{width:20px;height:20px;color:var(--accent);flex:0 0 auto}
+.brand b{font-size:16px;font-weight:600;color:var(--ink);letter-spacing:-.01em;white-space:nowrap}
+.brand span{display:none;font-size:13px;color:var(--muted);white-space:nowrap}
+@media (min-width:640px){.brand span{display:inline}}
+.nav-links{display:flex;align-items:center;gap:2px;overflow-x:auto;scrollbar-width:none}
+.nav-links::-webkit-scrollbar{display:none}
+.nav-links a{white-space:nowrap;font-size:14px;color:var(--body);padding:8px 11px;border-radius:var(--r-btn);transition:background .18s,color .18s}
+.nav-links a:hover{background:var(--tend);color:var(--ink)}
+.nav-links a[aria-current="true"]{color:var(--accent);font-weight:600}
+.nav-cta{display:none}
+@media (min-width:900px){
+  .nav-cta{display:inline-flex;font-size:13.5px;font-weight:600;color:var(--accent);background:rgba(22,104,214,.08);padding:9px 15px;border-radius:var(--r-btn);white-space:nowrap;transition:background .18s}
+  .nav-cta:hover{background:rgba(22,104,214,.14)}
+}
+
+/* 按钮：全站一对 */
+.btn{display:inline-flex;align-items:center;justify-content:center;height:50px;padding:0 22px;border-radius:var(--r-btn);border:0;font:600 16px/1 var(--sans);cursor:pointer;transition:background .18s,transform .18s,color .18s}
+.btn:active{transform:translateY(1px)}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.btn-solid{background:var(--accent);color:#fff}
+.btn-solid:hover{background:var(--accent-deep)}
+.btn-quiet{background:var(--surface);color:var(--ink)}
+.btn-quiet:hover{background:var(--tend)}
+
+/* 版块：一屏一节 */
+.sec{padding:56px 0}
+@media (min-width:900px){.sec{padding:84px 0}}
+.hero{padding-top:44px;padding-bottom:52px;background:radial-gradient(115% 88% at 82% 0%,#E6F0FB 0%,rgba(243,247,250,0) 58%)}
+@media (min-width:900px){.hero{padding-top:52px;padding-bottom:68px;min-height:calc(100svh - 68px);display:flex;align-items:center}}
+.hero-grid{display:grid;grid-template-columns:1fr;gap:34px;align-items:center}
+@media (min-width:980px){.hero-grid{grid-template-columns:1fr 1.02fr;gap:52px}}
+.hero h1{font-size:clamp(34px,6.4vw,68px);line-height:1.06;letter-spacing:-.035em;font-weight:640;color:var(--ink)}
+.lead{margin-top:20px;font-size:17px;line-height:1.68;color:var(--body);max-width:24em}
+@media (min-width:768px){.lead{font-size:18px}}
+.fact{margin-top:22px;font-size:14.5px;color:var(--muted)}
+.fact b{color:var(--ink);font-weight:600}
+.hero-acts{display:flex;flex-wrap:wrap;gap:12px;margin-top:26px}
+@media (max-width:520px){.hero-acts .btn{flex:1 1 100%}}
+
+/* 真实产品界面：自己的 UI，活代码 */
+.frame{background:var(--surface);border-radius:var(--r-card);padding:14px;transition:transform .2s}
+.frame:hover{transform:translateY(-2px)}
+.app{background:var(--ground);border-radius:9px;overflow:hidden}
+.app-top{display:flex;align-items:center;gap:8px;padding:11px 14px;background:var(--surface)}
+.dot-mark{width:16px;height:16px;border-radius:50%;background:var(--accent);flex:0 0 auto}
+.app-title{font-size:12.5px;font-weight:600;color:var(--ink)}
+.app-sub{font-size:11.5px;color:var(--muted);margin-left:auto}
+.app-head{display:flex;padding:0 14px 10px;gap:14px;background:var(--surface);font-size:12px;color:var(--muted)}
+.app-head span{white-space:nowrap}
+.app-head .on{color:var(--ink);font-weight:600}
+.app-head .on::after{content:"";display:block;height:2px;background:var(--accent);border-radius:2px;margin-top:6px}
+.row{display:grid;grid-template-columns:1.35fr 1fr .9fr auto;gap:8px;align-items:center;padding:11px 14px;font-size:12px;color:var(--body)}
+.row + .row{border-top:1px solid rgba(15,30,42,.05)}
+.row .id{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.row .t{color:var(--muted)}
+.pill{display:inline-flex;align-items:center;font-size:12.5px;font-weight:600;padding:4px 9px;border-radius:var(--r-chip);white-space:nowrap}
+.pill.g{background:rgba(15,107,88,.1);color:var(--good)}
+.pill.w{background:rgba(150,96,26,.1);color:var(--warn)}
+.pill.a{background:rgba(22,104,214,.1);color:var(--accent)}
+.app-foot{display:grid;grid-template-columns:repeat(2,1fr);background:var(--surface)}
+.app-foot div{padding:12px 14px}
+.app-foot b{display:block;font-size:18px;font-weight:640;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.2}
+.app-foot span{display:block;font-size:11.5px;color:var(--muted);margin-top:2px}
+
+/* 章节标题 */
+.sec-head{max-width:34em}
+.sec-head h2{font-size:clamp(26px,3.6vw,40px);line-height:1.18;letter-spacing:-.028em;font-weight:640;color:var(--ink)}
+.sec-head p{margin-top:14px;font-size:16px;line-height:1.7;color:var(--body);max-width:30em}
+@media (min-width:768px){.sec-head p{font-size:17px}}
+
+/* 卡片：一种卡 */
+.card{background:var(--surface);border-radius:var(--r-card);padding:26px;transition:transform .2s}
+@media (min-width:768px){.card{padding:34px}}
+.card:hover{transform:translateY(-2px)}
+.two{display:grid;grid-template-columns:1fr;gap:20px;margin-top:34px}
+@media (min-width:900px){.two{grid-template-columns:1fr 1fr;gap:24px}}
+.card h3{font-size:21px;line-height:1.35;font-weight:640;color:var(--ink);letter-spacing:-.015em}
+.card h3 small{display:block;font-size:13px;font-weight:400;color:var(--muted);margin-top:6px;letter-spacing:0}
+.card p{margin-top:12px;font-size:14.5px;line-height:1.7;color:var(--body);max-width:26em}
+.links{margin-top:22px;display:flex;gap:20px;flex-wrap:wrap}
+.u{font-size:14px;font-weight:600;color:var(--accent);background-image:linear-gradient(var(--accent),var(--accent));background-repeat:no-repeat;background-position:0 100%;background-size:0 1.5px;transition:background-size .22s}
+.u:hover{background-size:100% 1.5px}
+
+/* 卡片内小图：证据链 */
+.chain{margin-top:22px;background:var(--ground);border-radius:10px;padding:16px 14px}
+.chain-lab{font-size:12px;color:var(--muted)}
+.chain-row{display:flex;align-items:center;gap:8px;margin-top:12px}
+.node{flex:1;background:var(--surface);border-radius:8px;padding:10px 6px;text-align:center;font-size:12px;font-weight:600;color:var(--ink)}
+.node span{display:block;font-size:11px;font-weight:400;color:var(--muted);margin-top:3px}
+.line{flex:0 0 12px;height:2px;background:var(--accent);border-radius:2px;opacity:.35}
+.chain-note{margin-top:12px;font-size:12.5px;color:var(--muted)}
+.shot{border-radius:10px;overflow:hidden;margin-top:20px;transition:transform .3s}
+.card:hover .shot{transform:scale(1.01)}
+
+/* 下载 */
+.deck{display:grid;grid-template-columns:1fr;gap:26px;margin-top:32px;align-items:start}
+@media (min-width:960px){.deck{grid-template-columns:1.15fr .85fr;gap:44px}}
+.rel{background:var(--surface);border-radius:var(--r-card);padding:28px;transition:transform .2s}
+@media (min-width:768px){.rel{padding:32px}}
+.rel:hover{transform:translateY(-2px)}
+.rel-top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.rel-top b{font-size:30px;font-weight:640;color:var(--ink);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.rel-top span{font-size:13.5px;color:var(--muted)}
+.rel-meta{display:flex;gap:22px;flex-wrap:wrap;margin-top:14px;font-size:13.5px;color:var(--muted)}
+.rel-meta b{display:block;font-size:14px;color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums;margin-top:3px}
+.rel .btn{width:100%;margin-top:22px}
+.sha{margin-top:18px;background:var(--ground);border-radius:9px;padding:13px}
+.sha k{display:block;font-size:11.5px;color:var(--muted);margin-bottom:5px}
+.sha-row{display:flex;align-items:flex-start;gap:10px}
+.sha code{flex:1;min-width:0;font:500 12px/1.6 "Cascadia Mono",Consolas,monospace;color:var(--ink);overflow-wrap:anywhere;user-select:all}
+.sha button{flex:0 0 auto;height:28px;padding:0 10px;border:0;border-radius:6px;background:var(--surface);color:var(--accent);font:600 12px/1 var(--sans);cursor:pointer}
+.sha button:hover{background:var(--tend)}
+
+.tbl{width:100%;border-collapse:collapse;font-size:14px;margin-top:18px}
+.tbl th{text-align:left;font-size:12.5px;font-weight:600;color:var(--muted);padding:0 12px 9px}
+.tbl td{padding:12px}
+.tbl tbody tr:nth-child(odd) td{background:rgba(255,255,255,.72)}
+.tbl td:first-child{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.tbl a{color:var(--accent);font-weight:600}
+.tbl a:hover{text-decoration:underline;text-underline-offset:3px}
+
+/* FAQ */
+.faq-w{display:grid;grid-template-columns:1fr;gap:26px}
+@media (min-width:900px){.faq-w{grid-template-columns:.72fr 1.28fr;gap:56px;align-items:start}}
+.faq details{padding:18px 0;border-bottom:1px solid rgba(15,30,42,.06)}
+.faq details:first-of-type{border-top:1px solid rgba(15,30,42,.06)}
+.faq summary{list-style:none;cursor:pointer;display:flex;justify-content:space-between;gap:18px;align-items:center;font-size:16px;font-weight:600;color:var(--ink);transition:color .18s}
+.faq summary:hover{color:var(--accent)}
+.faq summary::-webkit-details-marker{display:none}
+.pm{flex:0 0 auto;position:relative;width:18px;height:18px}
+.pm::before,.pm::after{content:"";position:absolute;left:50%;top:50%;background:var(--muted);transform:translate(-50%,-50%)}
+.pm::before{width:11px;height:1.5px}
+.pm::after{width:1.5px;height:11px;transition:transform .2s}
+.faq details[open] .pm::after{transform:translate(-50%,-50%) rotate(90deg)}
+.faq details p{padding-top:12px;font-size:14.5px;line-height:1.75;color:var(--body);max-width:40em}
+
+/* 页脚 */
+.foot{background:var(--surface);padding:52px 0 34px}
+.foot-top{display:grid;grid-template-columns:1fr;gap:28px}
+@media (min-width:760px){.foot-top{grid-template-columns:1.6fr 1fr 1fr;gap:40px}}
+.foot .brand{margin:0 0 12px}
+.foot p{font-size:13.5px;line-height:1.75;color:var(--muted);max-width:24em}
+.foot h6{margin:0 0 10px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.foot ul{display:grid;gap:9px}
+.foot ul a{font-size:13.5px;color:var(--body)}
+.foot ul a:hover{color:var(--accent)}
+.foot-base{margin-top:34px;font-size:12.5px;color:var(--muted)}
+
+.view{display:none}
+.view.on{display:block}
+.toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,12px);background:var(--ink);color:#fff;font-size:14px;padding:12px 18px;border-radius:var(--r-btn);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:calc(100% - 32px);z-index:50}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01ms !important;animation-duration:.01ms !important}}
+</style>
+</head>
+<body>
+
+<div class="nav">
+  <div class="nav-in wrap">
+    <a class="brand" href="#home" data-view="home">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 12a8 8 0 1 1-8-8c3.6 0 6.5 2.9 6.5 6.5"/><path d="M12 16.5a4.5 4.5 0 1 0-4.5-4.5"/></svg>
+      <b>观潮</b><span>软件中心</span>
+    </a>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="#home" data-view="home">首页</a>
+      <a href="#appeal" data-view="appeal">多多申诉</a>
+      <a href="#workbench" data-view="workbench">智能客服</a>
+      <a href="#download" data-view="download">下载</a>
+    </nav>
+    <a class="nav-cta" href="https://pdd-appeal.com/admin" target="_blank" rel="noopener">会员登录</a>
+  </div>
+</div>
+
+<main>
+
+<!-- ===== 视图：首页 ===== -->
+<div class="view on" id="view-home">
+
+  <section class="sec hero">
+    <div class="wrap hero-grid">
+      <div>
+        <h1>该申诉的单子，<br>按时递上去。</h1>
+        <p class="lead">多多申诉与多多智能客服的官方下载。装在一台常开的 Windows 机器上，解压即用。</p>
+        <p class="fact">当前版本 <b class="num" data-bind="version">v1.0.35</b>　·　<b class="num" data-bind="size">145.8 MB</b>　·　<b class="num">9</b> 个历史版本可回退</p>
+        <div class="hero-acts">
+          <a class="btn btn-solid" id="hero-download" href="#">下载 v1.0.35</a>
+          <a class="btn btn-quiet" href="#download" data-view="download">全部版本</a>
+        </div>
+      </div>
+
+      <div class="frame">
+        <div class="app">
+          <div class="app-top">
+            <span class="dot-mark"></span>
+            <span class="app-title">多多申诉 · 待处理队列</span>
+            <span class="app-sub num">14 单</span>
+          </div>
+          <div class="app-head"><span class="on">待提交</span><span>已提交</span><span>已结果</span></div>
+          <div class="row"><span class="id num">订单 2511…8804</span><span class="t">运费</span><span class="t num">2 小时</span><span class="pill w">临近</span></div>
+          <div class="row"><span class="id num">订单 2511…3371</span><span class="t">货款</span><span class="t num">9 小时</span><span class="pill a">待提交</span></div>
+          <div class="row"><span class="id num">订单 2510…9026</span><span class="t">负向体验</span><span class="t num">21 小时</span><span class="pill a">待提交</span></div>
+          <div class="row"><span class="id num">订单 2510…4415</span><span class="t">运费</span><span class="t num">已受理</span><span class="pill g">已提交</span></div>
+          <div class="app-foot">
+            <div><b class="num">352</b><span>今日处理</span></div>
+            <div><b class="num">96.4%</b><span>按时提交率</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2>两个工具，一套账号</h2>
+        <p>一个管申诉，一个管会话。会员额度与店铺绑定共用，装在能一直开着的机器上。</p>
+      </div>
+      <div class="two">
+        <article class="card">
+          <h3>多多申诉<small>售后与负向体验申诉</small></h3>
+          <p>按状态机走完每一步，凭证只传必要的那几张，临近截止自动排到队首。</p>
+          <div class="chain">
+            <div class="chain-lab">证据链</div>
+            <div class="chain-row">
+              <span class="node">订单<span>订单号</span></span>
+              <i class="line"></i>
+              <span class="node">物流<span>运单号</span></span>
+              <i class="line"></i>
+              <span class="node">中性截图<span>查询页</span></span>
+            </div>
+            <div class="chain-note">聊天记录与商品规格截图不进入证据链</div>
+          </div>
+          <div class="links"><a class="u" href="#appeal" data-view="appeal">流程与版本</a><a class="u" data-dl="appeal" href="#">下载 v1.0.35</a></div>
+        </article>
+
+        <article class="card">
+          <h3>多多智能客服<small>观潮工作台 · 待发布</small></h3>
+          <p>多店会话聚在一处，AI 起草、人工确认，发送前标出可能踩线的表述。</p>
+          <div class="shot"><img src="assets/workbench-strip.jpg" alt="观潮工作台标题栏：今日会话 352、待回复 28、已回复 318、满意度 96.5%"></div>
+          <div class="links"><a class="u" href="#workbench" data-view="workbench">上线状态</a><a class="u" href="https://pdd-appeal.com/admin" target="_blank" rel="noopener">会员登录</a></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="wrap">
+      <div class="deck">
+        <div>
+          <div class="sec-head">
+            <h2>下载</h2>
+            <p>安装包由 pdd-appeal.com/update 直接提供，自动更新读的是同一份元数据。没有网盘，没有提取码。</p>
+          </div>
+          <table class="tbl">
+            <colgroup><col style="width:34%"><col style="width:34%"><col style="width:32%"></colgroup>
+            <thead><tr><th>版本</th><th>构建号</th><th>安装包</th></tr></thead>
+            <tbody id="history-body">
+              <tr><td>v1.0.35</td><td>2026110601</td><td><a data-dl="appeal" href="#">下载</a></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="rel">
+          <div class="rel-top"><b data-bind="version">v1.0.35</b><span>最新发布</span></div>
+          <div class="rel-meta">
+            <div>体积<b data-bind="size">145.8 MB</b></div>
+            <div>发布日期<b data-bind="date">2026-11-06</b></div>
+            <div>构建号<b data-bind="build">2026110601</b></div>
+          </div>
+          <a class="btn btn-solid" data-dl="appeal" href="#">下载 v1.0.35</a>
+          <div class="sha">
+            <k>SHA256</k>
+            <div class="sha-row">
+              <code id="sha-1" data-bind="sha">1f9259061c16419795492aed31a0583b44a3b2daa22b4240c971e4ae07b3f137</code>
+              <button type="button" data-copy="sha-1">复制</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="wrap faq-w">
+      <div class="sec-head">
+        <h2>装之前</h2>
+        <p>要不要管理员、断网能不能用、更新怎么来——这三件事先看清楚。</p>
+      </div>
+      <div class="faq">
+        <details open>
+          <summary>要安装程序吗，要不要管理员权限<span class="pm"></span></summary>
+          <p>是 zip 压缩包，解压即用。没有安装向导，不写注册表，也不需要管理员。换机器时整个目录拷走就能继续跑。</p>
+        </details>
+        <details>
+          <summary>必须联网吗<span class="pm"></span></summary>
+          <p>必须。会员登录、额度、店铺绑定都走 pdd-appeal.com；断网时提交不会执行，界面停在队列页。</p>
+        </details>
+        <details>
+          <summary>怎么更新<span class="pm"></span></summary>
+          <p>启动时读服务器上的 version.json，发现新版本会提示并自动替换。可选更新能跳过，强制更新必须升上来。</p>
+        </details>
+        <details>
+          <summary>启动提示「文件已被修改」<span class="pm"></span></summary>
+          <p>客户端会校验自身完整性，被安全软件改过或残留半截更新包都会拦下。重新解压一份干净包，或把目录加进白名单。</p>
+        </details>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ===== 视图：多多申诉 ===== -->
+<div class="view" id="view-appeal">
+  <section class="sec hero">
+    <div class="wrap hero-grid">
+      <div>
+        <h1>多多申诉<br>把理由落在规则里。</h1>
+        <p class="lead">平台只认规则内的理由和凭证。工具把「按哪种口径申诉、要哪几张凭证、什么时候必须提交」固定下来，你只管确认。</p>
+        <div class="hero-acts">
+          <a class="btn btn-solid" data-dl="appeal" href="#">下载 v1.0.35</a>
+          <a class="btn btn-quiet" href="#download" data-view="download">版本记录</a>
+        </div>
+      </div>
+      <div class="frame">
+        <div class="app">
+          <div class="app-top"><span class="dot-mark"></span><span class="app-title">申诉详情 · 订单 2511…8804</span><span class="app-sub">运费</span></div>
+          <div class="row"><span class="id">第 1 步</span><span class="t">判定口径</span><span class="t">运费申诉</span><span class="pill g">完成</span></div>
+          <div class="row"><span class="id">第 2 步</span><span class="t">组织凭证</span><span class="t">订单 + 物流</span><span class="pill g">完成</span></div>
+          <div class="row"><span class="id">第 3 步</span><span class="t">提交</span><span class="t">固定模板</span><span class="pill g">完成</span></div>
+          <div class="row"><span class="id">第 4 步</span><span class="t">跟踪结果</span><span class="t">已受理</span><span class="pill a">进行中</span></div>
+          <div class="app-foot"><div><b class="num">0</b><span>放弃的单</span></div><div><b class="num">72h</b><span>本地留档</span></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="wrap">
+      <div class="sec-head"><h2>四步走完一单</h2><p>每一步都有固定出口，不靠临场判断。</p></div>
+      <div class="two">
+        <article class="card"><h3>判定与组织</h3><p>按售后类型自动匹配说明模板；凭证只要订单、物流与中性查询页截图，其他一律不上传。</p></article>
+        <article class="card"><h3>提交与留档</h3><p>受理、驳回、赔付都记录在本地可回溯；无论结果如何，不会自动放弃后续申诉机会。</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="wrap deck">
+      <div>
+        <div class="sec-head"><h2>v1.0.35 收紧了口径</h2><p>证据链只留必要凭证；流程、状态机与上传机制不变。本次为可选更新。</p></div>
+      </div>
+      <div class="rel">
+        <div class="rel-top"><b data-bind="version">v1.0.35</b><span>已发布</span></div>
+        <div class="rel-meta"><div>体积<b data-bind="size">145.8 MB</b></div><div>发布<b data-bind="date">2026-11-06</b></div><div>构建<b data-bind="build">2026110601</b></div></div>
+        <a class="btn btn-solid" data-dl="appeal" href="#">下载 v1.0.35</a>
+        <div class="sha"><k>SHA256</k><div class="sha-row"><code id="sha-2" data-bind="sha">1f9259061c16419795492aed31a0583b44a3b2daa22b4240c971e4ae07b3f137</code><button type="button" data-copy="sha-2">复制</button></div></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ===== 视图：智能客服 ===== -->
+<div class="view" id="view-workbench">
+  <section class="sec hero">
+    <div class="wrap hero-grid">
+      <div>
+        <h1>涌进来的会话，<br>接得住。</h1>
+        <p class="lead">多店会话聚到一个窗口，AI 起草、你点头才发出。客服策略、补偿与评价恢复共用同一套账号与额度。</p>
+        <p class="fact">状态：<b>待发布</b>　·　会员入口已开放</p>
+        <div class="hero-acts">
+          <a class="btn btn-solid" href="https://pdd-appeal.com/admin" target="_blank" rel="noopener">进入会员登录</a>
+          <a class="btn btn-quiet" href="#download" data-view="download">看下载</a>
+        </div>
+      </div>
+      <div class="frame">
+        <div class="shot"><img src="assets/workbench-strip.jpg" alt="观潮工作台标题栏：今日会话 352、待回复 28、已回复 318、满意度 96.5%"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="wrap">
+      <div class="sec-head"><h2>三块能力</h2><p>会话、起草、策略各自独立配置，改动只影响对应入口。</p></div>
+      <div class="two">
+        <article class="card"><h3>会话</h3><p>多店多平台按状态归档：待回复、已回复、需人工。标题栏实时显示今日会话量与满意度。</p></article>
+        <article class="card"><h3>起草</h3><p>按知识库、话术与商品信息出草稿，保留原有模型调用方式；发送前逐条可改。</p></article>
+        <article class="card"><h3>策略与恢复</h3><p>自动回复、关键词、补偿口径、评价恢复任务各自独立，不动历史会话。</p></article>
+        <article class="card"><h3>上线状态</h3><p>安装包还在打包，完成后会出现在下载页。账号、额度与店铺绑定现在就能用。</p></article>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ===== 视图：下载 ===== -->
+<div class="view" id="view-download">
+  <section class="sec hero">
+    <div class="wrap hero-grid">
+      <div>
+        <h1>下载<br>直连，不转存。</h1>
+        <p class="lead">所有安装包由 pdd-appeal.com/update 直接提供，自动更新读的也是这里的元数据。要回退到出问题之前那版，从下面挑。</p>
+        <div class="hero-acts">
+          <a class="btn btn-solid" data-dl="appeal" href="#">下载 v1.0.35</a>
+          <a class="btn btn-quiet" href="https://pdd-appeal.com/update/version.json" target="_blank" rel="noopener">更新元数据</a>
+        </div>
+      </div>
+      <div class="rel">
+        <div class="rel-top"><b data-bind="version">v1.0.35</b><span>最新</span></div>
+        <div class="rel-meta"><div>体积<b data-bind="size">145.8 MB</b></div><div>发布<b data-bind="date">2026-11-06</b></div><div>构建<b data-bind="build">2026110601</b></div></div>
+        <div class="sha"><k>SHA256</k><div class="sha-row"><code id="sha-3" data-bind="sha">1f9259061c16419795492aed31a0583b44a3b2daa22b4240c971e4ae07b3f137</code><button type="button" data-copy="sha-3">复制</button></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="wrap">
+      <div class="sec-head"><h2>全部版本</h2><p>服务器上真实存在的包，可按构建号回退。</p></div>
+      <table class="tbl">
+        <colgroup><col style="width:34%"><col style="width:34%"><col style="width:32%"></colgroup>
+        <thead><tr><th>版本</th><th>构建号</th><th>安装包</th></tr></thead>
+        <tbody id="history-body-2">
+          <tr><td>v1.0.35</td><td>2026110601</td><td><a data-dl="appeal" href="#">下载</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="wrap">
+      <div class="sec-head"><h2>再加一个产品</h2><p>放包、写元数据、复制一张卡。样式全部来自 DESIGN.md，不新增 CSS。</p></div>
+      <div class="two">
+        <article class="card"><h3>放包写元数据</h3><p>zip 传到 update 目录，同时更新 version.json 的 version、url、sha256、size 与 changelog。</p></article>
+        <article class="card"><h3>加一条数据</h3><p>脚本里的 RELEASES 增加一条记录，下载按钮与校验值随之指向新包。</p></article>
+        <article class="card"><h3>复制一张卡</h3><p>改名称、一句话与视觉；需要独立介绍页就复制一个视图并注册 hash。</p></article>
+        <article class="card"><h3>状态徽标</h3><p>已发布、待发布、内测三种状态取自同一组色，不新增颜色。</p></article>
+      </div>
+    </div>
+  </section>
+</div>
+
+</main>
+
+<div class="foot">
+  <div class="wrap">
+    <div class="foot-top">
+      <div>
+        <div class="brand">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M20 12a8 8 0 1 1-8-8c3.6 0 6.5 2.9 6.5 6.5"/><path d="M12 16.5a4.5 4.5 0 1 0-4.5-4.5"/></svg>
+          <b>观潮</b><span>软件中心</span>
+        </div>
+        <p>一款负责把该申诉的单子递上去，一款负责把涌进来的会话接住。装在能一直开着的机器上。</p>
+      </div>
+      <div>
+        <h6>下载</h6>
+        <ul>
+          <li><a data-dl="appeal" href="#">多多申诉 v1.0.35</a></li>
+          <li><a href="#workbench" data-view="workbench">多多智能客服（待发布）</a></li>
+          <li><a href="https://pdd-appeal.com/update/version.json" target="_blank" rel="noopener">更新元数据</a></li>
+        </ul>
+      </div>
+      <div>
+        <h6>入口</h6>
+        <ul>
+          <li><a href="https://pdd-appeal.com/admin" target="_blank" rel="noopener">会员登录</a></li>
+          <li><a href="#download" data-view="download">版本记录</a></li>
+          <li><a href="#home" data-view="home">安装与校验</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="foot-base">观潮 · 软件中心　安装包直连 pdd-appeal.com/update　不收集个人信息　2026</div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+  var BASE = "https://pdd-appeal.com/update/";
+
+  var RELEASES = {
+    appeal: {
+      version: "1.0.35", build: "2026110601", bytes: 152897233,
+      sha256: "1f9259061c16419795492aed31a0583b44a3b2daa22b4240c971e4ae07b3f137",
+      date: "2026-11-06", file: "pdd-appeal-assistant-v1.0.35-build2026110601.zip"
+    }
+  };
+
+  var HISTORY = [
+    { v: "1.0.35", b: "2026110601", latest: true },
+    { v: "1.0.32", b: "2026110502" },
+    { v: "1.0.31", b: "2026110501" },
+    { v: "1.0.30", b: "2026110402" },
+    { v: "1.0.29", b: "2026110401" },
+    { v: "1.0.28", b: "2026110303" },
+    { v: "1.0.27", b: "2026110302" },
+    { v: "1.0.9", b: "2026102301" },
+    { v: "1.0.8", b: "2026102201" }
+  ];
+
+  var VIEWS = { home: "view-home", appeal: "view-appeal", workbench: "view-workbench", download: "view-download" };
+
+  var toastEl = document.getElementById("toast");
+  var toastTimer = null;
+  function toast(t) {
+    if (!toastEl) return;
+    toastEl.textContent = t;
+    toastEl.classList.add("on");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove("on"); }, 2200);
+  }
+
+  function sizeText(b) { return (b / 1048576).toFixed(1) + " MB"; }
+  function pkgUrl(v, b) { return BASE + "pdd-appeal-assistant-v" + v + "-build" + b + ".zip"; }
+
+  function render() {
+    var r = RELEASES.appeal;
+    document.querySelectorAll('[data-bind="version"]').forEach(function (el) { el.textContent = "v" + r.version; });
+    document.querySelectorAll('[data-bind="build"]').forEach(function (el) { el.textContent = r.build; });
+    document.querySelectorAll('[data-bind="size"]').forEach(function (el) { el.textContent = sizeText(r.bytes); });
+    document.querySelectorAll('[data-bind="date"]').forEach(function (el) { el.textContent = r.date; });
+    document.querySelectorAll('[data-bind="sha"]').forEach(function (el) { el.textContent = r.sha256; });
+
+    document.querySelectorAll('[data-dl="appeal"]').forEach(function (a) {
+      a.href = BASE + r.file;
+      a.setAttribute("download", "");
+    });
+
+    var hero = document.getElementById("hero-download");
+    if (hero) { hero.href = BASE + r.file; hero.textContent = "下载 v" + r.version; }
+
+    var rows = HISTORY.map(function (h) {
+      var mark = h.latest ? "（最新）" : "";
+      return '<tr><td>v' + h.v + mark + '</td><td>' + h.b +
+        '</td><td><a href="' + pkgUrl(h.v, h.b) + '" download>下载</a></td></tr>';
+    }).join("");
+    ["history-body", "history-body-2"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.innerHTML = rows;
+    });
+  }
+
+  function activate(name) {
+    Object.keys(VIEWS).forEach(function (k) {
+      var el = document.getElementById(VIEWS[k]);
+      if (el) el.classList.toggle("on", k === name);
+    });
+    document.querySelectorAll(".nav-links a").forEach(function (a) {
+      if (a.getAttribute("data-view") === name) a.setAttribute("aria-current", "true");
+      else a.removeAttribute("aria-current");
+    });
+  }
+
+  function go() {
+    var raw = (location.hash || "").replace(/^#/, "");
+    activate(VIEWS[raw] ? raw : "home");
+    window.scrollTo(0, 0);
+  }
+
+  window.addEventListener("hashchange", go);
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.left = "-9999px";
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); resolve(); } catch (e) { reject(e); }
+      document.body.removeChild(ta);
+    });
+  }
+
+  document.addEventListener("click", function (ev) {
+    var cb = ev.target.closest("[data-copy]");
+    if (cb) {
+      var src = document.getElementById(cb.getAttribute("data-copy"));
+      if (!src) return;
+      copyText(src.textContent.trim()).then(function () { toast("已复制校验值"); })
+        .catch(function () { toast("复制失败，手动选中这串字符即可"); });
+      return;
+    }
+    var dl = ev.target.closest("[data-dl]");
+    if (dl && dl.getAttribute("data-dl") === "appeal") toast("已开始下载 v" + RELEASES.appeal.version);
+  });
+
+  render();
+  go();
+})();
+</script>
+</body>
+</html>

@@ -44,14 +44,13 @@ class SharedShopSidebarTests(unittest.TestCase):
         browser = native.pages.currentWidget()
         shop_list = native.shop_list
         stored = self.registry.path.read_bytes()
-        for target in (self.window.reception_shop_manager_view, self.window.chat_learning_view,
+        for target in (self.window.reception_shop_manager_view, self.window.reception_strategy_editor_view,
                        self.window.reception_shop_settings_view, self.window.knowledge_view):
             self.window.switchTo(target)
             QTest.qWait(600)
             self.assertTrue(shop_list.isVisible())
             return_button = (self.window.titleBar.shortcut_buttons["chat"]
-                             if target in (self.window.knowledge_view, self.window.chat_learning_view)
-                             else self.window.return_to_chat_button)
+                             if target is self.window.knowledge_view else self.window.return_to_chat_button)
             self.assertTrue(return_button.isVisible())
             self.assertIs(native.shop_list, shop_list)
             self.assertEqual(native.current_session_id, self.a["session_id"])

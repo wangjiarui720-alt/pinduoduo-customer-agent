@@ -388,6 +388,12 @@ def _native_jev_gate():
     return JevGate(client=JevClient(enabled=True))
 
 
+def _native_compensation():
+    """Lazily build the reception compensation decision engine."""
+    from core.reception_compensation import ReceptionCompensationEngine
+    return ReceptionCompensationEngine()
+
+
 # JEV 在这里只做"怎么回"的建议来源，不参与放行判定。
 # 只有买家这句话本身涉及风险或需要额外判断时才值得多付一次判断：
 # 常规售前（尺码、款式、材质）由知识库直接回答，不需要额外建议。
@@ -495,7 +501,7 @@ class ReceptionReplyEngine:
     def __init__(self, *, client_factory=None, config_loader=None, gate_factory=None,
                  knowledge_loader=None, instruction_loader=None, strategy_resolver=None,
                  scope_checker=None, shop_settings_loader=None, image_resolver=None,
-                 risk_checker=None):
+                 risk_checker=None, compensation_engine=None):
         self.client_factory = client_factory or _make_client
         self.config_loader = config_loader or _load_config
         self.gate_factory = gate_factory or _native_jev_gate
@@ -509,6 +515,10 @@ class ReceptionReplyEngine:
         self.shop_settings_loader = shop_settings_loader or _native_shop_settings
         self.image_resolver = image_resolver
         self.risk_checker = risk_checker if risk_checker is not None else _configured_risk_handoff
+        # 赔付决策引擎：负面场景"先软后赔"的额度判断与承诺记账（记账由
+        # core 在发送确认后调用，引擎这里只产出决策与文案提示）。
+        self.compensation_engine = (compensation_engine if compensation_engine is not None
+                                    else _native_compensation())
 
     @staticmethod
     def _job_flag(job, name):
@@ -729,7 +739,21 @@ class ReceptionReplyEngine:
                 jev_advice = build_jev_advice(early, query_text)
             except Exception:
                 jev_advice = ""
-        # 三模块精简：赔付决策模块已删除，不再向人设注入赔付策略提示。
+        # 赔付决策：负面场景"先软后赔"。决策无副作用（轮次看会话历史，
+        # 不落盘）；承诺记账由 core 在发送确认后完成，取消的发送不花额度。
+        comp_decision = {"tier": "none", "cap_cents": 0}
+        comp_prompt = ""
+        if not raw_candidate:
+            try:
+                if self.compensation_engine is not None:
+                    from core.reception_compensation import build_compensation_prompt
+                    comp_decision = self.compensation_engine.decide(
+                        platform=platform, shop_id=shop_id, session_id=session_id,
+                        source_text=query_text, history=safe_history, verdict=early,
+                        order_amount_cents=0)
+                    comp_prompt = build_compensation_prompt(comp_decision)
+            except Exception:
+                comp_decision, comp_prompt = {"tier": "none", "cap_cents": 0}, ""
         if not direct_reply.strip():
             try:
                 configured = str(self.instruction_loader() or "")[:MAX_CONTEXT_CHARS]
@@ -768,6 +792,8 @@ class ReceptionReplyEngine:
                 system += "\n" + build_reply_style_guidance(query_text, safe_history)
                 if jev_advice:
                     system += "\n" + jev_advice
+                if comp_prompt:
+                    system += "\n" + comp_prompt
                 if goods_locked:
                     # The goods card is already in this conversation. Asking the
                     # buyer to name or re-send the product is a visible defect.
@@ -819,8 +845,27 @@ class ReceptionReplyEngine:
             raw_candidate = prefix + raw_candidate
         if not text or len(text) > MAX_CANDIDATE_CHARS:
             return _result(reason="empty_candidate" if not text else "invalid_context")
-        # 三模块精简：赔付承诺提取随模块删除，结果不再携带赔付载荷。
+        # 承诺金额提取：模型在授权额度内写明赔付金额才生成 note；超出授权
+        # 额度的金额会被压回额度内。确认轮直接用决策里的金额。真正记账
+        # （或标记确认）由 core 在发送确认后完成。
         comp_payload, comp_note = None, ""
+        try:
+            from core.reception_compensation import extract_promised_amount
+            if comp_decision.get("tier") == "compensation":
+                amount_cents = extract_promised_amount(text, int(comp_decision.get("cap_cents") or 0))
+                if amount_cents > 0:
+                    comp_payload = {"tier": "compensation",
+                                    "cap_cents": int(comp_decision.get("cap_cents") or 0),
+                                    "amount_cents": amount_cents}
+                    comp_note = f"已承诺赔付 {amount_cents / 100:g} 元，待买家确认后执行打款"
+            elif comp_decision.get("tier") == "confirm":
+                amount_cents = int(comp_decision.get("amount_cents") or 0)
+                if amount_cents > 0:
+                    comp_payload = {"tier": "confirm", "amount_cents": amount_cents}
+                    comp_note = (f"买家已确认赔付 {amount_cents / 100:g} 元方案，"
+                                 "可执行平台小额打款")
+        except Exception:
+            comp_payload, comp_note = None, ""
         # JEV 是"建议怎么回"的可选通道，不是发送门禁：连不上/异常不阻断自动发送。
         # 发送放行只由下方硬门禁决定：身份核验、知识加载、未核实平台动作声明、回复范围。
         # 生成前已经评过同一条消息的，直接复用做诊断；否则（常规售前）补一次，

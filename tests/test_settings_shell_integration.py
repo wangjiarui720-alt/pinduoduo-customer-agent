@@ -38,7 +38,7 @@ class SettingsShellIntegrationTests(unittest.TestCase):
         for current in self.patches:
             current.start()
         self.fixture = shell_fixture.MainNavigationTests(
-            methodName="test_removed_module_pages_no_longer_exist")
+            methodName="test_native_default_and_supported_business_pages_remain_reachable")
         self.fixture.setUp()
         self.window = self.fixture.window
         self.window.switchTo(self.window.settingInterface)
@@ -104,8 +104,8 @@ class SettingsShellIntegrationTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(w.open_tool("model_settings"))
         self.app.processEvents()
-        self.assertEqual(page._settings_nav_group.checkedId(), 2)  # AI设置（模型配置卡所在组）
-        self.assertTrue(w._settings_shell_buttons[2].isChecked())  # AI设置
+        self.assertEqual(page._settings_nav_group.checkedId(), 4)  # AI设置（模型配置卡所在组）
+        self.assertTrue(w._settings_shell_buttons[4].isChecked())  # AI设置
         self.assertTrue(page._settings_scroll.viewport().rect().intersects(
             page.llm_config_card.rect().translated(
                 page.llm_config_card.mapTo(page._settings_scroll.viewport(),
@@ -136,7 +136,7 @@ class SettingsShellIntegrationTests(unittest.TestCase):
         self.assertTrue(w.open_tool("model_settings"))
         self.app.processEvents()
         self.assertTrue(w._settings_shell_navigation.isVisible())
-        self.assertEqual(page._settings_nav_group.checkedId(), 2)  # AI设置
+        self.assertEqual(page._settings_nav_group.checkedId(), 4)  # AI设置
         self.assertEqual(page.llm_config_card.model_name_edit.text(), "未保存的模型")
 
     def test_newer_navigation_keeps_override_and_scroll_on_stale_reentry(self):

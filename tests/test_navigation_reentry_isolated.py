@@ -11,9 +11,11 @@ def reentry_probe(self):
  window=self.window
  reception=window.native_reception_view
  settings=window.reception_shop_settings_view
+ strategy=window.reception_strategy_editor_view
  model=window.settingInterface
- manual=window.reception_dashboard_view
+ manual=window.manual_view
  reception.settings_session_id='fake-shop'
+ reception.strategy_session_id='fake-shop'
  model._settings_sections=(('AI设置', ()),)
  model.llm_config_card=type('Card',(),{'model_name_edit':object()})()
  model._focus_settings_field=Mock()
@@ -21,9 +23,9 @@ def reentry_probe(self):
  focus_target=QLineEdit(manual);focus_target.show()
 
  def action_for(key):
-  return model._focus_settings_field if key=='model_settings' else settings.select_current_shop
- def destination_for(key):return model if key=='model_settings' else settings
- for key in ('ai_settings','shop_settings','model_settings'):
+  return strategy.show_shop_rules if key=='shop_strategy' else model._focus_settings_field if key=='model_settings' else settings.select_current_shop
+ def destination_for(key):return strategy if key=='shop_strategy' else model if key=='model_settings' else settings
+ for key in ('ai_settings','shop_settings','shop_strategy','model_settings'):
   target=destination_for(key); action=action_for(key)
   window.switchTo(reception); action.reset_mock()
   def redirect(index):
@@ -43,7 +45,7 @@ def reentry_probe(self):
   window.open_tool(key); self.assertEqual(action.call_count,2,'same page '+key)
   self.assertEqual(draft.text(),'未保存的内容')
  # Closing suppresses deferred state changes even if the shell target is visible.
- for key in ('ai_settings','shop_settings','model_settings'):
+ for key in ('ai_settings','shop_settings','shop_strategy','model_settings'):
   target=destination_for(key); action=action_for(key)
   window.switchTo(reception); action.reset_mock(); window._closing=True
   try: window.open_tool(key)
@@ -56,7 +58,7 @@ m.MainNavigationTests.test_more_menu_excludes_obsolete_login_and_shop_pages=reen
 
 class ReentrantRouteIsolation(unittest.TestCase):
  def test_reentrant_navigation_two_scales(self):
-  needle="suite=unittest.TestSuite(["
+  needle="suite=unittest.TestSuite([m.MainNavigationTests('test_more_menu_excludes_obsolete_login_and_shop_pages')])"
   self.assertEqual(base._EXTRA.count(needle),1)
   with patch.object(base,'_EXTRA',base._EXTRA.replace(needle,_EXTRA+'\n'+needle)):
    case=base.MainNavigationIsolatedTests('test_more_menu_routes_at_standard_and_high_dpi')

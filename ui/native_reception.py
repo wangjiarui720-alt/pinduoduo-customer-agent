@@ -1211,6 +1211,11 @@ class NativeReceptionUI(QFrame):
         self.auto_review_button.setToolTip("这是本店最近留存的草稿，不一定属于当前买家，也不代表已发送或送达。")
         self.auto_review_button.setEnabled(False)
         self.auto_review_button.clicked.connect(self._show_auto_candidate)
+        self.risk_review_button = QPushButton("风险复核")
+        self.risk_review_button.setToolTip(
+            "查看风险记录及发送状态；结果未确认时请核对平台。"
+            "复核和规则保存操作暂不可用。")
+        self.risk_review_button.clicked.connect(self._show_risk_reviews)
         self.reply_flow_label = QLabel(
             "1 买家消息  →  2 DeepSeek 思考生成（商品知识作参考）  →  "
             "3 JVE 辅助建议（不拦截发送）"
@@ -1563,6 +1568,7 @@ class NativeReceptionUI(QFrame):
         tools_layout.addLayout(automation)
         tools_layout.addWidget(self.auto_status_label)
         tools_layout.addWidget(self.auto_review_button)
+        tools_layout.addWidget(self.risk_review_button)
         tools_layout.addLayout(management)
         navigation = QGridLayout()
         for index, button in enumerate((self.login_button, self.logout_button,
@@ -3111,6 +3117,7 @@ class NativeReceptionUI(QFrame):
                 text, session, type(store) is dict and store.get("enabled") is True and store.get("ready") is True)
             self.auto_status_label.setText(text)
             self.auto_review_button.setEnabled(self.current_session_id in self.auto_candidates)
+            self._refresh_risk_review_badge()
             # This additional read is last: an injected source can re-enter
             # and switch shops synchronously. Never update controls afterward.
             if (metadata_sid == self.current_session_id
@@ -3706,6 +3713,7 @@ class NativeReceptionUI(QFrame):
             text, session, type(state) is dict and state.get("enabled") is True and state.get("ready") is True)
         self.auto_status_label.setText(text)
         self.auto_review_button.setEnabled(sid in self.auto_candidates)
+        self._refresh_risk_review_badge()
 
     def _receive_display_warning(self, sid):
         # Display only: never changes admission or resumes the source.
@@ -4174,6 +4182,266 @@ class NativeReceptionUI(QFrame):
         copy_reply.clicked.connect(lambda: copy_if_current(reply))
         copy_summary.clicked.connect(lambda: copy_if_current(summary))
         return dialog
+
+    def _show_risk_reviews(self):
+        dialog = self._build_risk_review_dialog()
+        if dialog is not None:
+            dialog.exec()
+
+    def _refresh_risk_review_badge(self):
+        try:
+            from core.reception_risk_review import RiskReviewStore
+            count = RiskReviewStore().pending_count()
+            self.risk_review_button.setText("风险复核" if not count else f"风险复核 {count}")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _suggest_review_keywords(text):
+        """Prefill editable keywords from the buyer's own words."""
+        import re as _re
+        segments = [s for s in _re.split(r"[\s，。！？,.!?；;：:、]+", str(text or "")) if 2 <= len(s) <= 8]
+        return segments[:5] or [str(text)[:8]]
+
+    def _build_risk_review_dialog(self):
+        """Sent-first review inbox for high-risk replies; rules close the loop."""
+        import time as _time
+        from ui.theme import TOKENS
+        from core.reception_risk_review import RiskReviewStore
+
+        store = RiskReviewStore()
+        dialog = QDialog(self)
+        dialog.setObjectName("riskReviewDialog")
+        dialog.setWindowTitle("风险复核")
+        dialog.resize(780, 560)
+        dialog.setMinimumSize(520, 420)
+        dialog.setStyleSheet(f"""
+            QDialog#riskReviewDialog {{ background: {TOKENS.panel}; color: {TOKENS.text}; }}
+            QDialog#riskReviewDialog QLabel {{ background: transparent; color: {TOKENS.deep_sea_2};
+                font-size: 13px; font-weight: 600; }}
+            QDialog#riskReviewDialog QListWidget {{ background: {TOKENS.mist}; color: {TOKENS.text};
+                border: 1px solid {TOKENS.border}; border-radius: 8px; padding: 4px; font-size: 13px; }}
+            QDialog#riskReviewDialog QListWidget::item {{ padding: 8px; border-radius: 6px; }}
+            QDialog#riskReviewDialog QListWidget::item:selected {{ background: {TOKENS.mist_blue}; }}
+            QDialog#riskReviewDialog QPlainTextEdit {{ background: {TOKENS.mist}; color: {TOKENS.text};
+                border: 1px solid {TOKENS.border}; border-radius: 8px; padding: 9px; font-size: 14px; }}
+            QDialog#riskReviewDialog QPushButton {{ background: {TOKENS.mist_blue}; color: {TOKENS.deep_sea_2};
+                border: 1px solid {TOKENS.border}; border-radius: 8px; padding: 8px 12px; font-size: 13px; }}
+            QDialog#riskReviewDialog QPushButton#riskReviewDone,
+            QDialog#riskReviewDialog QPushButton#riskReviewPayout {{ background: {TOKENS.blue};
+                color: {TOKENS.panel}; border-color: {TOKENS.blue}; }}
+            QDialog#riskReviewDialog QPushButton:focus {{ border-color: {TOKENS.cyan}; }}
+        """)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel("待复核消息（记录时间倒序）"))
+        listing = QListWidget()
+        listing.setAccessibleName("待复核消息")
+        layout.addWidget(listing, 3)
+        layout.addWidget(QLabel("客户消息"))
+        source_view = QPlainTextEdit()
+        source_view.setReadOnly(True)
+        source_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        layout.addWidget(source_view, 2)
+        layout.addWidget(QLabel("回复内容（请结合下方发送状态核对）"))
+        reply_view = QPlainTextEdit()
+        reply_view.setReadOnly(True)
+        reply_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        layout.addWidget(reply_view, 2)
+        note_label = QLabel("")
+        note_label.setTextFormat(Qt.TextFormat.PlainText)
+        note_label.setStyleSheet(f"background: {TOKENS.mist_blue}; color: {TOKENS.deep_sea_2}; "
+                                 "border-radius: 6px; padding: 8px; font-weight: 700;")
+        note_label.setWordWrap(True)
+        note_label.setVisible(False)
+        layout.addWidget(note_label)
+        stats_label = QLabel("")
+        layout.addWidget(stats_label)
+        status_label = QLabel("")
+        status_label.setObjectName("riskReviewStatus")
+        status_label.setWordWrap(True)
+        layout.addWidget(status_label)
+
+        def reload_stats():
+            stats_label.setText("赔付统计待核验，请以平台及原始账本为准。")
+
+        pending = {"items": {}, "conflicts": set()}
+        send_status_label = QLabel("")
+        send_status_label.setObjectName("riskReviewSendStatus")
+        send_status_label.setWordWrap(True)
+        layout.insertWidget(layout.indexOf(note_label), send_status_label)
+
+        def current_item():
+            selected = listing.currentItem()
+            key = selected.data(Qt.ItemDataRole.UserRole) if selected else None
+            return pending["items"].get(key)
+
+        def show_selection():
+            item = current_item()
+            key = item.get("key") if item else None
+            source_view.setPlainText(item.get("source_text") or "" if item else "")
+            reply_view.setPlainText(item.get("reply_text") or "" if item else "")
+            note = str(item.get("note") or "") if item else ""
+            note_label.setText(note)
+            note_label.setVisible(bool(note))
+            send_status = str(item.get("send_status") or "") if item else ""
+            send_status_label.setText({
+                "SENT": "发送状态：系统记录为已发送；请结合平台记录核对。",
+                "SENT_UNVERIFIED": "发送状态：结果待核验，请查看平台会话。",
+                "ANSWER_PRESENT": "发送状态：平台已有回复，请核对回复来源及内容。",
+            }.get(send_status, "发送状态未知，请查看平台会话核对。") if item else "")
+            listing.setEnabled(bool(pending["items"]))
+            refresh_button.setEnabled(True)
+            # The compensation store may replace an unreadable ledger with an
+            # empty one. Keep this entry disabled until the service is fixed.
+            payout_button.setEnabled(False)
+            done_button.setEnabled(False)
+            rule_button.setEnabled(False)
+            status_label.setText(("记录标识重复，操作已停用；请核对原始复核记录。"
+                                  if key in pending["conflicts"] else
+                                  "复核与赔付记录服务待核验，操作暂不可用；请核对原始记录和平台到账。")
+                                 if item else "没有可显示的待复核记录；记录服务待核验，请核对数据来源。")
+
+        def reload():
+            old = current_item()
+            old_key = old.get("key") if old else None
+            try:
+                items = sorted(store.list_items("pending"),
+                               key=lambda item: item.get("sent_at") or 0, reverse=True)
+            except Exception:
+                status_label.setText("读取待复核记录失败，请稍后核对。")
+                return
+            # Replace the data before changing the selection; row-change signals must
+            # never pair an old detail with the next record's action target.
+            blocker = QSignalBlocker(listing)
+            listing.clear()
+            pending["items"] = {}
+            keys = [item.get("key") for item in items if isinstance(item.get("key"), str)]
+            pending["conflicts"] = {key for key in keys if keys.count(key) > 1}
+            selected_row = 0
+            for item in items:
+                key = item.get("key")
+                if not isinstance(key, str) or not key.strip() or key in pending["items"]:
+                    continue
+                pending["items"][key] = item
+                when = _time.strftime("%m-%d %H:%M", _time.localtime(item.get("sent_at") or 0))
+                preview = (item.get("source_text") or "")[:24]
+                row = QListWidgetItem(f"[{item.get('platform') or '?'}] {when}  {preview}")
+                row.setData(Qt.ItemDataRole.UserRole, key)
+                listing.addItem(row)
+                if key == old_key:
+                    selected_row = listing.count() - 1
+            if listing.count():
+                listing.setCurrentRow(selected_row)
+            del blocker
+            show_selection()
+            self._refresh_risk_review_badge()
+            reload_stats()
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        payout_button = QPushButton("已打款")
+        payout_button.setObjectName("riskReviewPayout")
+        payout_button.setToolTip("赔付记录服务待核验，暂不可操作；请在平台核对到账")
+        payout_button.setEnabled(False)
+        actions.addWidget(payout_button, 1)
+        done_button = QPushButton("标记已处理")
+        done_button.setObjectName("riskReviewDone")
+        done_button.setToolTip("复核记录服务待核验，暂不可操作")
+        done_button.setEnabled(False)
+        actions.addWidget(done_button, 1)
+        rule_button = QPushButton("存为回复规则（学习）")
+        rule_button.setObjectName("riskReviewRule")
+        rule_button.setToolTip("复核记录服务待核验，暂不可操作")
+        rule_button.setEnabled(False)
+        actions.addWidget(rule_button, 1)
+        refresh_button = QPushButton("刷新")
+        refresh_button.setObjectName("riskReviewRefresh")
+        refresh_button.clicked.connect(reload)
+        actions.addWidget(refresh_button)
+        layout.addLayout(actions)
+        listing.currentRowChanged.connect(show_selection)
+        reload()
+        return dialog
+
+    def _open_review_rule_form(self, item, review_store):
+        """Prefill a strategy rule from a reviewed reply; returns True on save."""
+        import re as _re
+        import time as _time
+        import uuid as _uuid
+        from ui.theme import TOKENS
+        from core.reception_reply_strategies import ReceptionReplyStrategyStore
+
+        form = QDialog(self)
+        form.setObjectName("riskReviewRuleForm")
+        form.setWindowTitle("存为回复规则")
+        form.resize(560, 420)
+        form.setStyleSheet(f"""
+            QDialog#riskReviewRuleForm {{ background: {TOKENS.panel}; color: {TOKENS.text}; }}
+            QDialog#riskReviewRuleForm QLabel {{ background: transparent; color: {TOKENS.deep_sea_2};
+                font-size: 13px; font-weight: 600; }}
+            QDialog#riskReviewRuleForm QLineEdit, QDialog#riskReviewRuleForm QPlainTextEdit {{
+                background: {TOKENS.mist}; color: {TOKENS.text}; border: 1px solid {TOKENS.border};
+                border-radius: 8px; padding: 8px; font-size: 14px; }}
+            QDialog#riskReviewRuleForm QPushButton {{ background: {TOKENS.mist_blue};
+                color: {TOKENS.deep_sea_2}; border: 1px solid {TOKENS.border}; border-radius: 8px;
+                padding: 8px 12px; font-size: 13px; }}
+            QDialog#riskReviewRuleForm QPushButton#riskReviewRuleSave {{ background: {TOKENS.blue};
+                color: {TOKENS.panel}; border-color: {TOKENS.blue}; }}
+        """)
+        layout = QVBoxLayout(form)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel("触发关键词（逗号分隔，可改）"))
+        keywords_edit = QLineEdit("，".join(self._suggest_review_keywords(item.get("source_text"))))
+        layout.addWidget(keywords_edit)
+        layout.addWidget(QLabel("命中后回复的内容"))
+        reply_edit = QPlainTextEdit(item.get("reply_text") or "")
+        layout.addWidget(reply_edit, 2)
+        # 人工确认过的答案默认直接发出：规则只作参考时每轮仍要调一次模型，
+        # 措辞还会漂，确定性的问题没必要再走生成。
+        direct = QCheckBox("命中后直接发送（不再交给 AI 改写）")
+        direct.setChecked(True)
+        layout.addWidget(direct)
+        status_label = QLabel("规则对本平台所有店铺生效；勾选直接发送后，命中即原样发出。")
+        layout.addWidget(status_label)
+        result = {"saved": False, "uncertain": False}
+
+        def save():
+            keywords = [word for word in _re.split(r"[,，\s]+", keywords_edit.text()) if word]
+            reply = reply_edit.toPlainText().strip()
+            if not keywords or not reply:
+                status_label.setText("至少一个关键词，且回复内容不能为空。")
+                return
+            platform = item.get("platform") if item.get("platform") in {"pinduoduo", "douyin"} else "all"
+            rule = {"id": _uuid.uuid4().hex,
+                    "name": f"复核沉淀 {_time.strftime('%m%d')}",
+                    "enabled": True, "platform": platform, "shop_id": "",
+                    "keywords": keywords, "excluded_keywords": [], "priority": 0,
+                    "reply": reply, "direct_reply": direct.isChecked(), "goods_ids": [],
+                    "match_mode": "contains", "turn_scope": "any", "handoff": False}
+            try:
+                ReceptionReplyStrategyStore().save_rule(rule)
+            except Exception:
+                result["uncertain"] = True
+                save_button.setEnabled(False)
+                status_label.setText("规则保存未确认，请关闭后核对规则列表，避免重复创建。")
+                return
+            result["saved"] = True
+            form.accept()
+
+        buttons = QHBoxLayout()
+        save_button = QPushButton("保存规则")
+        save_button.setObjectName("riskReviewRuleSave")
+        save_button.clicked.connect(save)
+        buttons.addWidget(save_button, 1)
+        cancel_button = QPushButton("取消")
+        cancel_button.clicked.connect(form.reject)
+        buttons.addWidget(cancel_button)
+        layout.addLayout(buttons)
+        form.exec()
+        return None if result["uncertain"] else result["saved"]
 
     def _pause_for_manual_edit(self):
         sid = self.current_session_id
@@ -8011,11 +8279,8 @@ class NativeReceptionUI(QFrame):
             browser.avatar_ready.connect(lambda reported_sid, url, sid=session_id, owned_browser=browser:
                                          self._owned_avatar_ready(sid, owned_browser, reported_sid, url))
             # 2026-11-22 快手/视频号店铺名同步：提取结果由 host 决策。
-            # 纯夹具（预览壳/合成页面）可能没有该信号，按 zoom 同款防御。
-            shop_name_signal = getattr(browser, "shop_name_ready", None)
-            if callable(getattr(shop_name_signal, "connect", None)):
-                shop_name_signal.connect(lambda reported_sid, name, sid=session_id, owned_browser=browser:
-                                         self._on_shop_name_ready(sid, owned_browser, reported_sid, name))
+            browser.shop_name_ready.connect(lambda reported_sid, name, sid=session_id, owned_browser=browser:
+                                            self._on_shop_name_ready(sid, owned_browser, reported_sid, name))
             browser.page_title.connect(lambda title, sid=session_id, owned_browser=browser:
                                        self._title_changed(sid, owned_browser, title))
             zoom_signal = getattr(browser, "page_zoom_changed", None)

@@ -1000,10 +1000,13 @@ class MainWindow(FluentWindow):
 
         # Startup belongs to the constructor, never to the disabled auxiliary
         # Chromium-window helper below. Otherwise Qt opens an empty default box.
-        for name in ("knowledge_view", "chat_learning_view", "monitor_view",
-                     "log_view", "settingInterface",
+        for name in ("knowledge_view", "chat_learning_view", "monitor_view", "keyword_manager_view",
+                     "user_manager_view", "log_view", "settingInterface", "customer_workspace_view",
                      "native_reception_view", "reception_shop_manager_view", "reception_help_view",
-                     "reception_shop_settings_view"):
+                     "manual_view",
+                     "reception_strategy_editor_view", "reception_shop_settings_view", "review_recovery_view",
+                     "compensation_policy_view", "auto_reply_policy_view", "reception_pacing_view",
+                     "learning_workspace_view"):
             setattr(self, name, None)
         self._views_loaded = False
         self._views_loading = False
@@ -1084,6 +1087,9 @@ class MainWindow(FluentWindow):
         from ui.auto_reply_ui import AutoReplyUI
         self.logger.info(f"  import AutoReplyUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
+        from ui.keyword_ui import KeywordManagerWidget
+        self.logger.info(f"  import KeywordManagerWidget: {time.perf_counter()-t:.2f}s")
+        t = time.perf_counter()
         from ui.log_ui import LogUI
         self.logger.info(f"  import LogUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
@@ -1092,8 +1098,14 @@ class MainWindow(FluentWindow):
         t = time.perf_counter()
         from ui.Knowledge_ui import KnowledgeUI
         from ui.chat_learning_ui import ChatLearningUI
+        from ui.customer_workspace import CustomerWorkspaceUI
+        from ui.learning_workspace import LearningWorkspaceUI
         from ui.native_reception import NativeReceptionUI
+        from ui.reception_strategy_editor import ReceptionStrategyEditorUI
         from ui.reception_shop_settings import ReceptionShopSettingsUI
+        from ui.review_recovery_ui import ReviewRecoveryUI
+        from ui.compensation_policy_ui import CompensationPolicyUI
+        from ui.auto_reply_policy_ui import AutoReplyPolicyUI
         self.logger.info(f"  import KnowledgeUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
         self.monitor_view = AutoReplyUI(self, automatic_restore=False)
@@ -1102,20 +1114,36 @@ class MainWindow(FluentWindow):
         self.monitor_view.hide()
         self.logger.info(f"  AutoReplyUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
+        self.keyword_manager_view = KeywordManagerWidget(self)
+        self.logger.info(f"  KeywordManagerWidget: {time.perf_counter()-t:.2f}s")
+        t = time.perf_counter()
         self.log_view = LogUI(self)
         self.monitor_view.set_log_panel(self.log_view)
         self.logger.info(f"  LogUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
         self.knowledge_view = KnowledgeUI(self)
         self.chat_learning_view = ChatLearningUI(self)
+        self.customer_workspace_view = CustomerWorkspaceUI(self)
+        self.customer_workspace_view.setObjectName("AI辅助记录")
+        self.learning_workspace_view = LearningWorkspaceUI(self)
         from ui.reception_store_factory import create_store_reception_bundle
         self.native_reception_view = NativeReceptionUI(self, enable_cache_observer=True,
             import_legacy=False,
             store_runtime_factory=(self._store_runtime_factory if self._store_runtime_factory is not None
                                    else create_store_reception_bundle))
+        attach_review_host = getattr(self.learning_workspace_view, 'set_reception_host', None)
+        if callable(attach_review_host):
+            attach_review_host(self.native_reception_view)
         from ui.reception_shop_manager import ReceptionShopManagerUI
         self.reception_shop_manager_view = ReceptionShopManagerUI(self.native_reception_view, self)
         self.reception_shop_manager_view.activate_reception.connect(lambda: self.switchTo(self.native_reception_view))
+        # OneDesk 1:1：店铺卡「策略」先弹绑定对话框（在切换到列表页之前）。
+        # getattr 防御：壳测试的 stub shop_manager 无该信号时不连。
+        binding_signal = getattr(self.reception_shop_manager_view,
+                                 "store_binding_requested", None)
+        if binding_signal is not None:
+            binding_signal.connect(
+                lambda sid: self.reception_strategy_editor_view.open_shop_binding_dialog(sid))
         from ui.reception_dashboard import ReceptionDashboard
         self.reception_dashboard_view = ReceptionDashboard(self.native_reception_view, self)
         self.reception_dashboard_view.enter_reception.connect(self._return_to_reception_chat)
@@ -1124,8 +1152,16 @@ class MainWindow(FluentWindow):
         from ui.reception_help import ReceptionHelpUI
         self.reception_help_view = ReceptionHelpUI(self)
         self.reception_help_view.return_requested.connect(self._return_to_reception_chat)
+        self.reception_strategy_editor_view = ReceptionStrategyEditorUI(self.native_reception_view, self)
+        self.reception_strategy_editor_view.rules_changed.connect(self.native_reception_view.pause_native_auto)
+        product_strategy_signal = getattr(self.knowledge_view, 'product_strategy_requested', None)
+        if product_strategy_signal is not None:
+            product_strategy_signal.connect(self._open_product_strategy)
         self.reception_shop_settings_view = ReceptionShopSettingsUI(self.native_reception_view, self)
         self.reception_shop_settings_view.changed.connect(self.native_reception_view.pause_native_scope)
+        self.review_recovery_view = ReviewRecoveryUI(self)
+        from ui.reply_quality_ui import ReplyQualityUI
+        self.reply_quality_view = ReplyQualityUI(self)
         # 会员购买闭环（内置导航页，不弹窗）：套餐购买 + 我的订单
         from ui.membership_plans import MembershipPlansView
         from ui.membership_orders import MembershipOrdersView
@@ -1137,6 +1173,16 @@ class MainWindow(FluentWindow):
         self.power_usage_view = PowerUsageView(self)
         self.invite_reward_view = InviteRewardView(self)
         self.contact_us_view = ContactUsView(self)
+        # 使用说明书（OneDesk helpcentercontrol 1:1，12 章目录+详情）。
+        from ui.manual_page import ManualPage
+        self.manual_view = ManualPage(self)
+        back_btn = getattr(self.manual_view, "back_btn", None)
+        if back_btn is not None:
+            back_btn.clicked.connect(self._return_to_reception_chat)
+        self.compensation_policy_view = CompensationPolicyUI(self)
+        self.auto_reply_policy_view = AutoReplyPolicyUI(self)
+        from ui.reception_pacing_ui import ReceptionPacingUI
+        self.reception_pacing_view = ReceptionPacingUI(self, reception_host=self.native_reception_view)
         self.logger.info(f"  KnowledgeUI: {time.perf_counter()-t:.2f}s")
         t = time.perf_counter()
         self.settingInterface = SettingUI(self)
@@ -1169,16 +1215,13 @@ class MainWindow(FluentWindow):
             self.switchTo(self.native_reception_view)
 
     def _open_pending_reviews(self):
-        """待复核入口（三模块精简）：复用既有手动复核对话框。
-
-        学习工作台（学习候选/发送对账/备注建议/售后动作）已随模块精简删除，
-        人工复核统一走 AutoReplyUI 的手动复核对话框。
-        """
-        opener = getattr(self.monitor_view, "_open_manual_review_dialog", None)
-        if callable(opener):
-            opener()
-            return True
-        return False
+        workspace = self.learning_workspace_view
+        sequence = self._navigation_sequence + 1
+        self.switchTo(workspace)
+        if (not sip.isdeleted(self) and not sip.isdeleted(workspace)
+                and self._navigation_sequence == sequence
+                and self.stackedWidget.currentWidget() is workspace):
+            workspace.open_pending_reviews()
 
     def _open_dashboard_shop(self, session_id):
         """Open the dashboard's selected shop after reaching reception."""
@@ -1256,14 +1299,13 @@ class MainWindow(FluentWindow):
         # 数据概览 → 店铺管理 → 回复质检 → 回复策略 → AI产品学习 →
         # （套餐购买/我的订单为本项目会员体系，邻接放置）→ 算力消耗明细
         # → 邀请有奖 → 联系我们 → 我的订单尾部锚点由下方 addItem 补齐。
-        # 2026-11-22 三模块精简：仅保留「基础配置 / 内容导入 / 自主学习」
-        # 三个核心模块入口 + 既有运营页（概览/店铺/会员）。
         routes = [
-            (self.reception_shop_settings_view, "ai", "基础配置", "发货地、发货时间、默认快递与兜底回复"),
+            (self.reception_shop_settings_view, "ai", "AI配置", "按已核验店铺配置 AI 回复要求与事实"),
             (self.reception_dashboard_view, "dashboard", "数据概览", "今日店铺接待概览"),
             (self.reception_shop_manager_view, "shop", "店铺管理", "统一管理当前接待店铺"),
-            (self.knowledge_view, "book", "内容导入", "导入聊天记录或文本，自动整理为 AI 可即用的问答知识"),
-            (self.chat_learning_view, "learn", "自主学习", "自动学习人工客服回复（默认开启）"),
+            (self.reply_quality_view, "record", "回复质检", "人工复核 AI 回复质量"),
+            (self.reception_strategy_editor_view, "sliders", "回复策略", "按店铺与关键词匹配的回复规则"),
+            (self.knowledge_view, "book", "AI产品学习", "知识库：产品资料与问答学习"),
             (self.membership_plans_view, "star", "套餐购买", "选择适合您的套餐与自定义额度"),
             (self.membership_orders_view, "order", "我的订单", "购买记录与支付状态"),
         ]
@@ -1272,12 +1314,34 @@ class MainWindow(FluentWindow):
             if view is not None:
                 item = self.addSubInterface(view, solid_nav_icon(icon), label, NavigationItemPosition.SCROLL)
                 item.setToolTip(tooltip)
-                menu_entries.append((view.objectName(), label, lambda page=view: self.switchTo(page), None))
-        # Register the stack-only pages after the menu routes so they can never
-        # become the startup page.
-        for page in (self.native_reception_view,
+                alias = "help" if view is self.manual_view else None
+                callback = (lambda: self.open_tool("help")) if alias else (lambda page=view: self.switchTo(page))
+                menu_entries.append((view.objectName(), label, callback, alias))
+        # Register these after reception so they cannot become the startup page.
+        # Internal callers can still open them without exposing old menu items.
+        # （reply_quality_view 已升入一级菜单"回复质检"；旧版页面仅保留内部路由。）
+        for page in (self.customer_workspace_view,
+                     self.compensation_policy_view, self.keyword_manager_view,
+                     self.review_recovery_view,
+                     self.native_reception_view,
                      self.reception_help_view):
             self.stackedWidget.addWidget(page)
+        # OneDesk 对齐后从一级菜单收编的能力：全部经"更多功能"保持可达。
+        # （reception_shop_settings_view/AI配置已按原程序菜单升为一级第 1 项。）
+        folded_routes = [
+            (self.auto_reply_policy_view, "sliders", "回复范围", "全局自动回复范围"),
+            (self.reception_pacing_view, "sliders", "回复节奏", "高风险复核、等待延时与未答超时兜底"),
+            (self.chat_learning_view, "learn", "聊天学习", "聊天学习"),
+            (self.learning_workspace_view, "record", "学习工作台", "学习候选、发送对账、备注建议与售后动作"),
+            (self.manual_view, "book", "使用说明", "使用说明书：注册登录 + 11 个功能章节"),
+        ]
+        for view, icon, label, tooltip in folded_routes:
+            if view is None:
+                continue
+            self.stackedWidget.addWidget(view)
+            alias = "help" if view is self.manual_view else None
+            callback = (lambda: self.open_tool("help")) if alias else (lambda page=view: self.switchTo(page))
+            menu_entries.append((view.objectName(), label, callback, alias))
         # 原程序菜单第 6-9 位：算力消耗明细 → 邀请有奖 → 联系我们 →（我的订单
         # 已在 routes）。dialogs-light-pages 步骤已建三个真实内置页面
         # （aipowerusage/invitereward/contactuscontrol 1:1），onClick 切页。
@@ -1472,7 +1536,10 @@ class MainWindow(FluentWindow):
         # 下拉（more_menu 承载全部路由）。此前一刀切永久隐藏，AI 配置页侧栏
         # 被误伤，本轮恢复。
         ai_management_pages = (getattr(self, "reception_shop_manager_view", None),
-                               getattr(self, "reception_shop_settings_view", None))
+                               getattr(self, "reception_strategy_editor_view", None),
+                               getattr(self, "reception_shop_settings_view", None),
+                               getattr(self, "auto_reply_policy_view", None),
+                               getattr(self, "reception_pacing_view", None))
         ai_management_selected = current is not None and current in ai_management_pages
         self.navigationInterface.setVisible(ai_management_selected)
         if settings_rail is not None:
@@ -1482,14 +1549,16 @@ class MainWindow(FluentWindow):
             return_button.setVisible(settings_selected and self._settings_shell_override)
         section = None
         if reception is not None and not reception_selected and current is not getattr(self, "_startup_page", None):
-            section = "settings" if current is self.settingInterface else "ai_management"
+            section = ("settings" if current is self.settingInterface else
+                       "help" if current is self.manual_view else "ai_management")
         self.titleBar.set_active_section(section)
         heading = getattr(self, "configuration_heading", None)
         if heading is not None:
             current = self.stackedWidget.currentWidget()
             heading.setText("AI配置" if current in (
-                self.reception_shop_manager_view,
-                self.reception_shop_settings_view)
+                self.reception_shop_manager_view, self.reception_strategy_editor_view,
+                self.reception_shop_settings_view, self.auto_reply_policy_view,
+                self.reception_pacing_view)
                 else "通用设置" if current is self.settingInterface else "更多功能")
         self.hBoxLayout.invalidate()
         self.hBoxLayout.activate()
@@ -1702,12 +1771,136 @@ class MainWindow(FluentWindow):
             return False
 
     def _open_shop_fallback_request(self, reception, request):
-        """兜底回复入口（三模块精简）：统一落到「设置 → 全局兜底设置」。
+        """Open one verified shop's existing pacing editor without saving."""
+        view = getattr(self, 'reception_pacing_view', None)
+        if (reception is None or view is None or not isinstance(request, tuple) or len(request) != 4):
+            return False
+        sid, binding, identity_epoch, source_guard = request
+        if (not isinstance(binding, tuple) or len(binding) != 11 or binding[0] != sid
+                or binding[6] is not True or not callable(source_guard)):
+            return False
+        scope = (binding[1], binding[8])
+        sequence = [getattr(self, '_navigation_sequence', 0)]
+        token = None
+        selected_epoch = None
 
-        原「回复节奏」页承载的按店兜底已随模块精简删除；兜底回复属核心
-        模块一，配置入口收敛到设置页的全局兜底卡，这里只做页面跳转。
-        """
-        return self.open_tool("settings")
+        def current():
+            try:
+                return (not getattr(self, '_closing', False) and not sip.isdeleted(view)
+                        and not sip.isdeleted(reception)
+                        and self._navigation_sequence == sequence[0]
+                        and source_guard() is True and self._navigation_sequence == sequence[0])
+            except Exception:
+                return False
+
+        def invalidate_if_owned():
+            if selected_epoch is not None and not sip.isdeleted(view):
+                view.invalidate_shop_navigation(scope, selected_epoch)
+
+        def report_source_failure():
+            try:
+                if (not sip.isdeleted(reception) and source_guard() is True
+                        and self.stackedWidget.currentWidget() is reception):
+                    reception.status.setText('本店兜底设置未打开，请核对店铺身份与来源后重试；草稿仍保留。')
+            except Exception:
+                pass
+
+        try:
+            if not current():
+                return False
+            token = view.begin_shop_navigation()
+            if token is None or not current():
+                report_source_failure()
+                return False
+            if not view.select_verified_shop(sid, binding, identity_epoch, current):
+                report_source_failure()
+                return False
+            selected_epoch = view._shop_selection_epoch
+            if not current() or view._current_shop() != scope:
+                invalidate_if_owned()
+                return False
+            sequence[0] += 1
+            self.switchTo(view)
+            if (not current() or self.stackedWidget.currentWidget() is not view
+                    or view._shop_selection_epoch != selected_epoch or view._current_shop() != scope):
+                invalidate_if_owned()
+                return False
+            # showEvent may refresh the store list and can synchronously
+            # change the binding. Revalidate before exposing a save action.
+            if not view.select_verified_shop(sid, binding, identity_epoch, current):
+                invalidate_if_owned()
+                return False
+            selected_epoch = view._shop_selection_epoch
+            if (not current() or self.stackedWidget.currentWidget() is not view
+                    or view._current_shop() != scope):
+                invalidate_if_owned()
+                return False
+            view.settings_scroll.ensureWidgetVisible(view.fallback_scope_note)
+            if (not current() or self.stackedWidget.currentWidget() is not view
+                    or view._shop_selection_epoch != selected_epoch or view._current_shop() != scope):
+                invalidate_if_owned()
+                return False
+            return True
+        except Exception:
+            invalidate_if_owned()
+            return False
+        finally:
+            if token is not None and not sip.isdeleted(view):
+                view.end_shop_navigation(token)
+
+    def _open_product_strategy(self, request):
+        """Open an unsaved product strategy only for one verified store mapping."""
+        knowledge = self.knowledge_view
+        editor = self.reception_strategy_editor_view
+        navigation_sequence = getattr(self, '_navigation_sequence', 0)
+        try:
+            shop_id, goods_id, product_id, identity, epoch, generation = request
+            if getattr(self, '_closing', False) or self.stackedWidget.currentWidget() is not knowledge:
+                return False
+            from core.reception_reply_engine import list_shared_knowledge_sources
+            sources = list_shared_knowledge_sources()
+            matches = [row for row in sources if isinstance(row, dict)
+                       and row.get('internal_id') == shop_id and row.get('shop_id') == identity[1]]
+            if (len(matches) != 1 or knowledge._shop_view_epoch != epoch
+                    or knowledge._thumbnail_generation != generation
+                    or knowledge._product_search_timer.isActive()
+                    or knowledge._product_for_identity(shop_id, goods_id, product_id, identity) is None
+                    or knowledge._shop_view_epoch != epoch
+                    or knowledge._thumbnail_generation != generation):
+                raise ValueError('店铺或商品身份无法唯一确认，请刷新后重试。')
+            scope = (matches[0]['platform'], matches[0]['shop_id'])
+            def request_current():
+                return (knowledge._shop_view_epoch == epoch
+                        and knowledge._thumbnail_generation == generation
+                        and knowledge.current_shop_id == shop_id
+                        and knowledge._current_shop_identity == identity
+                        and not getattr(self, '_closing', False)
+                        and getattr(self, '_navigation_sequence', 0) == navigation_sequence
+                        and self.stackedWidget.currentWidget() is knowledge
+                        and not knowledge._product_search_timer.isActive())
+            if not request_current():
+                return False
+            if getattr(editor, '_mutation_in_flight', False):
+                raise ValueError('策略正在保存或更新，请完成后重试。')
+            if scope not in editor._verified_scopes:
+                if not editor.refresh_rules(select_id=editor._current_id) or not request_current():
+                    raise ValueError('策略或店铺状态无法更新，请刷新后重试。')
+                if scope not in editor._verified_scopes:
+                    raise ValueError('店铺身份尚未核验，请检查登录状态后重试。')
+            if not editor.prepare_product_rule(scope, shop_id, goods_id, request_current=request_current):
+                raise ValueError(editor.status.text() or '策略草稿无法准备，请核对后重试。')
+            if not request_current():
+                return False
+            if not self.open_tool('strategy'):
+                raise ValueError('策略草稿已准备，但页面未能打开；草稿已保留。')
+            return True
+        except Exception as exc:
+            if (not getattr(self, '_closing', False)
+                    and getattr(self, '_navigation_sequence', 0) == navigation_sequence
+                    and self.stackedWidget.currentWidget() is knowledge):
+                knowledge._show_message('warning', str(exc) if isinstance(exc, ValueError)
+                                        else '店铺或商品读取失败，请刷新后重试。')
+            return False
 
     def open_tool(self, tool: str):
         """Shared entry for header shortcuts and the native JVE tool panel."""
@@ -1745,8 +1938,13 @@ class MainWindow(FluentWindow):
             "model_settings": self.settingInterface,
             "knowledge": self.knowledge_view,
             "learning": self.chat_learning_view,
+            "learning_workspace": self.learning_workspace_view,
+            "strategy": self.reception_strategy_editor_view,
+            "shop_strategy": self.reception_strategy_editor_view,
             "shop_manager": self.reception_shop_manager_view,
+            "help": self.manual_view,
             "ai_management": self.reception_shop_manager_view,
+            "scope": self.auto_reply_policy_view,
         }.get(tool)
         if view is None:
             return False
@@ -1821,6 +2019,10 @@ class MainWindow(FluentWindow):
                         label.setText('店铺已变化，请在此页面重新选择并核对店铺。')
         if tool == "shop_settings":
             view.select_current_shop(getattr(self.native_reception_view, "settings_session_id", ""))
+        if tool == "shop_strategy":
+            # 保持进入规则列表；店铺绑定对话框由店铺管理的「策略」按钮
+            # （store_binding_requested）触发（OneDesk ShopReplyStrategyDialogWindow）。
+            view.show_shop_rules(getattr(self.native_reception_view, "strategy_session_id", ""))
         if tool == "model_settings":
             # AI configuration lives in the AI设置 independent page of
             # SettingUI（多页面结构 2026-11-14）：整页切换后再页内定位

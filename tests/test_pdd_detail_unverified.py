@@ -28,7 +28,7 @@ class PddDetailWarningTests(unittest.TestCase):
         fleet=SimpleNamespace(store_metadata=lambda _:state,pdd=SimpleNamespace(metadata=bad))
         target=dict(self.fx.a,legacy_account={"fake":"binding"},ai_enabled=True)
         old_page=ui.pages.currentWidget()
-        with patch.object(ui,"fleet",fleet):
+        with patch.object(ui,"fleet",fleet),patch.object(ui,"_refresh_risk_review_badge"):
             ui._restore_pdd_fleet_controls(target)
             self.app.processEvents()
             text=ui.auto_status_label.text()
@@ -52,7 +52,7 @@ class PddDetailWarningTests(unittest.TestCase):
         fleet=SimpleNamespace(store_metadata=lambda _:state,pdd=SimpleNamespace(metadata=bad))
         old_page=ui.pages.currentWidget()
         with patch.object(ui,"fleet",fleet),patch.object(ui,"store_runtime",None), \
-             patch.object(ui,"_refresh_pilot_controls"):
+             patch.object(ui,"_refresh_risk_review_badge"),patch.object(ui,"_refresh_pilot_controls"):
             ui._restore_auto_controls()
             self.app.processEvents()
             status=ui.reception_status_detail.text()
@@ -80,7 +80,7 @@ class PddDetailWarningTests(unittest.TestCase):
             ({"in_flight":False}, "回复及待回复详情暂未核验", True),
         )
         with patch.object(ui,"fleet",fleet),patch.object(ui,"store_runtime",None), \
-             patch.object(ui,"_refresh_pilot_controls"):
+             patch.object(ui,"_refresh_risk_review_badge"),patch.object(ui,"_refresh_pilot_controls"):
             for fake_reply, expected, unknown_send in cases:
                 reply.clear()
                 reply.update(fake_reply)

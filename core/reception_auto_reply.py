@@ -870,8 +870,8 @@ class ReceptionAutoReply:
 
     def __init__(self, *, ledger_path=DEFAULT_LEDGER_PATH, reply_engine=None, generator=None,
                  jev_gate=None, clock=time.monotonic, max_snapshot_age=15.0, max_job_age=60.0,
-                 max_target_states=256, timing_loader=None,
-                 chat_record_bridge=None):
+                 max_target_states=256, timing_loader=None, risk_review_path=None,
+                 compensation_path=None, chat_record_bridge=None):
         if reply_engine is None and generator is None:
             raise ValueError("reply_engine_or_generator_required")
         if reply_engine is not None and generator is not None:
@@ -882,6 +882,8 @@ class ReceptionAutoReply:
         if type(max_target_states) is not int or not 1 <= max_target_states <= 1024:
             raise ValueError("target_state_limit_required")
         self.reply_engine, self.generator, self.jev_gate = reply_engine, generator, jev_gate
+        self._risk_review_path = risk_review_path
+        self._compensation_path = compensation_path
         # 统一入库桥（P-003）：默认 None=禁用；应用装配注入后，新买家消息与
         # 平台确认送达的回复幂等写入 chat_records，供学习链与工作区消费。
         self._chat_bridge = chat_record_bridge
@@ -992,7 +994,19 @@ class ReceptionAutoReply:
                     notify_new_buyer_message(snapshot.platform, snapshot.shop_id, key)
                 except Exception:
                     pass
-                # 三模块精简：物流工单模块已删除，催派/拦截/改地址不再建单。
+                # 物流工单旁路（P1，双平台）：催派/拦截/改地址建单供人工跟进，
+                # 只记录不发送；同单同类型 24h 去重在存储层，与 pdd API 入口
+                # 共用去重键，重复命中不会多建。
+                try:
+                    from core.logistics_tickets import (create_ticket_from_text,
+                                                         logistics_tickets_active)
+                    if logistics_tickets_active():
+                        create_ticket_from_text(
+                            snapshot.source_text, platform=snapshot.platform,
+                            shop_id=snapshot.shop_id, session_id=snapshot.session_id,
+                            customer_uid=snapshot.customer_uid)
+                except Exception:
+                    pass
         except Exception:
             return
 
@@ -2040,9 +2054,76 @@ class ReceptionAutoReply:
                 status, reason = "ANSWER_PRESENT", "official_answer_present_actor_unverified"
             elif not advanced:
                 status, reason = "SENT_UNVERIFIED", "ledger_outcome_unverified"
-            # 三模块精简：赔付承诺账本与风险复核队列已随模块删除，发送
-            # 成功后只结算发送结果本身，不再写复核/赔付存储。
+            if status in {"SENT", "ANSWER_PRESENT", "SENT_UNVERIFIED"}:
+                comp = getattr(reservation, "compensation", None)
+                if isinstance(comp, Mapping):
+                    if comp.get("tier") == "confirm":
+                        # 买家同意了本会话的赔付方案：账本标记 confirmed，
+                        # 复核入口即可安全执行打款。
+                        self._confirm_compensation_promise(job)
+                    elif comp.get("amount_cents"):
+                        self._record_compensation_promise(job, comp, status, reservation)
+                # 承诺过赔付的会话即使没命中风险词，也必须进复核入口。
+                if getattr(reservation, "risk_review", False) or comp is not None:
+                    self._record_risk_review(job, status, reservation)
             return self._outcome(job.snapshot.session_id, status, reason, job, reservation.candidate_text)
+
+    def _confirm_compensation_promise(self, job):
+        """Mark the session's promised payout as buyer-confirmed after send."""
+        try:
+            from core.reception_compensation import ReceptionCompensationEngine
+            snapshot = job.snapshot
+            ReceptionCompensationEngine(self._compensation_path).confirm_session_payout(
+                platform=snapshot.platform, shop_id=snapshot.shop_id,
+                session_id=snapshot.session_id)
+        except Exception:
+            pass
+
+    def _record_compensation_promise(self, job, decision, send_status, reservation):
+        """Ledger a promised payout once the reply is confirmed out.
+
+        Written only after the send outcome is final, so a cancelled send never
+        spends budget. Failures stay inside this method.
+        """
+        try:
+            from core.reception_compensation import ReceptionCompensationEngine
+            snapshot = job.snapshot
+            ReceptionCompensationEngine(self._compensation_path).record_promise(
+                message_key=job.message_key,
+                platform=snapshot.platform,
+                shop_id=snapshot.shop_id,
+                session_id=snapshot.session_id,
+                customer_uid=getattr(snapshot, "customer_uid", "") or "",
+                source_text=snapshot.source_text,
+                reply_text=reservation.candidate_text,
+                amount_cents=int(decision.get("amount_cents") or 0),
+                send_status=send_status,
+            )
+        except Exception:
+            pass
+
+    def _record_risk_review(self, job, send_status, reservation):
+        """Queue a sent high-risk reply for the human review entry.
+
+        The queue write happens after the send outcome is final and must never
+        change it: any failure here stays inside this method.
+        """
+        try:
+            from core.reception_risk_review import RiskReviewStore
+            snapshot = job.snapshot
+            RiskReviewStore(self._risk_review_path).append({
+                "key": job.message_key,
+                "platform": snapshot.platform,
+                "shop_id": snapshot.shop_id,
+                "session_id": snapshot.session_id,
+                "customer_uid": getattr(snapshot, "customer_uid", "") or "",
+                "source_text": snapshot.source_text,
+                "reply_text": reservation.candidate_text,
+                "send_status": send_status,
+                "note": str(getattr(reservation, "note", "") or "")[:400],
+            })
+        except Exception:
+            pass
 
     def cancel_old_prepared_only(self, prepared):
         """Release exactly one unsent job without changing session outcomes.

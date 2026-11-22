@@ -42,7 +42,7 @@ class PddSendFailedUiTests(unittest.TestCase):
         }
         fleet = SimpleNamespace(store_metadata=lambda sid: dict(store),
                                 pdd=SimpleNamespace(metadata=lambda sid: dict(reply[sid])))
-        with patch.object(self.ui, 'fleet', fleet):
+        with patch.object(self.ui, 'fleet', fleet), patch.object(self.ui, '_refresh_risk_review_badge', Mock()):
             self.ui._restore_pdd_fleet_controls(self.a)
             text = self.ui.auto_status_label.text()
             self.assertIn('上一轮发送结果异常', text)

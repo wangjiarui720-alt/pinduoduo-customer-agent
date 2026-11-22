@@ -134,6 +134,14 @@ def main(*, store_runtime_factory=None):
     t0 = time.perf_counter()
     t_import = time.perf_counter()
 
+    # 商品知识同步任务中心：上一进程遗留的 queued/running 任务随进程死亡，
+    # 启动时标记为 interrupted，避免"假在跑"。
+    try:
+        from database.product_sync_tasks import ProductSyncTaskStore
+        ProductSyncTaskStore().recover_on_boot()
+    except Exception as sync_task_error:
+        logger.warning("product sync task recovery failed: %s", sync_task_error)
+
     from ui.main_ui import MainWindow  # noqa: F401
     logger.info(f"  MainWindow 模块导入耗时: {time.perf_counter() - t_import:.2f}s")
     t_window = time.perf_counter()

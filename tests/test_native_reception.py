@@ -81,6 +81,14 @@ class NativeReceptionTests(unittest.TestCase):
         self.app.processEvents()
         self.folder.cleanup()
 
+    def test_risk_review_tooltip_does_not_claim_delivery_or_available_actions(self):
+        tooltip = self.ui.risk_review_button.toolTip()
+        self.assertIn("发送状态", tooltip)
+        self.assertIn("未确认", tooltip)
+        self.assertIn("核对平台", tooltip)
+        self.assertIn("操作暂不可用", tooltip)
+        self.assertNotIn("回复已先发出", tooltip)
+
     def test_page_probe_initial_tooltip_states_verification_limit(self):
         tooltip = self.ui.page_probe_button.toolTip()
         for word in ("只读", "不证明", "实时消息接收", "发送", "送达", "实际验收"):
@@ -637,7 +645,7 @@ class NativeReceptionTests(unittest.TestCase):
         a = self.ui.browsers[self.a["session_id"]]
         self.assertTrue(self.ui.page_zoom.isEnabled())
         self.assertIn("82%", self.ui.page_zoom.itemText(0))
-        self.assertIn("最低缩放 50%", self.ui.page_zoom.toolTip())
+        self.assertIn("自动适应最低为 50%", self.ui.page_zoom.toolTip())
         self.assertIn("收起店铺栏", self.ui.page_zoom.accessibleDescription())
         with patch.object(self.ui.auto_controller, "set_enabled") as enable:
             for factor in (0.5, 0.6, 0.7):
