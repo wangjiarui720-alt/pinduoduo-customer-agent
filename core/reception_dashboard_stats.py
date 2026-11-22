@@ -100,3 +100,74 @@ def shop_message_ranking(root: str, *, window_seconds: int = _WINDOW_SECONDS) ->
     ranking.sort(key=lambda entry: (-entry[2], -entry[1], entry[0]))
     return ranking
 
+
+def day_message_stats(root: str, start_ts: float, end_ts: float) -> Dict[str, object]:
+    """按「稳定店铺标识 + 日期窗口」聚合真实收发数据（2026-11-23 指标口径修正）。
+
+    取代数据概览页此前的「抖音历史巡查候选」（runtime/unreplied_watchdog.jsonl
+    无稳定店铺身份与当时接待状态，不能当作收发统计）。口径与
+    shop_message_ranking 一致，数据源是回执账本 reception_receipts_v1：
+
+    - 收（received）：窗口内回执账本中出现的买家消息数（DISTINCT message_key），
+      按小时桶返回趋势；漏回且从未生成回执的消息无法归店，为下界口径；
+    - 回（replied）：窗口内 confirmed 回执数；
+    - ai_avg_seconds：AI 平均响应时长 = confirmed/submitted 时刻与
+      reception_reply_timing_v1.first_seen_at 的差值均值（无首见样本不计入）。
+
+    返回 {"by_shop": [(shop_id, received, replied), ...]（replied 降序）,
+          "by_hour": [24 个整数]（按 start_ts 所在日的小时桶）,
+          "received": int, "replied": int, "ai_avg_seconds": float|None}。
+    库缺失/损坏返回全零结构。
+    """
+    empty = {"by_shop": [], "by_hour": [0] * 24, "received": 0, "replied": 0,
+             "ai_avg_seconds": None}
+    path = _db_path(root)
+    if not os.path.exists(path) or end_ts <= start_ts:
+        return empty
+    day_index = time.strftime("%Y-%m-%d", time.localtime(start_ts))
+    try:
+        conn = sqlite3.connect(path)
+        rows = conn.execute(
+            "SELECT shop_id, message_key, state, created_at, submitted_at,"
+            " confirmed_at FROM reception_receipts_v1"
+            " WHERE created_at >= ? AND created_at < ?", (start_ts, end_ts)).fetchall()
+        first_seen = dict(conn.execute(
+            "SELECT r.message_key, t.first_seen_at FROM reception_receipts_v1 r"
+            " JOIN reception_reply_timing_v1 t ON t.message_key = r.message_key"
+            " WHERE r.created_at >= ? AND r.created_at < ?", (start_ts, end_ts)).fetchall())
+        conn.close()
+    except Exception:
+        return empty
+    by_hour = [0] * 24
+    hour_seen = set()          # (message_key, hour)：同消息跨行只计首见小时桶
+    shop_map: Dict[str, Dict[str, set]] = {}
+    received_keys = set()
+    replied_keys = set()
+    latencies = []
+    for shop_id, message_key, state, created_at, submitted_at, confirmed_at in rows:
+        if not str(shop_id or "").strip() or not message_key:
+            continue
+        received_keys.add(message_key)
+        entry = shop_map.setdefault(str(shop_id), {"received": set(), "replied": set()})
+        entry["received"].add(message_key)
+        hour = time.localtime(created_at).tm_hour
+        if time.strftime("%Y-%m-%d", time.localtime(created_at)) == day_index:
+            hour_seen.add((message_key, hour))
+        if str(state or "").lower() == "confirmed":
+            entry["replied"].add(message_key)
+            replied_keys.add(message_key)
+        seen_at = first_seen.get(message_key)
+        if seen_at:
+            done_at = confirmed_at or submitted_at
+            if done_at and done_at >= seen_at:
+                latencies.append(done_at - seen_at)
+    for _, hour in hour_seen:
+        by_hour[hour] += 1
+    by_shop = [(shop, len(v["received"]), len(v["replied"]))
+               for shop, v in shop_map.items()]
+    by_shop.sort(key=lambda entry: (-entry[2], -entry[1], entry[0]))
+    return {"by_shop": by_shop, "by_hour": by_hour,
+            "received": len(received_keys), "replied": len(replied_keys),
+            "ai_avg_seconds": (round(sum(latencies) / len(latencies), 1)
+                               if latencies else None)}
+

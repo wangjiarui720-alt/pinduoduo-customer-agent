@@ -26,38 +26,39 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         self.assertEqual(sum(value for _label, value in _watchdog_series(window=(100, 200), rows=rows)), 3)
         self.assertEqual(sum(value for _label, value in _watchdog_series(window=(200, 300), rows=rows)), 4)
 
-    def test_historical_alias_is_not_mapped_to_current_shop_or_action(self):
+    def test_rank_rows_show_shop_identity_and_reply_caption(self):
+        """排名行展示稳定店铺标识 + 回复数，无别名映射、不可点击。"""
         host = QWidget()
         rows = QVBoxLayout(host)
         fake = SimpleNamespace(rank_rows=rows, phase_filter=Mock(), shop_filter=Mock())
         fake.phase_filter.currentText.return_value = '全部客服'
         fake.shop_filter.currentData.return_value = None
-        with patch('ui.reception_dashboard._shop_ranking', return_value=[('shop-1', 3)]):
-            ReceptionDashboard._refresh_rank(fake)
+        stats = {"by_shop": [("店铺一", 5, 3)]}
+        ReceptionDashboard._refresh_rank(fake, stats)
         row = rows.itemAt(0).widget()
-        self.assertIn('历史编号 shop-1', [label.text() for label in row.findChildren(QLabel)])
+        labels = [label.text() for label in row.findChildren(QLabel)]
+        self.assertIn('店铺一', labels)
+        self.assertIn('回复', labels)
         self.assertIsNone(row._on_click)
-        self.assertNotIn('回', [label.text() for label in row.findChildren(QLabel)])
         host.deleteLater()
 
-    def test_selected_shop_does_not_receive_unbound_history(self):
+    def test_selected_shop_does_not_receive_unscoped_stats(self):
         fake = SimpleNamespace(shop_filter=Mock(), phase_filter=Mock(), trend_chart=Mock(), trend_range='today', _refresh_rank=Mock())
         fake.shop_filter.currentData.return_value = 'session-A'
         fake.phase_filter.currentText.return_value = '全部客服'
-        with patch('ui.reception_dashboard._watchdog_series') as series:
+        with patch('ui.reception_dashboard._day_stats') as day_stats:
             ReceptionDashboard._refresh_chart_rank(fake)
-        series.assert_not_called()
-        self.assertIn('缺少稳定店铺身份', fake.trend_chart.set_series.call_args.args[1])
+        day_stats.assert_not_called()
+        self.assertIn('筛选', fake.trend_chart.set_series.call_args.args[1])
 
-    def test_rank_does_not_apply_current_phase_to_historical_alias(self):
+    def test_rank_does_not_apply_current_phase_to_shop_ranking(self):
         host = QWidget()
         rows = QVBoxLayout(host)
         fake = SimpleNamespace(rank_rows=rows, phase_filter=Mock(), shop_filter=Mock())
         fake.phase_filter.currentText.return_value = '示例客服'
         fake.shop_filter.currentData.return_value = None
-        with patch('ui.reception_dashboard._shop_ranking', return_value=[('shop-1', 3)]):
-            ReceptionDashboard._refresh_rank(fake)
-        self.assertIn('无法应用所选筛选', rows.itemAt(0).widget().text())
+        ReceptionDashboard._refresh_rank(fake)
+        self.assertIn('筛选', rows.itemAt(0).widget().text())
         host.deleteLater()
 
     def test_trend_and_rank_use_the_same_half_open_date_range(self):
@@ -65,21 +66,30 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
                                trend_range="yesterday", _refresh_rank=Mock())
         fake.shop_filter.currentData.return_value = None
         fake.phase_filter.currentText.return_value = "全部客服"
-        rows = [dict(ts=t, alias="shop-1", candidates=n)
-                for t, n in ((99, 90), (100, 2), (199, 3), (200, 95))]
-        with patch("ui.reception_dashboard._read_watchdog_history", return_value=(rows, "")), \
-             patch("ui.reception_dashboard._day_range", return_value=(100, 200)):
+        stats = {"by_shop": [("shop-1", 5, 5)], "by_hour": [0] * 24,
+                 "received": 5, "replied": 5, "ai_avg_seconds": None}
+        stats["by_hour"][1] = 5
+        with patch("ui.reception_dashboard._day_range", return_value=(100, 200)), \
+             patch("ui.reception_dashboard._day_stats", return_value=stats) as day_stats:
             ReceptionDashboard._refresh_chart_rank(fake)
-        fake._refresh_rank.assert_called_once_with(rows[1:3], "")
+        day_stats.assert_called_once()
+        self.assertEqual(day_stats.call_args.args[1:], (100, 200))
+        fake._refresh_rank.assert_called_once_with(stats)
         self.assertEqual([value for _, value in fake.trend_chart.set_series.call_args.args[0]], [5])
 
     def test_rank_hides_old_rows_immediately_when_date_changes(self):
         registry = SimpleNamespace(list_sessions=lambda: [])
-        rows = [dict(ts=150, alias="today-shop", candidates=3),
-                dict(ts=50, alias="yesterday-shop", candidates=12)]
+        stats_today = {"by_shop": [("today-shop", 3, 3)], "by_hour": [0] * 24,
+                       "received": 3, "replied": 3, "ai_avg_seconds": None}
+        stats_today["by_hour"][12] = 3
+        stats_yesterday = {"by_shop": [("yesterday-shop", 12, 12)], "by_hour": [0] * 24,
+                           "received": 12, "replied": 12, "ai_avg_seconds": None}
+        stats_yesterday["by_hour"][1] = 12
         with patch("core.quota_client.quota_client", side_effect=RuntimeError("fake")), \
              patch("core.reception_dashboard_stats.reply_send_stats", return_value=dict(total=0)), \
-             patch("ui.reception_dashboard._read_watchdog_history", return_value=(rows, "")), \
+             patch("ui.reception_dashboard._day_stats",
+                   side_effect=lambda root, start, end:
+                       stats_today if start >= 100 else stats_yesterday), \
              patch("ui.reception_dashboard._day_range",
                    side_effect=lambda key: (100, 200) if key == "today" else (0, 100)):
             dashboard = ReceptionDashboard(SimpleNamespace(registry=registry))
@@ -88,6 +98,8 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             self.app.processEvents()
             old_row = dashboard.rank_rows.itemAt(0).widget()
             self.assertTrue(old_row.isVisible())
+            self.assertIn("today-shop",
+                          [label.text() for label in old_row.findChildren(QLabel)])
             dashboard._refresh_chart_rank()
             self.assertIs(dashboard.rank_rows.itemAt(0).widget(), old_row)
             dict(dashboard.trend_range_buttons)["yesterday"].click()
@@ -97,6 +109,9 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             dashboard.close()
 
     def test_custom_date_applies_to_trend_and_ranking_together(self):
+        stats = {"by_shop": [("A", 7, 7)], "by_hour": [0] * 24,
+                 "received": 7, "replied": 7, "ai_avg_seconds": None}
+        stats["by_hour"][23] = 7
         with patch.object(ReceptionDashboard, "refresh"), \
              patch("core.quota_client.quota_client", side_effect=RuntimeError("fake")):
             dashboard = ReceptionDashboard(SimpleNamespace(registry=Mock()))
@@ -106,21 +121,17 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         dashboard.show()
         dashboard.history_date_picker.setFocus()
         self.app.processEvents()
-        rows = [
-            {"ts": datetime(2026, 1, 10, 23).timestamp(), "alias": "A", "candidates": 7},
-            {"ts": datetime(2026, 1, 11).timestamp(), "alias": "B", "candidates": 30},
-        ]
-        with patch("ui.reception_dashboard._read_watchdog_history", return_value=(rows, "")), \
+        with patch("ui.reception_dashboard._day_stats", return_value=stats), \
              patch.object(dashboard, "_refresh_rank", wraps=dashboard._refresh_rank) as rank:
             QTest.keyClick(dashboard.history_date_picker, Qt.Key.Key_Return)
         self.assertEqual(dashboard.trend_chart._points[0][1], 7)
-        rank.assert_called_once_with(rows[:1], "")
+        rank.assert_called_once_with(stats)
         self.assertIn("2026-01-10", dashboard.applied_history_date.text())
         dashboard.history_date_picker.setDate(QDate(2026, 1, 11))
         self.assertIn("2026-01-10", dashboard.applied_history_date.text())
         self.assertEqual(dashboard.trend_chart._points[0][1], 7)
         self.assertFalse(any(button.isChecked() for _, button in dashboard.trend_range_buttons))
-        with patch("ui.reception_dashboard._read_watchdog_history", return_value=(rows, "")):
+        with patch("ui.reception_dashboard._day_stats", return_value=stats):
             dashboard._refresh_chart_rank()
             self.assertEqual(dashboard.trend_chart._points[0][1], 7)
             today = dict(dashboard.trend_range_buttons)["today"]
@@ -132,10 +143,9 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
 
     def test_custom_today_matches_today_shortcut_and_excludes_future_records(self):
         now = datetime(2026, 1, 10, 12)
-        rows = [
-            {"ts": now.timestamp() - 60, "alias": "A", "candidates": 7},
-            {"ts": now.timestamp() + 60, "alias": "B", "candidates": 30},
-        ]
+        stats = {"by_shop": [("A", 7, 7)], "by_hour": [0] * 24,
+                 "received": 7, "replied": 7, "ai_avg_seconds": None}
+        stats["by_hour"][11] = 7
         dashboard = SimpleNamespace(
             shop_filter=Mock(), phase_filter=Mock(), trend_chart=Mock(),
             trend_range="today", _custom_history_date=now.date(), _refresh_rank=Mock(),
@@ -143,17 +153,19 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         dashboard.shop_filter.currentData.return_value = None
         dashboard.phase_filter.currentText.return_value = "全部客服"
         with patch("ui.reception_dashboard.time.time", return_value=now.timestamp()), \
-             patch("ui.reception_dashboard._read_watchdog_history", return_value=(rows, "")):
+             patch("ui.reception_dashboard._day_stats", return_value=stats) as day_stats:
             ReceptionDashboard._refresh_chart_rank(dashboard)
             dashboard.trend_range = "custom"
             ReceptionDashboard._refresh_chart_rank(dashboard)
 
         self.assertEqual(len(dashboard._refresh_rank.call_args_list), 2)
         for call in dashboard._refresh_rank.call_args_list:
-            self.assertEqual(call.args, (rows[:1], ""))
+            self.assertEqual(call.args, (stats,))
+        first, second = day_stats.call_args_list
+        self.assertEqual(first.args, second.args)
         first_chart, second_chart = dashboard.trend_chart.set_series.call_args_list
         self.assertEqual(first_chart, second_chart)
-        self.assertEqual(first_chart.args[0], [("01-10 11:00", 7)])
+        self.assertEqual(first_chart.args[0], [("11:00", 7)])
 
     def test_gap_between_sampled_hours_is_not_reported_as_zero(self):
         rows = [{"ts": 3601, "alias": "A", "candidates": 0},
@@ -199,7 +211,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
 
     def test_failed_stats_are_unknown_not_zero(self):
         fake = SimpleNamespace(reply_sent=Mock(), reply_pending=Mock(), reply_failed=Mock(), reply_confirm=Mock(),
-                               reply_unverified=Mock())
+                               reply_unverified=Mock(), _refresh_totals=Mock())
         with patch('core.reception_dashboard_stats.reply_send_stats', side_effect=RuntimeError('unavailable')):
             ReceptionDashboard._refresh_reply_stats(fake)
         for card in (fake.reply_sent, fake.reply_pending, fake.reply_failed, fake.reply_confirm):
@@ -286,23 +298,24 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         fake = SimpleNamespace(shop_filter=Mock(), phase_filter=Mock(), trend_chart=Mock(), trend_range='today', _refresh_rank=Mock())
         fake.shop_filter.currentData.return_value = None
         fake.phase_filter.currentText.return_value = '全部客服'
-        with patch('ui.reception_dashboard._read_watchdog_history', return_value=([{'ts': 0}], '巡查记录读取失败')):
+        with patch('ui.reception_dashboard._day_stats', side_effect=RuntimeError('unreadable')):
             ReceptionDashboard._refresh_chart_rank(fake)
         self.assertIn('读取失败', fake.trend_chart.set_series.call_args.args[1])
-        fake._refresh_rank.assert_called_once_with([], '巡查记录读取失败')
+        fake._refresh_rank.assert_called_once()
+        self.assertIn('读取失败', fake._refresh_rank.call_args.kwargs.get('error', ''))
 
     def test_phase_filter_does_not_show_unfiltered_trend(self):
         fake = SimpleNamespace(shop_filter=Mock(), phase_filter=Mock(), trend_chart=Mock(), trend_range='today', _refresh_rank=Mock())
         fake.shop_filter.currentData.return_value = None
         fake.phase_filter.currentText.return_value = '示例客服'
-        with patch('ui.reception_dashboard._watchdog_series') as series:
+        with patch('ui.reception_dashboard._day_stats') as day_stats:
             ReceptionDashboard._refresh_chart_rank(fake)
-        series.assert_not_called()
-        self.assertIn('客服归属', fake.trend_chart.set_series.call_args.args[1])
+        day_stats.assert_not_called()
+        self.assertIn('筛选', fake.trend_chart.set_series.call_args.args[1])
 
     def test_no_confirmed_sample_does_not_display_fabricated_100_percent(self):
         fake = SimpleNamespace(reply_sent=Mock(), reply_pending=Mock(), reply_failed=Mock(), reply_confirm=Mock(),
-                               reply_unverified=Mock())
+                               reply_unverified=Mock(), _refresh_totals=Mock())
         with patch('core.reception_dashboard_stats.reply_send_stats', return_value=dict(sent=0, pending=0, failed=0, total=0)):
             ReceptionDashboard._refresh_reply_stats(fake)
         for card in (fake.reply_sent, fake.reply_pending, fake.reply_failed, fake.reply_confirm):
@@ -329,7 +342,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
 
     def test_send_metrics_disclose_all_store_scope(self):
         fake = SimpleNamespace(reply_sent=Mock(), reply_pending=Mock(), reply_failed=Mock(), reply_confirm=Mock(),
-                               reply_unverified=Mock())
+                               reply_unverified=Mock(), _refresh_totals=Mock())
         stats = dict(sent=1, pending=2, failed=1, total=4, unverified=3)
         with patch('core.reception_dashboard_stats.reply_send_stats', return_value=stats):
             ReceptionDashboard._refresh_reply_stats(fake)
@@ -347,16 +360,20 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         cards = {name: Mock() for name in (
             "reply_sent", "reply_pending", "reply_failed", "reply_confirm", "reply_unverified",
         )}
+        cards["_refresh_totals"] = Mock()
         stats = dict(sent=2, pending=0, failed=1, total=0, unverified=0)
         with patch("core.reception_dashboard_stats.reply_send_stats", return_value=stats):
             ReceptionDashboard._refresh_reply_stats(SimpleNamespace(**cards))
-        for card in cards.values():
+        for name in ("reply_sent", "reply_pending", "reply_failed", "reply_confirm",
+                     "reply_unverified"):
+            card = cards[name]
             card.set_value.assert_called_once_with("—")
             self.assertIn("数据读取失败", card.set_subtitle.call_args.args[0])
 
     def test_unverified_outcomes_are_shown_separately_when_available(self):
         fake = SimpleNamespace(reply_sent=Mock(), reply_pending=Mock(), reply_failed=Mock(),
-                               reply_confirm=Mock(), reply_unverified=Mock())
+                               reply_confirm=Mock(), reply_unverified=Mock(),
+                               _refresh_totals=Mock())
         base = dict(sent=0, pending=0, failed=0, total=0)
         with patch("core.reception_dashboard_stats.reply_send_stats", return_value=base):
             ReceptionDashboard._refresh_reply_stats(fake)
@@ -494,7 +511,9 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
     def test_restore_all_shops_keeps_selected_history_date(self):
         with patch.object(ReceptionDashboard, "refresh"), \
              patch("core.quota_client.quota_client", side_effect=RuntimeError("fake")), \
-             patch("ui.reception_dashboard._read_watchdog_history", return_value=([], "")) as read:
+             patch("ui.reception_dashboard._day_stats",
+                   return_value={"by_shop": [], "by_hour": [0] * 24, "received": 0,
+                                 "replied": 0, "ai_avg_seconds": None}) as day_stats:
             dashboard = ReceptionDashboard(SimpleNamespace(registry=Mock()))
             self.addCleanup(dashboard.deleteLater)
             dashboard.shop_filter.addItem("示例店铺", "sample")
@@ -504,9 +523,9 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             self.assertEqual(dashboard.phase_filter.currentText(), "全部客服")
             dict(dashboard.trend_range_buttons)["yesterday"].click()
             self.assertFalse(dashboard.reset_history_scope_button.isHidden())
-            read.reset_mock()
+            day_stats.reset_mock()
             dashboard.reset_history_scope_button.click()
-            read.assert_called_once_with()
+            day_stats.assert_called_once()
             self.assertIsNone(dashboard.shop_filter.currentData())
             self.assertEqual(dashboard.phase_filter.currentIndex(), 0)
             self.assertEqual(dashboard.trend_range, "yesterday")
@@ -616,7 +635,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         dashboard.shop_filter.addItem('Long storefront name ' * 12, 'long-session')
         dashboard.shop_filter.setCurrentIndex(dashboard.shop_filter.findData('long-session'))
         dashboard.shop_filter.setCurrentIndex(0)
-        dashboard._refresh_rank(rows=[{'alias': 'long-reference-' * 30, 'candidates': 42}])
+        dashboard._refresh_rank({"by_shop": [("long-reference-" * 10, 0, 42)]})
         self.assertEqual(dashboard.rank_rows.count(), 1)
         dashboard.resize(520, 500)
         dashboard.show()
@@ -641,7 +660,11 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         self.assertIs(dashboard._reply_grid.itemAtPosition(1, 0).widget(), dashboard.reply_unverified)
         self.assertIs(dashboard._reply_grid.itemAtPosition(1, 1).widget(), dashboard.reply_failed)
         self.assertIs(dashboard._reply_grid.itemAtPosition(2, 0).widget(), dashboard.reply_confirm)
+        # reply_confirm 跨双列：(2,1) 仍返回该跨列项
         self.assertIs(dashboard._reply_grid.itemAtPosition(2, 1).widget(), dashboard.reply_confirm)
+        self.assertIs(dashboard._reply_grid.itemAtPosition(3, 0).widget(), dashboard.total_replied)
+        self.assertIs(dashboard._reply_grid.itemAtPosition(3, 1).widget(), dashboard.total_received)
+        self.assertIs(dashboard._reply_grid.itemAtPosition(4, 0).widget(), dashboard.ai_avg_latency)
         date_button = dashboard.trend_range_buttons[0][1]
         self.assertEqual(date_button.parentWidget(), dashboard.trend_panel.parentWidget())
         self.assertLess(date_button.geometry().bottom(), dashboard.trend_panel.geometry().top())
@@ -661,7 +684,9 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         self.assertIs(dashboard._reply_grid.itemAtPosition(0, 2).widget(), dashboard.reply_unverified)
         self.assertIs(dashboard._reply_grid.itemAtPosition(0, 3).widget(), dashboard.reply_failed)
         self.assertIs(dashboard._reply_grid.itemAtPosition(0, 4).widget(), dashboard.reply_confirm)
-        self.assertIsNone(dashboard._reply_grid.itemAtPosition(0, 5))
+        self.assertIs(dashboard._reply_grid.itemAtPosition(0, 5).widget(), dashboard.total_replied)
+        self.assertIs(dashboard._reply_grid.itemAtPosition(0, 7).widget(), dashboard.ai_avg_latency)
+        self.assertIsNone(dashboard._reply_grid.itemAtPosition(0, 8))
         self.assertEqual(dashboard.dashboard_scroll.horizontalScrollBar().maximum(), 0)
         self.assertEqual(dashboard.shop_filter.currentData(), 'fake-session')
         dashboard.close()

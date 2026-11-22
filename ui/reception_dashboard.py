@@ -126,6 +126,20 @@ def _watchdog_series(alias_filter=None, window=None, *, rows=None, show_gaps=Fal
     return series
 
 
+def _day_stats(root: str, start_ts: float, end_ts: float):
+    """按日窗口取回执账本收发聚合（core.reception_dashboard_stats.day_message_stats）。"""
+    from core.reception_dashboard_stats import day_message_stats
+    return day_message_stats(root, start_ts, end_ts)
+
+
+def _trim_series(points):
+    """去掉首尾零值小时/日（保留中间空档，与旧趋势图口径一致）；全零返回空。"""
+    indexes = [i for i, (_, value) in enumerate(points) if value]
+    if not indexes:
+        return []
+    return points[indexes[0]:indexes[-1] + 1]
+
+
 def _day_range(key):
     """OneDesk TimeRange 三档的日历日窗口（本地时区 0 点边界）。
 
@@ -267,9 +281,10 @@ class _LineChart(QFrame):
 
 
 class _RankRow(QFrame):
-    """可点击的峰值排名行：点击发出进入该店接待的信号。"""
+    """可点击的排名行：点击发出进入该店接待的信号。"""
 
-    def __init__(self, rank, name, peak, on_click, parent=None):
+    def __init__(self, rank, name, peak, on_click, parent=None,
+                 caption="回复", tooltip="所选日期回执账本确认回复数（按稳定店铺标识）"):
         super().__init__(parent)
         self.setObjectName("dashboardRankRow")
         self.setCursor(Qt.CursorShape.PointingHandCursor if on_click else Qt.CursorShape.ArrowCursor)
@@ -292,12 +307,12 @@ class _RankRow(QFrame):
         name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         name_label.setStyleSheet("font-size:13px;color:#142235;border:none;font-weight:600;")
         row_layout.addWidget(name_label, 1)
-        caption = QLabel("峰值")
-        caption.setStyleSheet("font-size:13px;color:#66758A;border:none;font-weight:500;")
+        caption_label = QLabel(caption)
+        caption_label.setStyleSheet("font-size:13px;color:#66758A;border:none;font-weight:500;")
         value = QLabel(str(peak))
         value.setStyleSheet("font-size:13px;color:#4265F5;border:none;font-weight:700;")
-        for label in (caption, value):
-            label.setToolTip("历史巡查候选峰值，按临时编号汇总")
+        for label in (caption_label, value):
+            label.setToolTip(tooltip)
             row_layout.addWidget(label)
         self._on_click = on_click
 
@@ -399,6 +414,14 @@ class ReceptionDashboard(QFrame):
         self.reply_confirm.setToolTip("已发送 /（已发送 + 失败、未发送、取消和过期）。待处理、待核验及已有回复但来源未确认的记录不计入。")
         self.reply_unverified = _MetricCard("发送待核验（24h）", "metricReplyUnverified")
         self.reply_unverified.setToolTip("统计发送结果尚未获得平台确认的记录。若当前账本接口未提供该计数，则显示为不可用。")
+        # OneDesk 汇总口径：累计回复 / 买家消息数 / AI 平均响应时长
+        # （数据源 = 回执账本 reception_receipts_v1，见 day_message_stats）
+        self.total_replied = _MetricCard("累计回复", "metricTotalReplied")
+        self.total_replied.setToolTip("回执账本中确认发送的回复总数（全部时间累计）。")
+        self.total_received = _MetricCard("买家消息数", "metricTotalReceived")
+        self.total_received.setToolTip("回执账本中出现过的买家消息总数；漏回且未生成回执的消息不计入，为下界口径。")
+        self.ai_avg_latency = _MetricCard("AI平均响应时长", "metricAiAvgLatency")
+        self.ai_avg_latency.setToolTip("AI 回复从买家消息首见至发送确认的平均耗时（秒）。无样本时显示为不可用。")
 
         self.review_button = QPushButton("查看待对账")
         self.review_button.setToolTip("打开学习工作台的待对账页，查看当前账本记录。")
@@ -461,7 +484,7 @@ class ReceptionDashboard(QFrame):
         filter_layout.setColumnStretch(1, 1)
         self._dashboard_filters = (filter_layout, agent_label)
         root.addWidget(filter_bar)
-        scope_note = QLabel("回复统计覆盖全部店铺最近 24 小时更新的本地账本记录。实际送达以平台回执为准。巡查日期只影响历史趋势和排行。")
+        scope_note = QLabel("回复统计覆盖全部店铺最近 24 小时更新的本地账本记录；累计汇总与趋势/排行来自回执账本（稳定店铺标识）。实际送达以平台回执为准。统计日期只影响趋势和排行。")
         scope_note.setWordWrap(True)
         scope_note.setStyleSheet("color:#66758A;font-size:12px;")
         root.addWidget(scope_note)
@@ -525,12 +548,12 @@ class ReceptionDashboard(QFrame):
         trend_wrap.setContentsMargins(16, 14, 16, 14)
         trend_wrap.setSpacing(8)
         trend_header = QHBoxLayout()
-        trend_title = QLabel("抖音巡查候选趋势")
+        trend_title = QLabel("消息收发趋势")
         trend_title.setStyleSheet("font-size:14px;font-weight:600;color:#142235;border:none;")
         trend_header.addWidget(trend_title)
         trend_header.addStretch(1)
         trend_wrap.addLayout(trend_header)
-        trend_note = QLabel("按小时累计留存的巡查候选，可能重复计数。空档表示该小时无留存记录。")
+        trend_note = QLabel("按小时统计回执账本中的买家消息数（漏回且未生成回执的消息不计入，为下界口径）。空档表示该小时无记录。")
         trend_note.setWordWrap(True)
         trend_note.setStyleSheet("font-size:12px;color:#66758A;border:none;")
         trend_wrap.addWidget(trend_note)
@@ -546,10 +569,10 @@ class ReceptionDashboard(QFrame):
         rank_wrap = QVBoxLayout(self.rank_panel)
         rank_wrap.setContentsMargins(16, 14, 16, 14)
         rank_wrap.setSpacing(8)
-        rank_title = QLabel("抖音历史巡查候选峰值（所选日期）")
+        rank_title = QLabel("店铺消息排行（所选日期）")
         rank_title.setStyleSheet("font-size:14px;font-weight:600;color:#142235;border:none;")
         rank_wrap.addWidget(rank_title)
-        rank_scope = QLabel("按历史巡查编号汇总 · 消息收发量待接入")
+        rank_scope = QLabel("按回执账本稳定店铺标识汇总收/回消息数（OneDesk 消息排行榜口径）")
         rank_scope.setWordWrap(True)
         rank_scope.setStyleSheet("font-size:12px;color:#66758A;border:none;")
         rank_wrap.addWidget(rank_scope)
@@ -620,14 +643,30 @@ class ReceptionDashboard(QFrame):
         self._dashboard_compact = compact
         shop_cards = (self.shop_total, self.shop_verified, self.platform_total, self.learned_products)
         reply_cards = (self.reply_sent, self.reply_pending, self.reply_unverified,
-                       self.reply_failed, self.reply_confirm)
+                       self.reply_failed, self.reply_confirm,
+                       self.total_replied, self.total_received, self.ai_avg_latency)
         for grid, cards in ((self._metric_grid, shop_cards), (self._reply_grid, reply_cards)):
             columns = 2 if compact else len(cards)
             for column in range(len(cards)):
                 grid.setColumnStretch(column, int(column < columns))
-            for index, card in enumerate(cards):
-                span = columns if compact and card is self.reply_confirm else 1
-                grid.addWidget(card, index // columns, index % columns, 1, span)
+            if grid is self._reply_grid and compact:
+                # 游标式布局：reply_confirm 跨整行后，后续卡从下一行起排
+                # （索引公式会让第 6 张卡撞上被跨列占据的格子而被丢弃）。
+                row = column = 0
+                for card in cards:
+                    if card is self.reply_confirm:
+                        grid.addWidget(card, row, 0, 1, columns)
+                        row += 1
+                        column = 0
+                        continue
+                    grid.addWidget(card, row, column)
+                    column += 1
+                    if column >= columns:
+                        row += 1
+                        column = 0
+            else:
+                for index, card in enumerate(cards):
+                    grid.addWidget(card, index // columns, index % columns)
         for column in range(3):
             self._power_grid.setColumnStretch(column, 1 if column < (2 if compact else 3) else 0)
         for index, card in enumerate((self.power_remaining, self.power_used, self.power_plan)):
@@ -702,6 +741,33 @@ class ReceptionDashboard(QFrame):
         except Exception:
             for card in (self.reply_sent, self.reply_pending, self.reply_failed, self.reply_confirm,
                          self.reply_unverified):
+                card.set_value("—")
+                card.set_subtitle("全部店铺 · 数据读取失败")
+        self._refresh_totals()
+
+    def _refresh_totals(self):
+        """累计汇总（OneDesk SummaryMetrics 口径）：回执账本全时间聚合。"""
+        for card in (self.total_replied, self.total_received, self.ai_avg_latency):
+            card.set_value("—")
+            card.set_subtitle("全部店铺 · 无记录或数据源待核验")
+        try:
+            from core.reception_dashboard_stats import day_message_stats
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            totals = day_message_stats(root, 0.0, time.time() + 1)
+            if not isinstance(totals, dict):
+                raise ValueError("invalid totals")
+            if totals["replied"] or totals["received"]:
+                self.total_replied.set_value(totals["replied"])
+                self.total_replied.set_subtitle("全部店铺 · 回执账本累计")
+                self.total_received.set_value(totals["received"])
+                self.total_received.set_subtitle("全部店铺 · 回执账本下界口径")
+                avg = totals.get("ai_avg_seconds")
+                if avg is not None:
+                    self.ai_avg_latency.set_value(
+                        f"{avg:.1f}秒" if avg < 60 else f"{avg / 60:.1f}分")
+                    self.ai_avg_latency.set_subtitle("全部店铺 · 首见至确认")
+        except Exception:
+            for card in (self.total_replied, self.total_received, self.ai_avg_latency):
                 card.set_value("—")
                 card.set_subtitle("全部店铺 · 数据读取失败")
 
@@ -792,32 +858,50 @@ class ReceptionDashboard(QFrame):
         self._refresh_chart_rank()
 
     def _refresh_chart_rank(self):
-        """在同一日期范围内刷新历史巡查趋势及候选峰值排名。"""
+        """在同一日期范围内刷新收发趋势与店铺消息排行（回执账本口径）。"""
         selected = self.shop_filter.currentData()
         phase = self.phase_filter.currentText()
         scoped = selected is not None or bool(phase and phase != '全部客服')
         reset_button = getattr(self, 'reset_history_scope_button', None)
         if reset_button is not None:
             reset_button.setVisible(scoped)
-        if scoped:
-            self.trend_chart.set_series([], "历史巡查缺少稳定店铺身份或客服归属，无法应用所选筛选")
-            self._refresh_rank()
+        if self.trend_range == "custom":
+            day = self._custom_history_date
+            start = datetime.combine(day, clock_time.min).timestamp()
+            end = min(datetime.combine(day + timedelta(days=1), clock_time.min).timestamp(), time.time() + 1)
         else:
-            rows, error = _read_watchdog_history()
-            if error:
-                self.trend_chart.set_series([], error)
-                self._refresh_rank([], error)
-                return
-            if self.trend_range == "custom":
-                day = self._custom_history_date
-                start = datetime.combine(day, clock_time.min).timestamp()
-                end = min(datetime.combine(day + timedelta(days=1), clock_time.min).timestamp(), time.time() + 1)
+            start, end = _day_range(self.trend_range)
+        if scoped:
+            # 回执账本的 shop_id 是店铺标识而非会话 id，跨源匹配未核验前
+            # 不提供店铺/客服筛选（fail-closed，不把错误数据当筛选结果）。
+            self.trend_chart.set_series([], "收发统计暂不支持按店铺或客服筛选，已展示全部店铺口径")
+            self._refresh_rank()
+            return
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            if self.trend_range == "week":
+                stats = None
+                points = []
+                day0 = datetime.fromtimestamp(start).date()
+                last = datetime.fromtimestamp(max(end - 1, start)).date()
+                cursor = day0
+                while cursor <= last:
+                    day_start = datetime.combine(cursor, clock_time.min).timestamp()
+                    day_end = min(day_start + 86400, end)
+                    if day_end > day_start:
+                        daily = _day_stats(root, day_start, day_end)
+                        points.append((cursor.strftime("%m-%d"), int(daily["received"])))
+                    cursor += timedelta(days=1)
             else:
-                start, end = _day_range(self.trend_range)
-            selected_rows = [row for row in rows if start <= row['ts'] < end]
-            self.trend_chart.set_series(_watchdog_series(rows=selected_rows, window=(start, end), show_gaps=True),
-                                        _NO_HISTORY_IN_RANGE)
-            self._refresh_rank(selected_rows, error)
+                stats = _day_stats(root, start, end)
+                points = [(f"{hour:02d}:00", int(stats["by_hour"][hour]))
+                          for hour in range(24)]
+        except Exception:
+            self.trend_chart.set_series([], "收发统计读取失败，请检查数据文件。")
+            self._refresh_rank(None, error="收发统计读取失败")
+            return
+        self.trend_chart.set_series(_trim_series(points), _NO_HISTORY_IN_RANGE)
+        self._refresh_rank(stats)
 
     def _apply_history_date(self):
         self.history_date_picker.interpretText()
@@ -847,14 +931,12 @@ class ReceptionDashboard(QFrame):
                 % ("#4265F5" if checked else "#F2F7FF",
                    "#FFFFFF" if checked else "#4265F5"))
 
-    def _refresh_rank(self, rows=None, error=''):
-        """按峰值降序显示前 8 个历史巡查编号。"""
+    def _refresh_rank(self, stats=None, error=''):
+        """按确认回复数降序显示前 8 个店铺（回执账本口径）。"""
         phase_selected = self.phase_filter.currentText()
         if (phase_selected and phase_selected != "全部客服") or self.shop_filter.currentData() is not None:
-            error = "历史巡查缺少稳定店铺身份或客服归属，无法应用所选筛选。"
-        elif rows is None:
-            rows, error = _read_watchdog_history()
-        ranking = [] if error else _shop_ranking(rows=rows)[:8]
+            error = "收发统计暂不支持按店铺或客服筛选，已展示全部店铺口径。"
+        ranking = [] if error else list((stats or {}).get("by_shop") or [])[:8]
         message = error or (_NO_HISTORY_IN_RANGE if not ranking else "")
         signature = (message, tuple(ranking))
         if signature == getattr(self, "_rank_signature", None):
@@ -872,8 +954,11 @@ class ReceptionDashboard(QFrame):
             if not error:
                 empty.setStyleSheet("color:#9AA5B1;border:none;")
             self.rank_rows.addWidget(empty)
-        for rank, (alias, peak) in enumerate(ranking, start=1):
-            row = _RankRow(rank, f"历史编号 {alias}", peak, None)
+        for rank, (shop_id, received, replied) in enumerate(ranking, start=1):
+            tooltip = (f"所选日期：收 {received} · 回（确认）{replied}"
+                       "（回执账本稳定店铺标识）")
+            row = _RankRow(rank, str(shop_id), replied, None,
+                           caption="回复", tooltip=tooltip)
             self.rank_rows.addWidget(row)
         self._rank_signature = signature
 
