@@ -217,8 +217,13 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                     or session.get("auto_reply_enabled") is not True
                     or self.host.account_states.get(sid) != "verified"
                     or self.host.page_states.get(sid, (None,))[0] != "ready"
-                    or browser.current_route_kind != "chat_url"
-                    or browser.view.url().toString() != event.scope.page_url):
+                    # 2026-11-22 快语是 hash 路由 SPA：点开会话后 URL 追加
+                    # #ud=<buyer>，scope.page_url 是聚焦时刻快照，此后 hash 随
+                    # 会话切换变化导致这里恒 fail（实测 submit_target_rejected
+                    # ctx=False，page_state/route_kind/account_state 全绿）。
+                    # 与 focus 校验（81d8cde）同款修复：URL 比较忽略 hash 段。
+                    or (browser.view.url().toString() or "").split("#")[0]
+                        != (event.scope.page_url or "").split("#")[0]):
                 return False
             held = self._store_owned.get(sid)
             if held is not None and self._owned_stamp(sid) != held:
