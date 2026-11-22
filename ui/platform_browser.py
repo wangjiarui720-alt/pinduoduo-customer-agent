@@ -451,13 +451,20 @@ class PlatformBrowser(QWidget):
         if platform not in ('kuaishou', 'weixin_store'):
             return
         script = """(()=>{
-            // 快语实测（CDP）：左下角用户区 [class*=UserInfoManage] 内
-            // [class*=infoTop] 的文本即店铺名。微信小店选择器待登录实测后
-            // 收敛，先按语义 class 兜底。
+            // 快语实测（CDP）：店铺名=左下角 [class*=UserInfoManage] 内
+            // [class*=infoTop] 的**第一个非空子元素**文本——infoTop 结构为
+            // [店名 DIV, "主"角色标签 DIV, ...]，textContent 会把角色标签
+            // 拼进店名（实测抓成"舞悦婷服饰5店主最大接待量"）。
+            // 微信小店选择器待登录实测后收敛，先按语义 class 兜底。
             const el = document.querySelector(
                 '[class*="UserInfoManage"] [class*="infoTop"],' +
                 '[class*="shopName"],[class*="shop-name"]');
-            return el ? (el.textContent || '').trim().slice(0, 80) : '';
+            if (!el) return '';
+            for (const child of el.children) {
+                const t = (child.textContent || '').trim();
+                if (t) return t.slice(0, 80);
+            }
+            return (el.textContent || '').trim().slice(0, 80);
         })()"""
 
         def done(raw):
