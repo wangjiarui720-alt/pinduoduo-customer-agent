@@ -352,21 +352,33 @@
         // autoOpenUnread 异步点开会话，baseline 那次 scan roots=[]；会话点开后
         // MutationObserver 触发非 baseline scan 才读到消息，故 emit 判断要
         // 覆盖所有 scan。st.lastEmitted 只做 window 内去重（页面刷新后重置）。
-        if (lastInboundMsg && roots.length) {
+        // 2026-11-22 积压未回复消息：会话「最后一条」是买家消息（客服尚未回复）
+        // 就 emit，让 host 走 focus + 自动回复。不限于 baseline——快语改版后
+        // start 时默认「我的当前接待」0 会话（会话在「全部会话」标签下），
+        // autoOpenUnread 异步点开会话，baseline 那次 scan roots=[]；会话点开后
+        // MutationObserver 触发非 baseline scan 才读到消息，故 emit 判断要
+        // 覆盖所有 scan。
+        // 2026-11-22 修复「已登记消息永不 emit」：循环对已登记消息 continue，
+        // lastInboundMsg 随之为 null，旧判断 lastIds.raw ===
+        // lastInboundMsg.message_id 恒 false——重启后 baseline scan 登记存量
+        // 消息（不 emit），此后任何 scan 都不再 emit「最后一条是买家消息」的
+        // 积压消息（实测 seq=0 持续数分钟，清空 emitted 后立即 emit 验证）。
+        // 改为独立判断 roots 末条方向，不依赖循环变量；重复由 st.lastEmitted
+        // （window 内）+ host admission 去重 + NOT_SENT 白名单共同裁决。
+        if (roots.length) {
             var lastRoot = roots[roots.length - 1];
             var lastIds = parseRoot({id: lastRoot.id});
-            if (lastIds && lastIds.raw === lastInboundMsg.message_id
-                    && isInbound(lastRoot.wrap, account.user_id, lastIds)
-                    && st.lastEmitted !== lastInboundMsg.message_id) {
-                st.lastEmitted = lastInboundMsg.message_id;
+            if (lastIds && isInbound(lastRoot.wrap, account.user_id, lastIds)
+                    && st.lastEmitted !== lastIds.raw) {
+                st.lastEmitted = lastIds.raw;
                 st.seq += 1;
                 added += 1;
                 if (st.pending.length >= MAX_PENDING) { st.pending.shift(); }
                 st.pending.push({
-                    shop_id: lastInboundMsg.shop_id,
-                    buyer_id: lastInboundMsg.buyer_id,
-                    conversation_id: lastInboundMsg.conversation_id,
-                    message_id: lastInboundMsg.message_id,
+                    shop_id: account.shop_id,
+                    buyer_id: buyerUidOf(lastIds, account.user_id),
+                    conversation_id: buyerUidOf(lastIds, account.user_id),
+                    message_id: lastIds.raw,
                     seq: st.seq
                 });
             }
