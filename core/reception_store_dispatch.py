@@ -690,7 +690,15 @@ class StoreDispatchScheduler:
                         and event.observed_at <= self._pending_retry_after[key]):
                     return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
             elif not pending or self._records[key][1] not in {"BASELINE", "PENDING_PROOF_EXPIRED",
-                    "PENDING_FOCUS_RETRY_EXHAUSTED"}:
+                    "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT"}:
+                # 2026-11-22 NOT_SENT（complete("NOT_SENT")）表示发送从未发生：
+                # focus 成功后 submit_target 被 store controller 拒绝
+                # （can_accept_target/_ticket_context 不满足）时，ticket 以
+                # NOT_SENT 结算，消息仍未回复。旧白名单不含它，导致 reader
+                # 重新 emit 的同一条消息被 MESSAGE_ALREADY_OBSERVED 永久拦截
+                # （实测"测试14" 18:14 QUEUED→NOT_SENT 后 18:24 重 emit 判
+                # DUPLICATE 卡死）。与 CANCELLED 同类（genuinely unanswered），
+                # 纳入重新接纳；UNVERIFIED/COMPLETED 保持去重（防重复发送）。
                 return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
             if pending and key in self._pending_retry_after and event.observed_at <= self._pending_retry_after[key]:
                 return self._out(state, "REJECTED", "PENDING_PROOF_EXPIRED")

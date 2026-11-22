@@ -258,6 +258,18 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                                                      event.scope.operator_id) is not True):
                 return False
         if not self.can_accept_target(sid) or not self._ticket_context(sid, ticket):
+            try:
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[store_production] submit_target_rejected sid={} can_accept={} ctx={} "
+                    "enabled={} has_ticket={} page_state={} route_kind={} account_state={}",
+                    sid[:12], self.can_accept_target(sid), self._ticket_context(sid, ticket),
+                    self.is_enabled(sid), sid in self._store_tickets,
+                    self.host.page_states.get(sid, (None,))[0],
+                    getattr(self.host.browsers.get(sid), "current_route_kind", "?"),
+                    self.host.account_states.get(sid))
+            except Exception:
+                pass
             # No page request/work has started: this rejection can explicitly
             # settle NOT_SENT, while retaining the store's paused state.
             self.scheduler.pause(ticket.request.event.scope, "ACCOUNT_UNVERIFIED")
