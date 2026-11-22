@@ -6499,6 +6499,7 @@ class NativeReceptionUI(QFrame):
                         identity_status=identity_status,
                         backlog=flags.get(session["session_id"], {}).get("backlog", 0),
                         pending_in_platform=session["platform"] == "pinduoduo",
+                        fallback_mode=self._shop_fallback_mode(session),
                     )
                     clue = card.findChild(QLabel, "receptionCardScanClues")
                     if clue is not None:
@@ -6939,7 +6940,20 @@ class NativeReceptionUI(QFrame):
             return
         menu.popup(self.add_shop_button.mapToGlobal(pos))
 
-    @staticmethod
+    def _shop_fallback_mode(self, session):
+        """店铺卡兜底徽标三态：店铺专属兜底 / 全局兜底 / 无（G-1）。"""
+        try:
+            sid = session.get("shop_id") if isinstance(session, dict) else None
+            if not isinstance(sid, str) or not sid.strip():
+                return None
+            from config import get_config
+            from core.shop_fallback_config import fallback_mode
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            return fallback_mode(root, sid,
+                                 bool(get_config("global_fallback.enabled", False)))
+        except Exception:
+            return None
+
     def _shop_card_binding(session):
         if not isinstance(session, dict):
             return None
@@ -11273,7 +11287,7 @@ class _ShopCard(QWidget):
             event.accept()
             return
         super().mousePressEvent(event)
-    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None, status_display_text=None, backlog=0, pending_in_platform=False):
+    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None, status_display_text=None, backlog=0, pending_in_platform=False, fallback_mode=None):
         super().__init__(parent)
         root = QHBoxLayout(self)
         root.setContentsMargins(12, 5, 8, 5)
@@ -11375,6 +11389,23 @@ class _ShopCard(QWidget):
         tag_global.setFixedHeight(22)
         tag_global.setMaximumWidth(tag_global.fontMetrics().horizontalAdvance(tag_global.full_text) + 12)
         row3.addWidget(tag_global, 1)
+        # 兜底徽标（OneDesk V2.5.4 店铺卡：店铺专属兜底 / 全局兜底）
+        if fallback_mode == "shop":
+            tag_fallback = _ShopElidedLabel("店铺专属兜底")
+            tag_fallback.setToolTip("本店已启用专属兜底话术；AI 未命中知识时优先使用本店配置。")
+            tag_fallback.setStyleSheet("background:#FFF4E5;color:#E08A00;border-radius:5px;padding:0 6px;font-size:12px;")
+        elif fallback_mode == "global":
+            tag_fallback = _ShopElidedLabel("全局兜底")
+            tag_fallback.setToolTip("本店无专属兜底配置；AI 未命中知识时使用全局兜底话术。")
+            tag_fallback.setStyleSheet("background:#EEF3FF;color:#3B6CFF;border-radius:5px;padding:0 6px;font-size:12px;")
+        else:
+            tag_fallback = None
+        if tag_fallback is not None:
+            tag_fallback.setObjectName("receptionCardFallbackState")
+            tag_fallback.setAccessibleName(tag_fallback.full_text)
+            tag_fallback.setFixedHeight(22)
+            tag_fallback.setMaximumWidth(tag_fallback.fontMetrics().horizontalAdvance(tag_fallback.full_text) + 12)
+            row3.addWidget(tag_fallback, 0)
         # 运行状态标签
         tag2_text = reception_state or ("值班中" if duty else ("只读观察中" if observing else "自动回复未开"))
         tag2_tip = "前往店铺管理；不会直接启停接待"

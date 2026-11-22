@@ -447,6 +447,11 @@ class AIReplyHandler(BaseHandler):
                     return str(value)
             except Exception as exc:
                 self.logger.debug(f"上下文兜底不可用，使用本轮安全话术: {exc}")
+        # 单店兜底回复优先（OneDesk「店铺专属兜底」口径）：仅当本店配置启用
+        # 且话术非空时使用；否则回退既有全局链路。
+        shop_text = self._shop_fallback_text(context)
+        if shop_text:
+            return shop_text
         from core.after_sales_agent import build_safe_reply
         from config import get_config
         return build_safe_reply(
@@ -454,6 +459,20 @@ class AIReplyHandler(BaseHandler):
             get_config("shipping_policy", metadata.get("shipping_policy", {})),
             goods_context=card_present,
         )
+
+    def _shop_fallback_text(self, context) -> Optional[str]:
+        try:
+            shop_id = getattr(context, "shop_id", None)
+            if not isinstance(shop_id, str) or not shop_id.strip():
+                return None
+            from core.shop_fallback_config import get_fallback
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            entry = get_fallback(root, shop_id)
+            if entry and entry.get("enabled") and (entry.get("text") or "").strip():
+                return entry["text"].strip()
+        except Exception as exc:
+            self.logger.debug(f"单店兜底配置不可用: {exc}")
+        return None
 
     @staticmethod
     def _extract_reply_message_id(value: Any) -> Optional[str]:
