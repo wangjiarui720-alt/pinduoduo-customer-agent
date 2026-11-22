@@ -113,12 +113,18 @@ function (cfg, mode, expected, text) {
     }
 
     function messageText(root) {
-        // 2026-11-18 实测结构：root > msgMain > senderInfo（昵称 sendItem +
-        // __time）/ bizBody > msgBody（正文，含业务卡）/ messageState（已
-        // 读）。正文取 bizBody 文本，排除昵称/时间/状态。
-        var body = root.querySelector("[class*=bizBody]");
+        // 2026-11-22 实测结构：bizBody 含 msgBody（正文）+ messageState_readStatus
+        // （「已读/未读」状态）。旧实现取 bizBody.textContent 会把状态后缀并进
+        // 正文，导致 confirm_outbound 的 text 精确匹配失败（发送文本无后缀，
+        // 回声文本带「未读」）→ 恒 OUTBOUND_ECHO_UNVERIFIED。改为优先取
+        // msgBody（正文，不含状态），bizBody/msgMain 仅作 fallback。
+        var body = root.querySelector("[class*=msgBody]");
         if (body) {
             return (body.textContent || "").trim().slice(0, 4096);
+        }
+        var biz = root.querySelector("[class*=bizBody]");
+        if (biz) {
+            return (biz.textContent || "").trim().slice(0, 4096);
         }
         var main = root.querySelector("[class*=msgMain]");
         return main ? (main.textContent || "").trim().slice(0, 4096) : "";
