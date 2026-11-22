@@ -108,6 +108,16 @@
             return {ok: true, shop_id: str(identityCache.data.shopId),
                     user_id: str(identityCache.data.userId)};
         }
+        // 2026-11-22 冷启动兜底：快语页面刚加载时同步 XHR 可能被 Chromium
+        // 拦（主线程同步请求），身份表达式返回 account_identity_verified=false，
+        // 导致 scan 在 readAccount 处 return、积压消息永不 emit（实测 seq=0 持续
+        // 数分钟，直到身份缓存建立）。这里用 host 注入的 cfg.shopId/operatorId
+        // 兜底——它们是 host 侧已验证的店铺/操作者标识，与身份接口一致。
+        try {
+            if (decimalId(cfg.shopId) && decimalId(cfg.operatorId)) {
+                return {ok: true, shop_id: str(cfg.shopId), user_id: str(cfg.operatorId)};
+            }
+        } catch (err) {}
         return {ok: false, shop_id: "", user_id: ""};
     }
 
