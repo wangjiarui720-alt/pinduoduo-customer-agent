@@ -32,6 +32,7 @@ from qfluentwidgets import (
     PrimaryPushButton, PushButton,
     InfoBar, InfoBarPosition, TableWidget, SegmentedWidget,
     ComboBox, FluentIcon,
+    StrongBodyLabel, CaptionLabel,
 )
 
 from core.di_container import container
@@ -5250,7 +5251,9 @@ class ContentImportTab(QFrame):
         self.status.setWordWrap(True)
         main.addWidget(self.status)
 
-        self.preview_table = TableWidget(0, 2)
+        self.preview_table = TableWidget()
+        self.preview_table.setColumnCount(2)
+        self.preview_table.setRowCount(0)
         self.preview_table.setHorizontalHeaderLabels(["提取的问句", "对应回答"])
         self.preview_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.preview_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -5271,7 +5274,9 @@ class ContentImportTab(QFrame):
         case_bar.addWidget(self.case_count)
         main.addLayout(case_bar)
 
-        self.case_table = TableWidget(0, 3)
+        self.case_table = TableWidget()
+        self.case_table.setColumnCount(3)
+        self.case_table.setRowCount(0)
         self.case_table.setHorizontalHeaderLabels(["标题", "内容", "状态"])
         self.case_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.case_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
