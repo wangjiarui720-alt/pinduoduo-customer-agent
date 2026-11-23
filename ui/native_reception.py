@@ -6940,6 +6940,20 @@ class NativeReceptionUI(QFrame):
         if sid:
             scope = (self.current_session_id, self._shop_card_menu_epoch)
             if not self._shop_selection_item_valid(item, sid):
+                if (not self._disposed and sid == scope[0]
+                        and getattr(self, "_shop_switch_faulted", False)
+                        and sid in self.browsers):
+                    # faulted 锁死态下卡片 scope 校验必然失败（unchanged()
+                    # 把 faulted 列为失效条件 → capture_management_scope
+                    # 返回 None）——若在此早退，键盘激活当前店的恢复入口
+                    # 被堵死（死锁循环）。键盘激活是显式恢复意图，绕过
+                    # scope 校验直达 open_session 的恢复链。
+                    self.open_session(sid)
+                    if (getattr(self, "_shop_switch_faulted", False)
+                            or self.current_session_id != sid):
+                        return
+                    self.tool_requested.emit("reception")
+                    return
                 if not self._disposed and scope == (self.current_session_id, self._shop_card_menu_epoch):
                     if sid == scope[0]:
                         self._sync_workspace_title()
