@@ -27,6 +27,13 @@ _HEADER = {
     "registration_cut", "last_sequence", "pending_count", "events", "diagnostics",
     "cleanup_reason",
 }
+
+# 2026-11-20 官方待回复面板同源轮询：poll 输出在基础 header 之上追加
+# panel_* 五字段（Python store_source 侧 _PANEL_POLL_FIELDS 已消费）。
+# preflight 不带 panel 字段。
+_PANEL_POLL_EXTRA = {
+    "panel_candidates", "panel_known", "panel_verified", "panel_busy", "panel_diag",
+}
 _BOOLS = {"private_payload", "readonly", "text_exported", "can_send", "account_verified",
           "source_verified", "document_matches", "active", "subscription_installed",
           "handle_verified", "unsubscribe_called", "cleanup_verified",
@@ -190,7 +197,12 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def _assert_contract(self, raw):
-        self.assertEqual(set(raw.keys()), _HEADER, "header keys")
+        # panel_* 五字段只在 poll 输出（官方待回复面板同源轮询），preflight
+        # /start/stop 保持基础 header。
+        expected = _HEADER
+        if raw["action"] == "poll" and raw["status"] != "BLOCKED":
+            expected = _HEADER | _PANEL_POLL_EXTRA
+        self.assertEqual(set(raw.keys()), expected, "header keys")
         for key in _BOOLS:
             self.assertIs(type(raw[key]), bool, "bool field %s" % key)
         self.assertIn(raw["status"], _STATUSES)
@@ -206,6 +218,13 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         self.assertIs(type(raw["last_sequence"]), int)
         self.assertIs(type(raw["pending_count"]), int)
         self.assertIsInstance(raw["events"], list)
+        if raw["action"] == "poll" and raw["status"] != "BLOCKED":
+            for key in ("panel_candidates", "panel_known", "panel_verified"):
+                self.assertIs(type(raw[key]), int, "panel int field %s" % key)
+            # panel_busy 是面板轮询进行中的布尔标志（PANEL_TIMEOUT_MS 超时
+            # 置 true），Python store_source 侧按 truthy 消费。
+            self.assertIs(type(raw["panel_busy"]), bool, "panel_busy flag")
+            self.assertIs(type(raw["panel_diag"]), str)
         self.assertIsInstance(raw["diagnostics"], list)
         for diag in raw["diagnostics"]:
             self.assertTrue(diag.startswith(_DIAG_PREFIX), "diagnostic whitelist: %s" % diag)
