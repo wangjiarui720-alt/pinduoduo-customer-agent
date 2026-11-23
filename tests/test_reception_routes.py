@@ -207,7 +207,10 @@ class ReceptionRouteTests(unittest.TestCase):
         target = SimpleNamespace(_disposed=False, _page_loading=False, _page=object(),
             view=view or Mock(), session=session, page_state=Mock(), _popup_pages={},
             _popup_loading={}, _popup_login_pages=set(), _handoff=ReceptionHandoff(session),
-            _extract_shop_avatar=Mock(), _promote_popup_page=Mock(), _wave_trace=Mock())
+            _extract_shop_avatar=Mock(), _promote_popup_page=Mock(), _wave_trace=Mock(),
+            # 2026-11-22 快手/视频号店铺名同步：_load_finished 新增第二个
+            # 1500ms 定时器；隔离 target 只需可被 singleShot 引用。
+            _extract_shop_name=Mock())
         for name in ("_observe_main_location", "_finish_chat_handoff"):
             setattr(target, name, MethodType(getattr(PlatformBrowser, name), target))
         return target

@@ -44,7 +44,10 @@ class ReadonlyCompletionTests(unittest.TestCase):
     def context(self, complete_when=None, *, sample_while_loading=False):
         ctx = SimpleNamespace(now=0.0, queue=[], saved=[], complete_when=complete_when,
                               sample_while_loading=sample_while_loading)
-        ctx.args = SimpleNamespace(session_id="SYNTHETIC_OWNED_SESSION", seconds=90)
+        ctx.args = SimpleNamespace(session_id="SYNTHETIC_OWNED_SESSION", seconds=90,
+            # received 回调（脚本 L284）按窄布局分流采样阈值；隔离 ctx 覆盖
+            # 宽布局分支。
+            narrow_layout=False)
         ctx.expected = ("PRIVATE_SHOP", "PRIVATE_OPERATOR")
         ctx.record = {"identity_verified": True, "shop_id": ctx.expected[0], "user_id": ctx.expected[1]}
         ctx.route = "https://im.jinritemai.com/pc_seller_v2/main/workspace"
