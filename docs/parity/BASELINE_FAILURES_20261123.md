@@ -34,13 +34,11 @@
 
 ## 口径说明
 
-- 并行 runner（6 workers）下 Qt/offscreen 测试互相干扰，失败数虚高（80+），**不可作基线口径**；
-  基线一律以串行逐文件为准。
+- **offscreen Qt 测试必须严格串行**（2026-11-23 重要更正）：任何并发 unittest 进程
+  （并行 runner、后台串行批、手工验证）都会造成污染——KeyError/断言虚高（此前误判
+  为「born-red 群 +21 项」的 5 套件 47 项在纯净环境下 **F=0 E=0 全绿**）。
+  基线与验证一律：无任何其他 python 测试进程时串行逐文件。
 - 清零标准：串行逐文件全绿（含 HANG 排查）。
-- **born-red 规格群实测延伸**（2026-11-23 第二轮）：出生即红的规格不止上述 13 文件——
-  `test_reception_pending_ledger`/`test_reception_receipts`/`test_reception_guarded_retry_ledger`/
-  `test_reception_pdd_cancelled_retry`/`test_reception_pdd_receipt_reconcile` 合计另有 ~21 项
-  born-red 规格（KeyError/断言族，原仓库同款失败实证非 lite 引入）。完整清零需逐套实现。
-- 下一批次工作面：①上述 21 项 born-red（receipt cut/合并凭证/cohort 语义）；②剩余 11 文件
-  （recovery 8F+2E、multi_customer 2F、native_auto_reply 5F、pilot 族 18F、
-  login_navigation_truth 22F、pdd_detail_unverified 3F、blocker_precedence 4F）；③titlebar HANG。
+- 下一批次工作面：剩余文件（recovery 8F+2E、multi_customer 2F、native_auto_reply 5F、
+  pilot 族 18F、login_navigation_truth 22F、pdd_detail_unverified 3F、
+  blocker_precedence 4F）+ titlebar HANG 排查。
