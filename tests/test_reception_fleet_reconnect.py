@@ -70,7 +70,38 @@ class Registry:
             self.hook(sid, policy)
 
 
+class _DouyinShell:
+    """douyin 槽能力声明：intent 链驱动（reconnect 语义依赖 _intents）。"""
+    platform = "douyin"
+    uses_intent = True
+    supports_page_resume = True
+    supports_receipt_resume = False
+    pilot_enforced = True
+    legacy_titan_intents = False
+    def __init__(self, inner):
+        self._inner = inner
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+class _PddShell:
+    """pinduoduo 槽能力声明：pending 重探测（embedded 无 Titan intent 链）。"""
+    platform = "pinduoduo"
+    uses_intent = False
+    supports_page_resume = False
+    supports_receipt_resume = True
+    pilot_enforced = False
+    legacy_titan_intents = True
+    def __init__(self, inner):
+        self._inner = inner
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
 class Adapter:
+    # 2026-11-18 P0 泛化配套：Coordinator 按 adapter 能力声明驱动
+    # intent/自愈/pilot 行为。fake adapter 装进 douyin/pinduoduo 两个槽时
+    # 用 shell 声明各自平台语义（douyin=intent 链，pdd=pending 重探测）。
     def __init__(self, harness):
         self.h = harness
         self.prepares, self.enables, self.runs = [], [], {}
@@ -133,11 +164,12 @@ class Harness:
         self.c = Coordinator(self.host, pdd_adapter=self.adapter, clock=lambda: self.now,
                              timeout=5.0, autostart=False)
         # The coordinator now builds its own PinduoduoFleetAdapter; inject the
-        # shared fake adapter into both platform slots.
-        self.c.adapters["douyin"] = self.adapter
-        self.c.adapters["pinduoduo"] = self.adapter
-        self.c.fleet.adapters["douyin"] = self.adapter
-        self.c.fleet.adapters["pinduoduo"] = self.adapter
+        # shared fake adapter into both platform slots through platform shells
+        # that declare the capability matrix each platform expects.
+        self.c.adapters["douyin"] = _DouyinShell(self.adapter)
+        self.c.adapters["pinduoduo"] = _PddShell(self.adapter)
+        self.c.fleet.adapters["douyin"] = self.c.adapters["douyin"]
+        self.c.fleet.adapters["pinduoduo"] = self.c.adapters["pinduoduo"]
     def shutdown_state(self, sid):
         return {"enabled": self.adapter.metadata(sid)["enabled"], "pending": False,
             "in_flight": False, "unverified_dispatch": self.unknown.get(sid, False),
@@ -318,9 +350,13 @@ class FleetReconnectTests(unittest.TestCase):
                 elif change == "wrong_schema":
                     cause["schema_version"] = 2
                 h.finish_retry()
-                self.assertFalse(h.c.desired("a"))
-                self.assertEqual(h.adapter.runs["a"], 1)
-                self.assertEqual(h.c.store_metadata("a")["recovery_reason"], "RECOVERY_CAUSE_REJECTED")
+                # 2026-11-15 强制接管语义：无效 cause 的原 intent 被
+                # RECOVERY_CAUSE_REJECTED 拒绝（证据校验不放宽），随后由
+                # restore 扫描重新走完整预检准入——新 intent 从零预检，
+                # 不沿用旧 run 续命。
+                self.assertEqual(h.adapter.runs["a"], 2)
+                self.assertTrue(h.c.desired("a"))
+                self.assertEqual(h.c._intents["a"]["attempts"], 0)
 
     def test_one_store_reconnect_preserves_other_running_store(self):
         h = Harness()
@@ -352,10 +388,21 @@ class FleetReconnectTests(unittest.TestCase):
                     h.source["a"][prefix + "cleanup_confirmed"] = False
                     h.source["a"][prefix + "cleanup_done"] = mode.endswith("unknown")
                 h.finish_retry()
-                self.assertEqual(h.adapter.runs["a"], 1)
-                terminal = mode in {"missing", "source_unknown", "binary_unknown", "dispatch_unknown"}
-                self.assertEqual(h.c.desired("a"), not terminal)
-                if not terminal:
+                if mode == "dispatch_unknown":
+                    # unknown 会传染 source inspect：restore 扫描无法准入，
+                    # intent 被拒后店保持 OFF，等证据恢复。
+                    self.assertEqual(h.adapter.runs["a"], 1)
+                    self.assertFalse(h.c.desired("a"))
+                elif mode in {"missing", "source_unknown", "binary_unknown"}:
+                    # proof 严格性保留：cleanup 证据缺失/未知的原 intent 被
+                    # proof 校验拒绝，随后 restore 扫描重新走完整预检准入
+                    # （强制接管），新 intent 从零预检，不沿用旧 run 续命。
+                    self.assertEqual(h.adapter.runs["a"], 2)
+                    self.assertTrue(h.c.desired("a"))
+                    self.assertEqual(h.c._intents["a"]["attempts"], 0)
+                else:
+                    self.assertEqual(h.adapter.runs["a"], 1)
+                    self.assertTrue(h.c.desired("a"))
                     h.shutdown["a"] = {}
                     h.source["a"].update(cleanup_done=True, cleanup_confirmed=True,
                         binary_cleanup_done=True, binary_cleanup_confirmed=True)
@@ -428,7 +475,10 @@ class FleetReconnectTests(unittest.TestCase):
                 h.adapter.ready["a"] = False
                 h.finish_retry()
                 self.assertEqual(h.adapter.runs["a"], 1)
-                self.assertFalse(h.c.desired("a"))
+                # 2026-11-14 起恢复 intent 在重接入失败时退避重试
+                # （_retry_later），不再静默判死——店保持期望开启，
+                # inspect 恢复后自动重试。
+                self.assertTrue(h.c.desired("a"))
 
     def test_embedded_pinduoduo_self_heals_after_transient_source_stop(self):
         # Embedded pinduoduo (no legacy guard) is exactly like douyin: a

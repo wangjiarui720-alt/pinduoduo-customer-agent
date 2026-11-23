@@ -541,9 +541,12 @@ class ReceptionFleetCoordinator(QObject):
                     self._blocked[sid] = reason
                     self._cancel_intent(sid, reason)
                     continue
-            if sid in self._preflights:
-                # 预检尚未完成：本轮不接管，等 _tick_preflights 走完 prepare/
-                # inspect。若在此 pop，刚补建的预检任务会被立即丢掉。
+            if (sid in self._preflights
+                    and self._preflight_states.get(sid, {}).get("phase") not in {"CHECKING", "CHECKED"}):
+                # 预检仍在途（刚补建/从未跑过 _tick_preflights）：本轮不接管。
+                # CHECKING/CHECKED 则继续走下面的接管路径——L556 的
+                # prepared_by_preflight 已含两者并带 300 秒新鲜度闸门，
+                # 不会拿过期 PASS 跳过 adapter.prepare 复核。
                 continue
             preflight = self._preflights.pop(sid, None)
             # 2026-11-14 P4 新鲜度闸门：CHECKED 结果 300 秒后作废，接管
