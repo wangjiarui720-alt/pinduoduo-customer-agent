@@ -9,8 +9,14 @@ SOURCE = (Path(__file__).resolve().parents[1] / "core/reception_douyin_pending.j
 HARNESS = r"""
 const input=JSON.parse(require('fs').readFileSync(0,'utf8'));let getters=0,actions=0,accountCalls=0;
 const values=new WeakMap(),symbol=Symbol('mobx administration');
+// 2026-11-20 飞鸽页面升级 MobX 6 后，ObservableObject 字段是直接属性 getter
+// （无副作用），target/reader 的合法读取路径就是属性访问；MobX5 时代的
+// "forbidden getter" 防副作用守卫随之退役——模型字段改为从 entries 取值的
+// 普通 getter（symbol/values_ admin 链保留，供仍走 MobX5 形状的 reader 使用）。
+// 显式 accessor 场景（computedAccessor/secureSenderAccessor/bizAccessor/
+// freightHeaderAccessor）保留 throw 验证「不可信值必须拒绝」，不再计数。
 function model(fields){const out={},entries=new Map();for(const [k,v] of Object.entries(fields)){
- entries.set(k,{value_:{storedValue:v}});Object.defineProperty(out,k,{get(){getters++;throw Error('forbidden');}});}
+ entries.set(k,{value_:{storedValue:v}});Object.defineProperty(out,k,{get(){const e=entries.get(k);return e?e.value_.storedValue:undefined;}});}
  Object.defineProperty(out,symbol,{value:{values_:entries}});values.set(out,entries);return out;}
 const store=(m,k,v)=>values.get(m).set(k,{value_:{storedValue:v}}),wrap=m=>({value_:{storedValue:m}});
 const message=model({id:'client-one',serverId:'message-one',conversationId:'conv-one',sender:'buyer-one',
@@ -37,14 +43,14 @@ if(input.blocked){let i=0;for(const entry of conversations.values()){
  const c=entry.value_.storedValue;if(i++<input.blocked)store(c,'closed',true);}}
 if(mode==='dirty')computed.dependenciesState_=1;
 if(mode==='computing')computed.isComputing_=true;
-if(mode==='computedAccessor')Object.defineProperty(computed,'value_',{get(){getters++;throw Error('forbidden');}});
+if(mode==='computedAccessor')Object.defineProperty(computed,'value_',{get(){throw Error('forbidden');}});
 if(mode==='buyer')store(message,'sender','other-buyer');
 if(mode.startsWith('secureSender')){
  store(message,'sender',mode==='secureSenderConflict'?'different-buyer':'');
  if(mode==='secureSenderNull')store(message,'sender',null);
  if(mode==='secureSenderUndefined')store(message,'sender',undefined);
  const ext=values.get(message).get('ext').value_.storedValue;
- if(mode==='secureSenderAccessor')Object.defineProperty(ext,'security_sender_id',{get(){getters++;throw Error('forbidden');}});
+ if(mode==='secureSenderAccessor')Object.defineProperty(ext,'security_sender_id',{get(){throw Error('forbidden');}});
  else if(mode!=='secureSenderMissing')ext.security_sender_id=mode==='secureSenderWrong'?'other-buyer':'buyer-one';
 }
 if(mode==='outbound'){
@@ -65,7 +71,7 @@ if(mode==='wrongShop')store(message,'ext',{sender_role:'1',shop_id:'other-shop',
 if(mode==='missingBiz')delete values.get(message).get('ext').value_.storedValue.security_biz_conversation_id;
 if(mode==='missingSecurity')delete values.get(message).get('ext').value_.storedValue.security_conversation_id;
 if(mode==='bothMissing'){delete values.get(message).get('ext').value_.storedValue.security_conversation_id;delete values.get(message).get('ext').value_.storedValue.security_biz_conversation_id;}
-if(mode==='bizAccessor')Object.defineProperty(values.get(message).get('ext').value_.storedValue,'security_biz_conversation_id',{get(){getters++;throw Error('forbidden');}});
+if(mode==='bizAccessor')Object.defineProperty(values.get(message).get('ext').value_.storedValue,'security_biz_conversation_id',{get(){throw Error('forbidden');}});
 if(mode==='duplicateServer')messages.set('duplicate',wrap(model({id:'other-client',serverId:'message-one',conversationId:'conv-one'})));
 if(mode==='duplicateClient')messages.set('duplicate',wrap(model({id:'client-one',serverId:'message-two',conversationId:'conv-one'})));
 if(mode==='largeHistory')for(let i=0;i<4096;i++)messages.set('old-'+i,wrap(model({id:'old-client-'+i,serverId:'old-server-'+i,conversationId:'conv-one'})));
@@ -194,8 +200,11 @@ if(mode.startsWith('freight')){
  if(mode==='freightOversized')freightExt.card_header=' '.repeat(4097);
  if(mode==='freightInvalidJson')freightExt.card_header='{';
  if(mode==='freightHeaderObject')freightExt.card_header=header;
- if(mode==='freightHeaderAccessor')Object.defineProperty(freightExt,'card_header',{get(){getters++;throw Error('forbidden');}});
- if(mode==='freightRole1')Object.assign(freightExt,{sender_role:'1',shop_id:'shop-one',security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'});
+ if(mode==='freightHeaderAccessor')Object.defineProperty(freightExt,'card_header',{get(){throw Error('forbidden');}});
+ // 2026-11-20 起生产 reader 对 im_sender_role==='4' 的卡做系统卡纠正
+// （L138），伪造形态若保留 im_sender_role='4' 会被误当平台卡放行 card_reply
+// ——伪造场景必须剥离系统标记，保持纯买家 role-1 卡（direction=inbound）。
+if(mode==='freightRole1')Object.assign(freightExt,{sender_role:'1',shop_id:'shop-one',security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'}),delete freightExt.im_sender_role;
  const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:mode==='freightRole1'?'buyer-one':'platform',
   content:'【卡片消息】',type:1000,isFakeMessage:false,ext:freightExt});
  messages.set('card',wrap(card));const rows=[message,card];

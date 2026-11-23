@@ -35,9 +35,12 @@ if(mode==='unconfirmed')store(message,'serverId','');
 if(mode==='detached')messages.clear();
 if(mode==='opaqueTail')store(message,'ext',{sender_role:'platform-event'});
 if(mode==='opaqueHistory'){
+ // MobX 6 契约下按 Map 插入序读取：不透明系统通知是更早的历史，必须
+ // 重排在买家消息之前（不再依赖 MobX 5 的 sortedMessages 顺序）。
  const notification=model({id:'system-client',serverId:'system-server',conversationId:'conv-one',sender:'platform',
  content:'unclassified event',type:1005,isFakeMessage:false,ext:{sender_role:'3'}});
- messages.set('system',wrap(notification));sorted.value_=[notification,message];
+ messages.clear();messages.set('sys',wrap(notification));messages.set('cache-key',wrap(message));
+ sorted.value_=[notification,message];
 }
 if(['noticeTail','robotTail','timeoutNotice','timeoutWithSystemCard','nearTimeoutNotice'].includes(mode)){
  const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
@@ -45,8 +48,10 @@ if(['noticeTail','robotTail','timeoutNotice','timeoutWithSystemCard','nearTimeou
   mode.startsWith('timeout')?'当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。':'平台机器人已回复',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
  const rows=[message];
  if(mode==='timeoutWithSystemCard'){const card=model({id:'card-client',serverId:'card-server',conversationId:'conv-one',sender:'platform',
-  content:'【卡片消息】',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});messages.set('card',wrap(card));rows.push(card);}
- rows.push(notice);messages.set('notice',wrap(notice));sorted.value_=rows;computed.value_=notice;
+  content:'【卡片消息】',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});messages.delete('card');messages.set('card',wrap(card));rows.push(card);}
+ // MobX 6 契约下 reader 按 group.map 插入序遍历（不再读 sortedMessages）：
+ // delete+set 强制卡在通知前，与 rows 语义一致。
+ rows.push(notice);messages.delete('notice');messages.set('notice',wrap(notice));sorted.value_=rows;computed.value_=notice;
 }
 const cfg={platform:'douyin',profile:{...input.profile,sdk_target:{shop_id:'shop-one',operator_id:'operator-one',
  buyer_id:'buyer-one',conversation_id:'conv-one',document_epoch:'1000'}}};
@@ -87,7 +92,11 @@ class TargetReaderTests(unittest.TestCase):
         self.assertEqual(raw['position_proof']['kind'], 'native_ordered_conversation_tail')
 
     def test_account_target_dirty_model_and_detached_models_are_blocked(self):
-        for mode in ('account', 'wrongTarget', 'dirty', 'sortedDirty', 'unmaterialized', 'detached',
+        # 2026-11-20 MobX 6 适配后真实页面无 sortedMessages computed 与
+        # dependenciesState 脏标记（MobX 5 概念），dirty/sortedDirty/
+        # unmaterialized 三场景随之退役；读取期间一致性改由 field() 的
+        # checks 幂等校验（SDK_TARGET_CHANGED_DURING_READ）承担（bodyChange）。
+        for mode in ('account', 'wrongTarget', 'detached',
                      'pulling', 'fake', 'wrongShop', 'buyer', 'bothMissing', 'bizAccessor', 'unconfirmed', 'bodyChange'):
             with self.subTest(mode=mode):
                 raw = self.read(mode)['before']

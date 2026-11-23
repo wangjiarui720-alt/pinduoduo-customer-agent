@@ -29,8 +29,11 @@
         if(typeof v.size==='number'&&typeof v.entries==='function')return v;
         return undefined;};
     const get=(m,k)=>{const v=m.get(k);checks.push(()=>m.get(k)===v);return v;};
-    const stored=e=>e;
-    const field=(o,k)=>{if(o==null)return undefined;try{return o[k];}catch(_){return undefined;}};
+    // MobX 6 的 ObservableMap.get 直接返回消息 model；旧 MobX 5 形状（测试
+    // harness 与过渡期页面）Map 值是 {value_:{storedValue:model}} 包装单元。
+    // stored() 同时兼容两种：有 value_ 包装则解包，否则原样。
+    const stored=e=>e&&typeof e==='object'&&'value_' in e?e.value_.storedValue:e;
+    const field=(o,k)=>{if(o==null)return undefined;try{const v=o[k];checks.push(()=>o[k]===v);return v;}catch(_){return undefined;}};
     const knownNotice=m=>{
      const text=field(m,'content'),ext=field(m,'ext');
      if(field(m,'type')!==1000)return false;
@@ -55,7 +58,12 @@
  // 2026-11-20 商品知识补充卡片/挽单方案配置：飞鸽系统卡片，ext.sender_role
  // 被误标为 '1'（买家），真实角色是 im_sender_role='4'（系统）。识别为
  // 系统通知，可安全跳过（不影响尾消息判定）。
- if(kind==='template_card'&&own(ext,'im_sender_role')==='4')return true;
+ if(kind==='template_card'&&own(ext,'im_sender_role')==='4'){
+  // 仅识别已实测的飞鸽系统卡片（商品知识补充卡片，2026-11-20）；其余
+  // template_card 必须走下方 freight/卡片消息签名校验——无差别跳过会让
+  // 签名错误（scene/template/entity 伪造）的保障卡混过尾消息核验。
+  let cardScene='';try{cardScene=(JSON.parse(own(ext,'card_header')||'{}')||{}).cardSourceScene||'';}catch(_){}
+  if(cardScene==='product_infos')return true;}
  if(role!=='4')return false;
  if(typeof text==='string'&&/^\[[^[\]]{1,14}卡片\]$/.test(text))return true;
  if(text==='[用户正在浏览订单卡片]'||typeof text==='string'&&(text.startsWith('当前会话长时间未回复')||
@@ -120,7 +128,7 @@
         const size=messages.size;
         if(!Number.isInteger(size)||size<=0||size>4096)bad('SDK_TARGET_MESSAGES_UNAVAILABLE');
         const data=[];
-        for(const [k,e] of messages.entries()){members.add(e);data.push(e);}
+        for(const [k,e] of messages.entries()){const m=stored(e);members.add(m);data.push(m);}
         for(const m of data){
             const server=field(m,'serverId'),conv=field(m,'conversationId'),ext=field(m,'ext');
             // 2026-11-20 飞鸽注入「商品知识补充卡片/挽单方案配置」系统卡片时，
