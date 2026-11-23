@@ -18,6 +18,19 @@ def case(case_id, shop_id=1):
 
 
 class KnowledgeCaseIdentityTests(unittest.TestCase):
+    def _wait_filter_case(self, table, expected_case_id, timeout_ms=3000):
+        """轮询等待 cs_table 过滤生效（首行 case id 达到预期）。
+
+        行数不可作判据（两段过滤都是 1 行，立刻满足会假通过）；debounce
+        250ms 在繁忙事件循环里可能延迟超过固定 qWait(360)——条件轮询。"""
+        import time
+        deadline = time.time() + timeout_ms / 1000.0
+        while time.time() < deadline:
+            self.app.processEvents()
+            if table.rowCount() and table.item(0, 0).data(Qt.ItemDataRole.UserRole) == expected_case_id:
+                return True
+            time.sleep(0.02)
+        return False
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -224,14 +237,16 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         table.setCurrentCell(1, 1)
         search = self.page.cs_search_edit
         search.setText('物流')
-        QTest.qWait(360)
+        # 固定 qWait(360) 与 250ms debounce 存在时序竞争（后台进程繁忙时
+        # 过滤回调未在 360ms 内完成 → 顺序耦合假失败）。改为条件等待。
+        self.assertTrue(self._wait_filter_case(table, 11))
         self.assertEqual(table.currentRow(), 0)
         self.assertEqual(table.currentColumn(), 1)
         self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 11)
         self.assertTrue(table.selectionModel().selectedRows(0))
 
         search.setText('尺码')
-        QTest.qWait(360)
+        self.assertTrue(self._wait_filter_case(table, 10))
         self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 10)
         self.assertEqual(table.currentRow(), -1)
         self.assertFalse(table.selectionModel().selectedRows(0))
