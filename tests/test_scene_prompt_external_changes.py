@@ -31,6 +31,17 @@ class SceneExternalChanges(unittest.TestCase):
         self.load = patch.object(SettingUI, 'loadConfig')
         self.load.start()
         self.widget = SettingUI()
+        # loadConfig 被 patch 后保存守卫（_settings_load_ok/disk digest/三组
+        # 指纹）从未写入——显式放行，_read_verified_config_file stub 为一致
+        # digest 让保存前后校验通过（见 test_setting_business_hours_scope 同款）。
+        self.widget._settings_load_ok = True
+        self.widget._settings_disk_digest = b'stub-digest'
+        self.widget._settings_other_fingerprints = {}
+        self.widget._settings_parity_fingerprints = {}
+        self.widget._settings_llm_fingerprints = {}
+        self.widget._scene_digest_stub = patch('ui.setting_ui._read_verified_config_file',
+                                               return_value=(b'stub-digest', {}))
+        self.widget._scene_digest_stub.start()
         self.card = self.widget.scene_prompt_config_card
         self.widget.llm_config_card.setConfig({'api_key': 'fake-primary', 'model_name': 'fake-model'})
         self.widget.shipping_policy_card.setConfig({'shipping_policy': {
@@ -40,6 +51,7 @@ class SceneExternalChanges(unittest.TestCase):
         self.widget.close()
         self.widget.deleteLater()
         self.app.processEvents()
+        self.widget._scene_digest_stub.stop()
         self.load.stop()
         self.paths.stop()
         self.folder.cleanup()

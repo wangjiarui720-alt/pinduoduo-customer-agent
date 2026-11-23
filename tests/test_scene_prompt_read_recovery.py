@@ -31,6 +31,17 @@ class SceneReadRecoveryTests(unittest.TestCase):
         self.load_patch = patch.object(SettingUI, 'loadConfig')
         self.load_patch.start()
         self.widget = SettingUI()
+        # loadConfig 被 patch 后保存守卫（_settings_load_ok/digest/指纹）
+        # 从未写入——不 stub 会在 onSaveConfig 前置校验弹出真模态
+        # QMessageBox（子进程无人点击 → 挂死 90s 超时）。
+        self.widget._settings_load_ok = True
+        self.widget._settings_disk_digest = b'stub-digest'
+        self.widget._settings_other_fingerprints = {}
+        self.widget._settings_parity_fingerprints = {}
+        self.widget._settings_llm_fingerprints = {}
+        self.digest_stub = patch('ui.setting_ui._read_verified_config_file',
+                                 return_value=(b'stub-digest', {}))
+        self.digest_stub.start()
         self.widget.llm_config_card.setConfig({'api_key': 'test', 'model_name': 'test'})
         self.widget.shipping_policy_card.setConfig({'shipping_policy': {
             'origin': 'test', 'dispatch_hours': 24, 'presale_rule': 'test', 'carrier': 'test'}})
@@ -40,6 +51,7 @@ class SceneReadRecoveryTests(unittest.TestCase):
         self.widget.close()
         self.widget.deleteLater()
         self.app.processEvents()
+        self.digest_stub.stop()
         self.load_patch.stop()
         self.path_patch.stop()
         self.folder.cleanup()
@@ -133,7 +145,10 @@ class SceneReadRecoveryTests(unittest.TestCase):
                 dialog = QApplication.activeModalWidget()
                 observed.append((dialog.defaultButton().text(), [b.text() for b in dialog.buttons()]))
                 next(button for button in dialog.buttons() if button.text() == label).click()
-            QTimer.singleShot(0, choose)
+            # offscreen 下 singleShot(0) 先于 exec 的模态注册触发，
+            # activeModalWidget() 返回 None → 对话框无人关闭 → 子进程挂死
+            # （超时 90s）。延迟到模态就绪后再点按钮。
+            QTimer.singleShot(80, choose)
             self.assertEqual(self.card._choose_failed_scene_resolution('售中'), expected)
             self.assertEqual(observed[0][0], '暂不处理')
             self.assertEqual(set(observed[0][1]), {'保留草稿', '载入原文件', '暂不处理'})
