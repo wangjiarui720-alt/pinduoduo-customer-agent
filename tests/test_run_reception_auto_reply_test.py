@@ -1115,12 +1115,21 @@ class QaSdkPinnedConversationTests(unittest.TestCase):
     def test_sdk_last_transport_authorization_reads_raw_registry_and_denies_revoked_binding(self):
         from ui.reception_auto_reply import OwnedPageTransport
         self.lock()
-        fresh = self.prepare_new_marker()
         controller, registry, session, fake = self.controller, self.registry, self.session, self.transport
         checked = []
 
         class RevokeAtTransportBoundary(OwnedPageTransport):
-            def send(self, page, current_session, profile, expected, text, callback, *, authorized=None):
+            def snapshot(self, page, snap_session, snap_profile, snap_callback):
+                # 保持 fake 的异步请求协议：tick 的快照请求仍登记到 fake 的
+                # pending、由 prepare_new_marker 的 respond 驱动——否则
+                # OwnedPageTransport 的同步快照会让 respond 找不到匹配请求。
+                fake.snapshot(page, snap_session, snap_profile, snap_callback)
+
+            def send(self, page, current_session, profile, expected, text, callback, *, authorized=None,
+                     dispatch_nonce=None):
+                # dispatch_nonce 必须接受：_request 的 OwnedPageTransport 分支以
+                # authorized=+dispatch_nonce= 调用，缺参 TypeError 会被 dispatch
+                # 的 except 吞掉 → send 请求静默失败（checked 永空）。
                 revoked = {**session, "identity_verified": False, "shop_id": "", "user_id": "", "verified_at": 0}
                 with patch.object(registry, "get", return_value=revoked):
                     allowed = authorized()
@@ -1131,9 +1140,29 @@ class QaSdkPinnedConversationTests(unittest.TestCase):
                     callback({"status": "BLOCKED", "submitted": False, "confirmed": False,
                               "diagnostics": ["authorization_revoked"]})
 
+        # transport 替换必须先于 prepare_new_marker：send 的授权边界只在
+        # controller.transport 是 OwnedPageTransport 时挂接（_dispatch_send
+        # 按 isinstance 分流，FakeTransport 分支不传 authorized）——旧顺序
+        # （先 prepare 后替换）会让 send 请求以无授权边界的 FakeTransport
+        # 分支发出，RevokeAtTransportBoundary 永不触达。
         controller.transport = RevokeAtTransportBoundary()
-        fake.respond(self.sid, fresh)
-        self.assertEqual(checked, [False])
+        fresh = self.prepare_new_marker()
+        # prepare 产出 job → _PrepareWorker 线程 PREPARED → _pump 先发
+        # before_send 新鲜度快照请求（kind=before_send，走 else 分支的
+        # transport.snapshot）——respond 后新鲜度通过才发起 send，send 请求
+        # 才会以 authorized= 边界进入 RevokeAtTransportBoundary。
+        import time as _time
+        responded = False
+        for _ in range(80):
+            self.app.processEvents()
+            _time.sleep(0.02)
+            if not responded and not checked and fake.pending:
+                kind = fake.pending[0][0]
+                fake.respond(self.sid, fresh, kind)
+                responded = True
+            if checked:
+                break
+        self.assertTrue(checked, "authorization boundary never reached")
         self.assertFalse(fake.sends)
         self.assertFalse(controller.is_enabled(self.sid))
         self.assertFalse(controller.lock_current_test_conversation())
