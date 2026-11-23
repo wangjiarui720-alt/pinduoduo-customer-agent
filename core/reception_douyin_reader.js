@@ -29,12 +29,45 @@ function (cfg, mode) {
         const keys=Object.getOwnPropertyNames(node).filter(key=>/^__reactFiber\$|^__reactInternalInstance\$/.test(key));
         return keys.length===1 ? own(node,keys[0]) : undefined;
     };
-    const currentValue = (model,field) => {
-        // 2026-11-20 MobX 6 适配：飞鸽页面从 MobX 5 升级后，ObservableObject
-        // 字段是直接属性 getter（无 $mobx.values_ → value_ → storedValue 链），
-        // 旧 MST 标量节点读取链已失效，改为直接属性访问（getter 触发即取当前值）。
+    const mobxInternalValue = (model,field) => {
+        // 规格（2026-11-23）：MST 标量必须走 MobX 管理器内部链
+        // $mobx.values_[field].value_.storedValue 直读，**绝不触发页面 getter**
+        // （getter 可能返回过期/占位值，且原生读取必须无副作用）。
+        // 仅当无 MobX 内部结构时才回退直接属性访问。
         if (!model || typeof model!=="object") return undefined;
-        try { return model[field]; } catch(_) { return undefined; }
+        try {
+            for (const symbol of Object.getOwnPropertySymbols(model)) {
+                const admin = own(model,symbol);
+                if (!admin || typeof admin!=="object") continue;
+                const values = own(admin,"values_");
+                if (!values) continue;
+                // MobX 6 的 values_ 是 Map<string,ObservableValue>（老版本为普通对象）
+                const node = values instanceof Map
+                    ? Map.prototype.get.call(values,field) : own(values,field);
+                if (!node || typeof node!=="object") continue;
+                const inner = own(node,"value_");
+                if (inner && typeof inner==="object") {
+                    const stored = own(inner,"storedValue");
+                    if (stored!==undefined) return stored;
+                }
+                const raw = own(node,"value");
+                if (raw!==undefined) return raw;
+            }
+        } catch(_) {}
+        return undefined;
+    };
+    const currentValue = (model,field) => {
+        // 2026-11-23 回归规格：优先 MobX 内部链（无 getter 触发）。
+        // 有 MobX 管理器的模型：缺失字段如实返回 undefined——直接属性访问
+        // 一律不采信（getter 可能是毒药/过期值，初始快照可能过期）。
+        // 无管理器的模型（飞鸽 MobX5 直接属性 getter 页面）：回退直接访问。
+        if (!model || typeof model!=="object") return undefined;
+        const internal = mobxInternalValue(model,field);
+        if (internal!==undefined) return internal;
+        try {
+            if (Object.getOwnPropertySymbols(model).length) return undefined;
+            return model[field];
+        } catch(_) { return undefined; }
     };
     const source = (selector,ancestor,path,field) => ({kind:"react_mobx_mst",selector,ancestor,path,
         mobx_field:field,evidence:profile.evidence});
