@@ -470,7 +470,7 @@ class _WorkspaceZoomComboBox(QComboBox):
         if self.minimumWidth() != minimum:
             self.setMinimumWidth(minimum)
         scale_help = ("文字太小时，可收起店铺栏或关闭 JVE 辅助面板扩大接待区，也可选择较高的固定缩放比例。"
-                      "固定缩放可能让订单栏超出窗口；选择「适应宽度」可尽量显示全部栏位，最低缩放 50%。"
+                      "固定缩放可能让订单栏超出窗口；选择「适应宽度」可尽量显示全部栏位，自动适应最低为 50%。"
                       "页面布局变化后，可选择「重新适应宽度」。")
         self.setToolTip(f"当前缩放：{self.currentText()}。{scale_help}")
         self.setAccessibleName('客服页面缩放：' + self.currentText())
@@ -919,6 +919,21 @@ class _ReceptionStatusLabel(QLabel):
     def setText(self, text):
         super().setText(text)
         self.setToolTip(text)
+        self._fit_height()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def _fit_height(self):
+        # Reveal the wrapped lines the layout allows, but never fight an
+        # explicit maximumHeight: compact layouts keep the label capped and
+        # longer statuses stay reachable through the tooltip.
+        if self.width() > 0 and self.maximumHeight() >= self.minimumHeight():
+            required = max(self.fontMetrics().height(), self.heightForWidth(self.width()))
+            required = min(required, self.maximumHeight())
+            if self.minimumHeight() != required:
+                self.setMinimumHeight(required)
 
 
 class _DraftStatusLabel(_ReceptionStatusLabel):
@@ -926,11 +941,9 @@ class _DraftStatusLabel(_ReceptionStatusLabel):
 
     def setText(self, text):
         super().setText(text)
-        self._fit_height()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._fit_height()
 
     def _fit_height(self):
         if self.width() > 0:
@@ -6954,6 +6967,7 @@ class NativeReceptionUI(QFrame):
         except Exception:
             return None
 
+    @staticmethod
     def _shop_card_binding(session):
         if not isinstance(session, dict):
             return None
