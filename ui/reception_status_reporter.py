@@ -303,10 +303,14 @@ def _fixed_state(raw, *, aggregate=False):
                     ("agent_tails", 8, _agent_tails_ok)):
                 rows = pending.get(key)
                 if type(rows) is list:
-                    target[f"{key}_sample_count"] = sum(
-                        validate([row]) for row in rows[:limit]
-                        if type(row) is dict and all(type(value) is str for value in row.values())
-                    )
+                    kept = [row for row in rows[:limit]
+                            if type(row) is dict and all(type(value) is str for value in row.values())
+                            and validate([row])]
+                    # 校验器只放行脱敏描述符（模板名/scene/role-4 平台文本
+                    # 短头），保留合法行供 UI 展示；计数与列表一致。
+                    if kept:
+                        target[key] = kept
+                    target[f"{key}_sample_count"] = len(kept)
         for key in ("io_busy", "armed", "running", "disposed"):
             if type(pending.get(key)) is bool:
                 target[key] = pending[key]

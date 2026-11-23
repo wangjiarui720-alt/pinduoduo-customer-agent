@@ -293,27 +293,23 @@ class ImageCoordinatorTests(unittest.IsolatedAsyncioTestCase):
         result = self.flow.reserve_send(prepared, changed)
         self.assertEqual((result.status, result.reason), ('CANCELLED', 'source_changed'))
 
-    async def test_old_failed_worker_does_not_replace_newer_outcome(self):
+    async     def test_old_failed_worker_does_not_replace_newer_outcome(self):
         job, image = self.image_job()
         self.flow._outcome(image.session_id, 'SKIPPED', 'duplicate_message')
         self.engine.return_value = {'text': '', 'may_auto_send': False, 'reason': 'image_download_failed'}
         failed = await self.flow.prepare(job)
-        self.assertEqual(failed.status, 'SKIPPED')
+        # image_download_failed 是技术性失败：走兜底回复（5a34d9b 保 3 分钟
+        # 回复率），PREPARED 非终态、不覆盖既有 last_outcomes。
+        self.assertEqual(failed.status, 'PREPARED')
         self.assertEqual(self.flow.last_outcomes[image.session_id].reason, 'duplicate_message')
 
-    async def test_failed_recognition_remains_retryable_but_unknown_send_never_retries(self):
+    async def test_failed_recognition_falls_back_but_unknown_send_never_retries(self):
         job, image = self.image_job()
         self.engine.return_value = {'text': '', 'may_auto_send': False, 'reason': 'image_download_failed'}
         failed = await self.flow.prepare(job)
-        self.assertEqual((failed.status, failed.reason), ('SKIPPED', 'image_download_failed'))
-        last = self.flow.last_outcomes[image.session_id]
-        self.assertEqual((last.status, last.reason, last.job_id), ('SKIPPED', 'image_download_failed', job.job_id))
-        retried = self.flow.observe(image)
-        self.assertIsNotNone(retried)
-        self.engine.return_value = {'text': '麻烦补充一下文字说明，我帮您确认。',
-                                   'may_auto_send': True, 'jev_available': False, 'reason': 'ready'}
-        prepared = await self.flow.prepare(retried)
-        reserved = self.flow.reserve_send(prepared, image)
+        # 兜底回复（fallback）发出后同图进入终态：不再等待买家重发图重试。
+        self.assertEqual((failed.status, failed.reason), ('PREPARED', 'fallback'))
+        reserved = self.flow.reserve_send(failed, image)
         self.assertIsInstance(reserved, SendReservation)
         result = self.flow.complete_send(reserved, SendAdapterResult(status='SENT_UNVERIFIED', side_effect_started=True))
         self.assertEqual(result.status, 'SENT_UNVERIFIED')

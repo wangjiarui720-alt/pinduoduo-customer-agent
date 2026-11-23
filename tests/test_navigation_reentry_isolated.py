@@ -58,7 +58,9 @@ m.MainNavigationTests.test_more_menu_excludes_obsolete_login_and_shop_pages=reen
 
 class ReentrantRouteIsolation(unittest.TestCase):
  def test_reentrant_navigation_two_scales(self):
-  needle="suite=unittest.TestSuite([m.MainNavigationTests('test_more_menu_excludes_obsolete_login_and_shop_pages')])"
+  # runner 的 suite 构建已改为多行列表；注入锚点取 suite 首行（顶层缩进，
+  # probe 代码插在 suite 构建前，与原单行 needle 的注入位置等价）。
+  needle="suite=unittest.TestSuite(["
   self.assertEqual(base._EXTRA.count(needle),1)
   with patch.object(base,'_EXTRA',base._EXTRA.replace(needle,_EXTRA+'\n'+needle)):
    case=base.MainNavigationIsolatedTests('test_more_menu_routes_at_standard_and_high_dpi')

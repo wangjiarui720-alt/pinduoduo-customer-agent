@@ -11,6 +11,7 @@ from PyQt6.QtTest import QTest
 from tests import test_shop_card_setup as fixture
 from tests.test_reception_shop_settings import settings
 from core.reception_service_profile import DEFAULT_PROFILE
+from core.reception_shop_settings import DEFAULT_SETTINGS
 from ui.reception_shop_setup import ReceptionShopSetupDialog
 
 
@@ -170,7 +171,16 @@ class EmbeddedSetupGuardTests(unittest.TestCase):
         self.assertTrue(self.view.select_current_shop(self.b["session_id"]))
         state, _dialog = self.open_setup()
         copy_dialog = self.view.build_basic_copy_dialog(context_guard=state["guard"])
-        with patch.object(self.store, "copy_basic_configuration", return_value={}) as write:
+        def fake_copy(platform, shop_id, selected, expected_source=None, expected_targets=None, **kwargs):
+            # 回执校验（3a47848 收紧）要求返回复制后各 target 的完整设置：
+            # 基线 + 源店 reply_style + 源店 service_profile。
+            saved = self.store.get(platform, shop_id)
+            return {target: {**DEFAULT_SETTINGS,
+                             "reply_style": saved["reply_style"],
+                             "service_profile": DEFAULT_PROFILE}
+                    for target in selected}
+        with patch.object(self.store, "copy_basic_configuration",
+                          side_effect=fake_copy) as write:
             self.assertTrue(copy_dialog.copy_callback([("douyin", "shop-C")]))
             write.assert_called_once()
         copy_dialog.deleteLater()

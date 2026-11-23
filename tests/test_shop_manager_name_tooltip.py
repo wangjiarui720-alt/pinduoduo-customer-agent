@@ -33,11 +33,15 @@ class ShopManagerNameTooltipTests(unittest.TestCase):
         for session, expected in zip(sessions, names):
             row = self.fx.row(session["session_id"])
             box = self.fx.ui.table.cellWidget(row, 1)
-            label = next(label for label in box.findChildren(QLabel) if label.text() == expected)
+            # _ElidingLabel：text() 是省略显示（ElideRight），完整字面在
+            # accessibleName/tooltip——字面渲染以 tooltip 全文 + 无 HTML
+            # 展开断言（PlainText，标签字符原样保留）。
+            label = next(label for label in box.findChildren(QLabel)
+                         if label.accessibleName() == expected)
             doc = QTextDocument()
             doc.setHtml(label.toolTip())
             self.assertEqual(doc.toPlainText(), expected)
-            self.assertEqual(label.text(), expected)
+            self.assertTrue(label.text().startswith(expected[:len(expected) // 2]))
 
         self.assertEqual(self.fx.ui._selected_sid(), sessions[1]["session_id"])
         self.assertEqual(self.fx.host.open_calls, [])

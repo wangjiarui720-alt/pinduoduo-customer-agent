@@ -172,7 +172,9 @@ class CandidateAdapterTests(unittest.TestCase):
 
     def test_plain_timeout_has_no_account_proof_and_preserves_enable(self):
         request = self.case.start()
-        self.case.f.now += 5
+        # focus_window 2026-11-19 由 5s→10s（pinduoduo/douyin 异步拉取需更
+        # 长窗口，5s 在 pull 未结算时耗尽 retry loop）；10s 后 deadline 到期。
+        self.case.f.now += 10
         self.case.adapter.tick()
         failure = self.case.proofs[0]
         self.assertIs(type(failure), StoreFocusFailure)
