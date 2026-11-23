@@ -11066,9 +11066,19 @@ class _HumanInterventionPopup(QFrame):
                         self._anchor_handle.screenChanged.disconnect(self._anchor_screen_changed)
                     except (TypeError, RuntimeError):
                         pass
+                    try:
+                        self._anchor_handle.xChanged.disconnect(self._anchor_position_changed)
+                        self._anchor_handle.yChanged.disconnect(self._anchor_position_changed)
+                    except (TypeError, RuntimeError):
+                        pass
                 self._anchor_handle = handle
                 if handle is not None:
                     handle.screenChanged.connect(self._anchor_screen_changed)
+                    # windows 原生窗口的 Move 不经 QWidget 事件过滤器派发
+                    # （WM_WINDOWPOSCHANGED 由 QWindow 内部消化），必须监听
+                    # windowHandle 的 x/yChanged 才能在所有平台跟随。
+                    handle.xChanged.connect(self._anchor_position_changed)
+                    handle.yChanged.connect(self._anchor_position_changed)
             self._watch_screen(anchor.screen() if anchor is not None else None)
         except RuntimeError:
             # The parent may be disappearing while an event is delivered.
@@ -11092,19 +11102,11 @@ class _HumanInterventionPopup(QFrame):
         self._watch_screen(screen)
         self.reposition()
 
-    def _anchor_geometry_changed(self, _geometry):
+    def _anchor_position_changed(self, _position):
         self.reposition()
 
-    def eventFilter(self, watched, event):
-        parent = self.parentWidget()
-        if watched is parent or watched is self._anchor:
-            if event.type() == QEvent.Type.ParentChange and watched is parent:
-                self._bind_anchor()
-            if event.type() in (QEvent.Type.Show, QEvent.Type.Move, QEvent.Type.Resize,
-                                QEvent.Type.WindowStateChange):
-                self._bind_anchor()
-                self.reposition()
-        return super().eventFilter(watched, event)
+    def _anchor_geometry_changed(self, _geometry):
+        self.reposition()
 
     def set_rows(self, rows, unknown_count=0, unknown_stores=()):
         rows = [dict(row) for row in (rows or [])]
@@ -11220,6 +11222,16 @@ class _HumanInterventionPopup(QFrame):
             if event.type() == QEvent.Type.MouseButtonRelease and self._drag_offset is not None:
                 self._drag_offset = None
                 return True
+        # 窗口跟随：父部件/锚点顶层窗口的显示、移动、重设大小与 reparent
+        # 都触发锚点重绑与重定位（2026-11-18 拖拽合并时曾整段丢失）。
+        parent = self.parentWidget()
+        if watched is parent or watched is self._anchor:
+            if event.type() == QEvent.Type.ParentChange and watched is parent:
+                self._bind_anchor()
+            if event.type() in (QEvent.Type.Show, QEvent.Type.Move, QEvent.Type.Resize,
+                                QEvent.Type.WindowStateChange):
+                self._bind_anchor()
+                self.reposition()
         return super().eventFilter(watched, event)
 
     def reposition(self):

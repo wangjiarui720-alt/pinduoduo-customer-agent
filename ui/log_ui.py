@@ -165,6 +165,10 @@ class LogUI(QFrame):
         self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(29)
+        # QTableView 的 minimumSizeHint 按字体度量估算约两行高（windows 下
+        # ~69px），会把 190px 紧凑面板的表格挤到不足一行。显式下限放行
+        # 布局压缩，stretch 因子保证正常高度下仍占满剩余空间。
+        self.table.setMinimumHeight(0)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
@@ -189,8 +193,14 @@ class LogUI(QFrame):
             self._log_tight = tight
             if tight:
                 self._log_root.setContentsMargins(12, 6, 12, 6)
+                # windows 下 YaHei 度量把表头 QSS section 撑到 ~38px，190px
+                # 紧凑预算里表格只剩不足一行；紧凑态锁 24px 表头保证
+                # 至少完整一行日志。
+                self.table.horizontalHeader().setFixedHeight(24)
             else:
                 self._log_root.setContentsMargins(16, 12, 16, 12)
+                self.table.horizontalHeader().setMinimumHeight(0)
+                self.table.horizontalHeader().setMaximumHeight(16777215)
             self._log_root.setSpacing(6 if tight else 10)
         inline = event.size().width() >= 480
         if inline == self._log_actions_inline:

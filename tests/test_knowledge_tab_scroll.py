@@ -63,7 +63,7 @@ class KnowledgeTabScrollTests(unittest.TestCase):
 
     def test_width_and_selected_tab_remain_visible(self):
         page = self.page
-        self.assertEqual(set(page.pivot.items), {'product', 'cs_knowledge', 'scene_knowledge', 'base_rules'})
+        self.assertEqual(set(page.pivot.items), {'product', 'cs_knowledge', 'scene_knowledge', 'base_rules', 'content_import'})
         page.pivot.setCurrentItem('base_rules')
         for width in (680, 480, 400, 680, 400):
             with self.subTest(width=width):

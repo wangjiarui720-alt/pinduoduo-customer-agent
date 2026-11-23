@@ -178,7 +178,13 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         chart.set_series(points)
         chart.show()
         self.app.processEvents()
-        QTest.mouseMove(chart, QPoint(int(chart._plot_area().center().x()), 80))
+        hover = QPoint(int(chart._plot_area().center().x()), 80)
+        # windows 真窗口下 QTest.mouseMove 依赖 OS 异步光标回报不可靠，
+        # 与下方既有用例一致改用同步 sendEvent。
+        self.app.sendEvent(chart, QMouseEvent(
+            QEvent.Type.MouseMove, QPointF(hover), QPointF(hover),
+            Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier))
         self.app.processEvents()
         self.assertIn("该小时无巡查记录", chart.toolTip())
         chart.close()

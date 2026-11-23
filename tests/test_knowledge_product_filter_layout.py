@@ -49,7 +49,10 @@ class KnowledgeProductFilterLayoutTests(unittest.TestCase):
         reads = self.service.list_products_by_shop.call_count
         self.page.product_retry_btn.show()
         self.page.product_drafts_btn.show()
-        for width, wide in ((500, False), (849, False), (850, True), (1100, True), (500, False)):
+        # 窄探针不能低于页面最小宽度：lite 保留了「内容导入」页签，pivot
+        # 的 minimumSizeHint（随平台字体度量）可能把窄界顶到 500 以上。
+        narrow = max(500, self.page.minimumSizeHint().width())
+        for width, wide in ((narrow, False), (849, False), (850, True), (1100, True), (narrow, False)):
             with self.subTest(width=width):
                 self.page.resize(width, 650)
                 QTest.qWait(35)
