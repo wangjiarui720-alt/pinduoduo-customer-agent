@@ -137,13 +137,16 @@ class StoreToolbarOrderIsolation(unittest.TestCase):
         source = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory(prefix="store-toolbar-order-") as temp:
             root = Path(temp)
-            for package in ("ui", "core", "utils"):
+            # 全量拷贝源码包：reception_shop_manager 的 import 链随功能演进
+            # 不断新增依赖（status_reporter→decision_diagnostics→auto_reply…），
+            # 逐文件白名单每次都要人工补——改为整包拷贝，runner 仍只实例化
+            # 一个 UI，断网/断库 deny 由 _RUNNER 保持。
+            for package in ("ui", "core", "utils", "database"):
                 (root / package).mkdir()
                 (root / package / "__init__.py").write_text("", encoding="utf8")
-            for name in ("reception_shop_manager.py", "reception_visual.py", "onedesk_theme.py"):
-                shutil.copy2(source / "ui" / name, root / "ui" / name)
-            shutil.copy2(source / "core" / "embedded_sessions.py", root / "core" / "embedded_sessions.py")
-            shutil.copy2(source / "utils" / "runtime_path.py", root / "utils" / "runtime_path.py")
+            for package in ("ui", "core", "utils", "database"):
+                for py in (source / package).glob("*.py"):
+                    shutil.copy2(py, root / package / py.name)
             script = root / "runner.py"
             script.write_text(_RUNNER, encoding="utf8")
             env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH", "COMSPEC") if key in os.environ}

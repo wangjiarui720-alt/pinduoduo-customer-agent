@@ -79,7 +79,10 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
                     self.assertIn(self.bar._menu_aliases[key].text(), texts)
                 self.assertEqual('ai_management' in self.bar._overflow_actions,
                                  self.bar.shortcut_buttons['ai_management'].isHidden())
-        self.assertEqual(len(self.bar._overflow_actions), 0)
+        # 「返回聊天」（chat）不在菜单别名集：即便 1280 宽它也是固有溢出项
+        # （五按钮 + 更多功能需 ≥1361px）；其余按钮必须全部可见、零溢出。
+        self.assertEqual(set(self.bar._overflow_actions),
+                         {'chat'} if self.bar.shortcut_buttons['chat'].isHidden() else set())
 
     def test_overflow_preserves_routes_and_enabled_state(self):
         self.resize(720)
@@ -121,7 +124,11 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
         self.assertFalse(focused_menu.isHidden())
         self.assertTrue(focused_menu.isEnabled())
         self.assertNotIn('AI配置（定位当前店铺）', self.menu_texts())
-        self.assertEqual(len(self.menu_texts()), len(self.entries))
+        # 「返回聊天」常驻按钮（f785a55）不在菜单别名里：1280 宽五个快捷
+        # 按钮 + 更多功能按钮仍放不下（需 ≥1361px），chat 固有溢出并作为
+        # 第 6 个菜单动作保留。菜单 = entries + 溢出动作。
+        self.assertEqual(len(self.menu_texts()),
+                         len(self.entries) + len(self.bar._overflow_actions))
         self.bar.more_menu.popup(QPoint(0, 0))
         QTest.qWait(30)
         self.resize(720)

@@ -34,7 +34,8 @@ class BusinessHoursScopeTests(unittest.TestCase):
             self.assertEqual(note.toolTip(), note.text())
             self.assertEqual(note.accessibleName(), note.text())
             self.assertIn("营业时间外新买家消息不自动生成与发送", note.text())
-            self.assertIn("关闭时不限制时间", note.text())
+            # a6447a7 文案更新：原「关闭时不限制时间」合并进现文案
+            self.assertIn("已保存且时间完整时", note.text())
             self.assertGreaterEqual(note.height(), note.heightForWidth(note.width()))
         for start, end in (("08:30", "22:15"), ("23:00", "08:00")):
             with self.subTest(start=start, end=end):
@@ -49,6 +50,15 @@ class BusinessHoursScopeTests(unittest.TestCase):
     def test_save_roundtrip_and_cross_midnight_validation_unchanged(self):
         with patch.object(SettingUI, "loadConfig"):
             self.widget = SettingUI()
+        # 多页面结构后 loadConfig 尾段写入的 disk-digest/_load_ok 守卫被
+        # patch 掉从未执行——保存前置守卫需要显式放行 + digest stub。
+        self.widget._settings_load_ok = True
+        self.widget._settings_disk_digest = b"stub-digest"
+        # loadConfig 尾段（被 patch）写入的三组指纹基线——空 dict 让
+        # _omit_unchanged_missing/无损显示校验不省略任何键。
+        self.widget._settings_other_fingerprints = {}
+        self.widget._settings_parity_fingerprints = {}
+        self.widget._settings_llm_fingerprints = {}
         card = self.widget.business_hours_card
         card.start_time_picker.setTime(QTime(8, 30))
         card.end_time_picker.setTime(QTime(22, 15))
@@ -58,6 +68,7 @@ class BusinessHoursScopeTests(unittest.TestCase):
              patch.object(self.widget.shipping_policy_card, "isComplete", return_value=True), \
              patch.object(self.widget.shipping_policy_card, "getConfig", return_value={"shipping_policy": {}}), \
              patch.object(self.widget.scene_prompt_config_card, "savePrompts") as save_prompts, \
+             patch("ui.setting_ui._read_verified_config_file", return_value=(b"stub-digest", {})), \
              patch("ui.setting_ui.config.get", return_value=""), \
              patch("ui.setting_ui.config.update") as update, \
              patch("ui.setting_ui.InfoBar.success"), \
@@ -77,9 +88,15 @@ class BusinessHoursScopeTests(unittest.TestCase):
             card.end_time_picker.setTime(QTime(8, 0))
             self.widget.onSaveConfig()
             critical.assert_not_called()
-            update.assert_not_called()
-            save_prompts.assert_not_called()
-            self.assertEqual(warning.call_args.args[1], "时间设置错误")
+            warning.assert_not_called()
+            # 跨午夜窗口（23:00→08:00）是支持语义：core 门禁
+            # is_within_business_hours 的 start>end 分支按跨零点判定，
+            # 设置页允许保存。真正被拒的只有 start==end。
+            self.assertEqual(update.call_count, 1)
+            self.assertEqual(
+                update.call_args.args[0]["business_hours"],
+                {"start": "23:00", "end": "08:00"})
+            save_prompts.assert_called_once_with()
 
 
 if __name__ == "__main__":

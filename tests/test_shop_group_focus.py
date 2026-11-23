@@ -85,6 +85,9 @@ class ShopGroupFocusTests(unittest.TestCase):
         self.ui.shop_list.setCurrentItem(self.group('douyin'))
         self.ui.search.setFocus()
         self.assertTrue(self.ui.search.hasFocus())
+        # 签名优化（131 轮切店卡顿修复）后，无状态变化的 refresh 跳过重建；
+        # 本用例验证的是重建时的选择恢复协议，显式作废签名强制走重建。
+        self.ui._shop_list_signature = None
         self.ui.refresh_sessions()
         self.assertEqual(self.ui.shop_list.currentItem().data(Qt.ItemDataRole.UserRole), self.a['session_id'])
         self.assertTrue(self.ui.search.hasFocus())
@@ -126,6 +129,7 @@ class ShopGroupFocusTests(unittest.TestCase):
                 self.ui.shop_list.setCurrentItem(item)
 
         with patch.object(self.ui.shop_list, 'setItemWidget', side_effect=reenter):
+            self.ui._shop_list_signature = None
             self.ui.refresh_sessions()
         self.assertTrue(selected)
         self.assertEqual(self.ui.shop_list.currentItem().data(Qt.ItemDataRole.UserRole), selected_sid)
@@ -150,6 +154,7 @@ class ShopGroupFocusTests(unittest.TestCase):
                 self.ui.shop_list.setCurrentItem(item)
 
         with patch.object(self.ui.shop_list, 'setItemWidget', side_effect=reenter):
+            self.ui._shop_list_signature = None
             self.ui.refresh_sessions()
         self.assertTrue(selected)
         self.assertEqual(self.ui.current_session_id, selected_sid)
@@ -171,6 +176,7 @@ class ShopGroupFocusTests(unittest.TestCase):
 
         model.currentChanged.connect(reenter)
         try:
+            self.ui._shop_list_signature = None
             self.ui.refresh_sessions()
         finally:
             model.currentChanged.disconnect(reenter)

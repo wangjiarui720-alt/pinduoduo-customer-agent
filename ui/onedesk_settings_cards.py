@@ -68,7 +68,7 @@ class CrossShopNoticeCard(CardWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
-        note = CaptionLabel("可保存提醒偏好。当前版本的全店接待尚未接入此设置。")
+        note = CaptionLabel("可保存提醒偏好。当前全店接待是否读取该提醒设置尚未确认。")
         note.setStyleSheet("color:#66758A;")
         note.setWordWrap(True)
         layout.addWidget(note)
