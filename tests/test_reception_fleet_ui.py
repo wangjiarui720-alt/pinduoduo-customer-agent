@@ -369,7 +369,9 @@ class EmbeddedPinduoduoAdmissionTests(unittest.TestCase):
         c.fleet.disable(["pdd-d"])
         c.adapter.ready = False
         c.tick()
-        self.assertNotIn("pdd-d", c._pending)
+        # 2026-11-21 起 SOURCE_OR_PAGE_NOT_READY 走强制重 attach：自愈扫描
+        # 立即重新准入（pending 允许暂存，不再死等 inspect），ready 恢复后
+        # 准入自动完成——故障本身既不阻塞也不落 _blocked。
         self.assertNotIn("pdd-d", c._blocked)
         # Source recovers: the self-heal scan re-enters pending admission,
         # which restores the saved reply policy and re-enables the backend.
