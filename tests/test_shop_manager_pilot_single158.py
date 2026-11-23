@@ -54,7 +54,11 @@ class PilotSingleControlsTests(unittest.TestCase):
         f.ui._row_snapshot = None; f.ui.refresh_sessions(); self.app.processEvents()
         switch = self.switch(False)
         self.assertTrue(switch.isChecked())
-        switch.click()
+        # 提交走 _queue_policy 的 QTimer.singleShot(0, run_action)（native
+        # click stack 之后再校验新鲜度）：mouseClick 触发 pressed 抓取 scope，
+        # 再等事件循环一拍让 run_action 落到 setter。
+        QTest.mouseClick(switch, Qt.MouseButton.LeftButton)
+        QTest.qWait(50)
         f.host.fleet.set_enabled.assert_called_once_with(self.sid, False)
 
     def test_pinduoduo_limit_is_explicit(self):
@@ -75,6 +79,11 @@ class PilotSingleControlsTests(unittest.TestCase):
         f.ui.refresh_sessions()
         self.app.processEvents()
         self.switch(False, 'ai').click()
+        # AI 偏好同样经 _queue_policy 延迟一拍提交（见 test_stop…）；
+        # click() 编程点击不触发 pressed（无 scope → 防护拒绝路径），
+        # 需 mouseClick 走真实按压抓取。
+        QTest.mouseClick(self.switch(False, 'ai'), Qt.MouseButton.LeftButton)
+        QTest.qWait(50)
         f.host.fleet.set_ai_enabled.assert_called_once_with(self.sid, True)
 
     def test_mode_change_during_press_rechecks_on_release(self):
@@ -94,6 +103,8 @@ class PilotSingleControlsTests(unittest.TestCase):
             switch = self.switch(False)
             switch.setFocus(); self.app.processEvents()
             QTest.keyClick(switch, Qt.Key.Key_Space)
+            # 键盘激活同样经 _queue_policy 延迟一拍提交（见 test_stop…）。
+            QTest.qWait(50)
         f.host.fleet.set_enabled.assert_called_once_with(self.sid, True)
 
     def test_mode_change_during_guard_after_toggle_does_not_submit(self):
@@ -105,7 +116,7 @@ class PilotSingleControlsTests(unittest.TestCase):
                     f.ui.resize(480, 650); self.app.processEvents(); f.ui.refresh_sessions()
                 switch = self.switch(wide)
                 self.assertFalse(switch.isChecked())
-                original = f.registry.get
+                original = f.host.fleet.store_metadata
                 changed = []
                 def get(sid):
                     result = original(sid)
@@ -113,8 +124,14 @@ class PilotSingleControlsTests(unittest.TestCase):
                         changed.append(True)
                         os.environ['VUTIDE_DOUYIN_PILOT_ONLY'] = '1'
                     return result
-                with patch.object(f.registry, 'get', side_effect=get):
-                    switch.click()
+                # auto 提交的 guard 阶段读 store_metadata（run_action 延迟
+                # 一拍），registry.get 只在 ai 分支被调——钩子挂对读取点。
+                with patch.object(f.host.fleet, 'store_metadata', side_effect=get):
+                    QTest.mouseClick(switch, Qt.MouseButton.LeftButton)
+                    # run_action 由 singleShot(0) 调度且 qWait 不触发 hook，
+                    # processEvents 逐轮泵事件（hook 在第一轮内执行）。
+                    for _ in range(6):
+                        self.app.processEvents()
                 self.assertTrue(changed)
                 f.host.fleet.set_enabled.assert_not_called()
 
@@ -143,4 +160,6 @@ class PilotSingleControlsTests(unittest.TestCase):
         QTest.mousePress(switch, Qt.MouseButton.LeftButton)
         with patch.dict(os.environ, {'VUTIDE_DOUYIN_PILOT_ONLY': '0'}):
             QTest.mouseRelease(switch, Qt.MouseButton.LeftButton)
+        # press 期间模式变化（1→0）允许停止提交；run_action 延迟一拍。
+        QTest.qWait(50)
         f.host.fleet.set_enabled.assert_called_once_with(self.sid, False)
