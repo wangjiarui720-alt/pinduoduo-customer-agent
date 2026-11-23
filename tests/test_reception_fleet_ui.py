@@ -288,6 +288,7 @@ class PureCoordinatorHarness:
         self._pending_receipt_resumes = {}
         self._page_resumes = {}
         self._ever_enabled = set()
+        self._pilot_only = set()
         self._intents, self._pending_tokens, self._intent_generation = {}, {}, 0
         self._pdd_intents = {}
         self._preflights, self._preflight_states, self._preflight_prepared = {}, {}, set()

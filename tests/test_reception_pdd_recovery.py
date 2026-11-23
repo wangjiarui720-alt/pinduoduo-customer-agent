@@ -100,7 +100,8 @@ class Harness:
             account_loader=lambda: [self.reference], account_flags_writer=self.flags,
             channel_factory=lambda *_: self.ch)
         self.host = NS(registry=self.registry, _disposed=False, _deleting_sessions=set(),
-            browsers={}, account_states={'a': 'unverified'})
+            browsers={}, account_states={'a': 'unverified'},
+            auto_controller=NS(core=NS(store_guarded=lambda *_: False)))
         self.c = Coordinator(self.host, pdd_adapter=self.adapter, clock=lambda: self.now,
             timeout=5.0, autostart=False)
         # The coordinator now builds its own PinduoduoFleetAdapter; inject the

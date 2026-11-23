@@ -50,6 +50,13 @@ class PddLegacyReceptionAdapter:
     for one account. Constructor/import never starts a worker or platform call.
     """
 
+    # Capability declarations consumed by ReceptionFleetCoordinator:
+    # legacy_titan_recovery gates _pdd_intents creation on start(), and
+    # legacy_titan_intents gates the pending-admission completion path —
+    # both must be present for the intent-driven Titan recovery loop to run.
+    legacy_titan_recovery = True
+    legacy_titan_intents = True
+
     def __init__(self, registry, *, manager=None, account_loader=None,
                  account_flags_writer=None, channel_factory=None,
                  account_cache_ttl=5.0):
