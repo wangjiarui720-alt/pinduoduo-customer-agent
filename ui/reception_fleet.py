@@ -421,6 +421,8 @@ class ReceptionFleetCoordinator(QObject):
         self._pending_receipt_resumes = {}
         self._page_resumes = {}
         self._ever_enabled = set()
+        # 试运行准入过的店（guard 期间）——pilot 停止后不得被自愈扫描代写偏好。
+        self._pilot_only = set()
         self._intents, self._pending_tokens, self._intent_generation = {}, {}, 0
         self._pdd_intents = {}
         bind_guard = getattr(self.pdd, "set_enable_guard", None)
@@ -503,6 +505,11 @@ class ReceptionFleetCoordinator(QObject):
             self._pending_receipt_resumes.pop(sid, None)
             self._targets.add(sid)
             self._explicit_pause.discard(sid)
+            if (getattr(self.host, "_pilot_guard_sid", "") != sid
+                    or getattr(self.host, "_pilot_guard_token", None) is None):
+                # 用户显式开启（非 pilot guard 期间）：清除 pilot-only 标记，
+                # 恢复正常自愈与偏好写回资格。
+                self._pilot_only.discard(sid)
             state = self.store_metadata(sid)
             if state.get("phase") == "STOP_UNVERIFIED" or state.get("stop_unverified") is True:
                 # A stale block from a previous process must not wedge the
@@ -1498,6 +1505,18 @@ class ReceptionFleetCoordinator(QObject):
                                 continue
                     previous = record.get("auto_reply_enabled") is True
                     pilot = _pilot_active(self.host, sid)
+                    if pilot:
+                        self._pilot_only.add(sid)
+                    elif sid in self._pilot_only:
+                        # 试运行已停止且该店从未被用户显式接管：退役 pilot
+                        # 时代遗留的接管意图，偏好保持 False，绝不让自愈扫描
+                        # 把「从未启用」的店代写成 True（pilot 不落盘契约）。
+                        self._pending.pop(sid, None)
+                        self._pending_tokens.pop(sid, None)
+                        self._pilot_only.discard(sid)
+                        self._ever_enabled.discard(sid)
+                        self._cancel_intent(sid, "PILOT_STOPPED")
+                        continue
                     # 2026-11-18 P0 泛化：pilot 强制按 adapter 能力声明（此前
                     # 仅 douyin 强制 ai_enabled）。
                     if pilot and (not getattr(self.adapters.get(record.get("platform")),
@@ -1712,7 +1731,8 @@ class ReceptionFleetCoordinator(QObject):
             if (sid in self._page_resumes or sid in self._pending or sid in self._blocked or sid in self._preflights
                     or self._intents.get(sid, {}).get("desired") is True
                     or self._pdd_intents.get(sid, {}).get("desired") is True
-                    or sid in self._explicit_pause or sid not in self._ever_enabled):
+                    or sid in self._explicit_pause or sid not in self._ever_enabled
+                    or sid in self._pilot_only):
                 continue
             if self.clock() < self._restore_at.get(sid, 0.0):
                 continue

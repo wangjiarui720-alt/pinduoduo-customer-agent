@@ -201,7 +201,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
                 registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
             adapters={"douyin": Mock()}, _blocked={sid: "STOP_UNVERIFIED"}, _targets={sid},
             _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
-            _explicit_pause=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
+            _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
             _settle_pending_stop=settle, fleet=Mock())
         ReceptionFleetCoordinator._tick_restore(subject)
         settle.assert_called_once_with(sid)
@@ -222,7 +222,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
                 registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
             adapters={"douyin": Mock()}, _blocked={sid: "STORE_DELIVERY_UNVERIFIED"}, _targets={sid},
             _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
-            _pending_tokens={}, _explicit_pause=set(), _ever_enabled={sid}, _restore_at={},
+            _pending_tokens={}, _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={},
             clock=lambda: 0.0, _restore_launch_policy=Mock(), _store_guard=guard, fleet=fleet,
             _binding=lambda _s: None, _desired_conflict=lambda _s, _b: "",
             _new_intent=Mock(return_value={"desired": True}))
@@ -236,7 +236,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
                 registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
             adapters={"douyin": Mock()}, _blocked={sid: "STORE_DELIVERY_UNVERIFIED"}, _targets={sid},
             _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
-            _pending_tokens={}, _explicit_pause=set(), _ever_enabled={sid}, _restore_at={},
+            _pending_tokens={}, _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={},
             clock=lambda: 0.0, _restore_launch_policy=Mock(),
             _store_guard=lambda _sid: "STORE_DELIVERY_UNVERIFIED", fleet=Mock())
         ReceptionFleetCoordinator._tick_restore(subject)
@@ -252,7 +252,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
                 auto_controller=SimpleNamespace(core=core)),
             adapters={"douyin": Mock()}, _blocked={}, _targets=set(),
             _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
-            _pending_tokens={}, _explicit_pause=set(), _ever_enabled=set(), _restore_at={},
+            _pending_tokens={}, _explicit_pause=set(), _pilot_only=set(), _ever_enabled=set(), _restore_at={},
             clock=lambda: 0.0, _restore_launch_policy=Mock(), _store_guard=lambda _sid: "",
             fleet=Mock())
         ReceptionFleetCoordinator._tick_restore(subject)
@@ -267,7 +267,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
                 registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
             adapters={"douyin": Mock()}, _blocked={}, _targets=set(),
             _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
-            _pending_tokens={}, _explicit_pause=set(), _ever_enabled=set(), _restore_at={},
+            _pending_tokens={}, _explicit_pause=set(), _pilot_only=set(), _ever_enabled=set(), _restore_at={},
             clock=lambda: 0.0, _restore_launch_policy=Mock(), _store_guard=lambda _sid: "",
             fleet=Mock())
         ReceptionFleetCoordinator._tick_restore(subject)  # 无 core/无方法时不抛
@@ -312,7 +312,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
             _page_resumes={}, _pending={}, _preflights={},
             _intents={sid: {"desired": False, "phase": "PREPARING"}}, _pdd_intents={},
             _pending_tokens={},
-            _explicit_pause=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
+            _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
             _restore_launch_policy=Mock(), fleet=fleet,
             _binding=lambda _s: ("douyin", "shop", "user"), _desired_conflict=lambda _s, _b: "",
             _new_intent=new_intent)
@@ -347,7 +347,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
             adapters={"douyin": Mock()}, _blocked={}, _targets={sid},
             _page_resumes={}, _pending={}, _preflights={},
             _intents={sid: old_intent}, _pdd_intents={}, _pending_tokens={},
-            _explicit_pause=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
+            _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
             _restore_launch_policy=Mock(), fleet=fleet,
             _binding=lambda _s: ("douyin", "shop", "user"), _desired_conflict=lambda _s, _b: "",
             _new_intent=new_intent)
@@ -365,7 +365,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
                 registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
             adapters={"douyin": Mock()}, _blocked={}, _targets={sid},
             _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
-            _pending_tokens={}, _explicit_pause=set(), _ever_enabled={sid}, _restore_at={},
+            _pending_tokens={}, _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={},
             clock=lambda: 0.0, _restore_launch_policy=Mock(), fleet=fleet,
             _binding=lambda _s: ("douyin", "shop", "user"),
             _desired_conflict=lambda _s, _b: "DUPLICATE_ACCOUNT", _new_intent=new_intent)
@@ -381,7 +381,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
             adapters={"douyin": Mock()}, _blocked={}, _targets={sid},
             _page_resumes={}, _pending={}, _preflights={},
             _intents={sid: {"desired": True, "phase": "WAIT_CLEANUP"}}, _pdd_intents={},
-            _explicit_pause=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
+            _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
             _restore_launch_policy=Mock(), fleet=fleet)
         ReceptionFleetCoordinator._tick_restore(subject)
         self.assertNotIn(sid, subject._pending)
