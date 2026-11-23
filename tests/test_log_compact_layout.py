@@ -63,7 +63,13 @@ class LogCompactLayoutTests(unittest.TestCase):
         self.panel.search_edit.setText("检查")
         self.assertEqual(self.panel._filter_timer.interval(), 250)
         self.assertTrue(self.panel._filter_timer.isActive())
-        QTest.qWait(320)
+        # 250ms debounce 在并行 CPU 竞争下可能晚于固定 qWait(320) 完成；
+        # 条件等待过滤收敛。
+        import time as _t
+        _deadline = _t.time() + 3.0
+        while self.panel.model.rowCount() != 1 and _t.time() < _deadline:
+            self.app.processEvents()
+            _t.sleep(0.02)
         self.assertEqual(self.panel.model.rowCount(), 1)
 
         self.panel.pause_btn.click()

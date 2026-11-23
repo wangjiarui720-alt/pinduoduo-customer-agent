@@ -15,6 +15,16 @@ class BusinessHoursScopeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+        # 固定字体基准：同分片内其它隔离测试（如 fleet_menu_viewport）在
+        # 模块级 app.setFont(9pt) 且不恢复，并行下污染全局字体使布局度量
+        # 缩小 3-4px。像素/布局断言以显式字体为测量基准，前后恢复。
+        from PyQt6.QtGui import QFont
+        cls._saved_font = cls.app.font()
+        cls.app.setFont(QFont('Microsoft YaHei UI', 10))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.app.setFont(cls._saved_font)
 
     def tearDown(self):
         if hasattr(self, "widget"):
