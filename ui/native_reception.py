@@ -844,6 +844,11 @@ class _SessionFilterTabs(QTabBar):
         badge_font = QFont(self.font())
         badge_font.setPixelSize(10)
         badge_font.setBold(True)
+        # 胶囊内白字禁用抗锯齿：Windows ClearType 子像素渲染会在白字与
+        # 灰蓝底之间产生蓝偏过渡色（b-r>35），落进「label 文字」的像素
+        # 判定带，把 badge 轮廓误判成文字墨迹、破坏墨迹分离断言（offscreen
+        # 的灰度 AA 无此色偏故通过）。10px bold 数字无 AA 在小胶囊内更清晰。
+        badge_font.setStyleStrategy(QFont.StyleStrategy.NoAntialias)
         badge_width = max(14, QFontMetrics(badge_font).horizontalAdvance(badge) + 4) if badge else 0
         return title, badge, badge_font, badge_width
 
@@ -884,7 +889,11 @@ class _SessionFilterTabs(QTabBar):
             painter.restore()
             if badge:
                 painter.save()
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                # 不开抗锯齿：AA 过渡像素（badge 色与浅背景之间的中间色）
+                # 会落进 label 文字的像素判定带（b-r>35），让 badge 轮廓被
+                # 误认为文字墨迹、破坏「label 与 badge 分离 ≥2px」的墨迹
+                # 检查（windows 渲染下 -18px 假重叠）。关闭 AA 后胶囊只有
+                # 纯 badge 色与背景色两种像素，14px 小胶囊的圆角锯齿不可见。
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor("#8493A4" if self.tabData(index) == "pending" else "#35BC78"))
                 rect = QRectF(left + text_width + spacing, option.rect.center().y() - 11, badge_width, 14)

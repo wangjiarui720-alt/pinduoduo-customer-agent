@@ -46,6 +46,11 @@ _ENGINE_REASONS = {"ready", "empty_source", "invalid_context", "llm_unavailable"
 # 只有真正的技术性失败（llm_unavailable / empty_candidate 等）才兜底先回复。
 _NO_FALLBACK_REASONS = {"human_handoff", "auto_reply_disabled", "ai_disabled", "strategy_unavailable",
                         "policy_rejected", "unverified_action_claim"}
+# pending ticket 复活 CANCELLED 的行龄上限：调度器的 pending 证据是实时
+# 证明，只对近期作废的决定有追溯力（事件过期/调度作废都发生在当次扫描
+# 附近）；超过窗口的 CANCELLED 视为来源不明，与 ownerless legacy 行同等
+# 拒绝（claim Owned 原始规格）。
+_PENDING_CANCELLED_MAX_AGE_SECONDS = 86400
 
 
 @dataclass(frozen=True)
@@ -354,7 +359,7 @@ class _Ledger:
             retry = self._local_retry_state(connection, key)
             if retry is not None and (retry != ("AVAILABLE",) or not pending):
                 return False
-            row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
+            row = connection.execute("SELECT status, updated_at FROM reception_messages WHERE message_key=?", (key,)).fetchone()
             if fresh_only is True and row is not None:
                 return False
             if row is None:
@@ -367,14 +372,6 @@ class _Ledger:
                 allowed = {'SKIPPED', 'ERROR', 'DRAFT_REVIEW', 'PREPARED'}
                 if pending:
                     allowed.add('BASELINE')
-                    # 2026-11-19 抖音积压修复：pending ticket（平台官方待回复
-                    # 授权 + 调度器新鲜聚焦 + 页面「最后业务消息是买家」实时
-                    # 证明）下的 CANCELLED 放行。此前 CANCELLED 只有拼多多
-                    # target（cancelled_target）能复活；抖音早期「事件过期→
-                    # CANCELLED」作废的消息被调度器反复提交却永远 duplicate
-                    # 锁死。若回复已落页面尾部，扫描器不再产生候选（平台侧
-                    # 防重），重复发送风险由候选语义承担。
-                    allowed.add('CANCELLED')
                 # 2026-11-19 历史未回复消息修复：实时未回复的最新买家消息
                 # （is_latest + is_unreplied）即便此前被登记为页面基线（店铺
                 # 停用/页面变化期间买家发来、从未被回复）也可复活。这是
@@ -382,17 +379,25 @@ class _Ledger:
                 # pending 的官方待回复授权并列，但语义是「此刻确未回复」。
                 if revive_unreplied:
                     allowed.add('BASELINE')
-                if cancelled_target:
+                # pending ticket 的 CANCELLED 复活（2026-11-19 抖音积压修复）
+                # 仅限**无 origin 凭证且新鲜**的行：事件过期/调度作废的
+                # CANCELLED 没有任何 origin 记录可循，pending 的实时三重证据
+                # （官方待回复授权 + 调度器新鲜聚焦 + 扫描器「最后业务消息是
+                # 买家」页面判定）本身就是未送达证明。带 origin 的 CANCELLED
+                # （用户/策略取消 OWNED_PRE_SEND、恢复期作废 OWNED_RECOVERY、
+                # TTL 结算）永远走 origin 组合映射：pending 不得取代
+                # cancelled_target 的显式授权，ownerless 远古行（legacy 种子
+                # updated_at=1.0）与来源不明的旧 CANCELLED 一律拒绝。
+                has_origin = self._has_unsent_origin(connection, key, row[0])
+                fresh_cancelled = (pending and row[0] == 'CANCELLED' and not has_origin
+                                   and isinstance(row[1], (int, float))
+                                   and time.time() - row[1] <= _PENDING_CANCELLED_MAX_AGE_SECONDS)
+                if cancelled_target or fresh_cancelled:
                     allowed.add('CANCELLED')
                 if row[0] not in allowed:
                     return False
-                # pending ticket 的 CANCELLED 跳过 origin 检查：pending 的实时
-                # 三重证据（官方待回复授权 + 调度器新鲜聚焦 + 扫描器「最后业务
-                # 消息是买家」页面判定）本身就是未送达证明——我方回复若已落
-                # 页面尾部，扫描器不再产生候选。无 pending 的 CANCELLED（可能
-                # 已送达的 TTL 结算）仍被 origin 检查关闭。
-                if row[0] != 'BASELINE' and not (pending and row[0] == 'CANCELLED') \
-                        and retry is None and not self._has_unsent_origin(connection, key, row[0]):
+                if row[0] != 'BASELINE' and not fresh_cancelled \
+                        and retry is None and not has_origin:
                     return False
                 changed = connection.execute("UPDATE reception_messages SET status='GENERATING', updated_at=? WHERE message_key=? AND status=?", (time.time(), key, row[0]))
                 if changed.rowcount != 1:

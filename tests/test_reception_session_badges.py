@@ -6,7 +6,7 @@ import unittest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics
 from PyQt6.QtTest import QTest, QSignalSpy
-from PyQt6.QtWidgets import QApplication, QToolButton
+from PyQt6.QtWidgets import QApplication, QStyleFactory, QToolButton
 
 from ui.native_reception import _SessionFilterTabs
 
@@ -15,8 +15,19 @@ class SessionBadgeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+        # 像素墨迹测试必须固定 QStyle：windowsvista 的选中 tab 渐变背景
+        # （#84B8E1 一带的浅蓝）会落入 label 的像素判定带（r<200 且
+        # b-r>35），把选中页的形状背景误判成文字墨迹、破坏「label 与
+        # badge 分离 ≥2px」断言（offscreen 无此渐变故通过）。Fusion 的
+        # 选中 tab 无渐变背景，跨平台渲染一致。
+        cls._previous_style = QApplication.style().objectName()
+        QApplication.setStyle(QStyleFactory.create("Fusion"))
         if os.path.exists("C:/Windows/Fonts/msyh.ttc"):
             QFontDatabase.addApplicationFont("C:/Windows/Fonts/msyh.ttc")
+
+    @classmethod
+    def tearDownClass(cls):
+        QApplication.setStyle(QStyleFactory.create(cls._previous_style))
 
     def setUp(self):
         self.tabs = _SessionFilterTabs()

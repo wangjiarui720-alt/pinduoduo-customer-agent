@@ -62,6 +62,18 @@ class ObservedNotificationTests(unittest.TestCase):
             for target in (False,True):
                 with self.subTest(variant=variant,target=target):
                     r=self.read(variant,target,STAGED)
-                    if target:self.assertFalse(normalize_snapshot(r,'douyin')['replyable'])
+                    if target:
+                        replyable=normalize_snapshot(r,'douyin')['replyable']
+                        if variant in ('stalePreview','dirty'):
+                            # 2026-11-21 语义：预览锚点指向比尾部更早的消息时，
+                            # 走查落点仍是最后一条业务消息，读取安全——anchor
+                            # 失配只记 blFail 原因码、不再一票否决整条会话
+                            # （'anchor' 曾卡死会话 5+ 小时，实测修复）；MobX
+                            # 依赖一致性由 stability closure 逐位 pin，脏依赖
+                            # 在下一次稳定性复核中暴露。两个变体下走查与稳定
+                            # 性闭合都通过，回复放行是设计行为。
+                            self.assertTrue(replyable)
+                        else:
+                            self.assertFalse(replyable)
                     else:self.assertEqual(r['candidates'],[])
 STAGED=False

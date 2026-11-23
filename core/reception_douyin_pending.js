@@ -149,6 +149,12 @@ const businessLatest=(conversation,group,conv)=>{
   if(field(m,'conversationId')!==conv||!id(field(m,'serverId'))||field(m,'isFakeMessage')!==false)return false;
   if(knownNotice(m))return true;
   const ext=field(m,'ext')||{},role=own(ext,'sender_role'),content=field(m,'content');
+  // Browse 通知（订单/商品页浏览）带 ext.type 形态标记但 scope 校验失败：
+  // shop_id / conversation / do_not_increase_unread 任一被篡改或缺失都
+  // 说明该尾不可信——绝不能借「无角色平台文本」通道跳过（unknown-scope
+  // 规格）。服务态度预警等无形态标记的纯文本仍走下方解封。
+  const kindTag=own(ext,'type');
+  if(kindTag==='user_enter_from_order'||kindTag==='user_enter_from_goods')return false;
   if((role==null||role==='')&&field(m,'type')===1000&&typeof content==='string'&&content){
    systemCard(ext,content);return true;}
   return false;};
