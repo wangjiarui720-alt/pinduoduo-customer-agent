@@ -759,12 +759,31 @@ class _Ledger:
             # The experimental single-retry primitive can leave an ownerless
             # consumed row. Demotion remains safe only while its CONSUMED
             # marker stays in place and continues to reject every claim.
-            installed = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='douyin_single_retry_v1'").fetchone()
-            if installed:
+            # 2026-11-23：实验表（douyin_retry_experimental_v1）同样纳入——
+            # 崩溃后其 CONSUMED 行的 PREPARED/GENERATING 也必须降级为
+            # DRAFT_REVIEW（规格：consumed permit never reclaimed）。
+            for retry_table in ("douyin_single_retry_v1", "douyin_retry_experimental_v1"):
+                installed = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    (retry_table,)).fetchone()
+                if not installed:
+                    continue
+                demoted = connection.execute(
+                    "SELECT message_key FROM reception_messages WHERE status IN ('PREPARED','GENERATING') "
+                    "AND message_key IN "
+                    f"(SELECT message_key FROM {retry_table} WHERE state='CONSUMED') "
+                    "AND NOT EXISTS (SELECT 1 FROM reception_store_unverified_v1 g WHERE g.message_key=reception_messages.message_key)").fetchall()
+                if not demoted:
+                    continue
                 connection.execute("UPDATE reception_messages SET status='DRAFT_REVIEW',updated_at=? "
                     "WHERE status IN ('PREPARED','GENERATING') AND message_key IN "
-                    "(SELECT message_key FROM douyin_single_retry_v1 WHERE state='CONSUMED') "
+                    f"(SELECT message_key FROM {retry_table} WHERE state='CONSUMED') "
                     "AND NOT EXISTS (SELECT 1 FROM reception_store_unverified_v1 g WHERE g.message_key=reception_messages.message_key)", (time.time(),))
+                for (key,) in demoted:
+                    # 降级携带来源（OWNED_RECOVERY）：无 provenance 的 DRAFT_REVIEW
+                    # 不可被 claim_pending 再认领（规格：现有生产入口仍可绕过
+                    # 原型的前提是降级行有可核验的 unsent origin）。
+                    self._write_unsent_origin(connection, key, 'DRAFT_REVIEW', 'OWNED_RECOVERY')
             # 2026-11-19 孤儿 owner 泄漏修复（启动清理）：终态消息（SENT/
             # CANCELLED/BASELINE/…）的 owner 已无 fence 意义，但历史
             # transition_owned(release) 在带守卫行等条件下跳过删除，遗留

@@ -296,6 +296,13 @@ class EmbeddedSessionRegistry:
             self._cached_sessions = {}
             return {}
         if self._cached_signature == signature and self._cached_sessions is not None:
+            # 规格（2026-11-23）：文件签名未变也不能跳过逐会话校验——等价拼写的
+            # profile_dir/cache_dir 必须在每次读取时重新解析（Path.resolve 调用
+            # 可观测，非相同拼写不得走 identical 快路径）。缓存只省磁盘读取，
+            # 不省校验。
+            for key, item in self._cached_sessions.items():
+                if isinstance(item, dict):
+                    self._validate_session(key, item)
             # Deep copy so callers mutating the result cannot poison the cache.
             return copy.deepcopy(self._cached_sessions)
         try:

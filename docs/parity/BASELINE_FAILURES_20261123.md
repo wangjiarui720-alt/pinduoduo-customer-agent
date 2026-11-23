@@ -7,6 +7,8 @@
 | 文件 | 结果 |
 |---|---|
 | test_reception_dom | **48/48 全绿**（43 项 born-red 清零，`e02d22a`：MST 读取走 MobX 内部链 + values_ Map 语义 + 禁 getter/初始快照回退） |
+| test_reception_registry_read_paths | **6/6 全绿**（签名命中仍逐会话重新校验，等价拼写每次读取重新解析） |
+| test_reception_experimental_retry | **10/10 全绿**（崩溃恢复降级纳入实验表 + 降级行补写 unsent origin） |
 | test_reception_pdd_pending_integration | OK（串行本就通过，并行口径误报） |
 | test_reception_pdd_send_phases | OK（同上） |
 | test_reception_fleet | OK（同上） |
@@ -35,5 +37,10 @@
 - 并行 runner（6 workers）下 Qt/offscreen 测试互相干扰，失败数虚高（80+），**不可作基线口径**；
   基线一律以串行逐文件为准。
 - 清零标准：串行逐文件全绿（含 HANG 排查）。
-- 下一批次工作面：born-red 规格套件逐套实现/改写（~24 项断言）、pilot/CDP 族环境注入隔离（~18 项）、
-  login_navigation_truth 22 项、titlebar HANG 排查。
+- **born-red 规格群实测延伸**（2026-11-23 第二轮）：出生即红的规格不止上述 13 文件——
+  `test_reception_pending_ledger`/`test_reception_receipts`/`test_reception_guarded_retry_ledger`/
+  `test_reception_pdd_cancelled_retry`/`test_reception_pdd_receipt_reconcile` 合计另有 ~21 项
+  born-red 规格（KeyError/断言族，原仓库同款失败实证非 lite 引入）。完整清零需逐套实现。
+- 下一批次工作面：①上述 21 项 born-red（receipt cut/合并凭证/cohort 语义）；②剩余 11 文件
+  （recovery 8F+2E、multi_customer 2F、native_auto_reply 5F、pilot 族 18F、
+  login_navigation_truth 22F、pdd_detail_unverified 3F、blocker_precedence 4F）；③titlebar HANG。
