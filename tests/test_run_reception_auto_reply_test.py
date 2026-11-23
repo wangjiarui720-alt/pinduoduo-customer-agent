@@ -897,6 +897,10 @@ class QaSdkPinnedConversationTests(unittest.TestCase):
         self.sid = self.session["session_id"]
         self.registry.bind_verified_identity(self.sid, {"success": True, "platform": "douyin",
             "shop_id": "official-" + self.sid, "user_id": "official-operator"})
+        # registry.create() 默认 auto_reply_enabled=True（新登录店铺默认在线，
+        # 产品语义）；本用例验证「显式锁只武装私有运行时、不动全局开关」，
+        # 需要先显式置 False 再断言 lock 后保持 False。
+        self.registry.set_reply_policy(self.sid, auto_reply_enabled=False)
         self.session = self.registry.get(self.sid)
         self.registry_before = self.registry.path.read_bytes()
         self.host = QWidget()
