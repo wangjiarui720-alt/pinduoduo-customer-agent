@@ -8293,8 +8293,12 @@ class NativeReceptionUI(QFrame):
             browser.avatar_ready.connect(lambda reported_sid, url, sid=session_id, owned_browser=browser:
                                          self._owned_avatar_ready(sid, owned_browser, reported_sid, url))
             # 2026-11-22 快手/视频号店铺名同步：提取结果由 host 决策。
-            browser.shop_name_ready.connect(lambda reported_sid, name, sid=session_id, owned_browser=browser:
-                                            self._on_shop_name_ready(sid, owned_browser, reported_sid, name))
+            # 2026-11-23 防御：夹具/旧浏览器实例可能无该信号——缺失时跳过连接
+            # 而不是让整个 open_session 回滚（曾导致切店失败连锁假象）。
+            shop_name_signal = getattr(browser, "shop_name_ready", None)
+            if callable(getattr(shop_name_signal, "connect", None)):
+                shop_name_signal.connect(lambda reported_sid, name, sid=session_id, owned_browser=browser:
+                                         self._on_shop_name_ready(sid, owned_browser, reported_sid, name))
             browser.page_title.connect(lambda title, sid=session_id, owned_browser=browser:
                                        self._title_changed(sid, owned_browser, title))
             zoom_signal = getattr(browser, "page_zoom_changed", None)
