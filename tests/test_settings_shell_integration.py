@@ -76,19 +76,24 @@ class SettingsShellIntegrationTests(unittest.TestCase):
         value = page._settings_scroll.verticalScrollBar().value()
         w._settings_shell_other.click()
         self.assertIs(w.stackedWidget.currentWidget(), page)
-        self.assertTrue(w.navigationInterface.isVisible())
+        # 2026-11-17 侧栏按页面区分（用户要求）：settings 页不再显示全
+        # 导航面板（navigationInterface 仅 AI 配置系页面显示），「其他功
+        # 能」的 override 语义由 return 按钮承担——保留草稿且 rail 隐藏。
+        self.assertFalse(w.navigationInterface.isVisible())
         self.assertFalse(w._settings_shell_navigation.isVisible())
-        self.assertTrue(w.settings_sections_return.isVisible())
+        self.assertTrue(page.settings_sections_return.isVisible())
         self.assertEqual(page._settings_scroll.verticalScrollBar().value(), value)
         self.assertEqual(page.llm_config_card.model_name_edit.text(), "未保存的模型")
-        QTest.keyClick(w.settings_sections_return, Qt.Key.Key_Space)
+        QTest.keyClick(page.settings_sections_return, Qt.Key.Key_Space)
         self.assertTrue(w._settings_shell_navigation.isVisible())
         self.assertTrue(w._settings_shell_buttons[3].hasFocus())
         self.assertTrue(w._settings_shell_buttons[3].isChecked())
         w._settings_shell_other.click()
-        w.navigationInterface.widget(w.knowledge_view.objectName()).click()
+        # override 态下 navigationInterface 在 settings 页不可见（入口走
+        # more_menu/顶栏），改经 switchTo 切说明书页验证草稿保留链。
+        w.switchTo(w.knowledge_view)
         self.assertIs(w.stackedWidget.currentWidget(), w.knowledge_view)
-        self.assertTrue(w.navigationInterface.isVisible())
+        self.assertFalse(w.navigationInterface.isVisible())
         w.switchTo(page)
         QTest.qWait(50)
         self.assertEqual(page.llm_config_card.model_name_edit.text(), "未保存的模型")
@@ -159,7 +164,8 @@ class SettingsShellIntegrationTests(unittest.TestCase):
         with patch.object(w, "switchTo", side_effect=reenter):
             self.assertTrue(w.open_tool("model_settings"))
         self.assertIs(w.stackedWidget.currentWidget(), page)
-        self.assertTrue(w.navigationInterface.isVisible())
+        # override 语义由 return 按钮承担（见 test_other_navigation…）
+        self.assertFalse(w.navigationInterface.isVisible())
         self.assertFalse(w._settings_shell_navigation.isVisible())
         self.assertEqual(page._settings_scroll.verticalScrollBar().value(), nested["offset"])
         self.assertEqual(page.llm_config_card.model_name_edit.text(), "未保存的模型")
@@ -188,7 +194,10 @@ class SettingsShellIntegrationTests(unittest.TestCase):
                     self.assertTrue(w.open_tool("model_settings"))
                 self.assertTrue(entered)
                 self.assertEqual(w._settings_shell_navigation.isVisible(), final_sections)
-                self.assertEqual(w.navigationInterface.isVisible(), not final_sections)
+                # navigationInterface 与 override 解耦（仅 AI 配置系页面
+                # 显示）；override 残留态由 return 按钮可见性表达。
+                self.assertEqual(page.settings_sections_return.isVisible(),
+                                 not final_sections)
                 self.assertEqual(page._settings_scroll.verticalScrollBar().value(), offset)
 
     def test_section_restore_does_not_steal_focus_after_page_round_trip(self):

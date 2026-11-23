@@ -1099,10 +1099,29 @@ class SettingUI(QFrame):
         self.loadConfig()
         self.setObjectName("设置")
 
+    def _return_to_shell_sections(self):
+        """转发壳导航「返回设置分区」：按钮宿主在本页，动作归壳。"""
+        window = self.window()
+        show = getattr(window, "_show_settings_shell_navigation", None)
+        if show is not None:
+            show(True)
+
     def setupUI(self):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(16, 16, 16, 16)
         main_layout.setSpacing(12)
+
+        # 「返回设置分区」宿主必须是设置页自身：2026-11-17 侧栏按页面区分
+        # 后 navigationInterface 仅在 AI 配置系页面可见——此前挂在
+        # navigationInterface.panel 里的返回按钮在 settings 页（override 态）
+        # 永远不可见（父链隐藏），override 语义失去唯一表达入口。
+        return_button = QPushButton("返回设置分区", self)
+        return_button.setObjectName("settings-sections-return")
+        return_button.setToolTip("返回当前设置页面的分区导航，保留未保存的输入")
+        return_button.clicked.connect(self._return_to_shell_sections)
+        return_button.hide()
+        main_layout.insertWidget(0, return_button)
+        self.settings_sections_return = return_button
 
         header_widget = self.createHeaderWidget()  # 整页头已移除（空壳）
         footer_bar = self.createFooterBar()

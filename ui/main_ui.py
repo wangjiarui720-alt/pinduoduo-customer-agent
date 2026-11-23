@@ -1259,12 +1259,9 @@ class MainWindow(FluentWindow):
         self.configuration_heading.setObjectName("configuration-heading")
         self.configuration_heading.setStyleSheet("font-size:18px;font-weight:600;color:#142235;padding:24px 0 20px 20px;")
         panel.topLayout.insertWidget(0, self.configuration_heading)
-        self.settings_sections_return = QPushButton("返回设置分区", panel)
-        self.settings_sections_return.setObjectName("settings-sections-return")
-        self.settings_sections_return.setToolTip("返回当前设置页面的分区导航，保留未保存的输入")
-        self.settings_sections_return.clicked.connect(lambda: self._show_settings_shell_navigation(True))
-        self.settings_sections_return.hide()
-        panel.topLayout.insertWidget(1, self.settings_sections_return)
+        # 「返回设置分区」已迁至 SettingUI 自身（setupUI）：侧栏按页面区分
+        # 后 navigationInterface 在 settings 页不可见，宿主在 panel 里的
+        # 返回按钮永远无法显示——override 语义失去唯一表达入口。
         self.return_to_chat_button = PushButton("返回聊天", panel)
         self.return_to_chat_button.setObjectName("return-to-chat")
         self.return_to_chat_button.setIcon(QIcon(str(Path(__file__).resolve().parents[1] / "icon/onedesk_icons/back.png")))
@@ -1518,7 +1515,9 @@ class MainWindow(FluentWindow):
             if 0 <= index < len(self._settings_shell_buttons):
                 self._settings_shell_buttons[index].setFocus(Qt.FocusReason.OtherFocusReason)
         else:
-            self.settings_sections_return.setFocus(Qt.FocusReason.OtherFocusReason)
+            return_button = getattr(self.settingInterface, "settings_sections_return", None)
+            if return_button is not None:
+                return_button.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _sync_shell_navigation(self, _index=None):
         """参考配置页显示 200px 导航，接待页将空间留给原生聊天。"""
@@ -1544,7 +1543,8 @@ class MainWindow(FluentWindow):
         self.navigationInterface.setVisible(ai_management_selected)
         if settings_rail is not None:
             settings_rail.setVisible(show_sections)
-        return_button = getattr(self, "settings_sections_return", None)
+        return_button = getattr(getattr(self, "settingInterface", None),
+                                "settings_sections_return", None)
         if return_button is not None:
             return_button.setVisible(settings_selected and self._settings_shell_override)
         section = None
