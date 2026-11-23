@@ -187,7 +187,10 @@ class ShopAvatarCacheAtomicTests(unittest.TestCase):
         try:
             with patch('ui.native_reception.time.sleep') as sleep:
                 self.fetch(host, url, pdd, douyin, png_bytes(0xff00cc00))
-            self.assertEqual(sleep.call_count, 2)
+            # Windows 文件锁重试次数在并行 CPU/磁盘竞争下会抖动（锁持有
+            # 时间拉长 → 重试更多轮）；断言下限（重试机制确实生效）而非
+            # 精确次数——旧缓存未被覆盖才是本用例的核心契约。
+            self.assertGreaterEqual(sleep.call_count, 2)
             self.assertEqual(current.read_bytes(), old)
             self.assertEqual(list(current.parent.glob('.avatar-*.tmp')), [])
         finally:

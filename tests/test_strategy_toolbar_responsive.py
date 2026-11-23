@@ -25,10 +25,15 @@ class StrategyToolbarResponsiveTests(unittest.TestCase):
         from PyQt6.QtGui import QFont
         cls._saved_font = cls.app.font()
         cls.app.setFont(QFont('Microsoft YaHei UI', 10))
+        # 同款：固定 style（windowsvista 与 Fusion 的控件 padding 差 3-4px，
+        # 并行下同分片像素测试可能切换全局 style 且不恢复）。
+        cls._saved_style = cls.app.style().objectName()
+        cls.app.setStyle('Fusion')
 
     @classmethod
     def tearDownClass(cls):
         cls.app.setFont(cls._saved_font)
+        cls.app.setStyle(cls._saved_style)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
