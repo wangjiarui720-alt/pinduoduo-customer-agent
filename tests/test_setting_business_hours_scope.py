@@ -43,7 +43,10 @@ class BusinessHoursScopeTests(unittest.TestCase):
         self.widget.show()
         note = self.widget.scope_note
         for width in (320, 480, 800):
-            self.widget.resize(width, 250)
+            # 窗口加高：250 高下并行布局微差会把 note 压缩 4px
+            # （heightForWidth=48 vs height=44）——本用例测 wordWrap
+            # 与换行高度，不测窗口紧凑度。
+            self.widget.resize(width, 400)
             # 布局完成是异步的（并行 CPU 竞争下单次 processEvents 不够）：
             # 泵事件直到 height 稳定不低于 heightForWidth。
             import time as _t
