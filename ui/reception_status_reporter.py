@@ -307,8 +307,10 @@ def _fixed_state(raw, *, aggregate=False):
                             if type(row) is dict and all(type(value) is str for value in row.values())
                             and validate([row])]
                     # 校验器只放行脱敏描述符（模板名/scene/role-4 平台文本
-                    # 短头），保留合法行供 UI 展示；计数与列表一致。
-                    if kept:
+                    # 短头）。透传仅限 system_cards（合法行供 UI 展示）；
+                    # card_replies/agent_tails/watchdog/stuck 含会话/消息
+                    # 标识符与预览文本，只出计数（防泄漏规格）。
+                    if kept and key == 'system_cards':
                         target[key] = kept
                     target[f"{key}_sample_count"] = len(kept)
         for key in ("io_busy", "armed", "running", "disposed"):
