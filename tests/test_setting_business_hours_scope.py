@@ -29,7 +29,15 @@ class BusinessHoursScopeTests(unittest.TestCase):
         note = self.widget.scope_note
         for width in (320, 480, 800):
             self.widget.resize(width, 250)
-            self.app.processEvents()
+            # 布局完成是异步的（并行 CPU 竞争下单次 processEvents 不够）：
+            # 泵事件直到 height 稳定不低于 heightForWidth。
+            import time as _t
+            _deadline = _t.time() + 2.0
+            while _t.time() < _deadline:
+                self.app.processEvents()
+                if note.height() >= note.heightForWidth(note.width()):
+                    break
+                _t.sleep(0.02)
             self.assertTrue(note.wordWrap())
             self.assertEqual(note.toolTip(), note.text())
             self.assertEqual(note.accessibleName(), note.text())

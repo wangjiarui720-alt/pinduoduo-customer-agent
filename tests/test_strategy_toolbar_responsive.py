@@ -208,6 +208,16 @@ class StrategyToolbarResponsiveTests(unittest.TestCase):
         self.assertEqual((self.ui.width(), self.ui.height()), (400, 400))
         self.assertTrue(self.ui.details.isVisible())
         self.assertTrue(self.ui.editor_scroll.isVisible())
+        # 布局高度在并行 CPU 竞争下可能尚未收敛（qWait 不泵全部布局轮）：
+        # 条件等待 content_stack/editor_scroll 高度超过阈值。
+        import time as _t
+        _deadline = _t.time() + 2.0
+        while _t.time() < _deadline:
+            self.app.processEvents()
+            if (self.ui.content_stack.height() > 40
+                    and self.ui.editor_scroll.height() > 40):
+                break
+            _t.sleep(0.02)
         self.assertGreater(self.ui.content_stack.height(), 40)
         self.assertGreater(self.ui.editor_scroll.height(), 40)
         self.assertFalse(self.ui.rule_list.isVisible())

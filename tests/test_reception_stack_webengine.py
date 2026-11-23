@@ -108,7 +108,8 @@ print('STACK_WEBENGINE_OFFLINE_PASS')
 class ReceptionStackWebEngineTests(unittest.TestCase):
     def test_two_offrecord_pages_continue_after_switch(self):
         repo = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory(prefix='reception-stack-offline-') as directory:
+        with tempfile.TemporaryDirectory(prefix='reception-stack-offline-',
+                                     ignore_cleanup_errors=True) as directory:
             root = Path(directory)
             script = root / 'run.py'
             script.write_text(SCRIPT, encoding='utf-8')

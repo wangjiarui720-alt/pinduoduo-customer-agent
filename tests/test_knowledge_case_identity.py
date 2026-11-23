@@ -222,7 +222,12 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.assertNotIn(501, [table.item(i, 0).data(Qt.ItemDataRole.UserRole) for i in range(500)])
 
         self.page.cs_search_edit.setText('唯一的发货查询线索')
-        QTest.qWait(360)
+        # 250ms debounce 在并行 CPU 竞争下可能晚于固定 qWait(360) 完成；
+        # 条件等待过滤生效（行数收敛到 1）。
+        deadline = __import__('time').time() + 3.0
+        while table.rowCount() != 1 and __import__('time').time() < deadline:
+            self.app.processEvents()
+            __import__('time').sleep(0.02)
         self.assertEqual(table.rowCount(), 1)
         self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 501)
         self.assertIn('匹配 1 条', self.page.cs_hint_label.text())

@@ -39,11 +39,24 @@ class RunPoolCheckTests(unittest.TestCase):
 
 
 class SchedulerTests(unittest.TestCase):
-    def setUp(self):
+    @staticmethod
+    def _reset_watch():
+        # stop_pool_watch 只置位停止标志，不等待退出、不清线程引用；
+        # 并行 CPU 竞争下旧线程可能尚未退出，下一个 start 会被幂等
+        # 拒绝（is_alive()==True）——等待退出后清引用再进入用例。
         watch.stop_pool_watch()
+        deadline = time.time() + 2.0
+        while watch._watcher_thread is not None and watch._watcher_thread.is_alive():
+            if time.time() > deadline:
+                break
+            time.sleep(0.01)
+        watch._watcher_thread = None
+
+    def setUp(self):
+        self._reset_watch()
 
     def tearDown(self):
-        watch.stop_pool_watch()
+        self._reset_watch()
 
     def test_start_is_idempotent_and_stop_clears(self):
         def slow_scanner():
