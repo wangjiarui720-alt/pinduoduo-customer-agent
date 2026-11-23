@@ -280,6 +280,11 @@ class LoginNavigationTruthTests(unittest.TestCase):
         self.ui.show()
         self.ui.shop_tools_menu.show()
         self.app.processEvents()
+        # 前序用例关闭 _HumanInterventionPopup 后，offscreen 的 popup 状态
+        # 复位延迟一拍：首次 show() 可能被吞（isVisible False）。重复 show
+        # 与真实用户点击路径等价（菜单总是 popup 链中最后一个）。
+        self.ui.shop_tools_menu.show()
+        self.app.processEvents()
         for button in (self.ui.login_button, self.ui.logout_button,
                        self.ui.workbench_button, self.ui.refresh_button):
             with self.subTest(text=button.text()):

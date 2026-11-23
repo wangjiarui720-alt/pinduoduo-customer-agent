@@ -35,6 +35,11 @@ class LogCompactLayoutTests(unittest.TestCase):
     def tearDown(self):
         self.panel.close()
         self.panel.deleteLater()
+        # LogUI 可能泄漏独立顶层弹窗（详情/确认窗）；不关闭会以活动 popup
+        # 身份污染后续套件（knowledge_case_identity 的搜索选择 4F）。
+        for widget in self.app.topLevelWidgets():
+            if widget.isVisible() and widget.isWindow():
+                widget.close()
         self.app.processEvents()
 
     def test_controls_visible_at_compact_widths_and_table_scrolls(self):

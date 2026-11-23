@@ -78,6 +78,13 @@ class NativeReceptionTests(unittest.TestCase):
     def tearDown(self):
         self.ui.close()
         self.ui.deleteLater()
+        # _navigate_platform 失败分支可能弹出 _HumanInterventionPopup 等
+        # 独立顶层弹窗（如 shop_login=None 时）；不关闭会以活动 popup 身份
+        # 挡住后续用例的 QMenu.show()（Qt 单活动 popup 规则），造成顺序
+        # 耦合失败（login_navigation_truth 的 tools 菜单 4F）。
+        for widget in self.app.topLevelWidgets():
+            if widget.isVisible() and widget.isWindow() and widget is not self.ui:
+                widget.close()
         self.app.processEvents()
         self.folder.cleanup()
 
