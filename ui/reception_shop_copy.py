@@ -38,6 +38,24 @@ class ReceptionShopCopyDialog(QDialog):
         screen = self.screen()
         return screen.availableGeometry() if screen else QRect()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        # showEvent 期间窗口正被平台层首次定位，此时 move 会被覆盖——
+        # 推迟到事件循环里按已确定的 frame 修正。
+        QTimer.singleShot(0, self._clamp_frame_to_screen)
+
+    def _clamp_frame_to_screen(self):
+        # 2026-11-21 windows 度量：居中定位按 geometry 高度计算，但窗口装
+        # 饰（标题栏+边框）让 frameGeometry 比 geometry 高 ~31px——小屏上
+        # frame 底会探出任务栏（availableGeometry）。show 后 frame 尺寸
+        # 才确定，在此按 frame 实测把窗口整体上移回屏幕内。
+        avail = self._available_screen_rect()
+        if not avail.isValid():
+            return
+        frame = self.frameGeometry()
+        if frame.bottom() > avail.bottom():
+            self.move(frame.x(), frame.y() - (frame.bottom() - avail.bottom()))
+
     def __init__(self, source_label, targets, copy_callback, parent=None):
         super().__init__(parent)
         self.copy_callback = copy_callback
@@ -51,8 +69,13 @@ class ReceptionShopCopyDialog(QDialog):
         if available.isValid():
             # Leave room for native window decorations while retaining the
             # existing desktop dimensions whenever the screen can fit them.
+            # 2026-11-21 windows 度量：frameGeometry 比 geometry 高 ~31px
+            # （标题栏+边框）。居中定位 y=(avail-h)/2 时 frame 底 =
+            # (avail-h)/2 + h + 31 ≤ avail ⇒ h ≤ avail - 62——预留少于 62
+            # frame 探出 availableGeometry（任务栏），多于 62 会挤掉正文
+            # 滚动区高度使长提示无法完整滚读。
             width = max(1, available.width() - 32)
-            height = max(1, available.height() - 48)
+            height = max(1, available.height() - 62)
             self.setMinimumSize(min(500, width), min(420, height))
             self.resize(min(640, width), min(560, height))
             if width < 640 or height < 560:

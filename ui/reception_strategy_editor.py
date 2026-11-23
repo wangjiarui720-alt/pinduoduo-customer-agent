@@ -28,13 +28,24 @@ _TURN_SCOPE_NAMES = {"any": "不限轮次", "first": "仅买家首问", "followu
 class _StrategyToolsScroll(QScrollArea):
     """Prefer enough width for the actions without limiting window shrinking."""
 
+    def _preferred_height(self):
+        # 高度跟随内容 hint 并永久预留水平滚动条（~17px）：布局先于滚动
+        # 条出现计算 hint，若按"当前是否有溢出"动态判断，大字体（32px，
+        # 按钮 hint 43 > QSS min-height 30）会先得到 50、随后滚动条把
+        # viewport 压到 33 裁掉文字。正常字体内容 hint 30，50 预算不变。
+        content = self.widget()
+        height = content.sizeHint().height() if content is not None else 36
+        return max(50, height + self.horizontalScrollBar().sizeHint().height() + 2)
+
     def sizeHint(self):
         content = self.widget()
         width = content.minimumSizeHint().width() if content is not None else 450
-        return QSize(max(450, width), 50)
+        return QSize(max(450, width), self._preferred_height())
 
     def minimumSizeHint(self):
-        return QSize(0, 50)
+        # 空间紧张时工具栏布局按 minimum 压缩本滚动区——压缩下限同样
+        # 必须保住按钮文字高度，否则大字体按钮被裁成不可读。
+        return QSize(0, self._preferred_height())
 
 
 class ReceptionStrategyEditorUI(QFrame):
@@ -179,7 +190,10 @@ class ReceptionStrategyEditorUI(QFrame):
         self.tools_scroll.setWidgetResizable(True)
         self.tools_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.tools_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.tools_scroll.setFixedHeight(50)
+        # 高度下限由 _StrategyToolsScroll.minimumSizeHint 动态给出（≥50，
+        # 大字体随内容 hint 增长）——显式 setMinimumHeight 会覆盖它。
+
+
         self.tools_scroll.setWidget(tools_widget)
         for button in (self.new_button, self.template_button, self.excel_template_button,
                        self.import_button, self.export_button, self.refresh_button,
@@ -403,6 +417,21 @@ class ReceptionStrategyEditorUI(QFrame):
                          else QBoxLayout.Direction.LeftToRight)
             if self.toolbar_layout.direction() != direction:
                 self.toolbar_layout.setDirection(direction)
+                # 方向切换只失效内层布局，root QVBoxLayout 的 QWidgetItem
+                # hint 缓存仍持旧方向值（LeftToRight 是 max(hints)，比
+                # TopToBottom 的 sum 小）——toolbar 被压矮后内层 QBox 在
+                # 空间不足时可以违反子项的 minimumSizeHint（显式 minimum
+                # 才不可违反），把 tools_scroll 压到 21px 裁掉按钮。
+                self.toolbar.updateGeometry()
+            if hasattr(self, 'tools_scroll'):
+                # 字体变化（FontChange 只发给显式 setFont 的链路，content
+                # 的字体变化不会重置 scroll 的 QWidgetItem hint 缓存）——
+                # 大字体下布局仍按旧高度给滚动区，按钮文字被裁。resize 时
+                # 刷新动态下限并强制失效让 hint 重新计算。
+                self.tools_scroll.setMinimumHeight(
+                    max(50, self.tools_scroll._preferred_height()))
+                self.tools_scroll.updateGeometry()
+                self.toolbar_layout.invalidate()
         if not hasattr(self, 'rule_splitter'):
             return
         compact = self.width() < 700
