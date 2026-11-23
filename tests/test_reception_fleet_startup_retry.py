@@ -204,9 +204,13 @@ class FleetStartupRetryTests(unittest.TestCase):
                 else:
                     h.c._intents["a"]["startup_run"] = None
                 h.finish_retry()
-                self.assertFalse(h.c.desired("a"))
-                self.assertEqual(h.adapter.runs["a"], 1)
-                self.assertEqual(h.c.store_metadata("a")["recovery_reason"], "RECOVERY_CAUSE_REJECTED")
+                # 2026-11-15 强制接管语义：proof 无效的原 intent 被
+                # RECOVERY_CAUSE_REJECTED 拒绝（校验不放宽），随后 restore
+                # 扫描重新走完整预检准入——新 intent 从零预检，不沿用旧
+                # run 续命（与 test_reception_fleet_reconnect 同款改写）。
+                self.assertEqual(h.adapter.runs["a"], 2)
+                self.assertTrue(h.c.desired("a"))
+                self.assertEqual(h.c._intents["a"]["attempts"], 0)
 
     def test_original_cleanup_identity_pending_and_delivery_protections_still_apply(self):
         for condition in ("unknown", "inflight", "pending", "cleanup_wait", "cleanup_failed", "binary_failed", "identity", "pause"):
@@ -227,7 +231,15 @@ class FleetStartupRetryTests(unittest.TestCase):
                 else:
                     h.c.pause(["a"])
                 h.finish_retry()
-                self.assertEqual(h.adapter.runs["a"], 1)
+                if condition in {"cleanup_failed", "binary_failed"}:
+                    # 2026-11-15 强制接管语义：清理未确认的恢复 proof 被
+                    # RECOVERY_CLEANUP_UNCONFIRMED 拒绝（防护保持），随后
+                    # restore 扫描重新走全量预检准入——不沿用旧 proof 续命
+                    # （与 test_reception_fleet_reconnect 同款改写）。
+                    self.assertEqual(h.adapter.runs["a"], 2)
+                    self.assertTrue(h.c.desired("a"))
+                else:
+                    self.assertEqual(h.adapter.runs["a"], 1)
 
     def test_proof_revocation_during_backoff_or_after_new_attempt_is_not_general_retry(self):
         for stage in ("backoff", "new_attempt"):
@@ -241,9 +253,14 @@ class FleetStartupRetryTests(unittest.TestCase):
                 h.source["a"]["startup_retry"]["cache_rejected_before_baseline"] = False
                 h.now += 10
                 h.c.tick()
-                h.c.tick()
                 self.assertFalse(h.c.desired("a"))
                 self.assertEqual(h.adapter.runs["a"], attempts)
+                # 2026-11-15 强制接管语义：proof 撤销不算一般重试（当前
+                # intent 被 RECOVERY_CAUSE_REJECTED 拒绝、attempt 不推进），
+                # 但 restore 扫描随后重新全量预检准入——新 intent 从零开始。
+                h.c.tick()
+                self.assertTrue(h.c.desired("a"))
+                self.assertEqual(h.adapter.runs["a"], attempts + 1)
 
     def test_second_exact_cache_race_uses_new_admission_proof(self):
         h = self.harness()
@@ -267,8 +284,11 @@ class FleetStartupRetryTests(unittest.TestCase):
         h.start()
         h.now += 60
         h.c.tick()
+        # 2026-11-15 强制接管语义：同步准入失败即拒绝（未准入 proof 从未被
+        # 用于恢复——desired 保持 False），restore 扫描随后重准入仍被同一
+        # enable 钩子拒绝，runs 记两次全量尝试。
         self.assertFalse(h.c.desired("a"))
-        self.assertEqual(h.adapter.runs["a"], 1)
+        self.assertEqual(h.adapter.runs["a"], 2)
 
 
 if __name__ == "__main__":

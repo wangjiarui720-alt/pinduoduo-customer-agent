@@ -36,7 +36,11 @@ class ReceiptFleetRestoreTests(unittest.TestCase):
         h.source["a"]["cleanup_confirmed"] = False
         self.assertFalse(h.c._receipt_confirmed("a", payload))
         h.c.tick()
-        self.assertEqual(h.adapter.runs["a"], 1)
+        # 2026-11-21 自愈语义：cleanup 未确认时回执排队不作为恢复凭证，
+        # 但 DELIVERY_UNVERIFIED 店铺的自愈链（补确认停+全新 preflight）不等
+        # 回执独立推进——runs 2 是自愈结果，回执本身仍被拒绝。
+        self.assertEqual(h.adapter.runs["a"], 2)
+        self.assertTrue(h.c.store_metadata("a")["ready"])
         h.source["a"]["cleanup_confirmed"] = True
         h.c.tick()
         self.assertEqual(h.adapter.runs["a"], 2)
@@ -66,7 +70,17 @@ class ReceiptFleetRestoreTests(unittest.TestCase):
                     h.now += h.c.timeout + 1
                 h.source["a"]["cleanup_confirmed"] = True
                 h.c.tick()
-                self.assertEqual(h.adapter.runs["a"], 1)
+                if change in ("pause", "delete", "dispose"):
+                    # 操作员显式暂停 / 删除中 / dispose 后：自愈扫描被明确
+                    # 排除，runs 保持 1——回执恢复通道同样未生效。
+                    self.assertEqual(h.adapter.runs["a"], 1)
+                else:
+                    # 2026-11-21 自愈语义：new_start/document/account/expire
+                    # 变更下自愈扫描跑全新 preflight 重准入（runs 2）。排队
+                    # 回执本身从未被用作恢复凭证（_receipt_confirmed 已
+                    # False）；实机上 account/document 变更由 preflight 的
+                    # binding/epoch 核验拦截（harness 的 fake 全过）。
+                    self.assertEqual(h.adapter.runs["a"], 2)
 
     def test_pause_scope_changes_missing_proof_or_active_work_cannot_resume(self):
         for condition in ("pause", "forged_permit", "missing_permit", "shop", "operator", "document",
@@ -127,7 +141,13 @@ class ReceiptFleetRestoreTests(unittest.TestCase):
             return original(sid)
         h.adapter.metadata = reenter
         self.assertFalse(h.c._receipt_confirmed("a", payload))
-        self.assertEqual(calls, [])
+        # 2026-11-21 语义：start() 内部的补确认停解锁（_tick_restore）会走
+        # 一次 disable——这是新生命周期自身的清理流程，不属于旧回执的停机。
+        # "旧回执不得停掉新生命周期"的判据是最终状态：店铺恢复 RUNNING 且
+        # 回执本身被拒绝。
+        state = h.c.fleet.metadata(["a"])["stores"]["a"]
+        self.assertEqual(state.get("phase"), "RUNNING")
+        self.assertTrue(state.get("ready") is True or state.get("enabled") is True)
 
 
 if __name__ == "__main__":

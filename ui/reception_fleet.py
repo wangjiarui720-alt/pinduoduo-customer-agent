@@ -877,6 +877,11 @@ class ReceptionFleetCoordinator(QObject):
         try:
             stopped = self.host.auto_controller.shutdown_state(sid)
             source = self._source_metadata(sid)
+            # 2026-11-18 P0 泛化把 adapter 索引改为按平台取（此前硬编码
+            # pinduoduo），但 record 只在 unchanged 闭包内定义——外层 try
+            # 引用未绑定名，整个迟到回执恢复链 NameError → except → False
+            # 静默失效（receipt_fleet_restore 全套件 born-red 暴露）。
+            record = self.host.registry.get(sid) or {}
             backend = self.adapters[record.get("platform")].metadata(sid)
             if (self.host.auto_controller.has_unverified_dispatch(sid) is True
                     or any(stopped.get(k) is not False for k in ("enabled", "pending", "in_flight", "unverified_dispatch"))
@@ -892,8 +897,16 @@ class ReceptionFleetCoordinator(QObject):
             # Metadata callbacks may synchronously re-enter an explicit start
             # or pause. An old receipt must not stop that newer lifecycle.
             current = self.fleet.metadata([sid])["stores"][sid]
+            # 回执处理是纯异步回调：处理期间操作员可能已经重新 start 了新生命
+            # 周期。新生命周期的签名 = desired() 为真且没有任何恢复意图行
+            # （start 的预检直通/强制接管路径不建 _intents 行，13x 轮语义）；
+            # 恢复 intent（desired=True）是回执恢复流程自身的一部分不算。此时
+            # 旧回执不得 disable 掉正在准入的新生命周期——放弃这次恢复（新
+            # 准入自带 preflight 覆盖一切）。
             if (not unchanged() or current.get("phase") != "STOP_UNVERIFIED"
-                    or current.get("reason") != "DELIVERY_UNVERIFIED"):
+                    or current.get("reason") != "DELIVERY_UNVERIFIED"
+                    or (self.desired(sid) is True
+                        and sid not in self._intents and sid not in self._pdd_intents)):
                 return False
             self.fleet.disable([sid])
             cleaned = self.fleet.metadata([sid])["stores"][sid]
@@ -1732,6 +1745,7 @@ class ReceptionFleetCoordinator(QObject):
             # the rest of the process; only a live desired=True recovery or an
             # in-flight page-resume permit may still veto the re-admission.
             if (sid in self._page_resumes or sid in self._pending or sid in self._blocked or sid in self._preflights
+                    or sid in getattr(self.host, "_deleting_sessions", ())
                     or self._intents.get(sid, {}).get("desired") is True
                     or self._pdd_intents.get(sid, {}).get("desired") is True
                     or sid in self._explicit_pause or sid not in self._ever_enabled
