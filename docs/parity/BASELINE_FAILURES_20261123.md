@@ -13,24 +13,27 @@
 | test_reception_pdd_send_phases | OK（同上） |
 | test_reception_fleet | OK（同上） |
 
-## 剩余基线（13 FAIL + 1 HANG，串行实测）
+## 剩余基线（8 FAIL + 1 HANG，shop_name_ready 根因修复后实测）
 
 | 文件 | 规模 | 初判 |
 |---|---|---|
 | test_reception_pdd_recovery | 8F+2E | born-red 规格套件 |
 | test_reception_pdd_receipt_cut | 1F+1E | born-red |
-| test_reception_registry_read_paths | 1F | born-red |
-| test_reception_experimental_retry | 3F | born-red |
-| test_reception_multi_customer | 2F | born-red |
-| test_native_auto_reply | 5F | 环境依赖注入 |
+| test_reception_multi_customer | 2F | A-B-A fresh target 规格 |
+| test_native_auto_reply | 1E | fake async request 残留 |
 | test_pilot_qt_cdp_integration | 11F | CDP 集成 |
-| test_pilot_once_ui | 3F | pilot UI |
-| test_pilot_once_factory | 2F | pilot factory |
-| test_douyin_avatar_probe_integration | 2F | CDP 集成 |
-| test_login_navigation_truth | 22F+2E | 登录导航真值 |
-| test_native_recovery_blocker_precedence | 4F | born-red |
-| test_pdd_detail_unverified | 3F | born-red |
-| test_titlebar_compact_fit | HANG 150s | 串行挂起（此前为 754!=400 断言，需单独排查） |
+| test_login_navigation_truth | 4F | 登录导航真值（22F+2E→4F） |
+| test_native_recovery_blocker_precedence | 5F | blocker id 显示规格 |
+| test_pdd_detail_unverified | 2F | 摘要管线镜像规格 |
+| test_titlebar_compact_fit | HANG 150s | 串行挂起（需单独排查） |
+
+## 根因修复记录
+
+- **`shop_name_ready` 信号缺失防御**（本轮最大杠杆）：`open_session` 无防御访问
+  `browser.shop_name_ready`，夹具 FakeBrowser 无该信号 → AttributeError → 整次切店
+  回滚 → 大批 born-red UI 规格连锁失败（pdd_detail 摘要/blocker 显示/导航真值/pilot 族）。
+  修复后：pilot_once_ui/factory、douyin_avatar_probe 转绿，login_navigation 22F+2E→4F，
+  native_auto_reply 5F→1E，pdd_detail 3F→2F，全局 ~64→~36。
 
 ## 口径说明
 
