@@ -90,38 +90,52 @@ class PendingDispatchTests(unittest.TestCase):
         self.assertEqual(self.flow.observe_pending(self.candidate()).status, "DUPLICATE")
 
     def test_changed_pending_target_skips_only_candidate_and_keeps_next_buyer(self):
-        for changes in ({"at_latest": False}, {"is_unreplied": False},
-                        {"message": self.fx.message("newer-a")}):
-            with self.subTest(changes=changes):
+        """2026-11-25 授权语义分流：at_latest=False / is_unreplied=False 仍拒绝
+        （页面异常/已回复），message_drift 放行（以实时快照为准，锚点刷新）。"""
+        for changes, expect_ticket, expect_anchor in (
+                ({"at_latest": False}, False, None),
+                ({"is_unreplied": False}, False, None),
+                ({"message": self.fx.message("newer-a")}, True, "newer-a")):
+            with self.subTest(changes=changes, expect_ticket=expect_ticket):
                 self.fx.setUp(); self.flow = self.fx.flow
                 self.ready()
                 self.flow.observe_pending(self.candidate())
                 self.flow.observe_pending(self.candidate("pending-b", "B"))
                 request = self.flow.next_target(self.fx.scope, 1)
-                self.assertIsNone(self.flow.focus_complete(request, self.proof(request, **changes)))
+                ticket = self.flow.focus_complete(request, self.proof(request, **changes))
                 self.assertEqual(self.flow.metadata(self.fx.scope)["status"], "READY")
-                self.assertEqual(self.flow.next_target(self.fx.scope, 1).event.message.message_id, "pending-b")
+                if expect_ticket:
+                    # 锚点漂移放行：ticket 锚点更新为实时快照消息；active 被
+                    # ticket 占用（handoff 消费），B 在 A 完成前不被选中。
+                    self.assertIsNotNone(ticket)
+                    self.assertEqual(ticket.anchor_message.message_id, expect_anchor)
+                    self.assertIsNone(self.flow.next_target(self.fx.scope, 1))
+                else:
+                    self.assertIsNone(ticket)
+                    # 拒绝后下一买家不受影响（既有契约保持）。
+                    self.assertEqual(self.flow.next_target(self.fx.scope, 1).event.message.message_id,
+                                     "pending-b")
 
-    def test_focus_candidate_changed_pending_reply_is_readmittable_not_permanent_duplicate(self):
-        """2026-11-25 真机铁证修复回归：聚焦校验失败（PENDING_CANDIDATE_CHANGED/
-        FOCUS_SUPERSEDED）的 pending 候选曾被记 SUPERSEDED（白名单外），扫描器
-        重新提交时永远 MESSAGE_ALREADY_OBSERVED——积压候选在聚焦退避与过期
-        窗口的夹击下永久卡死。修复后失败撤回记 PENDING_PROOF_EXPIRED，同一
-        会话的更新官方读取（observed_at 晚于失败时刻）可重新准入。"""
+    def test_focus_candidate_anchor_refresh_uses_live_snapshot(self):
+        """2026-11-25 授权语义回归（真机铁证修复的两轮演进）：
+        第一轮——聚焦失败撤回曾记 SUPERSEDED（白名单外），扫描器重新提交
+        永远 MESSAGE_ALREADY_OBSERVED（积压候选在聚焦退避与 15s 过期窗口
+        的夹击下永久卡死）。
+        第二轮（用户授权）——「点开会话后拉到的实时聊天记录才是回复依据」：
+        message_drift 且页面确认未回复+最新时直接放行，ticket 锚点刷新为
+        实时快照消息（发送/生成层以 anchor_message 校验），不再走撤回-
+        重新准入循环。"""
         self.ready()
         self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
         request = self.flow.next_target(self.fx.scope, 1)
-        # 聚焦校验失败：页面最后买家消息已与队列候选不一致（真机场景）。
-        self.assertIsNone(self.flow.focus_complete(request, self.proof(request, message=self.fx.message("newer-a"))))
+        # 锚点漂移：页面最后买家消息与扫描候选不一致（真机 message_drift）。
+        ticket = self.flow.focus_complete(request, self.proof(request, message=self.fx.message("newer-a")))
+        self.assertIsNotNone(ticket)
+        self.assertEqual(ticket.anchor_message.message_id, "newer-a")
         self.assertEqual(self.flow.metadata(self.fx.scope)["status"], "READY")
-        # 修复前：这里返回 DUPLICATE（SUPERSEDED 白名单外）→ 永久卡死。
-        # 真机上新一轮扫描的 observed_at 晚于失败时刻（retry_after），
-        # 测试推进时钟对齐该语义（retry_after 检查是 <= 边界）。
-        self.fx.now += 1.0
-        self.assertEqual(self.flow.observe_pending(self.candidate()).status, "QUEUED")
-        # 下一买家不受影响（既有契约保持）。
+        # 下一买家入队不受影响（A 的 ticket 占用 active，B 排队等待）。
         self.assertEqual(self.flow.observe_pending(self.candidate("pending-b", "B")).status, "QUEUED")
-        self.assertEqual(self.flow.next_target(self.fx.scope, 1).event.message.message_id, "pending-a")
+        self.assertIsNone(self.flow.next_target(self.fx.scope, 1))
 
     def test_identity_and_manual_failures_still_stop_pending_shop(self):
         for changes in ({"account_verified": False}, {"composer_empty": False}, {"manual": True},

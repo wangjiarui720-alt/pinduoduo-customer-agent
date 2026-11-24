@@ -339,11 +339,14 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         data, snapshot = self._target_snapshot(sid, raw)
         ticket = self._store_tickets[sid]
         card = ticket.request.event.kind == "card"
+        # 2026-11-25 积压回补授权语义：校验锚点用 anchor_message（聚焦放行
+        # 锚点漂移后的实时快照消息），无漂移时等于候选锚点。
+        anchor = ticket.anchor_message if ticket.anchor_message is not None else ticket.request.event.message
         # 系统卡收尾候选：message_id 指向最后买家消息，snapshot.direction 仍是
         # incoming；is_latest/is_unreplied 因「尾部是系统卡」天然为 False，故对
         # card 候选不再要求，改为要求尾部确为系统卡（买家若又发新消息则拒绝，
         # 回到普通回复路径）。
-        if (snapshot.message_id != ticket.request.event.message.message_id
+        if (snapshot.message_id != anchor.message_id
                 or snapshot.direction != "incoming"
                 or (card and (data.get("latest_message") or {}).get("direction") != "system")
                 or (not card and (snapshot.is_latest is not True or snapshot.is_unreplied is not True))):
@@ -405,9 +408,13 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         if (pending["kind"] in {"observe", "before_send"}
                 and sid in self._store_tickets and self._context_valid(sid, pending)):
             card = self._store_tickets[sid].request.event.kind == "card"
+            # 2026-11-25 积压回补授权语义：followup 检测基准同样用锚点
+            # （聚焦放行漂移后的实时消息）——锚点即「聚焦时页面最后买家
+            # 消息」，买家再发新消息时 fresh != anchor 才是真实的 followup。
+            _tk = self._store_tickets[sid]
+            old = _tk.anchor_message if _tk.anchor_message is not None else _tk.request.event.message
             try:
                 data, fresh = self._target_snapshot(sid, raw)
-                old = self._store_tickets[sid].request.event.message
                 # Same-customer follow-ups cancel the old core generation but
                 # never admit the replacement here. Its separately verified
                 # event must get its own scheduler ticket and real fresh read.

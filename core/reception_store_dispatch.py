@@ -207,6 +207,10 @@ class StoreDispatchTicket(_Private):
     proof: StoreFocusProof
     baseline_message_ids: tuple[str, ...]
     baseline_kind: str = "complete_store_cohort"
+    # 2026-11-25 积压回补授权语义：聚焦校验放行锚点漂移后，发送/生成层
+    # 以「点开会话后拉到的实时快照消息」为准（不再用扫描候选的旧锚点）。
+    # 默认等于 request.event.message（无漂移时不变）。
+    anchor_message: object = None
     can_send: bool = field(default=False, init=False)
 
 
@@ -827,31 +831,45 @@ class StoreDispatchScheduler:
         # 这是预期状态而非「候选已变化」。故只按聚焦锚点 message 是否变化判定；
         # 尾部是否确为系统卡由 controller 层 _snapshot 兜底校验。
         card = request.event.kind == "card"
+        pending = request.event.pending_reply_verified is True
         if (proof.association_verified is True
                 and proof.page_ready is True and proof.observation_complete is True
                 and _target(proof.message) == _target(request.event.message)
                 and self._fresh(proof.observed_at, self.max_focus_age)
-                and proof.observed_at >= request.event.observed_at
-                and (proof.message != request.event.message
-                     or (not card and proof.is_unreplied is False)
-                     or (not card and request.event.pending_reply_verified is True and proof.at_latest is False))):
-            # 2026-11-25 积压回补诊断：三条件（message 漂移/已回复/非最新）
-            # 哪个触发，proof 与候选锚点的 message_id 对照——积压会话聚焦
-            # 失败的最后一层证据。
-            try:
-                from ui.store_trace import store_trace
-                store_trace("_focus_runtime_trace.log",
-                            "CANDIDATE_CHANGED sid=%s reason=%s candidate=%s proof=%s "
-                            "unreplied=%s at_latest=%s"
-                            % (getattr(request.event.scope, "sid", "?")[:20],
-                               "message_drift" if proof.message != request.event.message
-                               else ("already_replied" if proof.is_unreplied is False else "not_at_latest"),
-                               request.event.message.message_id,
-                               proof.message.message_id,
-                               proof.is_unreplied, proof.at_latest))
-            except Exception:
-                pass
-            return "PENDING_CANDIDATE_CHANGED" if request.event.pending_reply_verified is True else "FOCUS_SUPERSEDED"
+                and proof.observed_at >= request.event.observed_at):
+            drift = proof.message != request.event.message
+            already_replied = not card and proof.is_unreplied is False
+            not_latest = not card and pending and proof.at_latest is False
+            if drift or already_replied or not_latest:
+                # 2026-11-25 积压回补授权语义（用户确认）：扫描候选只是提示
+                # 信号，点开会话后拉到的实时快照才是回复依据——
+                # · message_drift：放行（focus_complete 把锚点更新为实时
+                #   快照），条件是页面同时确认「未回复 + 在最新位置」。
+                # · already_replied：候选终态（CANCELLED，跳过该会话不再
+                #   重试；该会话的新消息是新 key，正常处理）。
+                # · not_latest：保留拒绝（适配器滚动重试失败说明页面异常）。
+                try:
+                    from ui.store_trace import store_trace
+                    store_trace("_focus_runtime_trace.log",
+                                "CANDIDATE_CHECK sid=%s verdict=%s candidate=%s proof=%s "
+                                "unreplied=%s at_latest=%s"
+                                % (getattr(request.event.scope, "sid", "?")[:20],
+                                   "anchor_refresh" if (drift and pending and not already_replied
+                                                        and proof.is_unreplied is True
+                                                        and proof.at_latest is True)
+                                   else ("skip_replied" if already_replied else "reject"),
+                                   request.event.message.message_id,
+                                   proof.message.message_id,
+                                   proof.is_unreplied, proof.at_latest))
+                except Exception:
+                    pass
+                if already_replied:
+                    return "PENDING_ALREADY_REPLIED"
+                if drift and pending:
+                    if proof.is_unreplied is not True or proof.at_latest is not True:
+                        return "FOCUS_CHANGED"  # 核验不全（异常快照），保守拒绝
+                    return None  # 锚点漂移但页面确认未回复且最新：以实时快照为准
+                return "PENDING_CANDIDATE_CHANGED" if pending else "FOCUS_SUPERSEDED"
         if (proof.association_verified is not True
                 or proof.page_ready is not True or proof.observation_complete is not True
                 or (not card and (proof.at_latest is not True or proof.is_unreplied is not True))):
@@ -942,6 +960,15 @@ class StoreDispatchScheduler:
                     self.clock() >= request.expires_at)
             except Exception:
                 pass
+        if reason == "PENDING_ALREADY_REPLIED":
+            # 2026-11-25 积压回补授权语义：页面实时快照确认该会话已回复——
+            # 候选终态（CANCELLED 白名单外 → 后续扫描 DUPLICATE 跳过），
+            # 不再进入「重新准入→聚焦→拒绝」循环。该会话的新消息是新 key，
+            # 正常处理。不 pause 整店、不聚焦退避加码（单候选问题）。
+            self._record(request.event, status="CANCELLED")
+            state.active, state.phase, state.adapter = None, "", None
+            state.reason = "PENDING_CANDIDATE_CHANGED"
+            return None
         if reason in {"FOCUS_SUPERSEDED", "PENDING_CANDIDATE_CHANGED"}:
             # A2 may become visible before its independently verified event
             # reaches us. Retire A1 locally, without claiming/enqueueing A2 or
@@ -966,9 +993,17 @@ class StoreDispatchScheduler:
         if reason:
             self._pause(state, reason)
             return None
-        ticket = StoreDispatchTicket(request, proof, state.baseline.get(_target(request.event.message), ()),
+        # 2026-11-25 积压回补授权语义：聚焦校验放行锚点漂移（message_drift）
+        # 后，发送/生成层锚点更新为实时快照消息（proof.message 与候选同
+        # target 且不同 → 锚点刷新；否则维持原候选锚点）。
+        anchor = proof.message if (request.event.pending_reply_verified is True
+                                   and proof.message != request.event.message
+                                   and _target(proof.message) == _target(request.event.message)) \
+            else request.event.message
+        ticket = StoreDispatchTicket(request, proof, state.baseline.get(_target(anchor), ()),
                                      baseline_kind=PENDING_REPLY_BASELINE_KIND if request.event.pending_reply_verified is True
-                                     else state.baseline_kind)
+                                     else state.baseline_kind,
+                                     anchor_message=anchor)
         state.active, state.phase = ticket, "FOCUSED"
         return ticket
 
