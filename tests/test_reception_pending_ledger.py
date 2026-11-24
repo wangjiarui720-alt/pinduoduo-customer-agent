@@ -99,6 +99,7 @@ class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
     def test_pending_authorized_unreplied_tail_is_admitted(self):
         """2026-11-25 权威语义回归：官方授权快照 + is_unreplied=False（尾部
         商家消息为平台自动回复，不构成人工回复）→ 放行生成（视口正常前提）。"""
+        self.establish()
         snapshot = self.snapshot(pending_reply_authorized=True, is_unreplied=False)
         job = self.core.observe(snapshot)
         self.assertIsNotNone(job)
