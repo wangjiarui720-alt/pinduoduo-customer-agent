@@ -841,30 +841,40 @@ class StoreDispatchScheduler:
             already_replied = not card and proof.is_unreplied is False
             not_latest = not card and pending and proof.at_latest is False
             if drift or already_replied or not_latest:
-                # 2026-11-25 积压回补授权语义（用户确认）：扫描候选只是提示
-                # 信号，点开会话后拉到的实时快照才是回复依据——
-                # · message_drift：放行（focus_complete 把锚点更新为实时
-                #   快照），条件是页面同时确认「未回复 + 在最新位置」。
-                # · already_replied：候选终态（CANCELLED，跳过该会话不再
-                #   重试；该会话的新消息是新 key，正常处理）。
+                # 2026-11-25 权威判定标准（用户最终确认）：官方待回复快照
+                # （扫描候选的存在，source=official_pending_reply_snapshot）
+                # 是唯一权威信号——平台红点/未读数/超时提示就是要求人工回复
+                # 的表达；**商家的平台自动回复（欢迎语/自动应答）不构成人工
+                # 回复**，会话内「最后消息是商家发的」（is_unreplied=False）
+                # 不再否决官方提示。
+                # · already_replied：放行（最后买家消息仍是候选锚点 = 买家
+                #   没发新的；尾部商家消息可能是平台自动回复）。
+                # · message_drift：放行 + 锚点刷新（拉取后模型同步），条件
+                #   是页面确认「未回复 + 在最新位置」。
                 # · not_latest：保留拒绝（适配器滚动重试失败说明页面异常）。
+                # 防重发由 records 状态机兜底：发送成功后 key=SENT → 后续
+                # 扫描 DUPLICATE；聚焦失败由 runtime 退避节流。
                 try:
                     from ui.store_trace import store_trace
                     store_trace("_focus_runtime_trace.log",
                                 "CANDIDATE_CHECK sid=%s verdict=%s candidate=%s proof=%s "
                                 "unreplied=%s at_latest=%s"
                                 % (getattr(request.event.scope, "sid", "?")[:20],
-                                   "anchor_refresh" if (drift and pending and not already_replied
-                                                        and proof.is_unreplied is True
-                                                        and proof.at_latest is True)
-                                   else ("skip_replied" if already_replied else "reject"),
+                                   ("anchor_refresh" if (drift and pending
+                                                         and proof.is_unreplied is True
+                                                         and proof.at_latest is True)
+                                    else ("official_override" if (already_replied
+                                                                  and proof.message == request.event.message)
+                                         else "reject")),
                                    request.event.message.message_id,
                                    proof.message.message_id,
                                    proof.is_unreplied, proof.at_latest))
                 except Exception:
                     pass
-                if already_replied:
-                    return "PENDING_ALREADY_REPLIED"
+                if already_replied and pending and proof.message == request.event.message:
+                    return None  # 官方提示权威：平台自动回复不构成人工回复
+                    # （仅限官方待回复快照候选 pending=True；普通候选无官方
+                    # 背书，保持原拒绝契约。）
                 if drift and pending:
                     if proof.is_unreplied is not True or proof.at_latest is not True:
                         return "FOCUS_CHANGED"  # 核验不全（异常快照），保守拒绝
@@ -961,14 +971,13 @@ class StoreDispatchScheduler:
             except Exception:
                 pass
         if reason == "PENDING_ALREADY_REPLIED":
-            # 2026-11-25 积压回补授权语义：页面实时快照确认该会话已回复——
-            # 候选终态。CANCELLED 走 L683-691 的重新接纳逻辑（key 不在
-            # retry_after 时落穿重新入队——第七轮真机取证 40s 后同一候选
-            # 回归聚焦），因此写入远期 retry_after 使 DUPLICATE 跳过生效
-            # （24h；该会话的新消息是新 key 不受影响）。
+            # 2026-11-25 防御分支：权威语义（官方快照权威）下 _focus_valid
+            # 不再产生该 reason；万一其它路径产生，按「可重新准入」处理
+            # （PENDING_PROOF_EXPIRED 白名单内 + retry_after 节流），绝不
+            # 终态跳过官方提示的待回复候选。
             key = self._key(request.event.scope, request.event.message, request.event.kind)
-            self._record(request.event, status="CANCELLED")
-            self._pending_retry_after[key] = self.clock() + 86400.0
+            self._record(request.event, status="PENDING_PROOF_EXPIRED")
+            self._pending_retry_after[key] = self.clock()
             state.active, state.phase, state.adapter = None, "", None
             state.reason = "PENDING_CANDIDATE_CHANGED"
             return None

@@ -346,10 +346,17 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         # incoming；is_latest/is_unreplied 因「尾部是系统卡」天然为 False，故对
         # card 候选不再要求，改为要求尾部确为系统卡（买家若又发新消息则拒绝，
         # 回到普通回复路径）。
+        # 2026-11-25 权威判定标准（用户最终确认）：发送校验不再要求「买家
+        # 消息在会话尾部」（is_unreplied）——商家的平台自动回复（欢迎语/
+        # 自动应答）在买家消息之后时，平台仍提示红点/超时并要求人工回复，
+        # 该消息不构成人工回复。改要求「视口在最新位置 + 最后买家消息仍是
+        # 锚点」（买家没有再发新的——没有 followup），L367 已有该校验。
         if (snapshot.message_id != anchor.message_id
                 or snapshot.direction != "incoming"
                 or (card and (data.get("latest_message") or {}).get("direction") != "system")
-                or (not card and (snapshot.is_latest is not True or snapshot.is_unreplied is not True))):
+                or (not card and (snapshot.is_latest is not True
+                                  or (data.get("latest_inbound") or {}).get("message_id")
+                                  != snapshot.message_id))):
             raise ValueError("store_target_source_changed")
         if ticket.baseline_kind in {"nonreplaying_registration_cut", PENDING_REPLY_BASELINE_KIND}:
             # The cut covers only callbacks after registration, not any history
@@ -360,10 +367,10 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                     or not all(_identifier(value) for value in ids) or len(set(ids)) != len(ids)
                     or snapshot.message_id not in ids
                     # 系统卡收尾候选（card）的聚焦锚点是「最后买家消息」，而页面
-                    # 最新消息（latest_message）是尾部系统卡，两者天然不相等；此时
-                    # 只需 latest_inbound 与锚点一致（下一行校验），latest_message
-                    # 的相等约束仅对普通买家尾成立。
-                    or (not card and (data.get("latest_message") or {}).get("message_id") != snapshot.message_id)
+                    # 最新消息（latest_message）是尾部系统卡，两者天然不相等。
+                    # 2026-11-25 权威语义：普通候选同样放宽 latest_message 相等
+                    # 约束——尾部商家消息可能是平台自动回复（不构成人工回复），
+                    # 以 latest_inbound 一致（下一行）为准。
                     or (data.get("latest_inbound") or {}).get("message_id") != snapshot.message_id):
                 # 2026-11-19 微信店 baseline 校验失败观测：记录触发消息 id 与
                 # baseline/latest 的差异，定位是「触发消息不在 baseline」还是

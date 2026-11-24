@@ -90,11 +90,13 @@ class PendingDispatchTests(unittest.TestCase):
         self.assertEqual(self.flow.observe_pending(self.candidate()).status, "DUPLICATE")
 
     def test_changed_pending_target_skips_only_candidate_and_keeps_next_buyer(self):
-        """2026-11-25 授权语义分流：at_latest=False / is_unreplied=False 仍拒绝
-        （页面异常/已回复），message_drift 放行（以实时快照为准，锚点刷新）。"""
+        """2026-11-25 权威语义分流（官方待回复快照候选）：is_unreplied=False
+        （平台自动回复在尾部，不构成人工回复）→ official_override 放行；
+        at_latest=False（滚动拉取失败/页面异常）仍拒绝；message_drift 放行
+        （以实时快照为准，锚点刷新）。"""
         for changes, expect_ticket, expect_anchor in (
                 ({"at_latest": False}, False, None),
-                ({"is_unreplied": False}, False, None),
+                ({"is_unreplied": False}, True, "pending-a"),
                 ({"message": self.fx.message("newer-a")}, True, "newer-a")):
             with self.subTest(changes=changes, expect_ticket=expect_ticket):
                 self.fx.setUp(); self.flow = self.fx.flow
@@ -105,8 +107,9 @@ class PendingDispatchTests(unittest.TestCase):
                 ticket = self.flow.focus_complete(request, self.proof(request, **changes))
                 self.assertEqual(self.flow.metadata(self.fx.scope)["status"], "READY")
                 if expect_ticket:
-                    # 锚点漂移放行：ticket 锚点更新为实时快照消息；active 被
-                    # ticket 占用（handoff 消费），B 在 A 完成前不被选中。
+                    # 放行：锚点保持候选（official_override）或刷新为实时
+                    # 快照（anchor_refresh）；active 被 ticket 占用（handoff
+                    # 消费），B 在 A 完成前不被选中。
                     self.assertIsNotNone(ticket)
                     self.assertEqual(ticket.anchor_message.message_id, expect_anchor)
                     self.assertIsNone(self.flow.next_target(self.fx.scope, 1))
