@@ -24,51 +24,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNNER = ROOT / "temp" / "_verify_runner.py"
-
-RUNNER_SRC = '''# -*- coding: utf-8 -*-
-"""单批执行器：python _verify_runner.py <out.json> mod1 mod2 ..."""
-import io
-import json
-import os
-import sys
-
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
-sys.path.insert(0, ".")
-sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-
-try:
-    from loguru import logger
-    logger.remove()
-except Exception:
-    pass
-
-import unittest
-
-out_path, mods = sys.argv[1], sys.argv[2:]
-results = []
-for name in mods:
-    entry = {"module": name, "ran": 0, "fail": 0, "error": 0}
-    try:
-        suite = unittest.TestLoader().loadTestsFromName(name)
-        res = unittest.TextTestRunner(verbosity=0, stream=io.StringIO()).run(suite)
-        entry["ran"] = res.testsRun
-        entry["fail"] = len(res.failures)
-        entry["error"] = len(res.errors)
-        if res.failures or res.errors:
-            entry["cases"] = [
-                {"id": t.id(), "tail": tb.strip().splitlines()[-1][:200]}
-                for t, tb in (res.failures + res.errors)[:6]
-            ]
-    except Exception as exc:
-        entry["error"] = 1
-        entry["cases"] = [{"id": name + " <load>", "tail": repr(exc)[:200]}]
-    results.append(entry)
-with open(out_path, "w", encoding="utf-8") as fh:
-    json.dump(results, fh)
-print("RUNNER DONE", flush=True)
-'''
+RUNNER = ROOT / "scripts" / "_verify_runner.py"
 
 
 def all_test_modules():
@@ -123,9 +79,8 @@ def main() -> int:
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
-    RUNNER.parent.mkdir(exist_ok=True)
-    RUNNER.write_text(RUNNER_SRC, encoding="utf-8")
     (ROOT / "temp").mkdir(exist_ok=True)
+    assert RUNNER.exists(), f"missing runner: {RUNNER}"
 
     mods = all_test_modules()
     shards = [i for i in range(args.shards)
@@ -135,6 +90,7 @@ def main() -> int:
 
     started = time.time()
     grand_ran = grand_bad = 0
+    slow = []
     failed_modules = []
     for shard in shards:
         mine = [m for i, m in enumerate(mods) if i % args.shards == shard]
@@ -164,10 +120,23 @@ def main() -> int:
                 payload = serialize_batch(batch, out, args.timeout, f"s{shard}b{bi}")
                 status = "serial"
             ran = sum(e["ran"] for e in payload)
+            # 批失败模块单跑复核（批内共享进程的文件句柄/sqlite 连接等
+            # 状态泄漏会造成假失败）：单跑绿 = 批内干扰按通过计，单跑红 =
+            # 真失败。每次复核都在新进程，不受本批任何残留影响。
+            for e in [x for x in payload if x["fail"] or x["error"]]:
+                single, _, _ = run_batch([e["module"]], out + ".r", args.timeout)
+                if single and not (single[0]["fail"] or single[0]["error"]):
+                    print(f"  [flaky-in-batch] {e['module']}: 单跑绿 → 批内干扰",
+                          flush=True)
+                    payload[payload.index(e)] = single[0]
+                    ran += single[0]["ran"] - e["ran"]
+                else:
+                    print(f"  [real-fail] {e['module']}", flush=True)
             bad = sum(e["fail"] + e["error"] for e in payload)
             grand_ran += ran
             grand_bad += bad
             failed_modules += [e["module"] for e in payload if e["fail"] or e["error"]]
+            slow += sorted(payload, key=lambda e: -e.get("seconds", 0.0))[:3]
             if not args.quiet:
                 for e in payload:
                     if e["fail"] or e["error"]:
@@ -179,6 +148,12 @@ def main() -> int:
 
     minutes = (time.time() - started) / 60
     print(f"\nGRAND TOTAL ran={grand_ran} F+E={grand_bad} | {minutes:.1f} min")
+    if not args.quiet:
+        top = sorted(slow, key=lambda e: -e.get("seconds", 0.0))[:12]
+        if top:
+            print("最慢模块:")
+            for e in top:
+                print(f"  {e.get('seconds', 0):7.2f}s  {e['module']}")
     print("RESULT:", "ALL OK" if not grand_bad else f"FAILED: {failed_modules[:10]}")
     return 0 if not grand_bad else 1
 

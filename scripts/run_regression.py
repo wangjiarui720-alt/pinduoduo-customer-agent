@@ -1,17 +1,25 @@
-"""全量回归：按 import 依赖圈定受影响模块 + subprocess 顺序跑。
+"""全量回归：按 import 依赖圈定受影响模块 + 并行批处理执行。
 
     python -X utf8 scripts/run_regression.py [--changed mod1,mod2]
+                                            [--batch N] [--timeout T]
 
 默认跑常驻核心回归集（引擎/风格/学习安全/人工队列/知识门禁/服务层）；
 --changed 传入本轮改动的模块名，会自动把引用它们的测试文件也纳入。
+执行协议与 scripts/verify_parallel.py 一致：模块分批、每批独立子进程
+（批内共享进程消除模块级字体/style 注册的重复开销），批失败或超时
+自动降级为批内逐模块串行重试，隔离坏模块。
+
 退出码：0 = 全部通过，1 = 有失败模块。
 """
+import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "scripts" / "_verify_runner.py"
 
 # 常驻核心回归（引擎/风格/学习安全/人工队列/知识检索与门禁/服务层）
 CORE = {
@@ -54,6 +62,20 @@ def all_test_modules():
     return {"tests." + p.stem for p in (ROOT / "tests").glob("test_*.py")}
 
 
+def run_batch(mods, out_path, timeout):
+    cmd = [sys.executable, "-X", "utf8", str(RUNNER), str(out_path), *mods]
+    try:
+        p = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, cwd=str(ROOT),
+        )
+        if p.returncode == 0 and "RUNNER DONE" in (p.stdout or ""):
+            return json.loads(Path(out_path).read_text(encoding="utf-8")), False
+        return None, False
+    except subprocess.TimeoutExpired:
+        return None, True
+
+
 def main() -> int:
     changed = set()
     if "--changed" in sys.argv:
@@ -65,30 +87,85 @@ def main() -> int:
         tidx = sys.argv.index("--timeout")
         if tidx + 1 < len(sys.argv):
             timeout = int(sys.argv[tidx + 1])
+    batch_size = 40
+    if "--batch" in sys.argv:
+        bidx = sys.argv.index("--batch")
+        if bidx + 1 < len(sys.argv):
+            batch_size = int(sys.argv[bidx + 1])
     mods = sorted((CORE | collect_affected(changed)) if changed else all_test_modules())
-    print(f"回归模块: {len(mods)} (timeout={timeout}s)", flush=True)
-    results = []
-    for m in mods:
-        print(f"[run] {m}", flush=True)
-        try:
-            p = subprocess.run([sys.executable, "-X", "utf8", "-m", "unittest", m],
-                               capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=timeout, cwd=str(ROOT))
-            out = (p.stdout or "") + (p.stderr or "")
-            ran = re.search(r"Ran (\d+) tests?", out)
-            ok = p.returncode == 0 and "OK" in out
-            results.append((m, int(ran.group(1)) if ran else 0, ok))
-        except subprocess.TimeoutExpired:
-            out = f"timeout after {timeout}s"
-            results.append((m, 0, False))
-        if not results[-1][2]:
-            print(f"\n[FAIL] {m}")
-            print("\n".join(l for l in out.splitlines() if l.strip())[-1500:], flush=True)
+    print(f"回归模块: {len(mods)} (batch={batch_size}, timeout={timeout}s)", flush=True)
 
-    total = sum(r for _m, r, _ok in results)
-    failed = [m for m, _r, ok in results if not ok]
-    print(f"\n模块 {len(results)} | 用例 {total} | 失败模块 {len(failed)}")
-    print("RESULT:", "ALL OK" if not failed else f"FAILED: {failed}")
+    started = time.time()
+    payload_all = []
+    batches = [mods[i:i + batch_size] for i in range(0, len(mods), batch_size)]
+    procs = []
+    out_dir = ROOT / "temp"
+    out_dir.mkdir(exist_ok=True)
+    for bi, batch in enumerate(batches):
+        out = str(out_dir / f"reg_batch{bi}.json")
+        p = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(RUNNER), out, *batch],
+            cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        procs.append((bi, batch, out, p, time.time()))
+    for bi, batch, out, p, t0 in procs:
+        try:
+            p.wait(timeout=max(timeout * len(batch) // batch_size * 2, 120))
+            done = Path(out).exists()
+        except subprocess.TimeoutExpired:
+            done = False
+        if done:
+            payload = json.loads(Path(out).read_text(encoding="utf-8"))
+            status = "done"
+        else:
+            # 批超时/异常 → 批内逐模块串行重试（隔离坏模块）
+            p.kill()
+            payload = []
+            print(f"batch {bi}: 降级串行", flush=True)
+            for name in batch:
+                single, _ = run_batch([name], out + ".s", timeout)
+                if single:
+                    payload += single
+                    st = "ok"
+                else:
+                    payload.append({"module": name, "ran": 0, "fail": 0, "error": 1,
+                                    "seconds": 0.0,
+                                    "cases": [{"id": name, "tail": "runner failed"}]})
+                    st = "err"
+                print(f"  {name}: {st}", flush=True)
+            status = "serial"
+        ran = sum(e["ran"] for e in payload)
+        # 批失败模块单跑复核：批内共享进程会有文件句柄/sqlite 连接等
+        # 状态泄漏（前序模块未释放 → 后序模块 TemporaryDirectory 清理
+        # 报 WinError 32）。单跑绿 = 批内干扰，按通过计；单跑红 = 真失败。
+        for e in [x for x in payload if x["fail"] or x["error"]]:
+            single, _ = run_batch([e["module"]], out + ".r", timeout)
+            if single and not (single[0]["fail"] or single[0]["error"]):
+                print(f"  [flaky-in-batch] {e['module']}: 单跑绿 → 批内干扰，按通过计",
+                      flush=True)
+                payload[payload.index(e)] = single[0]
+            else:
+                print(f"  [real-fail] {e['module']}: 单跑仍红", flush=True)
+        payload_all += payload
+        ran = sum(e["ran"] for e in payload)
+        print(f"batch {bi} [{status}] ran={ran}", flush=True)
+
+    total = sum(e["ran"] for e in payload_all)
+    total_sec = sum(e.get("seconds", 0.0) for e in payload_all)
+    failed = [e for e in payload_all if e["fail"] or e["error"]]
+    for e in failed:
+        print(f"\n[FAIL] {e['module']} ran={e['ran']} F={e['fail']} E={e['error']}")
+        for c in e.get("cases", [])[:3]:
+            print(f"  ## {c['id'][:80]}")
+            print(f"     {c['tail'][:170]}")
+    top = sorted(payload_all, key=lambda e: -e.get("seconds", 0.0))[:8]
+    print("\n最慢模块:")
+    for e in top:
+        print(f"  {e.get('seconds', 0):7.2f}s  {e['module']}")
+    minutes = (time.time() - started) / 60
+    print(f"\n模块 {len(payload_all)} | 用例 {total} (净跑 {total_sec:.0f}s) "
+          f"| 失败模块 {len(failed)} | 墙钟 {minutes:.1f} min")
+    print("RESULT:", "ALL OK" if not failed else f"FAILED: {[e['module'] for e in failed][:10]}")
     return 0 if not failed else 1
 
 
