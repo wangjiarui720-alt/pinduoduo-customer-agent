@@ -347,16 +347,17 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         # card 候选不再要求，改为要求尾部确为系统卡（买家若又发新消息则拒绝，
         # 回到普通回复路径）。
         # 2026-11-25 权威判定标准（用户最终确认）：发送校验不再要求「买家
-        # 消息在会话尾部」（is_unreplied）——商家的平台自动回复（欢迎语/
-        # 自动应答）在买家消息之后时，平台仍提示红点/超时并要求人工回复，
-        # 该消息不构成人工回复。改要求「视口在最新位置 + 最后买家消息仍是
-        # 锚点」（买家没有再发新的——没有 followup），L367 已有该校验。
+        # 消息在会话尾部」（snapshot.is_latest/is_unreplied）——商家的平台
+        # 自动回复（欢迎语/自动应答）在买家消息之后时，平台仍提示红点/超时
+        # 并要求人工回复，该消息不构成人工回复。改要求「视口在最新位置
+        # （data.at_latest——JS 层纯滚动/渲染判定，不含尾部成分）+ 最后
+        # 买家消息仍是锚点（买家没有再发新的——没有 followup）」。
         if (snapshot.message_id != anchor.message_id
                 or snapshot.direction != "incoming"
                 or (card and (data.get("latest_message") or {}).get("direction") != "system")
-                or (not card and (snapshot.is_latest is not True
+                or (not card and (data.get("at_latest") is not True
                                   or (data.get("latest_inbound") or {}).get("message_id")
-                                  != snapshot.message_id))):
+                                  != anchor.message_id))):
             raise ValueError("store_target_source_changed")
         if ticket.baseline_kind in {"nonreplaying_registration_cut", PENDING_REPLY_BASELINE_KIND}:
             # The cut covers only callbacks after registration, not any history
@@ -431,15 +432,27 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 # _snapshot 的 card 校验兜底。
                 # 2026-11-25 权威语义：followup 只认「新的买家消息」——页面
                 # 最新消息是商家侧（平台自动回复在锚点之后，direction=
-                # outbound）不算会话前进，继续发送；is_unreplied 判定会被
-                # 平台自动回复干扰，改用 latest_inbound 是否仍为锚点判定
-                # 买家是否又发了新消息（视口异常仍拦截）。
+                # outbound）不算会话前进；is_unreplied/is_latest 判定会被
+                # 平台自动回复干扰（is_latest 混入「买家消息是尾部」成分，
+                # 自动回复场景恒 False——真机 ...21804 循环根因），视口判定
+                # 用 data.at_latest（JS 层纯滚动/渲染判定）；买家是否又发了
+                # 新消息由 latest_inbound 是否仍为锚点判定。
                 followup_new_inbound = (fresh.message_id != old.message_id
                                         and fresh.direction == "incoming")
-                followup_stale_view = (not card and (not fresh.is_latest
+                # 生成期间新出现的商家侧消息（人工回复→drain 防重复发送，既有
+                # 契约保持）：区分「聚焦前已存在的平台自动回复」（在聚焦时固化
+                # 的 baseline_message_ids 中，不触发）与「生成期间新出现的」
+                # （不在集合中，触发）。
+                _tk2 = self._store_tickets.get(sid)
+                _baseline_ids = set(getattr(_tk2, "baseline_message_ids", ()) or ())
+                _latest_out = data.get("latest_message") or {}
+                followup_outbound_new = (not card and _latest_out.get("direction") == "outbound"
+                                         and _latest_out.get("message_id")
+                                         and _latest_out.get("message_id") not in _baseline_ids)
+                followup_stale_view = (not card and (data.get("at_latest") is not True
                                                      or (data.get("latest_inbound") or {}).get("message_id")
                                                      != old.message_id))
-                if followup_new_inbound or followup_stale_view:
+                if followup_new_inbound or followup_outbound_new or followup_stale_view:
                     self._pending.pop(sid, None)
                     self.core.observe(fresh, allow_new_job=False)
                     self._discard_prepared(sid)
