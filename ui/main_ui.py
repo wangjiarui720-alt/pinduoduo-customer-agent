@@ -501,6 +501,9 @@ class VutideTitleBar(FluentTitleBar):
                 # Local mode: neutral placeholder identity (or a chosen built-in avatar).
                 self._apply_local_avatar()
                 expiry.setText('本地模式')
+                window = self.window()
+                if hasattr(window, "_update_membership_banner"):
+                    window._update_membership_banner('', expires_at=0)
                 self._user_widget.setToolTip('当前未接入工作台账户信息；点击头像可更换内置头像')
                 self._user_widget.setAccessibleName('本地工作台，账户信息未接入')
                 self._layout_titlebar(self.width())
@@ -512,6 +515,9 @@ class VutideTitleBar(FluentTitleBar):
             suffix = '（离线缓存）' if cached else ''
             self._user_widget.setToolTip('%s · %s%s' % (label, text, suffix))
             self._user_widget.setAccessibleName(label + ' ' + text)
+            window = self.window()
+            if hasattr(window, "_update_membership_banner"):
+                window._update_membership_banner(digits, plan, expires_at, cached)
             self._layout_titlebar(self.width())
         except Exception:
             pass
@@ -966,6 +972,81 @@ class _SettingsShellButton(QPushButton):
 
 
 class MainWindow(FluentWindow):
+    # ---- G-2 会员到期横幅（OneDesk TopBar 下方对照） ---------------------
+
+    def _build_membership_banner(self):
+        """顶栏下方的会员到期提醒条（原版 5 天阈值触发 + 立即续费）。
+
+        数据与顶栏身份区同源（VutideTitleBar.set_member_profile 经
+        self.window() 转发）：无账户/正常订阅时整条隐藏。widgetLayout
+        首位（FluentWindow 内容区顶部）与原版横幅位置一致。
+        """
+        from PyQt6.QtWidgets import QHBoxLayout
+        banner = QFrame(self)
+        banner.setObjectName("membership-expiry-banner")
+        layout = QHBoxLayout(banner)
+        layout.setContentsMargins(16, 6, 16, 6)
+        layout.setSpacing(10)
+        message = QLabel("", banner)
+        message.setObjectName("membership-expiry-text")
+        message.setWordWrap(True)
+        layout.addWidget(message, 1)
+        renew = PushButton("立即续费", banner)
+        renew.setObjectName("membership-renew-button")
+        renew.setFixedHeight(28)
+        # lambda 延迟绑定：_build 可被子类/测试宿主复用（此时方法已存在）。
+        renew.clicked.connect(lambda: self._goto_renew())
+        layout.addWidget(renew, 0, Qt.AlignmentFlag.AlignVCenter)
+        banner.hide()
+        self._membership_banner = banner
+        self._membership_banner_text = message
+        self._membership_banner_renew = renew
+        self.widgetLayout.insertWidget(0, banner)
+
+    def _update_membership_banner(self, phone, plan="", expires_at=0, cached=False):
+        """三态：无账户/正常订阅隐藏；过期红色；≤5 天橙色（原版阈值）。"""
+        banner = getattr(self, "_membership_banner", None)
+        if banner is None:
+            return
+        digits = ''.join(ch for ch in str(phone or '') if ch.isdigit())
+        expires_at = float(expires_at or 0)
+        if not digits:
+            banner.hide()
+            return
+        now = time.time()
+        suffix = '（离线缓存）' if cached else ''
+        if expires_at <= now:
+            self._membership_banner_text.setText(
+                '会员已过期，AI 自动回复已停止服务%s，续费后立即恢复' % suffix)
+            banner.setStyleSheet(
+                'QFrame#membership-expiry-banner { background:#FDECEC;'
+                ' border:1px solid #F5B5B5; border-radius:6px; }'
+                ' QLabel#membership-expiry-text { color:#B42318;'
+                ' font-size:12.5px; background:transparent; }')
+            banner.show()
+            return
+        days = (expires_at - now) / 86400.0
+        if days <= 5:
+            self._membership_banner_text.setText(
+                '会员将于 %.0f 天后到期%s，续费保障 AI 自动回复不中断' % (
+                    max(1, round(days)), suffix))
+            banner.setStyleSheet(
+                'QFrame#membership-expiry-banner { background:#FDF3E7;'
+                ' border:1px solid #F0C987; border-radius:6px; }'
+                ' QLabel#membership-expiry-text { color:#B87514;'
+                ' font-size:12.5px; background:transparent; }')
+            banner.show()
+            return
+        banner.hide()
+
+    def _goto_renew(self):
+        try:
+            view = getattr(self, 'membership_plans_view', None)
+            if view is not None:
+                self.switchTo(view)
+        except Exception:
+            pass
+
     def __init__(self, *, store_runtime_factory=None):
         if store_runtime_factory is not None and not callable(store_runtime_factory):
             raise ValueError("store_runtime_factory_must_be_callable")
@@ -1022,6 +1103,7 @@ class MainWindow(FluentWindow):
         startup_layout.addWidget(self._startup_status)
         self.stackedWidget.addWidget(self._startup_page)
         self.stackedWidget.setCurrentWidget(self._startup_page)
+        self._build_membership_banner()
         self.initWindow()
         self._startup_timer = QTimer(self)
         self._startup_timer.setSingleShot(True)
