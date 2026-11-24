@@ -116,3 +116,16 @@
 
 已回复会话（...21804）正确进入 CANCELLED 终态，后续 DUPLICATE 稳定跳过。
 判定标准（reception_auto_reply L1282/1290）：is_unreplied = at_latest and 最后买家消息==会话尾部消息；配合滚动拉取后与平台红点语义一致。
+
+
+## 权威判定标准（2026-11-25 05:05，用户最终确认）
+
+**用户标准**：不管什么平台（拼多多/抖音/其他）、新消息还是积压消息，平台都会给出明显提示（未读消息条数/超时未回复时间提示），目的就是提醒商家回复——**这个提示才是完成的标准**。
+
+**关键洞察**：商家配置的平台自动回复（欢迎语/自动应答）不构成人工回复——平台仍提示红点/超时，需要人工回复。会话内「最后消息是商家发的」（is_unreplied=False）的推断被平台自动回复干扰，不能作为「已处理」依据。
+
+**已落地（聚焦层，8b842f8→751de6f/b8f6584）**：official_override——官方待回复快照候选（source=official_pending_reply_snapshot）且最后买家消息仍是锚点时，is_unreplied=False 放行（真机验证 ...21804 不再终态跳过，每 15s 重新聚焦产出 ticket）；普通候选保持原拒绝契约；followup 判定商家侧消息不算会话前进（生成期间人工回复 drain 契约保留）。
+
+**发送层卡点（已精确定位，独立轮次）**：_snapshot L349-360 的 is_unreplied 要求（真机 CANCELLED「当前会话已有后续消息」循环）——需核对 _target_snapshot 的 message_id 语义（latest_inbound vs latest_message）后精确修改：改要求「latest_inbound==锚点（买家没发新的）+ 视口最新」，尾部平台自动回复不否决。防重发由 records 状态机兜底（SENT→DUPLICATE）。
+
+**判定标准终态（目标形态）**：is_unreplied = 平台待回复提示存在（官方快照候选）AND 锚点买家消息未获得人工回复——平台自动回复不算数。
