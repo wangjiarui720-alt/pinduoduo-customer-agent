@@ -1,33 +1,52 @@
-# OneDesk AI 原版 UIA 取证记录（G-5/G-9 解锁尝试）
+# OneDesk AI 原版 UIA 取证记录（G-5/G-9）
 
-日期：2026-11-24。方法：`scripts/onedesk_uia_dump.py`（pywinauto UIA，只读连接运行中进程，dump 控件树；全程未点击、未改配置）。原始数据：`temp/onedesk-uia/tree_main.json`。
+日期：2026-11-24。方法：`scripts/onedesk_uia_dump.py`（pywinauto UIA，只读连接运行中进程；全程未点击发送/付费类操作）。数据：`temp/onedesk-uia/tree_main.json`（未登录）、`tree_logged_in.json`（用户已登录，2.5.5）。
 
-## 取证结果：双墙阻挡
+## 第一轮（未登录）：双墙
 
-1. **强制更新墙**：主窗口为「发现新版本」模态窗——当前 2.5.4.0 → 最新 2.5.5，文案「本次更新为强制更新，需要更新后才能继续使用」，仅提供「立即更新 / 退出程序」。控件 id：ConfirmButton/CancelButton/NotesText/CurrentVersionText/NewVersionText。
-2. **登录墙**：更新窗后是登录页（欢迎回来 / 账号 Edit / PasswordBox / 登录 / 记住密码 / 修改密码）。
+强制更新墙（2.5.4→2.5.5 强更窗）+ 登录墙——会话/快捷回复界面不可达。
 
-结论：**G-5（会话分组）与 G-9（快捷回复页）的原型 UIA 取证被登录墙阻挡**——两者都需要登录后的真实数据界面。凭证不属于本地会话可获取范围，不尝试登录。
+## 第二轮（用户已登录 2.5.5）：取证成功，G-5/G-9 重判定
 
-## 意外情报：2.5.5 更新说明（NotesText 全文）
+### 关键发现一：G-5「已自动回复」分组 = 快手工作台网页自带
 
-> 1、轻享版新增自动转接客服、买家图片识别、添加订单备注。
-> 2、商品学习失败优化
-> 3、优化拼（截断，滚动条内其余内容）
+WebView（im.kwaixiaodian.com）内会话列表的分组结构（SessionListGroupItem）：
 
-对照本项目覆盖（全仓检索）：
+1. 请在3分钟内回复 (0)
+2. 已超时 (0)
+3. 已回复 (0)
+4. **已自动回复 (0)** ← 原 G-5「缺口」所在
+5. 顶部过滤 tab：我的当前接待 / 子账号接待 / 全部会话；排序「消息时间从近到远」
 
-| 原版 2.5.5 新增 | 本项目对应 | 状态 |
+即：**「已自动回复」是快手官方工作台（kwaixiaodian.com）的网页功能，不是 OneDesk 桌面壳实现**。
+
+### 关键发现二：G-9 快捷回复 = 快手工作台网页自带
+
+WebView 内「快捷回复」面板（tabItem-shortcut）：个人/团队列表两 tab、8 个分类折叠面板（问候语/主动提醒/直播问题/商品咨询/订单交易/物流问题/退货问题/结束语）、双击发送提示条、底部添加/上传/**导出**/模版下载（URL：`https://s.kwaixiaodian.com/rest/app/tts/cs/fastReply/exportExcel` 与 `exportExcelSample`）。同为平台官方网页功能。
+
+### 关键发现三：WPF 侧会话列表 = 登录状态三过滤（本项目已有）
+
+原版 WPF 会话列表（SessionList）：SessionPlatformGroup（平台分组）+ ChatSession（店铺名/登录状态/兜底徽标/「自动回复未开启，前往店铺管理」按钮）+ 三态过滤胶囊 **rbDuty 值班中(7) / rbOnline 已登录(1) / rbOffline 未登录(6)**。
+
+本项目对应：`ui/native_reception.py` L1331 `self._session_filters = (("duty","值班中"), ...)`——**同款三态过滤已实现**；兜底徽标三态（G-1）亦已对齐。
+
+### 关键发现四：G-2 横幅原文（文案 1:1 依据）
+
+TopBar 下方：`Text`「会员仅剩 3 天到期，请及时续费，避免中断店铺接待。」+ `Button`「立即续费」+「联系客服」；TopBar 另有套餐/算力 96.9%/V2.5.5.0/手机号/到期时间。本项目 G-2 横幅文案已按此修正。
+
+### 关键发现五：2.5.5 新增功能零缺口
+
+自动转接客服 / 买家图片识别 / 添加订单备注——本项目全部已有对应实现（jev_decision、reception_media、order_remark）。
+
+## 结论（G-5/G-9 重判定）
+
+| 项 | 旧判定 | 新判定 |
 |---|---|---|
-| 自动转接客服 | jev_decision / auto_reply_policy / reception_pdd_claim（人工接手与认领决策链） | ✅ 已有 |
-| 买家图片识别 | reception_media / reception_reply_engine（图片消息识别与回复链路） | ✅ 已有 |
-| 添加订单备注 | core/order_remark.py 独立模块 | ✅ 已有 |
-| 商品学习失败优化 | 商品学习链路（learning/knowledge） | ✅ 已有（失败原因诊断与重试在既有验收记录中） |
+| G-5「已自动回复」会话分组 | ⛔ BLOCKED | ✅ **已对齐**——快手工作台网页自带，本项目已嵌入同一工作台（platform_browser.py → im.kwaixiaodian.com/pc） |
+| G-9 快捷回复导出/模版下载 | ⛔ BLOCKED | ✅ **已对齐**——同上 |
 
-**结论：原版 2.5.5 新增功能本项目全部已有对应实现，无新对标缺口。**
+剩余 BLOCKED 仅：G-11 解除 fail-closed（深逆向）、G-10/G-3/G-4 真机端到端。
 
-## G-5/G-9 的可行取证路径（更新 BLOCKED 边界）
+## 取证期间修正
 
-- 前置：提供原版登录账号（用户配合），登录后 UIA dump 会话列表（G-5 分组结构与「已自动回复」判定）与快捷回复页（G-9 整页布局、分类树、导出/模版下载链接）。
-- 或：跳过 UIA，以用户口述/截图描述原型行为，按描述实施（精度低，不保证 1:1）。
-- 工具已就绪：pywinauto 0.6.9 已装（`.venv`），`scripts/onedesk_uia_dump.py` 可复用，登录后一条命令即可补全取证。
+- G-2 横幅文案 1:1 对齐原版（「会员仅剩 N 天到期，请及时续费，避免中断店铺接待。」）——tests/test_membership_expiry_banner 同步。

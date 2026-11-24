@@ -81,7 +81,7 @@ class MembershipExpiryBannerTests(unittest.TestCase):
                                                      expires_at=soon)
         banner = self._banner(w)
         self.assertFalse(banner.isHidden())
-        self.assertIn("天后到期", w._membership_banner_text.text())
+        self.assertIn("仅剩", w._membership_banner_text.text())
         self.assertIn("#FDF3E7", banner.styleSheet())
 
     def test_six_day_hidden(self):

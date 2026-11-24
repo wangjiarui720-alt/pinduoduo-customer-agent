@@ -1027,8 +1027,10 @@ class MainWindow(FluentWindow):
             return
         days = (expires_at - now) / 86400.0
         if days <= 5:
+            # 文案 1:1 对齐原版实拍（UIA 证据 2026-11-24：原版 3 天触发时
+            # 为「会员仅剩 3 天到期，请及时续费，避免中断店铺接待。」）。
             self._membership_banner_text.setText(
-                '会员将于 %.0f 天后到期%s，续费保障 AI 自动回复不中断' % (
+                '会员仅剩 %.0f 天到期，请及时续费，避免中断店铺接待。%s' % (
                     max(1, round(days)), suffix))
             banner.setStyleSheet(
                 'QFrame#membership-expiry-banner { background:#FDF3E7;'
