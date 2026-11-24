@@ -10,6 +10,12 @@ class PddDetailWarningTests(unittest.TestCase):
     def setUpClass(cls):
         fixture.NativeReceptionTests.setUpClass()
         cls.app=fixture.NativeReceptionTests.app
+        # 字体解析路径免疫（与 test_strategy_toolbar_responsive 同惯例）：
+        # 串行干净环境下 'Microsoft YaHei UI' 走系统路径、全量批内被前序
+        # 模块 addApplicationFont 污染走内嵌路径，两者 label 高度度量差
+        # 8px（46 vs 54）。主动注册锁定内嵌路径使度量恒定；重复注册无害。
+        from PyQt6.QtGui import QFontDatabase
+        QFontDatabase.addApplicationFont('C:/Windows/Fonts/msyh.ttc')
     def setUp(self):
         self.fx=fixture.NativeReceptionTests("runTest")
         self.fx.setUp()
@@ -101,6 +107,15 @@ class PddDetailWarningTests(unittest.TestCase):
                             self.assertTrue(label.isVisible())
                             self.assertIn(expected,label.text())
                             self.assertEqual(label.toolTip(),label.text())
+                            # QMenu.popup 后菜单窗口布局可能未即时收敛（弹出
+                            # 动画/首帧 geometry 未落定）：条件等待 label 高度
+                            # 追平 heightForWidth，超时再断言。
+                            import time as _t
+                            _ideal=label.heightForWidth(label.width())
+                            _deadline=_t.time()+1.5
+                            while label.height()<_ideal and _t.time()<_deadline:
+                                self.app.processEvents()
+                                _t.sleep(0.02)
                             self.assertGreaterEqual(label.height(),label.heightForWidth(label.width()))
                             self.assertTrue(ui.reception_status_scroll.isVisible())
                             self.assertIn(expected,ui.reception_status_detail.text())
