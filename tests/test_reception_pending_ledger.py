@@ -85,13 +85,23 @@ class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.core.status_for(self.snapshot()), "BASELINE")
 
     def test_selected_unproved_truthy_or_manual_pending_authorization_is_rejected(self):
+        # 2026-11-25 权威语义：{"is_unreplied": False}（尾部成分，平台自动
+        # 回复在买家消息之后）对官方授权快照豁免（见 core 决策层豁免注释），
+        # 从拒绝列表移除；视口异常（is_latest=False）与其余异常场景保持拒绝。
         for changes in ({"route_mode": "selected"}, {"target_proof": False}, {"manual": True},
-                        {"draft_text": "manual draft"}, {"is_latest": False}, {"is_unreplied": False},
+                        {"draft_text": "manual draft"}, {"is_latest": False},
                         {"pending_reply_authorized": 1}, {"identity_verified": False}):
             with self.subTest(changes=changes):
                 snapshot = self.snapshot(**{"pending_reply_authorized": True, **changes})
                 self.assertIsNone(self.core.observe(snapshot))
         self.engine.assert_not_called()
+
+    def test_pending_authorized_unreplied_tail_is_admitted(self):
+        """2026-11-25 权威语义回归：官方授权快照 + is_unreplied=False（尾部
+        商家消息为平台自动回复，不构成人工回复）→ 放行生成（视口正常前提）。"""
+        snapshot = self.snapshot(pending_reply_authorized=True, is_unreplied=False)
+        job = self.core.observe(snapshot)
+        self.assertIsNotNone(job)
 
     def test_two_independent_ledger_instances_cannot_both_promote_same_baseline(self):
         first, second = _Ledger(self.path), _Ledger(self.path)

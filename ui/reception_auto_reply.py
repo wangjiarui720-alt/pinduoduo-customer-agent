@@ -1279,7 +1279,16 @@ class NativeAutoReplyController(QObject):
                     and isinstance(message.get("text"), str) and message["text"].strip()]
             history = tuple({"role": "user" if message["direction"] == "inbound" else "assistant",
                              "content": message["text"].strip()[:2000]} for message in prior_text[-12:])
-        at_latest = data.get("at_latest") is True and incoming == latest and bool(incoming)
+        # 2026-11-25 权威判定标准（用户最终确认）：is_latest 拆分为纯视口/
+        # 渲染判定（滚动到底+渲染尾==模型尾），不再混入「最后买家消息==会话
+        # 最后一条消息」的尾部成分——商家的平台自动回复（欢迎语/自动应答）
+        # 在买家消息之后时，平台仍提示红点/超时并要求人工回复，旧判定会把该
+        # 会话误判为已回复（真机 ...21804 误跳过根因）。尾部成分保留在
+        # is_unreplied（普通事件流消息路径防重复发送）；官方待回复快照候选
+        # （pending_reply_authorized）在 core 决策层豁免尾部成分。防重发由
+        # records 状态机（SENT→DUPLICATE）与官方快照消失机制兜底。
+        at_latest = data.get("at_latest") is True and bool(incoming)
+        at_tail = at_latest and incoming == latest
         snapshot = ReceptionSnapshot(platform=session["platform"], session_id=sid,
             shop_id=identity.get("shop_id", ""), operator_id=identity.get("operator_id", ""),
             customer_uid=identity.get("customer_id", ""), conversation_id=identity.get("conversation_id", ""),
@@ -1287,7 +1296,7 @@ class NativeAutoReplyController(QObject):
             page_epoch=f"{self._epochs.get(sid, 0)}:{data.get('baseline', {}).get('document_epoch', '')}",
             observed_at=self.clock(), identity_verified=verified,
             direction="incoming" if incoming.get("direction") == "inbound" else "",
-            is_latest=at_latest, is_unreplied=at_latest and incoming.get("kind") in {"text", "image"},
+            is_latest=at_latest, is_unreplied=at_tail and incoming.get("kind") in {"text", "image"},
             page_ready=self.host.page_states.get(sid, ("", ""))[0] == "ready",
             observation_complete=not data["diagnostics"],
             baseline_complete=data.get("render_pending", False) is False,

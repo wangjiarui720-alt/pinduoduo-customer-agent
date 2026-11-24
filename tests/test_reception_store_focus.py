@@ -265,14 +265,18 @@ class StoreFocusAdapterTests(unittest.TestCase):
         self.assert_no_reply_work()
 
     def test_later_shop_reply_is_preserved_as_ineligible_without_stale_message_proof(self):
+        """2026-11-25 权威语义：at_latest 拆分为纯视口判定（拆分后视口正常
+        即 True），尾部成分（店铺侧后续回复）保留在 is_unreplied=False——
+        普通候选（非官方待回复快照）由 scheduler 层 FOCUS_SUPERSEDED 拒绝，
+        人工回复保护契约保持。"""
         self.start()
         self.page.respond(ACTION_RESULT)
         self.page.respond(self.case.raw(outgoing="Synthetic platform-side follow-up"))
         self.assertTrue(self.proofs[0].association_verified)
-        self.assertFalse(self.proofs[0].at_latest)
+        self.assertTrue(self.proofs[0].at_latest)
         self.assertFalse(self.proofs[0].is_unreplied)
         checks = self.adapter.metadata(self.sid)["last_read_checks"]
-        self.assertFalse(checks["at_latest"])
+        self.assertTrue(checks["at_latest"])
         self.assertFalse(checks["is_unreplied"])
         self.assert_no_reply_work()
 

@@ -44,7 +44,9 @@ class OutboundNoticeTests(unittest.TestCase):
         self.assertEqual((kind, text), ("SKIPPED", NOTICE))
         self.assertEqual(self.fixture.core.last_outcomes[sid].reason, "message_not_eligible")
         current = self.fixture.core._latest[sid]
-        self.assertFalse(current.is_latest)
+        # 2026-11-25 权威语义：is_latest 拆分为纯视口判定（视口正常=True），
+        # 尾部成分（店铺侧后续回复）保留在 is_unreplied=False。
+        self.assertTrue(current.is_latest)
         self.assertFalse(current.is_unreplied)
         self.assertTrue(self.fixture.controller.is_enabled(sid))
         self.assertEqual(self.fixture.registry.path.read_bytes(), before)

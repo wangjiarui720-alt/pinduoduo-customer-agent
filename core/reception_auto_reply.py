@@ -1184,8 +1184,19 @@ class ReceptionAutoReply:
                 return "baseline_incomplete"
             if snapshot.sender_is_automated is not False or snapshot.suppress_auto_reply is not False:
                 return "automated_or_suppressed_message"
+            # 2026-11-25 权威判定标准：官方待回复快照候选（pending_reply_
+            # authorized=True，production _target_snapshot 对聚焦 ticket 事件
+            # 注入）豁免「买家消息是尾部」（is_unreplied）要求——尾部商家
+            # 消息可能是平台自动回复（欢迎语/自动应答，不构成人工回复），平台
+            # 仍提示红点/超时要求人工回复；视口要求（is_latest，纯视口判定）
+            # 保留（视口异常仍拒绝）。防重复发送由 records 状态机（SENT→
+            # DUPLICATE）与官方快照消失机制兜底；事件流普通消息保持原拦截
+            #（人工刚回复的消息不再重复回复）。
             if (snapshot.direction != "incoming"
-                    or (snapshot.kind != "card" and (snapshot.is_latest is not True or snapshot.is_unreplied is not True))):
+                    or (snapshot.kind != "card"
+                        and (snapshot.is_latest is not True
+                             or (snapshot.pending_reply_authorized is not True
+                                 and snapshot.is_unreplied is not True)))):
                 return "message_not_eligible"
             if any(not isinstance(value, str) or not value.strip() for value in _source(snapshot)):
                 return "invalid_source"
