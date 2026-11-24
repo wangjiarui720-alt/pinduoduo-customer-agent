@@ -147,6 +147,9 @@ class _Pending:
     # 会话选择脚本（把目标会话点开），之后 SDK 读指向已加载模型。
     sdk_pending_reads: int = 0
     sdk_select_dispatched: bool = False
+    # 2026-11-25 拉取聊天记录：锚点不在会话模型（懒加载滞后）时的滚动
+    # 拉取次数上限（防无效滚动刷屏，deadline 兜底）。
+    anchor_scroll_attempts: int = 0
     diagnostics: dict | None = None
     failure_reason: str | None = None
 
@@ -645,16 +648,34 @@ class OwnedStoreFocusAdapter(QObject):
             # viewport settles. Wait within the original deadline for the
             # unchanged reader to prove its position. A later official reply
             # remains ineligible rather than being mistaken for this case.
+            # 2026-11-25 积压回补「拉取聊天记录」（用户授权语义）：候选锚点
+            # 消息不在会话模型里且视口未到底（懒加载滞后——真机铁证：候选
+            # ...936755 比 proof 锚点 ...733856 新，模型里没有那条新消息且
+            # at_latest=False）→ 执行滚动拉取并重读，直到模型包含锚点或
+            # deadline 超时。视口已在最新位置（at_latest=True）时模型已加载
+            # 完整、锚点确实不在本会话视图——不滚动，直接产出 proof 交
+            # scheduler 层判定（supersede/锚点刷新语义）。
+            anchor_missing = (snapshot.message_id != expected.message_id
+                              and snapshot.is_latest is not True
+                              and expected.message_id not in set(
+                                  data.get("baseline", {}).get("model_message_ids") or ()))
             position_pending = (snapshot.is_latest is not True
                 and bool(data.get("latest_inbound"))
                 and data.get("latest_inbound") == data.get("latest_message"))
-            if not target_matches or not complete or position_pending:
+            if anchor_missing:
+                pending.anchor_scroll_attempts += 1
+            if (not target_matches or not complete or position_pending
+                    or (anchor_missing and pending.anchor_scroll_attempts <= 6)):
                 pending.phase, pending.retry_at = "WAIT", self.clock() + 0.1
                 # The native viewport does not always auto-scroll to the
                 # latest message after selection. Normalize the view-only
                 # scroll position before the next read; other failures are
                 # not a scroll issue and must not trigger this action.
-                pending.need_scroll = bool(position_pending and target_matches and complete)
+                # anchor_missing 同样触发滚动（滚动触发懒加载 = 拉取聊天记录）。
+                pending.need_scroll = bool(target_matches and complete
+                                           and (position_pending or anchor_missing))
+                if anchor_missing and pending.anchor_scroll_attempts > 6:
+                    self._record_detail(pending, "last_read_result", "ANCHOR_LAZY_LOAD_EXHAUSTED")
                 return
             proof = StoreFocusProof(scope, pending.request.event.generation,
                 StoreMessageRef(snapshot.customer_uid, snapshot.conversation_id, snapshot.message_id),
