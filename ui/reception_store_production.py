@@ -429,7 +429,17 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 # False（尾部是系统卡，不是买家新消息），不能当作 followup 信号；
                 # 只按聚焦锚点 message 是否变化判定，尾部是否仍为系统卡由
                 # _snapshot 的 card 校验兜底。
-                if fresh.message_id != old.message_id or (not card and (not fresh.is_latest or not fresh.is_unreplied)):
+                # 2026-11-25 权威语义：followup 只认「新的买家消息」——页面
+                # 最新消息是商家侧（平台自动回复在锚点之后，direction=
+                # outbound）不算会话前进，继续发送；is_unreplied 判定会被
+                # 平台自动回复干扰，改用 latest_inbound 是否仍为锚点判定
+                # 买家是否又发了新消息（视口异常仍拦截）。
+                followup_new_inbound = (fresh.message_id != old.message_id
+                                        and fresh.direction == "incoming")
+                followup_stale_view = (not card and (not fresh.is_latest
+                                                     or (data.get("latest_inbound") or {}).get("message_id")
+                                                     != old.message_id))
+                if followup_new_inbound or followup_stale_view:
                     self._pending.pop(sid, None)
                     self.core.observe(fresh, allow_new_job=False)
                     self._discard_prepared(sid)
