@@ -141,6 +141,12 @@ class _Pending:
     serial: int = 0
     retry_at: float = 0.0
     need_scroll: bool = False
+    # 2026-11-25 积压回补修复：SDK 直读（native_target）模式下，积压会话
+    # 不是当前打开会话时 SDK_TARGET_MODEL_PENDING 会循环到超时（真机铁证：
+    # failures 连续退避 12s→24s→48s→96s）。直读重试超过该阈值后降级执行
+    # 会话选择脚本（把目标会话点开），之后 SDK 读指向已加载模型。
+    sdk_pending_reads: int = 0
+    sdk_select_dispatched: bool = False
     diagnostics: dict | None = None
     failure_reason: str | None = None
 
@@ -577,6 +583,25 @@ class OwnedStoreFocusAdapter(QObject):
                     and raw["identity"].get("operator_id") == scope.operator_id
                     and codes == ["SDK_TARGET_MODEL_PENDING"]):
                 self._record_detail(pending, "last_read_result", "SDK_MODEL_PENDING")
+                pending.sdk_pending_reads += 1
+                # 2026-11-25 积压回补修复：直读重试超阈值（≈2.5s）仍模型未
+                # 就绪，说明目标会话不是当前打开会话（积压场景）——降级执行
+                # 会话选择脚本把会话点开，SDK 读随后指向已加载模型。一次性
+                # 降级（sdk_select_dispatched 防重复选择）；选择走既有
+                # _selected 校验链，成功后回到 _read。
+                if (pending.sdk_pending_reads >= 25 and not pending.sdk_select_dispatched
+                        and self.clock() < pending.deadline):
+                    pending.sdk_select_dispatched = True
+                    try:
+                        script = build_focus_script(pending.request, pending.profile,
+                                                    pending.held[5], enabled=True,
+                                                    lease_ms=max(1, int((pending.deadline - self.clock()) * 1000)))
+                    except Exception:
+                        pending.phase, pending.retry_at = "WAIT", self.clock() + 0.1
+                        return
+                    pending.phase = "ACTION"
+                    pending.held[3].runJavaScript(script, lambda raw2, p=pending: self._selected(p, raw2))
+                    return
                 pending.phase, pending.retry_at = "WAIT", self.clock() + 0.1
                 return
             # Bypass StoreProduction's ticket admission override. This is the

@@ -835,6 +835,22 @@ class StoreDispatchScheduler:
                 and (proof.message != request.event.message
                      or (not card and proof.is_unreplied is False)
                      or (not card and request.event.pending_reply_verified is True and proof.at_latest is False))):
+            # 2026-11-25 积压回补诊断：三条件（message 漂移/已回复/非最新）
+            # 哪个触发，proof 与候选锚点的 message_id 对照——积压会话聚焦
+            # 失败的最后一层证据。
+            try:
+                from ui.store_trace import store_trace
+                store_trace("_focus_runtime_trace.log",
+                            "CANDIDATE_CHANGED sid=%s reason=%s candidate=%s proof=%s "
+                            "unreplied=%s at_latest=%s"
+                            % (getattr(request.event.scope, "sid", "?")[:20],
+                               "message_drift" if proof.message != request.event.message
+                               else ("already_replied" if proof.is_unreplied is False else "not_at_latest"),
+                               request.event.message.message_id,
+                               proof.message.message_id,
+                               proof.is_unreplied, proof.at_latest))
+            except Exception:
+                pass
             return "PENDING_CANDIDATE_CHANGED" if request.event.pending_reply_verified is True else "FOCUS_SUPERSEDED"
         if (proof.association_verified is not True
                 or proof.page_ready is not True or proof.observation_complete is not True
