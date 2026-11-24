@@ -165,6 +165,9 @@ class StoreReceptionRuntime(QObject):
         self.max_sessions, self._runs, self._disposed, self._cursor = max_sessions, {}, False, 0
         self._starting, self._pausing = set(), set()
         self.pending_scanner = None
+        # 2026-11-25 积压回补诊断：消费循环前置条件插桩的去重表
+        #（每店只记首条，避免 250ms tick 刷屏）。
+        self._claim_skip_logged = {}
         source.baseline.connect(self._baseline)
         source.event.connect(self._event)
         source.status.connect(self._source_status)
@@ -633,10 +636,21 @@ class StoreReceptionRuntime(QObject):
             elif self._current(run):
                 self._focus_backoff(run)
                 run.reason = "FOCUS_SUPERSEDED_OR_REJECTED"
-                store_trace("_focus_runtime_trace.log",
-                            "REJECT sid=%s failures=%s retry_in=%.0fs" % (
-                                run.sid[:8], run.focus_failures,
-                                run.focus_retry_at - self.clock()))
+                # 2026-11-25 积压回补诊断：focus_complete 失败的具体原因
+                # （scheduler 侧 state.reason / 队列状态），聚焦连续失败的
+                # 真机根因定位钥匙。
+                try:
+                    st = self.scheduler.metadata(run.scope)
+                    store_trace("_focus_runtime_trace.log",
+                                "REJECT sid=%s failures=%s retry_in=%.0fs reason=%s queued=%s"
+                                % (run.sid[:8], run.focus_failures,
+                                   run.focus_retry_at - self.clock(),
+                                   st.get("reason"), st.get("queued")))
+                except Exception:
+                    store_trace("_focus_runtime_trace.log",
+                                "REJECT sid=%s failures=%s retry_in=%.0fs reason=metadata_error"
+                                % (run.sid[:8], run.focus_failures,
+                                   run.focus_retry_at - self.clock()))
                 self._publish(run)
             return
         run.focus_failures = 0
@@ -704,6 +718,22 @@ class StoreReceptionRuntime(QObject):
             if (not self._current(run) or run.phase != "RUNNING" or run.source_started is not True
                     or run.focus is not None or not self.controller.can_accept_target(run.sid)
                     or self.clock() < run.focus_retry_at):
+                # 2026-11-25 积压回补诊断：消费循环的前置条件挡住了
+                # next_target 调用（claim_trace 从未出现——队列项在
+                # expire() 里过期清除），记录首个不满足的分量定位卡点。
+                if (self._current(run) and self.scheduler.metadata(run.scope).get("queued")
+                        and not self._claim_skip_logged.get(run.sid)):
+                    self._claim_skip_logged[run.sid] = True
+                    try:
+                        store_trace("_claim_trace.log",
+                                    "PRECONDITION sid=%s phase=%s source_started=%s focus=%s "
+                                    "can_accept=%s focus_retry_in=%.1f"
+                                    % (run.sid, run.phase, run.source_started,
+                                       run.focus is not None,
+                                       self.controller.can_accept_target(run.sid),
+                                       run.focus_retry_at - self.clock()))
+                    except Exception:
+                        pass
                 continue
             request = self.scheduler.next_target(run.scope, run.generation)
             if request is None:

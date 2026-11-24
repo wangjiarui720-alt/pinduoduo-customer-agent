@@ -691,6 +691,21 @@ class StoreDispatchScheduler:
                     return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
             elif not pending or self._records[key][1] not in {"BASELINE", "PENDING_PROOF_EXPIRED",
                     "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT"}:
+                # 2026-11-25 积压回补诊断：DUPLICATE 时记录的历史状态是
+                # 判定链的最后谜底（QUEUED 白名单外/EXPIRED 清除路径/pause
+                # CANCELLED 路径三者的区分证据）。
+                try:
+                    from ui.store_trace import store_trace
+                    store_trace("_pending_outcome_trace.log",
+                                "DUP sid=%s shop=%s msg=%s record_status=%s retry_after=%s "
+                                "observed_delta=%.1f"
+                                % (getattr(event.scope, "sid", "?")[:20],
+                                   getattr(event.scope, "shop_id", "?"),
+                                   event.message.message_id, self._records[key][1],
+                                   self._pending_retry_after.get(key),
+                                   self.clock() - event.observed_at))
+                except Exception:
+                    pass
                 # 2026-11-22 NOT_SENT（complete("NOT_SENT")）表示发送从未发生：
                 # focus 成功后 submit_target 被 store controller 拒绝
                 # （can_accept_target/_ticket_context 不满足）时，ticket 以
@@ -915,6 +930,19 @@ class StoreDispatchScheduler:
             # A2 may become visible before its independently verified event
             # reaches us. Retire A1 locally, without claiming/enqueueing A2 or
             # cancelling another buyer's queue.
+            # 2026-11-25 积压回补修复：pending 候选的聚焦失败不能记
+            # SUPERSEDED（白名单外）——真机铁证（_pending_outcome_trace
+            # record_status=SUPERSEDED + DUPLICATE 永久卡死）：聚焦校验失败
+            # 的候选被重新提交时永远 MESSAGE_ALREADY_OBSERVED。改为
+            # PENDING_PROOF_EXPIRED（与上方 DEADLINE_EXPIRED 分支同语义：
+            # 新的官方读取可重新准入），runtime 的聚焦退避负责节流。
+            if request.event.pending_reply_verified is True:
+                key = self._key(request.event.scope, request.event.message, request.event.kind)
+                self._record(request.event, status="PENDING_PROOF_EXPIRED")
+                self._pending_retry_after[key] = self.clock()
+                state.active, state.phase, state.adapter = None, "", None
+                state.reason = reason
+                return None
             self._record(request.event, status="SUPERSEDED")
             state.active, state.phase, state.adapter = None, "", None
             state.reason = reason
