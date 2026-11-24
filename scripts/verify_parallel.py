@@ -124,8 +124,8 @@ def main() -> int:
             # 状态泄漏会造成假失败）：单跑绿 = 批内干扰按通过计，单跑红 =
             # 真失败。每次复核都在新进程，不受本批任何残留影响。
             for e in [x for x in payload if x["fail"] or x["error"]]:
-                single, _, _ = run_batch([e["module"]], out + ".r", args.timeout)
-                if single and not (single[0]["fail"] or single[0]["error"]):
+                ok_r, single, _ = run_batch([e["module"]], out + ".r", args.timeout)
+                if ok_r and single and not (single[0]["fail"] or single[0]["error"]):
                     print(f"  [flaky-in-batch] {e['module']}: 单跑绿 → 批内干扰",
                           flush=True)
                     payload[payload.index(e)] = single[0]
