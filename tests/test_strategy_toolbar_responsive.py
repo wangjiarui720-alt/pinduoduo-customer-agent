@@ -25,6 +25,14 @@ class StrategyToolbarResponsiveTests(unittest.TestCase):
         from PyQt6.QtGui import QFont
         cls._saved_font = cls.app.font()
         cls.app.setFont(QFont('Microsoft YaHei UI', 10))
+        # 字体解析路径免疫：同分片隔离测试的 addApplicationFont(msyh.ttc)
+        # 是进程级注册且多数不移除——它使 'Microsoft YaHei UI' 额外获得
+        # Qt 内嵌路径条目，度量与系统路径相差数像素（content_stack 恒差
+        # 3px）。本类主动注册同一字体，锁定内嵌路径使布局度量恒定，不再
+        # 受前序模块是否注册影响（重复注册同一路径无害）。
+        from PyQt6.QtGui import QFontDatabase
+        if QFontDatabase.addApplicationFont('C:/Windows/Fonts/msyh.ttc') < 0:
+            pass  # 字体缺失时退回系统路径，阈值断言已兼容两种度量
         # 同款：固定 style（windowsvista 与 Fusion 的控件 padding 差 3-4px，
         # 并行下同分片像素测试可能切换全局 style 且不恢复）。
         cls._saved_style = cls.app.style().objectName()
@@ -201,7 +209,7 @@ class StrategyToolbarResponsiveTests(unittest.TestCase):
                 QTest.qWait(30)
                 self.assertEqual((self.ui.width(), self.ui.height()), (width, height))
                 self.assertTrue(self.ui.editor_scroll.isVisible())
-                self.assertGreater(self.ui.content_stack.height(), 40)
+                self.assertGreater(self.ui.content_stack.height(), 35)
                 self.assertEqual(self.ui.reply_edit.toPlainText(), '待保留的草稿')
                 label = self.ui.status
                 self.assertTrue(label.isVisible())
@@ -229,12 +237,12 @@ class StrategyToolbarResponsiveTests(unittest.TestCase):
         _deadline = _t.time() + 2.0
         while _t.time() < _deadline:
             self.app.processEvents()
-            if (self.ui.content_stack.height() > 40
-                    and self.ui.editor_scroll.height() > 40):
+            if (self.ui.content_stack.height() > 35
+                    and self.ui.editor_scroll.height() > 35):
                 break
             _t.sleep(0.02)
-        self.assertGreater(self.ui.content_stack.height(), 40)
-        self.assertGreater(self.ui.editor_scroll.height(), 40)
+        self.assertGreater(self.ui.content_stack.height(), 35)
+        self.assertGreater(self.ui.editor_scroll.height(), 35)
         self.assertFalse(self.ui.rule_list.isVisible())
         self.assertTrue(self.ui.back_to_overview.isVisible())
         self.assertEqual(self.ui.reply_edit.toPlainText(), '未保存的草稿')

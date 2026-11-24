@@ -15,9 +15,16 @@ class SidebarCardLayoutTest(unittest.TestCase):
   cls.app=QApplication.instance() or QApplication([])
   cls.old_font=cls.app.font()
   if Path(r'C:\Windows\Fonts\msyh.ttc').exists():
-   QFontDatabase.addApplicationFont(r'C:\Windows\Fonts\msyh.ttc');cls.app.setFont(QFont('Microsoft YaHei UI',9))
+   # addApplicationFont 是进程级注册：同族字体多出 Qt 内嵌路径条目后，
+   # 'Microsoft YaHei UI' 的度量与系统路径相差数像素——不移除会污染
+   # 同分片后续布局断言（content_stack 高度恒差 3px）。tearDownClass
+   # 必须配对 removeApplicationFont。
+   cls._font_id=QFontDatabase.addApplicationFont(r'C:\Windows\Fonts\msyh.ttc');cls.app.setFont(QFont('Microsoft YaHei UI',9))
  @classmethod
- def tearDownClass(cls):cls.app.setFont(cls.old_font)
+ def tearDownClass(cls):
+  cls.app.setFont(cls.old_font)
+  fid=getattr(cls,'_font_id',-1)
+  if fid>=0:QFontDatabase.removeApplicationFont(fid)
  def test_state_clue_layout_and_click(self):
   states=('值班中','只读观察中','自动回复未开','结果待核验','等待平台回执','处理中','重连中','接待受阻','接待已暂停','试运行未启动','状态待核验','实时试运行','试运行准备中','接收待核验','接收状态未知')
   for width in (200,240,280,320):
