@@ -457,12 +457,45 @@ def bridge_path(explicit: str | os.PathLike | None = None) -> Path | None:
     return None
 
 
+def compute_process_identity(pid: int) -> int | None:
+    """计算桥要求的 identity（原版 sub_140015410 算法，2026-11-24 逆向破解）。
+
+    算法（qn-client-send.exe sub_140015410，IDA 反编译确认）：
+    ``GetProcessTimes(handle, ...)" 的 CreationTime FILETIME（64 位小端整数）；
+    GetProcessTimes 失败时返回 0。identity 本质是进程创建时间的
+    FILETIME——每次进程重启都会变化，与防注入校验链一致。
+    """
+    import ctypes.wintypes as wt
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        creation = wt.FILETIME()
+        exit_time = wt.FILETIME()
+        kernel_time = wt.FILETIME()
+        user_time = wt.FILETIME()
+        ok = kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(creation), ctypes.byref(exit_time),
+            ctypes.byref(kernel_time), ctypes.byref(user_time),
+        )
+        if not ok:
+            return None
+        # FILETIME → 64 位小端整数（与原版 mov rax,[low] | shl 0x20 拼装等价）
+        return (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def find_bridge_target() -> dict[str, Any]:
     """自研进程枚举（intel §5：OneDesk 侧枚举逻辑需自行实现）。
 
     返回 ``{"pid", "thread_id", "identity", "missing": [...]}``：
-    pid/thread_id 可由窗口枚举得到；identity 是桥内 sub_140015410(进程句柄)
-    的哈希值，算法未逆向——恒为 None，导致发送 fail-closed。
+    pid/thread_id 由窗口枚举得到；identity 按原版算法自算
+    （GetProcessTimes CreationTime FILETIME，见 compute_process_identity）。
+    算法不可用时 identity 为 None（发送 fail-closed 兜底不变）。
     """
     missing: list[str] = []
     pids = [pid for pid in running_pids()
@@ -477,8 +510,11 @@ def find_bridge_target() -> dict[str, Any]:
     thread_id = int(user32.GetWindowThreadProcessId(window.hwnd, None))
     if thread_id <= 0:
         missing.append("QIANNIU_UI_THREAD_UNRESOLVED")
-    missing.append("QIANNIU_IDENTITY_ALGORITHM_UNREVERSED")
-    return {"pid": pid, "thread_id": thread_id, "identity": None, "missing": missing}
+    identity = compute_process_identity(pid) if thread_id > 0 else None
+    if identity is None:
+        missing.append("QIANNIU_IDENTITY_UNRESOLVED")
+    return {"pid": pid, "thread_id": thread_id, "identity": identity,
+            "missing": missing}
 
 
 def send_via_bridge(buyer: str, text: str, *, exe: str | os.PathLike | None = None,
@@ -501,6 +537,12 @@ def send_via_bridge(buyer: str, text: str, *, exe: str | os.PathLike | None = No
     if target["pid"] is None or not target["thread_id"]:
         return {"sent": False, "reason": "QIANNIU_TARGET_UNRESOLVED",
                 "target": target}
+    # identity 缺失（进程创建时间不可得）：防注入校验链无法通过，fail-closed。
+    if not target["identity"]:
+        return {"sent": False, "verified": False,
+                "reason": "QIANNIU_IDENTITY_UNRESOLVED",
+                "target": {"pid": target["pid"], "thread_id": target["thread_id"],
+                           "identity": None, "missing": target["missing"]}}
     # payload 构造器未实现（OneDesk AI.dll 混淆未逆向），fail-closed。
     return {"sent": False, "verified": False,
             "reason": "QIANNIU_PAYLOAD_UNAVAILABLE",

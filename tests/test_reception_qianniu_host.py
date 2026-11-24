@@ -145,7 +145,13 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("QIANNIU_RECEPTION_WINDOW", result["target"]["missing"])
 
     def test_send_payload_unavailable_fails_closed(self):
-        """桥在、目标在、但 payload/identity 算法未逆向：绝不调用桥发送。"""
+        """桥在、目标在、但 payload 构造未逆向：绝不调用桥发送。
+
+        identity 算法已逆向（GetProcessTimes CreationTime FILETIME，
+        见 tests/test_qianniu_identity.py）——本用例 mock 环境下 identity
+        由 compute_process_identity 产出；payload 未逆向仍是唯一
+        fail-closed 源。
+        """
         with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
                 mock.patch.object(host, "running_pids", return_value=(4242,)), \
                 mock.patch.object(host, "windows_for", return_value=(
@@ -158,16 +164,40 @@ class BridgeTests(unittest.TestCase):
                                                                visible=True)), \
                 mock.patch("ctypes.WinDLL", create=True,
                            **{"return_value.GetWindowThreadProcessId.return_value": 99}), \
+                mock.patch.object(host, "compute_process_identity",
+                                  return_value=134400029796276584), \
                 mock.patch.object(host.subprocess, "run") as run_mock:
             result = host.send_via_bridge("汐海", "在的")
         self.assertFalse(result["sent"])
         self.assertFalse(result["verified"])
         self.assertEqual(result["reason"], "QIANNIU_PAYLOAD_UNAVAILABLE")
         self.assertEqual(result["target"]["pid"], 4242)
-        self.assertIsNone(result["target"]["identity"])
-        self.assertIn("QIANNIU_IDENTITY_ALGORITHM_UNREVERSED",
-                      result["target"]["missing"])
+        self.assertNotIn("QIANNIU_IDENTITY_ALGORITHM_UNREVERSED",
+                         result["target"]["missing"])
         run_mock.assert_not_called()  # fail-closed：绝不以未验证方式调用桥
+
+    def test_send_identity_unresolved_fails_closed(self):
+        """identity 不可得（进程创建时间读不到）：显式拒绝，绝不调用桥。"""
+        with mock.patch.object(host, "bridge_path", return_value=Path("bridge.exe")), \
+                mock.patch.object(host, "running_pids", return_value=(4242,)), \
+                mock.patch.object(host, "windows_for", return_value=(
+                    host.HostWindow(hwnd=1, pid=4242, title="tb001-接待中心",
+                                    size=(1200, 800), visible=True),)), \
+                mock.patch.object(host, "find_window",
+                                  return_value=host.HostWindow(hwnd=1, pid=4242,
+                                                               title="tb001-接待中心",
+                                                               size=(1200, 800),
+                                                               visible=True)), \
+                mock.patch("ctypes.WinDLL", create=True,
+                           **{"return_value.GetWindowThreadProcessId.return_value": 99}), \
+                mock.patch.object(host, "compute_process_identity", return_value=None), \
+                mock.patch.object(host.subprocess, "run") as run_mock:
+            result = host.send_via_bridge("汐海", "在的")
+        self.assertFalse(result["sent"])
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["reason"], "QIANNIU_IDENTITY_UNRESOLVED")
+        self.assertIsNone(result["target"]["identity"])
+        run_mock.assert_not_called()
 
     def test_cli_protocol_constants_match_intel(self):
         """CLI 常量与逆向情报一致（intel §2/§4）。"""
