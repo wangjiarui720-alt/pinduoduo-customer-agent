@@ -87,3 +87,32 @@
 **前置状态取证**：账号已核验 ✓ / AI 生成偏好开 ✓ / 接待 RUNNING（基线建立）✓ / 扫描线索 2 条（已加载旧消息不回补，符合防误发设计）/ dy_poll 事件流正常轮询。
 
 **剩余扩展项**：G-10 的连续接待/跨客切换/重启恢复场景验证（核心链路已通，扩展场景待续）；G-11 千牛桥 fail-closed 解除（独立会话）。
+
+
+## 积压消息回复机制优化闭环（2026-11-25 04:25，G-10 扩展完成）
+
+用户授权语义：「检测到平台提示（红点/超时未回复）→ 点击会话 → 拉取聊天记录 → 理解 → 生成 → 发送」——新消息与积压消息同链路同语义，以点开会话后的实时聊天记录为准。
+
+**优化历程（五提交 5f7a868/e30e284/056b17a/bf80832/d0e24d8）**：
+
+| 问题 | 根因 | 修复 |
+|---|---|---|
+| 积压候选从不消费、零日志 | failure-silent 黑盒 | 四层诊断插桩（WAIT_BUSY/SUBMIT/PRECONDITION/DUP/CANDIDATE_CHECK→store_trace） |
+| 候选永久卡死 | 聚焦失败撤回记 SUPERSEDED（白名单外）→ 重新提交永远 DUPLICATE | pending 撤回改记 PENDING_PROOF_EXPIRED（可重新准入） |
+| 已回复判定误伤（用户质疑红点矛盾） | 会话模型懒加载滞后：锚点消息不在模型里，滞后数据被当真实状态 | 「拉取聊天记录」：锚点不在模型且视口未到底 → 滚动拉取并重读（≤6 次） |
+| 锚点漂移直接拒绝 | 扫描候选只是提示信号，实时快照才是回复依据 | 三条件分流：message_drift 放行+anchor_message 锚点刷新 / already_replied→CANCELLED 终态 / at_latest=False 保留拒绝 |
+| 已回复终态泄漏循环 | CANCELLED 落穿重新接纳逻辑 | 写远期 retry_after（24h）使 DUPLICATE 跳过生效 |
+
+**真机闭环证据（04:25:45-52）**：
+
+`
+平台列表红点（用户观察确认）→ 扫描候选 ...936755 → 点击会话聚焦
+→ 滚动拉取聊天记录（模型滞后 →verdict=anchor_refresh，unreplied=True at_latest=True）
+→ 锚点刷新为实时消息「弹性大不大」（账本 L348 customer 04:25:45）
+→ DeepSeek 生成（309 tokens）「您说的是哪款？…134斤按尺码表建议3XL…」
+→ SENT_UNVERIFIED 提交 → 平台新增消息 ID 确认（SENT has_ticket=True）
+→ 账本 L349 assistant 入库 04:25:52
+`
+
+已回复会话（...21804）正确进入 CANCELLED 终态，后续 DUPLICATE 稳定跳过。
+判定标准（reception_auto_reply L1282/1290）：is_unreplied = at_latest and 最后买家消息==会话尾部消息；配合滚动拉取后与平台红点语义一致。
