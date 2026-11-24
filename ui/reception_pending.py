@@ -17,6 +17,7 @@ from loguru import logger
 from core.reception_ingress import _identifier, _scope_reason
 from core.reception_auto_reply import CARD_SIGNOFF
 from core.reception_store_dispatch import StorePendingCandidate, StoreMessageRef
+from ui.store_trace import store_trace
 
 SOURCE = Path(__file__).resolve().parents[1] / "core/reception_douyin_pending.js"
 _RESULT = frozenset({"schema_version", "platform", "source", "readonly", "can_send", "status",
@@ -324,8 +325,10 @@ class PendingReplyScanner:
             version_before_check = self._read_versions.get(sid, 0)
             try:
                 state = self.runtime.scheduler.metadata(scope)
-                busy = (state.get("queued") or state.get("in_flight")
-                        or not self.runtime.controller.can_accept_target(sid))
+                queued_busy = bool(state.get("queued"))
+                in_flight_busy = bool(state.get("in_flight"))
+                can_accept = bool(self.runtime.controller.can_accept_target(sid))
+                busy = queued_busy or in_flight_busy or not can_accept
             except Exception:
                 if (not self._disposed and self.runtime._runs.get(sid) is run and run.enabled
                         and sid not in self._pending
@@ -343,6 +346,13 @@ class PendingReplyScanner:
                     or self._cursor_contexts.get(sid) != context):
                 continue
             if busy:
+                # 2026-11-25 积压回补诊断（failure-silent 黑盒的钥匙）：WAIT
+                # 会无限推迟扫描提交，候选永远到不了 submit——把 busy 的
+                # 三个分量记入 trace，与提交结果形成对照。
+                store_trace("_pending_outcome_trace.log",
+                            "WAIT_BUSY sid=%s shop=%s queued=%s in_flight=%s can_accept=%s"
+                            % (sid, getattr(scope, "shop_id", "?"),
+                               queued_busy, in_flight_busy, can_accept))
                 self._state(sid, "WAIT", candidate_count=0)
                 continue
             self._next[sid] = now + self.interval
@@ -427,6 +437,18 @@ class PendingReplyScanner:
             codes = raw.get("diagnostics") if type(raw) is dict else None
             codes = ([code for code in codes[:len(PENDING_DIAGNOSTICS)]
                       if type(code) is str and code in PENDING_DIAGNOSTICS] if type(codes) is list else [])
+            # 2026-11-25 积压回补诊断：快照校验失败的原始分量（字段不齐/
+            # 核验位 false）不进 UI，trace 记录核验位实际值供现场定位。
+            suspect = ""
+            if type(raw) is dict:
+                parts = []
+                for key in ("readonly", "can_send", "status", "account_verified", "document_matches"):
+                    if key in raw:
+                        parts.append("%s=%r" % (key, raw[key]))
+                suspect = " ".join(parts)
+            store_trace("_pending_outcome_trace.log",
+                        "SNAPSHOT_REJECT sid=%s shop=%s codes=%s suspect=%s"
+                        % (sid, getattr(scope, "shop_id", "?"), codes, suspect or "n/a"))
             self._state(sid, "UNVERIFIED", candidate_count=0,
                         diagnostics=codes or ["PENDING_RESULT_UNVERIFIED"])
             return
@@ -501,6 +523,15 @@ class PendingReplyScanner:
                 direction_verified=True, generation_verified=True, latest_incoming_verified=True,
                 pending_reply_verified=True, observation_complete=True, kind=kind)
             outcome = self.runtime.submit_pending(sid, run_token, candidate)
+            # 2026-11-25 积压回补诊断：submit 结果（QUEUED/DUPLICATE/REJECTED/
+            # SKIPPED/PAUSED + reason）逐条落 trace——积压候选卡在哪一关的
+            # 唯一客观证据。量级：每次扫描 × 每店几条，可接受。
+            store_trace("_pending_outcome_trace.log",
+                        "SUBMIT sid=%s shop=%s msg=%s kind=%r status=%s reason=%s"
+                        % (sid, getattr(scope, "shop_id", "?"),
+                           getattr(getattr(candidate, "message", None), "message_id", "?"),
+                           kind, getattr(outcome, "status", "?"),
+                           getattr(outcome, "reason", "")))
             queued += int(getattr(outcome, "status", None) == "QUEUED")
             blocked += int(getattr(outcome, "status", None) not in {"QUEUED", "DUPLICATE"})
             if not self._still_current(sid, pending):
