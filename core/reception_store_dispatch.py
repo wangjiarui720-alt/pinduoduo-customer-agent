@@ -962,10 +962,13 @@ class StoreDispatchScheduler:
                 pass
         if reason == "PENDING_ALREADY_REPLIED":
             # 2026-11-25 积压回补授权语义：页面实时快照确认该会话已回复——
-            # 候选终态（CANCELLED 白名单外 → 后续扫描 DUPLICATE 跳过），
-            # 不再进入「重新准入→聚焦→拒绝」循环。该会话的新消息是新 key，
-            # 正常处理。不 pause 整店、不聚焦退避加码（单候选问题）。
+            # 候选终态。CANCELLED 走 L683-691 的重新接纳逻辑（key 不在
+            # retry_after 时落穿重新入队——第七轮真机取证 40s 后同一候选
+            # 回归聚焦），因此写入远期 retry_after 使 DUPLICATE 跳过生效
+            # （24h；该会话的新消息是新 key 不受影响）。
+            key = self._key(request.event.scope, request.event.message, request.event.kind)
             self._record(request.event, status="CANCELLED")
+            self._pending_retry_after[key] = self.clock() + 86400.0
             state.active, state.phase, state.adapter = None, "", None
             state.reason = "PENDING_CANDIDATE_CHANGED"
             return None
