@@ -293,7 +293,9 @@ class VutideTitleBar(FluentTitleBar):
         self.more_button.installEventFilter(self)
         self.more_button.setObjectName("shell-more-tools")
         self.more_button.setAccessibleName("更多功能")
-        self.more_button.show()  # Retain access to the integrated product modules.
+        # 2026-11-25 用户指令：删除顶栏「更多功能」入口按钮。按钮创建后
+        # 永不显示（不 show、不进布局），折叠路由回调与溢出别名逻辑保留
+        # （open_tool 编程路由仍可达）；顶栏仅保留快捷按钮行。
         self.more_button.setFixedHeight(38)
         self.more_button.setMinimumWidth(104)
         self.more_button.setFlat(True)
@@ -304,9 +306,6 @@ class VutideTitleBar(FluentTitleBar):
         self.more_menu.view.installEventFilter(self)
         self.more_button.setMenu(self.more_menu)
         self.more_actions = {}
-        # Show the existing overflow menu only when the window is too narrow.
-        shortcut_layout.addWidget(self.more_button)
-        self.more_button.hide()
         self.hBoxLayout.insertWidget(1, shortcuts, 0, Qt.AlignmentFlag.AlignVCenter)
         # With the overflow button gone, push the shortcut row right so the
         # header breathes instead of hugging the brand block.
@@ -863,9 +862,8 @@ class VutideTitleBar(FluentTitleBar):
         self._quota_badge.setVisible(
             width >= 560 and getattr(self, '_quota_has_data', False))
         # 横幅（唯一值班状态位）窄窗口先退场，避免挤占导航。
-        more_min = max(72, self.more_button.fontMetrics().horizontalAdvance("更多") + 24)
-        logo_height = ((12 if more_min > 82 else 14 if more_min > 72 else 16)
-                       if width < 500 else (24 if narrow else 36))
+        # 2026-11-25「更多功能」按钮移除：宽度预算不再含 more 按钮项。
+        logo_height = (16 if width < 500 else (24 if narrow else 36))
         if self._brand_logo.height() != logo_height:
             self._brand_logo.setFixedHeight(logo_height)
             self._brand_logo.setPixmap(self._brand_logo_pixmaps[logo_height])
@@ -895,11 +893,7 @@ class VutideTitleBar(FluentTitleBar):
         else:
             identity_w = 40
         user_width = identity_w + user_margins.left() + user_margins.right() + 16
-        self.more_button.setText("更多" if width < 500 else "更多功能")
-        self.more_button.setMinimumWidth(more_min if width < 500 else 104)
-        self.more_button.setMaximumWidth(more_min if width < 500 else 16777215)
-        more_width = max(self.more_button.minimumWidth(), self.more_button.sizeHint().width())
-        more_width = min(more_width, self.more_button.maximumWidth())
+        more_width = 0
         wide_fixed = 20 + 20 * 4 + brand_width + user_width + controls_width + banner_width
         compact = width < wide_fixed + more_width
         margin, spacing = (1, 1) if width < 500 else ((12, 8) if compact else (20, 20))
@@ -934,12 +928,12 @@ class VutideTitleBar(FluentTitleBar):
         ):
             self.more_menu.close()
         focused_hidden = any(button.hasFocus() and key not in visible for key, button in buttons)
-        self.more_button.setVisible(True)
+        # 2026-11-25「更多功能」按钮移除：永久隐藏，焦点不再向它回退
+        # （隐藏控件不可聚焦，Qt 会把焦点交给下一个可聚焦控件）。
+        self.more_button.hide()
         for key, button in buttons:
             button.setVisible(key in visible)
         self._sync_overflow_actions()
-        if focused_hidden and overflowing:
-            self.more_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self._update_user_status_display()
         # Apply the new narrow-width allocation before the next paint; leaving
         # it pending can momentarily squeeze the fixed-size window controls.

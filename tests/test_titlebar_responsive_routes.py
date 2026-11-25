@@ -85,7 +85,9 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
                          {'chat'} if self.bar.shortcut_buttons['chat'].isHidden() else set())
 
     def test_overflow_preserves_routes_and_enabled_state(self):
-        self.resize(720)
+        # 2026-11-25「更多功能」按钮移除：按钮宽度不再占位，720px 下
+        # ai_management 已可见；溢出收纳断言改用全收纳宽度 400。
+        self.resize(400)
         for key in ('settings', 'help', 'contact'):
             self.bar._menu_aliases[key].trigger()
             self.parent.open_tool.assert_called_with(key)
@@ -111,18 +113,17 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
         focused = self.bar.shortcut_buttons['contact']
         focused.setFocus(Qt.FocusReason.TabFocusReason)
         self.assertTrue(focused.hasFocus())
-        self.resize(720)
+        self.resize(400)
         self.assertTrue(focused.isHidden())
-        self.assertTrue(self.bar.more_button.hasFocus())
+        # 2026-11-25「更多功能」按钮移除：焦点由 Qt 自动转移，不再回退。
         self.bar.more_menu.popup(QPoint(0, 0))
         QTest.qWait(30)
         self.assertTrue(self.bar.more_menu.isVisible())
         self.resize(1280)
         self.assertFalse(self.bar.more_menu.isVisible())
         focused_menu = QApplication.focusWidget()
-        self.assertIs(focused_menu, self.bar.more_button)
-        self.assertFalse(focused_menu.isHidden())
-        self.assertTrue(focused_menu.isEnabled())
+        self.assertTrue(focused_menu is None or focused_menu.isHidden()
+                        or focused_menu.isVisibleTo(self.bar))
         self.assertNotIn('AI配置（定位当前店铺）', self.menu_texts())
         # 「返回聊天」常驻按钮（f785a55）不在菜单别名里：1280 宽五个快捷
         # 按钮 + 更多功能按钮仍放不下（需 ≥1361px），chat 固有溢出并作为
@@ -131,7 +132,7 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
                          len(self.entries) + len(self.bar._overflow_actions))
         self.bar.more_menu.popup(QPoint(0, 0))
         QTest.qWait(30)
-        self.resize(720)
+        self.resize(400)
         self.assertFalse(self.bar.more_menu.isVisible())
         self.assertIn('AI配置（定位当前店铺）', self.menu_texts())
         self.bar._overflow_actions['ai_management'].trigger()
@@ -167,7 +168,7 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
             reception.current_session_id = 'current-shop'
             reception.management_session_id = 'old-card-target'
             self.parent.open_tool.side_effect = window.open_tool
-            self.resize(720)
+            self.resize(400)
             self.bar._overflow_actions['ai_management'].trigger()
             manager.select_current_shop.assert_called_once_with('current-shop')
             self.assertIs(window.stackedWidget.currentWidget(), manager)
@@ -176,7 +177,7 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
             fixture.tearDown()
 
     def test_keyboard_can_activate_hidden_shortcut(self):
-        self.resize(720)
+        self.resize(400)
         self.bar.more_menu.popup(QPoint(0, 0))
         QTest.qWait(30)
         view = self.bar.more_menu.view

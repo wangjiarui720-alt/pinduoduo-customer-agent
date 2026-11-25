@@ -84,7 +84,7 @@ class SharedShopSidebarTests(unittest.TestCase):
         browser = native.pages.currentWidget()
         window.switchTo(window.knowledge_view)
         QTest.qWait(600)
-        self.assertTrue(window.titleBar.more_button.isVisible())
+        self.assertTrue(window.titleBar.more_button.isHidden())
         action = window.titleBar.more_actions["chat"]
         self.assertTrue(action.isEnabled())
         action.trigger()

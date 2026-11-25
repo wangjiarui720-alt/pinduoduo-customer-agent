@@ -658,8 +658,9 @@ class MainNavigationTests(unittest.TestCase):
         self.assertNotIn(window.monitor_view.objectName(), actions)
         self.assertNotIn("旧版账号", [action.text() for action in actions.values()])
         self.assertIn("店铺管理", [action.text() for action in actions.values()])
-        # Folded routes remain reachable even when every shortcut fits.
-        self.assertTrue(window.titleBar.more_button.isVisibleTo(window.titleBar))
+        # 2026-11-25「更多功能」按钮移除：折叠路由注册保留（编程可达），
+        # 但入口按钮不再显示。
+        self.assertTrue(window.titleBar.more_button.isHidden())
         ai_management_pages = {window.reception_shop_settings_view,
                                window.reception_shop_manager_view,
                                window.auto_reply_policy_view,

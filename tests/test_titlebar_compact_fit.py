@@ -69,27 +69,23 @@ class TitleBarCompactFitTests(unittest.TestCase):
                 parent.resize(width, 75)
                 bar.resize(width, 75)
                 QTest.qWait(10)
+                # 2026-11-25「更多功能」按钮移除：恒隐藏，不参与布局边界。
+                self.assertTrue(bar.more_button.isHidden())
                 widgets = ([bar._brand_widget]
                     + [b for b in bar.shortcut_buttons.values() if not b.isHidden()]
-                    + ([bar.more_button] if not bar.more_button.isHidden() else [])
                     + [bar._user_widget, bar.minBtn, bar.maxBtn, bar.closeBtn])
                 rects = [QRect(w.mapTo(bar, QPoint()), w.size()) for w in widgets]
                 for index, rect in enumerate(rects):
                     self.assertTrue(bar.rect().contains(rect), widgets[index].objectName())
                     if index:
                         self.assertGreater(rect.left(), rects[index - 1].right(), widgets[index].objectName())
-                if width < 500:
-                    self.assertEqual(bar.more_button.text(), '更多')
-                    self.assertGreaterEqual(bar.more_button.width(),
-                                            bar.more_button.fontMetrics().horizontalAdvance('更多') + 24)
             for pixel_size in (14, 18, 22, 26):
-                font = QFont(bar.more_button.font())
-                font.setPixelSize(pixel_size)
-                bar.more_button.setFont(font)
+                for b in bar.shortcut_buttons.values():
+                    font = QFont(b.font())
+                    font.setPixelSize(pixel_size)
+                    b.setFont(font)
                 QTest.qWait(50)
-                self.assertGreaterEqual(bar.more_button.width(),
-                                        bar.more_button.fontMetrics().horizontalAdvance('更多') + 24)
-                widgets = [bar._brand_widget, bar.more_button, bar._user_widget,
+                widgets = [bar._brand_widget, bar._user_widget,
                            bar.minBtn, bar.maxBtn, bar.closeBtn]
                 rects = [QRect(w.mapTo(bar, QPoint()), w.size()) for w in widgets]
                 for index, rect in enumerate(rects):
@@ -103,61 +99,49 @@ class TitleBarCompactFitTests(unittest.TestCase):
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             self.app.processEvents()
 
-    def test_overflow_focus_callback_can_resize_or_close_the_host(self):
-        for action in ('resize', 'close'):
-            with self.subTest(action=action):
-                parent = QWidget()
-                parent.open_tool = Mock()
-                bar = VutideTitleBar(parent)
-                bar.set_menu_entries([('settings', '设置', lambda: parent.open_tool('settings'), 'settings')])
-                bar.set_tools_ready()
-                parent.resize(1280, 75)
-                bar.resize(1280, 75)
-                parent.show()
-                parent.activateWindow()
-                contact = bar.shortcut_buttons['contact']
-                contact.setFocus(Qt.FocusReason.OtherFocusReason)
-                QTest.qWait(50)
-                self.assertTrue(contact.hasFocus())
-                changes = []
-
-                def changed(_old, new):
-                    if not changes and new is bar.more_button:
-                        changes.append(True)
-                        if action == 'resize':
-                            parent.resize(720, 75)
-                            bar.resize(720, 75)
-                        else:
-                            parent.close()
-                            parent.deleteLater()
-
-                self.app.focusChanged.connect(changed)
-                try:
-                    parent.resize(400, 75)
-                    bar.resize(400, 75)
-                    QTest.qWait(150)
-                    self.assertTrue(changes)
-                    if action == 'resize':
-                        self.assertEqual(bar.width(), 720)
-                        items = ([bar._brand_widget]
-                            + [b for b in bar.shortcut_buttons.values() if not b.isHidden()]
-                            + ([bar.more_button] if not bar.more_button.isHidden() else [])
-                            + [bar._user_widget, bar.minBtn, bar.maxBtn, bar.closeBtn])
-                        rects = [QRect(w.mapTo(bar, QPoint()), w.size()) for w in items]
-                        for index, rect in enumerate(rects):
-                            self.assertTrue(bar.rect().contains(rect))
-                            if index:
-                                self.assertGreater(rect.left(), rects[index - 1].right())
-                    else:
-                        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-                        self.assertTrue(sip.isdeleted(parent))
-                finally:
-                    self.app.focusChanged.disconnect(changed)
-                    if not sip.isdeleted(parent):
-                        parent.close()
-                        parent.deleteLater()
-                    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-                    self.app.processEvents()
+    def test_overflow_hides_focused_shortcut_and_restores_after_resize(self):
+        # 2026-11-25「更多功能」按钮移除：焦点按钮被收纳隐藏后焦点由 Qt
+        # 自动转移到下一个可聚焦控件（不再回退 more 按钮）；恢复宽度后
+        # 快捷按钮重新可见。
+        parent = QWidget()
+        parent.open_tool = Mock()
+        bar = VutideTitleBar(parent)
+        bar.set_menu_entries([('settings', '设置', lambda: parent.open_tool('settings'), 'settings')])
+        bar.set_tools_ready()
+        parent.resize(1280, 75)
+        bar.resize(1280, 75)
+        parent.show()
+        parent.activateWindow()
+        contact = bar.shortcut_buttons['contact']
+        contact.setFocus(Qt.FocusReason.OtherFocusReason)
+        QTest.qWait(50)
+        self.assertTrue(contact.hasFocus())
+        try:
+            parent.resize(400, 75)
+            bar.resize(400, 75)
+            QTest.qWait(150)
+            self.assertTrue(contact.isHidden())
+            focused = self.app.focusWidget()
+            self.assertIsNotNone(focused)
+            self.assertTrue(focused is parent or focused.isVisibleTo(bar))
+            parent.resize(1280, 75)
+            bar.resize(1280, 75)
+            QTest.qWait(150)
+            self.assertFalse(contact.isHidden())
+            items = ([bar._brand_widget]
+                + [b for b in bar.shortcut_buttons.values() if not b.isHidden()]
+                + [bar._user_widget, bar.minBtn, bar.maxBtn, bar.closeBtn])
+            rects = [QRect(w.mapTo(bar, QPoint()), w.size()) for w in items]
+            for index, rect in enumerate(rects):
+                self.assertTrue(bar.rect().contains(rect))
+                if index:
+                    self.assertGreater(rect.left(), rects[index - 1].right())
+        finally:
+            if not sip.isdeleted(parent):
+                parent.close()
+                parent.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
 
     def check_layout(self):
         bar = self.bar
@@ -259,8 +243,9 @@ class TitleBarCompactFitTests(unittest.TestCase):
             self.window.resize(width, 650)
             self.settle()
             self.check_layout()
-            self.assertTrue(self.bar.more_button.isVisibleTo(self.bar))
-            self.assertTrue(self.bar.more_button.isEnabled())
+            # 2026-11-25「更多功能」按钮移除：按钮恒隐藏；被收纳的快捷
+            # 路由仍在菜单中注册（编程可达）。
+            self.assertTrue(self.bar.more_button.isHidden())
             for key, button in self.bar.shortcut_buttons.items():
                 if not button.isVisibleTo(self.bar):
                     action = self.bar._menu_aliases.get(key) or self.bar._overflow_actions.get(key)
@@ -277,7 +262,7 @@ class TitleBarCompactFitTests(unittest.TestCase):
         self.window.resize(1480, 650)
         self.settle()
         self.check_layout()
-        self.assertTrue(self.bar.more_button.isVisibleTo(self.bar))
+        self.assertTrue(self.bar.more_button.isHidden())
 
     def test_open_menu_resize_and_focus_preserves_routes(self):
         self.window.resize(1480, 650)
@@ -288,8 +273,7 @@ class TitleBarCompactFitTests(unittest.TestCase):
         self.settle()
         self.window.resize(720, 650)
         self.settle()
-        if not focus.isVisibleTo(self.bar):
-            self.assertIs(self.app.focusWidget(), self.bar.more_button)
+        self.assertTrue(self.bar.more_button.isHidden())
         self.bar.more_menu.popup(QPoint(0, 0))
         self.settle()
         self.assertTrue(self.bar.more_menu.isVisible())
@@ -297,17 +281,11 @@ class TitleBarCompactFitTests(unittest.TestCase):
         self.window.resize(1480, 650)
         self.settle()
         self.assertFalse(self.bar.more_menu.isVisible())
-        self.assertTrue(self.bar.more_button.isVisibleTo(self.bar))
         target = self.app.focusWidget()
-        self.assertTrue(target.isVisibleTo(self.bar))
-        self.assertIs(target, self.bar.more_button)
-        QTest.keyClick(target, Qt.Key.Key_Space)
-        self.settle()
-        self.assertTrue(self.bar.more_menu.isVisible())
-        self.bar.more_menu.close()
+        self.assertTrue(target is None or target.isVisibleTo(self.window))
         self.window.resize(720, 650)
         self.settle()
-        self.assertTrue(self.bar.more_button.isVisibleTo(self.bar))
+        self.assertTrue(self.bar.more_button.isHidden())
         for key, button in self.bar.shortcut_buttons.items():
             if not button.isVisibleTo(self.bar):
                 self.assertIsNotNone(self.bar._menu_aliases.get(key) or self.bar._overflow_actions.get(key))
@@ -318,20 +296,17 @@ class TitleBarCompactFitTests(unittest.TestCase):
         self.window.activateWindow()
         contact = self.bar.shortcut_buttons['contact']
         contact.setEnabled(False)
-        self.bar.more_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        min_btn = self.bar.minBtn
+        min_btn.setFocus(Qt.FocusReason.OtherFocusReason)
         self.settle()
-        self.assertIs(self.app.focusWidget(), self.bar.more_button)
+        self.assertIs(self.app.focusWidget(), min_btn)
         self.window.resize(1480, 650)
         self.settle()
         target = self.app.focusWidget()
         self.assertTrue(target.isVisibleTo(self.bar))
         self.assertTrue(target.isEnabled())
         self.assertFalse(contact.isEnabled())
-        self.assertIs(target, self.bar.more_button)
-        QTest.keyClick(target, Qt.Key.Key_Space)
-        self.settle()
-        self.assertTrue(self.bar.more_menu.isVisible())
-        self.bar.more_menu.close()
+        self.assertIs(target, min_btn)
 
     def test_expansion_with_disabled_shortcuts_uses_window_focus(self):
         self.window.resize(720, 650)
@@ -340,12 +315,12 @@ class TitleBarCompactFitTests(unittest.TestCase):
         for button in self.bar.shortcut_buttons.values():
             button.setEnabled(False)
         self.settle()
-        self.assertTrue(self.bar.more_button.isEnabled())
-        self.bar.more_button.setFocus(Qt.FocusReason.OtherFocusReason)
-        self.assertIs(self.app.focusWidget(), self.bar.more_button)
+        min_btn = self.bar.minBtn
+        min_btn.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.assertIs(self.app.focusWidget(), min_btn)
         self.window.resize(1480, 650)
         self.settle()
-        self.assertIs(self.app.focusWidget(), self.bar.more_button)
+        self.assertIs(self.app.focusWidget(), min_btn)
         self.assertTrue(all(not button.isEnabled() for button in self.bar.shortcut_buttons.values()))
 
     def test_each_visible_shortcut_remains_keyboard_operable(self):
@@ -366,7 +341,7 @@ class TitleBarCompactFitTests(unittest.TestCase):
                 else:
                     QTest.keyClick(button, Qt.Key.Key_Space)
                     opened.assert_called_with(key)
-        self.assertTrue(self.bar.more_button.isVisibleTo(self.bar))
+        self.assertTrue(self.bar.more_button.isHidden())
 
 if __name__ == '__main__':
     unittest.main()
