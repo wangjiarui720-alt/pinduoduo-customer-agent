@@ -876,20 +876,26 @@ class StoreDispatchScheduler:
                     # （仅限官方待回复快照候选 pending=True；普通候选无官方
                     # 背书，保持原拒绝契约。）
                 if drift and pending:
-                    if proof.is_unreplied is not True:
-                        # 2026-11-26 真机实锤（shop-3 死循环根因）：锚点漂移
-                        # 且尾部是商家消息（同会话，B≠A）——无法区分 B 是
-                        # 平台自动回复还是本轮已完成的回复，保守退役本候选
-                        # 读（PENDING_CANDIDATE_CHANGED：白名单内，记
-                        # PENDING_PROOF_EXPIRED 下次官方读取重新准入，
-                        # runtime 聚焦退避节流）。绝不返回 FOCUS_CHANGED：
-                        # 那会 pause 整个店（epoch 重置+队列清空+runtime
-                        # 拆除 source.stop），多候选轮换店每 30s 一轮
-                        # pause→扫描器 OFF 死循环，积压永无宁日。
-                        return "PENDING_CANDIDATE_CHANGED"
+                    # 2026-11-26 真机实锤（用户截图「服务态度预警·长时间未回」
+                    # 2/3 小时两条一直挂着）：官方待回复快照候选聚焦打开会话
+                    # 后，SDK 拉到的最后买家消息 B 与扫描锚点 A 不同（打开
+                    # 会话补全历史/买家又发一条），且 B 之后有商家消息
+                    # （is_unreplied=False，平台自动回复/欢迎语）。按用户权威
+                    # 标准：官方预警是唯一权威信号、平台自动回复不构成人工
+                    # 回复——必须与「无漂移+商家尾」的 official_override 一样
+                    # 放行发送，锚点刷新为 B（focus_complete L1034 正是为此
+                    # 设计，发送层 latest_inbound==anchor 校验以 B 为准）。
+                    # 上一版把此组合一律退役（PENDING_CANDIDATE_CHANGED），
+                    # 导致两条预警候选每 5 分钟退役一次、永不生成/发送、
+                    # 提醒永不消失——本修复纠正之。防重发由 records 状态机
+                    # （SENT→DUPLICATE）与官方快照消失机制兜底。
+                    # 仅当视口不在最新位置（at_latest=False，页面异常/滚动
+                    # 拉取失败）时退役本候选：绝不返回 FOCUS_CHANGED，那会
+                    # pause 整个店（epoch 重置+队列清空+source.stop），
+                    # 多候选轮换店将回到 30s 一轮拆除死循环。
                     if proof.at_latest is not True:
-                        return "FOCUS_CHANGED"  # 滚动拉取失败/页面异常，保守拒绝（原契约）
-                    return None  # 锚点漂移但页面确认未回复且最新：以实时快照为准
+                        return "PENDING_CANDIDATE_CHANGED"
+                    return None  # 官方预警权威：以实时快照 B 为锚点放行发送
                 return "PENDING_CANDIDATE_CHANGED" if pending else "FOCUS_SUPERSEDED"
         if (proof.association_verified is not True
                 or proof.page_ready is not True or proof.observation_complete is not True

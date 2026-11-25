@@ -98,10 +98,12 @@ class PendingDispatchTests(unittest.TestCase):
                 ({"at_latest": False}, False, None),
                 ({"is_unreplied": False}, True, "pending-a"),
                 ({"message": self.fx.message("newer-a")}, True, "newer-a"),
-                # 2026-11-26 真机实锤（shop-3 死循环根因）：漂移+商家尾
-                # （B≠A 且 is_unreplied=False）→ 退役本候选（不 pause 整店、
-                # 不产 ticket），status 保持 READY，下一买家不受影响。
-                ({"message": self.fx.message("newer-a"), "is_unreplied": False}, False, None)):
+                # 2026-11-26 真机实锤（服务态度预警 2/3 小时不消失）：漂移+
+                # 商家尾（B≠A 且 is_unreplied=False，平台自动回复）→ 官方
+                # 预警权威，放行发送并刷新锚点为 B（与 official_override 同
+                # 语义）；at_latest=False 页面异常才退役。
+                ({"message": self.fx.message("newer-a"), "is_unreplied": False}, True, "newer-a"),
+                ({"message": self.fx.message("newer-a"), "at_latest": False}, False, None)):
             with self.subTest(changes=changes, expect_ticket=expect_ticket):
                 self.fx.setUp(); self.flow = self.fx.flow
                 self.ready()
