@@ -876,8 +876,19 @@ class StoreDispatchScheduler:
                     # （仅限官方待回复快照候选 pending=True；普通候选无官方
                     # 背书，保持原拒绝契约。）
                 if drift and pending:
-                    if proof.is_unreplied is not True or proof.at_latest is not True:
-                        return "FOCUS_CHANGED"  # 核验不全（异常快照），保守拒绝
+                    if proof.is_unreplied is not True:
+                        # 2026-11-26 真机实锤（shop-3 死循环根因）：锚点漂移
+                        # 且尾部是商家消息（同会话，B≠A）——无法区分 B 是
+                        # 平台自动回复还是本轮已完成的回复，保守退役本候选
+                        # 读（PENDING_CANDIDATE_CHANGED：白名单内，记
+                        # PENDING_PROOF_EXPIRED 下次官方读取重新准入，
+                        # runtime 聚焦退避节流）。绝不返回 FOCUS_CHANGED：
+                        # 那会 pause 整个店（epoch 重置+队列清空+runtime
+                        # 拆除 source.stop），多候选轮换店每 30s 一轮
+                        # pause→扫描器 OFF 死循环，积压永无宁日。
+                        return "PENDING_CANDIDATE_CHANGED"
+                    if proof.at_latest is not True:
+                        return "FOCUS_CHANGED"  # 滚动拉取失败/页面异常，保守拒绝（原契约）
                     return None  # 锚点漂移但页面确认未回复且最新：以实时快照为准
                 return "PENDING_CANDIDATE_CHANGED" if pending else "FOCUS_SUPERSEDED"
         if (proof.association_verified is not True
@@ -951,7 +962,9 @@ class StoreDispatchScheduler:
             self._pause(state, "FOCUS_UNVERIFIED")
             return None
         reason = self._focus_valid(state, request, proof)
-        if request.event.scope.platform in ("kuaishou", "weixin_store"):
+        # 2026-11-25 douyin 加入：shop-3 FOCUS_RECHECK_REJECTED 循环需逐项
+        # 定位 proof 失败字段（assoc/page_ready/obs/at_latest/unreplied）。
+        if request.event.scope.platform in ("kuaishou", "weixin_store", "douyin"):
             try:
                 from utils.logger_loguru import get_logger
                 p = proof
@@ -994,7 +1007,17 @@ class StoreDispatchScheduler:
             if request.event.pending_reply_verified is True:
                 key = self._key(request.event.scope, request.event.message, request.event.kind)
                 self._record(request.event, status="PENDING_PROOF_EXPIRED")
-                self._pending_retry_after[key] = self.clock()
+                # 2026-11-26 同锚点连续校验失败 3 次 → 5 分钟长退避（与上方
+                # DEADLINE_EXPIRED 分支同语义）：防止「官方读取→聚焦→退役→
+                # 重新准入」以聚焦退避节奏空转（真机 shop-3 每 30s 一轮）。
+                # 新锚点候选有独立 key，不受旧锚点退避影响。
+                failures = self._pending_focus_failures.get(key, 0) + 1
+                if failures >= 3:
+                    self._pending_retry_after[key] = self.clock() + 300.0
+                    self._pending_focus_failures[key] = 0
+                else:
+                    self._pending_focus_failures[key] = failures
+                    self._pending_retry_after[key] = self.clock()
                 state.active, state.phase, state.adapter = None, "", None
                 state.reason = reason
                 return None
