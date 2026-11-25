@@ -1498,9 +1498,12 @@ class NativeAutoReplyController(QObject):
                 try:
                     from utils.logger_loguru import get_logger
                     get_logger(__name__).warning(
-                        "[auto_reply] observe_none sid={} msg_id={} status={} reason={}",
+                        "[auto_reply] observe_none sid={} msg_id={} status={} reason={} "
+                        "kind={} source_len={} pending={}",
                         sid[:12], snapshot.message_id,
-                        getattr(outcome, "status", None), getattr(outcome, "reason", None))
+                        getattr(outcome, "status", None), getattr(outcome, "reason", None),
+                        snapshot.source_kind, len(snapshot.source_text or ""),
+                        snapshot.pending_reply_authorized)
                 except Exception:
                     pass
                 # 2026-11-22 busy 补偿：core 在 ledger claim 之前就 SKIPPED，

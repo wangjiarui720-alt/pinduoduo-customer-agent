@@ -485,6 +485,34 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(flow.status_for(current), "SKIPPED")
                 self.assertIsNotNone(flow.observe(replace(current, message_id="next-after-blocked")))
 
+    def test_unverified_kind_source_is_skipped_unless_official_douyin_warning_candidate(self):
+        # 2026-11-26 真机实锤（服务态度预警·长时间未回 2/3 小时不消失）：
+        # 官方待回复快照候选经全链身份核验后，平台预警本身即「必须回复」的
+        # 权威信号，与买家最后消息是不是纯文本无关（DOM 把表情/卡片/引用
+        # 气泡标 kind=unverified）。普通事件流消息保持原拦截（防未核验图片
+        # 与非文本源被 AI 误用）。
+        unverified = dict(source_kind="unverified", source_text="【卡片消息】")
+        flow = ReceptionAutoReply(ledger_path=self.path.with_name("unverified-kind.db"),
+                                  reply_engine=self.engine, clock=lambda: self.now)
+        flow.set_enabled("session-private", True)
+        self.assertIsNone(flow.observe(self.snapshot()))
+        self.assertIsNone(flow.observe(self.snapshot(message_id="normal-unverified", **unverified)))
+        self.assertEqual(flow.last_outcomes["session-private"].reason, "image_reference_unverified")
+        official = ReceptionAutoReply(ledger_path=self.path.with_name("official-unverified.db"),
+                                      reply_engine=self.engine, clock=lambda: self.now)
+        official.set_enabled("session-private", True)
+        official_base = dict(platform="douyin", route_mode="target", target_proof=True,
+            pending_reply_authorized=True, direction="incoming", is_latest=True,
+            is_unreplied=False, baseline_complete=True,
+            baseline_message_ids=("baseline-private",))
+        self.assertIsNone(official.observe(self.snapshot(**official_base)))
+        self.assertIsNotNone(official.observe(self.snapshot(message_id="official-unverified",
+            **official_base, **unverified)))
+        # image OCR 路径与任何 image_url 仍强制核验（安全边界不放松）。
+        self.assertIsNone(official.observe(self.snapshot(message_id="official-with-url",
+            **official_base, source_kind="text", image_url="https://example.com/a.png")))
+        self.assertEqual(official.last_outcomes["session-private"].reason, "image_reference_unverified")
+
     async def test_technical_block_reasons_fall_back_to_default_reply_and_release_shop_worker(self):
         reasons = ("llm_unavailable", "empty_candidate")
         for index, reason in enumerate(reasons):

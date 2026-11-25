@@ -1215,6 +1215,20 @@ class ReceptionAutoReply:
         if snapshot.draft_text.strip():
             return "draft_nonempty"
         if require_message:
+            # 2026-11-26 权威判定标准（用户截图「服务态度预警·当前会话已
+            # 长时间未回」2/3 小时不消失）：官方待回复快照候选已在上方经
+            # _identity/route_mode/target_proof/identity_verified/page_ready/
+            # observation_complete 全链核验，平台预警本身即「必须回复」的
+            # 权威信号，与买家最后消息是不是纯文本无关。聚焦打开会话后
+            # DOM 快照把表情/卡片/引用气泡标 kind=unverified（model text
+            # 与渲染文本不完全一致），原实现一律 image_reference_unverified
+            # 跳过 → 两条预警候选放行后仍 0 GENERATING/0 SENT、提醒永存。
+            # 官方候选豁免该拦截；图片 OCR 路径（source_kind=="image"）与
+            # 任何 image_url 保留原校验，不下载未经核验的图片。
+            official_pending = (snapshot.pending_reply_authorized is True
+                                and snapshot.platform == "douyin"
+                                and snapshot.route_mode == "target"
+                                and snapshot.target_proof is True)
             if snapshot.source_kind == "image":
                 from core.reception_media import image_reference_from_snapshot
                 try:
@@ -1222,7 +1236,8 @@ class ReceptionAutoReply:
                 except ValueError:
                     return "image_reference_unverified"
             elif snapshot.source_kind != "text" or snapshot.image_url:
-                return "image_reference_unverified"
+                if not official_pending or snapshot.image_url:
+                    return "image_reference_unverified"
             if snapshot.baseline_complete is not True:
                 return "baseline_incomplete"
             if snapshot.sender_is_automated is not False or snapshot.suppress_auto_reply is not False:
