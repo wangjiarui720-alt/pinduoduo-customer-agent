@@ -492,11 +492,14 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                         from utils.logger_loguru import get_logger
                         get_logger(__name__).warning(
                             "[store_production] followup_detected sid={} kind={} new_inbound={} out_new={} "
-                            "stale_view={} anchor={} fresh_id={} tail={} tail_dir={} baseline_len={} tail_in_baseline={}",
+                            "stale_view={} anchor={} fresh_id={} tail={} tail_dir={} baseline_len={} tail_in_baseline={} "
+                            "tk_kind={} focus_tail={}",
                             sid[:12], pending["kind"], followup_new_inbound, followup_outbound_new,
                             followup_stale_view, old.message_id, fresh.message_id,
                             _latest_out.get("message_id"), _latest_out.get("direction"),
-                            len(_baseline_ids), _latest_out.get("message_id") in _baseline_ids)
+                            len(_baseline_ids), _latest_out.get("message_id") in _baseline_ids,
+                            getattr(_tk2, "baseline_kind", None),
+                            (self._store_focus_tails.get(sid) or "")[:16])
                     except Exception:
                         pass
                     self._pending.pop(sid, None)
