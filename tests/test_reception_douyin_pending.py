@@ -187,6 +187,34 @@ if(mode==='humanReplyTail'){
  messages.set('human',wrap(human));computed.value_=human;
  values.get(group).set('sortedMessages',{value_:[message,human],dependenciesState_:0,isComputing_:false});
 }
+if(['signalWelcomeTail','signalNoticeTail','signalClosed','signalNoBuyer'].includes(mode)){
+ // 2026-11-26 会话级信号授权（用户权威标准）：未读红点/回复倒计时过期
+ // 是平台完成标准。signalClosed 同时 closed=true（平台禁止发送）。
+ store(conversation,'unreadCount',1);
+ if(mode==='signalNoticeTail')store(conversation,'countdownTime',1);
+ if(mode==='signalClosed')store(conversation,'closed',true);
+}
+if(mode==='signalWelcomeTail'){
+ // 欢迎语/机器人代答尾（role-2，商家配置自动回复）+ 未读信号。
+ const welcome=model({id:'w-client',serverId:'w-server',conversationId:'conv-one',sender:'agent',
+  content:'Hi，欢迎光临本店，请问有什么可以帮助您?',type:1000,isFakeMessage:false,ext:{sender_role:'2'}});
+ messages.set('welcome',wrap(welcome));computed.value_=welcome;
+ values.get(group).set('sortedMessages',{value_:[message,welcome],dependenciesState_:0,isComputing_:false});
+}
+if(mode==='signalNoticeTail'){
+ // 平台服务态度预警卡尾（role-4 白名单文案）+ 倒计时已过期。
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'当前会话已长时间未回复，若后续仍未回复，平台可能主动介入处理。',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ values.get(group).set('sortedMessages',{value_:[message,notice],dependenciesState_:0,isComputing_:false});
+}
+if(mode==='signalNoBuyer'){
+ // 信号成立但纯通知会话（无任何买家消息）：锚点升级无落点，维持跳过。
+ const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
+  content:'[用户正在浏览订单卡片]',type:1000,isFakeMessage:false,ext:{sender_role:'4'}});
+ messages.set('notice',wrap(notice));computed.value_=notice;
+ values.get(group).set('sortedMessages',{value_:[notice],dependenciesState_:0,isComputing_:false});
+}
 if(mode.startsWith('freight')){
  const header={cardSourceScene:'privilege_card_freight_guarantee_new',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'};
  if(mode==='freightWrongScene')header.cardSourceScene='other';
@@ -247,6 +275,31 @@ class PendingReaderTests(unittest.TestCase):
         self.assertEqual(self.read('noticeTail')['candidates'][0]['message_id'], 'message-one')
         for mode in ('robotTail', 'dirtyNoticeTail'):
             self.assertEqual(self.read(mode)['candidates'], [])
+
+    def test_session_signal_upgrades_platform_tails_to_buyer_reply(self):
+        """2026-11-26 会话级信号授权（用户权威标准：平台提示=完成标准）：
+        未读红点/回复倒计时过期出现且会话开放时，欢迎语尾（role-2 商家自动
+        回复）与平台预警卡尾（role-4）不再只是收尾候选或跳过——候选锚点
+        升级为最后一条买家消息，交聚焦读取器理解全部上下文并回复。会话已
+        关闭（closed=true，平台禁止发送）不授权；无买家锚点的纯通知会话
+        维持跳过（收尾候选/巡查路径不变）。"""
+        raw = self.read('signalWelcomeTail')
+        self.assertEqual(raw['candidates'][0]['message_id'], 'message-one')
+        self.assertEqual(raw['agent_tails'], [])
+        raw = self.read('signalNoticeTail')
+        self.assertEqual(raw['candidates'][0]['message_id'], 'message-one')
+        self.assertEqual(raw['card_replies'], [])
+        self.assertEqual(self.read('signalClosed')['candidates'], [])
+        self.assertEqual(self.read('signalNoBuyer')['candidates'], [])
+
+    def test_session_signal_absent_keeps_legacy_tail_verdicts(self):
+        """无会话级信号（未读=0、无倒计时）时，欢迎语尾/预警卡尾维持原
+        判定（agent_tails/card_replies 收尾候选），不得凭空升级为回复候选。"""
+        raw = self.read('robotTail')
+        self.assertEqual(raw['candidates'], [])
+        raw = self.read('humanReplyTail')
+        self.assertEqual(raw['candidates'], [])
+        self.assertEqual(raw['skipped']['not_buyer'], 1)
 
     def test_observed_elapsed_notice_unmasks_buyer_but_never_skips_unknown_system_card(self):
         self.assertEqual(self.read('timeoutNotice')['candidates'][0]['message_id'], 'message-one')

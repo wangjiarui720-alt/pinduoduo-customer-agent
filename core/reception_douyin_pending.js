@@ -159,7 +159,7 @@ const businessLatest=(conversation,group,conv)=>{
    systemCard(ext,content);return true;}
   return false;};
  if(!notice(last.model)){
-   const a=admin(group);let buyerId='';
+   const a=admin(group);let buyerId='',buyerModel=null;
    if(a&&has(a,'sortedMessages')){
      const item=get(a,'sortedMessages'),data=own(item,'value_');
      const anchorKey=msgKey(last.model);
@@ -174,11 +174,12 @@ const businessLatest=(conversation,group,conv)=>{
      if(tailRole==='2'||tailRole==='4'||tailRole==='3'){
       for(let j=data.length-1;j>=0;j--){
        const mm=own(data,String(j));
-       if(object(mm)&&own(field(mm,'ext')||{},'sender_role')==='1'&&id(field(mm,'serverId'))){buyerId=field(mm,'serverId');break;}
+       if(object(mm)&&own(field(mm,'ext')||{},'sender_role')==='1'&&id(field(mm,'serverId'))){
+        buyerId=field(mm,'serverId');buyerModel=mm;break;}
       }
      }
    }
-   return {model:last.model,buyerId,stable:last.stable};
+   return {model:last.model,buyerId,buyerModel,stable:last.stable};
  }
  const a=admin(group);if(!a||!has(a,'sortedMessages')){blFail='nogroup';return;}
  const item=get(a,'sortedMessages'),data=own(item,'value_');
@@ -204,17 +205,38 @@ blFail=msgKey(last.model)&&skipped.some(([,m])=>msgKey(m)===msgKey(last.model))?
  // 系统卡尾时向上找最后一条买家消息，作为收尾聚焦锚点：pending 候选的
  // message_id 必须能被快照定位为「最后 inbound 买家消息」，系统卡 serverId
  // 无法作为该锚点（快照只会把最后买家消息当作 message_id）。
- let buyerId='';
+ let buyerId='',buyerModel=null;
  for(let j=index;j>=0;j--){
   const mm=own(data,String(j));
-  if(object(mm)&&own(field(mm,'ext')||{},'sender_role')==='1'&&id(field(mm,'serverId'))){buyerId=field(mm,'serverId');break;}
+  if(object(mm)&&own(field(mm,'ext')||{},'sender_role')==='1'&&id(field(mm,'serverId'))){
+   buyerId=field(mm,'serverId');buyerModel=mm;break;}
  }
- return {model:m,buyerId,stable:()=>last.stable()&&admin(group)===a&&get(a,'sortedMessages')===item&&
+ return {model:m,buyerId,buyerModel,stable:()=>last.stable()&&admin(group)===a&&get(a,'sortedMessages')===item&&
   own(item,'value_')===data&&own(item,'dependenciesState_')===0&&own(item,'isComputing_')===false&&data.length===n&&
   own(data,String(index))===m&&skipped.every(([i,x])=>own(data,String(i))===x&&notice(x))};
 };
 const route=()=>location.protocol==='https:'&&location.hostname==='im.jinritemai.com'&&(!location.port||location.port==='443')&&
  location.pathname.replace(/\/$/,'')==='/pc_seller_v2/main/workspace';
+// 2026-11-26 会话级信号授权（用户权威标准）：平台提示（未读红点/回复倒
+// 计时过期）才是完成标准——信号出现且会话开放时，即使尾部是商家自动回
+// 复尾（欢迎语/机器人代答，agent_tails 原判定）或平台系统卡尾，也必须拉
+// 起会话理解并回复。closed/chattingWithOther 的会话平台禁止发送，不授
+// 权（signalClosed 契约）。
+const sessionSignal=conversation=>{
+ if(efield(conversation,'closed')===true||efield(conversation,'chattingWithOther')===true)return false;
+ const unread=efield(conversation,'unreadCount');
+ if(typeof unread==='number'&&Number.isFinite(unread)&&unread>0)return true;
+ const cd=efield(conversation,'countdownTime');
+ return typeof cd==='number'&&Number.isFinite(cd)&&cd>0&&cd<Date.now();};
+// 信号授权候选的锚点升级：只接受可验证的买家消息形态（完整校验链在主
+// 循环兜底）；锚点不可用时维持原判定（收尾候选/跳过）。
+const buyerAnchor=(last,conv)=>{
+ const m=last&&last.buyerModel;
+ if(!object(m))return null;
+ const ext=field(m,'ext');
+ if(own(ext,'sender_role')!=='1'||field(m,'conversationId')!==conv||
+  field(m,'type')!==1000||!id(field(m,'serverId'))||field(m,'isFakeMessage')!==false)return null;
+ return m;};
 const refs=()=>{const ctx=path(window,['__monaGlobalStore','data','initContextData']),root=path(ctx,['Store','instance']),info=field(root,'conversationsInfo');
  return {root,info,im:field(ctx,'im'),conversations:nativeMap(field(info,'conversationMap')),groups:nativeMap(field(info,'messagesByConversationId'))};};
 const same=(a,b)=>['root','info','conversations','groups'].every(k=>a[k]===b[k]);
@@ -277,7 +299,11 @@ try{
     r:'walk',t:blFail.slice(0,8),h:''};
     if(!out.watchdog.some(w=>w.c===row.c))out.watchdog.push(row);}
    skip('latest_unverified','PENDING_LATEST_UNVERIFIED');continue;}
-  const message=last.model,server=field(message,'serverId'),client=field(message,'id'),conversationId=field(message,'conversationId'),
+  // 2026-11-26 会话级信号授权：信号成立且存在可验证买家锚点时，候选锚点
+  // 从尾消息（欢迎语/系统卡）升级为最后一条买家消息——交聚焦读取器理解
+  // 全部上下文并生成回复，而不是收尾语/跳过。
+  const anchorModel=sessionSignal(conversation)?buyerAnchor(last,conv):null;
+  const message=anchorModel||last.model,server=field(message,'serverId'),client=field(message,'id'),conversationId=field(message,'conversationId'),
    content=field(message,'content'),ext=field(message,'ext');
   // 2026-11-25 未读提醒消除（用户权威标准：提醒消失才算完成）：尾部已是
   // 商家侧消息（客服回复/平台自动回复/系统卡，role≠1）即已回复态，此时

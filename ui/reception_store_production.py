@@ -257,6 +257,17 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
     def submit_target(self, ticket):
         self._assert_ui()
         if type(ticket) is not StoreDispatchTicket or self.scheduler.owns_ticket(ticket) is not True:
+            # 2026-11-26 官方预警收尾诊断：此处静默 False 曾让候选以
+            # CONTROLLER_REJECTED 结束且无任何日志（真机 SKIPPED 无证据）。
+            try:
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[store_production] submit_target_stale is_ticket={} owns={}",
+                    type(ticket) is StoreDispatchTicket,
+                    self.scheduler.owns_ticket(ticket)
+                    if type(ticket) is StoreDispatchTicket else "-")
+            except Exception:
+                pass
             return False
         sid = ticket.request.event.scope.session_id
         if self._pilot_active(sid):
@@ -267,6 +278,14 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                     or not callable(getattr(self.core, "pilot_binding_valid", None))
                     or self.core.pilot_binding_valid(sid, event.scope.platform, event.scope.shop_id,
                                                      event.scope.operator_id) is not True):
+                try:
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "[store_production] submit_target_pilot_rejected sid={} verified={} kind={} contract={}",
+                        sid[:12], event.pending_reply_verified, ticket.baseline_kind,
+                        event_delivery_contract(event))
+                except Exception:
+                    pass
                 return False
         if not self.can_accept_target(sid) or not self._ticket_context(sid, ticket):
             try:

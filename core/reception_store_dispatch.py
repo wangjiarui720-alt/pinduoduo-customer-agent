@@ -694,7 +694,7 @@ class StoreDispatchScheduler:
                         and event.observed_at <= self._pending_retry_after[key]):
                     return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
             elif not pending or self._records[key][1] not in {"BASELINE", "PENDING_PROOF_EXPIRED",
-                    "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT"}:
+                    "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT", "SKIPPED"}:
                 # 2026-11-25 积压回补诊断：DUPLICATE 时记录的历史状态是
                 # 判定链的最后谜底（QUEUED 白名单外/EXPIRED 清除路径/pause
                 # CANCELLED 路径三者的区分证据）。
@@ -1083,6 +1083,19 @@ class StoreDispatchScheduler:
             return self._out(state)
         if accepted is not True:
             if accepted is False:
+                # 2026-11-26 官方预警收尾诊断：控制器静默拒绝（无
+                # submit_target_rejected 日志的 owns_ticket/pilot 分支）曾让
+                # 官方预警候选 SKIPPED 后无任何证据可查。带状态落盘。
+                try:
+                    from utils.logger_loguru import get_logger
+                    _sk = _shop_key(ticket.request.event.scope)
+                    get_logger(__name__).warning(
+                        "[dispatch] controller_rejected sid={} status={} phase={} epoch_match={} kind={}",
+                        _sk[:16] if _sk else "-",
+                        state.status, state.phase,
+                        state.epoch == ticket.request.scheduler_epoch, ticket.baseline_kind)
+                except Exception:
+                    pass
                 self._record(ticket.request.event, status="CANCELLED")
                 state.active, state.phase, state.adapter = None, "", None
                 return self._out(state, "SKIPPED", "CONTROLLER_REJECTED")

@@ -318,6 +318,33 @@ class ReceptionStoreDispatchTests(unittest.TestCase):
         self.assertEqual(StoreDispatchScheduler._key(self.scope, message, "card"),
                          ("douyin", "official-shop", "__card_tail__", "conversation-A"))
 
+    def test_skipped_unsent_official_pending_is_re_admitted_not_duplicate(self):
+        """官方预警收尾（2026-11-26 真机铁证）：候选在 HANDOFF 后被控制器以
+        complete("SKIPPED") 结算（「本轮未取得此消息的处理权，未发起发送」）
+        ——消息从未发送。平台预警仍在（未读/倒计时）时扫描器每轮重提交同
+        一锚点，必须重新准入而非被 MESSAGE_ALREADY_OBSERVED 永久拦截，否则
+        预警会话卡死到平台主动关闭（用户权威标准：会话级信号出现必须拉起
+        理解并回复）。与 CANCELLED/NOT_SENT 重接纳同类。"""
+        self.ready()
+        card = StorePendingCandidate(self.scope, 1, self.message("new-a"), self.now,
+            source="verified_official_pending_snapshot", account_verified=True,
+            message_identity_verified=True, association_verified=True, direction_verified=True,
+            generation_verified=True, latest_incoming_verified=True, pending_reply_verified=True,
+            observation_complete=True, kind="reply")
+        self.assertEqual(self.flow.observe_pending(card).status, "QUEUED")
+        request = self.flow.next_target(self.scope, 1)
+        self.assertIsNotNone(request)
+        ticket = self.flow.focus_complete(request, self.proof(request))
+        self.assertIsNotNone(ticket)
+        self.assertEqual(self.flow.handoff(ticket, self.adapter).status, "DELEGATED")
+        self.flow.complete(ticket, "SKIPPED")
+        key = self.flow._key(self.scope, self.message("new-a"))
+        self.assertEqual(self.flow._records[key][1], "SKIPPED")
+        # 更新的官方读取重提交同一锚点：重新准入。
+        self.assertEqual(self.flow.observe_pending(card).status, "QUEUED")
+        # 重新入队后的同 tick 重放仍去重（防重复发送契约保留）。
+        self.assertEqual(self.flow.observe_pending(card).status, "DUPLICATE")
+
     def test_card_candidate_not_duplicated_by_processed_buyer_message(self):
         """系统卡收尾候选复用「最后买家消息」作聚焦锚点，但去重键必须独立：
         买家消息已被普通回复处理（COMPLETED）后，同 message_id 的收尾候选
