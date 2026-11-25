@@ -1345,8 +1345,25 @@ class OwnedNativeStoreSource:
             data = self._parse(sid, raw, request.action, ctx)
             if (request.action == "start" and ctx.owned[7] == "douyin"
                     and "INGRESS_START_CALLBACK_UNVERIFIED" in data["diagnostics"]):
-                self._mark_receive_unverified(sid, ctx)
-                raise ValueError("native_source_start_callback_unverified")
+                # 2026-11-25 新店积压启动竞态（良性）：订阅安装窗口期页面推来
+                # 消息 → JS 吸收进 known 后主动 close(BLOCKED) 报废本次
+                # ingress——订阅已拆干净、消息留在平台未消费、下轮 start 从
+                # baseline 全量重建（known 去重不重不漏；即便漏掉推送，全店
+                # 扫描器也会兜底发现积压）。原实现在此打「接收结果未验证」
+                # 标 → 店铺级封锁 TTL 3→30 分钟退避 + fleet PAUSED——积压
+                # 消息多的新店每次安装窗口都撞消息回调，永不接管（真机实锤：
+                # shop-3 反复 PREPARING→STARTING→PAUSED，cause=
+                # RECEIVE_MARK_RECEIVED，5 分钟一轮死循环）。改走标准失败
+                # 重试（retire 由 REQUEST 编排层重新拉起，start_retries
+                # 预算内重开 ingress 即自愈），不打接收未验证标。
+                self._trace(sid, "START_CALLBACK_AMBIGUOUS", " benign_startup_race_no_mark")
+                # 不能复用 _request_current_after_drop：其对 ctx.attempted
+                # 打接收未验证标——本分支的核心语义恰是豁免打标。
+                if not (self._contexts.get(sid) is ctx and ctx.run is request.owner_run
+                        and sid not in self._pending):
+                    return
+                self._retire(sid, ctx, "REQUEST_FAILED")
+                return
             if (request.action == "poll" and ctx.owned[7] == "douyin"
                     and "INGRESS_JOIN_EXPIRED" in data["diagnostics"]):
                 # The renderer discarded a callback after association timed

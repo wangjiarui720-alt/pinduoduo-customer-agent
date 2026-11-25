@@ -71,11 +71,17 @@ class QtTests(unittest.TestCase):
    start_acknowledged=False,loaded_id_exclusion_verified=False,registration_cut=None,last_sequence=1,
    diagnostics=['INGRESS_START_CALLBACK_UNVERIFIED'],cleanup_reason='invalid_state')
  def test_no_baseline_and_unknown_survives_cleanup(self):
+  # 2026-11-25 良性启动竞态：安装窗口撞消息回调不再打「接收结果未验证」
+  # 标（原实现店铺级封锁 TTL 退避，积压多的新店永不接管）；retire 由
+  # REQUEST 编排层重新拉起，start 可立即重启并正常建基线。
   self.respond_ambiguous();self.assertEqual(self.f.baselines,[]);self.assertEqual(self.f.events,[])
-  self.assertTrue(self.f.source.metadata(self.f.sid)['receive_result_unverified']);self.f.respond('stop');self.assertTrue(self.f.source.metadata(self.f.sid)['receive_result_unverified'])
+  self.assertFalse(self.f.source._receive_result_unverified(self.f.sid))
+  # retire 已发生（fleet 状态机重新拉起，restart 链路由真机验证）。
+  self.assertEqual(self.f.source.states.get(self.f.sid,{}).get('reason'),'REQUEST_FAILED')
  def test_warning_reentrant_stop_does_not_arm(self):
   self.f.source.capability_changed.connect(lambda sid:self.f.source.stop(sid,self.f.token))
-  self.respond_ambiguous();self.assertTrue(self.f.source.metadata(self.f.sid)['receive_result_unverified']);self.assertEqual(self.f.events,[]);self.assertEqual(self.f.baselines,[])
+  self.respond_ambiguous();self.assertFalse(self.f.source._receive_result_unverified(self.f.sid));self.assertEqual(self.f.events,[]);self.assertEqual(self.f.baselines,[])
+  # retire 发 capability_changed，重入的 stop 钩子发出一次清理请求。
   self.assertEqual(sum(call[0]=='stop' for call in self.f.page.calls),1)
  def test_first_start_timeout_is_unknown_no_retry_and_late_result_cannot_arm(self):
   self.f.now+=self.f.source.timeout+1;self.f.source.tick()

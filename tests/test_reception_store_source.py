@@ -666,6 +666,60 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         self.assertEqual(sum(c[0] == "start" for c in self.page.calls), 1)
 
 
+
+    def test_start_callback_ambiguity_retries_without_receive_mark(self):
+        """2026-11-25 新店积压启动竞态（良性）：start 返回 INGRESS_START_
+        CALLBACK_UNVERIFIED（订阅安装窗口期撞消息回调，JS 主动 close BLOCKED）
+        → 不打「接收结果未验证」标（原实现打标后店铺级封锁 TTL 3→30 分钟
+        退避，积压消息多的新店每次安装窗口都撞、永不接管），走标准失败
+        重试：retire 由 REQUEST 编排层重新拉起，随后 start 可立即成功。"""
+        self.preflight()
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start", status="BLOCKED", active=False,
+                     diagnostics=["INGRESS_START_CALLBACK_UNVERIFIED"],
+                     cleanup_reason="invalid_state")
+        self.assertEqual(self.baselines, [])
+        self.assertFalse(self.source._receive_result_unverified(self.sid))
+        # retire 已发生（REQUEST 编排层/fleet 状态机据此重新 preflight→start
+        # 拉起——restart 链路由真机 fleet 验证，测试只锁「不打标」语义）。
+        self.assertEqual(self.source.states.get(self.sid, {}).get("reason"), "REQUEST_FAILED")
+
+    def test_cleanup_can_recover_without_clearing_receive_unknown(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.assertEqual(len(self.baselines), 1)
+        # Transient page fault: the identity epoch advances -> owned mismatch
+        # -> retire; the page then does not answer the stop (cleanup unconfirmed).
+        self.host._identity_epochs[self.sid] = 2
+        self.source.tick()
+        self.respond("stop", cleanup_verified=False)
+        self.assertIn(self.sid, self.source._blocked)
+        self.assertEqual(self.source.states[self.sid]["phase"], "STOPPED")
+        self.assertEqual(self.source.states[self.sid]["reason"], "CLEANUP_UNCONFIRMED")
+        self.assertIsNone(self.source.capability(self.sid))
+        # A successful cleanup can unblock the page, but cannot prove that
+        # messages were not lost while the old page scope changed.
+        self.now += 10.0
+        self.source.tick()
+        self.respond("stop")
+        self.now += 10.0
+        self.source.tick()
+        self.assertNotIn(self.sid, self.source._blocked)
+        # A fresh context was rebuilt in the same tick (old run cleared);
+        # preflight re-arms it to READY and restores the capability.
+        ctx = self.source._contexts.get(self.sid)
+        self.assertIsNotNone(ctx)
+        self.assertIsNone(ctx.run)
+        self.respond("preflight")
+        self.assertIsNone(self.source.capability(self.sid))
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        self.assertEqual(self.source.metadata(self.sid)["reason"], "RECEIVE_RESULT_UNVERIFIED")
+        self.assertFalse(self.source.start(self.sid, object()))
 class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
     """Pinduoduo embedded-page delivery: same lifecycle, PDD contract/source."""
 
@@ -871,43 +925,6 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         # _parse internally and retires the context (no exception escapes).
         self.respond("preflight", source="native_sdk_new_delivery")
         self.assertIsNone(self.source.capability(self.sid))
-
-    def test_cleanup_can_recover_without_clearing_receive_unknown(self):
-        self.source.start_preflight()
-        self.source.tick()
-        self.respond("preflight")
-        self.controller._epochs[self.sid] = 1
-        self.assertTrue(self.source.start(self.sid, self.token))
-        self.respond("start")
-        self.assertEqual(len(self.baselines), 1)
-        # Transient page fault: the identity epoch advances -> owned mismatch
-        # -> retire; the page then does not answer the stop (cleanup unconfirmed).
-        self.host._identity_epochs[self.sid] = 2
-        self.source.tick()
-        self.respond("stop", cleanup_verified=False)
-        self.assertIn(self.sid, self.source._blocked)
-        self.assertEqual(self.source.states[self.sid]["phase"], "STOPPED")
-        self.assertEqual(self.source.states[self.sid]["reason"], "CLEANUP_UNCONFIRMED")
-        self.assertIsNone(self.source.capability(self.sid))
-        # A successful cleanup can unblock the page, but cannot prove that
-        # messages were not lost while the old page scope changed.
-        self.now += 10.0
-        self.source.tick()
-        self.respond("stop")
-        self.now += 10.0
-        self.source.tick()
-        self.assertNotIn(self.sid, self.source._blocked)
-        # A fresh context was rebuilt in the same tick (old run cleared);
-        # preflight re-arms it to READY and restores the capability.
-        ctx = self.source._contexts.get(self.sid)
-        self.assertIsNotNone(ctx)
-        self.assertIsNone(ctx.run)
-        self.respond("preflight")
-        self.assertIsNone(self.source.capability(self.sid))
-        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
-        self.assertEqual(self.source.metadata(self.sid)["reason"], "RECEIVE_RESULT_UNVERIFIED")
-        self.assertFalse(self.source.start(self.sid, object()))
-
 
 if __name__ == "__main__":
     unittest.main()
