@@ -88,13 +88,22 @@ function (cfg, mode, payload, candidate, readSnapshot) {
             !Array.isArray(baseline.model_message_ids)||!baseline.model_message_ids.length||baseline.model_message_ids.length>1000||
             !baseline.model_message_ids.every(validId)||new Set(baseline.model_message_ids).size!==baseline.model_message_ids.length||
             baseline.model_count!==baseline.model_message_ids.length||baseline.tail_server_id!==baseline.model_message_ids.at(-1)||
-            !latest||!inbound||(!nativeTail&&latest.message_id!==baseline.tail_server_id)||inbound.message_id!==latest.message_id||
-            inbound.direction!=="inbound"||latest.direction!=="inbound"||!inputKindOK||
+            !latest||!inbound||(!nativeTail&&latest.message_id!==baseline.tail_server_id))return false;
+        // 官方预警权威收尾（reader 的 official_pending_reply 形态标记）：尾部
+        // 是商家/平台侧消息、最后买家消息带文本。仅放宽「买家消息在尾部 +
+        // text/image 形态 + 与尾同文」的形状校验；live 与 expected 的 baseline
+        // 仍由 same() 全量钉死，普通回复（买家尾）走原有严格路径。
+        const signoff=snapshot.official_pending_reply===true;
+        if((!signoff&&inbound.message_id!==latest.message_id)||
+            inbound.direction!=="inbound"||
+            (!signoff&&latest.direction!=="inbound")||
+            (!inputKindOK&&!(signoff&&typeof latest.text==="string"&&latest.text.length<=20000))||
             inbound.conversation_id!==snapshot.identity.conversation_id||latest.conversation_id!==snapshot.identity.conversation_id||
             inbound.id_kind!=="platform"||latest.id_kind!=="platform"||typeof inbound.text!=="string"||!inbound.text.trim()||
-            inbound.text.length>20000||latest.text!==inbound.text||baseline.latest_message_id!==latest.message_id||
+            inbound.text.length>20000||
+            (!signoff&&latest.text!==inbound.text)||baseline.latest_message_id!==latest.message_id||
             baseline.latest_inbound_id!==inbound.message_id||baseline.latest_inbound_text!==inbound.text||
-            baseline.latest_inbound_kind!==latest.kind)return false;
+            (!signoff&&baseline.latest_inbound_kind!==latest.kind))return false;
         return true;
     };
     const same=(current,expected)=>complete(current)&&complete(expected)&&

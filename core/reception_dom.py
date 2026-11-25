@@ -564,7 +564,18 @@ def normalize_snapshot(raw: Any, platform: str) -> dict:
     # 收尾放行与「回复买家消息」不同：尾部是平台系统卡时，JS 层 replyable 与
     # inbound==latest 天然为 False，故收尾只用「会话打开 + 可发送 + 尾部确为
     # 系统卡 + 有买家消息」判定，不污染普通回复（伪造/变体卡仍是 blocked）。
-    if data.get("card_reply") is True:
+    # pending_reply_signoff 是「官方预警权威收尾」的显式授权标记（由 store
+    # 控制器按 pending ticket 注入）。官方预警候选的消息尾通常是商家配置的
+    # 平台自动回复/机器人代答（不构成人工回复，平台仍要求回复），且最后
+    # 买家消息可能是 [图片] 占位等 unverified 形态。收尾判定只要求「会话
+    # 打开 + 可发送 + at_latest + 最后买家消息有文本」；live 与 expected 的
+    # 页面一致性由 SDK 脚本 same() baseline 钉死，普通回复不受影响。
+    if data.get("pending_reply_signoff") is True:
+        data["replyable"] = bool(not data["diagnostics"]
+            and data.get("at_latest") is True and data.get("composer_empty") is True
+            and data.get("send_enabled") is True and latest is not None and inbound is not None
+            and _text(inbound.get("text"), 20000))
+    elif data.get("card_reply") is True:
         data["replyable"] = bool(not data["diagnostics"]
             and data.get("composer_empty") is True and data.get("send_enabled") is True
             and latest is not None and latest.get("direction") == "system"

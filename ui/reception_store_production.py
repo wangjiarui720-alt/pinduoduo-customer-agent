@@ -326,11 +326,16 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         kind = ticket.request.event.kind
         if kind not in {"", "card"}:
             raise ValueError("store_target_kind_unverified")
-        if kind == "card":
+        if kind == "card" or pending:
             # 注入收尾标记：normalize_snapshot 检测到 card_reply 才对系统卡尾放行
-            # （replyable 单独重算）。data 会随发送链路再次 normalize，标记透传。
+            # （replyable 单独重算）；pending_reply_signoff 则是官方预警权威收尾
+            # 的授权（尾可为商家/平台侧消息、买家消息可为 unverified 形态）。
+            # data 会随发送链路再次 normalize，标记透传。
             data = dict(data)
-            data["card_reply"] = True
+            if kind == "card":
+                data["card_reply"] = True
+            if pending:
+                data["pending_reply_signoff"] = True
         return data, replace(snapshot, route_mode="target", target_proof=True,
                              baseline_message_ids=ticket.baseline_message_ids,
                              pending_reply_authorized=pending, kind=kind)

@@ -107,6 +107,16 @@ class TargetReaderTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertFalse(normalize_snapshot(self.read(mode)['before'], 'douyin')['replyable'])
 
+    def test_official_warning_signoff_releases_robot_tail_for_sdk_send(self):
+        """官方预警（pending）权威收尾：尾部是平台机器人代答、买家消息带文本时，
+        只有 Python 侧注入 pending_reply_signoff 才放行 SDK 发送；普通观察
+        （无授权标记）保持拦截。"""
+        raw = self.read('robotTail')['before']
+        self.assertFalse(normalize_snapshot(raw, 'douyin')['replyable'])
+        signed = dict(raw, pending_reply_signoff=True)
+        self.assertTrue(normalize_snapshot(signed, 'douyin')['replyable'])
+        self.assertNotIn('EXPECTED_SNAPSHOT_OR_TEXT_INVALID', build_sdk_send_script('douyin', signed, '您好', PROFILE))
+
     def test_opaque_official_history_is_kept_for_dedupe_but_not_used_as_prompt(self):
         raw = self.read('opaqueHistory')['before']
         self.assertTrue(normalize_snapshot(raw, 'douyin')['replyable'])

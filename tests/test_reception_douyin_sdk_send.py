@@ -37,6 +37,27 @@ def synthetic_snapshot():
                 "latest_inbound_text": message["text"], "latest_inbound_kind": "text"}}
 
 
+def signoff_snapshot():
+    """官方预警收尾形态：买家文本消息之后是商家/平台侧尾消息（机器人代答）。"""
+    snap = synthetic_snapshot()
+    buyer = snap["messages"][0]
+    robot = dict(buyer, message_id="server-fixture-robot", direction="system",
+                 kind="unverified", text="")
+    snap["official_pending_reply"] = True
+    snap["pending_reply_signoff"] = True
+    snap["messages"] = [buyer, robot]
+    snap["latest_message"] = robot
+    baseline = snap["baseline"]
+    baseline["message_ids"] = [buyer["message_id"], robot["message_id"]]
+    baseline["model_message_ids"] = list(baseline["message_ids"])
+    baseline["model_count"] = 2
+    baseline["tail_server_id"] = robot["message_id"]
+    baseline["business_tail_server_id"] = robot["message_id"]
+    baseline["ignored_notification_tail_ids"] = []
+    baseline["latest_message_id"] = robot["message_id"]
+    return snap
+
+
 HARNESS = r"""
 const fs=require('fs'),p=JSON.parse(fs.readFileSync(0,'utf8'));
 const clone=x=>JSON.parse(JSON.stringify(x));let now=100000,checks=0,sends=0,getters=0,reads=0;
@@ -195,6 +216,36 @@ class DouyinSdkSendTests(unittest.TestCase):
                     self.assertEqual(output["second"]["sdk_outcome"], expected)
                     self.assertEqual(output["second"]["diagnostics"], ["SDK_SEND_NONCE_ALREADY_CONSUMED"])
                 self.assertEqual(output["sends"], 1)
+
+    def test_official_warning_signoff_sends_with_merchant_tail(self):
+        """官方预警收尾：尾是商家/平台侧消息、买家消息带文本时 SDK 发送放行；
+        页面一致性仍由 same() baseline 全量钉死。"""
+        process = subprocess.run([shutil.which("node"), "-e", HARNESS],
+            input=json.dumps({"source": SOURCE.read_text(encoding="utf-8"), "case": "global",
+                "profile": PROFILE, "expected": signoff_snapshot()}),
+            text=True, encoding="utf-8", capture_output=True, check=True, timeout=10)
+        output = json.loads(process.stdout)
+        self.assertEqual(output["first"]["status"], "SENT_UNVERIFIED", output)
+        self.assertTrue(output["first"]["submitted"])
+        self.assertEqual(output["sends"], 1)
+        self.assertEqual(output["calls"][0]["conversation"], "conversation-fixture")
+
+    def test_official_warning_signoff_blocks_when_page_grows_after_expected(self):
+        """expected 观察后页面又来了新消息（尾不再是收尾形态）→ 必须拒绝。"""
+        snapshot = signoff_snapshot()
+        snapshot["baseline"]["model_message_ids"] = snapshot["baseline"]["model_message_ids"] + ["server-fixture-new"]
+        snapshot["baseline"]["model_count"] = 3
+        snapshot["baseline"]["tail_server_id"] = "server-fixture-new"
+        process = subprocess.run([shutil.which("node"), "-e", HARNESS],
+            input=json.dumps({"source": SOURCE.read_text(encoding="utf-8"), "case": "global",
+                "profile": PROFILE, "expected": signoff_snapshot(), "mutations":
+                [{"path": "baseline.model_message_ids", "value": snapshot["baseline"]["model_message_ids"]},
+                 {"path": "baseline.model_count", "value": 3},
+                 {"path": "baseline.tail_server_id", "value": "server-fixture-new"}]}),
+            text=True, encoding="utf-8", capture_output=True, check=True, timeout=10)
+        output = json.loads(process.stdout)
+        self.assertEqual(output["first"]["status"], "BLOCKED", output)
+        self.assertEqual(output["sends"], 0)
 
     def test_native_target_notification_suffix_requires_exact_target_reader_proof(self):
         expected = synthetic_snapshot()

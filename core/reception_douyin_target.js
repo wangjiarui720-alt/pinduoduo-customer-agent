@@ -6,6 +6,7 @@
         identity:{},identity_sources:{},account_identity_verified:false,account_diagnostics:[],account_state:{},
         diagnostics:[],eligibility_diagnostics:[],messages:[],latest_message:null,latest_inbound:null,baseline:{},
         at_latest:false,render_pending:false,composer_empty:false,attachments_present:true,send_enabled:false,replyable:false,
+        official_pending_reply:false,
         observation_source:'native_sdk_target',position_proof:{kind:'native_ordered_conversation_tail'}};
     let ops=0; const checks=[],bad=code=>{throw code;};
     const object=o=>o!==null&&(typeof o==='object'||typeof o==='function');
@@ -207,8 +208,16 @@
         if(!route()||String(performance.timeOrigin)!==epoch||again.account_identity_verified!==true||
             again.identity.shop_id!==t.shop_id||again.identity.operator_id!==t.operator_id||notificationChecks.some(c=>!c())||checks.some(c=>!c())||
             messages.size!==size)bad('SDK_TARGET_CHANGED_DURING_READ');
+        // 官方预警权威收尾形态：尾部是商家/平台侧消息（欢迎语、机器人代答、
+        // 未识别系统文案），不构成人工回复，平台仍要求回复。此时只声明「尾部
+        // 覆盖了一条有文本的买家消息」这一能力；真正的发送授权由 Python 侧
+        // pending ticket（pending_reply_signoff）注入，JS send 侧再以 same()
+        // 把 live 与 expected 钉死，普通回复路径不受影响。
+        out.official_pending_reply=out.latest_message!==out.latest_inbound&&!!out.latest_inbound&&
+            typeof out.latest_inbound.text==='string'&&!!out.latest_inbound.text.trim();
         out.replyable=out.send_enabled&&out.composer_empty&&!out.attachments_present&&
-            out.latest_message===out.latest_inbound&&['text','image'].includes(out.latest_message.kind);
+            (out.latest_message===out.latest_inbound&&['text','image'].includes(out.latest_message.kind)||
+             out.official_pending_reply);
         return out;
     } catch(e) {
         out.diagnostics.push(typeof e==='string'?e:'SDK_TARGET_SCHEMA_CHANGED');
