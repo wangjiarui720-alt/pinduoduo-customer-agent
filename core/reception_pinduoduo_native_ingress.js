@@ -47,6 +47,10 @@
     // 话未回复（官方仲裁）；超过 PANEL_REEMIT_MS 允许重新投递。Python 层
     // durable 账本对已 SENT 消息永久去重兜底，不会重复发送。
     const PANEL_REEMIT_MS=120000;
+    // 官方 history 复核走 /plateau/chat/list（比 unreply 面板快，但真机
+    // 06:4x 仍有 resp-catch AbortError：1.5s 对 panel 路径偏短）。panel
+    // 单独放宽到 4s；实时送达路径的 HISTORY_TIMEOUT_MS 保持不变。
+    const PANEL_HISTORY_TIMEOUT_MS=4000;
     // 官方待回复面板接口（unreply_conversations）比单会话 list 慢得多，需
     // 独立更长超时；用 1.5s 的 HISTORY_TIMEOUT_MS 会导致接口刚发起就被
     // abort（实测 03:09 店铺恢复后 candidates 恒 0、diag 全是 AbortError）。
@@ -181,7 +185,18 @@
     const riskHint=row=>row&&row.type===31&&row.template_name==='risk_control_hint'&&
         row.no_unreply_hint===1&&(row.is_aut===0||row.is_aut===undefined)&&
         row.from?.role==='mall_cs'&&row.to?.role==='user';
-    const hintRow=row=>sourceHint(row)||riskHint(row);
+    // 2026-11-26 真机铁证（小麻麻服饰店「已等待31分钟」）：官方 history
+    // 在买家文本（msg_id 1795644927137）之后压着 type=31 的商家机器人系统
+    // 提示卡 merchant_robot_system_hint_action_button_behind（no_unreply_hint
+    // =1、is_aut=0、from user→mall_cs、带 context）。它不是买家新消息、更
+    // 不是商家人工回复，但此前不在白名单→historyTailMatches 把它当更新的
+    // 业务记录→verified=false→官方面板候选永不投递，平台超时预警一直挂着。
+    // 与抖音「平台系统卡不封尾」同构：平台提示出现必须拉起会话回复。
+    const robotHint=row=>row&&row.type===31&&
+        row.template_name==='merchant_robot_system_hint_action_button_behind'&&
+        row.no_unreply_hint===1&&(row.is_aut===0||row.is_aut===undefined)&&
+        row.from?.role==='user'&&row.to?.role==='mall_cs';
+    const hintRow=row=>sourceHint(row)||riskHint(row)||robotHint(row);
     const businessTail=(record,buyer)=>{
         const last=record&&record.lastMessage;
         // A trailing informational card (type=41 user_source OR type=31
@@ -370,7 +385,7 @@
         held={mid:ref.mid,content:ref.content,busy:true,verified:false,checkedAt:0,nextAt:now+HISTORY_RETRY_MS};
         st.panelHistories.set(ref.buyer,held);st.historyReads+=1;st.historyControllers.add(controller);
         dlog('panel-fetch-start');
-        const timer=w.setTimeout(()=>controller.abort(),HISTORY_TIMEOUT_MS);
+        const timer=w.setTimeout(()=>controller.abort(),PANEL_HISTORY_TIMEOUT_MS);
         try{
             w.fetch('/plateau/chat/list',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',signal:controller.signal,
                 headers:{'Content-Type':'application/json'},body:JSON.stringify({client:'WEB',data:{cmd:'list',request_id:requestId,
@@ -379,7 +394,7 @@
                 if(response.status!==200||controller.signal.aborted||!current()){dlog('panel-resp-currentfail');return;}
                 const raw=await response.json(),finished=Date.now();
                 if(controller.signal.aborted||!current()||st.panelHistories.get(ref.buyer)!==held||
-                    !Number.isSafeInteger(finished)||finished<now||finished-now>HISTORY_TIMEOUT_MS){dlog('panel-resp-currentfail2');return;}
+                    !Number.isSafeInteger(finished)||finished<now||finished-now>PANEL_HISTORY_TIMEOUT_MS){dlog('panel-resp-currentfail2');return;}
                 held.verified=historyTailMatches(raw,requestId,ref.buyer,ref.mid,ref.content);
                 held.checkedAt=finished;held.nextAt=finished+(held.verified?HISTORY_FRESH_MS:HISTORY_RETRY_MS);
                 dlog('panel-resp-verified='+held.verified);

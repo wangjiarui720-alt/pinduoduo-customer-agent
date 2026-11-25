@@ -561,6 +561,18 @@ class PinduoduoIngressContractTest(unittest.TestCase):
                 "from": {"role": "mall_cs", "uid": "348438542", "mall_id": "348438542", "csid": "other-operator"},
                 "to": {"role": "user", "uid": "buyer1"}}
 
+    def _robot_system_hint(self, **changes):
+        """真机同构：买家文本之后压着的商家机器人系统提示卡（type=31，
+        merchant_robot_system_hint_action_button_behind）。"""
+        row = {"msg_id": "90071992547409933", "type": 31,
+               "template_name": "merchant_robot_system_hint_action_button_behind",
+               "no_unreply_hint": 1, "is_aut": 0, "content": "[系统提示]",
+               "context": {"action": "behind"},
+               "from": {"role": "user", "uid": "9268985832"},
+               "to": {"role": "mall_cs", "uid": "348438542", "mall_id": "348438542"}}
+        row.update(changes)
+        return row
+
     def _panel_scenario(self, steps):
         """官方待回复面板（unreply_conversations）驱动场景：面板行 =
         平台官方「未回复」会话级信号（last_unreply_time>0），与抖音
@@ -600,6 +612,58 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         self.assertGreater(emitted[1]["seq"], emitted[0]["seq"])
         for result in results:
             self._assert_contract(result["out"])
+
+    def test_panel_buyer_text_behind_merchant_robot_hint_is_admitted(self):
+        """真机铁证（2026-11-26 小麻麻服饰店「已等待31分钟」）：官方 history
+        在买家文本之后压着平台机器人系统提示卡（type=31 merchant_robot_
+        system_hint_action_button_behind）与 user_source 来源卡。它们不是买
+        家新消息、不是商家人工回复，不得阻塞官方 history 复核；否则面板候
+        选 verified=false 永不投递、预警会话卡死。平台提示出现必须拉起回复。"""
+        steps = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+                 {"action": "poll"}, {"action": "poll"}]
+        scenario = self._panel_scenario(steps)
+        buyer = "9268985832"
+        shop = "348438542"
+        scenario["history"] = {"rows": [
+            self._robot_system_hint(),
+            {"msg_id": "90071992547409932", "type": 41, "template_name": "user_source",
+             "no_unreply_hint": 1, "is_aut": 0, "content": "[来源]",
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}},
+            {"msg_id": "90071992547409931", "type": 0, "content": "PRIVATE_BODY",
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}}]}
+        results = self._run(scenario)
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 1)
+        for result in results:
+            self._assert_contract(result["out"])
+
+    def test_merchant_robot_hint_variants_still_block(self):
+        """白名单必须严格：未知卡/可回复卡/伪造字段仍阻塞，避免把真实
+        买家新消息或人工回复误当平台提示放行。"""
+        variants = (
+            {"template_name": "unknown_system_hint"},
+            {"no_unreply_hint": 0},
+            {"is_aut": 1},
+            {"type": 32},
+            {"from": {"role": "mall_cs", "uid": "348438542", "mall_id": "348438542"}},
+        )
+        for changes in variants:
+            with self.subTest(changes=changes):
+                steps = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+                         {"action": "poll"}, {"action": "poll"}]
+                scenario = self._panel_scenario(steps)
+                buyer = "9268985832"
+                shop = "348438542"
+                scenario["history"] = {"rows": [
+                    self._robot_system_hint(**changes),
+                    {"msg_id": "90071992547409931", "type": 0, "content": "PRIVATE_BODY",
+                     "from": {"role": "user", "uid": buyer},
+                     "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}}]}
+                results = self._run(scenario)
+                self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+                for result in results:
+                    self._assert_contract(result["out"])
 
     def test_panel_event_stays_deduplicated_inside_window(self):
         """窗口期内（PANEL_REEMIT_MS=120s）面板行仍在也不重投：Python 层
