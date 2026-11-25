@@ -6,7 +6,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import AsyncMock
-from core.reception_auto_reply import ReceptionAutoReply, ReceptionSnapshot, _Ledger, _message_key
+from core.reception_auto_reply import ReceptionAutoReply, ReceptionSnapshot, _Ledger, _message_key, _store_key
 
 
 class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
@@ -103,6 +103,63 @@ class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
         snapshot = self.snapshot(pending_reply_authorized=True, is_unreplied=False)
         job = self.core.observe(snapshot)
         self.assertIsNotNone(job)
+
+    def test_pending_ticket_revives_sent_message_while_platform_reminder_persists(self):
+        """2026-11-25 提醒驱动闭环（用户权威标准）：发送成功（SENT）不终结
+        闭环——平台待回复提醒仍在（pending ticket 三重实时证据：尾部仍是
+        买家消息=回复未生效）时凭回访预算复活重新理解生成；预算原子递增，
+        上限耗尽后保持封闭（转 watchdog 观察路径）。"""
+        self.establish()
+        pending = self.snapshot(pending_reply_authorized=True)
+        key = _message_key(pending)
+        with self.core._ledger._connect() as connection:
+            # establish 已写入 BASELINE 行；这里把同一行推到 SENT 态模拟
+            # 「发送已成功结算」，再用回访预算驱动复活判定。
+            connection.execute("UPDATE reception_messages SET status='SENT', updated_at=0.0 WHERE message_key=?", (key,))
+            connection.execute("INSERT OR IGNORE INTO reception_reminder_recheck_v1 VALUES (?, 0, 0.0)", (key,))
+        self.assertIsNotNone(self.core.observe(pending))
+        self.assertEqual(self.core.status_for(pending), "GENERATING")
+        with self.core._ledger._connect() as connection:
+            row = connection.execute("SELECT attempts FROM reception_reminder_recheck_v1 WHERE message_key=?", (key,)).fetchone()
+        self.assertEqual(row[0], 1)
+
+    def test_sent_message_without_reminder_budget_stays_closed(self):
+        """无回访预算行的 SENT（历史版本/非结算路径写入）保持永久封闭。"""
+        self.establish()
+        pending = self.snapshot(pending_reply_authorized=True)
+        with self.core._ledger._connect() as connection:
+            connection.execute("UPDATE reception_messages SET status='SENT', updated_at=0.0 WHERE message_key=?", (_message_key(pending),))
+        self.assertIsNone(self.core.observe(pending))
+        self.assertEqual(self.core.status_for(pending), "SENT")
+
+    def test_reminder_recheck_budget_is_bounded(self):
+        """预算耗尽（attempts>=上限）后 SENT 不再复活——防平台异常刷屏。"""
+        self.establish()
+        pending = self.snapshot(pending_reply_authorized=True)
+        key = _message_key(pending)
+        with self.core._ledger._connect() as connection:
+            connection.execute("UPDATE reception_messages SET status='SENT', updated_at=0.0 WHERE message_key=?", (key,))
+            connection.execute("INSERT INTO reception_reminder_recheck_v1 VALUES (?, 3, 0.0)", (key,))
+        self.assertIsNone(self.core.observe(pending))
+        with self.core._ledger._connect() as connection:
+            row = connection.execute("SELECT attempts FROM reception_reminder_recheck_v1 WHERE message_key=?", (key,)).fetchone()
+        self.assertEqual(row[0], 3)
+
+    def test_completed_send_registers_reminder_budget(self):
+        """真实结算路径：complete_owned_store(..., \"SENT\") 登记回访预算
+        （attempts=0），供提醒驱动闭环的下一轮复活判定。"""
+        self.establish()
+        key = _message_key(self.snapshot(pending_reply_authorized=True))
+        with self.core._ledger._connect() as connection:
+            connection.execute("UPDATE reception_messages SET status='SENT_UNVERIFIED', updated_at=0.0 WHERE message_key=?", (key,))
+            connection.execute("INSERT INTO reception_store_unverified_v1 VALUES (?, ?, 'owner-a', 'res-a')",
+                               (_store_key("douyin", "shop-a"), key))
+            connection.execute("INSERT INTO reception_message_owners_v1 VALUES (?, 'owner-a')", (key,))
+        self.assertTrue(self.core._ledger.complete_owned_store(key, "owner-a", "res-a", "douyin", "shop-a", "SENT"))
+        with self.core._ledger._connect() as connection:
+            row = connection.execute("SELECT attempts FROM reception_reminder_recheck_v1 WHERE message_key=?", (key,)).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], 0)
 
     def test_two_independent_ledger_instances_cannot_both_promote_same_baseline(self):
         first, second = _Ledger(self.path), _Ledger(self.path)

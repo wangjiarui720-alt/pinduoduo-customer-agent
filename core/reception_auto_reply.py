@@ -52,6 +52,12 @@ _NO_FALLBACK_REASONS = {"human_handoff", "auto_reply_disabled", "ai_disabled", "
 # 拒绝（claim Owned 原始规格）。
 _PENDING_CANCELLED_MAX_AGE_SECONDS = 86400
 
+# 2026-11-25 提醒驱动闭环：同一买家消息在「发送成功后平台提醒仍在」场景下
+# 的回访重发上限。每次重发都要求 pending ticket 的实时三重证据（尾部仍是
+# 买家消息=回复未生效），重新理解生成而非机械重发；耗尽后停止自动重发，
+# 由扫描 watchdog 观察路径接管（转人工可见）。
+_REMINDER_RECHECK_MAX = max(0, int(os.environ.get("VUTIDE_REMINDER_RECHECK_MAX", "3") or 3))
+
 
 @dataclass(frozen=True)
 class ReceptionSnapshot:
@@ -267,6 +273,14 @@ class _Ledger:
             # optional shop timeout fallback was already spent on it. No text,
             # identity or reply is stored; the key is the existing digest.
             connection.execute("CREATE TABLE IF NOT EXISTS reception_reply_timing_v1 (message_key TEXT PRIMARY KEY, first_seen_at REAL NOT NULL, fallback_done INTEGER NOT NULL DEFAULT 0)")
+            # 2026-11-25 提醒驱动闭环（用户权威标准）：发送成功≠完成——平台
+            # 待回复提醒（页内信号=扫描器「最后业务消息是买家」候选仍在）消失
+            # 才算完成。本表登记每次成功发送的回访预算：pending ticket 三重
+            # 实时证据（官方待回复授权+新鲜聚焦+扫描器尾买家判定）证明回复
+            # 未生效时，允许有界复活重发（重新理解生成，非机械重发）。持久化
+            # 防重启绕过上限；上限由 _REMINDER_RECHECK_MAX 控制，耗尽后转人工
+            # 观察路径。
+            connection.execute("CREATE TABLE IF NOT EXISTS reception_reminder_recheck_v1 (message_key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, updated_at REAL NOT NULL)")
 
     @contextmanager
     def _connect(self):
@@ -394,11 +408,34 @@ class _Ledger:
                                    and time.time() - row[1] <= _PENDING_CANCELLED_MAX_AGE_SECONDS)
                 if cancelled_target or fresh_cancelled:
                     allowed.add('CANCELLED')
+                # 2026-11-25 提醒驱动回访重发（用户权威标准）：平台待回复提醒
+                # 消失才算完成——发送成功（SENT）不终结闭环。成功发送登记回访
+                # 预算（reception_reminder_recheck_v1）后，若 pending ticket 的
+                # 三重实时证据仍在（官方待回复授权+新鲜聚焦+扫描器「最后业务
+                # 消息是买家」= 我们的回复不在页面会话中，即回复未生效），允许
+                # 有界复活重新理解生成（非机械重发）；attempts 上限防平台异常
+                # 刷屏，耗尽后由 watchdog 观察路径接管。非 pending 路径与无
+                # 预算行保持 SENT 永久封闭。
+                reminder_recheck = False
+                if pending and row[0] == 'SENT':
+                    recheck = connection.execute("SELECT attempts FROM reception_reminder_recheck_v1 WHERE message_key=?", (key,)).fetchone()
+                    if (recheck is not None and isinstance(recheck[0], int)
+                            and 0 <= recheck[0] < _REMINDER_RECHECK_MAX):
+                        reminder_recheck = True
+                if reminder_recheck:
+                    allowed.add('SENT')
                 if row[0] not in allowed:
                     return False
-                if row[0] != 'BASELINE' and not fresh_cancelled \
+                if row[0] != 'BASELINE' and not fresh_cancelled and not reminder_recheck \
                         and retry is None and not has_origin:
                     return False
+                if reminder_recheck:
+                    # 预算原子递增（WHERE attempts<max 防并发绕过上限）；若
+                    # 随后消息状态更新失败，白耗一次预算但不会打开重发漏洞。
+                    bumped = connection.execute("UPDATE reception_reminder_recheck_v1 SET attempts=attempts+1, updated_at=? WHERE message_key=? AND attempts<?",
+                                                (time.time(), key, _REMINDER_RECHECK_MAX))
+                    if bumped.rowcount != 1:
+                        return False
                 changed = connection.execute("UPDATE reception_messages SET status='GENERATING', updated_at=? WHERE message_key=? AND status=?", (time.time(), key, row[0]))
                 if changed.rowcount != 1:
                     return False
@@ -602,6 +639,12 @@ class _Ledger:
                     raise sqlite3.IntegrityError("store_guard_settlement_failed")
                 if status == "CANCELLED":
                     self._write_unsent_origin(connection, key, status, "OWNED_NOT_SENT")
+                if status == "SENT":
+                    # 2026-11-25 提醒驱动闭环：成功发送登记回访预算（attempts=0）。
+                    # 平台待回复提醒仍在（下一轮扫描候选重现=尾部仍是买家消息=
+                    # 回复未生效）时，pending ticket 可凭预算复活重发，上限
+                    # _REMINDER_RECHECK_MAX；提醒消失（候选不再出现）即自然完成。
+                    connection.execute("INSERT OR IGNORE INTO reception_reminder_recheck_v1 VALUES (?, 0, ?)", (key, time.time()))
                 connection.execute("DELETE FROM reception_message_owners_v1 WHERE message_key=? AND owner=?", (key, owner))
             return True
 
