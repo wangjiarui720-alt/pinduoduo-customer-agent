@@ -110,10 +110,19 @@ let clock=1700000000000;
 Date.now=()=>clock;
 const historyRequests = [];
 let history = scenario.history || {};
+let panel = scenario.panel || {};
 const heldReads = [];
 const settle = async () => { for(let i=0;i<12;i++)await Promise.resolve(); };
 windowMock.fetch = (url, options) => {
-  const body=JSON.parse(options.body),buyer=body.data.list.with.id;
+  const body=JSON.parse(options.body);
+  if(url==='/plateau/chat/unreply_conversations'){
+    const rows=(panel&&Array.isArray(panel.rows))?panel.rows:[];
+    const raw={success:panel.success!==undefined?panel.success:true,
+      error_code:panel.errorCode===undefined?1000000:panel.errorCode,
+      result:{conversations:rows}};
+    return Promise.resolve({status:200,json:async()=>raw});
+  }
+  const buyer=body.data.list.with.id;
   if(url!=='/plateau/chat/list')throw new Error('unexpected endpoint');
   historyRequests.push({url,method:options.method,credentials:options.credentials,redirect:options.redirect,
     cache:options.cache,body,aborted:()=>options.signal.aborted});
@@ -551,6 +560,58 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         return {"msg_id": "90071992547409932", "type": 0, "content": "PRIVATE_REPLY",
                 "from": {"role": "mall_cs", "uid": "348438542", "mall_id": "348438542", "csid": "other-operator"},
                 "to": {"role": "user", "uid": "buyer1"}}
+
+    def _panel_scenario(self, steps):
+        """官方待回复面板（unreply_conversations）驱动场景：面板行 =
+        平台官方「未回复」会话级信号（last_unreply_time>0），与抖音
+        sessionSignal 同构。面板路径 buyer id 走 decimalId 校验，须为
+        十进制数字。"""
+        scenario = self._base_scenario()
+        scenario["panel"] = {"rows": [{
+            "msg_id": "90071992547409931", "type": 0, "content": "PRIVATE_BODY",
+            "last_unreply_time": 60,
+            "from": {"role": "user", "uid": "9268985832"},
+            "to": {"role": "mall_cs", "uid": "348438542", "mall_id": "348438542"},
+            "user_info": {"uid": "9268985832"}}]}
+        scenario["chatList"] = [{"userInfo": {"uid": "9268985832"}, "lastMessage": {
+            "type": 0, "from": {"role": "user", "uid": "9268985832"},
+            "msg_id": "90071992547409931", "content": "PRIVATE_BODY"}}]
+        scenario["steps"] = steps
+        return scenario
+
+    def test_panel_event_reemits_after_official_arbitration_window(self):
+        """官方预警收尾统一（用户权威标准：平台提示=完成标准；抖音
+        sessionSignal/SKIPPED 重接纳同构）：panel 事件投出后 Python 侧可能
+        失败且无结果反馈，此前同一 buyer+mid 被 panelKnown/emitted 永久去
+        重——面板行仍在（平台仍认定未回复）也永不重投，预警会话卡死。
+        超过 PANEL_REEMIT_MS 后允许重新投递；窗口期内保持去重（Python 层
+        durable 账本对已 SENT 消息永久去重兜底，不会重复发送）。"""
+        results = self._run(self._panel_scenario(
+            [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+             {"action": "poll"}, {"action": "poll"},
+             {"action": "poll", "advanceMs": 130000},
+             {"action": "poll"}, {"action": "poll"}]))
+        counts = [len(r["out"]["events"]) for r in results]
+        self.assertEqual(counts, [0, 0, 0, 1, 0, 0, 1, 0])
+        emitted = [e for r in results for e in r["out"]["events"]]
+        self.assertEqual(len(emitted), 2)
+        self.assertEqual(emitted[0]["message_id"], "90071992547409931")
+        self.assertEqual(emitted[1]["message_id"], "90071992547409931")
+        self.assertGreater(emitted[1]["seq"], emitted[0]["seq"])
+        for result in results:
+            self._assert_contract(result["out"])
+
+    def test_panel_event_stays_deduplicated_inside_window(self):
+        """窗口期内（PANEL_REEMIT_MS=120s）面板行仍在也不重投：Python 层
+        正常处理中的候选不得被重复投递。"""
+        results = self._run(self._panel_scenario(
+            [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+             {"action": "poll"}, {"action": "poll"},
+             {"action": "poll", "advanceMs": 60000}, {"action": "poll"}]))
+        self.assertEqual([len(r["out"]["events"]) for r in results],
+                         [0, 0, 0, 1, 0, 0, 0])
+        for result in results:
+            self._assert_contract(result["out"])
 
     def test_pending_requires_fresh_history_before_first_admission(self):
         results = self._run(self._pending_history_scenario())

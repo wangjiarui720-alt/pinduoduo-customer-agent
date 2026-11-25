@@ -39,6 +39,14 @@
     const MAX_HISTORY_READS=4,MAX_HISTORY_CACHE=256;
     const UNREPLY_PATH="/plateau/chat/unreply_conversations";
     const PANEL_PAGE_SIZE=100,PANEL_POLL_MS=20000,PANEL_MAX_CACHE=256;
+    // 2026-11-26 官方预警收尾统一（用户权威标准：平台提示=完成标准；与抖
+    // 音 sessionSignal/SKIPPED 重接纳同构）：panel 事件投出后 Python 侧可能
+    // 失败（调度器 SKIPPED/未发送），reader 无结果反馈通道，同一 buyer+mid
+    // 此前被 panelKnown/emitted 永久去重——面板行仍在也永不重投，预警会话
+    // 卡死（抖音真机同构铁证）。官方 unreply 面板行仍在 = 平台仍认定该会
+    // 话未回复（官方仲裁）；超过 PANEL_REEMIT_MS 允许重新投递。Python 层
+    // durable 账本对已 SENT 消息永久去重兜底，不会重复发送。
+    const PANEL_REEMIT_MS=120000;
     // 官方待回复面板接口（unreply_conversations）比单会话 list 慢得多，需
     // 独立更长超时；用 1.5s 的 HISTORY_TIMEOUT_MS 会导致接口刚发起就被
     // abort（实测 03:09 店铺恢复后 candidates 恒 0、diag 全是 AbortError）。
@@ -68,7 +76,7 @@
     const createState=()=>{const st={token:str(cfg&&cfg.ownerToken),epoch:str(cfg&&cfg.documentEpoch||epoch()),
         seq:0,cut:0,loaded:0,observer:null,disconnected:false,pending:[],known:{},emitted:{},
         histories:new Map(),historyReads:0,historyRequestId:0,historyControllers:new Set(),historyCursor:0,diag:[],
-        panelCandidates:new Map(),panelKnown:{},panelHistories:new Map(),panelBusy:false,panelLast:0};
+        panelCandidates:new Map(),panelKnown:{},panelEmittedAt:{},panelHistories:new Map(),panelBusy:false,panelLast:0};
         try{w[BRAND]=st;}catch(_){/* readonly window in odd sandboxes */}return state()||st;};
     const owned=st=>st&&st.token===str(cfg&&cfg.ownerToken)&&st.epoch===str(cfg&&cfg.documentEpoch||epoch());
     const ensureHistoryState=st=>{
@@ -81,6 +89,7 @@
         if(!(st.panelCandidates instanceof Map))st.panelCandidates=new Map();
         if(!(st.panelHistories instanceof Map))st.panelHistories=new Map();
         if(typeof st.panelKnown!=="object"||st.panelKnown===null)st.panelKnown={};
+        if(typeof st.panelEmittedAt!=="object"||st.panelEmittedAt===null)st.panelEmittedAt={};
     };
 
     const account=()=>{try{const a=readAccount&&readAccount();
@@ -380,11 +389,17 @@
         }catch(_){w.clearTimeout(timer);held.busy=false;st.historyReads=Math.max(0,st.historyReads-1);st.historyControllers.delete(controller);}
         return false;
     };
-    const panelEmit=(st,ref)=>{if(!ref||st.panelKnown[ref.buyer]===ref.mid||st.emitted[ref.buyer]===ref.mid
-        ||st.pending.length>=256||!panelVerifyTail(st,ref))return false;
+    const panelEmit=(st,ref)=>{if(!ref||st.pending.length>=256||!panelVerifyTail(st,ref))return false;
+        const now=Date.now();
+        const seen=st.panelKnown[ref.buyer]===ref.mid||st.emitted[ref.buyer]===ref.mid;
+        const lastAt=st.panelEmittedAt[ref.buyer];
+        // 官方仲裁重投窗口：面板行仍在（平台仍认定未回复）且超过窗口期时
+        // 允许同一 buyer+mid 重新投递；窗口期内保持去重。
+        if(seen&&!(Number.isSafeInteger(now)&&now>0&&Number.isSafeInteger(lastAt)
+            &&now>=lastAt&&now-lastAt>=PANEL_REEMIT_MS))return false;
         const event={shop_id:str(cfg&&cfg.shopId),buyer_id:ref.buyer,conversation_id:ref.buyer,message_id:ref.mid};
         st.pending.push({event:event,order:++st.seq,panel:true,content:ref.content});
-        st.panelKnown[ref.buyer]=ref.mid;st.emitted[ref.buyer]=ref.mid;return true;};
+        st.panelKnown[ref.buyer]=ref.mid;st.emitted[ref.buyer]=ref.mid;st.panelEmittedAt[ref.buyer]=now;return true;};
     const scanPanel=st=>{try{
         const now=Date.now();
         const dlog=m=>{try{if(st&&st.diag){st.diag.push({t:now,m:m});while(st.diag.length>80)st.diag.shift();}}catch(_){}};
@@ -409,7 +424,10 @@
                 if(rawRows>0){
                     for(let i=0;i<rawRows&&i<3;i++){
                         const r=raw.result.conversations[i];
-                        const rc=(r&&r.content)?String(r.content).slice(0,10):'';
+                        // 只透出内容长度而非前缀：reader 契约 text_exported=
+                        // false，panel_diag 会进入 Python 日志，内容前缀构成
+                        // 私有文本泄漏（契约测试 assertNotIn("PRIVATE_")）。
+                        const rc=(r&&r.content)?String(r.content).length:-1;
                         dlog('r'+i+' fr='+(r&&r.from&&r.from.role)+' to='+(r&&r.to&&r.to.role)+' ty='+(r&&r.type)
                             +' fuid='+(r&&r.from&&r.from.uid?String(r.from.uid).slice(0,10):'')
                             +' tuid='+(r&&r.to&&r.to.uid?String(r.to.uid).slice(0,10):'')
@@ -564,7 +582,7 @@
                 else{
                     if(st.emitted[conv]===mid)delete st.emitted[conv];
                     if(st.known[conv]===mid)delete st.known[conv];
-                    if(st.panelKnown[conv]===mid)delete st.panelKnown[conv];
+                    if(st.panelKnown[conv]===mid){delete st.panelKnown[conv];delete st.panelEmittedAt[conv];}
                 }
             }else dropped+=1;}
         if(dropped)st.seq-=dropped;
