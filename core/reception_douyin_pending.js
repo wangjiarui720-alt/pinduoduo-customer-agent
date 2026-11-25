@@ -279,6 +279,17 @@ try{
    skip('latest_unverified','PENDING_LATEST_UNVERIFIED');continue;}
   const message=last.model,server=field(message,'serverId'),client=field(message,'id'),conversationId=field(message,'conversationId'),
    content=field(message,'content'),ext=field(message,'ext');
+  // 2026-11-25 未读提醒消除（用户权威标准：提醒消失才算完成）：尾部已是
+  // 商家侧消息（客服回复/平台自动回复/系统卡，role≠1）即已回复态，此时
+  // conversation.unreadCount>0 是「买家消息无人读」的未读提醒——平台自动
+  // 回复/收尾语不会消除它，会话在飞鸽面板永远显示未读红点（真机实测
+  // markReadConversation 前 unread=1、调用后归零）。fire-and-forget 标记
+  // 已读（相当于客服看过），提醒消失即完成闭环。买家尾（role 1）不在
+  // 此清除——未回复前提醒必须保持。
+  if(own(ext,'sender_role')!=='1'&&efield(conversation,'unreadCount')>0&&
+     object(r.im)&&typeof r.im.markReadConversation==='function'){
+   try{r.im.markReadConversation(conv);}catch(_){ /* fire-and-forget */ }
+  }
   if(own(ext,'sender_role')==='2'){
    // 客服尾（已回复，买家未再发消息）：主动收尾候选，消除飞鸽面板把
    // 「长时间无新回复」计入待回复的口径差。message_id 指向最后一条买家
