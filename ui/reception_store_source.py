@@ -1389,7 +1389,38 @@ class OwnedNativeStoreSource:
                     and data["diagnostics"] == [])
                 if ctx.owned[7] == "douyin" and ctx.attempted and (
                         not proven or data["pending_count"] != 0):
-                    self._mark_receive_unverified(sid, ctx)
+                    # 2026-11-25 良性轮换豁免（用户权威标准）：页面已确认拆除
+                    # 订阅（STOPPED + active=false + unsubscribe_called +
+                    # cleanup_verified + 无诊断）时，cleanup_reason 非
+                    # explicit_stop / pending_count 非零只是程序性聚焦轮换
+                    # 的正常形态——消息本身仍在页面会话中，全店扫描器必然
+                    # 重新发现（真机证据：锁店期间 queued 持续增长），不构成
+                    # 接收歧义。原实现 proven 条件过严，多候选轮换的店每次
+                    # stop 回执恒 not proven → 打标锁店 3 分钟起步退避 →
+                    # runtime PAUSED → run.enabled=false → 扫描器 OFF，新增
+                    # 店铺的积压（服务态度预警/长时间未回）永远无人接管。
+                    clean_stop = (run is not None and run.acknowledged is True and run.retired is True
+                        and data["status"] == "STOPPED" and data["active"] is False
+                        and data["subscription_installed"] is True and data["handle_verified"] is True
+                        and data["start_acknowledged"] is True
+                        and data["unsubscribe_called"] is True
+                        and data["cleanup_verified"] is True
+                        and data["diagnostics"] == []
+                        and data["pending_count"] == 0
+                        and data["stop_inspection"] == "owned-stop-inspection-v2"
+                        # 只放松 proven 的 cleanup_reason=='explicit_stop'：
+                        # 程序性轮换/超时清理；页面/账号/来源真实变化仍打标。
+                        and data["cleanup_reason"] in ("expired", "capacity", "invalid_state",
+                            "explicit_cleanup", "focus_switch"))
+                    if clean_stop:
+                        # 订阅确认建立且确认拆除=清理已证明：让后续
+                        # cleanup_done(confirmed=True) 正常落地（否则店铺
+                        # 会悬挂在 cleanup_confirmed=False 的未完成态）。
+                        proven = True
+                    else:
+                        self._trace(sid, "STOP_UNPROVEN", " reason=%s pending=%s" % (
+                            data.get("cleanup_reason"), data.get("pending_count")))
+                        self._mark_receive_unverified(sid, ctx)
                 # Pinduoduo's stop proof deliberately excludes pending_count
                 # (PddStopIsolation): identity and cleanup evidence are the
                 # douyin-shared warning, while a leftover queue entry rides

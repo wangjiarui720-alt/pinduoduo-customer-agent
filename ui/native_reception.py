@@ -6520,7 +6520,14 @@ class NativeReceptionUI(QFrame):
                         login_required=login_required,
                         identity_status=identity_status,
                         backlog=flags.get(session["session_id"], {}).get("backlog", 0),
-                        pending_in_platform=session["platform"] == "pinduoduo",
+                        # 2026-11-25 误报修复：此前对拼多多无条件传 True，
+                        # 使店铺卡永远显示红色「平台待回复」——与平台实际
+                        # 待办任务无关（真机：平台「待办任务 · 0」、会话列表
+                        # 仅「已回复」，无任何可回复消息）。PDD 由页内原生
+                        # source 发现消息（SOURCE_MANAGED），无需用「未核验」
+                        # 占位标签代替事实；改为普通的「线索 待核验」（仅在
+                        # backlog=None 时显示，不断言有待回复）。
+                        pending_in_platform=False,
                         fallback_mode=self._shop_fallback_mode(session),
                     )
                     clue = card.findChild(QLabel, "receptionCardScanClues")

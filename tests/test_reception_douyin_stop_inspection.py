@@ -186,6 +186,12 @@ class StopInspection(unittest.TestCase):
         self.assertTrue(self.mark_stop(1)['receive_result_unverified'])
 
     def test_zero_pending_expired_or_changed_stop_is_not_proof_of_continuity(self):
+        # 2026-11-25 新契约：程序性轮换/超时清理（expired/capacity/
+        # invalid_state/explicit_cleanup/focus_switch）且无未投递批次、订阅
+        # 确认拆除时不再打「接收结果未验证」标——原实现 proven 条件过严，
+        # 多候选轮换店每次 stop 回执恒 not proven → 锁店 → 扫描器 OFF →
+        # 积压（服务态度预警）无人接管；消息在页面会话中由全店扫描器兜底。
+        # 页面/账号/来源真实变化仍打标。
         result = self.js([{'action':'start'}, {'kind':'clock','value':30001},
                           {'kind':'timer'}, {'action':'stop'}])[-1]
         self.assertEqual(result['pending_count'], 0)
@@ -199,7 +205,9 @@ class StopInspection(unittest.TestCase):
                 f.setUp(); self.addCleanup(f.doCleanups); self.addCleanup(f.tearDown); f.start()
                 self.assertTrue(f.source.stop(f.sid, f.token))
                 f.respond('stop', pending_count=0, cleanup_reason=reason)
-                self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+                benign = reason in ('expired','capacity','invalid_state','explicit_cleanup','focus_switch')
+                marked = bool(f.source.metadata(f.sid).get('receive_result_unverified', False))
+                self.assertEqual(marked, not benign, reason)
 
 
 class PddStopIsolation(unittest.TestCase):
