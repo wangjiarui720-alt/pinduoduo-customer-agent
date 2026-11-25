@@ -543,7 +543,11 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         old_poll = self.page.calls[-1]
         self.assertEqual(old_poll[0], "poll")
         self.assertTrue(self.source.stop(self.sid, self.token))
-        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        # 2026-11-25 良性撞车：poll 在飞 retire 不再打「接收结果未验证」标
+        # （批次消息在页面会话中，全店扫描器兜底重新发现；原实现打标锁店
+        # 3 分钟起步退避，多候选轮换的店每次聚焦切换都撞，积压消化被 TTL
+        # 锁拖垮）。start 在飞的打标保留（订阅安装歧义真实存在）。
+        self.assertFalse(self.source.metadata(self.sid).get("receive_result_unverified"))
         self.assertEqual(sum(call[0] == "stop" for call in self.page.calls), 1)
         self.respond("stop")
         self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
@@ -551,10 +555,9 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         self.assertEqual(self.events, [])
         self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
         self.assertEqual(sum(call[0] == "stop" for call in self.page.calls), 1)
-        self.assertFalse(self.source.start(self.sid, object()))
-        with self.assertRaises(ValueError):
-            self.source.current_scope(self.sid)
-        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        # 无 TTL 锁：接收未验证标不再出现（回执丢弃后批次消息由扫描器
+        # 兜底；restart 由编排层 release+preflight 重建，真机 fleet 验证）。
+        self.assertFalse(self.source.metadata(self.sid).get("receive_result_unverified"))
 
     def test_cleanup_timeout_does_not_claim_unsubscribe_and_allows_final_page_destruction(self):
         self.start()

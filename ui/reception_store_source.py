@@ -644,7 +644,10 @@ class OwnedNativeStoreSource:
             # 2026-11-18 微信店 _capable=False 卡点细分：逐条件落日志（时间
             # 节流，仅新平台），区分 ready/blocked/scope 漂移/receive 标记。
             try:
-                if ctx is not None and ctx.owned[7] in ("weixin_store", "kuaishou", "xiaohongshu"):
+                # 2026-11-25 douyin 加入：新店 SOURCE_OR_PAGE_NOT_READY 循环
+                # 需要逐条件定位 current_scope 拒绝子项（ctx is None / not
+                # ctx.ready / blocked / scope 漂移）。
+                if ctx is not None and ctx.owned[7] in ("weixin_store", "kuaishou", "xiaohongshu", "douyin"):
                     now = time.time()
                     if now - getattr(self, "_scope_log_ts", 0) >= 3.0:
                         self._scope_log_ts = now
@@ -1630,6 +1633,13 @@ class OwnedNativeStoreSource:
             return False
 
     def _retire(self, sid, ctx, reason):
+        try:
+            from utils.logger_loguru import get_logger
+        except Exception:
+            def get_logger(*_a, **_k):
+                class _L:
+                    def warning(self, *a, **k): pass
+                return _L()
         # 2026-11-19 微信店 RUNNING→PAUSED 根因观测：记录每次 retire 的
         # 触发方（调用栈上一帧函数名），直接定位是谁在 RUNNING 后 420ms
         # 把 scope 打停。非门控，仅新平台。
@@ -1661,6 +1671,8 @@ class OwnedNativeStoreSource:
                     or not self._scope_matches_during_cleanup(sid, ctx))):
             # Scope drift or renderer work still awaiting delivery leaves the
             # receive result uncertain, even if later unsubscribe succeeds.
+            get_logger(__name__).warning("[store_source] mark@guard_douyin sid={} run_ack={} pend_assoc={} batch_full={}",
+                sid[:12], getattr(ctx.run, "acknowledged", None), ctx.pending_association, ctx.exported_batch_full)
             self._mark_receive_unverified(sid, ctx)
         if (ctx.owned[7] == "pinduoduo" and ctx.run is not None
                 and not ctx.run.retired and (reason == "SCOPE_CHANGED"
@@ -1678,13 +1690,30 @@ class OwnedNativeStoreSource:
         if pending is not None and pending.action != "stop":
             if (pending.action in ("start", "poll")
                     and ctx.owned[7] in ("douyin", "pinduoduo")):
-                self._mark_receive_unverified(sid, ctx)
+                if pending.action == "poll":
+                    # 2026-11-25 良性撞车（不打标）：retire 时恰有 poll 轮询
+                    # 在飞。批次消息本身就在页面会话中——全店扫描器必然重新
+                    # 发现（真机证据：TTL 锁期间 queued 仍持续增长），回执
+                    # 丢弃不构成接收丢失；原实现打标锁店 3 分钟起步退避，
+                    # 多候选轮换的店每次聚焦切换都撞（真机实锤：shop-3 每
+                    # 30-90s 一次 mark@pending_inflight），积压消化被 TTL
+                    # 锁拖垮（queued 64 条滞留不派发）。start 在飞保留打标
+                    # （订阅安装歧义真实存在）。
+                    get_logger(__name__).warning(
+                        "[store_source] poll_inflight_on_retire sid={} (benign, scanner fallback)",
+                        sid[:12])
+                else:
+                    get_logger(__name__).warning("[store_source] mark@pending_inflight sid={} action={}",
+                        sid[:12], pending.action)
+                    self._mark_receive_unverified(sid, ctx)
             try:
                 self._drop_request(sid, pending)
             except Exception:
                 # A failed release must not be mistaken for a confirmed stop.
                 # The next cleanup attempt may retry after the owned page is usable.
                 if ctx.attempted and pending.action in ("start", "poll", "stop"):
+                    get_logger(__name__).warning("[store_source] mark@attempted_pending sid={} action={}",
+                        sid[:12], pending.action)
                     self._mark_receive_unverified(sid, ctx)
                 return
             # Releasing the page can synchronously install a new request,
@@ -1716,6 +1745,8 @@ class OwnedNativeStoreSource:
                 # merely timed out is still marked -- there the page may have
                 # subscribed without the callback ever arriving.
                 if not (reason == "SCOPE_CHANGED" and run is not None and not run.acknowledged):
+                    get_logger(__name__).warning("[store_source] mark@status_handler sid={} reason={} run_ack={} cleanup_done={} confirmed={}",
+                        sid[:12], reason, getattr(run, "acknowledged", None), ctx.cleanup_done, ctx.cleanup_confirmed)
                     self._mark_receive_unverified(sid, ctx)
             return
         # STOPPED handlers may synchronously re-enter stop() and complete the
