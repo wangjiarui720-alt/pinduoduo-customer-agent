@@ -215,8 +215,8 @@ blFail=msgKey(last.model)&&skipped.some(([,m])=>msgKey(m)===msgKey(last.model))?
 };
 const route=()=>location.protocol==='https:'&&location.hostname==='im.jinritemai.com'&&(!location.port||location.port==='443')&&
  location.pathname.replace(/\/$/,'')==='/pc_seller_v2/main/workspace';
-const refs=()=>{const root=path(window,['__monaGlobalStore','data','initContextData','Store','instance']),info=field(root,'conversationsInfo');
- return {root,info,conversations:nativeMap(field(info,'conversationMap')),groups:nativeMap(field(info,'messagesByConversationId'))};};
+const refs=()=>{const ctx=path(window,['__monaGlobalStore','data','initContextData']),root=path(ctx,['Store','instance']),info=field(root,'conversationsInfo');
+ return {root,info,im:field(ctx,'im'),conversations:nativeMap(field(info,'conversationMap')),groups:nativeMap(field(info,'messagesByConversationId'))};};
 const same=(a,b)=>['root','info','conversations','groups'].every(k=>a[k]===b[k]);
 const initialized=r=>field(r.info,'isInitPulling')===false&&field(r.info,'isPullingConversations')===false;
 const account=()=>{const a=readAccount(),identity=own(a,'identity'),d=own(a,'account_diagnostics');
@@ -255,6 +255,20 @@ try{
   if(efield(conversation,'closed')!==false||efield(conversation,'chattingWithOther')!==false||
    efield(conversation,'isPullingHistoryMessage')!==false){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
   const ge=get(r.groups,conv),group=stored(ge);
+  if(!group){
+   // 2026-11-25 积压消息懒加载（扫描器版，target.js 同款两阶段物化）：
+   // 开放会话的消息 model 可能未物化（messagesByConversationId 无 group），
+   // 页面不会主动拉取从未打开的会话——尾消息角色永远无法判定，会话永不
+   // 成为候选（平台仍提示未读/超时，本轮用户标准下即任务未完成）。
+   // fire-and-forget 调 pullMessagesByConversationId 触发拉取（同步置
+   // isPullingHistoryMessage=true，异步合并进 group.map），本轮按
+   // latest_unverified 跳过，下轮拉取完成后正常判定候选。
+   const pulling=efield(conversation,'isPullingHistoryMessage');
+   // im 的方法在 prototype 链上（own() 只查自有属性拿不到），直接访问。
+   if(pulling===false&&object(r.im)&&typeof r.im.pullMessagesByConversationId==='function'){
+    try{r.im.pullMessagesByConversationId(conv);}catch(_){ /* fire-and-forget */ }
+   }
+  }
   const last=businessLatest(model,group,conv);
   if(!last){
    // 尾部分析失败的原因码直接进巡查行（r='walk'，t=原因）——"服务态度
