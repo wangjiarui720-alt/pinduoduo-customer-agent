@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 from core.reception_ingress import OwnedIngressScope
 from core.reception_store_dispatch import (StoreCohort, StoreDispatchScheduler,
-    StoreFocusProof, StoreInboundEvent, StoreMessageRef)
+    StoreFocusProof, StoreInboundEvent, StoreMessageRef, StorePendingCandidate,
+    CDP_DUAL_DELIVERY_CONTRACT)
 from tests import test_reception_production as production_fixtures
 from ui.reception_store_production import StoreProductionNativeAutoReplyController
 
@@ -211,6 +212,67 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.assertNotIn(sid, self.controller._store_draining)
         self.assertTrue(self.controller.can_accept_target(sid))
         self.assertEqual(self.scheduler.metadata(self.scope)["status"], "READY")
+        self.assertEqual(self.fixture.transport.sends, [])
+
+    def pending_ready(self):
+        self.controller.set_enabled(self.fixture.sid, False)
+        self.controller.set_enabled(self.fixture.sid, True)
+        self.assertEqual(self.scheduler.arm(self.scope, 1).status, "BASELINE_PENDING")
+        cut = StoreCohort(self.scope, 1, self.fixture.now, source="verified_nonreplaying_registration_cut",
+            generation_verified=True, baseline_kind="nonreplaying_registration_cut",
+            registration_sequence=10, delivery_contract=CDP_DUAL_DELIVERY_CONTRACT)
+        self.assertEqual(self.scheduler.install_baseline(cut).status, "READY")
+
+    def pending_ticket(self, name="new-a", target="A"):
+        candidate = StorePendingCandidate(self.scope, 1, self.ref(name, target), self.fixture.now,
+            account_verified=True, message_identity_verified=True, association_verified=True,
+            direction_verified=True, generation_verified=True, latest_incoming_verified=True,
+            pending_reply_verified=True, observation_complete=True)
+        self.assertEqual(self.scheduler.observe_pending(candidate).status, "QUEUED")
+        request = self.scheduler.next_target(self.scope, 1)
+        proof = StoreFocusProof(self.scope, 1, request.event.message, self.fixture.now,
+            account_verified=True, association_verified=True, page_ready=True, observation_complete=True,
+            composer_empty=True, attachments_present=False, at_latest=True, is_unreplied=False, manual=False)
+        ticket = self.scheduler.focus_complete(request, proof)
+        self.assertIsNotNone(ticket)
+        self.assertEqual(self.scheduler.handoff(ticket, self.controller).status, "DELEGATED")
+        return ticket
+
+    def test_pre_existing_platform_tail_does_not_cancel_pending_generation(self):
+        """官方预警权威收尾（真机 baseline_len=0 铁证）：registration-cut 店铺
+        的调度器基线为空，ticket.baseline_message_ids=()；聚焦读取时已存在的
+        平台自动回复尾（welcome/机器人代答，由 StoreFocus 控制器在 _read_done
+        经 note_focus_tail 记录）不得被 followup 误判为「生成期新出现的商家
+        消息」而取消轮次；聚焦后新出现的商家消息仍按 followup 取消（drain
+        契约保留）。"""
+        self.pending_ready()
+        self.pending_ticket()
+        self.controller.note_focus_tail(self.fixture.sid, "robot-welcome")
+        raw = self.cut_raw()
+        tail = dict(raw["messages"][0], message_id="robot-welcome", direction="outbound", text="您好，欢迎光临")
+        raw["messages"].append(tail)
+        ids = raw["baseline"]["model_message_ids"] + ["robot-welcome"]
+        mids = [m["message_id"] for m in raw["messages"]]
+        raw["baseline"].update(model_message_ids=ids, model_count=len(ids), tail_server_id="robot-welcome",
+            message_ids=mids, latest_message_id="robot-welcome")
+        raw["latest_message"] = tail
+        self.fixture.transport.respond(self.fixture.sid, raw)
+        self.wait_prepared()
+        self.assertNotIn(self.fixture.sid, self.controller._store_followups)
+        self.assertEqual(self.fixture.transport.sends, [])
+        # 生成期新出现的商家消息（不在任何基线内）仍取消并防重复发送。
+        raw2 = self.cut_raw()
+        tail2 = dict(raw2["messages"][0], message_id="human-agent-new", direction="outbound", text="人工已回复")
+        raw2["messages"].append(tail2)
+        ids2 = raw2["baseline"]["model_message_ids"] + ["human-agent-new"]
+        mids2 = [m["message_id"] for m in raw2["messages"]]
+        raw2["baseline"].update(model_message_ids=ids2, model_count=len(ids2), tail_server_id="human-agent-new",
+            message_ids=mids2, latest_message_id="human-agent-new")
+        raw2["latest_message"] = tail2
+        self.fixture.transport.respond(self.fixture.sid, raw2)
+        # followup 标记为瞬态（worker 存活→drain→完成后随 retire 清除），
+        # 稳定契约 = 票据退役 + 零发送（不重复打扰买家）。
+        self.fixture.spin(lambda: self.fixture.sid not in self.controller._store_tickets)
         self.assertEqual(self.fixture.transport.sends, [])
 
     def test_followup_then_stop_before_finished_does_not_rearm_or_send(self):

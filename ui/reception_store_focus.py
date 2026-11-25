@@ -610,6 +610,16 @@ class OwnedStoreFocusAdapter(QObject):
             # Bypass StoreProduction's ticket admission override. This is the
             # unchanged selected-page normalization, with no core observation.
             data, snapshot = NativeAutoReplyController._snapshot(self.controller, sid, raw)
+            # 2026-11-26 官方预警收尾：聚焦时刻验证帧的尾 id 交给控制器——
+            # followup 检测据此区分「聚焦前已存在的平台自动回复尾」与「聚焦
+            # 后新出现的商家消息」（registration-cut/pending 店铺的调度器
+            # 基线为空，ticket 无法携带聚焦时刻的尾）。
+            try:
+                self.controller.note_focus_tail(sid,
+                    ((data.get("latest_message") or {}).get("message_id")
+                     if type(data) is dict else None))
+            except Exception:
+                pass
             self._record_detail(pending, "last_read_result", "NORMALIZED")
             scope = pending.request.event.scope
             identity = (snapshot.platform, snapshot.session_id, snapshot.shop_id, snapshot.operator_id)

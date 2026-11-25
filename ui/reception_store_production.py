@@ -124,6 +124,12 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         self._store_tickets, self._store_owned, self._store_documents = {}, {}, {}
         self._store_baselines, self._store_retiring, self._store_draining = set(), set(), set()
         self._store_worker_tickets, self._store_followups = {}, {}
+        # 2026-11-26 官方预警收尾：聚焦读取（StoreFocus 控制器 _read_done）
+        # 验证帧的尾消息 id，按 sid 覆盖记录。followup 检测用它区分「聚焦前
+        # 已存在的平台自动回复尾（欢迎语/机器人代答，registration-cut/pending
+        # 店铺的调度器基线为空，真机 baseline_len=0 铁证）」与「聚焦后新出现
+        # 的商家消息」。
+        self._store_focus_tails = {}
         super().__init__(host, **options)
         self.status_changed.connect(self._store_status)
         # Connected during construction, before the host's fleet resume slot.
@@ -409,6 +415,14 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             self._store_baselines.add(key)
         return data, snapshot
 
+    def note_focus_tail(self, sid, tail_message_id):
+        """记录聚焦读取验证帧的尾消息 id（由 StoreFocus 控制器在 _read_done
+        归一化成功后调用）。官方预警收尾的 followup 检测以此区分「聚焦前已
+        存在的平台自动回复尾」与「聚焦后新出现的商家消息」；无效输入忽略。"""
+        if (type(sid) is str and sid and type(tail_message_id) is str
+                and tail_message_id and _identifier(tail_message_id)):
+            self._store_focus_tails[sid] = tail_message_id
+
     def _receive(self, sid, token, raw):
         pending = self._pending.get(sid)
         if not pending or pending.get("token") != token:
@@ -450,6 +464,19 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 # （不在集合中，触发）。
                 _tk2 = self._store_tickets.get(sid)
                 _baseline_ids = set(getattr(_tk2, "baseline_message_ids", ()) or ())
+                # 2026-11-26 官方预警收尾：cut/pending 店铺的 ticket 基线为空
+                # （调度器 state.baseline={}），followup 检测若只读 ticket
+                # 基线，会把聚焦前已存在的平台自动回复尾（欢迎语/机器人代答）
+                # 误判为「生成期新出现的商家消息」并取消轮次（真机铁证）。
+                # 并入聚焦读取时验证帧记录的尾 id（note_focus_tail）——聚焦前
+                # 已存在的尾不构成 followup；聚焦后新出现的商家消息不在其中，
+                # 仍触发（drain 契约保留）。complete_store_cohort 店铺 ticket
+                # 基线本就完整，行为不变。
+                if _tk2 is not None and _tk2.baseline_kind in {
+                        "nonreplaying_registration_cut", PENDING_REPLY_BASELINE_KIND}:
+                    _focus_tail = self._store_focus_tails.get(sid)
+                    if _focus_tail:
+                        _baseline_ids.add(_focus_tail)
                 _latest_out = data.get("latest_message") or {}
                 followup_outbound_new = (not card and _latest_out.get("direction") == "outbound"
                                          and _latest_out.get("message_id")
@@ -458,6 +485,20 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                                                      or (data.get("latest_inbound") or {}).get("message_id")
                                                      != old.message_id))
                 if followup_new_inbound or followup_outbound_new or followup_stale_view:
+                    # 2026-11-26 官方预警收尾诊断：记录具体触发分支与消息 id，
+                    # 区分「既有平台自动回复被误判为生成期新消息」（ticket 基线
+                    # 不含尾部商家消息）与真实 followup。
+                    try:
+                        from utils.logger_loguru import get_logger
+                        get_logger(__name__).warning(
+                            "[store_production] followup_detected sid={} kind={} new_inbound={} out_new={} "
+                            "stale_view={} anchor={} fresh_id={} tail={} tail_dir={} baseline_len={} tail_in_baseline={}",
+                            sid[:12], pending["kind"], followup_new_inbound, followup_outbound_new,
+                            followup_stale_view, old.message_id, fresh.message_id,
+                            _latest_out.get("message_id"), _latest_out.get("direction"),
+                            len(_baseline_ids), _latest_out.get("message_id") in _baseline_ids)
+                    except Exception:
+                        pass
                     self._pending.pop(sid, None)
                     self.core.observe(fresh, allow_new_job=False)
                     self._discard_prepared(sid)
