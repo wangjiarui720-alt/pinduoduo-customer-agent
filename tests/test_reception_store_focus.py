@@ -611,6 +611,60 @@ class StoreFocusAdapterTests(unittest.TestCase):
         self.assertEqual(len(self.page.commands), 1)
         self.assert_no_reply_work()
 
+    # ---- 2026-11-26 打开列表外会话（PDD） ----
+
+    OPEN_RESULT = {"schema_version": 1, "status": "BLOCKED", "invoked": False,
+                   "can_send": False, "reason": "FOCUS_OPEN_DISPATCHED"}
+
+    def test_open_dispatched_waits_for_read_without_failing(self):
+        """FOCUS_OPEN_DISPATCHED：不判死，等待后回读取循环直到证明落定。"""
+        self.start()
+        self.page.respond(self.OPEN_RESULT)
+        self.assertEqual(self.proofs, [])
+        self.assertEqual(self.adapter.metadata(self.sid)["phase"], "WAIT")
+        action = self.adapter.metadata(self.sid)["last_action_result"]
+        self.assertEqual((action["status"], action["reason"]), ("BLOCKED", "FOCUS_OPEN_DISPATCHED"))
+        # 打开路径只等待，不重复派发任何动作脚本。
+        self.assertEqual(len(self.page.commands), 1)
+        self.f.now += 1.1
+        self.adapter.tick()
+        self.assertEqual(len(self.page.commands), 2)
+        self.assertIn("function (cfg, mode)", self.page.commands[-1][0])
+        # 目标仍未成为当前会话：继续等待重读，不判死。
+        self.page.respond(self.case.raw("history-B", "B"))
+        self.assertEqual(self.proofs, [])
+        self.assertEqual(self.adapter.metadata(self.sid)["phase"], "WAIT")
+        self.f.now += 0.2
+        self.adapter.tick()
+        self.page.respond(self.case.raw())
+        self.assertEqual(len(self.proofs), 1)
+        self.assertTrue(self.proofs[0].association_verified)
+        self.assert_no_reply_work()
+
+    def test_open_dispatched_redispatches_selection_after_repeated_read_retries(self):
+        """持续未落定超阈值：重新派发一次选择脚本（JS 侧节流再试）。"""
+        self.start()
+        self.page.respond(self.OPEN_RESULT)
+        self.f.now += 1.1
+        self.adapter.tick()
+        for _ in range(25):
+            self.page.respond(self.case.raw("history-B", "B"))
+            if len(self.page.commands) > 2 and self.adapter.metadata(self.sid)["phase"] == "ACTION":
+                break
+            self.f.now += 0.2
+            self.adapter.tick()
+        # 第 25 次未落定读取后重派发选择脚本（含打开动作与聚焦槽位标记）。
+        self.assertEqual(self.adapter.metadata(self.sid)["phase"], "ACTION")
+        self.assertIn("__duoduo_owned_focus_v1__", self.page.commands[-1][0])
+        self.assertIn("__duoduo_owned_open_v1__", self.page.commands[-1][0])
+        self.page.respond(ACTION_RESULT)
+        self.f.now += 0.2
+        self.adapter.tick()
+        self.page.respond(self.case.raw())
+        self.assertEqual(len(self.proofs), 1)
+        self.assertTrue(self.proofs[0].association_verified)
+        self.assert_no_reply_work()
+
 
 class PddFocusCaptureTests(unittest.TestCase):
     # The embedded pinduoduo session must pass the same owned-store focus

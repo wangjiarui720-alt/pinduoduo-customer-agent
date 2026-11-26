@@ -162,6 +162,86 @@
         s.identity&&s.identity.shop_id===cfg.shop_id&&s.identity.operator_id===cfg.operator_id&&
         s.identity.customer_id===""&&s.identity.conversation_id===""&&s.render_pending===false&&
         Array.isArray(s.diagnostics)&&s.diagnostics.length===1&&s.diagnostics[0]==="NATIVE_MESSAGE_LIST_UNAVAILABLE";
+    // 2026-11-26 官方待回复面板候选可能不在页面已渲染的 .chat-list 里
+    // （页面只渲染最近若干会话；真机铁证：shop-5 买家 3865217900 不在
+    // chatList/DOM → focus 无处可点 → READ 恒 PENDING 死循环）。商家在
+    // 官方面板点开这类会话时，页面走 /plateau/chat/list 拉取历史 → 官方
+    // mutation 写 chatList → 官方 action 切换。这里用同一页面的官方
+    // store 复刻这一只读打开动作：不调用发送端点、不导出任何消息内容、
+    // 凭据不出页面、失败不抛出。节流：同一买家 3s 内至多一次、30s 窗口
+    // 内至多 3 次，全局槽位有界（64 买家）。
+    const OPEN_BRAND="duoduo-owned-open-v1", OPEN_SLOT="__duoduo_owned_open_v1__";
+    const OPEN_COOLDOWN_MS=3000, OPEN_WINDOW_MS=30000, OPEN_WINDOW_MAX=3,
+        OPEN_TIMEOUT_MS=3000, OPEN_HISTORY_LIMIT=11;
+    const decimalId=value=> {
+        const text=typeof value==="number"&&Number.isSafeInteger(value)?String(value):value;
+        return typeof text==="string"&&/^[1-9][0-9]{0,255}$/.test(text)?text:null;
+    };
+    const newerId=(a,b)=>a.length>b.length||a.length===b.length&&a>b;
+    const openConversation=()=> {
+        try {
+            if(cfg.platform!=="pinduoduo"||!id(cfg.buyer_id)||!id(cfg.conversation_id))return false;
+            if(typeof fetch!=="function"||typeof AbortController!=="function")return false;
+            const now=Date.now();
+            let slot=own(window,OPEN_SLOT);
+            if(slot!==undefined&&own(slot,"brand")!==OPEN_BRAND)slot=undefined;
+            if(slot===undefined) {
+                if(Object.getOwnPropertyDescriptor(window,OPEN_SLOT))return false;
+                slot={brand:OPEN_BRAND,attempts:new Map()};
+                Object.defineProperty(window,OPEN_SLOT,{value:slot,enumerable:false,configurable:true,writable:false});
+            }
+            if(own(window,OPEN_SLOT)!==slot)return false;
+            const attempts=own(slot,"attempts");
+            if(!attempts||SIZE.call(attempts)>64)return false;
+            const buyer=cfg.buyer_id;
+            const previous=HAS.call(attempts,buyer)?GET.call(attempts,buyer):null;
+            if(previous!==null) {
+                if(now-own(previous,"at")<OPEN_COOLDOWN_MS)return own(previous,"dispatched")===true;
+                if(now-own(previous,"window")>=OPEN_WINDOW_MS)
+                    SET.call(attempts,buyer,{at:now,window:now,count:1,dispatched:false});
+                else {
+                    if(own(previous,"count")>=OPEN_WINDOW_MAX)return false;
+                    SET.call(attempts,buyer,{at:now,window:own(previous,"window"),
+                        count:own(previous,"count")+1,dispatched:false});
+                }
+            } else SET.call(attempts,buyer,{at:now,window:now,count:1,dispatched:false});
+            const record=GET.call(attempts,buyer);
+            const requestId=now, controller=new AbortController();
+            const timer=setTimeout(()=>controller.abort(),OPEN_TIMEOUT_MS);
+            fetch('/plateau/chat/list',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',
+                signal:controller.signal,headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({client:'WEB',data:{cmd:'list',request_id:requestId,
+                    list:{with:{role:'user',id:buyer},start_msg_id:null,start_index:0,size:OPEN_HISTORY_LIMIT},
+                    notUpdateUnreplyTs:true}})})
+            .then(response=>response&&response.status===200?response.json():null)
+            .then(raw=> {
+                try{clearTimeout(timer);}catch(_){}
+                if(!object(raw)||raw.success!==true)return;
+                const data=own(raw,"result");
+                if(!object(data)||data.response!=="list"||data.result!=="ok"||
+                    String(data.request_id)!==String(requestId))return;
+                const rows=data.messages;
+                if(!Array.isArray(rows)||rows.length<1||rows.length>OPEN_HISTORY_LIMIT)return;
+                for(const row of rows)if(!decimalId(row&&row.msg_id))return;
+                let tail=null,tailId=null;
+                for(const row of rows) {
+                    const mid=decimalId(row.msg_id);
+                    if(!tailId||newerId(mid,tailId)){tail=row;tailId=mid;}
+                }
+                const root=typeof document!=="undefined"&&document&&typeof document.querySelector==="function"?
+                    document.querySelector("#app"):null;
+                const store=root&&object(root.__vue__)&&root.__vue__.$store;
+                if(!tail||!store||typeof store.commit!=="function"||typeof store.dispatch!=="function")return;
+                const payload={userInfo:{uid:buyer},messageList:rows,lastMessage:tail};
+                store.commit("UPDATE_CHAT_LIST_ONE",payload);
+                const returned=store.dispatch("changeCurrentUserInfo",payload);
+                record.dispatched=true;
+                try{Promise.prototype.then.call(returned,()=>{},()=>{});}catch(_){}
+            })
+            .catch(()=>{try{clearTimeout(timer);}catch(_){}});
+            return true;
+        } catch(_) {return false;}
+    };
     try {
         if(!object(cfg)||!/^\w{32}$/.test(cfg.nonce)||!/^[0-9a-f]{32}$/.test(cfg.nonce))return result;
         // An attempted selection cannot be undone by route/permission changes.
@@ -227,7 +307,16 @@
                         }
                     }
                 } catch(_){matches.length=0;}
-                if(!matches.length)return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                if(!matches.length) {
+                    // The official unreply panel can list conversations the
+                    // page never rendered into .chat-list. Fire the bounded
+                    // official open action (fetch history -> official store
+                    // mutation -> official switch) and let the follow-up
+                    // read loop verify the selection settled within the
+                    // original deadline. Still fail-closed: no selection is
+                    // claimed and no message is sent.
+                    return fail(openConversation()?"FOCUS_OPEN_DISPATCHED":"FOCUS_CURRENT_PAGE_UNVERIFIED");
+                }
                 // Prefer a row that is actually visible in the viewport. The same
                 // conv appears once per tab (待回复/全部); a hidden row in an
                 // inactive tab does not switch the active conversation.

@@ -44,7 +44,7 @@ _RENDERER_REASONS = frozenset(("FOCUS_UNVERIFIED", "FOCUS_NONCE_UNVERIFIED",
     "FOCUS_ALREADY_INVOKED", "FOCUS_DISABLED", "FOCUS_ROUTE_UNVERIFIED",
     "FOCUS_LEASE_EXPIRED", "FOCUS_CURRENT_PAGE_UNVERIFIED", "FOCUS_CACHE_NOT_READY",
     "FOCUS_TARGET_UNVERIFIED", "FOCUS_PRECOMMIT_CHANGED", "FOCUS_ACTION_UNKNOWN",
-    "FOCUS_SNAPSHOT_REQUIRED", "FOCUS_READ_FAILED"))
+    "FOCUS_SNAPSHOT_REQUIRED", "FOCUS_READ_FAILED", "FOCUS_OPEN_DISPATCHED"))
 _RENDERER_STATUSES = frozenset(("BLOCKED", "FOCUS_UNVERIFIED", "FOCUS_INVOKED"))
 
 # View-only: scroll the native message viewport to the latest message. This
@@ -150,6 +150,12 @@ class _Pending:
     # 2026-11-25 拉取聊天记录：锚点不在会话模型（懒加载滞后）时的滚动
     # 拉取次数上限（防无效滚动刷屏，deadline 兜底）。
     anchor_scroll_attempts: int = 0
+    # 2026-11-26 打开列表外会话（PDD）：选择脚本通过官方 store 发起打开
+    # 动作后（FOCUS_OPEN_DISPATCHED），读取循环等待其落定；持续未成为
+    # 当前会话超过阈值时重新派发一次选择脚本（JS 侧 3s/30s 节流，可再试
+    # 一次）。None=本请求未走打开路径，计数与重派发均不生效。
+    pdd_open_reads: int | None = None
+    pdd_open_redispatched: bool = False
     diagnostics: dict | None = None
     failure_reason: str | None = None
 
@@ -497,6 +503,18 @@ class OwnedStoreFocusAdapter(QObject):
                 or raw.get("schema_version") != 1 or raw.get("status") != "FOCUS_INVOKED"
                 or raw.get("invoked") is not True or raw.get("can_send") is not False
                 or raw.get("reason") != "FOCUS_SNAPSHOT_REQUIRED"):
+            # 2026-11-26 打开列表外会话：官方面板候选可能未被页面渲染，
+            # 选择脚本已通过官方 store 发起打开动作（fetch 历史 → 写入
+            # chatList → 官方切换），仍未声称任何选择。等待落定后回到
+            # 读取循环验证；打开失败由原 deadline 兜底，不提前判死。
+            if (self._valid(pending) and type(raw) is dict and set(raw) ==
+                    {"schema_version", "status", "invoked", "can_send", "reason"}
+                    and raw.get("schema_version") == 1 and raw.get("status") == "BLOCKED"
+                    and raw.get("invoked") is False and raw.get("can_send") is False
+                    and raw.get("reason") == "FOCUS_OPEN_DISPATCHED"):
+                pending.pdd_open_reads, pending.pdd_open_redispatched = 0, False
+                pending.phase, pending.retry_at = "WAIT", self.clock() + 1.0
+                return
             self._fail(pending)
             return
         pending.phase = "WAIT"
@@ -681,6 +699,25 @@ class OwnedStoreFocusAdapter(QObject):
                 pending.anchor_scroll_attempts += 1
             if (not target_matches or not complete or position_pending
                     or (anchor_missing and pending.anchor_scroll_attempts <= 6)):
+                # 2026-11-26 打开列表外会话：打开动作发出后目标仍未成为
+                # 当前会话（fetch 失败/写列表失败/切换未完成）。与抖音 SDK
+                # 模型降级同构：重试读取超过阈值后重新派发一次选择脚本
+                # （JS 侧有 3s/30s 节流，打开动作可再试），随后回读取循环。
+                if (pending.pdd_open_reads is not None
+                        and not pending.pdd_open_redispatched):
+                    pending.pdd_open_reads += 1
+                    if pending.pdd_open_reads >= 25 and self.clock() < pending.deadline:
+                        pending.pdd_open_redispatched = True
+                        try:
+                            script = build_focus_script(pending.request, pending.profile,
+                                                        pending.held[5], enabled=True,
+                                                        lease_ms=max(1, min(5000, int((pending.deadline - self.clock()) * 1000))))
+                        except Exception:
+                            pending.phase, pending.retry_at = "WAIT", self.clock() + 0.1
+                            return
+                        pending.phase = "ACTION"
+                        pending.held[3].runJavaScript(script, lambda raw2, p=pending: self._selected(p, raw2))
+                        return
                 pending.phase, pending.retry_at = "WAIT", self.clock() + 0.1
                 # The native viewport does not always auto-scroll to the
                 # latest message after selection. Normalize the view-only
