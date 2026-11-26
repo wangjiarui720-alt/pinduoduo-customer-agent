@@ -960,6 +960,28 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         self.respond("poll", last_sequence=13, events=[bad_row])
         self.assertEqual(len(self.events), 1)
 
+    def test_legacy_pdd_reader_without_official_marker_still_accepted(self):
+        """热更兼容：进程重启后已打开的页面仍运行旧 reader（5 键、无
+        official_pending），事件必须照常通过（视为实时送达），不能整帧拒绝
+        造成 SOURCE_OR_PAGE_NOT_READY 循环。"""
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        scope, generation = self.source.current_scope(self.sid)
+        scheduler = StoreDispatchScheduler(clock=lambda: self.now)
+        scheduler.arm(scope, generation)
+        self.source.baseline.connect(lambda sid, token, value: scheduler.install_baseline(value))
+        self.source.event.connect(lambda sid, token, value: scheduler.observe(value))
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        legacy_row = self.event_row("b2", 12, "B")
+        legacy_row.pop("official_pending", None)
+        self.source.tick()
+        self.respond("poll", last_sequence=12, events=[legacy_row])
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0][2].kind, "")
+
     def test_wrong_raw_source_is_rejected(self):
         self.source.start_preflight()
         self.source.tick()

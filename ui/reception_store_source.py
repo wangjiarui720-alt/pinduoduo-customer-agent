@@ -1549,10 +1549,14 @@ class OwnedNativeStoreSource:
                             pass
             event_keys = _PDD_EVENT_KEYS if ctx.owned[7] == "pinduoduo" else _EVENT_KEYS
             for value in data["events"]:
-                if (type(value) is not dict or set(value) != event_keys
-                        or not all(_identifier(value[k]) for k in event_keys - {"seq", "official_pending"})
-                        or ("official_pending" in event_keys
-                            and value["official_pending"] not in ("0", "1"))
+                # 页面 reader 热更兼容：进程重启后已打开页面仍运行旧 reader
+                # （5 键、无 official_pending），不能因新键集把它整帧拒绝，
+                # 否则 SOURCE_OR_PAGE_NOT_READY 循环。新 reader 的 6 键与旧
+                # 5 键都接受；缺 official_pending 视为实时送达（'0'）。
+                if (type(value) is not dict or set(value) not in (_EVENT_KEYS, event_keys)
+                        or not all(_identifier(value[k])
+                                   for k in set(value) - {"seq", "official_pending"})
+                        or value.get("official_pending", "0") not in ("0", "1")
                         or value["shop_id"] != run.scope.shop_id or not _int(value["seq"])
                         or not cut < value["seq"] <= data["last_sequence"]):
                     raise ValueError("native_source_event_unverified")
