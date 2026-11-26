@@ -254,14 +254,15 @@
     // 标记 silent，panelVerifyTail 不再核验/投递，diag 留痕供人工处理
     // （需商家在页面配置机器人答案后平台才恢复发送通道）。
     const historySilentAfter=(raw,requestId,buyer,mid)=>{
+        // 官方 history 的 messages 按新→旧降序排列（真机实测），不能用
+        // 遍历顺序判断前后；与 historyTailMatches 同构，按 msg_id 数值
+        // 比较判定「提示卡压在买家文本之后」。
         const data=historyPayload(raw,requestId),rows=data&&data.messages;
         if(!Array.isArray(rows))return false;
-        let seen=false;
         for(const row of rows){
             const id=row&&decimalId(row.msg_id);
             if(!id||!scopedHistoryRow(row,buyer))return false;
-            if(id===mid){seen=true;continue;}
-            if(seen&&robotHint(row))return true;
+            if(id!==mid&&robotHint(row)&&id>mid)return true;
         }
         return false;
     };

@@ -614,14 +614,18 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         for result in results:
             self._assert_contract(result["out"])
 
-    def test_panel_buyer_text_behind_merchant_robot_hint_is_admitted(self):
-        """真机铁证（2026-11-26 小麻麻服饰店「已等待31分钟」）：官方 history
-        在买家文本之后压着平台机器人系统提示卡（type=31 merchant_robot_
-        system_hint_action_button_behind）与 user_source 来源卡。它们不是买
-        家新消息、不是商家人工回复，不得阻塞官方 history 复核；否则面板候
-        选 verified=false 永不投递、预警会话卡死。平台提示出现必须拉起回复。"""
+    def test_robot_hint_superseding_buyer_text_marks_session_silent(self):
+        """真机终局（2026-11-26 CDP 铁证：dispatch IMSDKSendMsgWithConv 返回
+        httperror + toast「机器人 [请为机器人配置问题答案]」）：买家文本
+        （msg_id 较小）之后压着平台机器人系统提示卡与 user_source 来源卡
+        （msg_id 更大，数组降序/升序均然）的会话=平台静默（conv_silent，
+        发送通道关闭，聊天区不渲染、聚焦切换无效皆为表象）。此类会话是
+        「正确的不回复」：不投递（否则面板行仍在→120s 重投→FOCUS 死循
+        环），diag 留痕供人工处理。cm6 时代「放行投递」的预期被真机证据
+        推翻。"""
         steps = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
-                 {"action": "poll"}, {"action": "poll"}]
+                 {"action": "poll"}, {"action": "poll"},
+                 {"action": "poll", "advanceMs": 130000}, {"action": "poll"}]
         scenario = self._panel_scenario(steps)
         buyer = "9268985832"
         shop = "348438542"
@@ -635,7 +639,35 @@ class PinduoduoIngressContractTest(unittest.TestCase):
              "from": {"role": "user", "uid": buyer},
              "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}}]}
         results = self._run(scenario)
+        # 含跨重投窗口：该会话永不投递（silent 标记持久）。
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+        diag = " ".join(r["out"].get("panel_diag", "") for r in results)
+        self.assertIn("panel-silent", diag)
+        for result in results:
+            self._assert_contract(result["out"])
+
+    def test_hint_card_older_than_buyer_text_still_admits(self):
+        """正常可回复形态：机器人提示卡/来源卡的 msg_id 数值小于买家文本
+        （提示卡在买家消息之前产生），买家文本是最新消息——平台未静默，
+        照常投递。"""
+        steps = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+                 {"action": "poll"}, {"action": "poll"}]
+        scenario = self._panel_scenario(steps)
+        buyer = "9268985832"
+        shop = "348438542"
+        scenario["history"] = {"rows": [
+            {"msg_id": "90071992547409931", "type": 0, "content": "PRIVATE_BODY",
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}},
+            {"msg_id": "90071992547409930", "type": 41, "template_name": "user_source",
+             "no_unreply_hint": 1, "is_aut": 0, "content": "[来源]",
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}},
+            self._robot_system_hint(msg_id="90071992547409929")]}
+        results = self._run(scenario)
         self.assertEqual(sum(len(r["out"]["events"]) for r in results), 1)
+        diag = " ".join(r["out"].get("panel_diag", "") for r in results)
+        self.assertNotIn("panel-silent", diag)
         for result in results:
             self._assert_contract(result["out"])
 
