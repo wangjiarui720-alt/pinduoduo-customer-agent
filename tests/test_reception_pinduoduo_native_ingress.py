@@ -639,6 +639,32 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         for result in results:
             self._assert_contract(result["out"])
 
+    def test_robot_hint_after_buyer_text_marks_session_silent(self):
+        """真机实锤（2026-11-26 CDP 直发 IMSDK 返回 httperror + 页面 toast
+        「机器人 [请为机器人配置问题答案]」）：买家文本之后压着 no_unreply_
+        hint 机器人提示卡（conv_silent）的会话，平台侧发送通道已关闭——
+        聊天区不渲染、聚焦切换无效都是表象，自动回复永远无法送达。此类
+        会话必须停止重投（否则官方面板行仍在→120s 重投→FOCUS 死循环），
+        面板行仍然可见（人工可在平台页看到并配置机器人答案）。"""
+        steps = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+                 {"action": "poll"}, {"action": "poll"},
+                 {"action": "poll", "advanceMs": 130000}, {"action": "poll"}]
+        scenario = self._panel_scenario(steps)
+        buyer = "9268985832"
+        shop = "348438542"
+        scenario["history"] = {"rows": [
+            {"msg_id": "90071992547409931", "type": 0, "content": "PRIVATE_BODY",
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}},
+            self._robot_system_hint()]}
+        results = self._run(scenario)
+        # 含跨重投窗口：该会话永不投递（silent 标记持久）。
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+        diag = " ".join(r["out"].get("panel_diag", "") for r in results)
+        self.assertIn("panel-silent", diag)
+        for result in results:
+            self._assert_contract(result["out"])
+
     def test_merchant_robot_hint_variants_still_block(self):
         """白名单必须严格：未知卡/可回复卡/伪造字段仍阻塞，避免把真实
         买家新消息或人工回复误当平台提示放行。"""

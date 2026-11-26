@@ -245,6 +245,26 @@
             (candidate.type===TEXT_MESSAGE_TYPE&&(has(candidate,"context")||has(candidate,"mall_context"))))return false;
         return !historyHintFields.some(key=>has(candidate,key)&&candidate[key]!==0);
     };
+    // 2026-11-26 真机实锤（shop-7 小麻麻 3398746056，CDP 直发 IMSDK 返回
+    // httperror + 页面 toast「机器人 [请为机器人配置问题答案]」）：买家消息
+    // 之后压着 type=31 no_unreply_hint 机器人提示卡（conv_silent）的会话，
+    // 平台侧发送通道已关闭——聊天区不渲染、聚焦点击切换无效都是表象。
+    // 这类会话是「正确的不回复」：自动回复永远无法送达，必须停止重投
+    // （否则官方面板行仍在 → 120s 重投 → FOCUS 死循环）。检测到即对会话
+    // 标记 silent，panelVerifyTail 不再核验/投递，diag 留痕供人工处理
+    // （需商家在页面配置机器人答案后平台才恢复发送通道）。
+    const historySilentAfter=(raw,requestId,buyer,mid)=>{
+        const data=historyPayload(raw,requestId),rows=data&&data.messages;
+        if(!Array.isArray(rows))return false;
+        let seen=false;
+        for(const row of rows){
+            const id=row&&decimalId(row.msg_id);
+            if(!id||!scopedHistoryRow(row,buyer))return false;
+            if(id===mid){seen=true;continue;}
+            if(seen&&robotHint(row))return true;
+        }
+        return false;
+    };
     const stopHistory=st=>{if(!st)return;
         for(const controller of st.historyControllers||[]){try{controller.abort();}catch(_){}}
         if(st.histories)st.histories.clear();};
@@ -375,6 +395,7 @@
         if(!current()){dlog('panel-currentfail');return false;}
         ensureHistoryState(st);
         let held=st.panelHistories.get(ref.buyer);
+        if(held&&held.silent&&held.mid===ref.mid){dlog('panel-silent-skip');return false;}
         if(held&&held.mid===ref.mid&&held.content===ref.content){
             if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=HISTORY_FRESH_MS){dlog('panel-verified-true');return true;}
             if(held.busy||now<held.nextAt){dlog('panel-held-wait');return false;}
@@ -400,8 +421,13 @@
                 if(controller.signal.aborted||!current()||st.panelHistories.get(ref.buyer)!==held||
                     !Number.isSafeInteger(finished)||finished<now||finished-now>PANEL_HISTORY_TIMEOUT_MS){dlog('panel-resp-currentfail2');return;}
                 held.verified=historyTailMatches(raw,requestId,ref.buyer,ref.mid,ref.content);
-                held.checkedAt=finished;held.nextAt=finished+(held.verified?HISTORY_FRESH_MS:HISTORY_RETRY_MS);
-                dlog('panel-resp-verified='+held.verified);
+                held.checkedAt=finished;
+                if(held.verified&&historySilentAfter(raw,requestId,ref.buyer,ref.mid)){
+                    held.silent=true;dlog('panel-silent');
+                }
+                held.nextAt=finished+(held.silent?PANEL_HISTORY_TIMEOUT_MS*8:
+                    (held.verified?HISTORY_FRESH_MS:HISTORY_RETRY_MS));
+                dlog('panel-resp-verified='+held.verified+' silent='+(held.silent===true));
             }).catch(e=>{dlog('panel-resp-catch '+String(e).slice(0,30));}).finally(()=>{
                 w.clearTimeout(timer);held.busy=false;st.historyReads=Math.max(0,st.historyReads-1);st.historyControllers.delete(controller);
             });
