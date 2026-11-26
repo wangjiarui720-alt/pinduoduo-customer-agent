@@ -624,7 +624,7 @@ class OwnedStoreFocusAdapter(QObject):
             scope = pending.request.event.scope
             identity = (snapshot.platform, snapshot.session_id, snapshot.shop_id, snapshot.operator_id)
             expected = pending.request.event.message
-            self._record_detail(pending, "last_read_checks", {
+            checks = {
                 "platform_matches": snapshot.platform == scope.platform,
                 "session_matches": snapshot.session_id == scope.session_id,
                 "shop_matches": snapshot.shop_id == scope.shop_id,
@@ -642,7 +642,12 @@ class OwnedStoreFocusAdapter(QObject):
                 "observation_complete": snapshot.observation_complete is True,
                 "baseline_complete": snapshot.baseline_complete is True,
                 "at_latest": snapshot.is_latest is True,
-                "is_unreplied": snapshot.is_unreplied is True})
+                "is_unreplied": snapshot.is_unreplied is True}
+            # 2026-11-26 官方预警收尾：deadline 警告打在 _read 派发后（checks
+            # 已被重置为 None），必须保留上一轮已完成读取的校验结果才能定位
+            # PDD READ 死循环卡在哪一项。
+            pending.last_checks = checks
+            self._record_detail(pending, "last_read_checks", checks)
             if (identity != (scope.platform, scope.session_id, scope.shop_id, scope.operator_id)
                     or data.get("account_identity_verified") is not True or snapshot.page_epoch != scope.document_epoch
                     or data.get("composer_empty") is not True or data.get("attachments_present") is not False
@@ -743,7 +748,9 @@ class OwnedStoreFocusAdapter(QObject):
                         getattr(pending.request.event.message, "buyer_id", "-"),
                         getattr(pending.request.event.message, "conversation_id", "-"),
                         getattr(pending.request.event.message, "message_id", "-"),
-                        str(diagnostics.get("last_read_checks"))[:220],
+                        str(diagnostics.get("last_read_result"))[:40],
+                        str(getattr(pending, "last_checks", None)
+                            or diagnostics.get("last_read_checks"))[:260],
                         str(diagnostics.get("last_action_result"))[:120])
             except Exception:
                 pass
