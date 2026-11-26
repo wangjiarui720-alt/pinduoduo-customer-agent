@@ -721,6 +721,32 @@ class OwnedStoreFocusAdapter(QObject):
                         sid, pending.phase, pending.failure_reason,
                         diagnostics.get("last_read_checks"), diagnostics.get("last_action_result"),
                         diagnostics.get("last_read_diagnostics", [])))
+        # 2026-11-26 官方预警收尾：trace 文件需 VUTIDE_STORE_TRACE 门控，生产
+        # 拿不到 PDD FOCUS 失败证据（真机 DEADLINE_EXPIRED 无处可查）。对
+        # deadline 类失败加 app.log 节流 warning，透出读取校验快照。
+        if pending.failure_reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED"}:
+            try:
+                import time as _t
+                last = getattr(type(self), "_fail_warn_last", None)
+                if last is None:
+                    last = {}
+                    type(self)._fail_warn_last = last
+                now = _t.monotonic()
+                if now - last.get(sid, 0.0) >= 30.0:
+                    last[sid] = now
+                    scope = pending.request.event.scope
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "[focus] deadline sid={} platform={} phase={} expected=({},{},{}) "
+                        "checks={} action={}",
+                        sid[:12], scope.platform, pending.phase,
+                        getattr(pending.request.event.message, "buyer_id", "-"),
+                        getattr(pending.request.event.message, "conversation_id", "-"),
+                        getattr(pending.request.event.message, "message_id", "-"),
+                        str(diagnostics.get("last_read_checks"))[:220],
+                        str(diagnostics.get("last_action_result"))[:120])
+            except Exception:
+                pass
         if self._pending.get(sid) is pending and pending.failure_reason is None:
             self._failure(sid, "LOCAL_REVOKED", pending.phase, pending=pending)
         if pending.failure_reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED"}:

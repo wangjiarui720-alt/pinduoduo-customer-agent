@@ -952,7 +952,10 @@ class StoreDispatchScheduler:
                 # No controller handoff or send has happened. A new official
                 # pending read may retry selection; the expired observation
                 # and late callback must never revive this request.
-                if request.event.pending_reply_verified is True:
+                if _official_pending_event(request.event):
+                    # 2026-11-26 全平台统一：PDD 官方 unreply 面板候选与抖音
+                    # pending 快照候选同享失败计数/退避语义（deadline 前未
+                    # 取得处理权=未发送，面板行仍在即重投）。
                     key = self._key(request.event.scope, request.event.message, request.event.kind)
                     failures = self._pending_focus_failures.get(key, 0) + 1
                     # Bound repeated reads of an unsupported/hidden tail. A
