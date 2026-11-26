@@ -677,6 +677,33 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         for result in results:
             self._assert_contract(result["out"])
 
+    def test_panel_reemits_when_dom_channel_emitted_same_buyer_first(self):
+        """跨通道去重锁死回归（2026-11-26 生产实锤）：emit/pageEmit 写
+        st.emitted 但从不写 panelEmittedAt——panelEmit 的 seen 把跨通道
+        记录计入后，重投窗口条件因 lastAt 缺失恒不满足，官方面板行仍在
+        （diag 反复 panel-verified-true）也恒 ev=0，截图两条待回复 20-38
+        分钟无人应答。修复后：面板通道去重只认 panelEmittedAt，跨通道
+        先投（DOM 实时 '0'）不再锁死官方面板 '1' 重投。"""
+        scenario = self._panel_scenario(
+            [{"action": "start"},
+             {"action": "poll",
+              "mutate": [{"add": {"random": "9268985832-0-reply",
+                                  "text": "PRIVATE_BODY"}}]},
+             {"action": "poll"}, {"action": "poll"}, {"action": "poll"}])
+        # 提供 DOM 列表使 mutate 能真正加入会话项并触发 DOM emit 路径；
+        # 占位会话无 chatList 行，baseline 不吸收 buyer 的 mid。
+        scenario["dom"] = [[{"random": "other-0-all", "text": ""}]]
+        results = self._run(scenario)
+        emitted = [e for r in results for e in r["out"]["events"]]
+        self.assertEqual(len(emitted), 2)
+        self.assertEqual(emitted[0]["official_pending"], "0")
+        self.assertEqual(emitted[0]["message_id"], "90071992547409931")
+        self.assertEqual(emitted[1]["official_pending"], "1")
+        self.assertEqual(emitted[1]["message_id"], "90071992547409931")
+        self.assertGreater(emitted[1]["seq"], emitted[0]["seq"])
+        for result in results:
+            self._assert_contract(result["out"])
+
     def _panel_warn_scenario(self, steps, *, anchor="90071992547409930"):
         """真机终局三（3926389128，2026-11-26）同构：官方面板行本身是
         t=8 售后托管/纠纷预警卡（content=平台文案），买家真实诉求压在

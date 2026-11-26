@@ -484,11 +484,18 @@
     };
     const panelEmit=(st,ref)=>{if(!ref||st.pending.length>=256||!panelVerifyTail(st,ref))return false;
         const now=Date.now();
-        const seen=st.panelKnown[ref.buyer]===ref.mid||st.emitted[ref.buyer]===ref.mid;
         const lastAt=st.panelEmittedAt[ref.buyer];
+        // 面板通道去重只认 panelEmittedAt（面板自身投递记录）。emit/pageEmit
+        // 跨通道写 st.emitted 但从不写面板时间戳——若把跨通道记录计入 seen，
+        // 重投窗口条件因 lastAt 缺失恒不满足，官方面板行仍在也永不重投
+        // （2026-11-26 生产实锤：panel-verified-true 但 ev=0 恒零投递，
+        // 截图两条待回复 20-38 分钟无人应答）。无面板记录=面板从未投过
+        // 该 buyer+mid，放行；dequeue 失败路径已同步清理两个键，语义自洽。
+        const seen=Number.isSafeInteger(lastAt)&&
+            (st.panelKnown[ref.buyer]===ref.mid||st.emitted[ref.buyer]===ref.mid);
         // 官方仲裁重投窗口：面板行仍在（平台仍认定未回复）且超过窗口期时
         // 允许同一 buyer+mid 重新投递；窗口期内保持去重。
-        if(seen&&!(Number.isSafeInteger(now)&&now>0&&Number.isSafeInteger(lastAt)
+        if(seen&&!(Number.isSafeInteger(now)&&now>0
             &&now>=lastAt&&now-lastAt>=PANEL_REEMIT_MS))return false;
         const held=st.panelHistories.get(ref.buyer);
         // 预警卡尾：锚点改取卡下方最后买家消息（生产层权威语义）；普通
