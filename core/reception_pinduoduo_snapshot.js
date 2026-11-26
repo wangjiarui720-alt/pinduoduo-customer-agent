@@ -141,6 +141,20 @@ function (cfg, mode, expected, text) {
                 row.from && row.from.role === 'mall_cs' && row.to && row.to.role === 'user';
         }
         function hintRow(row) { return sourceHint(row) || riskHint(row); }
+        // type=8 纠纷/售后托管预警卡是平台压在买家诉求之上的系统提示
+        // （如「请尽快解决售后问题，避免平台介入退款」「纠纷预警」），
+        // from.role 仍伪装为 user，无法靠角色区分。与 hintRow 同构：不是
+        // 业务尾，回复锚点=卡下方的最后一条买家消息（用户标准：此类提示
+        // 会话必须回复——理解买家诉求作理解回复/兜底安慰）。
+        function warnCardRow(row) {
+            if (!row || Number(row.type) !== 8) return false;
+            var tn = str(row.template_name);
+            if (tn.indexOf('aftersales') >= 0 || tn.indexOf('hosting') >= 0 ||
+                    tn.indexOf('warning') >= 0) return true;
+            var txt = str(row.content);
+            return txt.indexOf('避免平台介入') >= 0 || txt.indexOf('纠纷预警') >= 0 ||
+                txt.indexOf('请尽快解决售后问题') >= 0;
+        }
         // The newest type=41 user_source card records where the buyer most
         // recently entered from. Recover it from already-loaded rows, then a
         // short-lived cache, then one bounded synchronous history fetch
@@ -225,7 +239,9 @@ function (cfg, mode, expected, text) {
             return from.role === 'mall_cs' && to.role === 'user' && str(to.uid) === conv &&
                 str(from.mall_id) === shop && (!('uid' in from) || str(from.uid) === shop);
         }
-        if (hintRow(lm)) {
+        var hinted = false;
+        if (hintRow(lm) || warnCardRow(lm)) {
+            hinted = true;
             var loadedTail = record.messageList, nativeId = decimalId(lm.msg_id), business = null, businessId = null;
             var tailFound = false, validTail = !!nativeId && scopedRow(lm) && Array.isArray(loadedTail) &&
                 loadedTail.length > 0 && loadedTail.length <= 1000, tailIds = new Set();
@@ -233,8 +249,8 @@ function (cfg, mode, expected, text) {
                 var row = loadedTail[n], rowId = decimalId(row && row.msg_id);
                 if (!rowId || tailIds.has(rowId) || newerId(rowId, nativeId) || !scopedRow(row)) { validTail = false; break; }
                 tailIds.add(rowId);
-                if (rowId === nativeId) { if (!hintRow(row)) { validTail = false; break; } tailFound = true; }
-                if (!hintRow(row) && (!businessId || newerId(rowId, businessId))) { business = row; businessId = rowId; }
+                if (rowId === nativeId) { if (!hintRow(row) && !warnCardRow(row)) { validTail = false; break; } tailFound = true; }
+                if (!hintRow(row) && !warnCardRow(row) && (!businessId || newerId(rowId, businessId))) { business = row; businessId = rowId; }
             }
             lm = validTail && tailFound ? business : null;
         }
@@ -245,7 +261,12 @@ function (cfg, mode, expected, text) {
         var textRaw = lm ? (str(lm.content) || str(lm.text)) : "";
         var msgType = lm ? Number(lm.type) : NaN;
 
-        if (conv && record && lm && isBuyer && msgType === 0 && messageId && textRaw) {
+        // 预警卡尾会话（hinted）：卡下方业务行是买家的 type=8 售后诉求
+        // （content 即买家文本），与 type=0 文本同样可回复。仅 hinted 场景
+        // 放行 type=8——裸 type=8 尾维持既有语义，不扩大可回复面。
+        if (conv && record && lm && isBuyer &&
+                (msgType === 0 || (hinted && msgType === 8 && !warnCardRow(lm))) &&
+                messageId && textRaw) {
             result.identity.customer_id = conv;
             result.identity.conversation_id = conv;
             result.messages.push({

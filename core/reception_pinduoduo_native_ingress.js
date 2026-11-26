@@ -401,6 +401,35 @@
         }
         return out;
     };
+    // 2026-11-26 纠纷/售后托管预警卡会话（用户标准：此类提示必须回复——
+    // 保回复率+安抚买家）：官方面板行本身是 t=8 平台预警卡（如「请尽快
+    // 解决售后问题，避免平台介入退款」），买家真实诉求压在卡下方。生产层
+    // 权威语义（reception_store_production 锚点=最后买家消息）下预警卡
+    // msg_id 不在聊天区买家消息模型里，聚焦永远死等 ANCHOR_LAZY_LOAD_
+    // EXHAUSTED。故对预警卡尾候选，事件锚点改取 history 中卡下方的最后
+    // 一条买家文本；预警卡自身只作尾核验与去重键。
+    const panelWarnText=txt=>{const t=typeof txt==="string"?txt:"";
+        return t.indexOf("避免平台介入")>=0||t.indexOf("纠纷预警")>=0||t.indexOf("请尽快解决售后问题")>=0;};
+    const panelWarnRow=row=>{if(!row||Number(row.type)!==8)return false;
+        const tn=str(row.template_name);
+        return tn.indexOf("aftersales")>=0||tn.indexOf("hosting")>=0||tn.indexOf("warning")>=0||
+            panelWarnText(row.content);};
+    const panelAnchorOf=(raw,requestId,buyer,mid)=>{
+        const data=historyPayload(raw,requestId),rows=data&&data.messages;
+        if(!Array.isArray(rows))return "";
+        let best="";
+        for(const row of rows){
+            const id=decimalId(row&&row.msg_id);
+            if(!id||!scopedHistoryRow(row,buyer))return "";
+            if(hintRow(row)||panelWarnRow(row))continue;
+            if(!isBuyerTextType(row.type)||!row.from||row.from.role!=="user")continue;
+            const txt=typeof row.content==="string"?row.content.trim():"";
+            if(!txt||(row.type===TEXT_MESSAGE_TYPE&&(has(row,"context")||has(row,"mall_context"))))continue;
+            if(newerId(id,mid))return "";  // 锚点必须不新于预警卡尾
+            if(!best||newerId(id,best))best=id;
+        }
+        return best;
+    };
     const panelVerifyTail=(st,ref)=>{
         const now=Date.now();
         const dlog=m=>{try{if(st&&st.diag){st.diag.push({t:now,m:m});while(st.diag.length>80)st.diag.shift();}}catch(_){}};
@@ -435,6 +464,11 @@
                 if(controller.signal.aborted||!current()||st.panelHistories.get(ref.buyer)!==held||
                     !Number.isSafeInteger(finished)||finished<now||finished-now>PANEL_HISTORY_TIMEOUT_MS){dlog('panel-resp-currentfail2');return;}
                 held.verified=historyTailMatches(raw,requestId,ref.buyer,ref.mid,ref.content);
+                if(held.verified){
+                    held.anchor=panelAnchorOf(raw,requestId,ref.buyer,ref.mid);
+                    if(panelWarnText(ref.content)&&held.anchor)
+                        dlog('panel-anchor='+held.anchor);
+                }
                 held.checkedAt=finished;
                 if(held.verified&&historySilentAfter(raw,requestId,ref.buyer,ref.mid)){
                     held.silent=true;dlog('panel-silent');
@@ -456,9 +490,13 @@
         // 允许同一 buyer+mid 重新投递；窗口期内保持去重。
         if(seen&&!(Number.isSafeInteger(now)&&now>0&&Number.isSafeInteger(lastAt)
             &&now>=lastAt&&now-lastAt>=PANEL_REEMIT_MS))return false;
+        const held=st.panelHistories.get(ref.buyer);
+        // 预警卡尾：锚点改取卡下方最后买家消息（生产层权威语义）；普通
+        // 买家文本尾（type 0|8 诉求）锚点=尾本身，行为不变。
+        const mid=panelWarnText(ref.content)&&held&&held.anchor?held.anchor:ref.mid;
         const event={shop_id:str(cfg&&cfg.shopId),buyer_id:ref.buyer,conversation_id:ref.buyer,
-            message_id:ref.mid,official_pending:'1'};
-        st.pending.push({event:event,order:++st.seq,panel:true,content:ref.content});
+            message_id:mid,official_pending:'1'};
+        st.pending.push({event:event,order:++st.seq,panel:true,tail:ref.mid,content:ref.content});
         st.panelKnown[ref.buyer]=ref.mid;st.emitted[ref.buyer]=ref.mid;st.panelEmittedAt[ref.buyer]=now;return true;};
     const scanPanel=st=>{try{
         const now=Date.now();
@@ -673,19 +711,22 @@
         while(st.pending.length&&events.length<MAX_EVENTS_PER_POLL){const item=st.pending.shift();
             if(item.order>st.cut){
                 const conv=item.event.conversation_id,mid=item.event.message_id;
+                // 预警卡候选的事件锚点=卡下方买家消息，尾核验与去重清理
+                // 仍按预警卡尾 id（item.tail）进行。
+                const tail=item.tail||mid;
                 // A mutation callback can queue before the next poll. Recheck
                 // its proof age and the same native record before handoff.
                 // item.page（页面待回复提示投递）免 tail 校验：页面提示本身
                 // 即页面级权威信号（用户标准：页面提示为标准，有就必须回
                 // 复），且非文本尾（图片/卡）无 content 可校验。
-                const ready=item.panel?panelVerifyTail(st,{buyer:conv,mid:mid,content:item.content}):
+                const ready=item.panel?panelVerifyTail(st,{buyer:conv,mid:tail,content:item.content}):
                     item.page?true:officialTailReady(st,{conv},mid);
                 if(item.panel)deqLog.push(conv.slice(0,6)+'='+(ready?'1':'0')+'@'+item.order);
                 if(ready)events.push(Object.assign({},item.event,{seq:item.order}));
                 else{
-                    if(st.emitted[conv]===mid)delete st.emitted[conv];
-                    if(st.known[conv]===mid)delete st.known[conv];
-                    if(st.panelKnown[conv]===mid){delete st.panelKnown[conv];delete st.panelEmittedAt[conv];}
+                    if(st.emitted[conv]===tail)delete st.emitted[conv];
+                    if(st.known[conv]===tail)delete st.known[conv];
+                    if(st.panelKnown[conv]===tail){delete st.panelKnown[conv];delete st.panelEmittedAt[conv];}
                 }
             }else dropped+=1;}
         if(dropped)st.seq-=dropped;

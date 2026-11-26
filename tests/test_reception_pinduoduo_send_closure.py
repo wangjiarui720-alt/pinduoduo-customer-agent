@@ -240,6 +240,34 @@ process.stdout.write(JSON.stringify({result, clicks:global.__clicks, composer:ta
                 self.assertEqual(out["clicks"], 0)
                 if variant == "valid": self.assertEqual(data["latest_inbound"]["message_id"], "100")
 
+    def test_hosting_warning_card_tail_recovers_buyer_complaint_below(self):
+        """真机终局三（3926389128，2026-11-26 CDP 铁证）：t=8 售后托管/
+        纠纷预警卡（content=「请尽快解决售后问题，避免平台介入退款」，
+        from.role 伪装 user）压在买家真实诉求之上——与 hintRow 同构，
+        回复锚点=卡下方最后买家消息（type 0|8 诉求文本），该会话必须
+        可回复（用户标准：此类提示会话要理解回复/安慰，避免记入回复率）。"""
+        question = dict(msg_id="100", type=0, content="fabric?",
+            **{"from": {"uid": "conv", "role": "user"},
+               "to": {"uid": "shop-actual-1", "role": "mall_cs"}})
+        complaint = dict(question, msg_id="101", type=8, content="我要退货退款")
+        warn = dict(question, msg_id="102", type=8,
+                    template_name="aftersales_hosting_warning_card",
+                    content="请尽快解决售后问题，避免平台介入退款")
+        out = self.run_harness(build_snapshot_script("pinduoduo"),
+                               [question, complaint, warn], warn)
+        data = normalize_snapshot(out["result"], "pinduoduo")
+        self.assertTrue(data["replyable"])
+        self.assertFalse(data["diagnostics"])
+        self.assertEqual(len(data["messages"]), 1)
+        self.assertEqual(data["messages"][0]["message_id"], "101")
+        self.assertEqual(data["messages"][0]["direction"], "inbound")
+        self.assertEqual(data["latest_inbound"]["message_id"], "101")
+        self.assertIn("101", data["baseline"]["model_message_ids"])
+        # 卡下方无买家诉求（仅预警卡）：无业务尾可回复，维持不可回复语义
+        out = self.run_harness(build_snapshot_script("pinduoduo"), [warn], warn)
+        data = normalize_snapshot(out["result"], "pinduoduo")
+        self.assertFalse(data["replyable"])
+
     def test_loaded_native_ids_are_scoped_and_trigger_remains_last(self):
         history=[{"msg_id":"old", "from":{"uid":"conv"}}, {"msg_id":"m1", "from":{"uid":"conv"}}]
         out=self.run_harness(build_snapshot_script("pinduoduo"),history)

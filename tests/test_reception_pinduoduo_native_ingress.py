@@ -677,6 +677,50 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         for result in results:
             self._assert_contract(result["out"])
 
+    def _panel_warn_scenario(self, steps, *, anchor="90071992547409930"):
+        """真机终局三（3926389128，2026-11-26）同构：官方面板行本身是
+        t=8 售后托管/纠纷预警卡（content=平台文案），买家真实诉求压在
+        卡下方。生产层权威语义（锚点=最后买家消息）下预警卡 msg_id 不在
+        聊天区买家消息模型里，锚点死等 ANCHOR_LAZY_LOAD_EXHAUSTED——
+        事件锚点必须改取 history 中卡下方最后买家消息，预警卡只作尾核验
+        与去重键。"""
+        scenario = self._panel_scenario(steps)
+        buyer = "9268985832"
+        shop = "348438542"
+        scenario["panel"]["rows"][0] = {
+            "msg_id": "90071992547409931", "type": 8,
+            "template_name": "aftersales_hosting_warning_card",
+            "content": "请尽快解决售后问题，避免平台介入退款",
+            "last_unreply_time": 60,
+            "from": {"role": "user", "uid": buyer},
+            "to": {"role": "mall_cs", "uid": shop, "mall_id": shop},
+            "user_info": {"uid": buyer}}
+        scenario["history"] = {"rows": [
+            {"msg_id": "90071992547409931", "type": 8,
+             "template_name": "aftersales_hosting_warning_card",
+             "content": "请尽快解决售后问题，避免平台介入退款",
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}},
+            {"msg_id": anchor, "type": 8, "content": "我要退货退款",
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}}]}
+        return scenario
+
+    def test_hosting_warning_card_tail_anchors_to_buyer_complaint(self):
+        """预警卡尾会话必须可回复（用户标准：此类提示要理解回复/安慰，
+        避免记入回复率）：事件锚点=卡下方买家诉求 msg_id，而非预警卡
+        msg_id。"""
+        steps = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+                 {"action": "poll"}, {"action": "poll"}]
+        results = self._run(self._panel_warn_scenario(steps))
+        emitted = [e for r in results for e in r["out"]["events"]]
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0]["message_id"], "90071992547409930")
+        diag = " ".join(r["out"].get("panel_diag", "") for r in results)
+        self.assertIn("panel-anchor", diag)
+        for result in results:
+            self._assert_contract(result["out"])
+
     def test_robot_hint_superseding_buyer_text_marks_session_silent(self):
         """真机终局（2026-11-26 CDP 铁证：dispatch IMSDKSendMsgWithConv 返回
         httperror + toast「机器人 [请为机器人配置问题答案]」）：买家文本
