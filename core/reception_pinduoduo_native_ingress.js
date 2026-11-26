@@ -131,7 +131,11 @@
         if(Number(lm.type)!==TEXT_MESSAGE_TYPE)return null;
         if(!lm.from||str(lm.from.uid)!==info.conv)return null;
         const messageId=str(lm.msg_id||"");if(!messageId)return null;
-        return{shop_id:str(cfg&&cfg.shopId),buyer_id:info.conv,conversation_id:info.conv,message_id:messageId};};
+        // official_pending：官方面板（unreply_conversations）候选 = 平台
+        // 「未回复」权威信号；实时送达事件为 '0'。Python 侧据此给候选与抖音
+        // pending 快照同等的官方提示权威判定（商家尾/系统卡不否决）。
+        return{shop_id:str(cfg&&cfg.shopId),buyer_id:info.conv,conversation_id:info.conv,
+            message_id:messageId,official_pending:'0'};};
 
     // PDD data-random seq (second segment) is a FIXED per-conversation value
     // (0) — it is NOT a monotonic message counter, so a new buyer message keeps
@@ -412,7 +416,8 @@
         // 允许同一 buyer+mid 重新投递；窗口期内保持去重。
         if(seen&&!(Number.isSafeInteger(now)&&now>0&&Number.isSafeInteger(lastAt)
             &&now>=lastAt&&now-lastAt>=PANEL_REEMIT_MS))return false;
-        const event={shop_id:str(cfg&&cfg.shopId),buyer_id:ref.buyer,conversation_id:ref.buyer,message_id:ref.mid};
+        const event={shop_id:str(cfg&&cfg.shopId),buyer_id:ref.buyer,conversation_id:ref.buyer,
+            message_id:ref.mid,official_pending:'1'};
         st.pending.push({event:event,order:++st.seq,panel:true,content:ref.content});
         st.panelKnown[ref.buyer]=ref.mid;st.emitted[ref.buyer]=ref.mid;st.panelEmittedAt[ref.buyer]=now;return true;};
     const scanPanel=st=>{try{

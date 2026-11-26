@@ -82,6 +82,11 @@ _PROCESS_RECEIVE_UNVERIFIED_AT = {}
 # 打回「接收待核验」无限循环（TTL 每个周期都从满值重来）。
 _PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS = {}
 _EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq"}
+# 2026-11-26 官方预警收尾全平台统一：PDD 官方面板（unreply_conversations）
+# 候选带 official_pending='1'，实时送达事件 '0'。事件键精确相等校验按平台
+# 分支（抖音 reader 不带该键），Python 侧据此把面板候选标为官方待回复，
+# 享受与抖音 pending 快照同等的权威判定（商家自动回复尾不否决）。
+_PDD_EVENT_KEYS = _EVENT_KEYS | {"official_pending"}
 # 2026-11-20 拼多多官方待回复面板轮询诊断：sid -> 上次日志时间（节流）。
 _PANEL_LOG_AT = {}
 # 面板轮询观测字段：仅 pinduoduo 的 poll 透出（数字/字符串，能过投影类型
@@ -1542,9 +1547,12 @@ class OwnedNativeStoreSource:
                                 sid[:12], data.get("backlog_diag") or "")
                         except Exception:
                             pass
+            event_keys = _PDD_EVENT_KEYS if ctx.owned[7] == "pinduoduo" else _EVENT_KEYS
             for value in data["events"]:
-                if (type(value) is not dict or set(value) != _EVENT_KEYS
-                        or not all(_identifier(value[k]) for k in _EVENT_KEYS - {"seq"})
+                if (type(value) is not dict or set(value) != event_keys
+                        or not all(_identifier(value[k]) for k in event_keys - {"seq", "official_pending"})
+                        or ("official_pending" in event_keys
+                            and value["official_pending"] not in ("0", "1"))
                         or value["shop_id"] != run.scope.shop_id or not _int(value["seq"])
                         or not cut < value["seq"] <= data["last_sequence"]):
                     raise ValueError("native_source_event_unverified")
@@ -1556,7 +1564,8 @@ class OwnedNativeStoreSource:
                     if len(seen) >= 4096:
                         raise ValueError("native_source_event_limit")
                     seen[value["seq"]] = identity
-                    batch.append((value["seq"], StoreMessageRef(*identity[1:])))
+                    batch.append((value["seq"], StoreMessageRef(*identity[1:]),
+                                  value.get("official_pending") == "1"))
             if request.action == "poll" and ctx.owned[7] == "douyin":
                 # Empty results can also mean the page cache is busy, in which
                 # case the renderer retains its queue. Only a nonempty short
@@ -1585,7 +1594,7 @@ class OwnedNativeStoreSource:
                     self._mark_receive_unverified(sid, ctx)
                 return
             self.status.emit(sid, run.token, "READY")
-            for sequence, message in batch:
+            for sequence, message, official_panel in batch:
                 if not self._valid(sid, ctx):
                     if request.action == "poll":
                         self._mark_receive_unverified(sid, ctx)
@@ -1597,7 +1606,8 @@ class OwnedNativeStoreSource:
                     direction="buyer", registration_sequence=sequence, delivery_contract=contract,
                     sdk_delivery_verified=(platform == "douyin"), protocol_buyer_verified=True,
                     loaded_id_exclusion_verified=True,
-                    pending_reply_verified=False)
+                    pending_reply_verified=False,
+                    kind="official_unreply_panel" if official_panel else "")
                 self.event.emit(sid, run.token, event)
             if self._valid(sid, ctx):
                 self._publish(sid, ctx, "ACTIVE", "SDK_NEW_DELIVERY_READY")

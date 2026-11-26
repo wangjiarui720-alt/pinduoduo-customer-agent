@@ -93,6 +93,15 @@ class StoreMessageRef(_Private):
     message_id: str = ""
 
 
+def _official_pending_event(event):
+    """2026-11-26 全平台统一：抖音 pending 快照候选与 PDD 官方 unreply
+    面板候选（kind=official_unreply_panel）同属「平台提示」权威信号——
+    平台红点/未读/超时提示要求人工回复，商家自动回复尾不构成回复。"""
+    return (type(event) is StoreInboundEvent
+            and (event.pending_reply_verified is True
+                 or event.kind == "official_unreply_panel"))
+
+
 @dataclass(frozen=True, repr=False)
 class StoreInboundEvent(_Private):
     scope: OwnedIngressScope
@@ -831,6 +840,8 @@ class StoreDispatchScheduler:
         # 这是预期状态而非「候选已变化」。故只按聚焦锚点 message 是否变化判定；
         # 尾部是否确为系统卡由 controller 层 _snapshot 兜底校验。
         card = request.event.kind == "card"
+        # 全平台统一：PDD 官方面板候选与抖音 pending 快照享同一权威判定。
+        official = _official_pending_event(request.event)
         pending = request.event.pending_reply_verified is True
         if (proof.association_verified is True
                 and proof.page_ready is True and proof.observation_complete is True
@@ -839,7 +850,7 @@ class StoreDispatchScheduler:
                 and proof.observed_at >= request.event.observed_at):
             drift = proof.message != request.event.message
             already_replied = not card and proof.is_unreplied is False
-            not_latest = not card and pending and proof.at_latest is False
+            not_latest = not card and official and proof.at_latest is False
             if drift or already_replied or not_latest:
                 # 2026-11-25 权威判定标准（用户最终确认）：官方待回复快照
                 # （扫描候选的存在，source=official_pending_reply_snapshot）
@@ -860,7 +871,7 @@ class StoreDispatchScheduler:
                                 "CANDIDATE_CHECK sid=%s verdict=%s candidate=%s proof=%s "
                                 "unreplied=%s at_latest=%s"
                                 % (getattr(request.event.scope, "sid", "?")[:20],
-                                   ("anchor_refresh" if (drift and pending
+                                   ("anchor_refresh" if (drift and official
                                                          and proof.is_unreplied is True
                                                          and proof.at_latest is True)
                                     else ("official_override" if (already_replied
@@ -871,11 +882,11 @@ class StoreDispatchScheduler:
                                    proof.is_unreplied, proof.at_latest))
                 except Exception:
                     pass
-                if already_replied and pending and proof.message == request.event.message:
+                if already_replied and official and proof.message == request.event.message:
                     return None  # 官方提示权威：平台自动回复不构成人工回复
-                    # （仅限官方待回复快照候选 pending=True；普通候选无官方
-                    # 背书，保持原拒绝契约。）
-                if drift and pending:
+                    # （仅限官方候选：抖音 pending 快照 / PDD 官方 unreply
+                    # 面板；普通候选无官方背书，保持原拒绝契约。）
+                if drift and official:
                     # 2026-11-26 真机实锤（用户截图「服务态度预警·长时间未回」
                     # 2/3 小时两条一直挂着）：官方待回复快照候选聚焦打开会话
                     # 后，SDK 拉到的最后买家消息 B 与扫描锚点 A 不同（打开
@@ -896,7 +907,7 @@ class StoreDispatchScheduler:
                     if proof.at_latest is not True:
                         return "PENDING_CANDIDATE_CHANGED"
                     return None  # 官方预警权威：以实时快照 B 为锚点放行发送
-                return "PENDING_CANDIDATE_CHANGED" if pending else "FOCUS_SUPERSEDED"
+                return "PENDING_CANDIDATE_CHANGED" if official else "FOCUS_SUPERSEDED"
         if (proof.association_verified is not True
                 or proof.page_ready is not True or proof.observation_complete is not True
                 or (not card and (proof.at_latest is not True or proof.is_unreplied is not True))):
@@ -970,7 +981,9 @@ class StoreDispatchScheduler:
         reason = self._focus_valid(state, request, proof)
         # 2026-11-25 douyin 加入：shop-3 FOCUS_RECHECK_REJECTED 循环需逐项
         # 定位 proof 失败字段（assoc/page_ready/obs/at_latest/unreplied）。
-        if request.event.scope.platform in ("kuaishou", "weixin_store", "douyin"):
+        # 2026-11-26：PDD 官方预警候选的 FOCUS 失败此前无日志（真机
+        # FOCUS→CANCELLED 循环查不到原因），纳入逐项诊断。
+        if request.event.scope.platform in ("kuaishou", "weixin_store", "douyin", "pinduoduo"):
             try:
                 from utils.logger_loguru import get_logger
                 p = proof
@@ -1010,7 +1023,7 @@ class StoreDispatchScheduler:
             # 的候选被重新提交时永远 MESSAGE_ALREADY_OBSERVED。改为
             # PENDING_PROOF_EXPIRED（与上方 DEADLINE_EXPIRED 分支同语义：
             # 新的官方读取可重新准入），runtime 的聚焦退避负责节流。
-            if request.event.pending_reply_verified is True:
+            if _official_pending_event(request.event):
                 key = self._key(request.event.scope, request.event.message, request.event.kind)
                 self._record(request.event, status="PENDING_PROOF_EXPIRED")
                 # 2026-11-26 同锚点连续校验失败 3 次 → 5 分钟长退避（与上方
@@ -1037,12 +1050,13 @@ class StoreDispatchScheduler:
         # 2026-11-25 积压回补授权语义：聚焦校验放行锚点漂移（message_drift）
         # 后，发送/生成层锚点更新为实时快照消息（proof.message 与候选同
         # target 且不同 → 锚点刷新；否则维持原候选锚点）。
-        anchor = proof.message if (request.event.pending_reply_verified is True
+        official = _official_pending_event(request.event)
+        anchor = proof.message if (official
                                    and proof.message != request.event.message
                                    and _target(proof.message) == _target(request.event.message)) \
             else request.event.message
         ticket = StoreDispatchTicket(request, proof, state.baseline.get(_target(anchor), ()),
-                                     baseline_kind=PENDING_REPLY_BASELINE_KIND if request.event.pending_reply_verified is True
+                                     baseline_kind=PENDING_REPLY_BASELINE_KIND if official
                                      else state.baseline_kind,
                                      anchor_message=anchor)
         state.active, state.phase = ticket, "FOCUSED"

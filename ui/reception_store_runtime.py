@@ -532,16 +532,41 @@ class StoreReceptionRuntime(QObject):
         # probe only logged post-observe results, so a pinduoduo event dropped
         # by the 402-405 scope gates or by a missing run left no trace.
         _scope = getattr(event, "scope", None)
+        # 2026-11-26 官方预警收尾诊断：PDD panel 候选投递到 Python 层后
+        # 若在任何早退门控被吞，app.log 无任何痕迹。带节流的步骤日志一次
+        # 性定位事件到达/门控/准入位置（同店同步骤 30s 一条）。
+        def _trace_event(step):
+            try:
+                import time as _t
+                last = getattr(type(self), "_event_trace_last", None)
+                if last is None:
+                    last = {}
+                    type(self)._event_trace_last = last
+                key = (sid, step)
+                now = _t.monotonic()
+                if now - last.get(key, 0.0) < 30.0:
+                    return
+                last[key] = now
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[store_runtime] event_trace sid={} platform={} step={} msg={}",
+                    sid[:12], getattr(_scope, "platform", "?"), step,
+                    str(getattr(getattr(event, "message", None), "message_id", ""))[:16])
+            except Exception:
+                pass
         store_trace("_event_admission_trace.log",
                     "EVENT sid=%s shop=%s platform=%s run=%s gen=%s reason=%s" % (
                         sid, getattr(_scope, "shop_id", "?"), getattr(_scope, "platform", "?"),
                         run is not None, run.generation if run is not None else "?",
                         run.reason if run is not None else "?"))
+        _trace_event("arrived")
         if run is None or not self._recheck(run):
+            _trace_event("run_or_recheck_failed")
             return
         if (type(event) is not StoreInboundEvent or _scope_reason(event.scope)
                 or type(event.generation) is not int or event.scope != run.scope
                 or event.scope.session_id != sid or event.generation != run.generation):
+            _trace_event("scope_gates_rejected")
             return
         if self.controller._pilot_active(sid):
             allowed = {SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT,
@@ -549,8 +574,23 @@ class StoreReceptionRuntime(QObject):
             if (run.scope.platform != "douyin" or event.pending_reply_verified is not False
                     or event_delivery_contract(event) not in allowed
                     or event_delivery_contract(event) != run.held[-2]):
+                _trace_event("pilot_rejected")
                 return
         outcome = self.scheduler.observe(event)
+        _trace_event("observe_" + str(getattr(outcome, "status", "?")))
+        # 2026-11-26 官方预警收尾诊断：PDD panel 候选投递后若被调度器静默
+        # 拒绝（REGISTRATION_SEQUENCE/DELIVERY_CONTRACT/DUPLICATE 等），
+        # app.log 无任何痕迹；落盘 status/reason 便于一次性定位。
+        try:
+            if outcome.status != "QUEUED":
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "[store_runtime] event_not_admitted sid={} platform={} status={} reason={} msg={}",
+                    sid[:12], getattr(_scope, "platform", "?"),
+                    outcome.status, outcome.reason,
+                    str(getattr(getattr(event, "message", None), "message_id", ""))[:16])
+        except Exception:
+            pass
         # Field diagnosis: runtime collapses every non-QUEUED outcome to
         # EVENT_NOT_ADMITTED, hiding the scheduler's exact rejection reason.
         # Failure-silent on purpose (locals only, no registry/stderr).

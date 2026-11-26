@@ -162,8 +162,14 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         self.assertEqual(len(self.baselines), 1)
 
     def event_row(self, message="new-a", sequence=11, buyer="A"):
-        return {"shop_id": self.record["shop_id"], "buyer_id": "buyer-" + buyer,
-            "conversation_id": "conversation-" + buyer, "message_id": message, "seq": sequence}
+        row = {"shop_id": self.record["shop_id"], "buyer_id": "buyer-" + buyer,
+               "conversation_id": "conversation-" + buyer, "message_id": message,
+               "seq": sequence}
+        # 2026-11-26：PDD reader 事件带 official_pending 标记（官方面板
+        # 候选 '1'、实时送达 '0'），事件键按平台精确校验。
+        if self.record.get("platform") == "pinduoduo":
+            row["official_pending"] = "0"
+        return row
 
     def test_default_off_preflight_is_readonly_and_cannot_arm_or_subscribe(self):
         self.assertFalse(self.source.timer.isActive())
@@ -830,8 +836,14 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         return raw
 
     def event_row(self, message="new-a", sequence=11, buyer="A"):
-        return {"shop_id": self.record["shop_id"], "buyer_id": "buyer-" + buyer,
-            "conversation_id": "conversation-" + buyer, "message_id": message, "seq": sequence}
+        row = {"shop_id": self.record["shop_id"], "buyer_id": "buyer-" + buyer,
+               "conversation_id": "conversation-" + buyer, "message_id": message,
+               "seq": sequence}
+        # 2026-11-26：PDD reader 事件带 official_pending 标记（官方面板
+        # 候选 '1'、实时送达 '0'），事件键按平台精确校验。
+        if self.record.get("platform") == "pinduoduo":
+            row["official_pending"] = "0"
+        return row
 
     def test_activity_hold_released_once_on_result_and_timeout(self):
         for expired in (False, True):
@@ -920,6 +932,33 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         self.assertTrue(event.loaded_id_exclusion_verified)
         self.assertEqual(event_delivery_contract(event), PDD_NATIVE_DELIVERY_CONTRACT)
         self.assertEqual(scheduler.metadata(scope)["queued"], 1)
+
+    def test_pdd_official_panel_candidate_carries_official_kind(self):
+        """2026-11-26 全平台统一：PDD 官方 unreply 面板候选（official_pending
+        ='1'）在 Python 侧标记 kind=official_unreply_panel，使调度器焦点
+        校验给予与抖音 pending 快照相同的官方提示权威豁免；实时送达
+        （'0'）保持普通 kind；非法标记值拒绝整帧。"""
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        scope, generation = self.source.current_scope(self.sid)
+        scheduler = StoreDispatchScheduler(clock=lambda: self.now)
+        scheduler.arm(scope, generation)
+        self.source.baseline.connect(lambda sid, token, value: scheduler.install_baseline(value))
+        self.source.event.connect(lambda sid, token, value: scheduler.observe(value))
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        panel_row = dict(self.event_row("b2", 12, "B"), official_pending="1")
+        self.source.tick()
+        self.respond("poll", last_sequence=12, events=[panel_row])
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0][2].kind, "official_unreply_panel")
+        # 非法标记值：整帧拒绝，不产生事件。
+        self.source.tick()
+        bad_row = dict(self.event_row("b3", 13, "B"), official_pending="2")
+        self.respond("poll", last_sequence=13, events=[bad_row])
+        self.assertEqual(len(self.events), 1)
 
     def test_wrong_raw_source_is_rejected(self):
         self.source.start_preflight()

@@ -38,7 +38,8 @@ _BOOLS = {"private_payload", "readonly", "text_exported", "can_send", "account_v
           "source_verified", "document_matches", "active", "subscription_installed",
           "handle_verified", "unsubscribe_called", "cleanup_verified",
           "start_acknowledged", "loaded_id_exclusion_verified"}
-_EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq"}
+_EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq",
+              "official_pending"}
 _STATUSES = {"READY", "STARTED", "ACTIVE", "STOPPED", "EXPIRED", "BLOCKED", "ERROR"}
 _DIAG_PREFIX = "INGRESS_"
 _TOKEN = "a" * 32

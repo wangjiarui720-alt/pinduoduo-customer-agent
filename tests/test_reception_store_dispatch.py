@@ -7,7 +7,8 @@ import uuid
 from core.reception_ingress import OwnedIngressScope
 from core.reception_store_dispatch import (StoreCohort, StoreDispatchScheduler,
     StoreDispatchTicket, StoreFocusProof, StoreInboundEvent, StoreMessageRef,
-    StorePendingCandidate, SDK_DELIVERY_CONTRACT, event_delivery_contract)
+    StorePendingCandidate, SDK_DELIVERY_CONTRACT, PENDING_REPLY_BASELINE_KIND,
+    event_delivery_contract)
 
 
 class FakeExistingControllerAdapter:
@@ -377,6 +378,24 @@ class ReceptionStoreDispatchTests(unittest.TestCase):
         self.assertIsNotNone(request)
         ticket = self.flow.focus_complete(request, self.proof(request, at_latest=False, is_unreplied=False))
         self.assertIsNotNone(ticket)
+
+    def test_pdd_official_panel_candidate_focus_accepts_platform_tail(self):
+        """2026-11-26 全平台统一（真机：小麻麻服饰店「已等待31分钟」）：
+        PDD 官方 unreply 面板候选（kind=official_unreply_panel，普通事件
+        pending_reply_verified=False）此前在 FOCUS 阶段因 proof.is_unreplied
+        =False（平台系统卡/商家自动回复尾）被判 FOCUS_SUPERSEDED →
+        CANCELLED→QUEUED 无限循环，永不发送。现与抖音 pending 快照享受
+        同样的官方提示权威豁免：平台提示出现必须拉起并回复。普通候选无
+        官方背书仍拒绝（见下一条测试）。"""
+        self.ready()
+        official = replace(self.event("new-a"), kind="official_unreply_panel")
+        self.assertEqual(self.flow.observe(official).status, "QUEUED")
+        request = self.flow.next_target(self.scope, 1)
+        self.assertIsNotNone(request)
+        ticket = self.flow.focus_complete(
+            request, self.proof(request, at_latest=False, is_unreplied=False))
+        self.assertIsNotNone(ticket)
+        self.assertEqual(ticket.baseline_kind, PENDING_REPLY_BASELINE_KIND)
 
     def test_plain_reply_focus_still_rejects_system_tail_proof(self):
         """普通候选的聚焦 proof 若 at_latest/is_unreplied 为 False（系统卡尾特征），
