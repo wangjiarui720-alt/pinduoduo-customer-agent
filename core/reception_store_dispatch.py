@@ -390,7 +390,8 @@ class StoreDispatchScheduler:
     """
 
     def __init__(self, *, clock=time.monotonic, max_queue=128, max_records=4096,
-                 max_shops=16, max_event_age=15.0, focus_timeout=12.0, max_focus_age=5.0):
+                 max_shops=16, max_event_age=15.0, focus_timeout=12.0, max_focus_age=5.0,
+                 obligation_ledger=None):
         for value, upper in ((max_queue, 4096), (max_records, 65536), (max_shops, 256)):
             if type(value) is not int or not 1 <= value <= upper:
                 raise ValueError("invalid_dispatch_limit")
@@ -405,6 +406,10 @@ class StoreDispatchScheduler:
         self._pending_retry_after = {}
         self._pending_focus_failures = {}
         self._epoch = 0
+        # 2026-11-26 强制回复闭环：持久回复义务账本（可选注入）。所有
+        # official-pending 事件的未完成分支都落账留痕（重启不清零），
+        # 平台确认/官方回执才算完成；None=不记账（既有测试零影响）。
+        self._obligation_ledger = obligation_ledger
 
     def _assert_owner(self):
         if threading.get_ident() != self._owner:
@@ -453,8 +458,82 @@ class StoreDispatchScheduler:
     def _record_unhanded_expiry(self, event, now):
         """Require a new read after expiry, without changing PDD replay."""
         self._record(event, status="PENDING_PROOF_EXPIRED" if event.pending_reply_verified is True else "CANCELLED")
+        self._note_pending_obligation(event, "queue_expiry_unhanded")
         if event.scope.platform == "douyin":
             self._pending_retry_after[self._key(event.scope, event.message, event.kind)] = now
+
+    def _obligation_target(self, event):
+        """官方待回复事件 → 义务账本键。非官方事件/无会话键返回 (None, None)。"""
+        ledger = getattr(self, "_obligation_ledger", None)
+        if ledger is None or not _official_pending_event(event):
+            return None, None
+        message = event.message
+        conversation_key = message.conversation_id or message.buyer_id
+        if not conversation_key:
+            return None, None
+        try:
+            import time as _time
+            from core.reception_reply_obligation import OfficialPendingSignal
+            signal_type = ("official_unreply_panel" if event.kind == "official_unreply_panel"
+                           else "session_unread" if event.scope.platform == "douyin"
+                           else "official_page_pending")
+            signal = OfficialPendingSignal(
+                platform=event.scope.platform, shop_id=event.scope.shop_id,
+                conversation_key=conversation_key, signal_type=signal_type,
+                observed_at=_time.time(), message_key=message.message_id or "",
+                evidence="dispatch")
+            return ledger, signal.obligation_key
+        except Exception:
+            return None, None
+
+    def _note_pending_obligation(self, event, reason):
+        """REPLAN 留痕：官方待回复义务未完成 → 持久 open（重启不清零）。"""
+        ledger, key = self._obligation_target(event)
+        if ledger is None:
+            return
+        try:
+            import time as _time
+            ledger.upsert_signal(
+                type(self)._rebuild_signal(event, reason, ledger), now=_time.time())
+        except Exception:
+            pass
+
+    @staticmethod
+    def _rebuild_signal(event, reason, ledger):
+        import time as _time
+        from core.reception_reply_obligation import OfficialPendingSignal
+        message = event.message
+        signal_type = ("official_unreply_panel" if event.kind == "official_unreply_panel"
+                       else "session_unread" if event.scope.platform == "douyin"
+                       else "official_page_pending")
+        return OfficialPendingSignal(
+            platform=event.scope.platform, shop_id=event.scope.shop_id,
+            conversation_key=message.conversation_id or message.buyer_id,
+            signal_type=signal_type, observed_at=_time.time(),
+            message_key=message.message_id or "", evidence=str(reason)[:64])
+
+    def _obligation_attempt(self, event, result, detail=""):
+        """回复尝试落账：failed → 退避 open；sent/sent_unverified → in_flight。"""
+        ledger, key = self._obligation_target(event)
+        if ledger is None:
+            return
+        try:
+            import time as _time
+            ledger.mark_attempt(key, result=result, channel="store_dispatch",
+                                detail=detail, now=_time.time())
+        except Exception:
+            pass
+
+    def _obligation_complete(self, event, evidence):
+        """平台确认/官方回执 → 义务结清（fail-closed：无证据不结清）。"""
+        ledger, key = self._obligation_target(event)
+        if ledger is None:
+            return
+        try:
+            import time as _time
+            ledger.complete(key, evidence=evidence, now=_time.time())
+        except Exception:
+            pass
 
     def _pause(self, state, reason):
         state.status, state.reason = "PAUSED", reason
@@ -463,6 +542,7 @@ class StoreDispatchScheduler:
         for values in state.queues.values():
             for event in values:
                 self._record(event, status="CANCELLED")
+                self._note_pending_obligation(event, "pause_" + str(reason))
         state.queues.clear()
         state.turns.clear()
         if state.active is not None:
@@ -473,6 +553,7 @@ class StoreDispatchScheduler:
                 # this scheduler. Clear the callback target before invoking it.
                 state.adapter = None
                 self._record(ticket.request.event, status="HANDOFF_UNVERIFIED")
+                self._note_pending_obligation(ticket.request.event, "pause_" + str(reason))
                 if adapter is not None:
                     try:
                         adapter.cancel_scope(state.scope)
@@ -481,6 +562,7 @@ class StoreDispatchScheduler:
             else:
                 event = state.active.request.event if type(state.active) is StoreDispatchTicket else state.active.event
                 self._record(event, status="CANCELLED")
+                self._note_pending_obligation(event, "pause_" + str(reason))
                 state.active, state.phase, state.adapter = None, "", None
         return self._out(state)
 
@@ -979,11 +1061,13 @@ class StoreDispatchScheduler:
                     # 获得新一轮有界预算。
                     if failures >= 3:
                         self._record(request.event, status="PENDING_FOCUS_RETRY_EXHAUSTED")
+                        self._note_pending_obligation(request.event, "focus_retry_exhausted")
                         self._pending_retry_after[key] = now + 300.0
                         self._pending_focus_failures[key] = 0
                     else:
                         self._pending_focus_failures[key] = failures
                         self._record(request.event, status="PENDING_PROOF_EXPIRED")
+                        self._note_pending_obligation(request.event, "focus_deadline_failed")
                         self._pending_retry_after[key] = now
                 else:
                     self._record(request.event, status="CANCELLED")
@@ -1026,6 +1110,7 @@ class StoreDispatchScheduler:
             # 终态跳过官方提示的待回复候选。
             key = self._key(request.event.scope, request.event.message, request.event.kind)
             self._record(request.event, status="PENDING_PROOF_EXPIRED")
+            self._note_pending_obligation(request.event, "pending_already_replied_guard")
             self._pending_retry_after[key] = self.clock()
             state.active, state.phase, state.adapter = None, "", None
             state.reason = "PENDING_CANDIDATE_CHANGED"
@@ -1043,6 +1128,7 @@ class StoreDispatchScheduler:
             if _official_pending_event(request.event):
                 key = self._key(request.event.scope, request.event.message, request.event.kind)
                 self._record(request.event, status="PENDING_PROOF_EXPIRED")
+                self._note_pending_obligation(request.event, reason)
                 # 2026-11-26 同锚点连续校验失败 3 次 → 5 分钟长退避（与上方
                 # DEADLINE_EXPIRED 分支同语义）：防止「官方读取→聚焦→退役→
                 # 重新准入」以聚焦退避节奏空转（真机 shop-3 每 30s 一轮）。
@@ -1155,6 +1241,19 @@ class StoreDispatchScheduler:
         if state.phase == "HANDOFF_UNVERIFIED" and outcome not in {"COMPLETED", "NOT_SENT"}:
             return self._out(state, reason="HANDOFF_PENDING")
         self._record(ticket.request.event, status=outcome)
+        # 2026-11-26 强制回复闭环结算：COMPLETED 只可能来自平台确认回执/
+        # 平台 SENT/官方回执 ANSWER_PRESENT（控制器 _retire_store 的三条
+        # COMPLETED 路径），是合法落地证据；NOT_SENT=本次未产生发送（退避
+        # 重规划）；CANCELLED/SKIPPED=义务仍开放（立即重规划）。
+        if outcome == "COMPLETED":
+            # 先确保义务行存在（普通候选也可能被控制器确认送达），再结清。
+            self._note_pending_obligation(ticket.request.event, outcome)
+            self._obligation_complete(ticket.request.event, "platform_confirmed")
+        elif outcome == "NOT_SENT":
+            self._note_pending_obligation(ticket.request.event, outcome)
+            self._obligation_attempt(ticket.request.event, "failed", detail="NOT_SENT")
+        elif outcome in {"CANCELLED", "SKIPPED"}:
+            self._note_pending_obligation(ticket.request.event, outcome)
         state.active, state.phase, state.adapter = None, "", None
         return self._out(state, reason="CONTROLLER_TERMINAL_OBSERVED")
 

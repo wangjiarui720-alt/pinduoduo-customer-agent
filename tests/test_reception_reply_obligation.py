@@ -1,0 +1,237 @@
+# -*- coding: utf-8 -*-
+"""回复义务账本状态机测试（强制回复闭环持久层）。"""
+
+import sqlite3
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from core.reception_reply_obligation import (
+    OfficialPendingSignal,
+    OBLIGATION_STATUS_COMPLETED,
+    OBLIGATION_STATUS_IN_FLIGHT,
+    OBLIGATION_STATUS_NEEDS_HUMAN,
+    OBLIGATION_STATUS_OPEN,
+    OBLIGATION_STATUS_RETIRED,
+    ReplyObligationLedger,
+)
+
+NOW = 1_764_000_000.0  # 任意固定 epoch 秒
+
+
+def signal(**overrides):
+    base = dict(
+        platform="pinduoduo",
+        shop_id="348438542",
+        conversation_key="conv-abc",
+        signal_type="official_unreply_panel",
+        observed_at=NOW,
+        message_key="msg-1",
+        evidence="panel row",
+    )
+    base.update(overrides)
+    return OfficialPendingSignal(**base)
+
+
+class ObligationLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.ledger = ReplyObligationLedger(Path(self._tmp.name) / "reply_obligations.sqlite3")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def key(self, **overrides):
+        return self.ledger.upsert_signal(signal(**overrides), now=NOW)
+
+    # ------------------------------------------------------------------
+    # 契约与校验
+
+    def test_signal_validation_rejects_unsupported_inputs(self):
+        with self.assertRaises(ValueError):
+            signal(platform="taobao").validated()
+        with self.assertRaises(ValueError):
+            signal(signal_type="my_guess").validated()
+        with self.assertRaises(ValueError):
+            signal(shop_id="").validated()
+        with self.assertRaises(ValueError):
+            signal(conversation_key="").validated()
+        with self.assertRaises(ValueError):
+            signal(observed_at=float("nan")).validated()
+
+    def test_obligation_key_is_stable_and_scoped_by_identity(self):
+        first = self.key()
+        self.assertEqual(first, self.key())
+        self.assertNotEqual(first, self.key(conversation_key="conv-other"))
+        self.assertNotEqual(first, self.key(shop_id="931389818"))
+        self.assertNotEqual(first, self.key(platform="douyin"))
+
+    # ------------------------------------------------------------------
+    # 状态机主流程
+
+    def test_upsert_creates_open_obligation(self):
+        key = self.key()
+        record = self.ledger.get(key)
+        self.assertIsNotNone(record)
+        self.assertEqual(record.status, OBLIGATION_STATUS_OPEN)
+        self.assertEqual(record.platform, "pinduoduo")
+        self.assertEqual(record.signal_type, "official_unreply_panel")
+        self.assertEqual(record.attempts, 0)
+        self.assertEqual(self.ledger.counts(), {"open": 1})
+
+    def test_new_signal_reopens_completed_obligation(self):
+        key = self.key()
+        self.assertTrue(self.ledger.complete(key, evidence="platform_confirmed", now=NOW))
+        self.ledger.upsert_signal(signal(observed_at=NOW + 60), now=NOW + 60)
+        record = self.ledger.get(key)
+        self.assertEqual(record.status, OBLIGATION_STATUS_OPEN)
+        self.assertEqual(record.last_signal_at, NOW + 60)
+        self.assertIsNone(record.retry_after)
+
+    def test_new_signal_reopens_needs_human_and_retired(self):
+        key = self.key()
+        self.assertTrue(self.ledger.needs_human(key, reason="all_methods_failed", now=NOW))
+        self.ledger.upsert_signal(signal(observed_at=NOW + 60), now=NOW + 60)
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+
+        key2 = self.key(conversation_key="conv-retired")
+        self.assertTrue(self.ledger.retire(key2, reason="session_closed", now=NOW))
+        self.ledger.upsert_signal(signal(conversation_key="conv-retired", observed_at=NOW + 60), now=NOW + 60)
+        self.assertEqual(self.ledger.get(key2).status, OBLIGATION_STATUS_OPEN)
+
+    def test_upsert_refreshes_signal_type_and_message_key(self):
+        key = self.key()
+        self.ledger.upsert_signal(
+            signal(signal_type="session_countdown", message_key="msg-9", observed_at=NOW + 30),
+            now=NOW + 30,
+        )
+        record = self.ledger.get(key)
+        self.assertEqual(record.signal_type, "session_countdown")
+        self.assertEqual(record.message_key, "msg-9")
+        self.assertEqual(record.first_seen_at, NOW)
+
+    # ------------------------------------------------------------------
+    # 尝试与退避
+
+    def test_mark_attempt_sent_moves_to_in_flight(self):
+        key = self.key()
+        self.assertTrue(self.ledger.mark_attempt(key, result="sent", channel="sdk_send_text",
+                                                copy_kind="ai_reply", copy_text="您好", now=NOW))
+        record = self.ledger.get(key)
+        self.assertEqual(record.status, OBLIGATION_STATUS_IN_FLIGHT)
+        self.assertEqual(record.attempts, 1)
+        self.assertEqual(record.last_result, "sent")
+        self.assertIsNone(record.retry_after)
+        attempts = self.ledger.recent_attempts(key)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(attempts[0]["channel"], "sdk_send_text")
+        self.assertEqual(attempts[0]["copy_fingerprint"], __import__(
+            "core.reception_reply_obligation", fromlist=["fingerprint_text"]).fingerprint_text("您好"))
+
+    def test_mark_attempt_failed_sets_backoff_and_due_respects_it(self):
+        key = self.key()
+        self.assertTrue(self.ledger.mark_attempt(key, result="failed", now=NOW))
+        record = self.ledger.get(key)
+        self.assertEqual(record.status, OBLIGATION_STATUS_OPEN)
+        self.assertEqual(record.attempts, 1)
+        self.assertIsNotNone(record.retry_after)
+        self.assertGreater(record.retry_after, NOW)
+
+        self.assertEqual(self.ledger.due(now=NOW), [])
+        due = self.ledger.due(now=record.retry_after + 1)
+        self.assertEqual([row.obligation_key for row in due], [key])
+
+    def test_mark_attempt_rejects_unknown_result_and_closed_status(self):
+        key = self.key()
+        with self.assertRaises(ValueError):
+            self.ledger.mark_attempt(key, result="maybe", now=NOW)
+        self.ledger.complete(key, evidence="platform_confirmed", now=NOW)
+        self.assertFalse(self.ledger.mark_attempt(key, result="sent", now=NOW))
+
+    def test_due_excludes_other_statuses_and_filters(self):
+        key_open = self.key()
+        key_inflight = self.key(conversation_key="conv-b")
+        self.ledger.mark_attempt(key_inflight, result="sent", now=NOW)
+        key_human = self.key(conversation_key="conv-c")
+        self.ledger.needs_human(key_human, reason="exhausted", now=NOW)
+        # 新鲜 in_flight（未停滞）不回收；needs_human/retired 永不 due
+        self.assertEqual({row.obligation_key for row in self.ledger.due(
+            now=NOW + 999, in_flight_ttl=10 ** 9)}, {key_open})
+        self.assertEqual(self.ledger.due(now=NOW + 999, platform="douyin"), [])
+        self.assertEqual(self.ledger.due(now=NOW + 999, store_key="nope"), [])
+
+    def test_in_flight_can_be_completed_then_stays_closed(self):
+        key = self.key()
+        self.ledger.mark_attempt(key, result="sent", now=NOW)
+        self.assertTrue(self.ledger.complete(key, evidence="platform_confirmed", now=NOW + 10))
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_COMPLETED)
+        self.assertFalse(self.ledger.complete(key, evidence="answer_present", now=NOW + 20))
+
+    # ------------------------------------------------------------------
+    # 完成证据 fail-closed
+
+    def test_complete_requires_valid_evidence(self):
+        key = self.key()
+        for bad in ("", "i_believe_it_worked", "SENT"):
+            with self.assertRaises(ValueError):
+                self.ledger.complete(key, evidence=bad, now=NOW)
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+
+    def test_needs_human_and_retire_semantics(self):
+        key = self.key()
+        self.assertTrue(self.ledger.needs_human(key, reason="all_methods_failed", now=NOW))
+        record = self.ledger.get(key)
+        self.assertEqual(record.status, OBLIGATION_STATUS_NEEDS_HUMAN)
+        self.assertEqual(record.last_result, "all_methods_failed")
+        self.assertNotIn(key, {row.obligation_key for row in self.ledger.due(now=NOW + 9999)})
+
+        key2 = self.key(conversation_key="conv-r")
+        self.assertTrue(self.ledger.retire(key2, reason="platform_closed_session", now=NOW))
+        self.assertEqual(self.ledger.get(key2).status, OBLIGATION_STATUS_RETIRED)
+        # 已 completed 的义务不被 retire 覆盖
+        key3 = self.key(conversation_key="conv-done")
+        self.ledger.complete(key3, evidence="official_signal_cleared", now=NOW)
+        self.assertFalse(self.ledger.retire(key3, reason="late", now=NOW))
+
+    # ------------------------------------------------------------------
+    # 防刷屏护栏：文案指纹去重
+
+    def test_fingerprint_dedupe_window(self):
+        key = self.key()
+        self.ledger.mark_attempt(key, result="sent", copy_text="不好意思让您久等了", now=NOW)
+        fp = __import__("core.reception_reply_obligation",
+                         fromlist=["fingerprint_text"]).fingerprint_text("不好意思让您久等了")
+        self.assertTrue(self.ledger.has_recent_fingerprint(key, fp, within_seconds=3600, now=NOW + 100))
+        self.assertFalse(self.ledger.has_recent_fingerprint(key, fp, within_seconds=3600, now=NOW + 7200))
+        self.assertFalse(self.ledger.has_recent_fingerprint(key, "", within_seconds=3600, now=NOW))
+        self.assertFalse(self.ledger.has_recent_fingerprint(key, "other", within_seconds=3600, now=NOW))
+
+    # ------------------------------------------------------------------
+    # 持久化与隐私
+
+    def test_state_survives_reconnect(self):
+        key = self.key()
+        self.ledger.mark_attempt(key, result="sent_unverified", now=NOW)
+        reopened = ReplyObligationLedger(self.ledger.path)
+        record = reopened.get(key)
+        self.assertEqual(record.status, OBLIGATION_STATUS_IN_FLIGHT)
+        self.assertEqual(record.attempts, 1)
+
+    def test_no_buyer_text_is_persisted(self):
+        secret = "买家原文内容绝不入库-隐私哨兵-9f3a"
+        key = self.key()
+        self.ledger.mark_attempt(key, result="sent", copy_text=secret, now=NOW)
+        connection = sqlite3.connect(self.ledger.path)
+        try:
+            raw = connection.execute(
+                "SELECT copy_fingerprint FROM reply_attempts_v1").fetchall()
+        finally:
+            connection.close()
+        blob = Path(self.ledger.path).read_bytes()
+        self.assertNotIn(secret.encode("utf-8"), blob)
+        self.assertTrue(all(row[0] and len(row[0]) == 32 for row in raw))
+
+
+if __name__ == "__main__":
+    unittest.main()

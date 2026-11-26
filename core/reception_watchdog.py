@@ -54,7 +54,8 @@ def sweep_once(fleet_path=DEFAULT_FLEET, out_path=DEFAULT_OUT, now=None):
                      "candidates": candidates if isinstance(candidates, int) else 0,
                      "system_tail": sealed if isinstance(sealed, int) else 0,
                      "queued": queued if isinstance(queued, int) else 0,
-                     "watchdog": watchdog if isinstance(watchdog, list) else []})
+                     "watchdog": watchdog if isinstance(watchdog, list) else [],
+                     "obligations": _obligation_summary(store)})
     if not rows:
         return 0
     out = Path(out_path)
@@ -63,6 +64,29 @@ def sweep_once(fleet_path=DEFAULT_FLEET, out_path=DEFAULT_OUT, now=None):
         for row in rows:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
     return len(rows)
+
+
+def _obligation_summary(store):
+    """强制回复闭环（2026-11-26）：该店持久回复义务的开放/待人工计数。
+
+    账本故障永远不影响巡查主链路（与池巡检同纪律）。"""
+    try:
+        from core.reception_reply_obligation import shared_obligation_ledger
+        from core.reception_reply_obligation import json_canonical
+        platform = store.get("platform")
+        shop_id = store.get("shop_id") or ""
+        store_key = __import__("hashlib").sha256(
+            json_canonical((platform, str(shop_id))).encode("utf-8")).hexdigest()
+        ledger = shared_obligation_ledger()
+        counts = {"open": 0, "in_flight": 0, "needs_human": 0}
+        for row in ledger.due(now=time.time(), store_key=store_key, limit=256):
+            counts[row.status] = counts.get(row.status, 0) + 1
+        for row in ledger.by_status("needs_human", limit=256):
+            if row.store_key == store_key:
+                counts["needs_human"] += 1
+        return counts
+    except Exception:
+        return {}
 
 
 def _loop(fleet_path, out_path, interval, stop):

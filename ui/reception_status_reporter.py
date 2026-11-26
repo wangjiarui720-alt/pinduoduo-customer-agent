@@ -530,6 +530,14 @@ def reception_health_snapshot(host, *, host_state="running"):
         "shop_count": len(rows), "open_pages": len(host.browsers), "selected_shop": selected,
         "read_only_reporter": True, "stores": rows}
     result["pdd_receipt_recovery"] = _receipt_recovery_state(getattr(host, "auto_controller", None))
+    # 强制回复闭环（2026-11-26）：全局回复义务摘要（open=待重规划，
+    # in_flight=发送在途，needs_human=全部方法耗尽待人工）。账本故障
+    # 不影响状态报告主链路。
+    try:
+        from core.reception_reply_obligation import shared_obligation_ledger
+        result["reply_obligations"] = shared_obligation_ledger().counts()
+    except Exception:
+        pass
     # The bootstrap restriction is captured by the core at construction. It
     # describes the process mode only, not a live listener or delivered reply.
     try:

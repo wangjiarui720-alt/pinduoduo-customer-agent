@@ -1,0 +1,540 @@
+# -*- coding: utf-8 -*-
+"""回复义务账本状态机（强制回复闭环的持久化权威层）。
+
+以平台官方待回复提示为唯一权威：任何被平台标记为待回复/超时/纠纷预警/
+未读倒计时的会话，都必须完成理解回复或安慰回复后才能结清。本模块只记账，
+不发送、不生成、不碰 DOM——发送编排仍走既有 dispatch/auto_reply 链路。
+
+设计约束（与 _Ledger / dispatch 既有约定对齐）：
+- SQLite + RLock + 独立连接 + 条件 UPDATE（rowcount 乐观栅栏）+ 幂等写；
+- 隐私纪律：绝不落买家正文/客服文案，只存平台元数据、会话/消息键、
+  信号类型、通道与结果码；文案只存短指纹（hash）；
+- fail-closed：complete() 必须携带合法落地证据（官方信号消失或发送确认），
+  否则拒绝——不伪造"已完成"；
+- 重启安全：状态全部持久化，重启后 due()/needs_human 仍可被巡检续跑。
+
+状态机：
+    open --mark_attempt(sent/sent_unverified)--> in_flight
+    open --mark_attempt(failed)--> open（retry_after 退避）
+    open/in_flight --complete(evidence)--> completed
+    open/in_flight --needs_human(reason)--> needs_human
+    * --retire(reason)--> retired（会话被平台关闭/移除等）
+    completed/needs_human/retired --upsert_signal(新官方信号)--> open（重新拉起）
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import sqlite3
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable, List, Optional
+
+__all__ = [
+    "OfficialPendingSignal",
+    "ObligationRecord",
+    "ReplyObligationLedger",
+    "OBLIGATION_EVIDENCE_KINDS",
+    "OBLIGATION_SIGNAL_TYPES",
+    "OBLIGATION_STATUS_OPEN",
+    "OBLIGATION_STATUS_IN_FLIGHT",
+    "OBLIGATION_STATUS_COMPLETED",
+    "OBLIGATION_STATUS_NEEDS_HUMAN",
+    "OBLIGATION_STATUS_RETIRED",
+]
+
+SUPPORTED_PLATFORMS = frozenset(
+    {"douyin", "pinduoduo", "kuaishou", "weixin_store", "xiaohongshu"}
+)
+
+OBLIGATION_STATUS_OPEN = "open"
+OBLIGATION_STATUS_IN_FLIGHT = "in_flight"
+OBLIGATION_STATUS_COMPLETED = "completed"
+OBLIGATION_STATUS_NEEDS_HUMAN = "needs_human"
+OBLIGATION_STATUS_RETIRED = "retired"
+
+# 进程级共享账本（runtime/reply_obligations.sqlite3）。测试可用
+# VUTIDE_REPLY_OBLIGATIONS_PATH 指向临时库隔离。
+_ROOT = Path(__file__).resolve().parents[1]
+_DEFAULT_LEDGER_PATH = _ROOT / "runtime" / "reply_obligations.sqlite3"
+_SHARED: Optional["ReplyObligationLedger"] = None
+_SHARED_LOCK = threading.Lock()
+
+
+def shared_obligation_ledger() -> "ReplyObligationLedger":
+    global _SHARED
+    with _SHARED_LOCK:
+        if _SHARED is None:
+            import os
+
+            override = os.environ.get("VUTIDE_REPLY_OBLIGATIONS_PATH", "")
+            _SHARED = ReplyObligationLedger(Path(override) if override else _DEFAULT_LEDGER_PATH)
+        return _SHARED
+
+
+def reset_shared_obligation_ledger() -> None:
+    """测试隔离入口：丢弃进程级缓存实例（文件本身不受影响）。"""
+    global _SHARED
+    with _SHARED_LOCK:
+        _SHARED = None
+
+# 官方信号类型白名单：来源必须是平台官方提示（面板行/页面待回复标记/
+# 未读倒计时/平台超时/纠纷预警），不是我们自己推断的"最后一条是买家"。
+OBLIGATION_SIGNAL_TYPES = frozenset(
+    {
+        "official_unreply_panel",   # 拼多多官方 unreply 面板行
+        "official_page_pending",    # 页面「待回复」提示（unReplyTs / unTimeout / timeout 分组）
+        "session_unread",           # 会话未读（抖音 unreadCount>0）
+        "session_countdown",        # 会话倒计时已过期（countdownTime 过期）
+        "dispute_warning",          # 纠纷/售后托管预警卡
+        "platform_timeout",         # 平台超时未回复提示
+    }
+)
+
+# 落地证据白名单：complete() 只认这几种，语义各自对齐既有结算层。
+OBLIGATION_EVIDENCE_KINDS = frozenset(
+    {
+        "platform_confirmed",       # complete_send confirmed（SENT + platform_confirmed）
+        "answer_present",           # settle_owned_answer_present（PDD 官方回执）
+        "official_signal_cleared",  # 官方待回复信号从平台页面消失（扫描器/面板不再报告）
+        "reminder_cleared",         # 页内提醒消失（提醒驱动闭环的完成判定）
+    }
+)
+
+_RETRY_BACKOFF_BASE_SECONDS = 5.0
+_RETRY_BACKOFF_MAX_SECONDS = 300.0
+
+
+def _finite_time(value) -> Optional[float]:
+    if isinstance(value, (int, float)) and math.isfinite(float(value)):
+        return float(value)
+    return None
+
+
+def _short_text(value, limit: int = 64) -> str:
+    if value is None:
+        return ""
+    text = str(value)
+    return text if len(text) <= limit else text[:limit]
+
+
+def fingerprint_text(text: str) -> str:
+    """文案指纹：只落 hash，不落原文（隐私纪律）。"""
+    if not isinstance(text, str) or not text:
+        return ""
+    return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()[:32]
+
+
+@dataclass(frozen=True)
+class OfficialPendingSignal:
+    """一次官方待回复信号的发现记录（由平台发现层上报）。"""
+
+    platform: str
+    shop_id: str
+    conversation_key: str
+    signal_type: str
+    observed_at: float
+    message_key: str = ""
+    evidence: str = ""  # 仅平台元数据（模板/分组/计数），绝不含买家正文
+
+    def validated(self) -> "OfficialPendingSignal":
+        if self.platform not in SUPPORTED_PLATFORMS:
+            raise ValueError("obligation_platform_unsupported")
+        if not isinstance(self.shop_id, str) or not self.shop_id:
+            raise ValueError("obligation_shop_id_required")
+        if not isinstance(self.conversation_key, str) or not self.conversation_key:
+            raise ValueError("obligation_conversation_required")
+        if self.signal_type not in OBLIGATION_SIGNAL_TYPES:
+            raise ValueError("obligation_signal_type_unrecognized")
+        if _finite_time(self.observed_at) is None:
+            raise ValueError("obligation_observed_at_invalid")
+        return self
+
+    @property
+    def obligation_key(self) -> str:
+        raw = json_canonical((self.platform, self.shop_id, self.conversation_key))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @property
+    def store_key(self) -> str:
+        raw = json_canonical((self.platform, self.shop_id))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def json_canonical(value) -> str:
+    import json
+
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+@dataclass(frozen=True)
+class ObligationRecord:
+    obligation_key: str
+    platform: str
+    store_key: str
+    conversation_key: str
+    signal_type: str
+    status: str
+    message_key: str
+    evidence: str
+    first_seen_at: float
+    last_signal_at: float
+    attempts: int
+    last_attempt_at: Optional[float]
+    last_result: str
+    retry_after: Optional[float]
+
+
+class ReplyObligationLedger:
+    """持久回复义务账本。线程安全；任何数据损坏按"无义务"处理（保守降级）。"""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        with self._connect() as connection:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS reply_obligations_v1 ("
+                " obligation_key TEXT PRIMARY KEY,"
+                " platform TEXT NOT NULL,"
+                " store_key TEXT NOT NULL,"
+                " conversation_key TEXT NOT NULL,"
+                " signal_type TEXT NOT NULL,"
+                " status TEXT NOT NULL,"
+                " message_key TEXT NOT NULL DEFAULT '',"
+                " evidence TEXT NOT NULL DEFAULT '',"
+                " first_seen_at REAL NOT NULL,"
+                " last_signal_at REAL NOT NULL,"
+                " attempts INTEGER NOT NULL DEFAULT 0,"
+                " last_attempt_at REAL,"
+                " last_result TEXT NOT NULL DEFAULT '',"
+                " retry_after REAL)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS reply_obligations_due_idx"
+                " ON reply_obligations_v1 (status, retry_after)"
+            )
+            # 纯追加尝试流水：通道/文案指纹/结果码，只作对账与防刷屏，
+            # 不含任何文案原文。
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS reply_attempts_v1 ("
+                " attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " obligation_key TEXT NOT NULL,"
+                " at REAL NOT NULL,"
+                " channel TEXT NOT NULL DEFAULT '',"
+                " copy_kind TEXT NOT NULL DEFAULT '',"
+                " copy_fingerprint TEXT NOT NULL DEFAULT '',"
+                " result TEXT NOT NULL DEFAULT '',"
+                " detail TEXT NOT NULL DEFAULT '')"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS reply_attempts_obligation_idx"
+                " ON reply_attempts_v1 (obligation_key, at)"
+            )
+
+    @contextmanager
+    def _connect(self):
+        connection = sqlite3.connect(self.path, timeout=5)
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    # ------------------------------------------------------------------
+    # 信号入账
+
+    def upsert_signal(self, signal: OfficialPendingSignal, now=None) -> str:
+        """登记/刷新一条官方待回复义务。
+
+        - 新信号：status=open；
+        - 已完成/需人工/退役的义务再次收到官方信号：重新拉起为 open
+          （平台提示还在=义务还在，权威标准）；
+        - retry_after 清空：新官方信号本身就是新的重规划授权。
+        """
+        checked = signal.validated()
+        at = _finite_time(now) or checked.observed_at
+        with self.lock, self._connect() as connection:
+            connection.execute(
+                "INSERT INTO reply_obligations_v1"
+                " (obligation_key, platform, store_key, conversation_key,"
+                "  signal_type, status, message_key, evidence,"
+                "  first_seen_at, last_signal_at, attempts)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,0)"
+                " ON CONFLICT(obligation_key) DO UPDATE SET"
+                "  signal_type=excluded.signal_type,"
+                "  status='open',"
+                "  message_key=excluded.message_key,"
+                "  evidence=excluded.evidence,"
+                "  last_signal_at=excluded.last_signal_at,"
+                "  retry_after=NULL",
+                (
+                    checked.obligation_key,
+                    checked.platform,
+                    checked.store_key,
+                    checked.conversation_key,
+                    checked.signal_type,
+                    OBLIGATION_STATUS_OPEN,
+                    _short_text(checked.message_key),
+                    _short_text(checked.evidence),
+                    at,
+                    at,
+                ),
+            )
+        return checked.obligation_key
+
+    # ------------------------------------------------------------------
+    # 查询
+
+    def get(self, obligation_key: str) -> Optional[ObligationRecord]:
+        with self.lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM reply_obligations_v1 WHERE obligation_key=?",
+                (obligation_key,),
+            ).fetchone()
+        return self._record(row) if row is not None else None
+
+    def due(self, now=None, platform: str = "", store_key: str = "",
+            limit: int = 64, in_flight_ttl: float = 900.0) -> List[ObligationRecord]:
+        """到期需要重规划（REPLAN）的义务。
+
+        - open 且退避窗口已过；
+        - in_flight 且停滞超过 in_flight_ttl（发送提交后始终未获平台确认，
+          对应 SENT_UNVERIFIED TTL 结算场景——不回收会导致义务永久悬挂）。
+        """
+        at = _finite_time(now)
+        clauses = [
+            "((status=? AND (retry_after IS NULL OR retry_after<=?))"
+            " OR (status=? AND last_attempt_at IS NOT NULL AND last_attempt_at<=?))"
+        ]
+        stale_before = (at if at is not None else math.inf) - max(0.0, float(in_flight_ttl))
+        params: List[object] = [
+            OBLIGATION_STATUS_OPEN,
+            at if at is not None else math.inf,
+            OBLIGATION_STATUS_IN_FLIGHT,
+            stale_before,
+        ]
+        if platform:
+            clauses.append("platform=?")
+            params.append(platform)
+        if store_key:
+            clauses.append("store_key=?")
+            params.append(store_key)
+        query = (
+            "SELECT * FROM reply_obligations_v1 WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY first_seen_at ASC LIMIT ?"
+        )
+        params.append(max(1, int(limit)))
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(query, params).fetchall()
+        return [self._record(row) for row in rows]
+
+    def by_status(self, status: str, limit: int = 64) -> List[ObligationRecord]:
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM reply_obligations_v1 WHERE status=?"
+                " ORDER BY last_signal_at DESC LIMIT ?",
+                (status, max(1, int(limit))),
+            ).fetchall()
+        return [self._record(row) for row in rows]
+
+    def counts(self) -> dict:
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT status, COUNT(*) FROM reply_obligations_v1 GROUP BY status"
+            ).fetchall()
+        return {row[0]: int(row[1]) for row in rows}
+
+    @staticmethod
+    def retry_delay(attempts: int) -> float:
+        """指数退避：5s 起步，封顶 300s。与 dispatch 既有退避口径一致。"""
+        if attempts <= 0:
+            return _RETRY_BACKOFF_BASE_SECONDS
+        delay = _RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempts - 1))
+        return min(delay, _RETRY_BACKOFF_MAX_SECONDS)
+
+    # ------------------------------------------------------------------
+    # 状态推进
+
+    def mark_attempt(self, obligation_key: str, *, result: str,
+                     channel: str = "", copy_kind: str = "", copy_text: str = "",
+                     detail: str = "", now=None,
+                     retry_after: Optional[float] = None) -> bool:
+        """记录一次回复尝试并推进状态。
+
+        result 语义（与既有结算层对齐）：
+        - "sent"/"sent_unverified"：已提交发送 → in_flight（等确认/等落地证据）；
+        - "failed"/"skipped"：本次未产生发送 → open + 退避 retry_after。
+        """
+        at = _finite_time(now)
+        if at is None:
+            raise ValueError("obligation_attempt_time_invalid")
+        if result not in {"sent", "sent_unverified", "failed", "skipped"}:
+            raise ValueError("obligation_attempt_result_unrecognized")
+        if result in {"sent", "sent_unverified"}:
+            new_status = OBLIGATION_STATUS_IN_FLIGHT
+        else:
+            new_status = OBLIGATION_STATUS_OPEN
+        delay = self.retry_delay(0) if retry_after is None else max(0.0, float(retry_after))
+        fp = fingerprint_text(copy_text) if copy_text else ""
+        with self.lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "UPDATE reply_obligations_v1 SET"
+                " attempts=attempts+1,"
+                " last_attempt_at=?,"
+                " last_result=?,"
+                " status=?,"
+                " retry_after=?"
+                " WHERE obligation_key=? AND status IN (?,?)",
+                (
+                    at,
+                    _short_text(result),
+                    new_status,
+                    None if new_status == OBLIGATION_STATUS_IN_FLIGHT else at + delay,
+                    obligation_key,
+                    OBLIGATION_STATUS_OPEN,
+                    OBLIGATION_STATUS_IN_FLIGHT,
+                ),
+            )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                return False
+            connection.execute(
+                "INSERT INTO reply_attempts_v1"
+                " (obligation_key, at, channel, copy_kind, copy_fingerprint,"
+                "  result, detail) VALUES (?,?,?,?,?,?,?)",
+                (
+                    obligation_key,
+                    at,
+                    _short_text(channel, 48),
+                    _short_text(copy_kind, 48),
+                    fp,
+                    _short_text(result, 48),
+                    _short_text(detail, 96),
+                ),
+            )
+        return True
+
+    def complete(self, obligation_key: str, *, evidence: str, now=None) -> bool:
+        """结清义务——必须携带合法落地证据，否则拒绝（不伪造完成）。"""
+        if evidence not in OBLIGATION_EVIDENCE_KINDS:
+            raise ValueError("obligation_evidence_unrecognized")
+        at = _finite_time(now)
+        if at is None:
+            raise ValueError("obligation_complete_time_invalid")
+        with self.lock, self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE reply_obligations_v1 SET"
+                " status=?, last_result=?, retry_after=NULL, evidence=?"
+                " WHERE obligation_key=? AND status IN (?,?)",
+                (
+                    OBLIGATION_STATUS_COMPLETED,
+                    _short_text(evidence),
+                    _short_text(evidence),
+                    obligation_key,
+                    OBLIGATION_STATUS_OPEN,
+                    OBLIGATION_STATUS_IN_FLIGHT,
+                ),
+            )
+            return cursor.rowcount == 1
+
+    def needs_human(self, obligation_key: str, *, reason: str, now=None) -> bool:
+        """全部方法/文案链耗尽：转人工观察路径（人工介入弹窗消费）。"""
+        at = _finite_time(now)
+        if at is None:
+            raise ValueError("obligation_human_time_invalid")
+        with self.lock, self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE reply_obligations_v1 SET"
+                " status=?, last_result=?, retry_after=NULL"
+                " WHERE obligation_key=? AND status IN (?,?)",
+                (
+                    OBLIGATION_STATUS_NEEDS_HUMAN,
+                    _short_text(reason, 96),
+                    obligation_key,
+                    OBLIGATION_STATUS_OPEN,
+                    OBLIGATION_STATUS_IN_FLIGHT,
+                ),
+            )
+            return cursor.rowcount == 1
+
+    def retire(self, obligation_key: str, *, reason: str, now=None) -> bool:
+        """会话被平台关闭/移除等：义务退役（不再重规划，也不算完成）。"""
+        at = _finite_time(now)
+        if at is None:
+            raise ValueError("obligation_retire_time_invalid")
+        with self.lock, self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE reply_obligations_v1 SET"
+                " status=?, last_result=?, retry_after=NULL"
+                " WHERE obligation_key=? AND status NOT IN (?,?)",
+                (
+                    OBLIGATION_STATUS_RETIRED,
+                    _short_text(reason, 96),
+                    obligation_key,
+                    OBLIGATION_STATUS_COMPLETED,
+                    OBLIGATION_STATUS_RETIRED,
+                ),
+            )
+            return cursor.rowcount == 1
+
+    def recent_attempts(self, obligation_key: str, limit: int = 20) -> List[dict]:
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT attempt_id, at, channel, copy_kind, copy_fingerprint,"
+                " result, detail FROM reply_attempts_v1"
+                " WHERE obligation_key=? ORDER BY attempt_id DESC LIMIT ?",
+                (obligation_key, max(1, int(limit))),
+            ).fetchall()
+        return [
+            {
+                "attempt_id": row[0],
+                "at": row[1],
+                "channel": row[2],
+                "copy_kind": row[3],
+                "copy_fingerprint": row[4],
+                "result": row[5],
+                "detail": row[6],
+            }
+            for row in rows
+        ]
+
+    def has_recent_fingerprint(self, obligation_key: str, fingerprint: str,
+                               within_seconds: float, now) -> bool:
+        """文案指纹去重：同义务近期已发过同样文案 → 护栏拒绝再发。"""
+        at = _finite_time(now)
+        if at is None or not fingerprint:
+            return False
+        with self.lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM reply_attempts_v1 WHERE obligation_key=?"
+                " AND copy_fingerprint=? AND at>=? LIMIT 1",
+                (obligation_key, fingerprint, at - float(within_seconds)),
+            ).fetchone()
+        return row is not None
+
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _record(row) -> ObligationRecord:
+        return ObligationRecord(
+            obligation_key=row[0],
+            platform=row[1],
+            store_key=row[2],
+            conversation_key=row[3],
+            signal_type=row[4],
+            status=row[5],
+            message_key=row[6],
+            evidence=row[7],
+            first_seen_at=row[8],
+            last_signal_at=row[9],
+            attempts=row[10],
+            last_attempt_at=row[11],
+            last_result=row[12],
+            retry_after=row[13],
+        )

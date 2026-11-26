@@ -13,7 +13,14 @@ def create_cdp_store_reception_bundle(host, config, *, preload_transport=True):
     try:
         source = OwnedStoreCdpTransportManager(host, config, autostart=False,
                                               preload_transport=preload_transport)
-        scheduler = StoreDispatchScheduler(max_event_age=dispatch_event_age_seconds(), max_records=65536)
+        # 强制回复闭环（2026-11-26）：调度器注入持久回复义务账本。
+        try:
+            from core.reception_reply_obligation import shared_obligation_ledger
+            obligation_ledger = shared_obligation_ledger()
+        except Exception:
+            obligation_ledger = None
+        scheduler = StoreDispatchScheduler(max_event_age=dispatch_event_age_seconds(), max_records=65536,
+            obligation_ledger=obligation_ledger)
         controller = StoreProductionNativeAutoReplyController(host, scheduler=scheduler,
                                                              scope_provider=source.current_scope)
         source.bind_controller(controller)
