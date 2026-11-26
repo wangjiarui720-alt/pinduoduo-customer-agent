@@ -142,6 +142,62 @@ class ObligationLedgerTests(unittest.TestCase):
         due = self.ledger.due(now=record.retry_after + 1)
         self.assertEqual([row.obligation_key for row in due], [key])
 
+    def test_failed_attempts_back_off_exponentially(self):
+        # 生产实证：旧实现 retry_delay(0) 恒 5s，PDD 一条义务 16 连败每 5s 平推。
+        key = self.key()
+        delays = []
+        for index in range(4):
+            at = NOW + index * 1000.0
+            self.assertTrue(self.ledger.mark_attempt(key, result="failed", now=at))
+            record = self.ledger.get(key)
+            self.assertEqual(record.status, OBLIGATION_STATUS_OPEN)
+            delays.append(record.retry_after - at)
+        self.assertEqual(delays, [5.0, 10.0, 20.0, 40.0])
+
+    def test_consecutive_failures_escalate_to_needs_human(self):
+        from core.reception_reply_obligation import _NEEDS_HUMAN_AFTER_FAILURES
+
+        key = self.key()
+        at = NOW
+        for index in range(_NEEDS_HUMAN_AFTER_FAILURES):
+            at += 30.0
+            self.assertTrue(self.ledger.mark_attempt(key, result="failed", now=at))
+        record = self.ledger.get(key)
+        self.assertEqual(record.status, OBLIGATION_STATUS_NEEDS_HUMAN)
+        self.assertEqual(record.attempts, _NEEDS_HUMAN_AFTER_FAILURES)
+        self.assertIsNone(record.retry_after)
+        # 升级后不再进入 due()（人工介入弹窗经 needs_human 摘要消费）
+        self.assertEqual(self.ledger.due(now=at + 9999), [])
+        # 平台仍显示待回复（新官方信号）→ 按既有语义重新拉起继续尝试
+        self.ledger.upsert_signal(signal(observed_at=at + 60), now=at + 60)
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+
+    def test_skipped_failures_do_not_escalate_and_break_streak(self):
+        from core.reception_reply_obligation import _NEEDS_HUMAN_AFTER_FAILURES
+
+        key = self.key()
+        at = NOW
+        for index in range(_NEEDS_HUMAN_AFTER_FAILURES * 2):
+            at += 30.0
+            result = "skipped" if index % 2 == 0 else "failed"
+            self.ledger.mark_attempt(key, result=result, now=at)
+        # skipped 是环境性跳过（暂停/队列过期），打断连败序列，永不升级
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+
+    def test_successful_send_breaks_failure_streak(self):
+        from core.reception_reply_obligation import _NEEDS_HUMAN_AFTER_FAILURES
+
+        key = self.key()
+        at = NOW
+        for index in range(_NEEDS_HUMAN_AFTER_FAILURES - 1):
+            at += 30.0
+            self.ledger.mark_attempt(key, result="failed", now=at)
+        at += 30.0
+        self.ledger.mark_attempt(key, result="sent", now=at)  # in_flight
+        at += 30.0
+        self.ledger.mark_attempt(key, result="failed", now=at)  # 未送达又失败
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+
     def test_mark_attempt_rejects_unknown_result_and_closed_status(self):
         key = self.key()
         with self.assertRaises(ValueError):

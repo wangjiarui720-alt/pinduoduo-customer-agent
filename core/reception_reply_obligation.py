@@ -15,7 +15,8 @@
 
 状态机：
     open --mark_attempt(sent/sent_unverified)--> in_flight
-    open --mark_attempt(failed)--> open（retry_after 退避）
+    open --mark_attempt(failed)--> open（指数退避 retry_after；
+        连续 failed 达阈值自动 --> needs_human）
     open/in_flight --complete(evidence)--> completed
     open/in_flight --needs_human(reason)--> needs_human
     * --retire(reason)--> retired（会话被平台关闭/移除等）
@@ -106,6 +107,11 @@ OBLIGATION_EVIDENCE_KINDS = frozenset(
 
 _RETRY_BACKOFF_BASE_SECONDS = 5.0
 _RETRY_BACKOFF_MAX_SECONDS = 300.0
+# 连续 failed（未产生发送）达到阈值自动转人工：全部方法/通道耗尽的账本级
+# 判定，needs_human 经 watchdog obligations 摘要给人工介入弹窗消费。
+# 只统计 failed——skipped 是环境性跳过（店铺暂停/队列过期），不代表方法链
+# 耗尽，不计入升级序列。新官方信号到达会按 upsert_signal 语义重新拉起。
+_NEEDS_HUMAN_AFTER_FAILURES = 6
 
 
 def _finite_time(value) -> Optional[float]:
@@ -357,6 +363,21 @@ class ReplyObligationLedger:
         delay = _RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempts - 1))
         return min(delay, _RETRY_BACKOFF_MAX_SECONDS)
 
+    @staticmethod
+    def _failed_streak(connection, obligation_key: str) -> int:
+        """最近连续 failed 次数（不含本次，只看最近的 attempt 流水）。"""
+        rows = connection.execute(
+            "SELECT result FROM reply_attempts_v1 WHERE obligation_key=?"
+            " ORDER BY attempt_id DESC LIMIT ?",
+            (obligation_key, max(1, _NEEDS_HUMAN_AFTER_FAILURES - 1)),
+        ).fetchall()
+        streak = 0
+        for (result,) in rows:
+            if result != "failed":
+                break
+            streak += 1
+        return streak
+
     # ------------------------------------------------------------------
     # 状态推进
 
@@ -368,7 +389,10 @@ class ReplyObligationLedger:
 
         result 语义（与既有结算层对齐）：
         - "sent"/"sent_unverified"：已提交发送 → in_flight（等确认/等落地证据）；
-        - "failed"/"skipped"：本次未产生发送 → open + 退避 retry_after。
+        - "failed"：本次未产生发送 → open + 指数退避 retry_after
+          （按已尝试次数 5s→10s→…→300s 封顶）；连续 failed 达到
+          _NEEDS_HUMAN_AFTER_FAILURES 自动转 needs_human（人工弹窗消费）；
+        - "skipped"：环境性跳过（暂停/队列过期）→ open + 退避，不计入升级。
         """
         at = _finite_time(now)
         if at is None:
@@ -379,10 +403,20 @@ class ReplyObligationLedger:
             new_status = OBLIGATION_STATUS_IN_FLIGHT
         else:
             new_status = OBLIGATION_STATUS_OPEN
-        delay = self.retry_delay(0) if retry_after is None else max(0.0, float(retry_after))
         fp = fingerprint_text(copy_text) if copy_text else ""
         with self.lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT attempts FROM reply_obligations_v1 WHERE obligation_key=?",
+                (obligation_key,),
+            ).fetchone()
+            previous_attempts = int(row[0]) if row is not None else 0
+            delay = (self.retry_delay(previous_attempts + 1) if retry_after is None
+                     else max(0.0, float(retry_after)))
+            if new_status == OBLIGATION_STATUS_OPEN and result == "failed":
+                if (self._failed_streak(connection, obligation_key) + 1
+                        >= _NEEDS_HUMAN_AFTER_FAILURES):
+                    new_status = OBLIGATION_STATUS_NEEDS_HUMAN
             cursor = connection.execute(
                 "UPDATE reply_obligations_v1 SET"
                 " attempts=attempts+1,"
@@ -395,7 +429,7 @@ class ReplyObligationLedger:
                     at,
                     _short_text(result),
                     new_status,
-                    None if new_status == OBLIGATION_STATUS_IN_FLIGHT else at + delay,
+                    None if new_status != OBLIGATION_STATUS_OPEN else at + delay,
                     obligation_key,
                     OBLIGATION_STATUS_OPEN,
                     OBLIGATION_STATUS_IN_FLIGHT,
