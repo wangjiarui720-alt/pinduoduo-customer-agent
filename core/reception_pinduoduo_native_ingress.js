@@ -468,6 +468,7 @@
         if(!current()){dlog('panel-scan-currentfail');return;}
         if(st.historyReads>=MAX_HISTORY_READS)return; // never starve tail verification
         st.panelLast=now;st.panelBusy=true;
+        scanPagePending(st);
         const controller=new w.AbortController();
         const timer=w.setTimeout(()=>controller.abort(),PANEL_TIMEOUT_MS);
         try{
@@ -510,6 +511,41 @@
         if(!event||event.message_id!==mid||st.emitted[info.conv]===mid||st.pending.length>=256||
             !officialTailReady(st,info,mid))return false;
         st.pending.push({event:event,order:++st.seq});st.emitted[info.conv]=mid;return true;};
+    // 2026-11-26 用户权威标准（监测层与抖音对齐）：页面「待回复」提示
+    // （DOM 待回复/超时分组行 + Vuex unReplyTs 非空倒计时）为标准——页面
+    // 提示有待回复会话就必须回复。真机漏回实锤（截图 11:54「已等待6分钟」
+    // 买家发图片）：买家尾消息非文本（type=1 图片等）时 buyerEvent 恒 null
+    // → emit 永不投递；且平台机器人确认中的会话不在官方 unreply 接口里
+    // （CDP 实测 count=0），面板路径也无候选——两路全漏。修复：待回复提示
+    // 行 emit 失败时走 pageEmit 必投通道（official_pending='1'，与官方面板
+    // 候选同构的页面级官方信号，Python 侧给官方提示权威判定）；能理解的
+    // 文本尾仍走原通道（officialTailReady 校验），不能理解的（图片/卡尾）
+    // 直接投递由 Python 侧兜底回复。商家人工文本回复尾不投（已回复）。
+    const pageEmit=(st,info,mid)=>{if(!mid||st.pending.length>=256)return false;
+        if(st.emitted[info.conv]===mid)return false;
+        const record=storeConversation(info.conv),native=record&&record.lastMessage;
+        // 仅收窄形态：native 尾是非文本业务消息（图片 type=1 等，type∉
+        // {0,8}，非 hint 卡）且买家发送 → pageEmit 必投（official_pending
+        // ='1'，页面级官方信号）。hint 卡尾/incomplete 形状（from 缺失）/
+        // 买家或客服文本尾一律交回原通道（emit/officialTailReady/官方接口
+        // 候选）——它们的核验语义由既有链路负责，不得绕过。
+        if(!native||hintRow(native)||isBuyerTextType(native.type)||
+            !native.from||str(native.from.uid)!==info.conv)return false;
+        st.pending.push({event:{shop_id:str(cfg&&cfg.shopId),buyer_id:info.conv,
+            conversation_id:info.conv,message_id:mid,official_pending:'1'},order:++st.seq,page:true});
+        st.emitted[info.conv]=mid;return true;};
+    // Vuex 页面级待回复扫描：unReplyTs 非空 = 页面「待回复」倒计时状态
+    // （真机探查 chatList 会话项字段）。补 DOM 缺行/虚拟滚动盲区；仅对
+    // 非文本买家业务尾经 pageEmit 必投，其余交回原通道。
+    const scanPagePending=st=>{try{
+        const stt=storeState();const list=stt&&Array.isArray(stt.chatList)?stt.chatList:null;
+        if(!list)return;
+        for(let i=0;i<list.length&&i<400;i++){const c=list[i];
+            if(!c||!c.userInfo||!c.unReplyTs||c.unReplyTs==="")continue;
+            const conv=str(c.userInfo.uid);if(!conv)continue;
+            const mid=str((c.lastMessage&&c.lastMessage.msg_id)||"");
+            pageEmit(st,{conv:conv},mid);}
+    }catch(_){/* Vuex mid-update; next poll retries */}};
 
     // Bounded safety net: re-read the visible conversation list and treat any
     // conversation whose lastMessage.msg_id changed as a candidate, catching
@@ -540,6 +576,7 @@
                     // Vuex identity can arrive in separate renders; a full
                     // queue must also leave the row retryable on the next poll.
                     if(emit(st,info,mid))st.emitted[info.conv]=mid;
+                    else pageEmit(st,info,mid);
                     continue;
                 }
                 const prior=convMid(st,info.conv);
@@ -560,6 +597,7 @@
                         if(pending){
                             if(st.emitted[info.conv]===mid)continue;
                             if(emit(st,info,mid))st.emitted[info.conv]=mid;
+                            else pageEmit(st,info,mid);
                             continue;
                         }
                         const prior=convMid(st,info.conv);
@@ -572,6 +610,7 @@
                     if(pending){
                         if(st.emitted[info.conv]===mid)continue;
                         if(emit(st,info,mid))st.emitted[info.conv]=mid;
+                        else pageEmit(st,info,mid);
                         continue;
                     }
                     const prior=convMid(st,info.conv);
@@ -636,7 +675,11 @@
                 const conv=item.event.conversation_id,mid=item.event.message_id;
                 // A mutation callback can queue before the next poll. Recheck
                 // its proof age and the same native record before handoff.
-                const ready=item.panel?panelVerifyTail(st,{buyer:conv,mid:mid,content:item.content}):officialTailReady(st,{conv},mid);
+                // item.page（页面待回复提示投递）免 tail 校验：页面提示本身
+                // 即页面级权威信号（用户标准：页面提示为标准，有就必须回
+                // 复），且非文本尾（图片/卡）无 content 可校验。
+                const ready=item.panel?panelVerifyTail(st,{buyer:conv,mid:mid,content:item.content}):
+                    item.page?true:officialTailReady(st,{conv},mid);
                 if(item.panel)deqLog.push(conv.slice(0,6)+'='+(ready?'1':'0')+'@'+item.order);
                 if(ready)events.push(Object.assign({},item.event,{seq:item.order}));
                 else{

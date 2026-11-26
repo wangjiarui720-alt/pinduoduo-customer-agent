@@ -510,6 +510,68 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         results = self._run(scenario)
         self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 0, 1])
 
+    def test_pending_non_text_tail_is_delivered_via_page_pending(self):
+        """用户权威标准（2026-11-26，监测层与抖音对齐）：页面「待回复」提示
+        为标准，有就必须回复。真机漏回实锤（截图 11:54「已等待6分钟」）：
+        买家尾消息为图片（type=1）时 buyerEvent 恒 null → emit 永不投递，
+        且平台机器人确认中的会话不在官方 unreply 接口（CDP 实测 count=0）
+        ——两路全漏。修复：待回复提示行走 pageEmit 必投通道（official_
+        pending='1'，页面级官方信号，与抖音 sessionSignal 同构），由 Python
+        侧理解回复或兜底回复。"""
+        scenario = self._base_scenario()
+        scenario["dom"] = [{"random": "buyer1-0-unTimeout", "text": ""}]
+        scenario["chatList"] = [{"userInfo": {"uid": "buyer1"}, "lastMessage": {
+            "type": 1, "from": {"uid": "buyer1"}, "msg_id": "10001"}}]
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"}]
+        results = self._run(scenario)
+        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 1, 0])
+        events = [e for r in results for e in r["out"]["events"]]
+        self.assertEqual(events[0]["official_pending"], "1")
+        self.assertEqual(events[0]["message_id"], "10001")
+        for result in results:
+            self._assert_contract(result["out"])
+
+    def test_pending_mall_cs_text_tail_is_not_re_emitted(self):
+        """待回复提示行的尾消息已是商家人工文本回复（回复残留/渲染滞后）
+        时不得投递——已回复不是待回复。"""
+        scenario = self._base_scenario()
+        scenario["dom"] = [{"random": "buyer1-0-unTimeout", "text": ""}]
+        scenario["chatList"] = [{"userInfo": {"uid": "buyer1"}, "lastMessage": {
+            "type": 0, "from": {"uid": "348438542", "role": "mall_cs"},
+            "msg_id": "10001", "content": "done"}}]
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"}]
+        results = self._run(scenario)
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+        for result in results:
+            self._assert_contract(result["out"])
+
+    def test_vuex_unreply_ts_non_text_tail_is_delivered(self):
+        """Vuex unReplyTs 非空 = 页面「待回复」倒计时状态（2026-11-26 真机
+        探查 chatList 会话项字段），补 DOM 缺行/虚拟滚动盲区：非文本尾必投
+        official_pending='1'；真实买家文本尾交回原通道（officialTailReady
+        校验）不抢投。"""
+        scenario = self._base_scenario()
+        scenario["chatList"] = [{"userInfo": {"uid": "buyer1"}, "unReplyTs": "1795660000",
+            "lastMessage": {"type": 1, "from": {"uid": "buyer1"}, "msg_id": "10001"}}]
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"}]
+        results = self._run(scenario)
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 1)
+        events = [e for r in results for e in r["out"]["events"]]
+        self.assertEqual(events[0]["official_pending"], "1")
+        for result in results:
+            self._assert_contract(result["out"])
+
+    def test_vuex_unreply_ts_buyer_text_tail_leaves_to_primary_channel(self):
+        scenario = self._base_scenario()
+        scenario["chatList"] = [{"userInfo": {"uid": "buyer1"}, "unReplyTs": "1795660000",
+            "lastMessage": {"type": 0, "from": {"uid": "buyer1"}, "msg_id": "10001", "content": "hello"}}]
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"}]
+        results = self._run(scenario)
+        # 文本尾不经 Vuex 通道抢投；由 DOM pending 行/官方接口候选处理。
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+        for result in results:
+            self._assert_contract(result["out"])
+
     def test_new_row_without_text_is_retried_after_observer_then_poll(self):
         for kind in ("reply", "unTimeout"):
             with self.subTest(kind=kind):
