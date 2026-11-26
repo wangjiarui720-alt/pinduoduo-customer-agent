@@ -7934,7 +7934,11 @@ class NativeReceptionUI(QFrame):
                             and math.isfinite(clock_now) and math.isfinite(first_seen) else 0)
                     prepared.append({'sid': sid, 'shop': str(session.get('display_name') or ''),
                                      'headline': str(row.get('h') or '未读会话'), 'wait': wait // 60 * 60,
-                                     'conversation_id': row['c'], '_binding': binding,
+                                     'conversation_id': row['c'],
+                                     # 2026-11-26 锚点消息 id：人工介入弹窗「点击
+                                     # 直达会话」的数据前提（合成聚焦请求用）。
+                                     'message_id': str(row.get('m') or ''),
+                                     '_binding': binding,
                                      '_identity_epoch': epoch, '_stale': False})
                 if any(not row['c'] for row in rows):
                     phase = 'PARTIAL_UNIDENTIFIED_SCAN' if phase == 'PARTIAL' else 'PARTIAL_UNIDENTIFIED'
@@ -8081,8 +8085,26 @@ class NativeReceptionUI(QFrame):
         except Exception:
             pass
 
-    def _jump_to_pending_conversation(self, sid, guard=None):
-        """切换到该店接待页，客户仍需在平台会话列表中定位。"""
+    def _jump_to_pending_conversation(self, sid, guard=None,
+                                      conversation_id=None, message_id=None):
+        """点击人工介入弹窗行：切换到该店接待页并直达该会话。2026-11-26
+        用户权威标准升级——不再只是开接待页让人工定位，行里带锚点
+        （message_id，watchdog 行 m 字段）时经 runtime 合成官方面板候选
+        走既有 dispatch 链：聚焦切换到该会话 → AI 理解回复或兜底回复 →
+        发送（先回复拉回复率），人工随后在页面直接接手；失败享既有
+        3 次判死 5 分钟退避，防重发去重不变。无锚点行回退开接待页。"""
+        try:
+            if (type(conversation_id) is str and conversation_id
+                    and type(message_id) is str and message_id):
+                runtime = getattr(self, "store_runtime", None)
+                if runtime is not None and hasattr(runtime, "manual_intervention_focus"):
+                    status = runtime.manual_intervention_focus(
+                        sid, conversation_id, message_id)
+                    if status == "QUEUED":
+                        self.status.setText("已按人工介入指令进入会话并安排回复。")
+                        return
+        except Exception:
+            pass
         try:
             result = self.open_session(sid, guard=guard)
             if result is False or (guard is not None and result is not True):
@@ -11222,9 +11244,13 @@ class _HumanInterventionPopup(QFrame):
             return
         if callable(self._on_jump):
             if self._is_current is None:
-                self._on_jump(row.get('sid'))
+                self._on_jump(row.get('sid'),
+                              conversation_id=row.get('conversation_id'),
+                              message_id=row.get('message_id'))
             else:
-                self._on_jump(row.get('sid'), guard=guard)
+                self._on_jump(row.get('sid'), guard=guard,
+                              conversation_id=row.get('conversation_id'),
+                              message_id=row.get('message_id'))
 
     def _toggle_rows(self):
         self._expanded = not self._expanded

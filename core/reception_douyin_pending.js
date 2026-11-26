@@ -38,9 +38,13 @@ const systemCard=(ext,content)=>{
 const watch=(conv,message)=>{
  if(!extended||out.watchdog.length>=8)return;step();
  const ext=field(message,'ext')||{},role=own(ext,'sender_role'),content=field(message,'content');
+ // m=锚点消息 id（serverId 优先，本地 id 兜底）：人工介入弹窗「点击直达
+ // 会话」的数据前提——UI 据此构造聚焦请求直达单个会话，无需人工在平台
+ // 会话列表里定位客户。
  const row={c:typeof conv==='string'?conv.slice(0,12):'',
   r:String(role||'').slice(0,4),t:String(field(message,'type')??'').slice(0,8),
-  h:(role==='4'||role==null)&&typeof content==='string'?content.slice(0,16):''};
+  h:(role==='4'||role==null)&&typeof content==='string'?content.slice(0,16):'',
+  m:String(field(message,'serverId')||field(message,'id')||'').slice(0,24)};
  if(!out.watchdog.some(w=>w.c===row.c))out.watchdog.push(row);};
 // 平台侧积压铁证：被 closed/chattingWithOther 跳过、但尾部仍是买家消息
 // （平台可见未回）的会话。只记标记，不记任何内容。

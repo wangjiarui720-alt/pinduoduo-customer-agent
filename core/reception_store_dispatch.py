@@ -1192,6 +1192,16 @@ class StoreDispatchScheduler:
         state = self._shops.get(_shop_key(scope))
         return (self._out(state) if state else StoreDispatchOutcome("OFF", "NOT_ARMED")).metadata()
 
+    def registration_sequence(self, scope):
+        """Current registration watermark (int | None), no customer data.
+
+        2026-11-26 manual-intervention synthesis needs the watermark to
+        register its synthetic official-panel candidate above the cut.
+        """
+        self._assert_owner()
+        state = self._shops.get(_shop_key(scope))
+        return state.registration_sequence if state else None
+
     def diagnostics(self, scope):
         """Bounded lifecycle evidence, without customer IDs or message text."""
         self._assert_owner()

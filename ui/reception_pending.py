@@ -61,15 +61,19 @@ def _system_cards_ok(rows):
 def _watchdog_ok(rows):
     """超时未回复巡查行：仅消息形态（会话前缀/角色/类型/内容头 16 字），
     用于排查"平台计入回复率但扫描器无法候选"的会话。客户完整内容与
-    身份不入内。"""
+    身份不入内。m=锚点消息 id（2026-11-26 人工介入弹窗「点击直达会话」
+    的数据前提；旧页面 reader 无 m 的行仍合法）。"""
     if type(rows) is not list or len(rows) > 8:
         return False
     for row in rows:
-        if type(row) is not dict or set(row) != {"c", "r", "t", "h"}:
+        if type(row) is not dict or set(row) not in ({"c", "r", "t", "h"},
+                                                     {"c", "r", "t", "h", "m"}):
             return False
         if any(type(value) is not str for value in row.values()):
             return False
         if len(row["c"]) > 16 or len(row["r"]) > 4 or len(row["t"]) > 8 or len(row["h"]) > 24:
+            return False
+        if "m" in row and len(row["m"]) > 24:
             return False
     return True
 
