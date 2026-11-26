@@ -155,7 +155,9 @@ def build_source_script(action, shop_id, operator_id, owner_token, document_epoc
           "{const v=own(r,k);out[k]=(typeof v==='string'||typeof v==='boolean'||typeof v==='number'||v===null)?v:null;}"
           "const es=own(r,'events'),ds=own(r,'diagnostics');out.events=[];out.diagnostics=[];"
           "if(!Array.isArray(es)||es.length>16)return null;for(let i=0;i<es.length;i++){const e=own(es,String(i)),v={};"
-          "for(const k of ['shop_id','buyer_id','conversation_id','message_id','seq']){const x=own(e,k);"
+          "for(const k of " + json.dumps(sorted(_EVENT_KEYS
+              | ({"official_pending"} if platform == "pinduoduo" else set())))
+          + "){const x=own(e,k);"
           "v[k]=(typeof x==='string'||typeof x==='number')?x:null;}out.events.push(v);}"
           "if(!Array.isArray(ds)||ds.length>16)return null;for(let i=0;i<ds.length;i++)"
           "{const d=own(ds,String(i));out.diagnostics.push(" + json.dumps(sorted(_DIAGNOSTICS))
