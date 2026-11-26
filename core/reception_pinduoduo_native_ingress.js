@@ -189,6 +189,16 @@
     const riskHint=row=>row&&row.type===31&&row.template_name==='risk_control_hint'&&
         row.no_unreply_hint===1&&(row.is_aut===0||row.is_aut===undefined)&&
         row.from?.role==='mall_cs'&&row.to?.role==='user';
+    // 2026-11-26 真机（4705316197「有弹力吗」）：type=64 机器人选项确认卡
+    // merchant_robot_confirming_option_card（content="[请为机器人配置问题
+    // 答案]"，confirming_status=confirming）压在买家文本之后。与 t=31 静默
+    // 卡同族但**无 conv_silent**（发送通道未关，该会话此前 mall_cs 回复成
+    // 功过）——必须放行核验让其进入自动回复，否则又一个真实买家被卡死。
+    // 注意它绝不能进 historySilentAfter 的静默判定（见该函数注释）。
+    const confirmHint=row=>row&&row.type===64&&
+        row.template_name==='merchant_robot_confirming_option_card'&&
+        row.no_unreply_hint===1&&(row.is_aut===0||row.is_aut===undefined)&&
+        row.from?.role==='user'&&row.to?.role==='mall_cs';
     // 2026-11-26 真机铁证（小麻麻服饰店「已等待31分钟」）：官方 history
     // 在买家文本（msg_id 1795644927137）之后压着 type=31 的商家机器人系统
     // 提示卡 merchant_robot_system_hint_action_button_behind（no_unreply_hint
@@ -200,7 +210,7 @@
         row.template_name==='merchant_robot_system_hint_action_button_behind'&&
         row.no_unreply_hint===1&&(row.is_aut===0||row.is_aut===undefined)&&
         row.from?.role==='user'&&row.to?.role==='mall_cs';
-    const hintRow=row=>sourceHint(row)||riskHint(row)||robotHint(row);
+    const hintRow=row=>sourceHint(row)||riskHint(row)||robotHint(row)||confirmHint(row);
     const businessTail=(record,buyer)=>{
         const last=record&&record.lastMessage;
         // A trailing informational card (type=41 user_source OR type=31
@@ -256,13 +266,16 @@
     const historySilentAfter=(raw,requestId,buyer,mid)=>{
         // 官方 history 的 messages 按新→旧降序排列（真机实测），不能用
         // 遍历顺序判断前后；与 historyTailMatches 同构，按 msg_id 数值
-        // 比较判定「提示卡压在买家文本之后」。
+        // 比较判定「提示卡压在买家文本之后」。静默判定必须带
+        // conv_silent===true 守卫：t=64 merchant_robot_confirming_option_
+        // card 等机器人确认卡虽同压在买家文本之后但发送通道未关
+        // （conv_silent 缺省），误判会杀掉可回复会话（4705316197 实证）。
         const data=historyPayload(raw,requestId),rows=data&&data.messages;
         if(!Array.isArray(rows))return false;
         for(const row of rows){
             const id=row&&decimalId(row.msg_id);
             if(!id||!scopedHistoryRow(row,buyer))return false;
-            if(id!==mid&&robotHint(row)&&id>mid)return true;
+            if(id!==mid&&robotHint(row)&&row.conv_silent===true&&id>mid)return true;
         }
         return false;
     };

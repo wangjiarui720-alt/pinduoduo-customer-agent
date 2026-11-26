@@ -564,11 +564,12 @@ class PinduoduoIngressContractTest(unittest.TestCase):
 
     def _robot_system_hint(self, **changes):
         """真机同构：买家文本之后压着的商家机器人系统提示卡（type=31，
-        merchant_robot_system_hint_action_button_behind）。"""
+        merchant_robot_system_hint_action_button_behind，conv_silent=true
+        ——2026-11-26 真机 /plateau/chat/list 实测该卡自带会话静默标志）。"""
         row = {"msg_id": "90071992547409933", "type": 31,
                "template_name": "merchant_robot_system_hint_action_button_behind",
                "no_unreply_hint": 1, "is_aut": 0, "content": "[系统提示]",
-               "context": {"action": "behind"},
+               "context": {"action": "behind"}, "conv_silent": True,
                "from": {"role": "user", "uid": "9268985832"},
                "to": {"role": "mall_cs", "uid": "348438542", "mall_id": "348438542"}}
         row.update(changes)
@@ -671,7 +672,57 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         for result in results:
             self._assert_contract(result["out"])
 
-    def test_robot_hint_after_buyer_text_marks_session_silent(self):
+    def test_confirming_option_card_above_buyer_text_still_admits(self):
+        """真机（2026-11-26，4705316197「有弹力吗」）：type=64 机器人选项
+        确认卡 merchant_robot_confirming_option_card（content="[请为机器人
+        配置问题答案]"，confirming_status=confirming）压在买家文本之后。
+        与 t=31 静默卡同族但无 conv_silent（发送通道未关，该会话此前
+        mall_cs 回复成功过）——必须放行核验进入自动回复，否则真实买家
+        被卡死。"""
+        steps = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+                 {"action": "poll"}, {"action": "poll"}]
+        scenario = self._panel_scenario(steps)
+        buyer = "9268985832"
+        shop = "348438542"
+        scenario["history"] = {"rows": [
+            {"msg_id": "90071992547409934", "type": 64,
+             "template_name": "merchant_robot_confirming_option_card",
+             "no_unreply_hint": 1, "is_aut": 0,
+             "content": "[请为机器人配置问题答案]",
+             "info": {"key": "merchant-robot-confirming-option-card",
+                      "data": {"confirming_status": "confirming"}},
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}},
+            {"msg_id": "90071992547409931", "type": 0, "content": "PRIVATE_BODY",
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}}]}
+        results = self._run(scenario)
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 1)
+        diag = " ".join(r["out"].get("panel_diag", "") for r in results)
+        self.assertNotIn("panel-silent", diag)
+        for result in results:
+            self._assert_contract(result["out"])
+
+    def test_robot_hint_without_conv_silent_is_not_marked_silent(self):
+        """静默判定以平台 conv_silent 标志为准：t=31 机器人提示卡缺省
+        conv_silent（或 false）时发送通道未关，照常投递（失败由官方候选
+        退避语义兜底），不得凭卡类型推断静默。"""
+        steps = [{"action": "start"}, {"action": "poll"}, {"action": "poll"},
+                 {"action": "poll"}, {"action": "poll"}]
+        scenario = self._panel_scenario(steps)
+        buyer = "9268985832"
+        shop = "348438542"
+        scenario["history"] = {"rows": [
+            self._robot_system_hint(conv_silent=False),  # 发送通道未关
+            {"msg_id": "90071992547409931", "type": 0, "content": "PRIVATE_BODY",
+             "from": {"role": "user", "uid": buyer},
+             "to": {"role": "mall_cs", "uid": shop, "mall_id": shop}}]}
+        results = self._run(scenario)
+        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 1)
+        diag = " ".join(r["out"].get("panel_diag", "") for r in results)
+        self.assertNotIn("panel-silent", diag)
+        for result in results:
+            self._assert_contract(result["out"])
         """真机实锤（2026-11-26 CDP 直发 IMSDK 返回 httperror + 页面 toast
         「机器人 [请为机器人配置问题答案]」）：买家文本之后压着 no_unreply_
         hint 机器人提示卡（conv_silent）的会话，平台侧发送通道已关闭——
