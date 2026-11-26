@@ -702,8 +702,22 @@ class StoreDispatchScheduler:
                 if (pending and event.scope.platform == "douyin" and key in self._pending_retry_after
                         and event.observed_at <= self._pending_retry_after[key]):
                     return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
-            elif not pending or self._records[key][1] not in {"BASELINE", "PENDING_PROOF_EXPIRED",
-                    "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT", "SKIPPED"}:
+            elif (not pending or self._records[key][1] not in {"BASELINE", "PENDING_PROOF_EXPIRED",
+                    "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT", "SKIPPED"}) and not (
+                    # 2026-11-26 用户权威标准（监测层与抖音对齐）：页面/官方待回
+                    # 复提示为标准，有就必须回复。PDD 官方面板候选 deadline 失败
+                    # （PENDING_PROOF_EXPIRED/PENDING_FOCUS_RETRY_EXHAUSTED）后，
+                    # reader 按 PANEL_REEMIT_MS 重投同一官方候选（非 pending 通
+                    # 道），此前被本分支永久 DUPLICATE 拦截——真机 3926389128
+                    # 「请尽快解决售后问题」12:55-13:02 seq=2..5 全部 MESSAGE_
+                    # ALREADY_OBSERVED，回复永不发出（11:06 的 4705316197 案例被
+                    # 面板行消失掩盖）。官方候选失败态（genuinely unanswered）
+                    # 与 CANCELLED/NOT_SENT 同类，重新接纳；退避期由下方
+                    # _pending_retry_after 时间闸统一拦截（判死 5 分钟），重发
+                    # 防护由 UNVERIFIED/COMPLETED 白名单外 DUPLICATE 保持。
+                    not pending and _official_pending_event(event)
+                    and self._records[key][1] in {"CANCELLED", "PENDING_PROOF_EXPIRED",
+                        "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT", "SKIPPED"}):
                 # 2026-11-25 积压回补诊断：DUPLICATE 时记录的历史状态是
                 # 判定链的最后谜底（QUEUED 白名单外/EXPIRED 清除路径/pause
                 # CANCELLED 路径三者的区分证据）。

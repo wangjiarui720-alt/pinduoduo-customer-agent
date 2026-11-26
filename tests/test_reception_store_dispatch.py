@@ -6,7 +6,7 @@ import uuid
 
 from core.reception_ingress import OwnedIngressScope
 from core.reception_store_dispatch import (StoreCohort, StoreDispatchScheduler,
-    StoreDispatchTicket, StoreFocusProof, StoreInboundEvent, StoreMessageRef,
+    StoreDispatchTicket, StoreFocusFailure, StoreFocusProof, StoreInboundEvent, StoreMessageRef,
     StorePendingCandidate, SDK_DELIVERY_CONTRACT, PENDING_REPLY_BASELINE_KIND,
     event_delivery_contract)
 
@@ -396,6 +396,50 @@ class ReceptionStoreDispatchTests(unittest.TestCase):
             request, self.proof(request, at_latest=False, is_unreplied=False))
         self.assertIsNotNone(ticket)
         self.assertEqual(ticket.baseline_kind, PENDING_REPLY_BASELINE_KIND)
+
+    def test_pdd_official_panel_deadline_failure_is_readmitted_not_duplicate(self):
+        """2026-11-26 用户权威标准（监测层与抖音对齐）：官方待回复提示为
+        标准，有就必须回复。PDD 官方面板候选聚焦 READ deadline 失败后
+        （真机 3926389128「请尽快解决售后问题」：12:53 QUEUED→deadline，
+        reader 按 PANEL_REEMIT_MS 重投 seq=2..5 全部 MESSAGE_ALREADY_
+        OBSERVED，回复永不发出——11:06 的 4705316197 案例被面板行消失掩
+        盖），失败态记录（PENDING_PROOF_EXPIRED，genuinely unanswered）
+        必须重新准入而非永久 DUPLICATE；3 次判死后进入 5 分钟退避，退避
+        期内重投拒绝、到期放行；QUEUED/UNVERIFIED/COMPLETED 仍去重（防
+        重复发送）。"""
+        self.ready()
+        official = replace(self.event("new-a"), kind="official_unreply_panel")
+        key = self.flow._key(self.scope, self.message("new-a"))
+        seq = [0]
+        def deadline_round():
+            seq[0] += 1
+            event = replace(official, registration_sequence=10 + seq[0],
+                            observed_at=self.now)
+            self.assertEqual(self.flow.observe(event).status, "QUEUED")
+            request = self.flow.next_target(self.scope, 1)
+            self.assertIsNotNone(request)
+            self.now = request.expires_at + 1.0
+            self.assertIsNone(self.flow.focus_complete(
+                request, StoreFocusFailure(request, "DEADLINE_EXPIRED")))
+        # 第 1、2 次失败：PENDING_PROOF_EXPIRED，重投重新准入。
+        deadline_round()
+        self.assertEqual(self.flow._records[key][1], "PENDING_PROOF_EXPIRED")
+        deadline_round()
+        self.assertEqual(self.flow._records[key][1], "PENDING_PROOF_EXPIRED")
+        # 第 3 次失败：判死 + 5 分钟退避。
+        deadline_round()
+        self.assertEqual(self.flow._records[key][1], "PENDING_FOCUS_RETRY_EXHAUSTED")
+        # 退避期内重投拒绝（时间闸；observed_at 保持在新鲜期与退避窗口内）。
+        stale = replace(official, registration_sequence=10 + seq[0] + 1,
+                        observed_at=self.now)
+        self.assertEqual(self.flow.observe(stale).reason, "PENDING_PROOF_EXPIRED")
+        # 退避到期后重新准入；同 tick 重放仍去重。
+        self.now += 301.0
+        fresh = replace(official, registration_sequence=10 + seq[0] + 2,
+                        observed_at=self.now)
+        self.assertEqual(self.flow.observe(fresh).status, "QUEUED")
+        self.assertEqual(self.flow.observe(replace(fresh, registration_sequence=10 + seq[0] + 3,
+                                                   observed_at=self.now)).status, "DUPLICATE")
 
     def test_plain_reply_focus_still_rejects_system_tail_proof(self):
         """普通候选的聚焦 proof 若 at_latest/is_unreplied 为 False（系统卡尾特征），
