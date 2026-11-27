@@ -47,6 +47,9 @@ _CODES = frozenset("""
     DIAGNOSTIC_UNVERIFIED DISCONNECTED DISPOSED DOCUMENT_CHANGED DRAFT_REVIEW
     DUPLICATE_ACCOUNT ENABLE_REVOKED ENGINE_RESULT_INVALID ERROR EVENT_NOT_ADMITTED
     EVENT_OR_QUEUE_REJECTED EVENT_QUEUED EXCLUDED EXISTING_CONTROLLER_OWNS_REPLY EXPIRED
+    CONTROLLER_REJECTED CONTROLLER_COMPLETED_SYNCHRONOUSLY OBLIGATION_LEDGER_UNAVAILABLE
+    OBLIGATION_AWAITING_CONFIRMATION OBLIGATION_MESSAGE_CHANGED OBLIGATION_NEEDS_HUMAN
+    OBLIGATION_CLOSED OBLIGATION_RETRY_WAIT
     EXPLICIT_ENABLE EXPLICIT_PAUSE EXPLICIT_STOP FAILED FOCUS_ENABLE_FAILED
     FOCUS_ENABLE_REJECTED FOCUS_PENDING FOCUS_RECHECK_REJECTED FOCUS_START_FAILED FOCUS_START_REJECTED
     FOCUS_SUPERSEDED_OR_REJECTED FRAME_BEFORE_CUT GENERATING HELD IDENTITY_CONFLICT
@@ -70,6 +73,8 @@ _CODES = frozenset("""
     PDD_NATIVE_DELIVERY_UNVERIFIED
     PENDING_LIVE_FALSE PHYSICAL_OWNER_UNVERIFIED PLATFORM_UNSUPPORTED PREFLIGHT_EXPIRED PREFLIGHT_FAILED
     PREFLIGHT_READY PREFLIGHT_REJECTED PREPARING PREVIOUS_SUBMISSION_PENDING PROCESSING
+    INGRESS_CACHE_NOT_READY INGRESS_CACHE_UNVERIFIED INGRESS_ROUTE_UNVERIFIED
+    INGRESS_DOCUMENT_UNVERIFIED INGRESS_ACCOUNT_UNVERIFIED INGRESS_SOURCE_UNVERIFIED
     PROOF_SHAPE_INVALID QUEUED QUEUE_CAPACITY READY READ_UNVERIFIED
     RECEIVED RECONNECTING REPLIED REQUEST_FAILED REQUEST_TIMEOUT
     RUNNING SCHEDULER_NOT_ARMABLE SCHEDULER_PAUSED SCOPE_CHANGED SCOPE_OR_CONTROLLER_CHANGED
@@ -150,7 +155,8 @@ _FOCUS_CHECKS = frozenset("""platform_matches session_matches shop_matches opera
     account_verified composer_empty attachments_absent manual_absent customer_matches conversation_matches
     trigger_message_matches identity_verified page_ready observation_complete baseline_complete at_latest is_unreplied""".split())
 _PENDING_REPLY_PHASES = frozenset("""OFF WAIT READING READY PARTIAL READ_TIMEOUT UNVERIFIED
-    VERIFYING ADMITTING WAIT_IO SOURCE_MANAGED""".split())
+    VERIFYING ADMITTING WAIT_IO SOURCE_MANAGED UNSUPPORTED""".split())
+_PENDING_COVERAGE = frozenset({"LOADED_CACHE", "PANEL_FIRST_PAGE", "PARTIAL_SAMPLE"})
 
 
 def _code(value):
@@ -237,8 +243,19 @@ def _fixed_state(raw, *, aggregate=False):
     state.update({key: _code(raw[key]) if raw[key] is not None else None for key in _CODE_FIELDS if key in raw})
     start_rejection = raw.get("start_rejection")
     if type(start_rejection) is str and start_rejection in {
-            "SOURCE_UNAVAILABLE", "RECEIVE_RESULT_UNVERIFIED", "SOURCE_CONTEXT_MISSING", "SOURCE_START_BUSY"}:
+            "SOURCE_UNAVAILABLE", "RECEIVE_RESULT_UNVERIFIED", "SOURCE_CONTEXT_MISSING",
+            "SOURCE_START_BUSY", "SOURCE_PREFLIGHT_NOT_READY"}:
         state["start_rejection"] = start_rejection
+    failure = raw.get("last_source_failure")
+    if type(failure) is dict:
+        from ui.reception_store_source import _DIAGNOSTICS, _RESPONSE_CHECKS
+
+        action, check, codes = failure.get("action"), failure.get("check"), failure.get("diagnostics")
+        if (type(action) is str and action in {"preflight", "start", "poll"}
+                and type(check) is str and check in _RESPONSE_CHECKS):
+            state["last_source_failure"] = {"action": action, "check": check,
+                "diagnostics": [code for code in codes[:16] if type(code) is str and code in _DIAGNOSTICS]
+                if type(codes) is list else []}
     if state.get("reason") == "CONTROLLER_PAUSED":
         signal = raw.get("controller_pause_signal")
         if type(signal) is str and signal in {"PAUSED", "ERROR", "UNAVAILABLE"}:
@@ -283,6 +300,9 @@ def _fixed_state(raw, *, aggregate=False):
             **{key: pending[key] for key in ("candidate_count", "queued_total", "read_count", "blocked_count", "scanned_count", "total_count")
                if type(pending.get(key)) is int and 0 <= pending[key] <= 1000000000}}
         target = state["pending_replies"]
+        coverage = pending.get("coverage")
+        if target["phase"] in {"READY", "PARTIAL", "SOURCE_MANAGED"} and type(coverage) is str and coverage in _PENDING_COVERAGE:
+            target["coverage"] = coverage
         last_blocked = pending.get("last_blocked_count")
         if type(phase) is str and phase in {"READY", "PARTIAL"} and type(last_blocked) is int and 0 <= last_blocked <= 32:
             target["last_blocked_count"] = last_blocked
@@ -304,8 +324,10 @@ def _fixed_state(raw, *, aggregate=False):
                 rows = pending.get(key)
                 if type(rows) is list:
                     kept = [row for row in rows[:limit]
-                            if type(row) is dict and all(type(value) is str for value in row.values())
-                            and validate([row])]
+                            if type(row) is dict and all(type(v) is str for k, v in row.items()
+                                if key != "watchdog" or k != "first_seen") and validate([{
+                                k: v for k, v in row.items() if key != "watchdog" or k != "first_seen"
+                            }])]
                     # 校验器只放行脱敏描述符（模板名/scene/role-4 平台文本
                     # 短头）。透传仅限 system_cards（合法行供 UI 展示）；
                     # card_replies/agent_tails/watchdog/stuck 含会话/消息
@@ -466,7 +488,20 @@ def _pilot_button_diagnostics(host, sid):
 
 def reception_health_snapshot(host, *, host_state="running"):
     """Only read existing state. Never probe pages, prepare or enable a sender."""
+    from core.reception_reply_obligation import (SUPPORTED_PLATFORMS, obligation_store_key,
+                                                shared_obligation_ledger)
     sessions = sorted(host.registry.list_sessions(), key=lambda row: (row["created_at"], row["session_id"]))
+    store_keys = {session["session_id"]: obligation_store_key(session["platform"], session["shop_id"])
+                  for session in sessions if session.get("platform") in SUPPORTED_PLATFORMS
+                  and session.get("identity_verified") is True
+                  and type(session.get("shop_id")) is str and session["shop_id"]}
+    obligations, totals = {}, None
+    try:
+        ledger = shared_obligation_ledger()
+        obligations = ledger.backlog_counts(store_keys.values())
+        totals = ledger.counts()
+    except Exception:
+        pass
     rows, selected = [], ""
     for index, session in enumerate(sessions, start=1):
         sid = session["session_id"]
@@ -477,8 +512,10 @@ def reception_health_snapshot(host, *, host_state="running"):
         page_state = host.page_states.get(sid, ("not_opened",))[0]
         route = getattr(browser, "current_route_kind", "not_opened")
         account = host.account_states.get(sid, "unverified")
-        row = {"alias": alias, "platform": session["platform"] if session["platform"] in
-            {"douyin", "pinduoduo"} else "other", "page_open": browser is not None,
+        platform = session["platform"] if session["platform"] in SUPPORTED_PLATFORMS else "other"
+        row = {"alias": alias, "platform": platform, "page_open": browser is not None,
+            "official_pending_support": {"douyin": "LOADED_CACHE", "pinduoduo": "PANEL_FIRST_PAGE"}.get(platform, "UNSUPPORTED"),
+            "obligations": obligations.get(store_keys.get(sid)),
             "page_state": page_state if page_state in {"ready", "loading", "error", "not_opened"} else "unknown",
             "route": route if route in {"chat_url", "login", "merchant", "other", "not_opened"} else "other",
             "saved_identity_verified": session.get("identity_verified") is True,
@@ -530,14 +567,7 @@ def reception_health_snapshot(host, *, host_state="running"):
         "shop_count": len(rows), "open_pages": len(host.browsers), "selected_shop": selected,
         "read_only_reporter": True, "stores": rows}
     result["pdd_receipt_recovery"] = _receipt_recovery_state(getattr(host, "auto_controller", None))
-    # 强制回复闭环（2026-11-26）：全局回复义务摘要（open=待重规划，
-    # in_flight=发送在途，needs_human=全部方法耗尽待人工）。账本故障
-    # 不影响状态报告主链路。
-    try:
-        from core.reception_reply_obligation import shared_obligation_ledger
-        result["reply_obligations"] = shared_obligation_ledger().counts()
-    except Exception:
-        pass
+    result["reply_obligations"] = totals
     # The bootstrap restriction is captured by the core at construction. It
     # describes the process mode only, not a live listener or delivered reply.
     try:

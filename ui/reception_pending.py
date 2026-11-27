@@ -190,6 +190,7 @@ class PendingReplyScanner:
         # 人工回复采集桥（2026-11-14）：None 时采集为空操作，不影响扫描。
         self.chat_bridge = chat_bridge
         self._pending, self._next, self._metadata = {}, {}, {}
+        self._last_reads, self._next_due_check = {}, {}
         self._cursors, self._cursor_contexts = {}, {}
         self._read_versions = {}
         self._disposed, self._next_tick = False, 0.0
@@ -323,9 +324,21 @@ class PendingReplyScanner:
                 self._cursors[sid] = 0
                 self._cursor_contexts[sid] = context
                 self._next.pop(sid, None)
-            if sid in self._pending or now < self._next.get(sid, 0.0):
+            if sid in self._pending:
                 continue
             scope, generation, run_token, page = context
+            if now < self._next.get(sid, 0.0):
+                eligible = (now >= self._next_due_check.get(sid, 0.0)
+                            and now - self._last_reads.get(sid, now) >= min(8.0, self.interval))
+                if not eligible:
+                    continue
+                self._next_due_check[sid] = now + 5.0
+                due = getattr(self.runtime.scheduler, "recovery_due", None)
+                try:
+                    if not callable(due) or due(scope) is not True:
+                        continue
+                except Exception:
+                    continue  # Normal scan cadence remains in effect.
             version_before_check = self._read_versions.get(sid, 0)
             try:
                 state = self.runtime.scheduler.metadata(scope)
@@ -359,6 +372,7 @@ class PendingReplyScanner:
                                queued_busy, in_flight_busy, can_accept))
                 self._state(sid, "WAIT", candidate_count=0)
                 continue
+            self._last_reads[sid] = now
             self._next[sid] = now + self.interval
             self._diag_serial += 1
             sampled = now >= self._diag_next_sample
@@ -489,28 +503,28 @@ class PendingReplyScanner:
         # signoff_text，JS 层文本判断不再产出该会话，计数随之在下一次扫描被
         # 清空，形成闭环（每个会话只补发一次）。submit_pending 的 DUPLICATE
         # 去重兜底并发下的重复提交。
-        tail_seen = {row["conversation_id"]: row for row in raw["agent_tails"]}
-        for conversation_id in tail_seen:
-            self._agent_tail_counts[conversation_id] = self._agent_tail_counts.get(conversation_id, 0) + 1
-        for conversation_id in list(self._agent_tail_counts):
-            if conversation_id not in tail_seen:
-                self._agent_tail_counts.pop(conversation_id, None)
-        for conversation_id, row in tail_seen.items():
-            if self._agent_tail_counts.get(conversation_id, 0) >= self._agent_tail_threshold:
+        tail_seen = {(sid, row["conversation_id"]): row for row in raw["agent_tails"]}
+        for key in tail_seen:
+            self._agent_tail_counts[key] = self._agent_tail_counts.get(key, 0) + 1
+        for key in list(self._agent_tail_counts):
+            if key[0] == sid and key not in tail_seen:
+                self._agent_tail_counts.pop(key)
+        for key, row in tail_seen.items():
+            if self._agent_tail_counts[key] >= self._agent_tail_threshold:
                 jobs.append((StoreMessageRef(row["buyer_id"], row["conversation_id"], row["message_id"]), "card"))
         state = self.metadata(sid)
         queued, blocked, closed = 0, 0, 0
         # 2026-11-14 队列结案：卡尾会话超过 TTL 仍未消费（派发不活跃）则
         # 跳过提交并计入 card_jobs_closed；会话消失时清理追踪表。
         now = self.clock()
-        card_convs = {ref.conversation_id for ref, kind in jobs if kind == "card"}
-        for conversation_id in list(self._card_job_seen):
-            if conversation_id not in card_convs:
-                self._card_job_seen.pop(conversation_id, None)
-        for conversation_id in card_convs:
-            self._card_job_seen.setdefault(conversation_id, now)
+        card_convs = {(sid, ref.conversation_id) for ref, kind in jobs if kind == "card"}
+        for key in list(self._card_job_seen):
+            if key[0] == sid and key not in card_convs:
+                self._card_job_seen.pop(key)
+        for key in card_convs:
+            self._card_job_seen.setdefault(key, now)
         for ref, kind in jobs:
-            if kind == "card" and now - self._card_job_seen.get(ref.conversation_id, now) > self._card_job_ttl:
+            if kind == "card" and now - self._card_job_seen[(sid, ref.conversation_id)] > self._card_job_ttl:
                 closed += 1
                 continue
             # An earlier admission can synchronously pause/change this run.
@@ -563,8 +577,11 @@ class PendingReplyScanner:
             watchdog.append(item)
         incomplete = bool(raw["diagnostics"] or any(value for key, value in raw["skipped"].items()
             if key not in {"inactive", "not_buyer"}))
+        coverage = ("LOADED_CACHE" if not incomplete and pending["cursor"] == 0
+                    and raw["next_cursor"] == 0 and raw["scanned_count"] == raw["total_count"]
+                    else "PARTIAL_SAMPLE")
         self._state(sid, "PARTIAL" if incomplete else "READY", candidate_count=len(refs), scanned_count=raw["scanned_count"],
-                    watchdog_clock=now,
+                    watchdog_clock=now, coverage=coverage,
                     total_count=raw["total_count"], skipped=dict(raw["skipped"]), diagnostics=list(raw["diagnostics"]),
                     system_cards=list(raw["system_cards"]), watchdog=watchdog,
                     stuck=list(raw["stuck"]), card_replies=list(raw["card_replies"]),

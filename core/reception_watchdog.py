@@ -1,18 +1,13 @@
-"""超时未回复巡查（3 分钟一次的常驻排查动作）。
-
-平台在飞鸽侧显著提示"超时未回复"（3 分钟人工回复率考核），而扫描器对
-其中一部分形态（图片消息、未核验消息、平台卡封尾）无法产生候选。本模块
-周期读取车队状态，把"有候选待发/有被封会话/有巡查行"的抖店快照追加落盘，
-让这些会话始终可见、可追溯，也为后续门禁扩展提供观察样本。
-
-只读 fleet JSON + 追加本地 jsonl，不触碰页面与接待状态机。
-"""
+"""巡查各店铺的脱敏状态，不将平台样本或累计入队次数当成当前积压。"""
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from pathlib import Path
+
+from core.reception_reply_obligation import SUPPORTED_PLATFORMS
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FLEET = ROOT / "runtime/reception_fleet_status.json"
@@ -21,72 +16,66 @@ DEFAULT_OUT = ROOT / "runtime/unreplied_watchdog.jsonl"
 _thread: threading.Thread | None = None
 _stop = threading.Event()
 _lock = threading.Lock()
+_PHASES = frozenset({"READY", "PARTIAL", "SOURCE_MANAGED", "WAIT", "OFF", "READING",
+                    "READ_TIMEOUT", "UNVERIFIED", "UNSUPPORTED"})
+_COVERAGES = frozenset({"LOADED_CACHE", "PANEL_FIRST_PAGE", "PARTIAL_SAMPLE"})
+
+
+def _count(value):
+    return value if type(value) is int and 0 <= value <= 1000000000 else None
 
 
 def sweep_once(fleet_path=DEFAULT_FLEET, out_path=DEFAULT_OUT, now=None):
-    """单次巡查：返回写入的行数（无异常路径对外抛错由调用方决定）。"""
+    """Append counts from the existing status snapshot only."""
     path = Path(fleet_path)
     if not path.exists():
         return 0
     raw = json.loads(path.read_text(encoding="utf-8"))
-    stores = raw.get("stores") if isinstance(raw, dict) else None
-    if not isinstance(stores, list):
+    stores = raw.get("stores") if type(raw) is dict else None
+    if type(stores) is not list or raw.get("host_state") != "running":
         return 0
+    at = round(time.time() if now is None else now, 3)
     rows = []
     for store in stores:
-        if not isinstance(store, dict) or store.get("platform") != "douyin":
+        if type(store) is not dict:
             continue
-        pending = store.get("runtime", {}).get("pending_replies") if isinstance(store.get("runtime"), dict) else None
-        if not isinstance(pending, dict):
+        platform, alias = store.get("platform"), store.get("alias")
+        if (type(platform) is not str or platform not in SUPPORTED_PLATFORMS | {"other"}
+                or type(alias) is not str or re.fullmatch(r"shop-[1-9][0-9]{0,5}", alias) is None):
             continue
-        candidates = pending.get("candidate_count")
-        sealed = pending.get("system_tail_unverified")
-        watchdog = pending.get("watchdog")
-        queued = pending.get("queued_total")
-        interesting = (isinstance(candidates, int) and candidates > 0) \
-            or (isinstance(sealed, int) and sealed > 0) \
-            or (isinstance(queued, int) and queued > 0) \
-            or isinstance(watchdog, list) and watchdog
-        if not interesting:
+        runtime = store.get("runtime")
+        runtime = runtime if type(runtime) is dict else {}
+        pending = runtime.get("pending_replies")
+        pending = pending if type(pending) is dict else {}
+        phase, coverage = pending.get("phase"), pending.get("coverage")
+        phase = phase if type(phase) is str and phase in _PHASES else "UNREPORTED"
+        coverage = coverage if type(coverage) is str and coverage in _COVERAGES else None
+        candidate_count = _count(pending.get("candidate_count")) if phase in {"READY", "PARTIAL", "SOURCE_MANAGED"} else None
+        queued = _count(runtime.get("queued"))
+        active = runtime.get("in_flight")
+        active = active if type(active) is bool else None
+        obligations = store.get("obligations")
+        keys = ("open", "in_flight", "needs_human")
+        obligations = ({key: obligations[key] for key in keys} if type(obligations) is dict
+                       and all(_count(obligations.get(key)) is not None for key in keys) else None)
+        alerts = _count(pending.get("watchdog_sample_count"))
+        stuck = _count(pending.get("stuck_sample_count"))
+        if not (candidate_count or queued or active or alerts or stuck or
+                (obligations and any(obligations.values())) or phase in {
+                    "PARTIAL", "READ_TIMEOUT", "UNVERIFIED", "UNSUPPORTED", "UNREPORTED"}):
             continue
-        rows.append({"ts": round(now if now is not None else time.time(), 3),
-                     "alias": store.get("alias"), "phase": pending.get("phase"),
-                     "candidates": candidates if isinstance(candidates, int) else 0,
-                     "system_tail": sealed if isinstance(sealed, int) else 0,
-                     "queued": queued if isinstance(queued, int) else 0,
-                     "watchdog": watchdog if isinstance(watchdog, list) else [],
-                     "obligations": _obligation_summary(store)})
+        rows.append({"ts": at, "alias": alias, "platform": platform, "phase": phase,
+                     "coverage": coverage, "candidates": candidate_count, "queued": queued,
+                     "dispatch_active": active, "watchdog_sample_count": alerts,
+                     "stuck_sample_count": stuck, "obligations": obligations})
     if not rows:
         return 0
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with open(out, "a", encoding="utf-8") as handle:
+    with out.open("a", encoding="utf-8") as handle:
         for row in rows:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
     return len(rows)
-
-
-def _obligation_summary(store):
-    """强制回复闭环（2026-11-26）：该店持久回复义务的开放/待人工计数。
-
-    账本故障永远不影响巡查主链路（与池巡检同纪律）。"""
-    try:
-        from core.reception_reply_obligation import shared_obligation_ledger
-        from core.reception_reply_obligation import json_canonical
-        platform = store.get("platform")
-        shop_id = store.get("shop_id") or ""
-        store_key = __import__("hashlib").sha256(
-            json_canonical((platform, str(shop_id))).encode("utf-8")).hexdigest()
-        ledger = shared_obligation_ledger()
-        counts = {"open": 0, "in_flight": 0, "needs_human": 0}
-        for row in ledger.due(now=time.time(), store_key=store_key, limit=256):
-            counts[row.status] = counts.get(row.status, 0) + 1
-        for row in ledger.by_status("needs_human", limit=256):
-            if row.store_key == store_key:
-                counts["needs_human"] += 1
-        return counts
-    except Exception:
-        return {}
 
 
 def _loop(fleet_path, out_path, interval, stop):

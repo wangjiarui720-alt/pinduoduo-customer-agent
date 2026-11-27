@@ -47,7 +47,7 @@ class Scheduler:
         self.state.update(status="PAUSED", reason=reason, queued=0)
     def handoff(self, ticket, controller):
         self.handoffs += 1
-        return NS(status="DELEGATED")
+        return NS(status="DELEGATED", reason="EXISTING_CONTROLLER_OWNS_REPLY")
 
 
 class FocusRejectionDiagnosticTests(unittest.TestCase):

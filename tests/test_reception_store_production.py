@@ -238,6 +238,27 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.assertEqual(self.scheduler.handoff(ticket, self.controller).status, "DELEGATED")
         return ticket
 
+    def test_official_send_is_reserved_before_transport_and_replay_never_resends(self):
+        from core.reception_reply_obligation import ReplyObligationLedger
+        self.scheduler._obligation_ledger = ledger = ReplyObligationLedger(
+            self.fixture.core._ledger.path.with_name("test-obligations.sqlite3"))
+        self.pending_ready()
+        ticket = self.pending_ticket()
+        sid = self.fixture.sid
+        self.fixture.transport.respond(sid, self.cut_raw())
+        self.wait_prepared()
+        self.assertEqual(ledger.counts(), {"open": 1})
+        self.fixture.transport.respond(sid, self.cut_raw())
+        self.assertEqual(ledger.counts(), {"in_flight": 1})
+        self.assertEqual(len(self.fixture.transport.sends), 1)
+        self.fixture.transport.respond(sid, {"status":"SENT_UNVERIFIED", "submitted":True}, "send")
+        self.controller.tick()
+        self.fixture.transport.respond(sid, self.cut_raw(outgoing="synthetic safe candidate"))
+        self.wait_idle()
+        self.assertEqual(ledger.counts(), {"completed": 1})
+        self.assertEqual(len(self.fixture.transport.sends), 1)
+        self.assertEqual(self.scheduler._obligation_gate(ticket.request.event), "OBLIGATION_CLOSED")
+
     def test_pre_existing_platform_tail_does_not_cancel_pending_generation(self):
         """官方预警权威收尾（真机 baseline_len=0 铁证）：registration-cut 店铺
         的调度器基线为空，ticket.baseline_message_ids=()；聚焦读取时已存在的

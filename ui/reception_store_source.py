@@ -87,8 +87,6 @@ _EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq"}
 # 分支（抖音 reader 不带该键），Python 侧据此把面板候选标为官方待回复，
 # 享受与抖音 pending 快照同等的权威判定（商家自动回复尾不否决）。
 _PDD_EVENT_KEYS = _EVENT_KEYS | {"official_pending"}
-# 2026-11-20 拼多多官方待回复面板轮询诊断：sid -> 上次日志时间（节流）。
-_PANEL_LOG_AT = {}
 # 面板轮询观测字段：仅 pinduoduo 的 poll 透出（数字/字符串，能过投影类型
 # 白名单）。projected_header 与 expected_header 必须同步包含，否则
 # set(raw) != expected_header 精确相等校验会拒绝响应。
@@ -107,6 +105,14 @@ _DIAGNOSTICS = frozenset("INGRESS_" + code for code in (
     "READ_FAILED", "BUDGET_EXCEEDED", "JOIN_PENDING", "JOIN_EXPIRED", "MESSAGE_CONFLICT", "TIMER_FAILED",
     "NOT_STARTED", "START_CALLBACK_UNVERIFIED"))
 _SOFT_DIAGNOSTICS = frozenset({"INGRESS_JOIN_PENDING", "INGRESS_JOIN_EXPIRED"})
+_RESPONSE_CHECKS = frozenset({
+    "native_source_result_unverified", "native_source_document_changed",
+    "native_source_ownership_unverified", "native_source_preflight_unverified",
+    "native_source_run_retired", "native_source_subscription_unverified",
+    "native_source_cut_changed", "native_source_event_unverified",
+    "native_source_sequence_conflict", "native_source_event_limit", "native_source_join_expired",
+    "native_source_start_callback_unverified", "unclassified",
+})
 # Budget for one page request in production. A loaded host stalls the page for
 # 14s and more; anything inside that range expires ordinary requests and turns
 # an unconfirmed cleanup into a permanent receive-unverified mark.
@@ -186,6 +192,7 @@ class _Context:
     pending_association: bool = False
     # A full export may have left additional events in the renderer queue.
     exported_batch_full: bool = False
+    panel_sample: tuple[float, int] | None = None
 
 
 @dataclass(repr=False)
@@ -268,6 +275,7 @@ class OwnedNativeStoreSource:
         # 最近一次打标的 (原因码, 打标时刻)：metadata() 报告给 fleet_status，
         # 仅诊断用途，lift 时清除。
         self._receive_unverified_cause = {}
+        self._response_failures = {}
         # Opaque, bounded proof handles for a *specific* acknowledged run.
         # They do not alter source lifecycle, grant reception, or authorize sends.
         self._cleanup_witnesses = {}
@@ -847,6 +855,16 @@ class OwnedNativeStoreSource:
                 except Exception:
                     pass
             result["ready"] = False
+        failure = self._response_failures.get(sid)
+        if failure is not None:
+            action, check, diagnostics = failure
+            result["last_source_failure"] = {"action": action, "check": check, "diagnostics": list(diagnostics)}
+        ctx = self._contexts.get(sid)
+        if (result["phase"] == "ACTIVE" and ctx is not None and ctx.owned[7] == "pinduoduo"
+                and ctx.run is not None and not ctx.run.retired and ctx.panel_sample is not None):
+            received, count = ctx.panel_sample
+            if 0 <= self.clock() - received <= self.timeout:
+                result["panel_candidate_sample_count"] = count
         return result
 
     def capture_cleanup_witness(self, sid, run_token):
@@ -973,6 +991,8 @@ class OwnedNativeStoreSource:
             rejection = "SOURCE_CONTEXT_MISSING"
         elif ctx.run is not None or sid in self._pending:
             rejection = "SOURCE_START_BUSY"
+        elif not ctx.ready:
+            rejection = "SOURCE_PREFLIGHT_NOT_READY"
         state = self.states.get(sid)
         if rejection is not None:
             if state is not None:
@@ -1269,6 +1289,8 @@ class OwnedNativeStoreSource:
         contract = _PLATFORM_CONTRACTS[platform]
         raw_source = _PLATFORM_RAW_SOURCES[platform]
         expected_header = _HEADER | ({"stop_inspection"} if platform == "douyin" and action == "stop" else set()) | ({"start_inspection"} if platform == "douyin" and action == "start" else set()) | (_PANEL_POLL_FIELDS if platform == "pinduoduo" and action == "poll" else set()) | (_DY_POLL_FIELDS if platform == "douyin" and action == "poll" else set())
+        # PDD reports the renderer's retained backlog, not the 16-event export batch.
+        pending_limit = 256 if platform == "pinduoduo" and action == "poll" else 32
         if (type(raw) is not dict or set(raw) != expected_header or type(raw["schema_version"]) is not int
                 or raw["schema_version"] != 1 or raw["platform"] != platform
                 or raw["source"] != raw_source or raw["delivery_contract"] != contract
@@ -1279,7 +1301,7 @@ class OwnedNativeStoreSource:
                 or raw["text_exported"] is not False or raw["can_send"] is not False
                 or type(raw["cleanup_reason"]) is not str or raw["cleanup_reason"] not in _CLEANUP_REASONS
                 or not _int(raw["loaded_id_count"], 32768) or not _int(raw["last_sequence"])
-                or not _int(raw["pending_count"], 32)
+                or not _int(raw["pending_count"], pending_limit)
                 or (raw["registration_cut"] is not None and not _int(raw["registration_cut"]))
                 or type(raw["events"]) is not list or len(raw["events"]) > 16
                 or type(raw["diagnostics"]) is not list or len(raw["diagnostics"]) > 16
@@ -1452,16 +1474,14 @@ class OwnedNativeStoreSource:
                                    and data["cleanup_verified"] is True)
                 return
             if request.action == "preflight":
-                waiting = [d for d in data["diagnostics"] if d in _PREFLIGHT_WAIT_DIAGNOSTICS]
-                if data["status"] != "READY" and waiting:
-                    # Page still initializing: keep this context and re-probe on
-                    # the normal 5s cadence. Do not retire or touch the page.
-                    if not getattr(ctx, "wait_traced", False):
-                        # 等待循环是静默的：留一次诊断名，防止"永远在等
-                        # 什么"成为新的黑盒（shop-1 曾整晚卡在这里）。
-                        ctx.wait_traced = True
-                        self._trace(sid, "PREFLIGHT_WAIT", " diagnostics=%s" % ",".join(waiting))
-                    ctx.last_checked = self.clock()
+                waiting = data["diagnostics"]
+                if (data["status"] == "BLOCKED" and waiting
+                        and all(code in _PREFLIGHT_WAIT_DIAGNOSTICS for code in waiting)
+                        and not any(data[key] for key in ("active", "subscription_installed",
+                            "handle_verified", "start_acknowledged", "loaded_id_exclusion_verified"))
+                        and not data["events"] and data["pending_count"] == 0):
+                    ctx.ready, ctx.last_checked = False, self.clock()
+                    self._publish(sid, ctx, "CHECKING", waiting[0])
                     return
             if (self._disposed or not self._scope_same(sid, ctx.owned, self._owned(sid))
                     or not all(data[k] is True for k in ("account_verified", "source_verified", "document_matches"))
@@ -1501,35 +1521,13 @@ class OwnedNativeStoreSource:
             # A successful start/poll clears the transient-busy counters so a
             # later isolated stall gets the full retry budget again.
             ctx.start_retries, ctx.poll_retries = 0, 0
-            # 2026-11-20 拼多多面板轮询诊断：观测候选发现/尾核验状态（60s 节流）。
-            if (request.action == "poll" and ctx.owned[7] == "pinduoduo"
-                    and type(data) is dict and data.get("panel_candidates") is not None):
-                now_mono = time.monotonic()
-                if now_mono - _PANEL_LOG_AT.get(sid, 0.0) >= 60.0:
-                    _PANEL_LOG_AT[sid] = now_mono
-                    from utils.logger_loguru import get_logger
-                    try:
-                        get_logger(__name__).info(
-                            "[store_source] pdd_panel sid={} candidates={} known={} verified={} busy={} diag={}",
-                            sid[:12], data.get("panel_candidates"), data.get("panel_known"),
-                            data.get("panel_verified"), data.get("panel_busy"),
-                            data.get("panel_diag") or "")
-                    except Exception:
-                        pass
+            if request.action == "poll" and ctx.owned[7] == "pinduoduo":
+                count, diag = data.get("panel_candidates"), data.get("panel_diag")
+                ctx.panel_sample = (self.clock(), count) if (
+                    type(diag) is str and diag.split("|", 1)[0] == "PANEL_SAMPLE_CURRENT"
+                    and _int(count, 100)) else None
             cut = data["registration_cut"]
             batch, seen = [], dict(run.delivered)
-            # 2026-11-20 拼多多 panel 候选出队诊断：记录 poll 收到的 events，
-            # 验证 JS 侧出队事件是否真正穿过桥到达 Python（此前 pend=0 但
-            # Python 侧零活动，怀疑 events 在桥/校验层丢失）。
-            if request.action == "poll" and ctx.owned[7] == "pinduoduo" and data.get("events"):
-                from utils.logger_loguru import get_logger
-                try:
-                    get_logger(__name__).info(
-                        "[store_source] pdd_events sid={} count={} first={}",
-                        sid[:12], len(data["events"]),
-                        {k: (str(v)[:12] if v is not None else None) for k, v in data["events"][0].items()})
-                except Exception:
-                    pass
             # 2026-11-20 抖音积压扫描观测：BACKLOG_FOUND 表示 JS 侧发现了
             # 「尾消息是买家文本」的未回复会话并 emit。无此日志且 queued=0
             # 说明扫描没发现候选（需查 MobX 尾消息形态）。
@@ -1620,18 +1618,13 @@ class OwnedNativeStoreSource:
             elif request.action == "poll":
                 self._mark_receive_unverified(sid, ctx)
         except Exception as error:
-            # Preserve the first failing boundary before stop/cleanup replaces
-            # the public state. Never record raw account or message payloads.
-            checks = {"native_source_result_unverified", "native_source_document_changed",
-                "native_source_ownership_unverified", "native_source_preflight_unverified",
-                "native_source_run_retired", "native_source_subscription_unverified",
-                "native_source_cut_changed", "native_source_event_unverified",
-                "native_source_sequence_conflict", "native_source_event_limit", "native_source_join_expired",
-                "native_source_start_callback_unverified"}
-            code = str(error) if type(error) is ValueError and str(error) in checks else "unclassified"
+            # Keep the response failure available after the stop callback.
+            code = str(error) if type(error) is ValueError and str(error) in _RESPONSE_CHECKS else "unclassified"
             diagnostics = raw.get("diagnostics") if type(raw) is dict else None
             safe_diagnostics = ([d for d in diagnostics[:16] if type(d) is str and d in _DIAGNOSTICS]
                                 if type(diagnostics) is list else [])
+            if self._contexts.get(sid) is ctx and request.action != "stop":
+                self._response_failures[sid] = (request.action, code, tuple(safe_diagnostics))
             self._trace(sid, "RESPONSE_REJECTED", " action=%s check=%s diagnostics=%s" % (
                 request.action, code, ",".join(safe_diagnostics)))
             # 2026-11-19 微信店 RUNNING→PAUSED 根因观测：非门控落日志，记录
@@ -1836,6 +1829,7 @@ class OwnedNativeStoreSource:
             return False
         self._contexts.pop(sid, None)
         self._bound_pages.pop(sid, None)
+        self._response_failures.pop(sid, None)
         self._blocked.discard(sid)
         self.states[sid] = {"phase": "STOPPED", "reason": "SESSION_RELEASED", "ready": False,
             "subscription_attempted": False, "subscription_acknowledged": False,

@@ -29,7 +29,7 @@ from core.reception_ingress import _identifier, _scope_reason
 from core.reception_dom import sdk_target_profile
 from core.reception_store_dispatch import (StoreDispatchTicket, PENDING_REPLY_CONTRACT,
     PENDING_REPLY_BASELINE_KIND, event_delivery_contract, SDK_DELIVERY_CONTRACT,
-    CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT)
+    CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT, _pdd_official_panel)
 from ui.reception_auto_reply import effective_session
 from ui.reception_production import ProductionNativeAutoReplyController
 
@@ -124,6 +124,7 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         self._store_tickets, self._store_owned, self._store_documents = {}, {}, {}
         self._store_baselines, self._store_retiring, self._store_draining = set(), set(), set()
         self._store_worker_tickets, self._store_followups = {}, {}
+        self._obligation_recheck_at = 0.0
         # 2026-11-26 官方预警收尾：聚焦读取（StoreFocus 控制器 _read_done）
         # 验证帧的尾消息 id，按 sid 覆盖记录。followup 检测用它区分「聚焦前
         # 已存在的平台自动回复尾（欢迎语/机器人代答，registration-cut/pending
@@ -345,10 +346,12 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         if previous is not None and snapshot.page_epoch != previous:
             raise ValueError("store_target_document_changed")
         self._store_documents[sid] = snapshot.page_epoch
-        pending = ticket.baseline_kind == PENDING_REPLY_BASELINE_KIND
-        if pending != (event_delivery_contract(ticket.request.event) == PENDING_REPLY_CONTRACT):
+        event = ticket.request.event
+        panel = _pdd_official_panel(event)
+        pending = event_delivery_contract(event) == PENDING_REPLY_CONTRACT
+        if (ticket.baseline_kind == PENDING_REPLY_BASELINE_KIND) != (pending or panel):
             raise ValueError("store_pending_ticket_unverified")
-        kind = ticket.request.event.kind
+        kind = "" if panel else event.kind
         if kind not in {"", "card"}:
             raise ValueError("store_target_kind_unverified")
         if kind == "card" or pending:
@@ -597,6 +600,16 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
 
     def tick(self):
         self.scheduler.expire()
+        now = self.clock()
+        if now >= self._obligation_recheck_at:
+            self._obligation_recheck_at = now + 10.0
+            evidence_for = getattr(getattr(self.core, "_ledger", None), "dispatch_evidence", None)
+            reconcile = getattr(self.scheduler, "reconcile_obligations", None)
+            if callable(reconcile) and callable(evidence_for):
+                reconcile(evidence_for)
+                reconcile_legacy = getattr(self.scheduler, "reconcile_legacy_panel", None)
+                if callable(reconcile_legacy):
+                    reconcile_legacy(evidence_for)
         return super().tick()
 
     def _request(self, sid, kind, payload=None):
@@ -605,6 +618,10 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             if ticket is not None:
                 self._retire_store(sid, "CANCELLED", pause=True)
             return False
+        if kind == "send":
+            reserve = getattr(self.scheduler, "reserve_obligation", None)
+            if callable(reserve) and not reserve(ticket, payload["reservation"].job.message_key):
+                return False
         return super()._request(sid, kind, payload)
 
     def _send_authorized(self, sid, pending, initial_session, token):
@@ -682,14 +699,15 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 or not receipt.get("receipt_id") or not receipt.get("outgoing_message_id")):
             return
         event = ticket.request.event
+        anchor = ticket.anchor_message or event.message
         if ((event.scope.platform, event.scope.session_id, event.scope.shop_id, event.scope.operator_id,
-                event.message.buyer_id, event.message.conversation_id, event.message.message_id)
+                anchor.buyer_id, anchor.conversation_id, anchor.message_id)
                 != (receipt["platform"], sid, receipt.get("shop_id"), receipt.get("operator_id"),
                     receipt.get("customer_id"), receipt.get("conversation_id"), receipt.get("source_message_id"))):
             return
         # The recovery controller has already removed only this reservation's
         # unknown marker. Other unknown/in-flight work must continue to block.
-        self._retire_store(sid, "COMPLETED", pause=False)
+        self._retire_store(sid, "ANSWER_PRESENT", pause=False)
 
     def _store_status(self, sid, kind, _text):
         # 2026-11-19 微信店 CONTROLLER_PAUSED 根因观测：记录 core 引擎转发
@@ -718,18 +736,34 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             if held is None or held[0] is not ticket or outcome is None or outcome.job_id != held[1].job_id:
                 return
             event, snapshot = ticket.request.event, held[1].snapshot
+            anchor = ticket.anchor_message or event.message
             if ((event.scope.platform, event.scope.session_id, event.scope.shop_id, event.scope.operator_id,
-                 event.message.buyer_id, event.message.conversation_id, event.message.message_id)
+                 anchor.buyer_id, anchor.conversation_id, anchor.message_id)
                     != (snapshot.platform, snapshot.session_id, snapshot.shop_id, snapshot.operator_id,
                         snapshot.customer_uid, snapshot.conversation_id, snapshot.message_id)):
                 return
-            self._retire_store(sid, "COMPLETED", pause=False)
+            self._retire_store(sid, "ANSWER_PRESENT", pause=False)
         elif kind in {"DRAFT_REVIEW", "SKIPPED", "CANCELLED", "NOT_SENT"}:
             outcome = self.core.last_outcomes.get(sid)
-            if kind == "SKIPPED" and outcome and outcome.reason == "shop_worker_busy":
+            reason = getattr(outcome, "reason", None)
+            if kind == "SKIPPED" and reason == "shop_worker_busy":
                 return
-            self._retire_store(sid, "NOT_SENT" if kind == "NOT_SENT" else
-                               "CANCELLED" if kind == "CANCELLED" else "SKIPPED", pause=False)
+            ticket = self._store_tickets[sid]
+            mapped = "NEEDS_HUMAN" if kind == "DRAFT_REVIEW" else kind
+            if mapped == "CANCELLED" or mapped == "SKIPPED" and reason == "duplicate_message":
+                from core.reception_store_dispatch import _official_pending_event
+                if _official_pending_event(ticket.request.event):
+                    try:
+                        evidence = self.core._ledger.dispatch_evidence(self.scheduler._dispatch_key(ticket))
+                    except Exception:
+                        evidence = None
+                    if evidence == "platform_confirmed":
+                        mapped = "COMPLETED"
+                    elif evidence == "answer_present":
+                        mapped = "ANSWER_PRESENT"
+                    elif evidence == "verified_not_sent" and kind == "CANCELLED":
+                        mapped = "NOT_SENT"
+            self._retire_store(sid, mapped, pause=False)
         elif kind in {"PAUSED", "ERROR", "UNAVAILABLE", "DIAGNOSTIC"}:
             self._retire_store(sid, "CANCELLED", pause=True)
 

@@ -32,10 +32,10 @@ class FakeClock:
         self.now += seconds
 
 
-def new_signal(conversation="conv-a"):
+def new_signal(conversation="conv-a", message="m-1"):
     return OfficialPendingSignal(
         platform="douyin", shop_id="158880699", conversation_key=conversation,
-        signal_type="session_unread", observed_at=NOW, message_key="m-1",
+        signal_type="session_unread", observed_at=NOW, message_key=message,
     )
 
 
@@ -157,7 +157,7 @@ class MethodPlannerTests(unittest.TestCase):
         # 同一义务完成后再收到官方信号 → 重新 open，同文案在窗口内被护栏拒绝
         self.ledger.complete(self.key, evidence="platform_confirmed", now=self.clock.now)
         self.clock.advance(60)
-        self.ledger.upsert_signal(new_signal(), now=self.clock.now)
+        self.ledger.upsert_signal(new_signal(message="m-2"), now=self.clock.now)
         plan2 = planner.plan(self.key, self.ctx())
         self.assertIsNone(plan2)  # ai 层被指纹去重，无其他层可用
 
@@ -177,7 +177,7 @@ class MethodPlannerTests(unittest.TestCase):
         # 重新拉起后第一层文案被指纹去重 → 第二层顶上
         self.ledger.complete(self.key, evidence="official_signal_cleared", now=self.clock.now)
         self.clock.advance(30)
-        self.ledger.upsert_signal(new_signal(), now=self.clock.now)
+        self.ledger.upsert_signal(new_signal(message="m-2"), now=self.clock.now)
         plan2 = planner.plan(self.key, self.ctx())
         self.assertEqual(plan2.copy_name, "ai_reply")
         self.assertNotEqual(plan2.fingerprint, plan.fingerprint)

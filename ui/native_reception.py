@@ -8087,24 +8087,7 @@ class NativeReceptionUI(QFrame):
 
     def _jump_to_pending_conversation(self, sid, guard=None,
                                       conversation_id=None, message_id=None):
-        """点击人工介入弹窗行：切换到该店接待页并直达该会话。2026-11-26
-        用户权威标准升级——不再只是开接待页让人工定位，行里带锚点
-        （message_id，watchdog 行 m 字段）时经 runtime 合成官方面板候选
-        走既有 dispatch 链：聚焦切换到该会话 → AI 理解回复或兜底回复 →
-        发送（先回复拉回复率），人工随后在页面直接接手；失败享既有
-        3 次判死 5 分钟退避，防重发去重不变。无锚点行回退开接待页。"""
-        try:
-            if (type(conversation_id) is str and conversation_id
-                    and type(message_id) is str and message_id):
-                runtime = getattr(self, "store_runtime", None)
-                if runtime is not None and hasattr(runtime, "manual_intervention_focus"):
-                    status = runtime.manual_intervention_focus(
-                        sid, conversation_id, message_id)
-                    if status == "QUEUED":
-                        self.status.setText("已按人工介入指令进入会话并安排回复。")
-                        return
-        except Exception:
-            pass
+        """Open the current shop for review without treating a reminder as a send request."""
         try:
             result = self.open_session(sid, guard=guard)
             if result is False or (guard is not None and result is not True):

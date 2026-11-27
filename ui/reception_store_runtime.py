@@ -55,11 +55,10 @@ import time
 
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 
-from core.reception_ingress import OwnedIngressScope, _scope_reason
+from core.reception_ingress import OwnedIngressScope, _identifier, _scope_reason
 from core.reception_store_dispatch import (StoreCohort, StoreInboundEvent, StoreFocusFailure,
-    StoreMessageRef, SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT,
-    CDP_DUAL_DELIVERY_CONTRACT, PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE,
-    event_delivery_contract)
+    SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT,
+    CDP_DUAL_DELIVERY_CONTRACT, PDD_NATIVE_DELIVERY_CONTRACT, event_delivery_contract)
 from ui.reception_store_production import StoreProductionNativeAutoReplyController
 from ui.reception_auto_reply import store_enable_guard_reason, effective_session
 from ui.store_trace import store_trace
@@ -607,71 +606,14 @@ class StoreReceptionRuntime(QObject):
             self._publish(run)
 
     def manual_intervention_focus(self, sid, conversation_id, message_id):
-        """人工介入弹窗「点击直达会话」（2026-11-26 用户权威标准）：合成
-        官方面板候选事件（kind=official_unreply_panel），走既有 dispatch
-        链路——聚焦切换到该会话 → AI 理解回复或兜底回复 → 发送；失败
-        享 3 次判死 5 分钟退避。全部校验语义与真实候选一致，防重发去重
-        不变。锚点 message_id 来自 pending 扫描 watchdog 行的 m 字段
-        （扫描时在手边的尾消息 id），人工定位会话不再需要翻平台列表。"""
+        """A watchdog row can guide an operator, but is not delivery proof."""
         self._assert_ui()
         run = self._runs.get(sid)
         if run is None or not self._current(run) or not self._recheck(run):
             return "STORE_UNAVAILABLE"
-        if (type(conversation_id) is not str or not conversation_id
-                or type(message_id) is not str or not message_id):
+        if not _identifier(conversation_id) or not _identifier(message_id):
             return "ANCHOR_UNAVAILABLE"
-        contract = self._source_contract(sid)
-        if contract is None:
-            return "STORE_UNAVAILABLE"
-        state = self.scheduler.metadata(run.scope)
-        if type(state) is not dict or state.get("status") != "READY":
-            return "STORE_NOT_READY"
-        generation = run.generation
-        registration_sequence = self.scheduler.registration_sequence(run.scope)
-        if type(registration_sequence) is not int:
-            return "STORE_NOT_READY"
-        # 合成形状按平台交付合同分支：PDD 走原生源形状（_pdd_proof 同构），
-        # 其余（抖音 realtime v1/v2）走 realtime 形状。全部门禁校验语义与
-        # 真实候选一致。
-        if contract[1] == PDD_NATIVE_DELIVERY_CONTRACT:
-            event = StoreInboundEvent(
-                scope=run.scope, generation=generation,
-                message=StoreMessageRef(conversation_id, conversation_id, message_id),
-                observed_at=self.clock(),
-                source=PDD_NATIVE_EVENT_SOURCE,
-                delivery_contract=PDD_NATIVE_DELIVERY_CONTRACT,
-                realtime_verified=False,
-                message_identity_verified=True,
-                association_verified=True,
-                direction_verified=True,
-                protocol_buyer_verified=True, loaded_id_exclusion_verified=True,
-                generation_verified=True, direction="buyer",
-                registration_sequence=registration_sequence + 1,
-                history=None, automated_source=None, suppressed=None,
-                pending_reply_verified=False, kind="official_unreply_panel")
-        else:
-            event = StoreInboundEvent(
-                scope=run.scope, generation=generation,
-                message=StoreMessageRef(conversation_id, conversation_id, message_id),
-                observed_at=self.clock(),
-                source="verified_realtime_event",
-                realtime_verified=True, message_identity_verified=True,
-                association_verified=True, direction_verified=True,
-                generation_verified=True, direction="buyer",
-                registration_sequence=registration_sequence + 1,
-                delivery_contract=contract[1],
-                pending_reply_verified=False, kind="official_unreply_panel")
-        outcome = self.scheduler.observe(event)
-        try:
-            from utils.logger_loguru import get_logger
-            get_logger(__name__).info(
-                "[store_runtime] manual_intervention_focus sid={} buyer={} status={} reason={}",
-                sid[:12], conversation_id[:12], outcome.status, outcome.reason)
-        except Exception:
-            pass
-        if outcome.status == "PAUSED":
-            self._pause(run, "EVENT_OR_QUEUE_REJECTED")
-        return outcome.status
+        return "MANUAL_REVIEW_REQUIRED"
 
     def _source_status(self, sid, token, kind):
         run = self._source_run(sid, token)
@@ -768,7 +710,7 @@ class StoreReceptionRuntime(QObject):
         if outcome.status == "PAUSED":
             self._pause(run, "CONTROLLER_HANDOFF_REJECTED")
         else:
-            run.reason = "EXISTING_CONTROLLER_OWNS_REPLY"
+            run.reason = outcome.reason
             self._publish(run)
 
     def _focus_backoff(self, run):
@@ -946,15 +888,23 @@ class StoreReceptionRuntime(QObject):
                 automation_semantics="protocol_buyer_excludes_merchant_echo_system", may_include_offline_delivery=True,
                 created_after_enable_verified=False, buyer_human_verified=False)
         scanner = getattr(self, "pending_scanner", None)
-        if run.held[-2] == PDD_NATIVE_DELIVERY_CONTRACT:
-            # PDD's owned page source already discovers loaded pending rows.
-            # The separate scanner is Douyin-only; its WAIT/zero counters do
-            # not describe PDD and must not be presented as an empty backlog.
+        platform = getattr(run.scope, "platform", None)
+        if platform == "pinduoduo" and run.held[-2] == PDD_NATIVE_DELIVERY_CONTRACT:
             result["pending_replies"] = {
                 "phase": "SOURCE_MANAGED" if result["ready"] else "WAIT" if run.enabled else "OFF",
                 "can_send": False}
-        elif scanner is not None:
+            if result["ready"]:
+                try:
+                    count = self.source.metadata(sid).get("panel_candidate_sample_count")
+                except Exception:
+                    count = None
+                if type(count) is int and 0 <= count <= 100:
+                    result["pending_replies"].update(coverage="PANEL_FIRST_PAGE", candidate_count=count)
+        elif (platform == "douyin" and scanner is not None
+              and run.held[-2] in {CDP_DUAL_DELIVERY_CONTRACT, SDK_DELIVERY_CONTRACT}):
             result["pending_replies"] = scanner.metadata(sid)
+        else:
+            result["pending_replies"] = {"phase": "UNSUPPORTED", "can_send": False}
         if callable(getattr(self.scheduler, "diagnostics", None)):
             result["dispatch_diagnostics"] = self.scheduler.diagnostics(run.scope)
         return result

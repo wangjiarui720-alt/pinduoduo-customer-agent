@@ -200,7 +200,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
         subject = SimpleNamespace(host=SimpleNamespace(
                 registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
             adapters={"douyin": Mock()}, _blocked={sid: "STOP_UNVERIFIED"}, _targets={sid},
-            _page_resumes={}, _pending={}, _preflights={}, _intents={}, _pdd_intents={},
+            _page_resumes={}, _pending={}, _pending_tokens={}, _preflights={}, _intents={}, _pdd_intents={},
             _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
             _settle_pending_stop=settle, fleet=Mock())
         ReceptionFleetCoordinator._tick_restore(subject)
@@ -225,10 +225,12 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
             _pending_tokens={}, _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={},
             clock=lambda: 0.0, _restore_launch_policy=Mock(), _store_guard=guard, fleet=fleet,
             _binding=lambda _s: None, _desired_conflict=lambda _s, _b: "",
-            _new_intent=Mock(return_value={"desired": True}))
+            _new_intent=Mock(return_value={"desired": True}), _prepare_admission=Mock())
         ReceptionFleetCoordinator._tick_restore(subject)
         self.assertTrue(guards)
         self.assertNotIn(sid, subject._blocked)
+        subject._prepare_admission.assert_called_once_with(sid, subject.adapters["douyin"],
+            subject._new_intent.return_value, already_prepared=True, retry=True)
 
     def test_self_heal_keeps_a_fresh_delivery_guard_blocked(self):
         sid = "synthetic"
@@ -315,11 +317,11 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
             _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
             _restore_launch_policy=Mock(), fleet=fleet,
             _binding=lambda _s: ("douyin", "shop", "user"), _desired_conflict=lambda _s, _b: "",
-            _new_intent=new_intent)
+            _new_intent=new_intent, _prepare_admission=Mock())
         ReceptionFleetCoordinator._tick_restore(subject)
-        self.assertIn(sid, subject._pending)
-        # 重准入必须从全新 intent 开始，而不是复用已取消那行。
         new_intent.assert_called_once_with(sid, ("douyin", "shop", "user"))
+        subject._prepare_admission.assert_called_once_with(sid, subject.adapters["douyin"],
+            new_intent.return_value, already_prepared=True, retry=True)
 
     def test_self_heal_readmits_with_a_fresh_intent_after_a_page_reload(self):
         """用户报「自动回复老是掉线」：页面重载后旧 intent 仍带 admitted=True
@@ -350,10 +352,11 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
             _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
             _restore_launch_policy=Mock(), fleet=fleet,
             _binding=lambda _s: ("douyin", "shop", "user"), _desired_conflict=lambda _s, _b: "",
-            _new_intent=new_intent)
+            _new_intent=new_intent, _prepare_admission=Mock())
         ReceptionFleetCoordinator._tick_restore(subject)
-        self.assertIn(sid, subject._pending)
         new_intent.assert_called_once_with(sid, ("douyin", "shop", "user"))
+        subject._prepare_admission.assert_called_once_with(sid, subject.adapters["douyin"],
+            new_intent.return_value, already_prepared=True, retry=True)
 
     def test_self_heal_does_not_readmit_a_conflicting_binding(self):
         sid = "synthetic"
@@ -379,7 +382,7 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
         subject = SimpleNamespace(host=SimpleNamespace(
                 registry=SimpleNamespace(get=lambda _s: {"platform": "douyin"})),
             adapters={"douyin": Mock()}, _blocked={}, _targets={sid},
-            _page_resumes={}, _pending={}, _preflights={},
+            _page_resumes={}, _pending={}, _pending_tokens={}, _preflights={},
             _intents={sid: {"desired": True, "phase": "WAIT_CLEANUP"}}, _pdd_intents={},
             _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={}, clock=lambda: 0.0,
             _restore_launch_policy=Mock(), fleet=fleet)

@@ -124,6 +124,55 @@ class DispatchObligationTests(unittest.TestCase):
         self.assertEqual([r.obligation_key for r in self.ledger.due(now=row.retry_after + 1)],
                          [row.obligation_key])
 
+    def test_unknown_send_survives_restart_and_requires_matching_evidence(self):
+        self.assertEqual(self.flow.observe_pending(self.pending_card()).status, "QUEUED")
+        request = self.flow.next_target(self.scope, 1)
+        ticket = self.flow.focus_complete(request, self.proof(request))
+        self.assertEqual(self.flow.handoff(ticket, self.adapter).status, "DELEGATED")
+        dispatch_key = self.flow._dispatch_key(ticket)
+        self.assertFalse(self.flow.reserve_obligation(ticket, "f" * 64))
+        self.assertTrue(self.flow.reserve_obligation(ticket, dispatch_key))
+        self.assertFalse(self.flow.reserve_obligation(ticket, dispatch_key))
+        self.flow.complete(ticket, "UNVERIFIED")
+        self.now += 30
+        fresh = StoreDispatchScheduler(clock=lambda: self.now,
+            obligation_ledger=ReplyObligationLedger(self.ledger.path))
+        self.ready(fresh)
+        self.assertFalse(fresh.recovery_due(self.scope))
+        self.assertEqual(fresh.observe_pending(self.pending_card("newer-a")).reason,
+                         "OBLIGATION_AWAITING_CONFIRMATION")
+        fresh.reconcile_obligations(lambda key: "answer_present" if key != dispatch_key else None)
+        self.assertEqual(self.ledger.counts(), {"in_flight": 1})
+        fresh.reconcile_obligations(lambda key: "answer_present" if key == dispatch_key else None)
+        self.assertEqual(self.ledger.counts(), {"completed": 1})
+        self.assertEqual(fresh.observe_pending(self.pending_card()).reason, "OBLIGATION_CLOSED")
+        self.assertEqual(fresh.observe_pending(self.pending_card("newer-a")).status, "QUEUED")
+
+    def test_legacy_panel_reconciles_only_same_store_and_exact_message(self):
+        from core.reception_receipts import receipt_message_key
+        from core.reception_store_dispatch import PDD_NATIVE_DELIVERY_CONTRACT
+
+        scope = replace(self.scope, platform="pinduoduo", shop_id="shop-pdd",
+                        page_url="https://mms.pinduoduo.com/chat-merchant/index.html")
+        self.assertEqual(self.flow.arm(scope, 1).status, "BASELINE_PENDING")
+        cut = StoreCohort(scope, 1, self.now, source="verified_nonreplaying_registration_cut",
+            generation_verified=True, baseline_kind="nonreplaying_registration_cut",
+            registration_sequence=0, delivery_contract=PDD_NATIVE_DELIVERY_CONTRACT)
+        self.assertEqual(self.flow.install_baseline(cut).status, "READY")
+        base = OfficialPendingSignal("pinduoduo", scope.shop_id, "buyer-A", "official_unreply_panel",
+                                     time.time(), "message-A")
+        confirmed = self.ledger.upsert_signal(base)
+        other_shop = self.ledger.upsert_signal(replace(base, shop_id="other-shop"))
+        no_send = self.ledger.upsert_signal(replace(base, conversation_key="buyer-B"))
+        target = receipt_message_key(platform="pinduoduo", shop_id=scope.shop_id,
+            customer_id="buyer-A", conversation_id="buyer-A", source_message_id="message-A")
+        self.flow.reconcile_legacy_panel(lambda key: "answer_present" if key == target else "verified_not_sent")
+        self.assertEqual(self.ledger.get(confirmed).status, OBLIGATION_STATUS_COMPLETED)
+        self.assertEqual(self.ledger.get(other_shop).status, OBLIGATION_STATUS_OPEN)
+        self.assertEqual(self.ledger.get(no_send).status, OBLIGATION_STATUS_OPEN)
+        self.assertIsNone(self.flow.next_target(scope, 1))
+        self.assertEqual(self.adapter.received, [])
+
     def test_cancelled_on_pause_keeps_obligation_open(self):
         self.assertEqual(self.flow.observe(self.official()).status, "QUEUED")
         # 显式触发暂停（页面身份失效语义）：队列排空 CANCELLED，义务保持 open

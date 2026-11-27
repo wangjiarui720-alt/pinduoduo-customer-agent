@@ -4,16 +4,15 @@
 # authoritative check.  Win32_Process is only a compatibility fallback for
 # an older instance that predates the mutex guard or when the mutex probe is
 # unavailable.
-$mutexName = 'Global\VutideCustomerAgentSingleInstance'
-
-try {
-    $mutex = [System.Threading.Mutex]::OpenExisting($mutexName)
-    try { $mutex.Dispose() } catch { }
-    exit 1
-}
-catch {
-    # Mutex not found, inaccessible, or unsupported: continue with the
-    # conservative process query below.  Never terminate another process.
+foreach ($mutexName in @('Global\VutideLiteSingleInstance_v1', 'Global\VutideCustomerAgentSingleInstance')) {
+    try {
+        $mutex = [System.Threading.Mutex]::OpenExisting($mutexName)
+        try { $mutex.Dispose() } catch { }
+        exit 1
+    }
+    catch {
+        # Continue with the other supported mutex and the process fallback.
+    }
 }
 
 $repoRoot = [string]$args[0]
@@ -44,17 +43,40 @@ try {
         $commandLine = [string]$process.CommandLine
         $executablePath = [string]$process.ExecutablePath
 
-        # app.py is launched as a relative argument by start_all.bat.  Keep
-        # executable-path matching strict so unrelated pythonw processes are
-        # never treated as this application.
+        # Match this project's entry or interpreter, not unrelated Python windows.
         $isAppEntry = $commandLine -match '(?i)(^|[\s"/\\])app\.py(?:[\s"]|$)'
         $isProjectPython = -not [string]::IsNullOrWhiteSpace($executablePath) -and
             @($runtimeCandidates | Where-Object { $_ -ieq $executablePath }).Count -gt 0
         $isProjectCommand = $commandLine -match [regex]::Escape($repoRoot)
 
-        if ($isAppEntry -and ($isProjectPython -or $isProjectCommand)) {
-            exit 1
+        if (-not ($isAppEntry -and ($isProjectPython -or $isProjectCommand))) {
+            continue
         }
+        # WMI can retain a process record after its last thread is gone. Both
+        # views must agree on the older, windowless process before ignoring it.
+        if ($null -ne $process.ThreadCount -and $process.ThreadCount -eq 0 -and
+            $process.CreationDate -is [datetime]) {
+            $candidate = $null
+            try {
+                $candidate = Get-Process -Id $process.ProcessId -ErrorAction Stop
+                $created = $process.CreationDate.ToUniversalTime()
+                $started = $candidate.StartTime.ToUniversalTime()
+                $threads = $candidate.Threads
+                if ([Math]::Abs(($created - $started).TotalSeconds) -lt 1 -and
+                    ([datetime]::UtcNow - $started).TotalSeconds -ge 30 -and
+                    $candidate.MainWindowHandle -eq [IntPtr]::Zero -and
+                    $null -ne $threads -and $threads.Count -eq 0) {
+                    continue
+                }
+            }
+            catch {
+                # A matching record that cannot be verified still blocks startup.
+            }
+            finally {
+                if ($null -ne $candidate) { $candidate.Dispose() }
+            }
+        }
+        exit 1
     }
 }
 catch {

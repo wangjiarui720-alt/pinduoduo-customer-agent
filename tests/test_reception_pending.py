@@ -62,6 +62,22 @@ class PendingScannerTests(unittest.TestCase):
         self.scanner.tick()
         return self.runtime.callbacks[-1]
 
+    def test_due_obligation_requests_only_a_fresh_scan_after_minimum_interval(self):
+        calls = []
+        self.runtime.scheduler.recovery_due = lambda scope: calls.append(scope.shop_id) or True
+        self.read()(result())
+        self.runtime.now += 7
+        self.scanner.tick()
+        self.assertEqual(len(self.runtime.callbacks), 1)
+        self.runtime.now += 1
+        self.scanner.tick()
+        self.assertEqual(calls, ["shop-one"])
+        self.assertEqual(len(self.runtime.callbacks), 2)
+        self.assertEqual(self.runtime.accepted, [])
+        self.runtime.callbacks[-1](result("new-message"))
+        self.assertEqual(len(self.runtime.accepted), 1)
+        self.assertEqual(self.runtime.accepted[0].observed_at, 18.0)
+
     def test_construction_and_disabled_run_do_not_read_or_enable(self):
         self.assertEqual(self.runtime.scripts, [])
         self.runtime.run.enabled = False
@@ -541,7 +557,7 @@ class PendingScannerTests(unittest.TestCase):
         scan_with_tail()
         scan_with_tail()
         self.assertEqual(self.runtime.accepted, [])
-        self.assertEqual(self.scanner._agent_tail_counts["conv-tail"], 2)
+        self.assertEqual(self.scanner._agent_tail_counts[(scope().session_id, "conv-tail")], 2)
         # 第 3 轮：达阈值，提交为收尾语。
         scan_with_tail()
         self.assertEqual(len(self.runtime.accepted), 1)

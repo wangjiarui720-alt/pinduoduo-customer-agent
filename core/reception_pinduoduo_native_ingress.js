@@ -361,17 +361,17 @@
         return{buyer:buyer,mid:mid,content:content.trim()};
     };
     const panelCandidates=(raw)=>{
-        if(!raw||typeof raw!=="object"||raw.success!==true)return[];
+        if(!raw||typeof raw!=="object"||raw.success!==true)return null;
         const data=raw.result;
-        if(!data||typeof data!=="object")return[];
+        if(!data||typeof data!=="object")return null;
         for(const node of [raw,data]){
-            if(has(node,"success")&&node.success!==true)return[];
+            if(has(node,"success")&&node.success!==true)return null;
             for(const key of ["error_code","errorCode"])
-                if(has(node,key)&&(!Number.isInteger(node[key])||[0,1000000].indexOf(node[key])<0))return[];
-            if(historyErrorFields.some(k=>has(node,k)&&node[k]!==null&&node[k]!==false&&node[k]!==""))return[];
+                if(has(node,key)&&(!Number.isInteger(node[key])||[0,1000000].indexOf(node[key])<0))return null;
+            if(historyErrorFields.some(k=>has(node,k)&&node[k]!==null&&node[k]!==false&&node[k]!==""))return null;
         }
         const rows=data.conversations;
-        if(!Array.isArray(rows)||rows.length>PANEL_PAGE_SIZE)return[];
+        if(!Array.isArray(rows)||rows.length>PANEL_PAGE_SIZE)return null;
         // A buyer or message id appearing twice invalidates the whole group,
         // mirroring the server-side parser's duplicate exclusion.
         const buyerCount={},midCount={};
@@ -525,27 +525,12 @@
                 if(controller.signal.aborted||!current()||!Number.isSafeInteger(finished)||finished<now||finished-now>PANEL_TIMEOUT_MS){dlog('panel-scan-currentfail2');return;}
                 st.diag=[]; // 只保留本轮诊断，避免历史残留掩盖当前过滤原因
                 const refs=panelCandidates(raw);
-                const rawRows=(raw&&raw.result&&Array.isArray(raw.result.conversations))?raw.result.conversations.length:-1;
-                dlog('panel rows='+rawRows+' refs='+refs.length);
-                if(rawRows>0){
-                    for(let i=0;i<rawRows&&i<3;i++){
-                        const r=raw.result.conversations[i];
-                        // 只透出内容长度而非前缀：reader 契约 text_exported=
-                        // false，panel_diag 会进入 Python 日志，内容前缀构成
-                        // 私有文本泄漏（契约测试 assertNotIn("PRIVATE_")）。
-                        const rc=(r&&r.content)?String(r.content).length:-1;
-                        dlog('r'+i+' fr='+(r&&r.from&&r.from.role)+' to='+(r&&r.to&&r.to.role)+' ty='+(r&&r.type)
-                            +' fuid='+(r&&r.from&&r.from.uid?String(r.from.uid).slice(0,10):'')
-                            +' tuid='+(r&&r.to&&r.to.uid?String(r.to.uid).slice(0,10):'')
-                            +' iuid='+(r&&r.user_info&&r.user_info.uid?String(r.user_info.uid).slice(0,10):'')
-                            +' un='+(r&&r.last_unreply_time)+' c='+rc);
-                    }
-                }
-                if(!refs.length)return;
-                // Replace the retained candidate set; already-queued buyers stay
-                // deduplicated via panelKnown/emitted in panelEmit.
-                st.panelCandidates=new Map();
-                for(let i=0;i<refs.length;i++)st.panelCandidates.set(refs[i].buyer,refs[i]);
+                if(refs===null)return;
+                const currentRefs=new Map(refs.map(ref=>[ref.buyer,ref]));
+                st.pending=st.pending.filter(item=>!item.panel||currentRefs.get(item.event.buyer_id)?.mid===item.tail);
+                st.panelCandidates=currentRefs;
+                st.panelCheckedAt=finished;
+                dlog('panel-checked');
             }).catch(e=>{dlog('panel-scan-catch '+String(e).slice(0,30));}).finally(()=>{
                 w.clearTimeout(timer);st.panelBusy=false;
             });
@@ -711,10 +696,10 @@
         ensureHistoryState(st);
         scan(st,false);
         scanPanel(st);
-        for(const ref of st.panelCandidates.values())panelEmit(st,ref);
+        const panelFresh=Number.isSafeInteger(st.panelCheckedAt)&&Date.now()>=st.panelCheckedAt
+            &&Date.now()-st.panelCheckedAt<=PANEL_POLL_MS+PANEL_TIMEOUT_MS;
+        if(panelFresh)for(const ref of st.panelCandidates.values())panelEmit(st,ref);
         const events=[];let dropped=0;
-        const deqLog=[];
-        const dlog=m=>{try{if(st&&st.diag){st.diag.push({t:Date.now(),m:m});while(st.diag.length>80)st.diag.shift();}}catch(_){}};
         while(st.pending.length&&events.length<MAX_EVENTS_PER_POLL){const item=st.pending.shift();
             if(item.order>st.cut){
                 const conv=item.event.conversation_id,mid=item.event.message_id;
@@ -726,9 +711,8 @@
                 // item.page（页面待回复提示投递）免 tail 校验：页面提示本身
                 // 即页面级权威信号（用户标准：页面提示为标准，有就必须回
                 // 复），且非文本尾（图片/卡）无 content 可校验。
-                const ready=item.panel?panelVerifyTail(st,{buyer:conv,mid:tail,content:item.content}):
+                const ready=item.panel?panelFresh&&panelVerifyTail(st,{buyer:conv,mid:tail,content:item.content}):
                     item.page?true:officialTailReady(st,{conv},mid);
-                if(item.panel)deqLog.push(conv.slice(0,6)+'='+(ready?'1':'0')+'@'+item.order);
                 if(ready)events.push(Object.assign({},item.event,{seq:item.order}));
                 else{
                     if(st.emitted[conv]===tail)delete st.emitted[conv];
@@ -744,7 +728,10 @@
             last_sequence:st.seq,pending_count:st.pending.length,events:events,cleanup_reason:"none",
             panel_candidates:st.panelCandidates.size,panel_known:Object.keys(st.panelKnown).length,
             panel_verified:panelVerified,panel_busy:st.panelBusy,
-            panel_diag:"VER2|ev="+events.length+"|deq="+deqLog.join(",")+"|pend="+st.pending.length+"|"+(st.diag||[]).slice(-8).map(function(x){return x.m;}).join("|")});}
+            panel_diag:(panelFresh?"PANEL_SAMPLE_CURRENT":"PANEL_SAMPLE_UNVERIFIED")+
+                (st.panelHistories.size&&[...st.panelHistories.values()].some(v=>v.silent===true)?"|panel-silent":"")+
+                (events.some(e=>e.official_pending==='1'&&st.panelCandidates.has(e.buyer_id)
+                    &&st.panelCandidates.get(e.buyer_id).mid!==e.message_id)?"|panel-anchor":"")});}
 
     if(action==="stop"){
         const st=state();

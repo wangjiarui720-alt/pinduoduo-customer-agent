@@ -20,7 +20,14 @@ _MANUAL_PREPARE_REASONS = frozenset({"LOGIN_REQUIRED", "ACCOUNT_MISMATCH",
     "AUTOMATIC_SEND_UNSUPPORTED", "PDD_AUTH_EXPIRED", "PDD_AUTH_FAILED",
     "PDD_LEGACY_BINDING_REQUIRED", "PDD_ACCOUNT_MISSING_OR_AMBIGUOUS",
     "PDD_ACCOUNT_ENGINE_CONFLICT", "SHOP_REMOVAL_PENDING", "DUPLICATE_ACCOUNT",
-    "SHOP_ALREADY_ACTIVE"})
+    "SHOP_ALREADY_ACTIVE", "STORE_DELIVERY_UNVERIFIED", "DELIVERY_UNVERIFIED",
+    "STORE_GUARD_UNAVAILABLE", "STORE_GUARD_IDENTITY_UNVERIFIED", "PLATFORM_MISMATCH"})
+_TRANSIENT_ADMISSION_REASONS = frozenset({"SOURCE_OR_PAGE_NOT_READY", "SCOPE_OR_CONTROLLER_CHANGED",
+    "AUTH_OR_SOURCE_FAILED"})
+# 启动等待自愈重载：连续 N 次启动超时（页面缓存初始化停滞）后重载一次页面，
+# 冷却窗口内不重复。
+_STARTUP_RELOAD_THRESHOLD = 3
+_STARTUP_RELOAD_COOLDOWN = 600.0
 
 
 def _pilot_active(host, sid):
@@ -89,7 +96,7 @@ _PREFLIGHT_CODES = FLEET_REASONS | frozenset({"PDD_ADAPTER_DISPOSED", "PDD_LEGAC
     "PDD_ACCOUNT_MISSING_OR_AMBIGUOUS", "PDD_ACCOUNT_ENGINE_CONFLICT", "PDD_ACCOUNT_SESSION_CONFLICT",
     "PDD_WORKER_START_REJECTED", "PDD_PREPARE_FAILED", "PDD_AUTH_EXPIRED", "PDD_CONNECTION_FAILED",
     "PDD_SOURCE_AUTH_FAILED", "PDD_SOURCE_AUTH_TIMEOUT", "PDD_CONNECTION_STOPPED",
-    "PREFLIGHT_REJECTED", "PREFLIGHT_FAILED", "AUTH_OR_SOURCE_FAILED"})
+    "PREFLIGHT_REJECTED", "PREFLIGHT_FAILED", "AUTH_OR_SOURCE_FAILED", "XHS_CLIENT_NOT_READY"})
 
 
 TRANSIENT_RETIRE_REASONS = frozenset({"ACCOUNT_CHECK_TIMEOUT", "SOCKET_DISCONNECTED",
@@ -416,6 +423,10 @@ class ReceptionFleetCoordinator(QObject):
         self.fleet = ReceptionFleet(FleetRegistryView(host.registry, self.pdd), self.adapters)
         self._pending, self._targets, self._blocked = {}, set(), {}
         self._restore_at = {}
+        # 启动等待重试计数：页面侧缓存初始化可能永久停滞（如 douyin ingress
+        # 的会话拉取卡在 pulling），对同一冻结页面反复重试永远不会自愈，
+        # 只能有界地重载页面重新物化缓存。
+        self._startup_reloads = {}
         self._explicit_pause = _read_explicit_pause(getattr(host, "registry", None))
         self._receipt_resume_permits = {}
         self._pending_receipt_resumes = {}
@@ -569,7 +580,6 @@ class ReceptionFleetCoordinator(QObject):
             # this a fault pause during the first minutes left the shop off
             # until the next restart (the reported "自动回复莫名关掉" loop).
             self._ever_enabled.add(sid)
-            intent, token = None, None
             try:
                 record = self.host.registry.get(sid) or {}
                 if sid in getattr(self.host, "_deleting_sessions", ()):
@@ -598,46 +608,66 @@ class ReceptionFleetCoordinator(QObject):
                         "binding": self._pdd_binding(sid), "owner": None, "recovering": False,
                         "phase": "ACTIVE", "reason": "EXPLICIT_START", "attempts": 0,
                         "next_retry": 0.0, "started": self.clock()}
-                token = object()
-                self._pending_tokens[sid] = token
-                prepared = True if prepared_by_preflight else adapter.prepare(sid)
-                if not self._pending_current(sid, token, intent):
-                    continue
-                if not (prepared is True or isinstance(prepared, dict) and prepared.get("started") is True):
-                    reason = prepared.get("reason") if isinstance(prepared, dict) else None
-                    reason = (reason if isinstance(reason, str)
-                        and re.fullmatch(r"[A-Z][A-Z0-9_]{0,95}", reason) else "PREFLIGHT_REJECTED")
-                    # 2026-11-14 强制接管：预检被拒默认视为瞬时故障（页面未回
-                    # 接待页/来源未就绪等），保留意图走 _retry_later 退避重试
-                    # （指数退避封顶 30s）——只有确实需要用户配合的原因（扫码
-                    # 登录/串号/停止待核验等）才取消意图挂起等人工。此前一次
-                    # 被拒即永久挂起，开关点击后停滞、弹回。
-                    if intent is not None and reason not in _MANUAL_PREPARE_REASONS:
-                        self._retry_later(sid, intent)
-                    else:
-                        self._blocked[sid] = reason
-                        self._cancel_intent(sid, reason)
-                    self._pending_tokens.pop(sid, None)
-                    continue
-                # 托管平台（requires_preflight_first）**同样**必须设 _pending：
-                # enable 主链路只在 _pending 里推进（apply→controller.enable）。
-                # 此前为规避「source 的 _tick_once 跳过 _pending 中的 sid →
-                # 托管通道 ctx 不建立 → current_scope 恒失败 → inspect.ready
-                # 恒 False」的死锁而整体跳过，代价是 start() 只做 prepare 就
-                # 返回，店铺永远停在 OFF/NOT_ENABLED（实测 desired=false）。
-                # 该死锁前提现已消除：inspect.ready 改由「身份已核验 + CDP 端点
-                # 可达」判定，不再依赖内嵌页 ctx 或 page_state。
-                self._pending[sid] = self.clock()
+                self._prepare_admission(sid, adapter, intent, already_prepared=prepared_by_preflight)
             except Exception:
-                if token is None or self._pending_current(sid, token, intent):
-                    # 同上：异常默认退避重试，不放弃接管意图。
-                    if intent is not None:
-                        self._retry_later(sid, intent)
-                    else:
-                        self._cancel_intent(sid, "RECOVERY_RETRY_FAILED")
-                        self._blocked[sid] = "PREFLIGHT_FAILED"
-                    self._pending_tokens.pop(sid, None)
+                self._cancel_intent(sid, "RECOVERY_RETRY_FAILED")
+                self._blocked[sid] = "PREFLIGHT_FAILED"
         return self.tick()
+
+    def _prepare_admission(self, sid, adapter, intent, *, already_prepared=False, retry=False):
+        """Prepare one attempt; only its current token may enqueue the live probe."""
+        if sid in self._pending_tokens or sid in self._explicit_pause:
+            return
+        token = object()
+        self._pending_tokens[sid] = token
+        try:
+            if retry:
+                guard = self._store_guard(sid)
+                backend = adapter.metadata(sid)
+                state = self.fleet.metadata([sid])["stores"][sid]
+                if not self._pending_current(sid, token, intent):
+                    return
+                if (state.get("stop_unverified") is True or backend.get("unverified_dispatch") is True
+                        or backend.get("stop_unverified") is True
+                        or ("cleanup_ok" in backend and backend["cleanup_ok"] is not True)):
+                    self._blocked[sid] = "STOP_UNVERIFIED"
+                    self._cancel_intent(sid, "STOP_UNVERIFIED")
+                    return
+                if guard:
+                    self._blocked[sid] = guard
+                    self._cancel_intent(sid, guard)
+                    return
+                if (backend.get("enabled") is not False or backend.get("dispatch_pending") is True
+                        or backend.get("in_flight") not in (None, False, 0)):
+                    self._prepare_failed(sid, intent, "SOURCE_OR_PAGE_NOT_READY")
+                    return
+                if intent is not None and not self._recheck_intent(sid, intent):
+                    return
+            prepared = True if already_prepared else adapter.prepare(sid)
+            if not self._pending_current(sid, token, intent):
+                return
+            if not (prepared is True or isinstance(prepared, dict) and prepared.get("started") is True):
+                fallback = "SOURCE_OR_PAGE_NOT_READY" if retry else "PREFLIGHT_REJECTED"
+                reason = prepared.get("reason") if isinstance(prepared, dict) else None
+                codes = _PREFLIGHT_CODES | _MANUAL_PREPARE_REASONS | _TRANSIENT_ADMISSION_REASONS
+                self._prepare_failed(sid, intent, reason if type(reason) is str and reason in codes else fallback)
+                return
+            if intent is not None and not intent["admitted"]:
+                intent.update(recovering=False, phase="ACTIVE", reason="EXPLICIT_START", next_retry=0.0)
+            self._pending[sid] = self.clock()
+        except Exception:
+            if self._pending_current(sid, token, intent):
+                self._prepare_failed(sid, intent, "SOURCE_OR_PAGE_NOT_READY" if retry else "PREFLIGHT_FAILED")
+        finally:
+            if sid not in self._pending and self._pending_tokens.get(sid) is token:
+                self._pending_tokens.pop(sid, None)
+
+    def _prepare_failed(self, sid, intent, reason):
+        if intent is not None and reason not in _MANUAL_PREPARE_REASONS:
+            self._retry_later(sid, intent)
+        else:
+            self._blocked[sid] = reason
+            self._cancel_intent(sid, reason)
 
     def pause(self, session_ids=None, *, explicit=True):
         """Stop stores. explicit=True is the operator's own switch.
@@ -818,7 +848,9 @@ class ReceptionFleetCoordinator(QObject):
                 timer.stop()
                 timer.deleteLater()
                 return
-            self.start((remaining.pop(0),))
+            sid = remaining.pop(0)
+            if sid not in self._explicit_pause:
+                self.start((sid,))
 
         timer.timeout.connect(step)
         timer.start()
@@ -986,6 +1018,39 @@ class ReceptionFleetCoordinator(QObject):
         permit = self._page_resumes.get(sid)
         if permit is not None and permit.get('identity_timeout') is True:
             permit['identity_refreshed'] = True
+
+    def _maybe_reload_stuck_startup(self, sid):
+        """Reload the shop page after repeated identical startup timeouts.
+
+        A page-side cache (douyin ingress conversation pull) can stall
+        forever; re-running admission against the same frozen page never
+        heals, only a reload re-materializes the cache. Bounded: the store
+        must not be enabled nor carry uncertainty, explicit pauses are
+        respected, and at most one reload per cooldown window.
+        """
+        try:
+            state = self.fleet.metadata([sid])["stores"][sid]
+        except Exception:
+            return
+        if (sid in self._explicit_pause
+                or sid in getattr(self.host, "_deleting_sessions", ())
+                or state.get("enabled") is True or state.get("dispatch_pending") is True
+                or state.get("stop_unverified") is True):
+            return
+        entry = self._startup_reloads.setdefault(sid, {"count": 0, "at": None})
+        entry["count"] += 1
+        if entry["count"] < _STARTUP_RELOAD_THRESHOLD:
+            return
+        if entry["at"] is not None and self.clock() - entry["at"] < _STARTUP_RELOAD_COOLDOWN:
+            return
+        browser = getattr(self.host, "browsers", {}).get(sid)
+        if browser is None:
+            return
+        entry["count"], entry["at"] = 0, self.clock()
+        try:
+            browser.reload()
+        except Exception:
+            return
 
     def _tick_page_resumes(self):
         for sid, permit in tuple(self._page_resumes.items()):
@@ -1355,7 +1420,24 @@ class ReceptionFleetCoordinator(QObject):
         for sid, intent in tuple(self._intents.items()):
             if not self._recheck_intent(sid, intent):
                 continue
-            if not intent["admitted"] or sid in self._pending:
+            if sid in self._pending_tokens or sid in self._pending:
+                continue
+            if not intent["admitted"]:
+                if (intent["phase"] == "RETRY_WAIT" and self.clock() >= intent["next_retry"]
+                        and sid not in self._blocked and sid not in self._preflights
+                        and sid not in self._page_resumes and sid not in self._explicit_pause
+                        and sid not in self._pilot_only
+                        and os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") != "1"
+                        and getattr(self.host, "_pilot_guard_token", None) is None):
+                    try:
+                        record = self.host.registry.get(sid) or {}
+                        adapter = self.adapters.get(record.get("platform"))
+                        if getattr(adapter, "uses_intent", False) and self._recheck_intent(sid, intent):
+                            intent["attempts"] = min(1000000, intent["attempts"] + 1)
+                            self._prepare_admission(sid, adapter, intent, retry=True)
+                    except Exception:
+                        if self._intents.get(sid) is intent and intent["desired"] is True:
+                            self._retry_later(sid, intent)
                 continue
             try:
                 # 2026-11-18 P0 泛化：恢复 tick 按会话平台的 adapter 取元
@@ -1573,6 +1655,7 @@ class ReceptionFleetCoordinator(QObject):
                             # Admitted at least once: the self-heal scan may
                             # restore this store after a transient source fault.
                             self._ever_enabled.add(sid)
+                        self._startup_reloads.pop(sid, None)
                         if intent is not None:
                             retirement = self._retirement(sid)
                             if not self._recheck_intent(sid, intent):
@@ -1627,6 +1710,7 @@ class ReceptionFleetCoordinator(QObject):
                         self._ever_enabled.add(sid)
                         self._restore_at[sid] = self.clock() + 30.0
                         self._cancel_intent(sid, "STARTUP_WAIT_RETRY")
+                        self._maybe_reload_stuck_startup(sid)
             except Exception:
                 if not self._pending_current(sid, token, intent):
                     continue
@@ -1698,34 +1782,23 @@ class ReceptionFleetCoordinator(QObject):
         # like start(): the probe-driven enable path re-arms the runtime and
         # restores the saved reply policy. A cooldown prevents thrash loops.
         for sid in tuple(self._targets):
-            if self._blocked.get(sid) == "STOP_UNVERIFIED":
+            block = self._blocked.get(sid)
+            reprepare = block in _TRANSIENT_ADMISSION_REASONS
+            if block == "STOP_UNVERIFIED":
                 # A blocked store is skipped below, so an unconfirmed stop kept
                 # the shop off until someone restarted the application. Give it a
                 # chance to settle first; it stays blocked while the backend still
                 # reports an unsettled stop or an unsettled dispatch.
                 self._settle_pending_stop(sid)
-            elif self._blocked.get(sid) in {"SOURCE_OR_PAGE_NOT_READY",
-                                            "SCOPE_OR_CONTROLLER_CHANGED",
-                                            "AUTH_OR_SOURCE_FAILED"}:
-                # 2026-11-21 快手/视频号「切换会话即停」根因修复：快语是 SPA，
-                # 打开/切换买家会话会让页面 scope 变化，runtime 随之 pause，
-                # _inspect 返回 SOURCE_OR_PAGE_NOT_READY 并写进 _blocked；而下方
-                # 自愈门对 _blocked 一律 continue，于是店永久 PAUSED，只有重启
-                # 才恢复（实测快手一打开会话即触发，买家消息被静默丢弃）。
-                # 对「仍开启自动回复、且非显式暂停、且未在删除中」的店，这类
-                # 瞬时故障块不应持久：清块并强制重准入（prepare 会重新 attach
-                # 源），30 秒冷却防止与 SPA 反复切页打架。
+            elif self._blocked.get(sid) in _TRANSIENT_ADMISSION_REASONS:
                 record = self.host.registry.get(sid) or {}
-                if (sid not in self._explicit_pause
-                        and record.get("auto_reply_enabled") is True
-                        and sid not in getattr(self.host, "_deleting_sessions", ())):
-                    if self.clock() >= self._restore_at.get(sid, 0.0):
-                        self._blocked.pop(sid, None)
-                        self._ever_enabled.add(sid)
-                        self._restore_at[sid] = self.clock() + 30.0
-                        self._pending[sid] = self.clock()
-                continue
-            elif self._blocked.get(sid) == "STORE_DELIVERY_UNVERIFIED":
+                if (sid in self._explicit_pause or record.get("auto_reply_enabled") is not True
+                        or sid in getattr(self.host, "_deleting_sessions", ())
+                        or self.clock() < self._restore_at.get(sid, 0.0)):
+                    continue
+                self._blocked.pop(sid, None)
+                self._ever_enabled.add(sid)
+            elif block == "STORE_DELIVERY_UNVERIFIED":
                 # The durable guard row only settles while an admission re-runs
                 # the guard check — and a blocked store never gets one, so an
                 # expired TTL kept the shop off until the next restart. Re-run
@@ -1744,23 +1817,22 @@ class ReceptionFleetCoordinator(QObject):
             # PAGE_RELOADING intent lock a douyin store out of this scan for
             # the rest of the process; only a live desired=True recovery or an
             # in-flight page-resume permit may still veto the re-admission.
-            if (sid in self._page_resumes or sid in self._pending or sid in self._blocked or sid in self._preflights
+            if (sid in self._page_resumes or sid in self._pending_tokens or sid in self._pending
+                    or sid in self._blocked or sid in self._preflights
                     or sid in getattr(self.host, "_deleting_sessions", ())
                     or self._intents.get(sid, {}).get("desired") is True
                     or self._pdd_intents.get(sid, {}).get("desired") is True
                     or sid in self._explicit_pause or sid not in self._ever_enabled
-                    or sid in self._pilot_only):
+                    or sid in self._pilot_only
+                    or os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1"):
                 continue
             if self.clock() < self._restore_at.get(sid, 0.0):
                 continue
-            # A safety pause rewrote the saved switch to False; the restore that
-            # runs at launch can lose that race when admission raises right
-            # after it. Restore again before re-admitting, or the retry below
-            # would keep hitting a store the user never turned off.
             self._restore_launch_policy((sid,))
             try:
                 state = self.fleet.metadata([sid])["stores"][sid]
-                if state.get("requested") is True or state.get("enabled") is True:
+                if (state.get("requested") is True or state.get("enabled") is True
+                        or state.get("stop_unverified") is True or state.get("phase") == "STOP_UNVERIFIED"):
                     continue
                 record = self.host.registry.get(sid) or {}
                 adapter = self.adapters.get(record.get("platform"))
@@ -1768,48 +1840,28 @@ class ReceptionFleetCoordinator(QObject):
                     continue
                 _adapter, _identity, reason = self.fleet._inspect(sid)
                 if reason == "LIVE_IDENTITY_UNVERIFIED":
-                    # 与 _tick_preflights 同一分类：串号零容忍，自愈扫描降为
-                    # 2 分钟低频复探（30 秒一轮无限循环只会反复打停）；账号
-                    # 核对恢复（不再 mismatch）后立即解除冻结，回到常规节奏。
-                    account = getattr(self.host, "account_states", {}).get(sid)
-                    if account == "mismatch":
+                    if getattr(self.host, "account_states", {}).get(sid) == "mismatch":
                         self._restore_at[sid] = self.clock() + 120.0
-                        continue
-                    self._restore_at.pop(sid, None)
-                if reason:
-                    if (reason in {"SOURCE_OR_PAGE_NOT_READY", "AUTH_OR_SOURCE_FAILED"}
-                            and record.get("auto_reply_enabled") is True):
-                        # 2026-11-21 快手「切换会话即停」：SPA 切页把源的
-                        # baseline/contract 打停，inspect 恒返回
-                        # SOURCE_OR_PAGE_NOT_READY。若这里 continue，就永远等
-                        # 不到 inspect 通过（源已停、无人重新 attach）——必须
-                        # 强制重准入，让 prepare 重新 attach 源；_restore_at
-                        # 冷却限频，避免与反复切页打架。
-                        self._restore_at[sid] = self.clock() + 30.0
-                    else:
-                        # 预检失败（页面未 ready 等）不终止自愈：_restore_at 保留
-                        # 过期值，下一轮扫描继续重试 _inspect，页面恢复后自然准入。
-                        continue
+                    continue
+                if reason and (reason not in _TRANSIENT_ADMISSION_REASONS
+                               or record.get("auto_reply_enabled") is not True):
+                    continue
             except Exception:
                 continue
-            # 重新准入必须从全新 intent 开始（2026-11-12 用户「自动回复老是掉线」
-            # 定位）：已取消的旧 intent 仍保留 admitted=True 与重载前的旧
-            # owner（旧 page 对象与 epoch），tick() 里的 _intent_valid 会把
-            # 每一轮重试判成 RECOVERY_BINDING_CHANGED，_reject_intent 再
-            # fleet.disable 掉运行时（这就是运行时莫名 EXPLICIT_PAUSE 的来源），
-            # 30 秒一轮无限循环，抖音店只能重启才恢复。start() 走 _new_intent，
-            # 这里却直接塞 _pending，曾是不对称的死角。
-            # 2026-11-18 P0 泛化：自愈重准入的意图重建按 adapter 能力声明
-            # （uses_intent 平台此前恒为 douyin 字面量）。
-            if getattr(self.adapters.get(record.get("platform")), "uses_intent", False):
+            if (sid in self._explicit_pause or sid not in self._ever_enabled or sid in self._blocked
+                    or sid in self._pending_tokens or sid in self._page_resumes or sid in self._preflights
+                    or self._intents.get(sid, {}).get("desired") is True
+                    or self._pdd_intents.get(sid, {}).get("desired") is True
+                    or sid in getattr(self.host, "_deleting_sessions", ())):
+                continue
+            intent = None
+            if getattr(adapter, "uses_intent", False):
                 binding = self._binding(sid)
                 if self._desired_conflict(sid, binding):
                     continue
-                if not self._intents.get(sid, {}).get("desired"):
-                    self._new_intent(sid, binding)
-            self._pending[sid] = self.clock()
-            self._pending_tokens[sid] = object()
+                intent = self._new_intent(sid, binding)
             self._restore_at[sid] = self.clock() + 30.0
+            self._prepare_admission(sid, adapter, intent, already_prepared=not (reprepare or reason), retry=True)
 
     def _rebuild_orphan_preflights(self):
         """自愈：预检状态停在 CHECKING 但任务已不存在时重建任务。

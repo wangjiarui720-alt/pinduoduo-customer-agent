@@ -104,24 +104,18 @@ class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
         job = self.core.observe(snapshot)
         self.assertIsNotNone(job)
 
-    def test_pending_ticket_revives_sent_message_while_platform_reminder_persists(self):
-        """2026-11-25 提醒驱动闭环（用户权威标准）：发送成功（SENT）不终结
-        闭环——平台待回复提醒仍在（pending ticket 三重实时证据：尾部仍是
-        买家消息=回复未生效）时凭回访预算复活重新理解生成；预算原子递增，
-        上限耗尽后保持封闭（转 watchdog 观察路径）。"""
+    def test_pending_ticket_cannot_revive_confirmed_send_even_if_reminder_persists(self):
         self.establish()
         pending = self.snapshot(pending_reply_authorized=True)
         key = _message_key(pending)
         with self.core._ledger._connect() as connection:
-            # establish 已写入 BASELINE 行；这里把同一行推到 SENT 态模拟
-            # 「发送已成功结算」，再用回访预算驱动复活判定。
             connection.execute("UPDATE reception_messages SET status='SENT', updated_at=0.0 WHERE message_key=?", (key,))
             connection.execute("INSERT OR IGNORE INTO reception_reminder_recheck_v1 VALUES (?, 0, 0.0)", (key,))
-        self.assertIsNotNone(self.core.observe(pending))
-        self.assertEqual(self.core.status_for(pending), "GENERATING")
+        self.assertIsNone(self.core.observe(pending))
+        self.assertEqual(self.core.status_for(pending), "SENT")
         with self.core._ledger._connect() as connection:
             row = connection.execute("SELECT attempts FROM reception_reminder_recheck_v1 WHERE message_key=?", (key,)).fetchone()
-        self.assertEqual(row[0], 1)
+        self.assertEqual(row[0], 0)
 
     def test_sent_message_without_reminder_budget_stays_closed(self):
         """无回访预算行的 SENT（历史版本/非结算路径写入）保持永久封闭。"""

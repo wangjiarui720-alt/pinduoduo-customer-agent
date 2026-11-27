@@ -166,8 +166,11 @@ class OfficialPendingSignal:
 
     @property
     def store_key(self) -> str:
-        raw = json_canonical((self.platform, self.shop_id))
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        return obligation_store_key(self.platform, self.shop_id)
+
+
+def obligation_store_key(platform, shop_id) -> str:
+    return hashlib.sha256(json_canonical((platform, shop_id)).encode("utf-8")).hexdigest()
 
 
 def json_canonical(value) -> str:
@@ -192,16 +195,18 @@ class ObligationRecord:
     last_attempt_at: Optional[float]
     last_result: str
     retry_after: Optional[float]
+    dispatch_key: str = ""
 
 
 class ReplyObligationLedger:
-    """持久回复义务账本。线程安全；任何数据损坏按"无义务"处理（保守降级）。"""
+    """持久回复义务账本。读取错误由调用方与空队列区分。"""
 
     def __init__(self, path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS reply_obligations_v1 ("
                 " obligation_key TEXT PRIMARY KEY,"
@@ -217,11 +222,22 @@ class ReplyObligationLedger:
                 " attempts INTEGER NOT NULL DEFAULT 0,"
                 " last_attempt_at REAL,"
                 " last_result TEXT NOT NULL DEFAULT '',"
-                " retry_after REAL)"
+                " retry_after REAL,"
+                " dispatch_key TEXT NOT NULL DEFAULT '')"
             )
+            if "dispatch_key" not in {row[1] for row in connection.execute("PRAGMA table_info(reply_obligations_v1)")}:
+                connection.execute("ALTER TABLE reply_obligations_v1 ADD COLUMN dispatch_key TEXT NOT NULL DEFAULT ''")
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS reply_obligations_due_idx"
                 " ON reply_obligations_v1 (status, retry_after)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS reply_obligations_store_due_idx"
+                " ON reply_obligations_v1 (store_key, status, retry_after)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS reply_obligations_confirmation_idx"
+                " ON reply_obligations_v1 (status, obligation_key) WHERE dispatch_key<>''"
             )
             # 纯追加尝试流水：通道/文案指纹/结果码，只作对账与防刷屏，
             # 不含任何文案原文。
@@ -254,43 +270,43 @@ class ReplyObligationLedger:
     # 信号入账
 
     def upsert_signal(self, signal: OfficialPendingSignal, now=None) -> str:
-        """登记/刷新一条官方待回复义务。
-
-        - 新信号：status=open；
-        - 已完成/需人工/退役的义务再次收到官方信号：重新拉起为 open
-          （平台提示还在=义务还在，权威标准）；
-        - retry_after 清空：新官方信号本身就是新的重规划授权。
-        """
+        """Only a newer, different message can reset a live obligation's budget."""
         checked = signal.validated()
-        at = _finite_time(now) or checked.observed_at
+        at = _finite_time(now)
+        if at is None:
+            at = checked.observed_at
+        key = checked.obligation_key
         with self.lock, self._connect() as connection:
             connection.execute(
                 "INSERT INTO reply_obligations_v1"
                 " (obligation_key, platform, store_key, conversation_key,"
-                "  signal_type, status, message_key, evidence,"
-                "  first_seen_at, last_signal_at, attempts)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,0)"
+                "  signal_type, status, message_key, evidence, first_seen_at, last_signal_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(obligation_key) DO UPDATE SET"
-                "  signal_type=excluded.signal_type,"
-                "  status='open',"
-                "  message_key=excluded.message_key,"
-                "  evidence=excluded.evidence,"
-                "  last_signal_at=excluded.last_signal_at,"
-                "  retry_after=NULL",
-                (
-                    checked.obligation_key,
-                    checked.platform,
-                    checked.store_key,
-                    checked.conversation_key,
-                    checked.signal_type,
-                    OBLIGATION_STATUS_OPEN,
-                    _short_text(checked.message_key),
-                    _short_text(checked.evidence),
-                    at,
-                    at,
-                ),
+                "  status=CASE WHEN message_key<>excluded.message_key OR status='retired'"
+                "    THEN 'open' ELSE status END,"
+                "  attempts=CASE WHEN message_key<>excluded.message_key OR status='retired'"
+                "    THEN 0 ELSE attempts END,"
+                "  last_attempt_at=CASE WHEN message_key<>excluded.message_key OR status='retired'"
+                "    THEN NULL ELSE last_attempt_at END,"
+                "  last_result=CASE WHEN message_key<>excluded.message_key OR status='retired'"
+                "    THEN '' ELSE last_result END,"
+                "  retry_after=CASE WHEN message_key<>excluded.message_key OR status='retired'"
+                "    THEN NULL ELSE retry_after END,"
+                "  signal_type=excluded.signal_type, message_key=excluded.message_key,"
+                "  evidence=CASE WHEN status='completed' AND message_key=excluded.message_key"
+                "    THEN evidence ELSE excluded.evidence END,"
+                "  dispatch_key=CASE WHEN message_key<>excluded.message_key OR status='retired'"
+                "    THEN '' ELSE dispatch_key END,"
+                "  last_signal_at=excluded.last_signal_at"
+                " WHERE excluded.last_signal_at>=last_signal_at AND status<>'in_flight'"
+                "   AND NOT (status='needs_human' AND dispatch_key<>'')"
+                "   AND (excluded.message_key<>'' OR message_key='')",
+                (key, checked.platform, checked.store_key, checked.conversation_key,
+                 checked.signal_type, OBLIGATION_STATUS_OPEN, checked.message_key,
+                 _short_text(checked.evidence), at, at),
             )
-        return checked.obligation_key
+        return key
 
     # ------------------------------------------------------------------
     # 查询
@@ -304,39 +320,50 @@ class ReplyObligationLedger:
         return self._record(row) if row is not None else None
 
     def due(self, now=None, platform: str = "", store_key: str = "",
-            limit: int = 64, in_flight_ttl: float = 900.0) -> List[ObligationRecord]:
-        """到期需要重规划（REPLAN）的义务。
-
-        - open 且退避窗口已过；
-        - in_flight 且停滞超过 in_flight_ttl（发送提交后始终未获平台确认，
-          对应 SENT_UNVERIFIED TTL 结算场景——不回收会导致义务永久悬挂）。
-        """
+            limit: int = 64, in_flight_ttl: float = 900.0,
+            *, open_only=False) -> List[ObligationRecord]:
+        """到期义务；in_flight 仅供对账，不能视作重发许可。"""
         at = _finite_time(now)
-        clauses = [
-            "((status=? AND (retry_after IS NULL OR retry_after<=?))"
-            " OR (status=? AND last_attempt_at IS NOT NULL AND last_attempt_at<=?))"
-        ]
-        stale_before = (at if at is not None else math.inf) - max(0.0, float(in_flight_ttl))
-        params: List[object] = [
-            OBLIGATION_STATUS_OPEN,
-            at if at is not None else math.inf,
-            OBLIGATION_STATUS_IN_FLIGHT,
-            stale_before,
-        ]
+        deadline = at if at is not None else math.inf
+        params: List[object] = [OBLIGATION_STATUS_OPEN, deadline]
+        condition = "(status=? AND (retry_after IS NULL OR retry_after<=?))"
+        if not open_only:
+            condition = "(" + condition + " OR (status=? AND last_attempt_at<=?))"
+            params.extend((OBLIGATION_STATUS_IN_FLIGHT, deadline - max(0.0, float(in_flight_ttl))))
+        clauses = [condition]
         if platform:
             clauses.append("platform=?")
             params.append(platform)
         if store_key:
             clauses.append("store_key=?")
             params.append(store_key)
-        query = (
-            "SELECT * FROM reply_obligations_v1 WHERE "
-            + " AND ".join(clauses)
-            + " ORDER BY first_seen_at ASC LIMIT ?"
-        )
+        query = ("SELECT * FROM reply_obligations_v1 WHERE " + " AND ".join(clauses)
+                 + " ORDER BY first_seen_at, obligation_key LIMIT ?")
         params.append(max(1, int(limit)))
         with self.lock, self._connect() as connection:
             rows = connection.execute(query, params).fetchall()
+        return [self._record(row) for row in rows]
+
+    def pending_confirmations(self, status, *, after="", limit=8):
+        if status not in {OBLIGATION_STATUS_IN_FLIGHT, OBLIGATION_STATUS_NEEDS_HUMAN}:
+            raise ValueError("obligation_confirmation_status_invalid")
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM reply_obligations_v1 WHERE status=? AND dispatch_key<>''"
+                " AND obligation_key>? ORDER BY obligation_key LIMIT ?",
+                (status, after, max(1, min(int(limit), 64))),
+            ).fetchall()
+        return [self._record(row) for row in rows]
+
+    def legacy_panel_obligations(self, store_key, *, after="", limit=8):
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM reply_obligations_v1 WHERE store_key=? AND platform='pinduoduo'"
+                " AND signal_type='official_unreply_panel' AND dispatch_key='' AND message_key<>''"
+                " AND status IN ('open','needs_human','in_flight') AND obligation_key>?"
+                " ORDER BY obligation_key LIMIT ?",
+                (store_key, after, max(1, min(int(limit), 64))),
+            ).fetchall()
         return [self._record(row) for row in rows]
 
     def by_status(self, status: str, limit: int = 64) -> List[ObligationRecord]:
@@ -348,28 +375,45 @@ class ReplyObligationLedger:
             ).fetchall()
         return [self._record(row) for row in rows]
 
-    def counts(self) -> dict:
+    def counts(self, *, store_key=None) -> dict:
+        where, params = (" WHERE store_key=?", (store_key,)) if store_key is not None else ("", ())
         with self.lock, self._connect() as connection:
             rows = connection.execute(
-                "SELECT status, COUNT(*) FROM reply_obligations_v1 GROUP BY status"
+                "SELECT status, COUNT(*) FROM reply_obligations_v1" + where + " GROUP BY status", params,
             ).fetchall()
         return {row[0]: int(row[1]) for row in rows}
 
-    @staticmethod
-    def retry_delay(attempts: int) -> float:
-        """指数退避：5s 起步，封顶 300s。与 dispatch 既有退避口径一致。"""
-        if attempts <= 0:
-            return _RETRY_BACKOFF_BASE_SECONDS
-        delay = _RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempts - 1))
-        return min(delay, _RETRY_BACKOFF_MAX_SECONDS)
+    def backlog_counts(self, store_keys):
+        keys = tuple(dict.fromkeys(store_keys))
+        if not keys:
+            return {}
+        counts = {key: dict.fromkeys(("open", "in_flight", "needs_human"), 0) for key in keys}
+        with self.lock, self._connect() as connection:
+            for start in range(0, len(keys), 256):
+                batch = keys[start:start + 256]
+                marks = ",".join("?" * len(batch))
+                rows = connection.execute(
+                    "SELECT store_key, status, COUNT(*) FROM reply_obligations_v1"
+                    f" WHERE store_key IN ({marks}) AND status IN ('open','in_flight','needs_human')"
+                    " GROUP BY store_key, status", batch,
+                )
+                for key, status, count in rows:
+                    counts[key][status] = count
+        return counts
 
     @staticmethod
-    def _failed_streak(connection, obligation_key: str) -> int:
-        """最近连续 failed 次数（不含本次，只看最近的 attempt 流水）。"""
+    def retry_delay(attempts: int) -> float:
+        """指数退避：5s 起步，封顶 300s。"""
+        return min(_RETRY_BACKOFF_BASE_SECONDS * (2 ** min(6, max(0, attempts - 1))),
+                   _RETRY_BACKOFF_MAX_SECONDS)
+
+    @staticmethod
+    def _failed_streak(connection, obligation_key: str, attempts: int) -> int:
+        """只数当前消息产生的连续失败。"""
         rows = connection.execute(
             "SELECT result FROM reply_attempts_v1 WHERE obligation_key=?"
             " ORDER BY attempt_id DESC LIMIT ?",
-            (obligation_key, max(1, _NEEDS_HUMAN_AFTER_FAILURES - 1)),
+            (obligation_key, min(attempts, _NEEDS_HUMAN_AFTER_FAILURES - 1)),
         ).fetchall()
         streak = 0
         for (result,) in rows:
@@ -383,61 +427,41 @@ class ReplyObligationLedger:
 
     def mark_attempt(self, obligation_key: str, *, result: str,
                      channel: str = "", copy_kind: str = "", copy_text: str = "",
-                     detail: str = "", now=None,
-                     retry_after: Optional[float] = None) -> bool:
-        """记录一次回复尝试并推进状态。
-
-        result 语义（与既有结算层对齐）：
-        - "sent"/"sent_unverified"：已提交发送 → in_flight（等确认/等落地证据）；
-        - "failed"：本次未产生发送 → open + 指数退避 retry_after
-          （按已尝试次数 5s→10s→…→300s 封顶）；连续 failed 达到
-          _NEEDS_HUMAN_AFTER_FAILURES 自动转 needs_human（人工弹窗消费）；
-        - "skipped"：环境性跳过（暂停/队列过期）→ open + 退避，不计入升级。
-        """
+                     detail: str = "", now=None, retry_after: Optional[float] = None,
+                     message_key=None, dispatch_key="") -> bool:
+        """Record an attempt for the exact message; unknown sends need reconciliation."""
         at = _finite_time(now)
         if at is None:
             raise ValueError("obligation_attempt_time_invalid")
         if result not in {"sent", "sent_unverified", "failed", "skipped"}:
             raise ValueError("obligation_attempt_result_unrecognized")
-        if result in {"sent", "sent_unverified"}:
-            new_status = OBLIGATION_STATUS_IN_FLIGHT
-        else:
-            new_status = OBLIGATION_STATUS_OPEN
+        dispatched = result in {"sent", "sent_unverified"}
+        if dispatch_key and (not dispatched or len(dispatch_key) != 64
+                             or any(c not in "0123456789abcdef" for c in dispatch_key)):
+            raise ValueError("obligation_dispatch_key_invalid")
+        new_status = OBLIGATION_STATUS_IN_FLIGHT if dispatched else OBLIGATION_STATUS_OPEN
         fp = fingerprint_text(copy_text) if copy_text else ""
         with self.lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT attempts FROM reply_obligations_v1 WHERE obligation_key=?",
-                (obligation_key,),
+                "SELECT attempts, message_key, last_attempt_at FROM reply_obligations_v1"
+                " WHERE obligation_key=? AND status='open'", (obligation_key,),
             ).fetchone()
-            previous_attempts = int(row[0]) if row is not None else 0
+            if (row is None or message_key is not None and row[1] != message_key
+                    or row[2] is not None and at < row[2]):
+                return False
+            previous_attempts = int(row[0])
             delay = (self.retry_delay(previous_attempts + 1) if retry_after is None
                      else max(0.0, float(retry_after)))
-            if new_status == OBLIGATION_STATUS_OPEN and result == "failed":
-                if (self._failed_streak(connection, obligation_key) + 1
-                        >= _NEEDS_HUMAN_AFTER_FAILURES):
-                    new_status = OBLIGATION_STATUS_NEEDS_HUMAN
-            cursor = connection.execute(
-                "UPDATE reply_obligations_v1 SET"
-                " attempts=attempts+1,"
-                " last_attempt_at=?,"
-                " last_result=?,"
-                " status=?,"
-                " retry_after=?"
-                " WHERE obligation_key=? AND status IN (?,?)",
-                (
-                    at,
-                    _short_text(result),
-                    new_status,
-                    None if new_status != OBLIGATION_STATUS_OPEN else at + delay,
-                    obligation_key,
-                    OBLIGATION_STATUS_OPEN,
-                    OBLIGATION_STATUS_IN_FLIGHT,
-                ),
+            if result == "failed" and (self._failed_streak(connection, obligation_key, previous_attempts) + 1
+                                      >= _NEEDS_HUMAN_AFTER_FAILURES):
+                new_status = OBLIGATION_STATUS_NEEDS_HUMAN
+            connection.execute(
+                "UPDATE reply_obligations_v1 SET attempts=attempts+1, last_attempt_at=?,"
+                " last_result=?, status=?, retry_after=?, dispatch_key=? WHERE obligation_key=?",
+                (at, result, new_status, at + delay if new_status == OBLIGATION_STATUS_OPEN else None,
+                 dispatch_key, obligation_key),
             )
-            if cursor.rowcount != 1:
-                connection.rollback()
-                return False
             connection.execute(
                 "INSERT INTO reply_attempts_v1"
                 " (obligation_key, at, channel, copy_kind, copy_fingerprint,"
@@ -454,46 +478,63 @@ class ReplyObligationLedger:
             )
         return True
 
-    def complete(self, obligation_key: str, *, evidence: str, now=None) -> bool:
-        """结清义务——必须携带合法落地证据，否则拒绝（不伪造完成）。"""
+    def complete(self, obligation_key: str, *, evidence: str, now=None,
+                 message_key=None, dispatch_key=None) -> bool:
+        """Settle only matching platform evidence, never a timeout or a generic skip."""
         if evidence not in OBLIGATION_EVIDENCE_KINDS:
             raise ValueError("obligation_evidence_unrecognized")
-        at = _finite_time(now)
-        if at is None:
+        if _finite_time(now) is None:
             raise ValueError("obligation_complete_time_invalid")
+        where = "status IN ('open','in_flight')"
+        params = []
+        if message_key is not None:
+            where = "status IN ('open','in_flight','needs_human') AND message_key=?"
+            params.append(message_key)
+        if dispatch_key:
+            where += " AND (dispatch_key=? OR (status IN ('open','needs_human') AND dispatch_key=''))"
+            params.append(dispatch_key)
+        elif message_key is not None:
+            where += " AND dispatch_key=''"
         with self.lock, self._connect() as connection:
             cursor = connection.execute(
-                "UPDATE reply_obligations_v1 SET"
-                " status=?, last_result=?, retry_after=NULL, evidence=?"
-                " WHERE obligation_key=? AND status IN (?,?)",
-                (
-                    OBLIGATION_STATUS_COMPLETED,
-                    _short_text(evidence),
-                    _short_text(evidence),
-                    obligation_key,
-                    OBLIGATION_STATUS_OPEN,
-                    OBLIGATION_STATUS_IN_FLIGHT,
-                ),
+                "UPDATE reply_obligations_v1 SET status='completed', last_result=?,"
+                " retry_after=NULL, evidence=?, dispatch_key='' WHERE obligation_key=? AND " + where,
+                (evidence, evidence, obligation_key, *params),
             )
             return cursor.rowcount == 1
 
-    def needs_human(self, obligation_key: str, *, reason: str, now=None) -> bool:
-        """全部方法/文案链耗尽：转人工观察路径（人工介入弹窗消费）。"""
-        at = _finite_time(now)
-        if at is None:
+    def resolve_confirmation(self, record: ObligationRecord, *, evidence: str, now) -> bool:
+        """Apply exact durable confirmation or a verified no-send result."""
+        if not record.dispatch_key or record.status not in {"in_flight", "needs_human"}:
+            return False
+        if evidence in {"platform_confirmed", "answer_present"}:
+            return self.complete(record.obligation_key, evidence=evidence, now=now,
+                                 message_key=record.message_key, dispatch_key=record.dispatch_key)
+        if evidence != "verified_not_sent" or _finite_time(now) is None:
+            return False
+        exhausted = record.attempts >= _NEEDS_HUMAN_AFTER_FAILURES
+        with self.lock, self._connect() as connection:
+            changed = connection.execute(
+                "UPDATE reply_obligations_v1 SET status=?, dispatch_key='',"
+                " last_result=?, retry_after=? WHERE obligation_key=? AND message_key=?"
+                " AND dispatch_key=? AND attempts=? AND last_attempt_at=? AND status IN ('in_flight','needs_human')",
+                (OBLIGATION_STATUS_NEEDS_HUMAN if exhausted else OBLIGATION_STATUS_OPEN,
+                 evidence, None if exhausted else now + self.retry_delay(record.attempts),
+                 record.obligation_key, record.message_key, record.dispatch_key, record.attempts, record.last_attempt_at),
+            )
+            return changed.rowcount == 1
+
+    def needs_human(self, obligation_key: str, *, reason: str, now=None,
+                    message_key=None, dispatch_key=None) -> bool:
+        """Escalate without losing the exact outstanding confirmation key."""
+        if _finite_time(now) is None:
             raise ValueError("obligation_human_time_invalid")
         with self.lock, self._connect() as connection:
             cursor = connection.execute(
-                "UPDATE reply_obligations_v1 SET"
-                " status=?, last_result=?, retry_after=NULL"
-                " WHERE obligation_key=? AND status IN (?,?)",
-                (
-                    OBLIGATION_STATUS_NEEDS_HUMAN,
-                    _short_text(reason, 96),
-                    obligation_key,
-                    OBLIGATION_STATUS_OPEN,
-                    OBLIGATION_STATUS_IN_FLIGHT,
-                ),
+                "UPDATE reply_obligations_v1 SET status='needs_human', last_result=?, retry_after=NULL"
+                " WHERE obligation_key=? AND status IN ('open','in_flight')"
+                " AND (? IS NULL OR message_key=?) AND (? IS NULL OR dispatch_key=?)",
+                (_short_text(reason, 96), obligation_key, message_key, message_key, dispatch_key, dispatch_key),
             )
             return cursor.rowcount == 1
 
@@ -506,14 +547,8 @@ class ReplyObligationLedger:
             cursor = connection.execute(
                 "UPDATE reply_obligations_v1 SET"
                 " status=?, last_result=?, retry_after=NULL"
-                " WHERE obligation_key=? AND status NOT IN (?,?)",
-                (
-                    OBLIGATION_STATUS_RETIRED,
-                    _short_text(reason, 96),
-                    obligation_key,
-                    OBLIGATION_STATUS_COMPLETED,
-                    OBLIGATION_STATUS_RETIRED,
-                ),
+                " WHERE obligation_key=? AND status IN ('open','needs_human') AND dispatch_key=''",
+                (OBLIGATION_STATUS_RETIRED, _short_text(reason, 96), obligation_key),
             )
             return cursor.rowcount == 1
 
@@ -571,4 +606,5 @@ class ReplyObligationLedger:
             last_attempt_at=row[11],
             last_result=row[12],
             retry_after=row[13],
+            dispatch_key=row[14],
         )

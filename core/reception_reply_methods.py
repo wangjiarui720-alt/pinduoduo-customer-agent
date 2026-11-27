@@ -209,8 +209,9 @@ class ReplyMethodPlanner:
         """护栏全过才产出计划；任何护栏拒绝返回 None（调用方跳过本轮）。"""
         now = float(self.clock())
         record = self.ledger.get(obligation_key)
-        if record is None or record.status != OBLIGATION_STATUS_OPEN:
-            return None  # 单义务单 in-flight / 已结清 / 已转人工
+        if (record is None or record.status != OBLIGATION_STATUS_OPEN
+                or record.retry_after is not None and now < record.retry_after):
+            return None
         counts = self.ledger.counts()
         if counts.get("in_flight", 0) >= self.max_in_flight:
             return None  # 全局并发上限

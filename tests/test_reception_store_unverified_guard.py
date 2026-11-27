@@ -67,6 +67,18 @@ class StoreUnverifiedGuardTests(unittest.TestCase):
         self.assertFalse(self.ledger.store_guarded('douyin', 'shop'))
         self.assertEqual(self.ledger.status(key), 'SENT')
 
+    def test_expired_unknown_is_not_proof_of_no_send_or_retry(self):
+        key, owner, nonce = "a" * 64, "b" * 32, "c" * 32
+        self.prepare(key, owner)
+        self.assertEqual(self.ledger.reserve_owned_store(key, owner, nonce, "douyin", "shop"), "RESERVED")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE reception_messages SET updated_at=1 WHERE message_key=?", (key,))
+        self.assertEqual(self.ledger.settle_stale_unverified(1), 1)
+        fresh = _Ledger(self.path)
+        self.assertIsNone(fresh.dispatch_evidence(key))
+        self.assertFalse(fresh.claim_owned(key, "d" * 32, pending=True, cancelled_target=True))
+        self.assertTrue(fresh.claim_owned("e" * 64, "f" * 32))
+
     def test_guard_delete_failure_rolls_back_terminal_message_state(self):
         key, owner, token = 'a' * 64, 'b' * 32, 'c' * 32
         self.prepare(key, owner)

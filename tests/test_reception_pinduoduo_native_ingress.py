@@ -147,6 +147,7 @@ windowMock.fetch = (url, options) => {
 (async()=>{for (const step of scenario.steps) {
   if(step.advanceMs)clock+=step.advanceMs;
   if(step.history!==undefined)history=step.history;
+  if(step.panel!==undefined)panel=step.panel;
   if(step.account!==undefined)Object.assign(account,step.account);
   if(step.epoch!==undefined)windowMock.performance.timeOrigin=step.epoch;
   if(step.ownerToken!==undefined)cfg.ownerToken=step.ownerToken;
@@ -668,7 +669,7 @@ class PinduoduoIngressContractTest(unittest.TestCase):
              {"action": "poll", "advanceMs": 130000},
              {"action": "poll"}, {"action": "poll"}]))
         counts = [len(r["out"]["events"]) for r in results]
-        self.assertEqual(counts, [0, 0, 0, 1, 0, 0, 1, 0])
+        self.assertEqual(counts, [0, 0, 0, 1, 0, 0, 0, 1])
         emitted = [e for r in results for e in r["out"]["events"]]
         self.assertEqual(len(emitted), 2)
         self.assertEqual(emitted[0]["message_id"], "90071992547409931")
@@ -676,6 +677,18 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         self.assertGreater(emitted[1]["seq"], emitted[0]["seq"])
         for result in results:
             self._assert_contract(result["out"])
+
+    def test_verified_empty_panel_retires_retained_candidates(self):
+        results = self._run(self._panel_scenario([
+            {"action": "start"}, {"action": "poll"}, {"action": "poll"}, {"action": "poll"},
+            {"action": "poll", "advanceMs": 130000, "panel": {"rows": []}},
+            {"action": "poll"}, {"action": "poll"},
+        ]))
+        self.assertEqual(sum(len(row["out"]["events"]) for row in results), 1)
+        last = results[-1]["out"]
+        self.assertEqual(last["panel_candidates"], 0)
+        self.assertIn("PANEL_SAMPLE_CURRENT", last["panel_diag"])
+        self.assertEqual(last["events"], [])
 
     def test_panel_reemits_when_dom_channel_emitted_same_buyer_first(self):
         """跨通道去重锁死回归（2026-11-26 生产实锤）：emit/pageEmit 写

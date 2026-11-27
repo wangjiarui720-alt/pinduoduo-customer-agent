@@ -281,6 +281,7 @@ class PureCoordinatorHarness:
         self.clock = lambda: self.now
         self._pending, self._targets, self._blocked = {}, set(), {}
         self._restore_at = {}
+        self._startup_reloads = {}
         self._explicit_pause = _read_explicit_pause(self.registry)
         # This harness bypasses the QObject constructor; mirror its two
         # receipt lifecycle containers without replacing any production check.
@@ -435,6 +436,22 @@ class FleetCoordinatorContractTests(unittest.TestCase):
                 self.assertNotIn("a", c._explicit_pause)
                 self.assertIn(("a", True), c.adapter.enables)
 
+    def test_launch_timer_skips_store_paused_after_first_admission(self):
+        from unittest.mock import patch
+
+        c = self.coordinator
+        c._ADMIT_INTERVAL_MS = ReceptionFleetCoordinator._ADMIT_INTERVAL_MS
+        timer = Mock()
+        with patch("ui.reception_fleet.QTimer", return_value=timer):
+            ReceptionFleetCoordinator._admit_sequentially(c, ["a", "b"])
+            self.assertEqual(c.adapter.prepares, ["a"])
+            c.pause(["b"])
+            step = timer.timeout.connect.call_args.args[0]
+            step()
+        self.assertIn("b", c._explicit_pause)
+        self.assertEqual(c.adapter.prepares, ["a"])
+        self.assertNotIn(("b", True), c.adapter.enables)
+
     def test_delayed_launch_preserves_ai_setting_pause_and_pending_admission(self):
         c = self.coordinator
         c.adapter.ready = False
@@ -539,6 +556,110 @@ class FleetCoordinatorContractTests(unittest.TestCase):
         state = self.coordinator.start(tuple(self.records))
         self.assertTrue(state["stores"]["a"]["enabled"])
         self.assertTrue(state["stores"]["a"]["ready"])
+
+    def test_startup_timeout_reprepares_after_cooldown(self):
+        c = self.coordinator
+        c.adapter.ready = False
+        c.adapter.stop_runtime = lambda sid: c.adapter.set_enabled(sid, False)
+        c.start(["a"])
+        first_token = c._pending_tokens["a"]
+        c.now = 11.0
+        c.tick()
+        self.assertNotIn("a", c._pending)
+        self.assertNotIn("a", c._pending_tokens)
+        c.now = 40.0
+        c.tick()
+        self.assertEqual(c.adapter.prepares, ["a"])
+        original = c.adapter.prepare
+
+        def reprepare(sid):
+            self.assertIsNot(c._pending_tokens[sid], first_token)
+            self.assertNotIn(sid, c._pending)
+            c.adapter.ready = True
+            return original(sid)
+
+        c.adapter.prepare = reprepare
+        c.now = 41.0
+        self.assertEqual(c.tick()["stores"]["a"]["phase"], "RUNNING")
+        self.assertEqual(c.adapter.prepares, ["a", "a"])
+        self.assertNotIn("a", c._pending_tokens)
+
+    def test_repeated_startup_timeouts_reload_the_page_within_bounds(self):
+        c = self.coordinator
+        c.adapter.ready = False
+        c.adapter.stop_runtime = lambda sid: c.adapter.set_enabled(sid, False)
+        reloads = []
+        c.host.browsers = {"a": SimpleNamespace(reload=lambda: reloads.append("a"))}
+        c.start(["a"])
+        # 11: first timeout. 42: self-heal re-admits. 53: second timeout.
+        # 84: re-admit again. 95: third timeout crosses the threshold and the
+        # frozen page is reloaded once so its cache can re-materialize.
+        for now in (11.0, 42.0, 53.0, 84.0, 95.0):
+            c.now = now
+            c.tick()
+        self.assertEqual(reloads, ["a"])
+        self.assertEqual(c._startup_reloads["a"]["count"], 0)
+        self.assertEqual(c._startup_reloads["a"]["at"], 95.0)
+        # Still stuck: the counter rebuilds across later timeout cycles, but
+        # the cooldown window suppresses any further reload attempt.
+        for now in (126.0, 137.0, 168.0, 179.0, 210.0, 221.0):
+            c.now = now
+            c.tick()
+        self.assertEqual(reloads, ["a"])
+        self.assertEqual(c._startup_reloads["a"]["count"], 3)
+        # After the cooldown expires the next threshold crossing reloads again.
+        c.now = 700.0
+        c._maybe_reload_stuck_startup("a")
+        self.assertEqual(reloads, ["a", "a"])
+        self.assertEqual(c._startup_reloads["a"]["count"], 0)
+
+    def test_startup_reload_respects_pause_and_missing_browser(self):
+        record = {**coordinator_record("a"), "auto_reply_enabled": True}
+        c = PureCoordinatorHarness({"a": record})
+        c.adapter.ready = False
+        c.adapter.stop_runtime = lambda sid: c.adapter.set_enabled(sid, False)
+        reloads = []
+        c.host.browsers = {"a": SimpleNamespace(reload=lambda: reloads.append("a"))}
+        # An explicit operator pause must never trigger a page reload.
+        c.pause(["a"])
+        for _ in range(5):
+            c._maybe_reload_stuck_startup("a")
+        self.assertEqual(reloads, [])
+        self.assertNotIn("a", c._startup_reloads)
+        # Without a browser there is nothing to reload and no crash either.
+        c._explicit_pause.clear()
+        c.host.browsers = {}
+        for _ in range(5):
+            c._maybe_reload_stuck_startup("a")
+        self.assertEqual(reloads, [])
+        self.assertEqual(c._startup_reloads["a"]["count"], 5)
+
+    def test_transient_block_creates_a_fresh_owned_admission(self):
+        for platform in ("douyin", "pinduoduo"):
+            with self.subTest(platform=platform):
+                record = {**coordinator_record("a"), "platform": platform, "auto_reply_enabled": True}
+                c = PureCoordinatorHarness({"a": record})
+                c.adapter.ready = False
+                c.adapter.stop_runtime = lambda sid: c.adapter.set_enabled(sid, False)
+                c.start(["a"])
+                old_token = c._pending_tokens["a"]
+                old_intent = c._intents.get("a")
+                c.adapter.states["a"] = {"phase": "ERROR", "reason": "AUTH_OR_SOURCE_FAILED",
+                                         "enabled": False, "ready": False}
+                c.tick()
+                self.assertEqual(c._blocked["a"], "AUTH_OR_SOURCE_FAILED")
+                self.assertNotIn("a", c._pending_tokens)
+                c._tick_restore()
+                self.assertEqual(c.adapter.prepares, ["a", "a"])
+                token = c._pending_tokens["a"]
+                self.assertIsNot(token, old_token)
+                if platform == "douyin":
+                    self.assertIsNot(c._intents["a"], old_intent)
+                self.assertTrue(c._pending_current("a", token, c._intents.get("a")))
+                c.adapter.ready = True
+                self.assertEqual(c.tick()["stores"]["a"]["phase"], "RUNNING")
+                self.assertNotIn("a", c._pending)
+                self.assertNotIn("a", c._pending_tokens)
 
     def test_pending_timeout_is_removed_and_cannot_start_on_a_later_ready_tick(self):
         self.coordinator.adapter.ready = False
@@ -711,30 +832,65 @@ class FleetPreflightTests(unittest.TestCase):
         self.coordinator.now = 120.0
         self.assertEqual(self.coordinator.store_metadata("douyin")["preflight_checked_seconds"], 120)
 
-    def test_transient_prepare_rejection_backs_off_and_retries_instead_of_hanging(self):
-        # 2026-11-14 强制接管：预检被拒（瞬时原因：页面未回接待页/来源未就绪）
-        # 保留意图退避重试——此前一次被拒即 cancel_intent+拉黑，点击自动回复
-        # 后永久停滞。退避到期自动重新准入，无需人工。
-        c = self.coordinator
+    def test_transient_prepare_failure_retries_before_first_admission(self):
+        for first in ({"started": False, "reason": "SOURCE_OR_PAGE_NOT_READY"}, RuntimeError("busy")):
+            with self.subTest(first=first):
+                c = PureCoordinatorHarness({"a": coordinator_record("a")})
+                c.adapter.prepare = Mock(side_effect=[first, True])
+                c.start(["a"])
+                intent = c._intents["a"]
+                self.assertFalse(intent["admitted"])
+                self.assertEqual(c.store_metadata("a")["recovery_phase"], "RETRY_WAIT")
+                c.now = 1.9
+                c.tick()
+                c.adapter.prepare.assert_called_once_with("a")
+                c.now = 2.0
+                c.tick()  # prepare again; only the next fresh probe can admit
+                self.assertEqual(c.adapter.prepare.call_count, 2)
+                self.assertNotIn(("a", True), c.adapter.enables)
+                self.assertEqual(c.tick()["stores"]["a"]["phase"], "RUNNING")
+                self.assertTrue(intent["admitted"])
+                self.assertNotIn("a", c._pending_tokens)
+
+    def test_initial_prepare_retry_respects_pause_and_unverified_delivery(self):
+        for blocked_by in ("pause", "delivery", "backend_delivery"):
+            with self.subTest(blocked_by=blocked_by):
+                c = PureCoordinatorHarness({"a": coordinator_record("a")})
+                c.adapter.prepare = Mock(side_effect=[False, True])
+                c.start(["a"])
+                if blocked_by == "pause":
+                    c.pause(["a"])
+                elif blocked_by == "delivery":
+                    c.host.auto_controller.core.store_guarded.return_value = True
+                else:
+                    c.adapter.states["a"] = {"phase": "PAUSED", "enabled": False, "ready": False,
+                                             "unverified_dispatch": True}
+                c.now = 3.0
+                c.tick()
+                c.tick()
+                c.adapter.prepare.assert_called_once_with("a")
+                self.assertNotIn(("a", True), c.adapter.enables)
+                self.assertNotIn("a", c._pending_tokens)
+
+    def test_initial_prepare_retry_is_cancelled_by_pause_inside_prepare(self):
+        c = PureCoordinatorHarness({"a": coordinator_record("a")})
+
+        def retry(sid):
+            c.pause([sid])
+            return True
+
         original = c.adapter.prepare
-        c.adapter.prepare = lambda sid: ({"started": False, "reason": "SOURCE_OR_PAGE_NOT_READY"}
-                                         if sid == "douyin" else original(sid))
-        c.start(["douyin"])
-        self.assertNotEqual(c.store_metadata("douyin").get("phase"), "RUNNING")
-        self.assertNotIn("douyin", c._blocked)
-        self.assertIn("douyin", c._intents)
-        self.assertEqual(c._intents["douyin"].get("reason"), "RECOVERY_RETRY_FAILED")
+        c.adapter.prepare = Mock(return_value=False)
+        c.start(["a"])
+        c.adapter.prepare = retry
+        c.now = 2.0
+        c.tick()
         c.adapter.prepare = original
         c.now = 60.0
-        for _ in range(8):
-            c.tick()
-            c.now += 5.0
-        meta = c.store_metadata("douyin")
-        # 核心契约：意图保持活跃并已被恢复链重新驱动（RECONNECTING=自动
-        # 重连中，未放弃接管）；完整 RUNNING 迁移由既有自愈重准入测试覆盖。
-        self.assertIn(meta["phase"], ("RECONNECTING", "RUNNING"))
-        self.assertTrue(c._intents["douyin"]["desired"])
-        self.assertNotIn("douyin", c._blocked)
+        c.tick()
+        self.assertIn("a", c._explicit_pause)
+        self.assertNotIn("a", c._pending_tokens)
+        self.assertNotIn(("a", True), c.adapter.enables)
 
     def test_recovery_metadata_exception_backs_off_instead_of_rejecting(self):
         # 2026-11-15 强制接管：恢复 tick 读 adapter metadata 异常属瞬时故障

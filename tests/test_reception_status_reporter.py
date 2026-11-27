@@ -435,6 +435,16 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.assertEqual(decoder["counts"]["unknown"], 6)
         self.assertEqual(decoder["diagnostics"]["candidate_diagnostics"]["READ_FAILED"], 2)
 
+    def test_source_failure_projects_only_known_codes(self):
+        self.host.store_source.metadata.return_value = {"last_source_failure": {
+            "action": "poll", "check": "native_source_event_unverified",
+            "diagnostics": ["INGRESS_SOURCE_CHANGED", "PRIVATE-DIAGNOSTIC", {}],
+            "account": "PRIVATE-ACCOUNT"}}
+        state = reception_health_snapshot(self.host)["stores"][0]["source"]
+        self.assertEqual(state["last_source_failure"], {"action": "poll",
+            "check": "native_source_event_unverified", "diagnostics": ["INGRESS_SOURCE_CHANGED"]})
+        self.assertNotIn("PRIVATE", json.dumps(state))
+
     def test_missing_or_malformed_decoder_metadata_does_not_invent_readiness(self):
         for malformed in (None, [], "PRIVATE-TEXT", True):
             with self.subTest(value_type=type(malformed).__name__):
@@ -486,7 +496,8 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         from core.reception_pdd_pending_runtime import PDD_PENDING_RUNTIME_PHASES
         from ui.reception_status_reporter import _PENDING_REPLY_PHASES
 
-        self.assertEqual(_PENDING_REPLY_PHASES, PDD_PENDING_RUNTIME_PHASES | {"READ_TIMEOUT", "SOURCE_MANAGED", "PARTIAL"})
+        self.assertEqual(_PENDING_REPLY_PHASES, PDD_PENDING_RUNTIME_PHASES |
+                         {"READ_TIMEOUT", "SOURCE_MANAGED", "PARTIAL", "UNSUPPORTED"})
 
     def test_page_managed_pending_does_not_invent_empty_backlog_counts(self):
         self.host.store_source.metadata.return_value = {"pending_replies": {

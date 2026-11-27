@@ -29,20 +29,24 @@ class WatchdogSweepTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_writes_rows_only_for_stores_with_pending_work(self):
+    def test_writes_cross_platform_counts_without_private_data(self):
         self.fleet.write_text(fleet_json([
-            douyin_store("shop-1", {"phase": "PARTIAL", "candidate_count": 1, "queued_total": 0,
-                "system_tail_unverified": 0, "watchdog": [{"c": "conv123", "r": "1", "t": "1000", "h": "什么时候发货"}]}),
-            douyin_store("shop-6", {"phase": "READY", "candidate_count": 0, "queued_total": 0,
-                "system_tail_unverified": 0, "watchdog": []}),
-            {"alias": "shop-2", "platform": "pinduoduo", "runtime": {"pending_replies": {"candidate_count": 5}}},
+            douyin_store("shop-1", {"phase": "PARTIAL", "candidate_count": 1,
+                "watchdog_sample_count": 1, "watchdog": [{"c": "private-id", "h": "private-text"}]}),
+            douyin_store("shop-6", {"phase": "READY", "candidate_count": 0, "queued_total": 600}),
+            {"alias": "shop-2", "platform": "pinduoduo", "obligations": {"open": 0,
+                "in_flight": 0, "needs_human": 1}, "runtime": {"queued": 2,
+                "pending_replies": {"phase": "SOURCE_MANAGED", "coverage": "PANEL_FIRST_PAGE", "candidate_count": 5}}},
+            {"alias": "shop-3", "platform": "kuaishou", "runtime": {"pending_replies": {"phase": "UNSUPPORTED"}}},
         ]), encoding="utf-8")
-        written = sweep_once(self.fleet, self.out, now=1794400000.0)
-        self.assertEqual(written, 1)  # 只有 shop-1 有关注点；pdd 不入巡查
-        row = json.loads(self.out.read_text(encoding="utf-8").splitlines()[0])
-        self.assertEqual(row["alias"], "shop-1")
-        self.assertEqual(row["candidates"], 1)
-        self.assertEqual(row["watchdog"][0]["h"], "什么时候发货")
+        self.assertEqual(sweep_once(self.fleet, self.out, now=1794400000.0), 3)
+        text = self.out.read_text(encoding="utf-8")
+        rows = [json.loads(line) for line in text.splitlines()]
+        self.assertEqual([row["alias"] for row in rows], ["shop-1", "shop-2", "shop-3"])
+        self.assertEqual(rows[0]["watchdog_sample_count"], 1)
+        self.assertEqual((rows[1]["queued"], rows[1]["candidates"], rows[1]["obligations"]["needs_human"]), (2, 5, 1))
+        self.assertIsNone(rows[2]["candidates"])
+        self.assertNotIn("private-", text)
 
     def test_silent_when_nothing_pending(self):
         self.fleet.write_text(fleet_json([

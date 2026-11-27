@@ -80,19 +80,24 @@ class ObligationLedgerTests(unittest.TestCase):
         self.assertEqual(record.attempts, 0)
         self.assertEqual(self.ledger.counts(), {"open": 1})
 
-    def test_new_signal_reopens_completed_obligation(self):
+    def test_only_new_message_reopens_completed_obligation(self):
         key = self.key()
         self.assertTrue(self.ledger.complete(key, evidence="platform_confirmed", now=NOW))
-        self.ledger.upsert_signal(signal(observed_at=NOW + 60), now=NOW + 60)
+        self.ledger.upsert_signal(signal(observed_at=NOW + 30))
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_COMPLETED)
+        self.ledger.upsert_signal(signal(message_key="msg-2", observed_at=NOW + 60))
+        self.ledger.upsert_signal(signal(observed_at=NOW + 40))
         record = self.ledger.get(key)
-        self.assertEqual(record.status, OBLIGATION_STATUS_OPEN)
+        self.assertEqual((record.status, record.message_key), (OBLIGATION_STATUS_OPEN, "msg-2"))
         self.assertEqual(record.last_signal_at, NOW + 60)
         self.assertIsNone(record.retry_after)
 
-    def test_new_signal_reopens_needs_human_and_retired(self):
+    def test_duplicate_signal_preserves_human_and_new_message_reopens(self):
         key = self.key()
         self.assertTrue(self.ledger.needs_human(key, reason="all_methods_failed", now=NOW))
         self.ledger.upsert_signal(signal(observed_at=NOW + 60), now=NOW + 60)
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_NEEDS_HUMAN)
+        self.ledger.upsert_signal(signal(message_key="msg-2", observed_at=NOW + 70), now=NOW + 70)
         self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
 
         key2 = self.key(conversation_key="conv-retired")
@@ -113,6 +118,32 @@ class ObligationLedgerTests(unittest.TestCase):
 
     # ------------------------------------------------------------------
     # 尝试与退避
+
+    def test_repeated_signal_does_not_clear_backoff(self):
+        key = self.key()
+        self.ledger.mark_attempt(key, result="failed", now=NOW)
+        retry_after = self.ledger.get(key).retry_after
+        self.ledger.upsert_signal(signal(observed_at=NOW + 1), now=NOW + 1)
+        reopened = ReplyObligationLedger(self.ledger.path)
+        self.assertEqual(reopened.get(key).retry_after, retry_after)
+        self.assertEqual(reopened.due(now=NOW + 1), [])
+
+    def test_in_flight_signal_preserves_original_message_until_reconciled(self):
+        key = self.key()
+        self.ledger.mark_attempt(key, result="sent_unverified", now=NOW)
+        self.ledger.upsert_signal(signal(message_key="msg-2", observed_at=NOW + 1), now=NOW + 1)
+        record = ReplyObligationLedger(self.ledger.path).get(key)
+        self.assertEqual(record.status, OBLIGATION_STATUS_IN_FLIGHT)
+        self.assertEqual(record.message_key, "msg-1")
+        self.assertEqual(self.ledger.due(now=NOW + 2), [])
+
+    def test_new_message_clears_old_backoff(self):
+        key = self.key()
+        self.ledger.mark_attempt(key, result="failed", now=NOW)
+        self.ledger.upsert_signal(signal(message_key="msg-2", observed_at=NOW + 1), now=NOW + 1)
+        record = self.ledger.get(key)
+        self.assertEqual(record.status, OBLIGATION_STATUS_OPEN)
+        self.assertIsNone(record.retry_after)
 
     def test_mark_attempt_sent_moves_to_in_flight(self):
         key = self.key()
@@ -168,9 +199,9 @@ class ObligationLedgerTests(unittest.TestCase):
         self.assertIsNone(record.retry_after)
         # 升级后不再进入 due()（人工介入弹窗经 needs_human 摘要消费）
         self.assertEqual(self.ledger.due(now=at + 9999), [])
-        # 平台仍显示待回复（新官方信号）→ 按既有语义重新拉起继续尝试
+        # 同一条消息的重复提示不能立即清除人工状态
         self.ledger.upsert_signal(signal(observed_at=at + 60), now=at + 60)
-        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_NEEDS_HUMAN)
 
     def test_skipped_failures_do_not_escalate_and_break_streak(self):
         from core.reception_reply_obligation import _NEEDS_HUMAN_AFTER_FAILURES
@@ -184,19 +215,22 @@ class ObligationLedgerTests(unittest.TestCase):
         # skipped 是环境性跳过（暂停/队列过期），打断连败序列，永不升级
         self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
 
-    def test_successful_send_breaks_failure_streak(self):
-        from core.reception_reply_obligation import _NEEDS_HUMAN_AFTER_FAILURES
-
+    def test_failed_callback_cannot_reopen_unverified_dispatch(self):
         key = self.key()
-        at = NOW
-        for index in range(_NEEDS_HUMAN_AFTER_FAILURES - 1):
-            at += 30.0
-            self.ledger.mark_attempt(key, result="failed", now=at)
-        at += 30.0
-        self.ledger.mark_attempt(key, result="sent", now=at)  # in_flight
-        at += 30.0
-        self.ledger.mark_attempt(key, result="failed", now=at)  # 未送达又失败
-        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+        dispatch_key = "a" * 64
+        self.assertTrue(self.ledger.mark_attempt(key, result="sent_unverified", now=NOW,
+                                                message_key="msg-1", dispatch_key=dispatch_key))
+        self.assertFalse(self.ledger.mark_attempt(key, result="failed", now=NOW + 1))
+        self.assertEqual(self.ledger.due(now=NOW + 1000, open_only=True), [])
+        self.assertFalse(self.ledger.retire(key, reason="not_evidence", now=NOW + 1000))
+        self.assertTrue(self.ledger.needs_human(key, reason="delivery_unverified", now=NOW + 1000))
+        self.ledger.upsert_signal(signal(message_key="msg-2", observed_at=NOW + 1001))
+        row, = self.ledger.pending_confirmations(OBLIGATION_STATUS_NEEDS_HUMAN)
+        self.assertEqual((row.message_key, row.dispatch_key), ("msg-1", dispatch_key))
+        self.assertFalse(self.ledger.complete(key, evidence="answer_present", now=NOW + 1002,
+                                             message_key="msg-2", dispatch_key=dispatch_key))
+        self.assertTrue(self.ledger.resolve_confirmation(row, evidence="answer_present", now=NOW + 1002))
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_COMPLETED)
 
     def test_mark_attempt_rejects_unknown_result_and_closed_status(self):
         key = self.key()

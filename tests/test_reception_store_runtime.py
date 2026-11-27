@@ -340,7 +340,7 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         self.assertEqual(meta["delivery_contract"], PDD_NATIVE_DELIVERY_CONTRACT)
         self.assertEqual(meta["delivery_origin"], "pdd_native_delivery")
 
-    def test_pdd_pending_metadata_uses_owned_source_not_douyin_scanner_zeros(self):
+    def test_plat_metadata_does_not_confuse_shared_ingress_contract_with_pdd_pending(self):
         from ui.reception_store_runtime import SOURCE_CAPABILITY_PDD
         self.source.capabilities = copy.deepcopy(SOURCE_CAPABILITY_PDD)
         self.source.on_start = self.emit_pdd_cut
@@ -349,11 +349,11 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         scanner.metadata.return_value = {"phase": "WAIT", "candidate_count": 0, "read_count": 0}
         self.runtime.pending_scanner = scanner
         pending = self.runtime.metadata(self.sid)["pending_replies"]
-        self.assertEqual(pending, {"phase": "SOURCE_MANAGED", "can_send": False})
+        self.assertEqual(pending, {"phase": "UNSUPPORTED", "can_send": False})
         scanner.metadata.assert_not_called()
         self.runtime.enable(self.sid, False)
         pending = self.runtime.metadata(self.sid)["pending_replies"]
-        self.assertEqual(pending["phase"], "OFF")
+        self.assertEqual(pending["phase"], "UNSUPPORTED")
         self.assertNotIn("candidate_count", pending)
 
     def _pdd_proof(self):
@@ -400,39 +400,14 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         self.assertEqual(meta["delivery_contract"], PDD_NATIVE_DELIVERY_CONTRACT)
         self.assertTrue(meta["enabled"])
 
-    def test_manual_intervention_focus_synthesizes_official_candidate(self):
-        """2026-11-26 用户权威标准：人工介入弹窗「点击直达会话」——锚点
-        （watchdog 行 m 字段）就绪时合成官方面板候选事件走既有 dispatch
-        链（聚焦切换→AI 理解回复或兜底回复→发送；失败享 3 次判死 5 分钟
-        退避；QUEUED/UNVERIFIED/COMPLETED 去重防重发不变）；锚点缺失或
-        店铺不可用拒绝。用户要求：所有会话先回复，人工只接手软件搞不
-        定的会话，点击即直达。"""
-        from core.reception_store_dispatch import PDD_NATIVE_DELIVERY_CONTRACT
-        from ui.reception_store_runtime import SOURCE_CAPABILITY_PDD
-        self.source.capabilities = copy.deepcopy(SOURCE_CAPABILITY_PDD)
-        self.source.on_start = self.emit_pdd_cut
+    def test_manual_intervention_never_synthesizes_official_delivery(self):
         self.assertTrue(self.runtime.enable(self.sid, True)["ready"])
-        token = self.source.started[-1][1]
-        self.source.emit_event(self.sid, token, **self._pdd_proof())
-        self.runtime.tick()
-        self.assertEqual(self.scheduler.metadata(self.scope)["status"], "READY")
-
-        # 点击直达：合成候选重新准入（QUEUED），dispatch 会聚焦该会话并
-        # 生成回复；重复点击同锚点被既有去重拦截（防重发）。
-        self.assertEqual(self.runtime.manual_intervention_focus(
-            self.sid, "9268985832", "1795668566533"), "QUEUED")
-        again = self.runtime.manual_intervention_focus(
-            self.sid, "9268985832", "1795668566533")
-        self.assertIn(again, {"QUEUED", "DUPLICATE"})
-        # 锚点缺失拒绝（无 m 字段的旧行回退开接待页）。
-        self.assertEqual(self.runtime.manual_intervention_focus(
-            self.sid, "9268985832", ""), "ANCHOR_UNAVAILABLE")
-        self.assertEqual(self.runtime.manual_intervention_focus(
-            self.sid, "", "1795668566533"), "ANCHOR_UNAVAILABLE")
-        # 店铺禁用（人工切走/托管暂停）拒绝。
+        self.assertEqual(self.runtime.manual_intervention_focus(self.sid, "conv", "message"),
+                         "MANUAL_REVIEW_REQUIRED")
+        self.assertEqual(self.scheduler.metadata(self.scope)["queued"], 0)
+        self.assertEqual(self.runtime.manual_intervention_focus(self.sid, "conv", ""), "ANCHOR_UNAVAILABLE")
         self.runtime.enable(self.sid, False)
-        self.assertEqual(self.runtime.manual_intervention_focus(
-            self.sid, "9268985832", "1795668566533"), "STORE_UNAVAILABLE")
+        self.assertEqual(self.runtime.manual_intervention_focus(self.sid, "conv", "message"), "STORE_UNAVAILABLE")
 
     def test_v3_sdk_event_uses_cut_and_original_controller_without_inventing_legacy_flags(self):
         self.source.capabilities = copy.deepcopy(SOURCE_CAPABILITY_V3)

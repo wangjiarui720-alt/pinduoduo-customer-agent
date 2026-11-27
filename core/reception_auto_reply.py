@@ -356,7 +356,9 @@ class _Ledger:
             return False
         with self.lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            if self._has_single_retry_marker(connection, key):
+            if (self._has_single_retry_marker(connection, key)
+                    or connection.execute("SELECT 1 FROM reception_settlement_audit_v1 WHERE message_key=?",
+                                          (key,)).fetchone()):
                 return False
             if self._has_owner(connection, key):
                 # 2026-11-19 孤儿 owner 泄漏修复：owner fence 只为防「被置换的
@@ -408,34 +410,10 @@ class _Ledger:
                                    and time.time() - row[1] <= _PENDING_CANCELLED_MAX_AGE_SECONDS)
                 if cancelled_target or fresh_cancelled:
                     allowed.add('CANCELLED')
-                # 2026-11-25 提醒驱动回访重发（用户权威标准）：平台待回复提醒
-                # 消失才算完成——发送成功（SENT）不终结闭环。成功发送登记回访
-                # 预算（reception_reminder_recheck_v1）后，若 pending ticket 的
-                # 三重实时证据仍在（官方待回复授权+新鲜聚焦+扫描器「最后业务
-                # 消息是买家」= 我们的回复不在页面会话中，即回复未生效），允许
-                # 有界复活重新理解生成（非机械重发）；attempts 上限防平台异常
-                # 刷屏，耗尽后由 watchdog 观察路径接管。非 pending 路径与无
-                # 预算行保持 SENT 永久封闭。
-                reminder_recheck = False
-                if pending and row[0] == 'SENT':
-                    recheck = connection.execute("SELECT attempts FROM reception_reminder_recheck_v1 WHERE message_key=?", (key,)).fetchone()
-                    if (recheck is not None and isinstance(recheck[0], int)
-                            and 0 <= recheck[0] < _REMINDER_RECHECK_MAX):
-                        reminder_recheck = True
-                if reminder_recheck:
-                    allowed.add('SENT')
                 if row[0] not in allowed:
                     return False
-                if row[0] != 'BASELINE' and not fresh_cancelled and not reminder_recheck \
-                        and retry is None and not has_origin:
+                if row[0] != 'BASELINE' and not fresh_cancelled and retry is None and not has_origin:
                     return False
-                if reminder_recheck:
-                    # 预算原子递增（WHERE attempts<max 防并发绕过上限）；若
-                    # 随后消息状态更新失败，白耗一次预算但不会打开重发漏洞。
-                    bumped = connection.execute("UPDATE reception_reminder_recheck_v1 SET attempts=attempts+1, updated_at=? WHERE message_key=? AND attempts<?",
-                                                (time.time(), key, _REMINDER_RECHECK_MAX))
-                    if bumped.rowcount != 1:
-                        return False
                 changed = connection.execute("UPDATE reception_messages SET status='GENERATING', updated_at=? WHERE message_key=? AND status=?", (time.time(), key, row[0]))
                 if changed.rowcount != 1:
                     return False
@@ -846,23 +824,24 @@ class _Ledger:
             """)
 
     def settle_stale_unverified(self, ttl_seconds):
-        """Settle SENT_UNVERIFIED rows older than ttl as CANCELLED, lifting guards.
+        """Lift expired store guards without declaring the original send absent.
 
-        A settlement lost to a hard process kill left a durable guard row that
-        blocked the store's auto-reception forever, with the operator seeing
-        only a status string. After the TTL the ambiguity no longer warrants
-        blocking: the original send, if any, has long been visible to the
-        operator on the platform side, and a fresh reply cannot duplicate it.
-        Returns the number of settled messages.
+        PDD reservations with retained receipt context stay eligible for verified
+        history recovery. Other expired messages remain blocked by the audit key.
         """
         if type(ttl_seconds) not in (int, float) or not ttl_seconds > 0:
             return 0
         cutoff = time.time() - ttl_seconds
         with self.lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            has_receipts = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table'"
+                                              " AND name='reception_receipts_v1'").fetchone()
+            receipt_guard = (" AND NOT EXISTS (SELECT 1 FROM reception_receipts_v1 r"
+                             " WHERE r.message_key=m.message_key AND r.state IN ('RESERVED','SUBMITTED'))"
+                             if has_receipts else "")
             rows = connection.execute(
-                "SELECT message_key FROM reception_messages "
-                "WHERE status='SENT_UNVERIFIED' AND updated_at<?", (cutoff,)).fetchall()
+                "SELECT m.message_key FROM reception_messages m "
+                "WHERE m.status='SENT_UNVERIFIED' AND m.updated_at<?" + receipt_guard, (cutoff,)).fetchall()
             if not rows:
                 return 0
             keys = [row[0] for row in rows]
@@ -886,6 +865,24 @@ class _Ledger:
         with self.lock, self._connect() as connection:
             row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
             return row[0] if row else None
+
+    def dispatch_evidence(self, key):
+        """Only explicit settlement for this durable message key is evidence."""
+        with self.lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT m.status, o.origin FROM reception_messages m"
+                " LEFT JOIN reception_unsent_origin_v1 o ON o.message_key=m.message_key AND o.status=m.status"
+                " WHERE m.message_key=?", (key,),
+            ).fetchone()
+        if row is None:
+            return None
+        if row[0] == "SENT":
+            return "platform_confirmed"
+        if row[0] == "ANSWER_PRESENT":
+            return "answer_present"
+        if row == ("CANCELLED", "OWNED_NOT_SENT"):
+            return "verified_not_sent"
+        return None
 
     def unsent_origin(self, key):
         """只读诊断：未发出证明（reception_unsent_origin_v1 的 origin）。"""

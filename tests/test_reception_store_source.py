@@ -185,6 +185,27 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.source.bind_controller(self.controller)
 
+    def test_preflight_wait_revokes_old_readiness_and_requires_new_proof(self):
+        from ui.reception_status_reporter import _fixed_state
+
+        self.preflight()
+        self.now += 5
+        self.source.tick()
+        self.respond("preflight", status="BLOCKED", source_verified=False,
+                     diagnostics=["INGRESS_CACHE_NOT_READY"])
+        state = _fixed_state(self.source.metadata(self.sid))
+        self.assertEqual((state["phase"], state["reason"], state["ready"]),
+                         ("CHECKING", "INGRESS_CACHE_NOT_READY", False))
+        self.assertIsNone(self.source.capability(self.sid))
+        self.assertFalse(self.source.start(self.sid, self.token))
+        self.source.tick()
+        self.assertEqual(len(self.page.calls), 2)
+        self.now += 5
+        self.source.tick()
+        self.respond("preflight")
+        self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_V3)
+        self.assertEqual(self.baselines + self.events + self.statuses, [])
+
     def test_release_waits_for_unsubscribe_and_does_not_recreate_profile(self):
         self.start()
         self.assertFalse(self.source.release_session(self.sid))
@@ -932,6 +953,28 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         self.assertTrue(event.loaded_id_exclusion_verified)
         self.assertEqual(event_delivery_contract(event), PDD_NATIVE_DELIVERY_CONTRACT)
         self.assertEqual(scheduler.metadata(scope)["queued"], 1)
+
+    def test_pdd_poll_accepts_reader_backlog_without_relaxing_event_validation(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.source.tick()
+        self.respond("poll", pending_count=48, last_sequence=74,
+                     events=[self.event_row(sequence=11)])
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.source.metadata(self.sid)["phase"], "ACTIVE")
+        self.source.tick()
+        self.respond("poll", pending_count=257, last_sequence=75,
+                     events=[self.event_row(message="too-many", sequence=75)])
+        self.assertEqual(len(self.events), 1)
+        self.respond("stop")
+        state = self.source.metadata(self.sid)
+        self.assertTrue(state["receive_result_unverified"])
+        self.assertEqual(state["last_source_failure"], {"action": "poll",
+            "check": "native_source_result_unverified", "diagnostics": []})
 
     def test_pdd_official_panel_candidate_carries_official_kind(self):
         """2026-11-26 全平台统一：PDD 官方 unreply 面板候选（official_pending
