@@ -30,7 +30,29 @@ if(mode==='tooManyRows')raw.result.messages=Array.from({length:12},()=>({}));
 if(mode==='badJSON')response.text=async()=>'{invalid';
 if(mode==='largeBody')response.text=async()=>'x'.repeat(262145);
 if(mode==='HTTP')response.status=500;
+let pages=null;
+if(mode==='paged'){
+ pages=[
+  {success:true,result:{response:'list',result:'ok',request_id:cfg.requestId,
+   messages:Array.from({length:11},(_,i)=>({msg_id:String(100-i),ts:1000-i}))}},
+  {success:true,result:{response:'list',result:'ok',request_id:cfg.requestId+1,
+   messages:[{msg_id:'89',ts:89},{msg_id:'88',ts:88}]}},
+ ];
+}
+if(mode==='pagedOverlap'){
+ pages=[
+  {success:true,result:{response:'list',result:'ok',request_id:cfg.requestId,
+   messages:Array.from({length:11},(_,i)=>({msg_id:String(100-i),ts:1000-i}))}},
+  {success:true,result:{response:'list',result:'ok',request_id:cfg.requestId+1,
+   messages:Array.from({length:11},(_,i)=>({msg_id:String(89-i),ts:890-i}))}},
+  {success:true,result:{response:'list',result:'ok',request_id:cfg.requestId+2,
+   messages:Array.from({length:11},(_,i)=>({msg_id:String(89-i),ts:890-i}))}},
+ ];
+}
 global.fetch=(url,options)=>{fetches++;calls.push({url,...options,signal:undefined,body:JSON.parse(options.body)});
+ if(pages){const page=pages[fetches-1];
+  if(!page)page={success:true,result:{response:'list',result:'ok',request_id:cfg.requestId,messages:[]}};
+  return Promise.resolve({status:200,text:async()=>JSON.stringify(page)});}
  if(mode==='rejectFetch')return Promise.reject(Error('fixture'));
  if(['deferredAccount','deferredEpoch','deferredSlot','abort','clockDuring'].includes(mode))
   return new Promise(resolve=>{fetchResolve=resolve;});
@@ -136,6 +158,25 @@ class PddReceiptReconcileTests(unittest.TestCase):
                 self.assertIsNone(data["second"]["raw"])
                 self.assertNotEqual(data["third"]["status"], "READY")
                 self.assertEqual(data["fetches"], 1)
+
+    def test_pages_backward_until_the_conversation_is_exhausted_and_merges_rows(self):
+        data = self.run_script("paged")
+        self.assertEqual([data[key]["status"] for key in ("first", "second", "third")], ["PENDING", "READY", "READY"])
+        self.assertEqual(data["fetches"], 2)
+        merged = data["second"]["raw"]["result"]["messages"]
+        self.assertEqual([row["msg_id"] for row in merged], [str(100 - i) for i in range(11)] + ["89", "88"])
+        second = data["calls"][1]
+        self.assertEqual(second["body"]["data"]["list"]["start_msg_id"], "90")
+        self.assertEqual(second["body"]["data"]["request_id"], 1800000000001)
+        self.assertEqual(second["body"]["data"]["list"]["with"], {"role": "user", "id": "buyer-a"})
+
+    def test_overlapping_pages_stop_on_fresh_row_exhaustion(self):
+        data = self.run_script("pagedOverlap")
+        self.assertEqual(data["second"]["status"], "READY")
+        self.assertEqual(data["fetches"], 3)
+        merged = data["second"]["raw"]["result"]["messages"]
+        self.assertEqual(len(merged), 22)
+        self.assertEqual(data["calls"][2]["body"]["data"]["list"]["start_msg_id"], "79")
 
 
 class ReceiptQtBridgeTests(unittest.TestCase):

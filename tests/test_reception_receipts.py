@@ -205,6 +205,29 @@ class ReceiptStoreTests(unittest.TestCase):
                 self.assertEqual(result.status, "REJECTED")
                 self.assertEqual(self.status(record.context), "SENT_UNVERIFIED")
 
+    def test_merged_backward_pages_confirm_when_the_source_scrolled_out_of_one_page(self):
+        record = self.save(source="scroll-out")
+        rows = [{"msg_id": f"newer-{i}", "type": 0, "content": f"chatter-{i}", "ts": 2000 - i,
+                 "from": {"role": "user", "uid": record.context.customer_id},
+                 "to": {"role": "mall_cs", "mall_id": record.context.shop_id}} for i in range(30)]
+        rows += self.rows(record.context, "out-scroll-out")
+        ticket = self.store.begin_history_read(record.receipt_id, live_identity=self.live)
+        result = self.store.confirm_history(ticket, self.envelope(ticket, record.context, rows), live_identity=self.live)
+        self.assertEqual(result.status, "CONFIRMED")
+        self.assertEqual(self.status(record.context), "ANSWER_PRESENT")
+
+    def test_merged_window_is_bounded_and_giant_envelopes_are_rejected(self):
+        record = self.save(source="over-window")
+        rows = [{"msg_id": f"filler-{i}", "type": 0, "content": f"c-{i}", "ts": 2000 - i,
+                 "from": {"role": "user", "uid": record.context.customer_id},
+                 "to": {"role": "mall_cs", "mall_id": record.context.shop_id}} for i in range(65)]
+        rows += self.rows(record.context, "out-over-window")
+        self.assertEqual(len(rows), 67)
+        ticket = self.store.begin_history_read(record.receipt_id, live_identity=self.live)
+        result = self.store.confirm_history(ticket, self.envelope(ticket, record.context, rows), live_identity=self.live)
+        self.assertEqual(result.status, "REJECTED")
+        self.assertEqual(self.status(record.context), "SENT_UNVERIFIED")
+
     def test_unknown_duplicate_or_preexisting_outbound_ids_remain_unverified(self):
         record = self.save()
         for mode in ("missing", "duplicate", "ambiguous", "baseline", "source_missing", "source_duplicate"):

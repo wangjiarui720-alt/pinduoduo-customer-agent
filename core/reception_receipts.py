@@ -425,7 +425,9 @@ def _history_proof(context, raw, request_id):
                    for value in (raw, data) for key in ("error_code", "errorCode"))):
         return reject("RECEIPT_HISTORY_ENVELOPE_INVALID")
     rows = data.get("messages")
-    if type(rows) is not list or len(rows) > 11 or any(type(row) is not dict for row in rows):
+    # The reconcile reader merges at most six pages of eleven rows while
+    # hunting for a source message that scrolled out of the newest page.
+    if type(rows) is not list or len(rows) > 66 or any(type(row) is not dict for row in rows):
         return reject("RECEIPT_HISTORY_ROWS_INVALID")
     sources = [row for row in rows if _id(row.get("msg_id")) == context.source_message_id]
     if len(sources) != 1:

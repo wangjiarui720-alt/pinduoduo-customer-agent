@@ -49,20 +49,48 @@
   const current=()=>slots.get(cfg.readToken)===item&&Object.getOwnPropertyDescriptor(window,SLOT)?.value===slots&&
    Date.now()>=item.started&&Date.now()<item.expires&&!abort.signal.aborted&&matches(item)&&item.status==='PENDING'&&account();
   const timer=setTimeout(()=>abort.abort(),cfg.timeoutMs);
-  fetch('/plateau/chat/list',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',signal:abort.signal,
-   headers:{'Content-Type':'application/json'},body:JSON.stringify({client:'WEB',data:{cmd:'list',request_id:cfg.requestId,
-    list:{with:{role:'user',id:cfg.customerId},start_msg_id:null,start_index:0,size:11},notUpdateUnreplyTs:true}})})
-  .then(async response=>{
-   if(response.status!==200||!current()){item.status='REJECTED';return;}
-   // Bounded response body; the Python parser independently checks every row.
-   const body=await response.text();if(body.length>262144||!current()){item.status='REJECTED';return;}
-   const raw=JSON.parse(body),data=own(raw,'result'),rows=own(data,'messages');
-   if(own(raw,'success')!==true||own(data,'response')!=='list'||own(data,'result')!=='ok'||
-    String(own(data,'request_id'))!==String(cfg.requestId)||!Array.isArray(rows)||rows.length>11||
-    [raw,data].some(value=>own(value,'error_code')!==undefined&&own(value,'error_code')!==0)||!current()){
-    item.status='REJECTED';return;}
-   item.raw=raw;item.status='READY';
-  }).catch(()=>{item.status='REJECTED';}).finally(()=>{clearTimeout(timer);item.abort=null;});
+  const fetchPage=(startMsgId,pageRequest)=>fetch('/plateau/chat/list',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',signal:abort.signal,
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({client:'WEB',data:{cmd:'list',request_id:pageRequest,
+    list:{with:{role:'user',id:cfg.customerId},start_msg_id:startMsgId,start_index:0,size:11},notUpdateUnreplyTs:true}})});
+  // 源买家消息可能已滚出最近一页（会话继续增长时 11 条窗口装不下），沿
+  // start_msg_id 锚点向后翻页（时间预算内最多 6 页），把各页合并成一个
+  // 与官方响应同形的 messages 列表后再 READY，证明逻辑不变。
+  const deadline=cfg.startedAtMs+cfg.timeoutMs-250;
+  (async()=>{
+   try{
+    let collected=[],seen=new Set(),anchor=null,first=null;
+    for(let page=0;page<6;page++){
+     if(Date.now()>=deadline||!current())break;
+     const pageRequest=cfg.requestId+page;
+     if(!Number.isSafeInteger(pageRequest)||pageRequest<=0)break;
+     const response=await fetchPage(anchor,pageRequest);
+     if(response.status!==200||!current()){item.status='REJECTED';return;}
+     // Bounded response body; the Python parser independently checks every row.
+     const body=await response.text();
+     if(body.length>262144||!current()){item.status='REJECTED';return;}
+     let raw;try{raw=JSON.parse(body);}catch(_){item.status='REJECTED';return;}
+     const data=own(raw,'result');
+     if(own(raw,'success')!==true||!object(data)||own(data,'response')!=='list'||own(data,'result')!=='ok'||
+      String(own(data,'request_id'))!==String(pageRequest)||
+      [raw,data].some(value=>own(value,'error_code')!==undefined&&own(value,'error_code')!==0)||!current()){
+      item.status='REJECTED';return;}
+     const rows=own(data,'messages');
+     if(!Array.isArray(rows)||rows.length>11||rows.some(row=>!object(row))){item.status='REJECTED';return;}
+     if(first===null)first=raw;
+     let fresh=0;
+     for(const row of rows){const mid=own(row,'msg_id');const key=mid===undefined||mid===null?null:String(mid);
+      if(key===null||seen.has(key))continue;seen.add(key);collected.push(row);fresh++;}
+     if(rows.length<11||fresh===0)break;
+     const anchorId=own(rows[rows.length-1],'msg_id');
+     if(anchorId===undefined||anchorId===null)break;
+     anchor=anchorId;
+    }
+    if(!current()||first===null){item.status='REJECTED';return;}
+    const out=JSON.parse(JSON.stringify(first));
+    out.result.messages=collected;
+    item.raw=out;item.status='READY';
+   }catch(_){item.status='REJECTED';}
+  })().finally(()=>{clearTimeout(timer);item.abort=null;});
   return result('PENDING',true);
  }catch(_){if(item)item.status='REJECTED';return result('REJECTED',false);}
 })
