@@ -137,7 +137,11 @@ def main(*, store_runtime_factory=None):
     logger = _get_logger("App")
     try:
         from core.version import APP_VERSION
-        logger.info("应用版本 {} 启动...", APP_VERSION)
+        logger.info("应用版本 {} 启动... SESSIONNAME={!r} VUTIDE_WEBENGINE_GPU={!r} QTWEBENGINE_CHROMIUM_FLAGS={!r}",
+                    APP_VERSION,
+                    os.environ.get("SESSIONNAME", ""),
+                    os.environ.get("VUTIDE_WEBENGINE_GPU", ""),
+                    os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", ""))
     except Exception:
         logger.info("应用程序启动...")
 
