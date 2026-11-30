@@ -1650,6 +1650,12 @@ class OwnedNativeStoreSource:
         if self.clock() >= request.deadline:
             self._failed_request(sid, request)
             return
+        # 页面 reader 成功回包=页面健康：清零接收未验证退避计数，避免页面波中
+        # TTL 3→30 分钟单调增长（计数只在失败打标时递增，成功回包即证明健康）。
+        try:
+            _PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS.pop(sid, None)
+        except Exception:
+            pass
         try:
             self._drop_request(sid, request)
         except Exception:
