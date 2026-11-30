@@ -98,6 +98,49 @@ class ReceiptRecoveryDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.recovery.diagnostic_snapshot()["state"], "NO_UNRESOLVED")
         self.assertEqual(self.recovery.diagnostic_snapshot()["last_result"], "CONFIRMED")
 
+    def test_browser_rejection_preserves_unresolved_receipt_and_reports_fixed_code(self):
+        self.recovery.tick()
+        self.fixture.page.respond(self.fixture.identity())
+        self.fixture.page.respond({"status": "REJECTED", "reason": "RECEIPT_HISTORY_TIMEOUT"})
+        state = self.recovery.diagnostic_snapshot()
+        self.assertEqual((state["last_result"], state["last_reason"]), ("UNVERIFIED", "RECEIPT_HISTORY_TIMEOUT"))
+        self.assertEqual(len(self.recovery.store.list_unresolved()), 1)
+
+    def test_completed_read_reports_evidence_gap_without_exporting_response(self):
+        ticket = self.fixture.begin_history()
+        context = self.fixture.record.context
+        sent, source = self.fixture.db.rows(context)
+        sent["content"] = "PRIVATE-OUTBOUND"
+        self.fixture.page.respond(self.fixture.db.envelope(ticket, context, [sent, source]))
+        self.fixture.page.respond(self.fixture.identity())
+        controller = SimpleNamespace(_receipt_recovery_init="CREATED", _receipt_recovery=self.recovery)
+        result = _receipt_recovery_state(controller)
+        self.assertEqual((result["last_result"], result["last_reason"], result["last_detail"]),
+                         ("UNVERIFIED", "RECEIPT_OUTBOUND_MISSING_OR_AMBIGUOUS", "OUTBOUND_DIFFERENT_SHOP_TEXT"))
+        self.assertEqual(result["last_stage"], "final_identity")
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        self.assertEqual(self.fixture.db.status(context), "SENT_UNVERIFIED")
+        self.assertEqual(self.fixture.results, [])
+
+    def test_buyer_isolation_requires_a_delivery_only_block_and_idle_controller(self):
+        host = self.recovery.host
+        sid = host.registry.list_sessions()[0]["session_id"]
+        host.fleet = SimpleNamespace(store_metadata=Mock(return_value={"phase": "BLOCKED",
+            "reason": "STORE_DELIVERY_UNVERIFIED"}), _explicit_pause=set())
+        stopped = dict(enabled=False, pending=False, in_flight=False, unverified_dispatch=False)
+        self.recovery.controller.shutdown_state = Mock(return_value=stopped)
+        self.assertTrue(self.recovery._can_isolate_idle_store(sid))
+        for flag in stopped:
+            with self.subTest(flag=flag):
+                stopped[flag] = True
+                self.assertFalse(self.recovery._can_isolate_idle_store(sid))
+                stopped[flag] = False
+        host.fleet._explicit_pause.add(sid)
+        self.assertFalse(self.recovery._can_isolate_idle_store(sid))
+        host.fleet._explicit_pause.clear()
+        host.fleet.store_metadata.return_value["reason"] = "STOP_UNVERIFIED"
+        self.assertFalse(self.recovery._can_isolate_idle_store(sid))
+
     def test_reporter_never_exports_arbitrary_diagnostic_values(self):
         raw = {"state": "PRIVATE-TOKEN", "last_result": "PRIVATE-MESSAGE", "timer_active": True,
             "disposed": False, "last_scan_batch_count": True, "customer": "PRIVATE-CUSTOMER"}

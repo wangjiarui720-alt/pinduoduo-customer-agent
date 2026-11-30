@@ -1,3 +1,8 @@
+import os
+from pathlib import Path
+import subprocess
+import sys
+from textwrap import dedent
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -54,6 +59,55 @@ class ShutdownSafetyTests(unittest.TestCase):
         self.assertTrue(target._closing)
         manager.stop_all.assert_called_once_with()
         event.accept.assert_called_once_with()
+
+    def test_application_close_finishes_qt_loop_with_an_auxiliary_window(self):
+        program = dedent("""
+            from types import SimpleNamespace
+            from unittest.mock import Mock, patch
+            from PyQt6.QtCore import QTimer
+            from PyQt6.QtWidgets import QApplication, QWidget
+            from ui.main_ui import MainWindow
+
+            class Root(QWidget):
+                closeEvent = MainWindow.closeEvent
+
+            app = QApplication([])
+            root = Root()
+            root.logger = Mock()
+            root._startup_timer = Mock()
+            root.native_reception_view = SimpleNamespace(workers=[],
+                _confirm_embedded_setup_close=lambda: True,
+                pause_native_auto=lambda: None, dispose=lambda: True)
+            auxiliary = QWidget()
+            app.main_window = root
+            root.show()
+            auxiliary.show()
+            with patch("ui.auto_reply.manager.auto_reply_manager") as manager:
+                manager.get_running_count.return_value = 0
+                QTimer.singleShot(0, root.close)
+                QTimer.singleShot(800, lambda: app.exit(23))
+                result = app.exec()
+                manager.stop_all.assert_called_once_with()
+            assert result == 0, (result, auxiliary.isVisible())
+            assert not root.isVisible()
+        """)
+        result = subprocess.run([sys.executable, "-X", "utf8", "-c", program],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+            timeout=45, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_incomplete_legacy_shutdown_does_not_request_application_quit(self):
+        target = SimpleNamespace(logger=Mock(), _startup_timer=Mock())
+        app = SimpleNamespace(main_window=target, quit=Mock())
+        event = Mock()
+        with (patch("ui.auto_reply.manager.auto_reply_manager") as manager,
+              patch("ui.main_ui.QApplication.instance", return_value=app),
+              patch("ui.main_ui.QTimer.singleShot") as defer):
+            manager.get_running_count.return_value = 1
+            MainWindow.closeEvent(target, event)
+        event.accept.assert_called_once_with()
+        defer.assert_not_called()
 
     def test_sync_start_during_close_confirmation_blocks_before_pausing_reception(self):
         knowledge = Mock()

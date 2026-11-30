@@ -1,9 +1,11 @@
 """Actual app/integrated entry functions with injected services; no Qt or DB."""
 import builtins
 import importlib.util
+import os
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -38,7 +40,7 @@ class BootstrapFakes:
         self.prepare = Mock(side_effect=lambda: self.order.append("prepare") or ("SYNTHETIC_NODE", self.config))
         self.configure = Mock(side_effect=lambda _config: self.order.append("services"))
         self.recover = Mock(side_effect=lambda: self.order.append("recover"))
-        logger = SimpleNamespace(info=Mock(), error=Mock(), warning=Mock())
+        self.logger = SimpleNamespace(info=Mock(), error=Mock(), warning=Mock())
         fakes = self
 
         class Application:
@@ -47,13 +49,16 @@ class BootstrapFakes:
                 fakes.order.append("qt-attribute")
             def __init__(self, _args):
                 fakes.order.append("qapp")
+                self.chromium_flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
                 fakes.apps.append(self)
+                self.aboutToQuit = SimpleNamespace(connect=Mock())
             def setApplicationName(self, _name):
                 pass
             def setStyleSheet(self, _source):
                 pass
             def exec(self):
                 fakes.order.append("exec")
+                self.aboutToQuit.connect.call_args.args[0]()
                 return 0
 
         def window(**kwargs):
@@ -78,7 +83,7 @@ class BootstrapFakes:
             "database": module("database", __path__=[], db_manager=object()),
             "database.inbox_service": module("database.inbox_service",
                 message_inbox_service=SimpleNamespace(recover_stale_processing=self.recover)),
-            "utils.logger_loguru": module("utils.logger_loguru", get_logger=Mock(return_value=logger)),
+            "utils.logger_loguru": module("utils.logger_loguru", get_logger=Mock(return_value=self.logger)),
             "core.di_container": module("core.di_container", configure_standard_services=self.configure),
             "core.application_instance": module("core.application_instance", ensure_single_instance=self.instance),
             "ui.main_ui": module("ui.main_ui", MainWindow=window),
@@ -128,6 +133,8 @@ class IntegratedEntrypointTests(unittest.TestCase):
         self.assertLess(fakes.order.index("prepare"), fakes.order.index("qapp"))
         self.assertEqual(len(fakes.apps), 1)
         self.assertEqual(len(fakes.windows), 1)
+        self.assertIs(fakes.apps[0].main_window, fakes.windows[0])
+        fakes.logger.info.assert_any_call("shutdown_qt_about_to_quit")
         self.assertIs(fakes.windows[0].bundle, fakes.bundle)
         fakes.create.assert_called_once_with(fakes.host, fakes.config,
             node_executable="SYNTHETIC_NODE", preload_transport=False)
@@ -135,6 +142,24 @@ class IntegratedEntrypointTests(unittest.TestCase):
         fakes.configure.assert_called_once()
         fakes.recover.assert_called_once_with()
         fakes.assert_not_armed(self)
+
+    @unittest.skipUnless(os.name == "nt", "Windows workbench startup flags")
+    def test_integrated_startup_preserves_loopback_and_appends_background_flags(self):
+        fakes = BootstrapFakes()
+        library = load_app_library()
+        environment_key = "QTWEBENGINE_CHROMIUM_FLAGS"
+        protected = "--remote-allow-origins=http://127.0.0.1:32123 --disable-logging"
+        original = protected + " --disable-renderer-backgrounding"
+        with patch.dict(os.environ, {environment_key: original}), patch.dict(sys.modules, fakes.modules), \
+                patch.object(integrated, "prepare_runtime", fakes.prepare), patch.object(integrated.os, "chdir"):
+            with self.assertRaises(SystemExit) as stopped:
+                library.main()
+        self.assertEqual(stopped.exception.code, 0)
+        applied = fakes.apps[0].chromium_flags
+        self.assertTrue(applied.startswith(original))
+        for flag in ("--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
+                     "--disable-renderer-backgrounding"):
+            self.assertEqual(applied.split().count(flag), 1)
 
     def test_executed_app_main_passes_its_own_function_without_recursive_app_import(self):
         fakes = BootstrapFakes()
@@ -221,6 +246,87 @@ class IntegratedEntrypointTests(unittest.TestCase):
         chdir.assert_called_once_with(Path(executable).resolve().parent)
         fakes.instance.assert_called_once_with()
         self.assertTrue(callable(application.call_args.kwargs["store_runtime_factory"]))
+
+    def test_frozen_runtime_prepares_bundled_node_when_path_has_no_node(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            driver = root / "playwright" / "driver" / ("node.exe" if os.name == "nt" else "node")
+            driver.parent.mkdir(parents=True)
+            driver.touch()
+            with patch.object(sys, "frozen", True, create=True), patch.object(integrated, "PROJECT_ROOT", root), \
+                    patch.object(integrated.shutil, "which", return_value=None), \
+                    patch("scripts.run_native_reception.configure_environment"), \
+                    patch("core.reception_binary_resources.prepare_binary_worker_command") as prepare, \
+                    patch("core.reception_debugging.configure_owned_debugging", return_value="synthetic"):
+                self.assertEqual(integrated.prepare_runtime(), (str(driver.resolve()), "synthetic"))
+            prepare.assert_called_once_with(str(driver.resolve()))
+
+    def test_release_files_do_not_copy_local_config(self):
+        from scripts.build_exe import create_distribution_files
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            output = root / "package"
+            output.mkdir()
+            (root / "config.json").write_text('{"api_key":"synthetic-private-config"}', encoding="utf-8")
+            cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                create_distribution_files(output)
+                self.assertFalse((output / "config.json").exists())
+            finally:
+                os.chdir(cwd)
+
+    def test_builder_uses_project_python_instead_of_relocated_console_launcher(self):
+        from scripts import build_exe
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "scripts").mkdir()
+            (root / "scripts" / "agent_customer.spec").touch()
+            launcher = root / ".venv" / "Scripts"
+            launcher.mkdir(parents=True)
+            (launcher / "python.exe").touch()
+            (launcher / "pyinstaller.exe").touch()
+            output = root / "dist" / "AgentCustomer"
+            output.mkdir(parents=True)
+            (output / "AgentCustomer.exe").touch()
+            cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.object(build_exe.platform, "system", return_value="Windows"), \
+                        patch.object(build_exe, "run_command") as run:
+                    build_exe.build_executable()
+                self.assertEqual(run.call_args.args[0][:3],
+                                 [str(Path(".venv/Scripts/python.exe")), "-m", "PyInstaller"])
+            finally:
+                os.chdir(cwd)
+
+    def test_installer_copies_and_removes_only_files_collected_by_pyinstaller(self):
+        from scripts.build_exe import create_installer_script
+
+        with tempfile.TemporaryDirectory() as folder:
+            dist = Path(folder).resolve()
+            app = dist / "AgentCustomer"
+            (app / "_internal" / "runtime").mkdir(parents=True)
+            (app / "AgentCustomer.exe").touch()
+            (app / "_internal" / "node.exe").touch()
+            (app / "_internal" / "runtime" / "reception.sqlite3").touch()
+            (app / "config.json").touch()
+            manifest = dist / "COLLECT-00.toc"
+            manifest.write_text(repr(([
+                ("AgentCustomer.exe", "build-executable", "EXECUTABLE"),
+                ("node.exe", "bundled-node", "BINARY"),
+            ],)), encoding="utf-8")
+
+            build_script = create_installer_script(dist, manifest).read_text(encoding="utf-8-sig")
+
+        self.assertIn(f'    File "{app / "AgentCustomer.exe"}"', build_script)
+        self.assertIn(r'SetOutPath "$INSTDIR\_internal"', build_script)
+        self.assertIn(r'Delete "$INSTDIR\_internal\node.exe"', build_script)
+        self.assertIn("RequestExecutionLevel user", build_script)
+        for unexpected in ("File /r", "RMDir /r", "config.json", "reception.sqlite3"):
+            self.assertNotIn(unexpected, build_script)
 
     def test_invalid_application_injection_is_rejected_before_process_or_runtime_mutation(self):
         with patch.object(integrated, "prepare_runtime") as prepare, patch.object(integrated.os, "chdir") as chdir:

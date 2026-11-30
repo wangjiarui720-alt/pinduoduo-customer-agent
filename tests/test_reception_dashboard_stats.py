@@ -38,15 +38,42 @@ class DashboardStatsTests(unittest.TestCase):
         self.assertEqual(stats["total"], 4)
 
     def test_missing_db_returns_zeros(self):
-        stats = reply_send_stats(os.path.join(tempfile.mkdtemp(), "nope"))
-        self.assertEqual(stats, {"sent": 0, "pending": 0, "failed": 0, "total": 0})
+        root = os.path.join(tempfile.mkdtemp(), "nope")
+        stats = reply_send_stats(root)
+        self.assertEqual(stats, {"sent": 0, "pending": 0, "failed": 0, "total": 0,
+                                 "unverified": 0, "source": "missing"})
+        self.assertFalse(os.path.exists(root))
 
     def test_broken_db_returns_zeros(self):
         root = tempfile.mkdtemp()
         os.makedirs(os.path.join(root, "runtime"), exist_ok=True)
         path = os.path.join(root, "runtime", "reception_auto_reply.sqlite3")
-        open(path, "w", encoding="utf-8").write("not a database")
-        self.assertEqual(reply_send_stats(root)["total"], 0)
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write("not a database")
+        stats = reply_send_stats(root)
+        self.assertEqual(stats["total"], 0)
+        self.assertEqual(stats["source"], "error")
+
+    def test_unverified_and_answer_present_are_not_self_confirmed_sends(self):
+        root = self._make_db([("SENT_UNVERIFIED", 100), ("SENT_UNVERIFIED", 86401),
+                              ("ANSWER_PRESENT", 100), ("SENT", -60)])
+        self.assertEqual(reply_send_stats(root), {
+            "sent": 0, "pending": 0, "failed": 0, "total": 0,
+            "unverified": 1, "source": "ready",
+        })
+        self.assertIn("确认率 —", stats_summary_line(root))
+        path = os.path.join(root, "runtime", "reception_auto_reply.sqlite3")
+        with sqlite3.connect(path) as conn:
+            conn.execute("UPDATE reception_messages SET status='SENT' "
+                         "WHERE message_key='k-SENT_UNVERIFIED-100'")
+        stats = reply_send_stats(root)
+        self.assertEqual((stats["sent"], stats["unverified"]), (1, 0))
+
+    def test_real_empty_window_and_current_preparation_states(self):
+        empty = reply_send_stats(self._make_db([]))
+        self.assertEqual((empty["source"], empty["total"], empty["unverified"]), ("ready", 0, 0))
+        preparing = reply_send_stats(self._make_db([("GENERATING", 100), ("PREPARED", 100)]))
+        self.assertEqual((preparing["pending"], preparing["total"]), (2, 2))
 
     def test_confirm_rate(self):
         self.assertEqual(confirm_rate({"sent": 8, "failed": 2}), 80)
@@ -59,7 +86,7 @@ class DashboardStatsTests(unittest.TestCase):
         self.assertIn("确认率 100%", line)
 
     def test_shop_message_ranking(self):
-        """消息排行榜（OneDesk 1:1 收/回）：confirmed 为回、出现过的
+        """消息排行榜：平台答复状态为回、出现过的
         message_key 为收（下界），按回降序。"""
         root = tempfile.mkdtemp()
         os.makedirs(os.path.join(root, "runtime"), exist_ok=True)
@@ -71,8 +98,8 @@ class DashboardStatsTests(unittest.TestCase):
         conn.executemany(
             "INSERT INTO reception_receipts_v1 VALUES (?,?,?,?)",
             [("m1", "shopA", "confirmed", now),   # A: 收1 回1
-             ("m2", "shopA", "confirmed", now),   # A: 收2 回2
-             ("m3", "shopB", "confirmed", now),   # B: 收1 回1
+             ("m2", "shopA", "SETTLED_SENT", now),   # A: 收2 回2
+             ("m3", "shopB", "SETTLED_ANSWER_PRESENT", now),   # B: 收1 回1
              ("m4", "shopB", "failed", now),      # B: 收2 回1（未确认不计回）
              ("old", "shopC", "confirmed", now - 25 * 3600)])  # 窗口外
         conn.commit()

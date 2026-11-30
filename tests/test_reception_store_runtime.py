@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from core.reception_store_dispatch import StoreCohort, StoreFocusProof, StoreInboundEvent, SDK_DELIVERY_CONTRACT
+from core.reception_store_dispatch import (StoreCohort, StoreFocusAnswer, StoreFocusProof, StoreInboundEvent,
+    SDK_DELIVERY_CONTRACT)
 from tests import test_reception_store_production as store_fixtures
 from ui.reception_store_runtime import SOURCE_CAPABILITY, SOURCE_CAPABILITY_V2, SOURCE_CAPABILITY_V3, StoreReceptionRuntime
 
@@ -271,6 +272,24 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         self.fixture.host.account_states[self.sid] = "unverified"
         self.assertIsNone(self.runtime.pending_context(self.sid))
 
+    def test_verified_panel_answer_does_not_apply_a_store_focus_backoff(self):
+        self.assertTrue(self.runtime.enable(self.sid, True)["ready"])
+        token = self.source.started[-1][1]
+        self.source.emit_event(self.sid, token)
+        self.runtime.tick()
+        request, callback = self.focus.requests[-1]
+        run = self.runtime._runs[self.sid]
+        original_retry = run.focus_retry_at
+        state = {"status": "READY", "reason": "OBLIGATION_CLOSED", "queued": 0, "in_flight": False}
+        with patch.object(self.scheduler, "focus_complete", return_value=None), patch.object(
+                self.scheduler, "metadata", return_value=state):
+            callback(StoreFocusAnswer(request, "421", self.fixture.now))
+        self.assertIsNone(run.focus)
+        self.assertEqual(run.reason, "OBLIGATION_CLOSED")
+        self.assertEqual(run.focus_retry_at, original_retry)
+        self.assertEqual(run.focus_failures, 0)
+        self.assertEqual(self.fixture.transport.sends, [])
+
     def test_focus_failures_back_off_before_new_pending_selection(self):
         """聚焦连续失败（主因=输入框人工草稿，"不打扰人工输入"是设计意图）
         必须指数退避：退避窗口内不领取重新提交的候选，到期自动恢复；连败升级。"""
@@ -318,6 +337,83 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         self.fixture.now = run.focus_retry_at + 0.01
         self.runtime.tick()
         self.assertEqual(len(self.focus.requests), 3)
+
+    def test_target_buyer_conflict_releases_only_that_buyer_without_store_backoff(self):
+        from core.reception_store_dispatch import StoreFocusFailure, StorePendingCandidate
+
+        self.source.capabilities = copy.deepcopy(SOURCE_CAPABILITY_V3)
+        self.source.on_start = self.emit_sdk_cut
+        self.assertTrue(self.runtime.enable(self.sid, True)["ready"])
+        scope, generation, token, _ = self.runtime.pending_context(self.sid)
+        pending = StorePendingCandidate(scope, generation, self.case.ref("first", "A"), self.fixture.now,
+            account_verified=True, message_identity_verified=True, association_verified=True,
+            direction_verified=True, generation_verified=True, latest_incoming_verified=True,
+            pending_reply_verified=True, observation_complete=True)
+        other = replace(pending, message=self.case.ref("second", "B"))
+        self.assertEqual(self.runtime.submit_pending(self.sid, token, pending).status, "QUEUED")
+        self.runtime.tick()
+        first, callback = self.focus.requests[-1]
+        self.assertEqual(self.runtime.submit_pending(self.sid, token, other).status, "QUEUED")
+        callback(StoreFocusFailure(first, "TARGET_BUYER_UNVERIFIED"))
+        self.assertTrue(self.runtime.metadata(self.sid)["ready"])
+        self.assertEqual(self.scheduler.metadata(scope)["reason"], "TARGET_BUYER_UNVERIFIED")
+        self.assertEqual(self.runtime.submit_pending(self.sid, token, pending).status, "REJECTED")
+        self.runtime.tick()
+        self.assertEqual(self.focus.requests[-1][0].event.message, other.message)
+        self.assertEqual(len(self.focus.requests), 2)
+        self.assertEqual(self.fixture.transport.sends, [])
+
+    def test_focus_backoff_leaves_other_buyers_realtime_work_eligible(self):
+        from core.reception_store_dispatch import StoreFocusFailure, StorePendingCandidate
+
+        self.source.capabilities = copy.deepcopy(SOURCE_CAPABILITY_V3)
+        self.source.on_start = self.emit_sdk_cut
+        self.assertTrue(self.runtime.enable(self.sid, True)["ready"])
+        scope, generation, token, _ = self.runtime.pending_context(self.sid)
+
+        def pending(name, target):
+            return StorePendingCandidate(scope, generation, self.case.ref(name, target), self.fixture.now,
+                account_verified=True, message_identity_verified=True, association_verified=True,
+                direction_verified=True, generation_verified=True, latest_incoming_verified=True,
+                pending_reply_verified=True, observation_complete=True)
+
+        for name in ("pending-a-first", "pending-a-second"):
+            self.assertEqual(self.runtime.submit_pending(self.sid, token, pending(name, "A")).status, "QUEUED")
+            self.runtime.tick()
+            request, callback = self.focus.requests[-1]
+            callback(StoreFocusFailure(request, "DEADLINE_EXPIRED"))
+            self.fixture.now = request.expires_at + 0.5
+            self.runtime.tick()
+
+        run = self.runtime._runs[self.sid]
+        self.assertLess(self.fixture.now, run.focus_retry_at)
+        self.emit_sdk_event(self.sid, token, name="live-a", target="A")
+        self.assertEqual(self.runtime.submit_pending(self.sid, token,
+                                                     pending("pending-c", "C")).status, "QUEUED")
+        self.emit_sdk_event(self.sid, token, name="live-b", target="B", registration_sequence=12)
+        self.runtime.tick()
+        self.assertEqual(len(self.focus.requests), 3)
+        self.assertEqual(self.focus.requests[-1][0].event.message, self.case.ref("live-b", "B"))
+        self.assertEqual(self.scheduler.metadata(scope)["queued"], 2)
+        self.assertLess(self.fixture.now, run.focus_retry_at)
+        self.focus.respond()
+        self.fixture.transport.respond(self.sid, self.case.cut_raw("live-b", "B"))
+        self.case.wait_prepared()
+        self.fixture.transport.respond(self.sid, self.case.cut_raw("live-b", "B"))
+        self.fixture.transport.respond(self.sid, {"status": "SENT_UNVERIFIED", "submitted": True}, "send")
+        self.controller.tick()
+        self.fixture.transport.respond(self.sid, self.case.cut_raw("live-b", "B", outgoing="synthetic safe candidate"))
+        self.case.wait_idle()
+        self.assertEqual(len(self.fixture.transport.sends), 1)
+        self.assertFalse(self.scheduler.metadata(scope)["in_flight"])
+        self.assertEqual(self.scheduler.metadata(scope)["queued"], 2)
+        self.assertGreater(run.focus_failures, 0)
+
+        self.emit_sdk_event(self.sid, token, name="live-d", target="D", registration_sequence=13)
+        self.runtime.tick()
+        self.assertEqual(self.focus.requests[-1][0].event.message, self.case.ref("live-d", "D"))
+        self.focus.respond(composer_empty=False, manual=True)
+        self.assertEqual(len(self.fixture.transport.sends), 1)
 
     def test_pdd_capability_recognizes_contract_and_metadata_delivery_origin(self):
         from core.reception_store_dispatch import PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE

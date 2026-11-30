@@ -32,20 +32,27 @@ _ROOT = Path(__file__).resolve().parents[1]
 _ID = re.compile(r"[^\s\x00-\x1f\x7f]{1,256}\Z")
 _HEX = re.compile(r"[a-f0-9]{64}\Z")
 DOUYIN_IMAGE_HOSTS = frozenset({"p3-pigeon-sign.ecombdimg.com", "p6-pigeon-sign.ecombdimg.com", "p9-pigeon-sign.ecombdimg.com"})
+PDD_IMAGE_HOSTS = frozenset({"chat-img.pddugc.com"})
+_IMAGE_HOSTS = {"douyin": DOUYIN_IMAGE_HOSTS, "pinduoduo": PDD_IMAGE_HOSTS}
 
 
 def observed_douyin_image_url(platform, kind, text, url):
-    if platform != "douyin" or kind != "image" or text != "[图片]":
+    return observed_image_url(platform, kind, text, url) if platform == "douyin" else ""
+
+
+def observed_image_url(platform, kind, text, url):
+    hosts = _IMAGE_HOSTS.get(platform) if isinstance(platform, str) else None
+    if hosts is None or kind != "image" or text != "[图片]":
         return ""
     try:
-        return validate_image_url(url, allowed_hosts=DOUYIN_IMAGE_HOSTS)
+        return validate_image_url(url, allowed_hosts=hosts)
     except ValueError:
         return ""
 
 
 def image_reference_from_snapshot(snapshot):
-    url = observed_douyin_image_url(snapshot.platform, getattr(snapshot, "source_kind", "text"),
-                                   snapshot.source_text, getattr(snapshot, "image_url", ""))
+    url = observed_image_url(snapshot.platform, getattr(snapshot, "source_kind", "text"),
+                             snapshot.source_text, getattr(snapshot, "image_url", ""))
     if not url or snapshot.identity_verified is not True:
         raise ValueError("MEDIA_IDENTITY_INVALID")
     return ImageMessageReference.from_content(platform=snapshot.platform, shop_id=snapshot.shop_id,
@@ -58,7 +65,7 @@ def recognize_snapshot_image(snapshot):
     """Worker-only image path; the coordinator must recheck the fresh snapshot."""
     reference = image_reference_from_snapshot(snapshot)
     try:
-        data = download_verified_image(snapshot.image_url, allowed_hosts=DOUYIN_IMAGE_HOSTS)
+        data = download_verified_image(snapshot.image_url, allowed_hosts=_IMAGE_HOSTS[reference.platform])
     except Exception:
         return ImageRecognition(reference, "ERROR", "IMAGE_DOWNLOAD_FAILED")
     return WindowsImageRecognizer().recognize(data, reference)
@@ -151,24 +158,27 @@ class WindowsImageRecognizer:
             png, width, height = _normalize_image(data)
         except Exception:
             return result("REJECTED", "IMAGE_FORMAT_OR_DIMENSIONS_INVALID", image_sha256=digest)
+        frozen = getattr(sys, "frozen", False)
         executable = Path(sys.executable)
-        if executable.name.lower() == "pythonw.exe":
+        if frozen:
+            executable = executable.with_name("VutideOcrWorker.exe")
+        elif executable.name.lower() == "pythonw.exe":
             executable = executable.with_name("python.exe")
         if not executable.is_file():
             return result("UNAVAILABLE", "OCR_ENGINE_UNAVAILABLE", image_sha256=digest)
         try:
             with tempfile.TemporaryDirectory(prefix="reception-ocr-") as directory:
-                image = Path(directory) / "input.png"
+                image = Path(directory).resolve() / "input.png"
                 image.write_bytes(png)
-                completed = self._runner([
-                    str(executable), "-I", "-X", "utf8",
-                    str(_ROOT / "scripts/reception_windows_ocr.py"), str(image), self.language,
-                ], capture_output=True,
+                worker_args = ([] if frozen else
+                               ["-I", "-X", "utf8", str(_ROOT / "scripts/reception_windows_ocr.py")])
+                completed = self._runner([str(executable), *worker_args, str(image), self.language], capture_output=True,
                     timeout=self.timeout, check=False, env=_minimal_environment(),
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                if len(completed.stdout) > MAX_OCR_CHARS * 8:
+                result_bytes = completed.stdout
+                if len(result_bytes) > MAX_OCR_CHARS * 8:
                     return result("ERROR", "OCR_RESPONSE_INVALID", image_sha256=digest)
-                raw = json.loads(completed.stdout.decode("utf-8").lstrip("\ufeff"))
+                raw = json.loads(result_bytes.decode("utf-8").lstrip("\ufeff"))
                 if (type(raw) is not dict or type(raw.get("schema_version")) is not int
                         or raw["schema_version"] != 1):
                     return result("ERROR", "OCR_RESPONSE_INVALID", image_sha256=digest)

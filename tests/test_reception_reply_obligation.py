@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from core.reception_reply_obligation import (
@@ -321,6 +322,113 @@ class ObligationLedgerTests(unittest.TestCase):
         blob = Path(self.ledger.path).read_bytes()
         self.assertNotIn(secret.encode("utf-8"), blob)
         self.assertTrue(all(row[0] and len(row[0]) == 32 for row in raw))
+
+    def test_focus_recovery_requires_new_signal_and_excludes_other_failures(self):
+        for failure_detail in ("focus_deadline_failed", "target_buyer_unverified", "NOT_SENT"):
+            with self.subTest(detail=failure_detail):
+                initial = signal(conversation_key=failure_detail)
+                key = self.ledger.upsert_signal(initial)
+                for offset in range(6):
+                    self.assertTrue(self.ledger.mark_attempt(key, result="failed", channel="store_dispatch",
+                        detail=failure_detail if offset == 0 else "focus_retry_exhausted", now=NOW + offset,
+                        message_key=initial.message_key))
+                self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_NEEDS_HUMAN)
+                too_soon = replace(initial, observed_at=NOW + 100)
+                self.ledger.upsert_signal(too_soon)
+                self.assertFalse(self.ledger.reopen_focus_failure(too_soon))
+                fresh = replace(initial, observed_at=NOW + 310)
+                self.assertFalse(self.ledger.reopen_focus_failure(fresh))
+                self.ledger.upsert_signal(fresh)
+                self.assertFalse(self.ledger.reopen_focus_failure(replace(fresh, message_key="other-message")))
+                self.assertFalse(self.ledger.reopen_focus_failure(replace(fresh, shop_id="other-shop")))
+                eligible = failure_detail == "focus_deadline_failed"
+                self.assertEqual(self.ledger.reopen_focus_failure(fresh), eligible)
+                self.assertEqual(self.ledger.get(key).status,
+                    OBLIGATION_STATUS_OPEN if eligible else OBLIGATION_STATUS_NEEDS_HUMAN)
+                if eligible:
+                    reloaded = ReplyObligationLedger(self.ledger.path)
+                    self.assertTrue(reloaded.mark_attempt(key, result="skipped", now=NOW + 311,
+                        message_key=initial.message_key))
+                    self.assertEqual(reloaded.get(key).status, OBLIGATION_STATUS_NEEDS_HUMAN)
+                    again = replace(fresh, observed_at=NOW + 720)
+                    reloaded.upsert_signal(again)
+                    self.assertFalse(reloaded.reopen_focus_failure(again))
+
+    def test_verified_sender_history_recovery_reopens_same_source_once(self):
+        initial = signal(platform="douyin", signal_type="session_unread", conversation_key="sender-review")
+        key = self.ledger.upsert_signal(initial)
+        for offset in range(6):
+            self.assertTrue(self.ledger.mark_attempt(key, result="failed", channel="store_dispatch",
+                detail="target_buyer_unverified", now=NOW + offset, message_key=initial.message_key))
+        fresh = replace(initial, observed_at=NOW + 310)
+        self.ledger.upsert_signal(fresh)
+        self.assertFalse(self.ledger.reopen_focus_failure(fresh))
+        self.assertTrue(self.ledger.reopen_focus_failure(fresh, verified_sender_history=True))
+        reopened = ReplyObligationLedger(self.ledger.path)
+        self.assertTrue(reopened.mark_attempt(key, result="skipped", now=NOW + 311,
+            message_key=initial.message_key))
+        self.assertEqual(reopened.get(key).status, OBLIGATION_STATUS_NEEDS_HUMAN)
+        again = replace(fresh, observed_at=NOW + 720)
+        reopened.upsert_signal(again)
+        self.assertFalse(reopened.reopen_focus_failure(again, verified_sender_history=True))
+
+    def test_sender_history_anchor_lookup_excludes_mixed_failure_history(self):
+        initial = signal(platform="douyin", signal_type="session_unread", conversation_key="mixed-review")
+        key = self.ledger.upsert_signal(initial)
+        for offset in range(6):
+            reason = "focus_deadline_failed" if offset == 0 else "target_buyer_unverified"
+            self.assertTrue(self.ledger.mark_attempt(key, result="failed", channel="store_dispatch",
+                detail=reason, now=NOW + offset, message_key=initial.message_key))
+        fresh = replace(initial, observed_at=NOW + 310)
+        self.ledger.upsert_signal(fresh)
+        row = self.ledger.get(key)
+        self.assertEqual(row.status, OBLIGATION_STATUS_NEEDS_HUMAN)
+        self.assertEqual(self.ledger.sender_history_review_anchors(row.store_key, now=NOW + 310), ())
+        self.assertFalse(self.ledger.reopen_focus_failure(fresh, verified_sender_history=True))
+
+    def test_old_douyin_exhaustion_without_exact_timeout_is_not_reopened(self):
+        for detail in ("focus_retry_exhausted", "focus_deadline_retry_exhausted"):
+            with self.subTest(detail=detail):
+                initial = signal(platform="douyin", signal_type="session_unread", conversation_key=detail)
+                key = self.ledger.upsert_signal(initial)
+                for offset in range(6):
+                    self.assertTrue(self.ledger.mark_attempt(key, result="failed", channel="store_dispatch",
+                        detail=detail, now=NOW + offset, message_key=initial.message_key))
+                fresh = replace(initial, observed_at=NOW + 310)
+                self.ledger.upsert_signal(fresh)
+                self.assertEqual(self.ledger.reopen_focus_failure(fresh), detail == "focus_deadline_retry_exhausted")
+
+    def test_review_reasons_are_scoped_to_current_attempt_and_keep_delivery_uncertain(self):
+        held = self.key(conversation_key="awaiting-proof")
+        self.assertTrue(self.ledger.mark_attempt(held, result="sent_unverified", now=NOW, dispatch_key="b" * 64))
+        self.assertTrue(self.ledger.needs_human(held, reason="manual_review", now=NOW + 1))
+        manual = self.key(conversation_key="manual")
+        self.assertTrue(self.ledger.needs_human(manual, reason="manual_review", now=NOW + 1))
+        unknown = self.key(conversation_key="old-code")
+        self.assertTrue(self.ledger.needs_human(unknown, reason="unknown historical code", now=NOW + 1))
+        self.key(conversation_key="still-open")
+
+        dy = signal(platform="douyin", signal_type="session_unread", conversation_key="timeout")
+        dy_key = self.ledger.upsert_signal(dy)
+        pdd = signal(conversation_key="timeout")
+        pdd_key = self.ledger.upsert_signal(pdd)
+        for key in (dy_key, pdd_key):
+            for i in range(6):
+                self.assertTrue(self.ledger.mark_attempt(key, result="failed", channel="store_dispatch",
+                    detail="focus_retry_exhausted", now=NOW + i))
+
+        empty = signal(shop_id="other-shop").store_key
+        keys = (pdd.store_key, dy.store_key, empty, pdd.store_key)
+        self.assertEqual(self.ledger.review_reason_counts(keys), {
+            pdd.store_key: {"delivery_unverified": 1, "manual_review": 1, "focus_timeout": 1,
+                            "reason_unverified": 1},
+            dy.store_key: {"processing_incomplete": 1},
+            empty: {},
+        })
+        self.ledger.upsert_signal(replace(pdd, message_key="new-source", observed_at=NOW + 20))
+        self.assertTrue(self.ledger.needs_human(pdd_key, reason="manual_review", now=NOW + 21))
+        self.assertEqual(self.ledger.review_reason_counts((pdd.store_key,))[pdd.store_key],
+                         {"delivery_unverified": 1, "manual_review": 2, "reason_unverified": 1})
 
 
 if __name__ == "__main__":

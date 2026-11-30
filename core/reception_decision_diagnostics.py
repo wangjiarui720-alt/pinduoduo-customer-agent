@@ -10,7 +10,7 @@ _REASONS = frozenset(_ENGINE_REASONS) | frozenset("""new_incoming_message new_pa
     target_baseline_unverified target_state_limit invalid_route_mode target_proof_unverified invalid_target_identity
     snapshot_stale identity_unverified invalid_identity invalid_page_epoch page_not_ready manual_takeover
     draft_nonempty invalid_draft invalid_policy generation_cancelled reply_engine_unavailable empty_or_invalid_candidate
-    platform_confirmed adapter_cancelled_before_side_effect delivery_unverified_no_retry send_reserved_not_confirmed""".split())
+    platform_confirmed adapter_cancelled_before_side_effect buyer_delivery_held delivery_unverified_no_retry send_reserved_not_confirmed""".split())
 _INTENTS = frozenset("inventory shipping price aftersale refund complaint other".split())
 _GATES = frozenset("""ok auto_send_disabled risk_intent high_refund_risk low_auto_reply angry_customer low_intent_conf
     configured_auto_reply_scope_blocked unverified_platform_action_claim unknown_intent missing_intent

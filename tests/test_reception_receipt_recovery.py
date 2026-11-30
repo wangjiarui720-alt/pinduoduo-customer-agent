@@ -155,7 +155,7 @@ class ReceiptRecoveryTests(unittest.TestCase):
 
     def test_callback_exception_does_not_end_successor(self):
         old = {"sid": self.sid, "record": self.record, "browser": self.browser,
-               "page": self.page, "waiting": False}
+               "page": self.page, "started": self.db.now, "deadline": self.db.now + 15, "waiting": False}
         successor = {"sid": "other"}
         self.recovery._work = old
         def callback(_raw):
@@ -167,7 +167,7 @@ class ReceiptRecoveryTests(unittest.TestCase):
 
     def test_page_exception_after_callback_does_not_end_successor(self):
         old = {"sid": self.sid, "record": self.record, "browser": self.browser,
-               "page": self.page, "waiting": False}
+               "page": self.page, "started": self.db.now, "deadline": self.db.now + 15, "waiting": False}
         successor = {"sid": "other"}
         self.recovery._work = old
         def page_call(_script, callback):
@@ -281,6 +281,41 @@ class ReceiptRecoveryTests(unittest.TestCase):
                 self.page.respond(self.identity(**change))
                 self.assertEqual(self.results, [])
                 self.assertEqual(self.db.status(self.record.context), "SENT_UNVERIFIED")
+
+    def test_history_result_can_carry_the_fresh_final_identity(self):
+        ticket = self.begin_history()
+        ready = self.db.envelope(ticket, self.record.context)
+        self.db.now += 14
+        self.page.respond({**ready, "final_identity": self.identity()})
+
+        self.assertEqual(len(self.page.scripts), 2)
+        self.assertEqual(self.db.status(self.record.context), "ANSWER_PRESENT")
+        self.assertEqual(len(self.results), 1)
+        self.assertIs(self.recovery.diagnostic_snapshot()["last_final_identity_inline"], True)
+
+    def test_inline_final_identity_keeps_the_receipt_pending_if_scope_changes(self):
+        for identity in (None, self.identity(operator="other-operator"), self.identity(epoch="9999")):
+            with self.subTest(identity=identity):
+                self.db.now += 11
+                ticket = self.begin_history()
+                ready = self.db.envelope(ticket, self.record.context)
+                self.page.respond({**ready, "final_identity": identity})
+
+                self.assertEqual(self.db.status(self.record.context), "SENT_UNVERIFIED")
+                self.assertEqual(self.recovery.phase, "WAIT")
+                self.assertEqual(self.page.callbacks, [])
+                self.assertEqual(self.results, [])
+
+    def test_inline_final_identity_after_deadline_cannot_confirm(self):
+        ticket = self.begin_history()
+        ready = self.db.envelope(ticket, self.record.context)
+        self.db.now += 16
+        self.page.respond({**ready, "final_identity": self.identity()})
+
+        self.assertEqual(len(self.page.scripts), 2)
+        self.assertEqual(self.db.status(self.record.context), "SENT_UNVERIFIED")
+        self.assertEqual(self.recovery.diagnostic_snapshot()["last_detail"], "DEADLINE_EXPIRED")
+        self.assertEqual(self.results, [])
 
     def test_replaced_page_discards_late_callback(self):
         ticket = self.begin_history()

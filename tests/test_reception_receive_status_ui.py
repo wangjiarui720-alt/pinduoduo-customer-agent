@@ -81,6 +81,10 @@ class Integration(unittest.TestCase):
         self.ui.refresh_sessions()
         self.table = manager.ReceptionShopManagerUI(self.ui)
         self.table.refresh_timer.stop()
+        # Automatic table updates belong to the visible management page.
+        # Keep the real signal/timer path under test, with its page displayed.
+        self.table.show()
+        self.app.processEvents()
         self.ui._restore_auto_controls()
 
     def tearDown(self):
@@ -122,6 +126,18 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.ui.draft_text.toPlainText(), 'reply draft')
         self.enable.assert_not_called()
         self.pause.assert_not_called()
+
+    def test_hidden_manager_reads_receive_warning_when_shown_again(self):
+        self.table.hide()
+        self.app.processEvents()
+        self.source.rows[self.sid] = True
+        self.emit_and_wait(self.sid)
+        self.assertEqual(self.card_text(self.sid), '接收待核验')
+        self.table.show()
+        self.app.processEvents()
+        self.assertIn('接收结果待核验', self.row_text(self.sid))
+        self.assertNotIn('接收结果待核验', self.row_text(self.other))
+        self.assert_preserved()
 
     def test_signal_refreshes_current_card_and_real_table_with_other_shop_unchanged(self):
         self.source.rows[self.sid] = True

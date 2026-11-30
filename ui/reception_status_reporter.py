@@ -48,8 +48,9 @@ _CODES = frozenset("""
     DUPLICATE_ACCOUNT ENABLE_REVOKED ENGINE_RESULT_INVALID ERROR EVENT_NOT_ADMITTED
     EVENT_OR_QUEUE_REJECTED EVENT_QUEUED EXCLUDED EXISTING_CONTROLLER_OWNS_REPLY EXPIRED
     CONTROLLER_REJECTED CONTROLLER_COMPLETED_SYNCHRONOUSLY OBLIGATION_LEDGER_UNAVAILABLE
-    OBLIGATION_AWAITING_CONFIRMATION OBLIGATION_MESSAGE_CHANGED OBLIGATION_NEEDS_HUMAN
-    OBLIGATION_CLOSED OBLIGATION_RETRY_WAIT
+    OBLIGATION_AWAITING_CONFIRMATION OBLIGATION_AWAITING_BUYER_RECEIPT OBLIGATION_MESSAGE_CHANGED OBLIGATION_NEEDS_HUMAN
+    OBLIGATION_CLOSED OBLIGATION_RETRY_WAIT PDD_CONSULTATION_CARD_NEEDS_HUMAN PDD_ORDER_CONFIRMATION_NEEDS_HUMAN
+    PDD_SILENT_RECOMMENDATION_NEEDS_HUMAN
     EXPLICIT_ENABLE EXPLICIT_PAUSE EXPLICIT_STOP FAILED FOCUS_ENABLE_FAILED
     FOCUS_ENABLE_REJECTED FOCUS_PENDING FOCUS_RECHECK_REJECTED FOCUS_START_FAILED FOCUS_START_REJECTED
     FOCUS_SUPERSEDED_OR_REJECTED FRAME_BEFORE_CUT GENERATING HELD IDENTITY_CONFLICT
@@ -61,8 +62,6 @@ _CODES = frozenset("""
     PENDING_FRESH_PROOF_UNVERIFIED
     PENDING_TARGET_BUSY VERIFIED_PENDING_REPLY PENDING_CANDIDATE_CHANGED PENDING_CONTEXT_UNVERIFIED
     OBSERVATION_ONLY OBSERVER_SCOPE_UNVERIFIED OBSERVER_UNKNOWN_ERROR OFF ONE_ATTEMPT
-    RECEIVE_MARK_REQUEST RECEIVE_MARK_REQUEST_CURRENT_AFTER_DROP RECEIVE_MARK_DROP_REQUEST_FAILED
-    RECEIVE_MARK_FAILED_REQUEST RECEIVE_MARK_RECEIVED RECEIVE_MARK_RETIRE RECEIVE_MARK_UNKNOWN
     OWNED_PAGE_CHANGED OWNED_SLOT_STOPPED PARSED_FRAME_MISMATCH PARTIAL PAUSED
     PDD_ACCOUNT_ENGINE_CONFLICT PDD_ACCOUNT_IDENTITY_INVALID PDD_ACCOUNT_MISSING_OR_AMBIGUOUS PDD_ACCOUNT_SCOPE_CHANGED PDD_ACCOUNT_SESSION_CONFLICT
     PDD_ADAPTER_DISPOSED PDD_ALREADY_PREPARED PDD_AUTH_EXPIRED PDD_AUTH_PENDING PDD_BINDING_CHANGED
@@ -82,7 +81,7 @@ _CODES = frozenset("""
     SELLER_OUTBOUND_NEWER
     SERVER_HISTORY_CONFIRMED SERVER_HISTORY_UNVERIFIED RECORD_LIMIT SESSION_LIMIT SESSION_RELEASED SESSION_UNVERIFIED
     SHOP_ALREADY_ACTIVE SHOP_LIMIT SHOP_REMOVAL_PENDING SKIPPED SLOT_UNOWNED SOURCE_CHANGED
-    SOURCE_NOT_READY SOURCE_OR_PAGE_NOT_READY SOURCE_OR_SCOPE_UNVERIFIED SOURCE_PREFLIGHT_QUEUED SOURCE_START_FAILED
+    SOURCE_LEASE_EXPIRED SOURCE_NOT_READY SOURCE_OR_PAGE_NOT_READY SOURCE_OR_SCOPE_UNVERIFIED SOURCE_PREFLIGHT_QUEUED SOURCE_START_FAILED
     SOURCE_START_REJECTED SOURCE_STATUS_UNVERIFIED SOURCE_UNVERIFIED STALE STARTED
     STARTING STATUS_UNAVAILABLE STOPPED STOPPING STOP_UNVERIFIED
     STORE_DELIVERY_UNVERIFIED STORE_GUARD_UNAVAILABLE STORE_GUARD_IDENTITY_UNVERIFIED
@@ -101,7 +100,7 @@ _SOURCE_CONTRACT_CODES = frozenset("""owned_store_sdk_delivery_v3 owned_store_cd
     owned_store_pdd_native_delivery_v1 pdd_native_delivery
     owned_cdp_websocket_text owned_cdp_websocket_binary owned_cdp_websocket_text_or_binary""".split())
 _FOCUS_CODES = frozenset("""IDLE ACTION READ WAIT NORMALIZED PENDING READ_RESULT_UNVERIFIED
-    EXPIRED FOCUS_UNVERIFIED ACCOUNT_UNVERIFIED SCOPE_CHANGED MANUAL_INTERVENTION FOCUS_CHANGED
+    EXPIRED FOCUS_UNVERIFIED ACCOUNT_UNVERIFIED SCOPE_CHANGED MANUAL_INTERVENTION FOCUS_CHANGED TARGET_BUYER_UNVERIFIED
     FOCUS_REJECTION_UNREPORTED LOCAL_REVOKED PENDING_RETIRED REQUEST_EXPIRED DEADLINE_EXPIRED
     CAPTURE_FAILED STAMP_CHANGED FOCUS_INVOKED FOCUS_ACTION_UNKNOWN FOCUS_SNAPSHOT_REQUIRED
     FOCUS_TARGET_UNVERIFIED FOCUS_CURRENT_PAGE_UNVERIFIED FOCUS_CACHE_NOT_READY FOCUS_READ_FAILED
@@ -117,14 +116,14 @@ _RECOVERY_REASONS = frozenset("""ACCOUNT_CHECK_TIMEOUT SOCKET_DISCONNECTED SOCKE
     COMMAND_TIMEOUT OFF EXPLICIT_START BACKEND_READY BACKEND_BASELINE_PENDING WAIT_CLEANUP WAIT_PROOF RETRY_WAIT RECONNECT_PREPARING
     RECOVERY_BINDING_CHANGED RECOVERY_IDENTITY_REJECTED RECOVERY_STOP_UNVERIFIED
     RECOVERY_CLEANUP_UNCONFIRMED RECOVERY_CAUSE_REJECTED RECOVERY_BACKEND_STOPPED RECOVERY_RETRY_FAILED
-    RECOVERY_BACKEND_STALLED
+    RECOVERY_BACKEND_STALLED STARTUP_WAIT_RETRY
     SHOP_ALREADY_ACTIVE DUPLICATE_ACCOUNT SHOP_REMOVAL_PENDING START_CACHE_NOT_READY
     STORE_DELIVERY_UNVERIFIED STOP_UNVERIFIED""".split())
 _BOOL_FIELDS = ("enabled", "requested", "ready", "desired", "reconnecting", "stop_unverified", "unverified_dispatch", "dispatch_pending",
     "in_flight", "pending",
     "source_started", "focus_pending", "transport_present", "transport_started", "network_enabled",
     "account_bound", "cleanup_done", "cleanup_confirmed", "preflight_ready", "draft_available", "receive_result_unverified",
-    "decoder_failed", "binary_cleanup_done", "binary_cleanup_confirmed", "invoked", "can_send")
+    "decoder_failed", "binary_cleanup_done", "binary_cleanup_confirmed", "cleanup_requires_binary", "invoked", "can_send")
 _COUNT_FIELDS = ("queued", "in_flight", "total", "ready", "preparing", "checking", "checked", "preflight_count",
     "last_frame_sequence", "pending_count", "joined_events", "buffered_frames", "buffered_bytes",
     "idle_local_checks", "fresh_capture_checks", "retry_count", "receive_unverified_marked_seconds",
@@ -134,8 +133,7 @@ _RECHECK_CODES = frozenset("""STORE_RUNTIME_OWNERSHIP_UNVERIFIED STORE_RUNTIME_S
     STORE_RUNTIME_PAGE_UNVERIFIED STORE_RUNTIME_SCOPE_CHANGED STORE_RUNTIME_CONTROLLER_PAUSED
     STORE_RUNTIME_RECHECK_FAILED""".split())
 _CODE_FIELDS = ("phase", "reason", "preflight_phase", "preflight_reason", "last_reply_phase", "last_reply_reason", "last_recheck_failure",
-    "last_focus_rejection", "last_read_result", "status", "capture_reason", "contract", "delivery_contract", "delivery_origin",
-    "receive_unverified_cause")
+    "last_focus_rejection", "last_read_result", "status", "capture_reason", "contract", "delivery_contract", "delivery_origin")
 _BINARY_COUNTS = frozenset("""receipt receipt_verified precut buffered decode_submitted decode_callbacks
     decode_unknown decode_candidates join_submitted join_callbacks joined pending busy excluded deadline_checks
     deadline_failed pending_checks pending_failed first_failures_dropped expired""".split())
@@ -241,6 +239,12 @@ def _fixed_state(raw, *, aggregate=False):
     if aggregate and type(raw.get("reconnecting")) is int and 0 <= raw["reconnecting"] <= 100000000:
         state["reconnecting"] = raw["reconnecting"]
     state.update({key: _code(raw[key]) if raw[key] is not None else None for key in _CODE_FIELDS if key in raw})
+    if "receive_unverified_cause" in raw:
+        from ui.reception_store_source import RECEIVE_UNVERIFIED_CAUSES
+
+        cause = raw["receive_unverified_cause"]
+        state["receive_unverified_cause"] = (cause if cause is None or
+            (type(cause) is str and cause in RECEIVE_UNVERIFIED_CAUSES) else "UNREPORTED")
     start_rejection = raw.get("start_rejection")
     if type(start_rejection) is str and start_rejection in {
             "SOURCE_UNAVAILABLE", "RECEIVE_RESULT_UNVERIFIED", "SOURCE_CONTEXT_MISSING",
@@ -286,7 +290,10 @@ def _fixed_state(raw, *, aggregate=False):
     if type(read_diagnostics) is list:
         state["last_read_diagnostics"] = [
             code for code in read_diagnostics[:16]
-            if type(code) is str and code in {"COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT"}
+            if type(code) is str and code in {"COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT",
+                "SDK_TARGET_BUYER_CHANGED", "SDK_TARGET_MESSAGE_SCOPE_CHANGED", "CONVERSATION_NATIVE_HISTORY_EMPTY",
+                "CONVERSATION_LAST_MESSAGE_UNAVAILABLE", "LATEST_MESSAGE_NOT_UNREPLIED_BUYER_TEXT",
+                "CONVERSATION_MODEL_BASELINE_UNVERIFIED", "SEND_CONTROL_UNVERIFIED"}
         ]
     checks = raw.get("last_read_checks")
     if type(checks) is dict:
@@ -303,9 +310,14 @@ def _fixed_state(raw, *, aggregate=False):
         coverage = pending.get("coverage")
         if target["phase"] in {"READY", "PARTIAL", "SOURCE_MANAGED"} and type(coverage) is str and coverage in _PENDING_COVERAGE:
             target["coverage"] = coverage
-        last_blocked = pending.get("last_blocked_count")
-        if type(phase) is str and phase in {"READY", "PARTIAL"} and type(last_blocked) is int and 0 <= last_blocked <= 32:
-            target["last_blocked_count"] = last_blocked
+        if target["phase"] in {"READY", "PARTIAL"}:
+            from ui.reception_pending import pending_submission_summary
+            summary = pending_submission_summary(pending)
+            if summary is not None:
+                submitted, blocked, reasons = summary
+                target["last_blocked_count"] = blocked
+                if "last_submission_count" in pending:
+                    target.update(last_submission_count=submitted, last_blocked_reasons=reasons)
         if "skipped" in pending or "diagnostics" in pending:
             from ui.reception_pending import (PENDING_DIAGNOSTICS, PENDING_SKIP_COUNTS,
                 _system_cards_ok, _watchdog_ok, _stuck_ok, _card_replies_ok, _agent_tails_ok)
@@ -352,8 +364,8 @@ def _fixed_state(raw, *, aggregate=False):
     dispatch = raw.get("dispatch_diagnostics")
     if type(dispatch) is dict and type(dispatch.get("transitions")) is list:
         statuses = {"BASELINE", "QUEUED", "FOCUS", "FOCUSED", "HANDOFF", "HANDOFF_UNVERIFIED",
-                    "CANCELLED", "COMPLETED", "SKIPPED", "NOT_SENT", "UNVERIFIED", "SUPERSEDED",
-                    "PENDING_PROOF_EXPIRED", "PENDING_FOCUS_RETRY_EXHAUSTED"}
+                    "CANCELLED", "COMPLETED", "ANSWER_PRESENT", "SKIPPED", "NOT_SENT", "UNVERIFIED", "SUPERSEDED",
+                    "PENDING_PROOF_EXPIRED", "PENDING_FOCUS_RETRY_EXHAUSTED", "WAITING_BUYER_RECEIPT"}
         state["dispatch_diagnostics"] = {"transitions": [
             {"status": item["status"], "previous": item.get("previous") if item.get("previous") in statuses else None}
             for item in dispatch["transitions"][-12:] if type(item) is dict
@@ -390,23 +402,23 @@ def _receipt_recovery_state(controller):
         raw = recovery.diagnostic_snapshot()
         if type(raw) is not dict:
             raise ValueError("invalid_recovery_diagnostic")
+        from ui.reception_receipt_recovery import RECEIPT_DIAGNOSTIC_DETAILS, RECEIPT_DIAGNOSTIC_REASONS
         state, last = raw.get("state"), raw.get("last_result")
         result["state"] = state if type(state) is str and state in allowed_states else "UNREPORTED"
         result["last_result"] = last if type(last) is str and last in {"NONE", "CONFIRMED", "UNVERIFIED"} else "UNREPORTED"
         if "last_reason" in raw:
-            from ui.reception_receipt_recovery import RECEIPT_DIAGNOSTIC_REASONS
             reason = raw["last_reason"]
             result["last_reason"] = (reason if type(reason) is str and
                                      (reason in RECEIPT_DIAGNOSTIC_REASONS or reason in {"NONE", "UNREPORTED"})
                                      else "UNREPORTED")
-        for key, codes in (("last_detail", {"NONE", "CONTEXT_CHANGED", "DEADLINE_EXPIRED", "UNREPORTED",
-                                          "TICKET_SCOPE_REJECTED", "TICKET_LEDGER_CHANGED", "TICKET_CAPACITY"}),
+        for key, codes in (("last_detail", RECEIPT_DIAGNOSTIC_DETAILS),
                            ("last_stage", {"NONE", "identity", "history", "final_identity", "UNREPORTED"})):
             if key in raw:
                 value = raw[key]
                 result[key] = value if type(value) is str and value in codes else "UNREPORTED"
-        if type(raw.get("last_waiting")) is bool:
-            result["last_waiting"] = raw["last_waiting"]
+        for key in ("last_waiting", "last_final_identity_inline"):
+            if type(raw.get(key)) is bool:
+                result[key] = raw[key]
         elapsed = raw.get("last_elapsed_ms")
         if type(elapsed) is int and 0 <= elapsed <= 600000:
             result["last_elapsed_ms"] = elapsed
@@ -514,7 +526,7 @@ def reception_health_snapshot(host, *, host_state="running"):
         account = host.account_states.get(sid, "unverified")
         platform = session["platform"] if session["platform"] in SUPPORTED_PLATFORMS else "other"
         row = {"alias": alias, "platform": platform, "page_open": browser is not None,
-            "official_pending_support": {"douyin": "LOADED_CACHE", "pinduoduo": "PANEL_FIRST_PAGE"}.get(platform, "UNSUPPORTED"),
+            "official_pending_support": {"douyin": "LOADED_CACHE", "pinduoduo": "PARTIAL_SAMPLE"}.get(platform, "UNSUPPORTED"),
             "obligations": obligations.get(store_keys.get(sid)),
             "page_state": page_state if page_state in {"ready", "loading", "error", "not_opened"} else "unknown",
             "route": route if route in {"chat_url", "login", "merchant", "other", "not_opened"} else "other",
@@ -567,6 +579,19 @@ def reception_health_snapshot(host, *, host_state="running"):
         "shop_count": len(rows), "open_pages": len(host.browsers), "selected_shop": selected,
         "read_only_reporter": True, "stores": rows}
     result["pdd_receipt_recovery"] = _receipt_recovery_state(getattr(host, "auto_controller", None))
+    try:
+        recovery = getattr(getattr(host, "auto_controller", None), "_douyin_recovery", None)
+        deferred = recovery.deferred_history_count() if recovery is not None else None
+        if type(deferred) is int and 0 <= deferred <= 4096:
+            result["douyin_receipt_recovery"] = {"cached_source_absent_deferred": deferred}
+            missing = recovery.deferred_history_count(conversation_missing=True)
+            if type(missing) is int and 0 <= missing <= 4096:
+                result["douyin_receipt_recovery"]["cached_conversation_absent_deferred"] = missing
+            refreshes = recovery.requested_history_count()
+            if type(refreshes) is int and 0 <= refreshes <= 4096:
+                result["douyin_receipt_recovery"]["history_refresh_requested"] = refreshes
+    except Exception:
+        pass
     result["reply_obligations"] = totals
     # The bootstrap restriction is captured by the core at construction. It
     # describes the process mode only, not a live listener or delivered reply.

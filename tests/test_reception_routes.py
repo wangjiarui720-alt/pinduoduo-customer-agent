@@ -13,6 +13,27 @@ class ReceptionRouteTests(unittest.TestCase):
     def session(self, platform):
         return {"platform": platform, **PLATFORMS[platform]}
 
+    def test_background_handoff_shares_once_budget_and_respects_current_navigation(self):
+        from ui.platform_browser import PlatformBrowser
+        session = self.session("douyin")
+        entry = QUrl(session["entry_url"])
+        merchant = QUrl("https://fxg.jinritemai.com/ffa/mshop/homepage/index")
+        profile = object()
+        page = Mock(profile=lambda: profile, requestedUrl=Mock(return_value=entry))
+        view = SimpleNamespace(page=lambda: page, url=lambda: merchant, load=Mock())
+        browser = SimpleNamespace(session=session, view=view, _page=page, profile=profile,
+                                  _disposed=False, _page_loading=True, _handoff=ReceptionHandoff(session))
+        self.assertFalse(PlatformBrowser.advance_loading_workbench(browser))
+        page.requestedUrl.return_value = QUrl(session["login_url"])
+        self.assertFalse(PlatformBrowser.advance_loading_workbench(browser))
+        view.load.assert_not_called()
+
+        page.requestedUrl.return_value = merchant
+        self.assertTrue(PlatformBrowser.advance_loading_workbench(browser))
+        view.load.assert_called_once_with(entry)
+        self.assertIsNone(browser._handoff.observe(merchant.toString(), page))
+        self.assertFalse(PlatformBrowser.advance_loading_workbench(browser))
+
     def test_pdd_starts_chat_regardless_of_profile_directory_presence(self):
         from ui.platform_browser import initial_reception_url
         with TemporaryDirectory() as directory:

@@ -76,6 +76,7 @@ class StoreUnverifiedGuardTests(unittest.TestCase):
         self.assertEqual(self.ledger.settle_stale_unverified(1), 1)
         fresh = _Ledger(self.path)
         self.assertIsNone(fresh.dispatch_evidence(key))
+        self.assertEqual(fresh.dispatch_evidence(key, include_unsettled=True), "unsettled")
         self.assertFalse(fresh.claim_owned(key, "d" * 32, pending=True, cancelled_target=True))
         self.assertTrue(fresh.claim_owned("e" * 64, "f" * 32))
 

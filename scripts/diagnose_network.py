@@ -44,8 +44,13 @@ def main() -> int:
             latency_text = f" {latency}ms" if latency is not None else ""
             print(f"  [{STATUS_LABELS.get(check['status'], check['status'])}] "
                   f"{check['name']}{latency_text}  {check['detail']}")
-        print("结论：" + ("链路健康" if report["healthy"] else
-                         ("有未配置项（不阻断）" if report["warn_only"] else "存在不可达项")))
+        if not report["healthy"]:
+            summary = "部分项目检测未通过"
+        elif any(check["status"] == "not_configured" for check in report["checks"]):
+            summary = "有未配置项"
+        else:
+            summary = "各项检测通过"
+        print(summary)
     return 0 if report["healthy"] else 1
 
 

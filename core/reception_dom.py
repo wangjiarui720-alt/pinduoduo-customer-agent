@@ -336,7 +336,7 @@ def validate_profile(profile: Any) -> tuple[dict | None, list[str]]:
     return (None, errors) if errors else (copy.deepcopy(profile), [])
 
 
-def _script(platform: str, profile: dict | None, mode: str, expected=None, text="") -> str:
+def _script(platform: str, profile: dict | None, mode: str, expected=None, text="", *, focus_only=False) -> str:
     selected = DEFAULT_PROFILES.get(platform) if profile is None else profile
     verified, diagnostics = validate_profile(selected)
     if mode not in {"snapshot", "account_identity"} and verified and verified.get("read_only") is True:
@@ -345,6 +345,10 @@ def _script(platform: str, profile: dict | None, mode: str, expected=None, text=
         verified, diagnostics = None, ["PLATFORM_UNSUPPORTED"]
     config = {"platform": platform, "route": PLATFORM_ROUTES.get(platform),
               "profile": verified, "diagnostics": diagnostics, "schema_version": SCHEMA_VERSION}
+    if platform == "pinduoduo":
+        config["pdd_repeat_answer_review"] = True
+    if focus_only and platform == "pinduoduo":
+        config["skip_remote_goods_history"] = True
     arguments = ",".join(json.dumps(value, ensure_ascii=True, allow_nan=False)
                          for value in (config, mode, expected, text))
     readers = {"douyin_mobx_backing_schema_v1": "reception_douyin_probe.js",
@@ -374,7 +378,7 @@ def sdk_target_profile(profile, scope, message, controller_epoch):
         raise ValueError("native_sdk_target_document_required")
     selected["sdk_target"] = {"shop_id": scope.shop_id, "operator_id": scope.operator_id,
         "buyer_id": message.buyer_id, "conversation_id": message.conversation_id,
-        "document_epoch": scope.document_epoch[len(prefix):]}
+        "document_epoch": scope.document_epoch[len(prefix):], "source_message_id": message.message_id}
     return selected
 
 
@@ -387,6 +391,54 @@ def _target_reader_source():
 def build_snapshot_script(platform: str, profile: dict | None = None) -> str:
     """Read only the held page's current native conversation; never select one."""
     return _script(platform, profile, "snapshot")
+
+
+def build_focus_snapshot_script(platform: str, profile: dict | None = None, *, pdd_panel_source=None) -> str:
+    """Verify selection without fetching product history inside the focus lease."""
+    expected = None
+    if platform == "pinduoduo" and _id(pdd_panel_source):
+        expected = {"pdd_panel_source": pdd_panel_source}
+    return _script(platform, profile, "snapshot", expected=expected, focus_only=True)
+
+
+def build_douyin_attempt_read_script(profile, context, *, refresh_missing_history=False):
+    """Read one recorded conversation from the held page without selecting it."""
+    verified, _ = validate_profile(profile)
+    if (not verified or verified.get("reader") != "douyin_native_mst_v1"
+            or verified.get("send_protocol") != "native_sdk_v1" or context.get("platform") != "douyin"):
+        raise ValueError("douyin_attempt_read_profile_required")
+    target = {"shop_id": context.get("shop_id"), "operator_id": context.get("operator_id"),
+              "buyer_id": context.get("customer_id"), "conversation_id": context.get("conversation_id"),
+              "source_message_id": context.get("source_message_id")}
+    if not all(_id(value) for value in target.values()):
+        raise ValueError("douyin_attempt_read_target_required")
+    config = {"platform": "douyin", "schema_version": SCHEMA_VERSION,
+              "profile": dict(verified, sdk_target=target, read_only=True, allow_send=False,
+                              receipt_history=True, refresh_missing_history=refresh_missing_history is True)}
+    account = build_account_identity_script("douyin", verified)
+    dispatch_nonce = context.get("dispatch_nonce")
+    sdk_receipt = "null"
+    if dispatch_nonce is not None:
+        document_epoch = context.get("document_epoch")
+        if type(dispatch_nonce) is not str or not re.fullmatch(r"[0-9a-f]{32}", dispatch_nonce) or not _id(document_epoch):
+            raise ValueError("douyin_attempt_sdk_binding_invalid")
+        sdk_receipt = """((nonce,epoch)=>{
+          if(before.document_epoch!==epoch)return null;
+          const data=(o,k)=>o&&Object.getOwnPropertyDescriptor(o,k)?.value;
+          const state=data(window,'__jveNativeSdkSendV1'), records=data(state,'records');
+          if(data(state,'version')!==1||!(records instanceof Map))return null;
+          const record=Map.prototype.get.call(records,nonce), id=data(record,'sdk_receipt_id');
+          if(data(record,'status')!=='SENT_UNVERIFIED'||data(record,'sdk_outcome')!=='fulfilled'||
+              typeof id!=='string'||id.length===0||id.length>256)return null;
+          return {dispatch_nonce:nonce,outgoing_message_id:id};
+        })(%s,%s)""" % (json.dumps(dispatch_nonce), json.dumps(document_epoch))
+    return ("/* readonly_douyin_attempt */(()=>{const cfg="
+            + json.dumps(config, ensure_ascii=True, allow_nan=False)
+            + ";const identity=()=>({account:(" + account + "),document_epoch:String(performance.timeOrigin)});"
+            + "const before=identity();cfg.profile.sdk_target.document_epoch=before.document_epoch;"
+            + "const snapshot=(" + _target_reader_source() + ")(cfg,'snapshot');"
+            + "const sdk_receipt=" + sdk_receipt + ";"
+            + "return {before,snapshot,sdk_receipt,after:identity()};})()")
 
 
 def build_pdd_confirmation_script(expected_snapshot: dict, text: str, profile: dict | None = None) -> str:
@@ -483,6 +535,27 @@ def normalize_account_identity(raw: Any, platform: str) -> dict:
             "shop_id": shop_id, "user_id": user_id, "diagnostics": sorted(set(str(error) for error in errors))}
 
 
+def _normalize_history(rows: Any, conversation_id: str, inbound_id: str) -> list[dict]:
+    """Keep optional context separate from the verified send/receipt frame."""
+    if not isinstance(rows, list) or len(rows) > 1000 or not conversation_id:
+        return []
+    by_id, conflicts = {}, set()
+    for row in rows:
+        if (not isinstance(row, dict) or row.get("conversation_id") != conversation_id
+                or row.get("id_kind", "platform") != "platform" or row.get("kind") != "text"
+                or row.get("direction") not in ("inbound", "outbound")):
+            continue
+        message_id = _id(row.get("message_id"))
+        text = _text(row.get("text"), 20000)
+        if not message_id or message_id != row.get("message_id") or message_id == inbound_id or not text:
+            continue
+        entry = {"message_id": message_id, "conversation_id": conversation_id,
+                 "direction": row["direction"], "text": text, "kind": "text"}
+        if by_id.setdefault(message_id, entry) != entry:
+            conflicts.add(message_id)
+    return [entry for message_id, entry in by_id.items() if message_id not in conflicts][-12:]
+
+
 def normalize_snapshot(raw: Any, platform: str) -> dict:
     """Fail closed on incomplete/ambiguous IDs, baselines or source metadata."""
     data = copy.deepcopy(raw) if isinstance(raw, dict) else {}
@@ -519,8 +592,8 @@ def normalize_snapshot(raw: Any, platform: str) -> dict:
         if not isinstance(message.get("text"), str) or len(message.get("text", "")) > 20000:
             errors.append("MESSAGE_TEXT_INVALID")
         if message.get("kind") == "image":
-            from core.reception_media import observed_douyin_image_url
-            if (message.get("direction") != "inbound" or not observed_douyin_image_url(
+            from core.reception_media import observed_image_url
+            if (message.get("direction") != "inbound" or not observed_image_url(
                     platform, "image", message.get("text"), message.get("image_url"))):
                 errors.append("MESSAGE_IMAGE_REFERENCE_UNVERIFIED")
     baseline = data.get("baseline") if isinstance(data.get("baseline"), dict) else {}
@@ -548,6 +621,9 @@ def normalize_snapshot(raw: Any, platform: str) -> dict:
             errors.append("MODEL_BASELINE_INVALID")
     data.update(identity=identity, identity_sources=sources, messages=messages, baseline=baseline,
                 latest_inbound=inbound, latest_message=latest)
+    if "history" in data:
+        data["history"] = _normalize_history(data["history"], identity["conversation_id"],
+                                             (inbound or {}).get("message_id", ""))
     account_errors = list(data.get("account_diagnostics", [])) if isinstance(data.get("account_diagnostics"), list) else []
     for key in ("shop_id", "operator_id"):
         if not _id(identity.get(key)) or not _identity_source(sources.get(key)):
@@ -678,7 +754,7 @@ def _sdk_script(platform: str, mode: str, payload: Any, text: str, profile: dict
     verified, _ = validate_profile(selected)
     if platform != "douyin" or not verified or verified.get("reader") != "douyin_native_mst_v1":
         return _blocked_script("SDK_PROFILE_UNVERIFIED")
-    if mode == "send" and send_protocol(platform, verified) != "native_sdk_v1":
+    if mode in {"send", "preflight"} and send_protocol(platform, verified) != "native_sdk_v1":
         return _blocked_script("SDK_SEND_NOT_APPROVED")
     now_ms = int(time.time() * 1000)
     lease_ms = dispatch_lease_ms()
@@ -695,6 +771,23 @@ def _sdk_script(platform: str, mode: str, payload: Any, text: str, profile: dict
 def build_sdk_send_probe_script(platform: str, profile: dict | None = None) -> str:
     """Discover loaded services without invoking service methods or sending."""
     return _sdk_script(platform, "probe", None, "", profile)
+
+
+def build_sdk_send_outcome_script(nonce: str, *, document_epoch: str | None = None) -> str:
+    """Read a consumed nonce in its own page without issuing a send lease."""
+    if not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{32}", nonce):
+        return _blocked_script("SDK_SEND_OUTCOME_NOT_FOUND")
+    config = {"platform": "douyin", "schema_version": SCHEMA_VERSION}
+    arguments = ",".join(json.dumps(value, ensure_ascii=True)
+                         for value in (config, "outcome", {"nonce": nonce}))
+    source = _SOURCE.with_name("reception_douyin_sdk_send.js").read_text(encoding="utf-8")
+    expression = "(" + source + ")(" + arguments + ",null,null)"
+    if document_epoch is None:
+        return expression
+    if not _id(document_epoch):
+        return _blocked_script("SDK_SEND_OUTCOME_NOT_FOUND")
+    return ("(()=>{if(String(performance.timeOrigin)!==" + json.dumps(document_epoch, ensure_ascii=True)
+            + ")return " + _blocked_script("SDK_SEND_OUTCOME_NOT_FOUND") + ";return " + expression + ";})()")
 
 
 def _sdk_text_within_limit(text: Any) -> bool:
@@ -717,6 +810,16 @@ def build_sdk_send_script(platform: str, expected_snapshot: dict, text: str,
     route. The renderer returns only an attempt; native outbound ID confirmation
     remains the caller's separate responsibility.
     """
+    return _build_sdk_dispatch_script("send", platform, expected_snapshot, text, profile, dispatch_nonce)
+
+
+def build_sdk_send_preflight_script(platform: str, expected_snapshot: dict, text: str,
+                                    profile: dict | None = None, *, dispatch_nonce: str) -> str:
+    """Compare the latest page state without calling a platform service."""
+    return _build_sdk_dispatch_script("preflight", platform, expected_snapshot, text, profile, dispatch_nonce)
+
+
+def _build_sdk_dispatch_script(mode, platform, expected_snapshot, text, profile, dispatch_nonce):
     nonce = dispatch_nonce if dispatch_nonce is not None else uuid.uuid4().hex
     if not isinstance(nonce, str) or re.fullmatch(r"[0-9a-f]{32}", nonce) is None:
         raise ValueError("invalid_dispatch_nonce")
@@ -729,7 +832,7 @@ def build_sdk_send_script(platform: str, expected_snapshot: dict, text: str,
             or any(not _id(value) for value in model_ids)
             or not _sdk_text_within_limit(text)):
         return _blocked_script("EXPECTED_SNAPSHOT_OR_TEXT_INVALID")
-    return _sdk_script(platform, "send", {"nonce": nonce, "expected": expected}, text, profile)
+    return _sdk_script(platform, mode, {"nonce": nonce, "expected": expected}, text if mode == "send" else "", profile)
 
 
 def _native_phase_script(platform: str, mode: str, payload: Any, text: str,
@@ -833,7 +936,9 @@ def confirm_outbound(after: Any, expected_snapshot: dict, text: str) -> dict:
                 or proof.get("source") != "same_origin_fresh_history"
                 or any(proof.get(key) is not True for key in ("account_verified", "request_correlated", "submitted_attempt_matched"))
                 or proof.get("outbound_id") != candidates[0]["message_id"]
-                or proof.get("inbound_id") != expected["baseline"].get("latest_inbound_id")):
+                or proof.get("inbound_id") != expected["baseline"].get("latest_inbound_id")
+                or (expected["baseline"].get("latest_inbound_kind") == "image"
+                    and current["latest_inbound"] != expected["latest_inbound"])):
             return {"confirmed": False, "status": "SENT_UNVERIFIED", "diagnostics": ["PDD_OFFICIAL_HISTORY_UNVERIFIED"]}
     return {"confirmed": True, "status": "CONFIRMED", "platform_message_id": candidates[0]["message_id"],
             "direction": "outbound", "diagnostics": []}

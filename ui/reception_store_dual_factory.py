@@ -16,7 +16,8 @@ def create_dual_store_reception_bundle(host, config, *, node_executable, preload
     from ui.reception_store_focus import OwnedStoreFocusAdapter
     from ui.reception_store_production import StoreProductionNativeAutoReplyController
     from ui.reception_store_runtime import StoreReceptionRuntime
-    from ui.reception_store_source import OwnedNativeStoreSource, PRODUCTION_REQUEST_TIMEOUT
+    from ui.reception_store_source import (OwnedNativeStoreSource, PRODUCTION_REQUEST_TIMEOUT,
+                                           PRODUCTION_INGRESS_LEASE_MS)
     from ui.reception_store_composite_source import CompositeStoreReceptionSource
     from ui.reception_fleet import create_reception_fleet
     from ui.reception_pending import PendingReplyScanner
@@ -42,7 +43,8 @@ def create_dual_store_reception_bundle(host, config, *, node_executable, preload
         native = OwnedNativeStoreSource(host, autostart=False,
                                         platforms=("pinduoduo", "douyin", "kuaishou", "weixin_store",
                                                    "xiaohongshu"),
-                                        timeout=PRODUCTION_REQUEST_TIMEOUT)
+                                        timeout=PRODUCTION_REQUEST_TIMEOUT,
+                                        lease_ms=PRODUCTION_INGRESS_LEASE_MS)
         composite = CompositeStoreReceptionSource(host, dual=source, native=native)
         # 强制回复闭环（2026-11-26）：调度器注入持久回复义务账本。
         try:
@@ -53,7 +55,7 @@ def create_dual_store_reception_bundle(host, config, *, node_executable, preload
         scheduler = StoreDispatchScheduler(max_event_age=dispatch_event_age_seconds(), max_records=65536,
             obligation_ledger=obligation_ledger)
         controller = StoreProductionNativeAutoReplyController(host, scheduler=scheduler,
-            scope_provider=composite.current_scope)
+            scope_provider=composite.current_scope, recover_douyin_attempts=True)
         composite.bind_controller(controller)
         focus = OwnedStoreFocusAdapter(host, controller=controller, scope_provider=composite.current_scope)
         runtime = StoreReceptionRuntime(host, scheduler=scheduler, controller=controller,

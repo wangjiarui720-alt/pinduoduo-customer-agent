@@ -60,10 +60,24 @@ class ReceptionStatusReporterTests(unittest.TestCase):
     def test_dispatch_history_is_bounded_and_contains_only_fixed_statuses(self):
         from ui.reception_status_reporter import _fixed_state
         raw={"dispatch_diagnostics":{"transitions":[{"status":"QUEUED","previous":None,"text":"PRIVATE"}]*20+
-            [{"status":"PRIVATE","previous":"QUEUED"},{"status":"FOCUS","previous":{"private":"value"}}]}}
+            [{"status":"WAITING_BUYER_RECEIPT","previous":"HANDOFF","buyer_id":"PRIVATE"},
+             {"status":"PRIVATE","previous":"QUEUED"},{"status":"FOCUS","previous":{"private":"value"}}]}}
         result=_fixed_state(raw)["dispatch_diagnostics"]
         self.assertEqual(len(result["transitions"]),10)
+        self.assertEqual(result["transitions"][-1], {"status":"WAITING_BUYER_RECEIPT","previous":"HANDOFF"})
         self.assertNotIn("PRIVATE",json.dumps(result))
+
+    def test_dispatch_report_keeps_panel_answer_separate_from_send_completion(self):
+        from ui.reception_status_reporter import _fixed_state
+        diagnostics = {"transitions": [
+            {"status": "ANSWER_PRESENT", "previous": "FOCUS", "outgoing_id": "PRIVATE"},
+            {"status": "COMPLETED", "previous": "HANDOFF"},
+        ]}
+        result = _fixed_state({"dispatch_diagnostics": diagnostics})["dispatch_diagnostics"]
+        self.assertEqual(result["transitions"], [
+            {"status": "ANSWER_PRESENT", "previous": "FOCUS"},
+            {"status": "COMPLETED", "previous": "HANDOFF"},
+        ])
 
     def setUp(self):
         self.rows = [dict(session_id="private-session-one", created_at=1.0, platform="douyin",
@@ -445,6 +459,31 @@ class ReceptionStatusReporterTests(unittest.TestCase):
             "check": "native_source_event_unverified", "diagnostics": ["INGRESS_SOURCE_CHANGED"]})
         self.assertNotIn("PRIVATE", json.dumps(state))
 
+    def test_source_status_distinguishes_poll_expiry_during_cleanup(self):
+        self.host.store_source.metadata.return_value = {
+            "phase": "STOPPING", "reason": "SOURCE_LEASE_EXPIRED",
+            "last_source_failure": {"action": "poll", "check": "native_source_poll_lease_expired",
+                                    "diagnostics": []},
+        }
+        state = reception_health_snapshot(self.host)["stores"][0]["source"]
+        self.assertEqual((state["phase"], state["reason"]), ("STOPPING", "SOURCE_LEASE_EXPIRED"))
+        self.assertEqual(state["last_source_failure"]["check"], "native_source_poll_lease_expired")
+
+    def test_receive_unverified_cause_is_preserved_without_exposing_arbitrary_codes(self):
+        source = self.host.store_source.metadata
+        for cause, expected in (
+            ("RECEIVE_MARK_FAILED_REQUEST", "RECEIVE_MARK_FAILED_REQUEST"),
+            ("RECEIVE_MARK_RETIRE", "RECEIVE_MARK_RETIRE"),
+            ("RECEIVE_MARK_PRIVATE_CUSTOMER", "UNREPORTED"),
+        ):
+            with self.subTest(cause=cause):
+                source.return_value = {"phase": "BLOCKED", "receive_result_unverified": True,
+                    "receive_unverified_cause": cause, "receive_unverified_marked_seconds": 17}
+                state = reception_health_snapshot(self.host)["stores"][0]["source"]
+                self.assertEqual(state["receive_unverified_cause"], expected)
+                self.assertEqual(state["receive_unverified_marked_seconds"], 17)
+                self.assertNotIn("PRIVATE", json.dumps(state))
+
     def test_missing_or_malformed_decoder_metadata_does_not_invent_readiness(self):
         for malformed in (None, [], "PRIVATE-TEXT", True):
             with self.subTest(value_type=type(malformed).__name__):
@@ -461,7 +500,8 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.host.store_focus = NS(metadata=Mock(return_value={"phase":"IDLE", "fresh_capture_checks":4,
             "last_read_result":"NORMALIZED", "last_read_checks":{"at_latest":False,"is_unreplied":True,
                 "customer_matches":True,"shop_id":"PRIVATE-SHOP","untrusted_flag":True},
-            "last_read_diagnostics":["COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT", "PRIVATE-CONTENT", {}],
+            "last_read_diagnostics":["COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT",
+                                     "CONVERSATION_NATIVE_HISTORY_EMPTY", "SDK_TARGET_MESSAGE_SCOPE_CHANGED", "PRIVATE-CONTENT", {}],
             "last_action_result":{"status":"FOCUS_INVOKED","invoked":True,"reason":"FOCUS_SNAPSHOT_REQUIRED",
                 "message_id":"PRIVATE-MESSAGE","text":"PRIVATE-TEXT"},
             "last_failure":{"reason":"LOCAL_REVOKED","phase":"READ","capture_reason":None,
@@ -471,7 +511,9 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.assertEqual(row["focus"]["last_read_checks"], {"at_latest":False,"is_unreplied":True,"customer_matches":True})
         self.assertEqual(row["focus"]["last_action_result"]["status"], "FOCUS_INVOKED")
         self.assertIsNone(row["focus"]["last_failure"]["capture_reason"])
-        self.assertEqual(row["focus"]["last_read_diagnostics"], ["COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT"])
+        self.assertEqual(row["focus"]["last_read_diagnostics"], [
+            "COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT", "CONVERSATION_NATIVE_HISTORY_EMPTY",
+            "SDK_TARGET_MESSAGE_SCOPE_CHANGED"])
         self.assertNotIn("PRIVATE", json.dumps(row))
         self.assertNotIn("untrusted_flag", json.dumps(row))
 
@@ -541,6 +583,20 @@ class ReceptionStatusReporterTests(unittest.TestCase):
                 self.assertNotIn(value.encode(), written)
         self.assertFalse(result["can_send"])
         self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_pending_submission_blockers_are_bounded_and_redacted(self):
+        from ui.reception_status_reporter import _fixed_state
+
+        pending = {"phase": "PARTIAL", "candidate_count": 1, "last_submission_count": 2,
+                   "last_blocked_count": 2, "last_blocked_reasons": {
+                       "OBLIGATION_AWAITING_BUYER_RECEIPT": 1, "OBLIGATION_AWAITING_CONFIRMATION": 1}}
+        result = _fixed_state({"pending_replies": pending})["pending_replies"]
+        self.assertEqual(result["last_submission_count"], 2)
+        self.assertEqual(result["last_blocked_reasons"], pending["last_blocked_reasons"])
+        pending["last_blocked_reasons"] = {"PRIVATE-CONTEXT": 2}
+        result = _fixed_state({"pending_replies": pending})["pending_replies"]
+        self.assertNotIn("last_blocked_count", result)
+        self.assertNotIn("PRIVATE-CONTEXT", str(result))
 
     def test_pending_io_and_candidates_never_grant_send_or_export_private_refs(self):
         self.host.store_source.metadata.return_value = {"pending_replies": {

@@ -4,22 +4,12 @@ PyInstaller spec for Agent-Customer
 生成命令: pyinstaller scripts/agent_customer.spec
 """
 
-import sys
-import os
 from pathlib import Path
 
-block_cipher = None
-
-# 项目根目录（spec 文件位于 scripts/ 目录，上两级为项目根目录）
-if '__file__' in globals():
-    _spec_dir = Path(os.path.abspath(__file__)).parent
-    PROJECT_ROOT = _spec_dir.parent
-elif len(sys.argv) > 0:
-    # fallback: 从命令行参数推导
-    PROJECT_ROOT = Path(sys.argv[0]).resolve().parent.parent
-else:
-    # last fallback: 从 cwd 推导
-    PROJECT_ROOT = Path.cwd()
+PROJECT_ROOT = Path(SPECPATH).resolve().parent
+CORE = PROJECT_ROOT / "core"
+# Runtime readers resolve their companion files next to the Python modules.
+reception_files = sorted(CORE.glob("reception_*.js")) + sorted(CORE.glob("reception_binary_*.cjs"))
 
 # ================================
 # 基础配置
@@ -31,10 +21,13 @@ a = Analysis(
     datas=[
         # 图标文件
         (str(PROJECT_ROOT / "icon" / "icon.ico"), "icon"),
+        (str(PROJECT_ROOT / "icon" / "vutide_customer_service.ico"), "icon"),
+        (str(PROJECT_ROOT / "icon" / "vutide_customer_service.png"), "icon"),
+        (str(PROJECT_ROOT / "icon" / "vutide_brand_long.png"), "icon"),
+        (str(PROJECT_ROOT / "icon" / "avatars"), "icon/avatars"),
         # 观潮 UI 素材（品牌、英雄横幅、工作台装饰）
         (str(PROJECT_ROOT / "assets"), "assets"),
-        # 配置文件（如果存在）
-    ],
+    ] + [(str(resource), "core") for resource in reception_files],
     hiddenimports=[
         # === PyQt6 & Fluent Widgets ===
         "PyQt6",
@@ -207,23 +200,12 @@ a = Analysis(
     ],
     hookspath=[],
     hooksconfig={},
-    keys=block_cipher,
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,          # Windows 下关闭 UPX（兼容性更好）
-    console=False,        # 不显示控制台窗口（GUI 程序）
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
 )
 
 # ================================
 # 生成 PYZ（Python 库）
 # ================================
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
 # ================================
 # 生成 EXE
@@ -245,28 +227,30 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(PROJECT_ROOT / "icon" / "vutide_customer_service.ico"),
-    # Windows 特定
-    version="",
-    description="电商AI客服助手",
-    product_name="Agent-Customer",
-    product_version="0.1.0",
-    company_name="",
-    legal_copyright="",
-    # 权限
-   RequestedExecutionLevel="asInvoker",
-    # 环境变量：解决 uv 管理 Python 在 frozen 模式下找不到 Python 运行时的问题
-    env=[
-        ("PYTHONHOME", str(Path(sys.exec_prefix))),
-    ],
+    uac_admin=False,
 )
 
 # ================================
 # 收集所有文件到 dist 目录
 # ================================
+ocr = Analysis(
+    [str(PROJECT_ROOT / "scripts" / "reception_windows_ocr.py")],
+    pathex=[str(PROJECT_ROOT)],
+)
+ocr_worker = EXE(
+    PYZ(ocr.pure),
+    ocr.scripts,
+    ocr.binaries,
+    ocr.datas,
+    name="VutideOcrWorker",
+    console=True,
+    upx=False,
+)
+
 coll = COLLECT(
     exe,
+    ocr_worker,
     a.binaries,
-    a.zipfiles,
     a.datas,
     strip=False,
     upx=False,

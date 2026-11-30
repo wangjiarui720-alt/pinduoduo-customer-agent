@@ -1,0 +1,863 @@
+{
+  "date": "2026-11-30",
+  "target": "G:/客服软件/OneDesk AI.dll",
+  "target_sha256": "f11a965cef6ebed414adb57d91e5f79f12d9e62dc021a990c4f4cd1bfe93ee79",
+  "assembly_version": "2.5.6.0",
+  "analysis_mode": "deep",
+  "scope": "Static authorized file reads only; not live business validation.",
+  "connected_old_mcp_mode": "clean-room (existing process unchanged)",
+  "source_evidence": [
+    {
+      "path": "temp/onedesk-deep-assembly-20261130.json",
+      "file_sha256": "3f3021f72dccb5032c0e1358b81b4f236dfca39838c6a4980b5769a46ed1caff",
+      "evidence_id": "ev_e2b67407d2a612414dc7b56f3829ab0e7ed2afe122c33ef1affdd47e3ad83844",
+      "operation": "managed_assembly_show",
+      "summary": "OneDesk AI 2.5.6.0: program (dotnet-core, il-only, x64), 3526 types, 24615 methods, 79 assembly references, 6 module references, targets .NETCoreApp,Version=v8.0.",
+      "coverage": {
+        "examined": 1,
+        "status": "complete",
+        "total": 1
+      },
+      "limitations": [
+        {
+          "code": "static_only",
+          "message": "Read from the file only; nothing was loaded or run, so reflection and runtime-generated code are not seen."
+        }
+      ]
+    },
+    {
+      "path": "temp/onedesk-deep-entry-members-20261130.json",
+      "file_sha256": "252516234a1e5124c0f84cc736a0fb5b1e48c11dbb564b10478de7c595c05a27",
+      "evidence_id": "ev_945ea9068987b1a2186d129405f1540303a81aa348bd16b8de4a11eb604ace0a",
+      "operation": "managed_members_list",
+      "summary": "2 types (2 listed from 0), 850 methods (849 with IL bodies, 14304 call sites), 219 fields.",
+      "coverage": {
+        "examined": 2,
+        "status": "complete",
+        "total": 2
+      },
+      "limitations": [
+        {
+          "code": "static_calls",
+          "message": "Call targets are the tokens named by call/callvirt/newobj/ldftn; virtual dispatch, delegates and reflection are not resolved."
+        }
+      ]
+    },
+    {
+      "path": "temp/onedesk-deep-login-switch-20261130.json",
+      "file_sha256": "aa8402424b032a281f95a038fb0ce5d12ac6ea83306e5e094feac1224886c74b",
+      "evidence_id": "ev_06f9617f134e98ac27a2fee35bc8073d78b57ba742c6eca9bf2840bdc8da4027",
+      "operation": "managed_members_list",
+      "summary": "2 types (2 listed from 0), 4 methods (4 with IL bodies, 81 call sites), 19 fields.",
+      "coverage": {
+        "examined": 2,
+        "status": "complete",
+        "total": 2
+      },
+      "limitations": [
+        {
+          "code": "static_calls",
+          "message": "Call targets are the tokens named by call/callvirt/newobj/ldftn; virtual dispatch, delegates and reflection are not resolved."
+        }
+      ]
+    },
+    {
+      "path": "temp/onedesk-deep-browser-host-20261130.json",
+      "file_sha256": "a6b13eb74d1c4133dd01f10972a29f837286c4b08312a6781c82f550efd97c69",
+      "evidence_id": "ev_d086bb7a22f449d66e69e4cd8008f9f9cad9b86e664cf7171694158e0fe1eabb",
+      "operation": "managed_members_list",
+      "summary": "3 types (3 listed from 0), 576 methods (576 with IL bodies, 8017 call sites), 233 fields.",
+      "coverage": {
+        "examined": 3,
+        "status": "complete",
+        "total": 3
+      },
+      "limitations": [
+        {
+          "code": "static_calls",
+          "message": "Call targets are the tokens named by call/callvirt/newobj/ldftn; virtual dispatch, delegates and reflection are not resolved."
+        }
+      ]
+    },
+    {
+      "path": "temp/onedesk-deep-execution-chains-20261130.json",
+      "file_sha256": "241593f660b0b8c3643d02e748643092e85d416294d8a0b9f9fef456f5080d4b",
+      "evidence_id": "ev_bef9b2f8c78aadf47eb57d6c079b6921605b6ed607067adcf932ca53f9cbb891",
+      "operation": "managed_members_list",
+      "summary": "7 types (7 listed from 0), 14 methods (14 with IL bodies, 3421 call sites), 180 fields.",
+      "coverage": {
+        "examined": 7,
+        "status": "complete",
+        "total": 7
+      },
+      "limitations": [
+        {
+          "code": "static_calls",
+          "message": "Call targets are the tokens named by call/callvirt/newobj/ldftn; virtual dispatch, delegates and reflection are not resolved."
+        }
+      ]
+    },
+    {
+      "path": "temp/onedesk-deep-activation-20261130.json",
+      "file_sha256": "e161a166b37a5b90ce00fd0e1fa001b26b716c2eaab3d6d0c9e028e3393330ff",
+      "evidence_id": "ev_004f988085d1fb76ae18d4377982ac36c81550c65002d77ce74c5e2b29b09a64",
+      "operation": "managed_members_list",
+      "summary": "3 types (3 listed from 0), 6 methods (6 with IL bodies, 189 call sites), 36 fields.",
+      "coverage": {
+        "examined": 3,
+        "status": "complete",
+        "total": 3
+      },
+      "limitations": [
+        {
+          "code": "static_calls",
+          "message": "Call targets are the tokens named by call/callvirt/newobj/ldftn; virtual dispatch, delegates and reflection are not resolved."
+        }
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "evidence_id": "ev_945ea9068987b1a2186d129405f1540303a81aa348bd16b8de4a11eb604ace0a",
+      "type": "UniChatAI.ViewModels.SessionListViewModel",
+      "method": "XhejA82rN1",
+      "token": "0x0600134a",
+      "il_hash": "a6c9174188cdb39d6fda00db3ebe238e6584a22acc3bec1695f7d4b1253ead3c",
+      "instruction_count": 20,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [],
+      "selected_calls": [],
+      "async_locals": [
+        "UniChatAI.ViewModels.SessionListViewModel/<ToggleAutoReply>d__112"
+      ]
+    },
+    {
+      "evidence_id": "ev_945ea9068987b1a2186d129405f1540303a81aa348bd16b8de4a11eb604ace0a",
+      "type": "UniChatAI.ViewModels.SessionListViewModel",
+      "method": "OnLoginCompletedAsync",
+      "token": "0x06001354",
+      "il_hash": "5738c0fb2415d24525b0c6281ea8d9c1a378edb002fbe8a329d4baeaaada2987",
+      "instruction_count": 23,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [],
+      "selected_calls": [
+        {
+          "offset": 53,
+          "opcode": "call",
+          "target": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder<bool>::Start(ref !!0)<UniChatAI.ViewModels.SessionListViewModel/<OnLoginCompletedAsync>d__122>",
+          "token": "0x2b0005a1"
+        }
+      ],
+      "async_locals": [
+        "UniChatAI.ViewModels.SessionListViewModel/<OnLoginCompletedAsync>d__122"
+      ]
+    },
+    {
+      "evidence_id": "ev_945ea9068987b1a2186d129405f1540303a81aa348bd16b8de4a11eb604ace0a",
+      "type": "UniChatAI.ViewModels.SessionListViewModel",
+      "method": "get_ToggleAutoReplyCommand",
+      "token": "0x06001388",
+      "il_hash": "ba8aa84444c9a5149345e655004d3ddc95464aef35c66bb53c5adc6f3c2325ff",
+      "instruction_count": 15,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [],
+      "selected_calls": [],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_945ea9068987b1a2186d129405f1540303a81aa348bd16b8de4a11eb604ace0a",
+      "type": "UniChatAI.ViewModels.SessionListViewModel",
+      "method": "get_ToggleAiCommand",
+      "token": "0x06001389",
+      "il_hash": "89a57deb5779cde1e067c1c1ec3615878d21f3b30a6642c242ef570f0b7c1cd2",
+      "instruction_count": 15,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [],
+      "selected_calls": [],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_945ea9068987b1a2186d129405f1540303a81aa348bd16b8de4a11eb604ace0a",
+      "type": "UniChatAI.Services.AutoReplyService",
+      "method": "OnChatMessage",
+      "token": "0x06002105",
+      "il_hash": "088f41fd23c0c8a5763cbdffadf9939d6c4a268e4bbf3d5449dd7661c0763d69",
+      "instruction_count": 2304,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x694c0ecb",
+          "token": "0x694c0ecb"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 33,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.DatabaseService::get_IsReceptionBlocked()",
+          "token": "0x06002c41"
+        },
+        {
+          "offset": 5007,
+          "opcode": "call",
+          "target": "UniChatAI.Services.AutoReplyService::ShouldPreservePendingQuestionForUnverifiedCard(UniChatAI.Models.CdpMessage, UniChatAI.Models.CdpMessage, bool, System.DateTime, UniChatAI.Services.DatabaseService/OwnerSessionSnapshot)",
+          "token": "0x0600213e"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_945ea9068987b1a2186d129405f1540303a81aa348bd16b8de4a11eb604ace0a",
+      "type": "UniChatAI.Services.AutoReplyService",
+      "method": "ShouldPreservePendingQuestionForUnverifiedCard",
+      "token": "0x0600213e",
+      "il_hash": "bae81b8c20a24c65bef05b3cd258c54cc9d2e8369a23436a6ae7df54d99cac6e",
+      "instruction_count": 151,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x3358abd1",
+          "token": "0x3358abd1"
+        }
+      ],
+      "selected_calls": [],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_06f9617f134e98ac27a2fee35bc8073d78b57ba742c6eca9bf2840bdc8da4027",
+      "type": "UniChatAI.ViewModels.SessionListViewModel/<OnLoginCompletedAsync>d__122",
+      "method": "MoveNext",
+      "token": "0x0600140b",
+      "il_hash": "3213f473af83da206479150b8e645d0143e61e2447d83197d37a1ade5feb9b49",
+      "instruction_count": 332,
+      "listed_instruction_count": 332,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x457d48b8",
+          "token": "0x457d48b8"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 197,
+          "opcode": "call",
+          "target": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder<bool>::AwaitUnsafeOnCompleted(ref !!0, ref !!1)<System.Runtime.CompilerServices.TaskAwaiter<UniChatAI.Models.ShopAccount>, UniChatAI.ViewModels.SessionListViewModel/<OnLoginCompletedAsync>d__122>",
+          "token": "0x2b0005b6"
+        },
+        {
+          "offset": 507,
+          "opcode": "call",
+          "target": "UniChatAI.Models.ShopAccount::get_AutoReplyEnabled()",
+          "token": "0x06001dc8"
+        },
+        {
+          "offset": 512,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Models.ChatSession::set_AutoReplyEnabled(bool)",
+          "token": "0x06001a14"
+        },
+        {
+          "offset": 536,
+          "opcode": "call",
+          "target": "UniChatAI.Models.ShopAccount::get_AiEnabled()",
+          "token": "0x06001dca"
+        },
+        {
+          "offset": 541,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Models.ChatSession::set_AiEnabled(bool)",
+          "token": "0x06001a17"
+        },
+        {
+          "offset": 776,
+          "opcode": "call",
+          "target": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder<bool>::AwaitUnsafeOnCompleted(ref !!0, ref !!1)<System.Runtime.CompilerServices.TaskAwaiter, UniChatAI.ViewModels.SessionListViewModel/<OnLoginCompletedAsync>d__122>",
+          "token": "0x2b0005b7"
+        },
+        {
+          "offset": 873,
+          "opcode": "call",
+          "target": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder<bool>::AwaitUnsafeOnCompleted(ref !!0, ref !!1)<System.Runtime.CompilerServices.TaskAwaiter, UniChatAI.ViewModels.SessionListViewModel/<OnLoginCompletedAsync>d__122>",
+          "token": "0x2b0005b7"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_06f9617f134e98ac27a2fee35bc8073d78b57ba742c6eca9bf2840bdc8da4027",
+      "type": "UniChatAI.ViewModels.SessionListViewModel/<ToggleAutoReply>d__112",
+      "method": "MoveNext",
+      "token": "0x0600141d",
+      "il_hash": "9ec3c7fa3102514ea9bcb64fce7976d69f349e3ef22396da79e070c265bf6273",
+      "instruction_count": 171,
+      "listed_instruction_count": 171,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x52450ab3",
+          "token": "0x52450ab3"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 101,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Models.ChatSession::get_AutoReplyEnabled()",
+          "token": "0x06001a13"
+        },
+        {
+          "offset": 259,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Models.ChatSession::set_AutoReplyEnabled(bool)",
+          "token": "0x06001a14"
+        }
+      ],
+      "async_locals": [],
+      "result_branch_il": [
+        "IL_00d7: initobj System.Runtime.CompilerServices.TaskAwaiter<bool>",
+        "IL_00dd: ldarg.0",
+        "IL_00de: ldc.i4.m1",
+        "IL_00df: dup",
+        "IL_00e0: stloc.0",
+        "IL_00e1: stfld UniChatAI.ViewModels.SessionListViewModel/<ToggleAutoReply>d__112::<>1__state",
+        "IL_00e6: ldloca.s 2",
+        "IL_00e8: call System.Runtime.CompilerServices.TaskAwaiter<bool>::GetResult()",
+        "IL_00ed: brtrue IL_00f7",
+        "IL_00f2: leave IL_01e2",
+        "IL_00f7: ldarg.0",
+        "IL_00f8: ldfld UniChatAI.ViewModels.SessionListViewModel/<ToggleAutoReply>d__112::<session>5__2",
+        "IL_00fd: ldarg.0",
+        "IL_00fe: ldfld UniChatAI.ViewModels.SessionListViewModel/<ToggleAutoReply>d__112::<next>5__3",
+        "IL_0103: callvirt UniChatAI.Models.ChatSession::set_AutoReplyEnabled(bool)",
+        "IL_0108: ldloc.1",
+        "IL_0109: call UniChatAI.ViewModels.SessionListViewModel::vUVjMJxkop()",
+        "IL_010e: nop"
+      ]
+    },
+    {
+      "evidence_id": "ev_d086bb7a22f449d66e69e4cd8008f9f9cad9b86e664cf7171694158e0fe1eabb",
+      "type": "UniChatAI.ViewModels.MainViewModel",
+      "method": ".ctor",
+      "token": "0x06000c83",
+      "il_hash": "55d8497c7406f1c1259989ec8c8a975839aff0749fd6acdfe141fef360f99050",
+      "instruction_count": 644,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x6b4c6200",
+          "token": "0x6b4c6200"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 1275,
+          "opcode": "callvirt",
+          "target": "UniChatAI.ViewModels.WebViewModel::add_LoginCompleted(System.Action<int, string>)",
+          "token": "0x060017a3"
+        },
+        {
+          "offset": 1372,
+          "opcode": "callvirt",
+          "target": "UniChatAI.ViewModels.WebViewModel::add_ChatMessageReceived(System.Action<UniChatAI.Models.CdpMessage>)",
+          "token": "0x060017ab"
+        },
+        {
+          "offset": 1502,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.Qianniu.QianniuMessageBridgeService::add_ChatMessageReceived(System.Action<UniChatAI.Models.CdpMessage>)",
+          "token": "0x06004d56"
+        },
+        {
+          "offset": 1698,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.AutoReplyService::set_SendReplyAsync(System.Func<UniChatAI.Services.AiReplyRequest, System.Threading.Tasks.Task<bool>>)",
+          "token": "0x060020ea"
+        },
+        {
+          "offset": 1928,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.AutoReplyService::set_PrepareReplyTargetAsync(System.Func<UniChatAI.Models.CdpMessage, System.Threading.Tasks.Task<bool>>)",
+          "token": "0x060020fc"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_d086bb7a22f449d66e69e4cd8008f9f9cad9b86e664cf7171694158e0fe1eabb",
+      "type": "UniChatAI.ViewModels.MainViewModel",
+      "method": "QnBM1si7tl",
+      "token": "0x06000ca4",
+      "il_hash": "7ef396510a340457d56ae5fdbf85a0de7aa95183af2f1ea23c01aa2f173aa530",
+      "instruction_count": 22,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x3c68ef0b",
+          "token": "0x3c68ef0b"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 52,
+          "opcode": "call",
+          "target": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder::Start(ref !!0)<UniChatAI.ViewModels.MainViewModel/<TryOpenInitialShopAiSetupAsync>d__115>",
+          "token": "0x2b0003c0"
+        }
+      ],
+      "async_locals": [
+        "UniChatAI.ViewModels.MainViewModel/<TryOpenInitialShopAiSetupAsync>d__115"
+      ]
+    },
+    {
+      "evidence_id": "ev_d086bb7a22f449d66e69e4cd8008f9f9cad9b86e664cf7171694158e0fe1eabb",
+      "type": "UniChatAI.ViewModels.MainViewModel",
+      "method": "nNHM61MePo",
+      "token": "0x06000cb3",
+      "il_hash": "8b0187ca19807f5ca30be98843c119b89bbdf582b425ccae2cc637a02b105c0b",
+      "instruction_count": 552,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x5b2813f3",
+          "token": "0x5b2813f3"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 1903,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.AutoReplyService::OnChatMessage(UniChatAI.Models.CdpMessage)",
+          "token": "0x06002105"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_d086bb7a22f449d66e69e4cd8008f9f9cad9b86e664cf7171694158e0fe1eabb",
+      "type": "UniChatAI.ViewModels.MainViewModel",
+      "method": "IOym1Ev2WI",
+      "token": "0x06000d3f",
+      "il_hash": "5f799a6480823ce8015e3641e9dc1055b17ae5031463f5dd83b41f649cae7de7",
+      "instruction_count": 22,
+      "listed_instruction_count": null,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x4209a0b7",
+          "token": "0x4209a0b7"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 52,
+          "opcode": "call",
+          "target": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder::Start(ref !!0)<UniChatAI.ViewModels.MainViewModel/<TrySelectInitialShopAsync>d__284>",
+          "token": "0x2b0003f1"
+        }
+      ],
+      "async_locals": [
+        "UniChatAI.ViewModels.MainViewModel/<TrySelectInitialShopAsync>d__284"
+      ]
+    },
+    {
+      "evidence_id": "ev_bef9b2f8c78aadf47eb57d6c079b6921605b6ed607067adcf932ca53f9cbb891",
+      "type": "UniChatAI.Views.Controls.WebBrowserControl/<HandleLoginSuccessAsync>d__250",
+      "method": "MoveNext",
+      "token": "0x060008c5",
+      "il_hash": "5a2305ae7ff310323c2a20a5bb83c78a54b749e61aaa5b2ab0159c480d7acc4b",
+      "instruction_count": 1357,
+      "listed_instruction_count": 1357,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x2e0f2536",
+          "token": "0x2e0f2536"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 2738,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.CookieService::StoreCookies(int, System.Collections.Generic.Dictionary<string, string>)",
+          "token": "0x06002b9b"
+        },
+        {
+          "offset": 2761,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.CookieService::SerializeCookies(System.Collections.Generic.Dictionary<string, string>)",
+          "token": "0x06002b96"
+        },
+        {
+          "offset": 2935,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.DatabaseService::UpdateShopAsync(UniChatAI.Models.ShopAccount)",
+          "token": "0x06002c6d"
+        },
+        {
+          "offset": 3738,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.Platforms.IPlatformHandler::BuildServiceUrl(string)",
+          "token": "0x060057a9"
+        },
+        {
+          "offset": 4248,
+          "opcode": "call",
+          "target": "Microsoft.Web.WebView2.Core.CoreWebView2::Navigate(string)",
+          "token": "0x0a000500"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_bef9b2f8c78aadf47eb57d6c079b6921605b6ed607067adcf932ca53f9cbb891",
+      "type": "UniChatAI.Views.Controls.WebViewPool/<CreateControlAsync>d__89",
+      "method": "MoveNext",
+      "token": "0x060009dc",
+      "il_hash": "e283befaf22ee7cf6c41822bbb2f674c2f78f15d8e2d71095c9db703f2b019cb",
+      "instruction_count": 952,
+      "listed_instruction_count": 952,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x303ec4e3",
+          "token": "0x303ec4e3"
+        }
+      ],
+      "selected_calls": [],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_bef9b2f8c78aadf47eb57d6c079b6921605b6ed607067adcf932ca53f9cbb891",
+      "type": "UniChatAI.ViewModels.MainViewModel/<RestoreMonitoringInBackgroundAsync>d__118",
+      "method": "MoveNext",
+      "token": "0x06000e9a",
+      "il_hash": "14bcad9b059d0dfadb854e9eb89aa6b37f5489a6ef8f3d6cedb0344ada6d5821",
+      "instruction_count": 667,
+      "listed_instruction_count": 667,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x554bd149",
+          "token": "0x554bd149"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 386,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.DatabaseService::get_IsReceptionBlocked()",
+          "token": "0x06002c41"
+        },
+        {
+          "offset": 563,
+          "opcode": "callvirt",
+          "target": "UniChatAI.ViewModels.WebViewModel::EnsureMonitoringAsync(int, string, System.Threading.CancellationToken)",
+          "token": "0x060017b5"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_bef9b2f8c78aadf47eb57d6c079b6921605b6ed607067adcf932ca53f9cbb891",
+      "type": "UniChatAI.ViewModels.MainViewModel/<SendAiReplyAsync>d__218",
+      "method": "MoveNext",
+      "token": "0x06000e9c",
+      "il_hash": "6c86ae7705bb512c4e8923a2f1c5caa2435dc3a0be091af9ba3b931ccd17d263",
+      "instruction_count": 3455,
+      "listed_instruction_count": 3455,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x652dfe35",
+          "token": "0x652dfe35"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 130,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.DatabaseService::get_IsReceptionBlocked()",
+          "token": "0x06002c41"
+        },
+        {
+          "offset": 5713,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.Platforms.IPlatformHandler::SendMessageScript(string, string, string, string)",
+          "token": "0x060057b1"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_bef9b2f8c78aadf47eb57d6c079b6921605b6ed607067adcf932ca53f9cbb891",
+      "type": "UniChatAI.ViewModels.SessionListViewModel/<SaveReplySwitchSafelyAsync>d__114",
+      "method": "MoveNext",
+      "token": "0x06001417",
+      "il_hash": "0c21c29cd5ca93cf78be8d34647c91899c128775d15c34414c637915a99c0f8c",
+      "instruction_count": 154,
+      "listed_instruction_count": 154,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x4500d881",
+          "token": "0x4500d881"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 73,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.DatabaseService::UpdateShopReplySwitchesAsync(int, bool?, bool?)",
+          "token": "0x06002d4d"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_bef9b2f8c78aadf47eb57d6c079b6921605b6ed607067adcf932ca53f9cbb891",
+      "type": "UniChatAI.Services.AutoReplyService/<ProcessAutoReplyAsync>d__234",
+      "method": "MoveNext",
+      "token": "0x0600286e",
+      "il_hash": "56ce036975a625b0b71bccd7bc1abfdecebc6348710bcc45698a69d5c1f27295",
+      "instruction_count": 4734,
+      "listed_instruction_count": 4734,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x5822eb48",
+          "token": "0x5822eb48"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 205,
+          "opcode": "callvirt",
+          "target": "System.Collections.Concurrent.ConcurrentDictionary<string, byte>::TryAdd(!0, !1)",
+          "token": "0x0a000e18"
+        },
+        {
+          "offset": 5618,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Models.ShopAccount::get_AutoReplyEnabled()",
+          "token": "0x06001dc8"
+        },
+        {
+          "offset": 5635,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Models.ShopAccount::get_AiEnabled()",
+          "token": "0x06001dca"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_bef9b2f8c78aadf47eb57d6c079b6921605b6ed607067adcf932ca53f9cbb891",
+      "type": "UniChatAI.Services.AutoReplyService/<SendAutoReplyCoreAsync>d__287",
+      "method": "MoveNext",
+      "token": "0x06002898",
+      "il_hash": "1bd84a52da8055e0aac2f12e26ffe9304bff11b8cf404d1d614c06f97322f060",
+      "instruction_count": 8084,
+      "listed_instruction_count": 8084,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x5022a1c9",
+          "token": "0x5022a1c9"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 4015,
+          "opcode": "call",
+          "target": "UniChatAI.Services.AutoReplyService::get_SendReplyAsync()",
+          "token": "0x060020e9"
+        },
+        {
+          "offset": 11594,
+          "opcode": "call",
+          "target": "UniChatAI.Services.AutoReplyService::get_SendReplyAsync()",
+          "token": "0x060020e9"
+        },
+        {
+          "offset": 11897,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.AiReplyBillingScope::set_Unconfirmed(bool)",
+          "token": "0x06004066"
+        },
+        {
+          "offset": 13397,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.AiReplyBillingScope::ConfirmSentAsync()",
+          "token": "0x06004068"
+        },
+        {
+          "offset": 13734,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.AiReplyBillingScope::set_Unconfirmed(bool)",
+          "token": "0x06004066"
+        },
+        {
+          "offset": 18939,
+          "opcode": "call",
+          "target": "UniChatAI.Services.AutoReplyService::IsDouyinSubmittedUnconfirmed(string)",
+          "token": "0x060021e2"
+        },
+        {
+          "offset": 25416,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.PendingAiQuestionTracker::Confirm(string, UniChatAI.Services.DatabaseService/OwnerSessionSnapshot, string, System.DateTime, bool)",
+          "token": "0x060039a7"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_004f988085d1fb76ae18d4377982ac36c81550c65002d77ce74c5e2b29b09a64",
+      "type": "UniChatAI.Views.Controls.WebViewPool/<CreateControlOnceAsync>d__96",
+      "method": "MoveNext",
+      "token": "0x060009de",
+      "il_hash": "feffc887282f5ba17f9f84c6989dca168ef56855503aa90a82af307ae895b0d8",
+      "instruction_count": 830,
+      "listed_instruction_count": 830,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x492f85b9",
+          "token": "0x492f85b9"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 201,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.DatabaseService::get_IsReceptionBlocked()",
+          "token": "0x06002c41"
+        },
+        {
+          "offset": 519,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Services.DatabaseService::get_IsReceptionBlocked()",
+          "token": "0x06002c41"
+        },
+        {
+          "offset": 1369,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Views.Controls.WebBrowserControl::add_LoginCompleted(System.Action<int, string>)",
+          "token": "0x06000715"
+        },
+        {
+          "offset": 1496,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Views.Controls.WebBrowserControl::add_ChatMessageReceived(System.Action<UniChatAI.Models.CdpMessage>)",
+          "token": "0x0600071d"
+        },
+        {
+          "offset": 1696,
+          "opcode": "callvirt",
+          "target": "UniChatAI.Views.Controls.WebBrowserControl::Initialize(int, string, Microsoft.Web.WebView2.Core.CoreWebView2Environment, UniChatAI.Services.CookieService, UniChatAI.Services.DatabaseService, UniChatAI.Services.Platforms.PlatformHandlerFactory, UniChatAI.Services.PinduoduoHeaderService, UniChatAI.Services.PinduoduoWebRequestService, UniChatAI.Services.DouyinHeaderService, UniChatAI.Services.DouyinWebRequestService, UniChatAI.Services.KuaishouWebRequestService, UniChatAI.Services.XiaohongshuWebRequestService, UniChatAI.Services.ParseHealthMonitor, bool, string)",
+          "token": "0x06000725"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_004f988085d1fb76ae18d4377982ac36c81550c65002d77ce74c5e2b29b09a64",
+      "type": "UniChatAI.Views.Controls.WebViewPool/<EnsureMonitoringAsync>d__101",
+      "method": "MoveNext",
+      "token": "0x060009ee",
+      "il_hash": "4ea96014b15004485b4f1d8c4e39bc863dba25867ad92b5b6f8d458b173c2a97",
+      "instruction_count": 213,
+      "listed_instruction_count": 213,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x33407e28",
+          "token": "0x33407e28"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 52,
+          "opcode": "call",
+          "target": "UniChatAI.Views.Controls.WebViewPool::GetOrCreateAsync(int, string)",
+          "token": "0x0600095e"
+        },
+        {
+          "offset": 113,
+          "opcode": "call",
+          "target": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder<UniChatAI.Services.MonitoringRestoreState>::AwaitUnsafeOnCompleted(ref !!0, ref !!1)<System.Runtime.CompilerServices.TaskAwaiter<UniChatAI.Views.Controls.WebBrowserControl>, UniChatAI.Views.Controls.WebViewPool/<EnsureMonitoringAsync>d__101>",
+          "token": "0x2b0002e8"
+        },
+        {
+          "offset": 429,
+          "opcode": "call",
+          "target": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder<UniChatAI.Services.MonitoringRestoreState>::AwaitUnsafeOnCompleted(ref !!0, ref !!1)<System.Runtime.CompilerServices.TaskAwaiter, UniChatAI.Views.Controls.WebViewPool/<EnsureMonitoringAsync>d__101>",
+          "token": "0x2b0002e9"
+        },
+        {
+          "offset": 530,
+          "opcode": "call",
+          "target": "System.Runtime.CompilerServices.AsyncTaskMethodBuilder<UniChatAI.Services.MonitoringRestoreState>::AwaitOnCompleted(ref !!0, ref !!1)<System.Windows.Threading.DispatcherPriorityAwaiter, UniChatAI.Views.Controls.WebViewPool/<EnsureMonitoringAsync>d__101>",
+          "token": "0x2b0002ea"
+        }
+      ],
+      "async_locals": []
+    },
+    {
+      "evidence_id": "ev_004f988085d1fb76ae18d4377982ac36c81550c65002d77ce74c5e2b29b09a64",
+      "type": "UniChatAI.ViewModels.MainViewModel/<OnWebBrowserLoginCompleted>d__113",
+      "method": "MoveNext",
+      "token": "0x06000e8a",
+      "il_hash": "73d8af9214181ddd933b6928b7132373f57582606d8742714057d3336c17c613",
+      "instruction_count": 125,
+      "listed_instruction_count": 125,
+      "unknown_call_tokens": [
+        {
+          "offset": 2,
+          "opcode": "call",
+          "target": "token 0x4421ce3a",
+          "token": "0x4421ce3a"
+        }
+      ],
+      "selected_calls": [
+        {
+          "offset": 99,
+          "opcode": "callvirt",
+          "target": "UniChatAI.ViewModels.SessionListViewModel::OnLoginCompletedAsync(int, string)",
+          "token": "0x06001354"
+        }
+      ],
+      "async_locals": []
+    }
+  ],
+  "limitations": [
+    "Complete tool coverage applies to selected metadata/types, not the whole product.",
+    "Unresolved call tokens remain in otherwise fully listed IL bodies.",
+    "Delegates, virtual dispatch, reflection and obfuscated strings are not fully resolved.",
+    "No OneDesk production messages, network requests or business actions were executed.",
+    "Server implementation and actual end-to-end outcomes remain unknown."
+  ]
+}

@@ -1,10 +1,5 @@
-"""SDK 会话死亡的自愈：unsettled 探针计数触发受控页面重载。
+"""An SDK receipt wait preserves the original dispatch and its total deadline."""
 
-黑匣子读数（sdk_send_outcome）连续两次 unsettled = 页面内 SDK 接受了发送
-调用但其 Promise 永不落定——既不会送达也不会报错。此时唯一有效的恢复
-手段是重载页面重建 SDK 会话。本组测试锁定：计数触发、确认清零、冷却间隔、
-重载前的 capture 许可。
-"""
 import unittest
 from unittest.mock import Mock
 from types import SimpleNamespace
@@ -12,71 +7,114 @@ from types import SimpleNamespace
 from ui.reception_auto_reply import NativeAutoReplyController
 
 
-def make_controller(*, now=1000.0, browser=None, fleet=None):
+def make_controller(browser=None):
     controller = NativeAutoReplyController.__new__(NativeAutoReplyController)
     controller._disposed = False
     controller._armed = {"s1"}
-    controller._sdk_unsettled = {}
-    controller._sdk_reload_at = {}
-    controller.host = SimpleNamespace(browsers={"s1": browser}, fleet=fleet)
-    controller.clock = lambda: now
+    controller._sends = {"s1": {"dispatch_nonce": "a" * 32}}
+    controller.confirmation_timeout = 12.0
+    controller.pdd_confirmation_timeout = 45.0
+    controller.host = SimpleNamespace(browsers={"s1": browser})
+    controller.clock = lambda: 1000.0
     controller._trace = Mock()
+    controller._context_valid = Mock(return_value=True)
     return controller
 
 
+def outcome_probe(controller, outcome, *, consumed=True):
+    page = Mock()
+    result = {"status": "SENT_UNVERIFIED", "submitted": True, "confirmed": False,
+              "diagnostics": ["SDK_SEND_NONCE_ALREADY_CONSUMED" if consumed else "SDK_SEND_OUTCOME_NOT_FOUND"],
+              "sdk_outcome": outcome}
+    page.runJavaScript.side_effect = lambda _script, callback: callback(result)
+    controller._sdk_send_outcome_probe("s1", controller._sends["s1"], {"page": page})
+    page.runJavaScript.assert_called_once()
+
+
 class SdkRecoveryReloadTests(unittest.TestCase):
-    def test_two_unsettled_probes_request_one_controlled_reload(self):
-        browser, fleet = Mock(), Mock()
-        controller = make_controller(browser=browser, fleet=fleet)
-        controller._sends = {}
-        # 探针侧在计数满 2 后才请求；这里直接验证请求一次的完整效果。
-        controller._sdk_unsettled["s1"] = 2
-        controller._request_sdk_recovery_reload("s1")
-        fleet.capture_page_resume.assert_called_once_with("s1", identity_timeout=True)
-        browser.reload.assert_called_once()
-        self.assertNotIn("s1", controller._sdk_unsettled)  # 重载后计数清零
+    def test_two_pending_probes_never_reload_the_live_nonce(self):
+        browser = Mock()
+        controller = make_controller(browser)
+        outcome_probe(controller, "pending")
+        outcome_probe(controller, "pending")
+        browser.reload.assert_not_called()
+        self.assertEqual(controller._sends["s1"], {"dispatch_nonce": "a" * 32})
+        self.assertEqual([c.kwargs["outcome"] for c in controller._trace.call_args_list], ["pending", "pending"])
 
-    def test_confirmation_resets_the_unsettled_count(self):
+    def test_settled_or_unavailable_outcomes_are_diagnostic_only(self):
+        for outcome, consumed in (("fulfilled", True), ("rejected", True), ("pending", False)):
+            with self.subTest(outcome=outcome, consumed=consumed):
+                browser = Mock()
+                controller = make_controller(browser)
+                outcome_probe(controller, outcome, consumed=consumed)
+                browser.reload.assert_not_called()
+                self.assertEqual(controller._trace.call_args.kwargs["outcome"], outcome if consumed else "unavailable")
+
+    def test_old_probe_cannot_count_against_the_next_dispatch(self):
+        browser = Mock()
+        controller = make_controller(browser)
+        outcome_probe(controller, "pending")
+        previous = controller._sends["s1"]
+        page = Mock()
+        controller._sdk_send_outcome_probe("s1", previous, {"page": page})
+        callback = page.runJavaScript.call_args.args[1]
+        controller._sends["s1"] = {"dispatch_nonce": "b" * 32}
+        callback({"status": "SENT_UNVERIFIED", "submitted": True, "confirmed": False,
+                  "diagnostics": ["SDK_SEND_NONCE_ALREADY_CONSUMED"], "sdk_outcome": "pending"})
+        self.assertEqual(controller._trace.call_count, 1)
+        outcome_probe(controller, "pending")
+        browser.reload.assert_not_called()
+        self.assertEqual(controller._trace.call_count, 2)
+
+    def test_validated_sdk_outcome_preserves_only_the_live_reservation_hint(self):
         controller = make_controller()
-        controller._sdk_unsettled["s1"] = 1
-        controller._sdk_unsettled.pop("s1", None)  # 确认成功路径的清除
-        self.assertNotIn("s1", controller._sdk_unsettled)
+        controller._douyin_attempt_store = Mock()
+        state = controller._sends["s1"]
+        reservation = object()
+        state.update(reservation=reservation, douyin_attempt_captured=True,
+                     expected={"baseline": {"document_epoch": "1650000000000"}})
+        page = Mock()
+        controller._sdk_send_outcome_probe("s1", state, {"page": page})
+        callback = page.runJavaScript.call_args.args[1]
+        self.assertIn('1650000000000', page.runJavaScript.call_args.args[0])
+        result = {"status": "SENT_UNVERIFIED", "submitted": True, "confirmed": False,
+                  "diagnostics": ["SDK_SEND_NONCE_ALREADY_CONSUMED"], "sdk_outcome": "fulfilled",
+                  "sdk_receipt_id": "1234"}
+        callback(dict(result, sdk_outcome="pending"))
+        controller._douyin_attempt_store.remember_sdk_receipt.assert_not_called()
+        callback(result)
+        controller._douyin_attempt_store.remember_sdk_receipt.assert_called_once_with(
+            reservation, dispatch_nonce="a"*32, document_epoch="1650000000000", outgoing_id="1234")
+        controller._sends["s1"] = {"dispatch_nonce": "b"*32}
+        callback(result)
+        self.assertEqual(controller._douyin_attempt_store.remember_sdk_receipt.call_count, 1)
 
-    def test_reload_respects_the_cooldown_window(self):
-        browser, fleet = Mock(), Mock()
-        controller = make_controller(now=1000.0, browser=browser, fleet=fleet)
-        controller._sdk_unsettled["s1"] = 2
-        controller._request_sdk_recovery_reload("s1")
-        self.assertEqual(browser.reload.call_count, 1)
-        controller2 = make_controller(now=1300.0, browser=browser, fleet=fleet)
-        controller2._sdk_reload_at = controller._sdk_reload_at
-        controller2._sdk_unsettled["s1"] = 2
-        controller2._request_sdk_recovery_reload("s1")
-        self.assertEqual(browser.reload.call_count, 1)  # 600s 冷却内不重载
-        controller3 = make_controller(now=2000.0, browser=browser, fleet=fleet)
-        controller3._sdk_reload_at = controller._sdk_reload_at
-        controller3._sdk_unsettled["s1"] = 2
-        controller3._request_sdk_recovery_reload("s1")
-        self.assertEqual(browser.reload.call_count, 2)
+    def test_only_known_sdk_submission_uses_the_longer_window(self):
+        controller = make_controller()
+        source = SimpleNamespace(platform="douyin")
+        state = {"reservation": SimpleNamespace(job=SimpleNamespace(snapshot=source))}
+        self.assertEqual(controller._confirmation_limit(state), 12.0)
+        state["sdk_confirmation"] = True
+        self.assertEqual(controller._confirmation_limit(state), 30.0)
+        source.platform = "pinduoduo"
+        self.assertEqual(controller._confirmation_limit(state), 45.0)
 
-    def test_reload_without_a_fleet_stays_safe(self):
-        browser = Mock()
-        controller = make_controller(browser=browser, fleet=None)
-        controller._sdk_unsettled["s1"] = 2
-        controller._request_sdk_recovery_reload("s1")
-        browser.reload.assert_called_once()
+    def test_missing_read_retries_only_within_its_current_sdk_reservation(self):
+        controller = make_controller()
+        source = SimpleNamespace(platform="douyin")
+        state = {"reservation": SimpleNamespace(job=SimpleNamespace(snapshot=source)),
+                 "sdk_confirmation": True, "confirmation_started": 1000.0}
+        read = {"kind": "confirm", "payload": state}
+        self.assertTrue(controller._can_retry_sdk_confirmation(read, state, 1029.0))
+        for different, when in ((None, 1001.0), (dict(state), 1001.0), (state, 1030.0), (state, 999.0)):
+            self.assertFalse(controller._can_retry_sdk_confirmation(read, different, when))
 
-    def test_reload_captures_resume_before_reloading(self):
-        """先取许可再重载：epoch 变化必须被当作计划内恢复而非 SCOPE_CHANGED。"""
-        order = []
-        browser = Mock()
-        browser.reload.side_effect = lambda: order.append("reload")
-        fleet = Mock()
-        fleet.capture_page_resume.side_effect = lambda *a, **k: order.append("capture")
-        controller = make_controller(browser=browser, fleet=fleet)
-        controller._sdk_unsettled["s1"] = 2
-        controller._request_sdk_recovery_reload("s1")
-        self.assertEqual(order, ["capture", "reload"])
+    def test_sdk_probe_does_not_read_a_stale_page(self):
+        controller = make_controller()
+        controller._context_valid.return_value = False
+        page = Mock()
+        controller._sdk_send_outcome_probe("s1", controller._sends["s1"], {"page": page})
+        page.runJavaScript.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 No WebEngine profile, real model/JVE, account, platform request or send is used.
 """
 import asyncio
+from contextlib import closing
 from dataclasses import replace
 import sqlite3
 from types import SimpleNamespace
@@ -62,6 +63,93 @@ class ReceptionStoreProductionTests(unittest.TestCase):
     def ref(name, target="A"):
         return StoreMessageRef("buyer-"+target, "conversation-"+target, name)
 
+    def test_owned_production_transport_has_separate_sdk_read_budget(self):
+        from ui.reception_auto_reply import OwnedPageTransport
+        controller = StoreProductionNativeAutoReplyController(self.fixture.host,
+            scheduler=self.scheduler, scope_provider=lambda sid: (self.current_scope, self.generation),
+            core=self.fixture.core, clock=lambda: self.fixture.now, autostart=False)
+        try:
+            self.assertIs(type(controller.transport), OwnedPageTransport)
+            self.assertEqual(controller.transport.operation_timeout, 5.0)
+            self.assertEqual(controller.transport._sdk_preflight_read_budget(), 30.0)
+            self.assertEqual(controller.js_timeout, 8.0)
+            self.assertFalse(controller._armed)
+            self.assertFalse(controller._pending)
+        finally:
+            controller.dispose()
+
+    def test_injected_transport_keeps_its_original_sdk_read_budget(self):
+        from ui.reception_auto_reply import OwnedPageTransport
+        transport = OwnedPageTransport(operation_timeout=2.0)
+        controller = StoreProductionNativeAutoReplyController(self.fixture.host,
+            scheduler=self.scheduler, scope_provider=lambda sid: (self.current_scope, self.generation),
+            core=self.fixture.core, transport=transport, autostart=False)
+        try:
+            self.assertIs(controller.transport, transport)
+            self.assertEqual(transport._sdk_preflight_read_budget(), 2.0)
+        finally:
+            controller.dispose()
+
+    def test_owned_douyin_target_reads_survive_measured_page_delay_without_replay(self):
+        from ui.reception_auto_reply import OwnedPageTransport
+        f, controller = self.fixture, self.controller
+        transport = OwnedPageTransport(clock=lambda: f.now)
+        transport._sdk_preflight_read_timeout = 30.0
+        transport.snapshot = f.transport.snapshot
+        controller.transport = transport
+        self.cut_ready()
+        ticket = self.submit_cut()
+        for kind in ('observe', 'before_send'):
+            with self.subTest(kind=kind):
+                pending = controller._pending[f.sid]
+                self.assertEqual(pending['kind'], kind)
+                f.now += 9.0
+                controller.tick()
+                self.assertIs(controller._pending.get(f.sid), pending)
+                self.assertIs(controller._store_tickets.get(f.sid), ticket)
+                self.assertTrue(controller.is_enabled(f.sid))
+                self.assertEqual(f.transport.sends, [])
+                if kind == 'observe':
+                    f.transport.respond(f.sid, self.cut_raw())
+                    self.wait_prepared()
+                else:
+                    controller.set_enabled(f.sid, False)
+                    f.transport.respond(f.sid, self.cut_raw())
+        self.assertEqual(f.engine.await_count, 1)
+        self.assertEqual(f.transport.sends, [])
+
+    def test_owned_douyin_target_read_still_expires_without_generation_or_send(self):
+        from ui.reception_auto_reply import OwnedPageTransport
+        f, controller = self.fixture, self.controller
+        transport = OwnedPageTransport(clock=lambda: f.now)
+        transport._sdk_preflight_read_timeout = 30.0
+        transport.snapshot = f.transport.snapshot
+        controller.transport = transport
+        self.cut_ready()
+        self.submit_cut()
+        f.now += 30.0
+        controller.tick()
+        f.transport.respond(f.sid, self.cut_raw())
+        self.assertFalse(controller.is_enabled(f.sid))
+        self.assertNotIn(f.sid, controller._store_tickets)
+        self.assertEqual(f.engine.await_count, 0)
+        self.assertEqual(f.transport.sends, [])
+
+    def test_late_owned_target_read_cannot_bypass_timeout_when_callback_beats_tick(self):
+        from ui.reception_auto_reply import OwnedPageTransport
+        f, controller = self.fixture, self.controller
+        transport = OwnedPageTransport(clock=lambda: f.now)
+        transport._sdk_preflight_read_timeout = 30.0
+        transport.snapshot = f.transport.snapshot
+        controller.transport = transport
+        self.cut_ready()
+        self.submit_cut()
+        f.now += 30.0
+        f.transport.respond(f.sid, self.cut_raw())
+        self.assertFalse(controller.is_enabled(f.sid))
+        self.assertEqual(f.engine.await_count, 0)
+        self.assertEqual(f.transport.sends, [])
+
     def raw(self, name="new-a", target="A", *, outgoing=None):
         raw = self.fixture.raw(name, outgoing=outgoing)
         raw["identity"].update(customer_id="buyer-"+target, conversation_id="conversation-"+target)
@@ -92,6 +180,273 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         ids=["hidden-old-"+target]+[message["message_id"] for message in raw["messages"]]
         raw["baseline"].update(model_message_ids=ids,model_count=len(ids),tail_server_id=ids[-1])
         return raw
+
+    def pdd_cut_ready(self, *, document_epoch="synthetic-document", page=None):
+        fixture = self.fixture
+        self.controller.set_enabled(fixture.sid, False)
+        host = fixture.host
+        session = fixture.registry.create("pinduoduo", "Synthetic PDD store")
+        sid = session["session_id"]
+        fixture.registry.bind_verified_identity(sid, {"success": True, "platform": "pinduoduo",
+            "shop_id": "official-" + sid, "user_id": "official-operator"})
+        fixture.registry.set_reply_policy(sid, auto_reply_enabled=True, ai_enabled=True)
+        record = fixture.registry.get(sid)
+        browser = type(fixture.browser)(record)
+        browser._disposed = False
+        browser.profile = SimpleNamespace(persistentStoragePath=lambda: record["profile_dir"])
+        browser.view.owned_page = page if page is not None else SimpleNamespace()
+        browser.view.owned_page.profile = lambda: browser.profile
+        browser.current_route_kind = "chat_url"
+        browser.view.url = lambda: SimpleNamespace(toString=lambda: self.scope.page_url)
+        host.browsers[sid], host.account_states[sid] = browser, "verified"
+        host.page_states[sid], host._identity_epochs[sid] = ("ready", ""), 1
+        fixture.sid, fixture.browser, host.current_session_id = sid, browser, sid
+        self.scope = self.current_scope = replace(self.scope, session_id=sid, platform="pinduoduo",
+            shop_id=record["shop_id"], page_url="https://mms.pinduoduo.com/chat-merchant/index.html")
+        self.controller.bind_browser(sid, browser)
+        self.scope = self.current_scope = replace(self.scope,
+            document_epoch=f"{self.controller._epochs[sid]}:{document_epoch}")
+        self.cut_ready()
+
+    def test_pdd_slow_reads_retry_the_same_ticket_without_extra_send(self):
+        self.pdd_cut_ready()
+        ticket = self.submit_cut()
+        sid, transport = self.fixture.sid, self.fixture.transport
+        for kind in ("observe", "before_send"):
+            with self.subTest(kind=kind):
+                original = self.controller._pending[sid]
+                self.assertEqual(original["kind"], kind)
+                _, _, late = transport.pending.pop()
+                self.fixture.now += self.controller.js_timeout + 0.1
+                self.controller.tick()
+                self.assertTrue(self.controller.is_enabled(sid))
+                self.assertIs(self.controller._store_tickets[sid], ticket)
+                retry = self.controller._pending[sid]
+                self.assertEqual(retry["kind"], kind)
+                self.assertNotEqual(retry["token"], original["token"])
+                late(self.cut_raw())
+                self.assertIs(self.controller._pending[sid], retry)
+                self.assertEqual(transport.sends, [])
+                transport.respond(sid, self.cut_raw())
+                if kind == "observe":
+                    self.wait_prepared()
+        self.assertEqual(self.fixture.engine.await_count, 1)
+        self.assertEqual(len(transport.sends), 1)
+
+    def test_pdd_late_callbacks_retry_before_using_stale_page_contents(self):
+        self.pdd_cut_ready()
+        ticket = self.submit_cut()
+        sid, transport = self.fixture.sid, self.fixture.transport
+        for kind in ("observe", "before_send"):
+            with self.subTest(kind=kind):
+                pending = self.controller._pending[sid]
+                self.assertEqual(pending["kind"], kind)
+                self.fixture.now += self.controller.js_timeout
+                transport.respond(sid, self.cut_raw(target="B"))
+                self.assertTrue(self.controller.is_enabled(sid))
+                self.assertIs(self.controller._store_tickets[sid], ticket)
+                retry = self.controller._pending[sid]
+                self.assertIsNot(retry, pending)
+                self.assertIs(retry["payload"], pending["payload"])
+                self.assertTrue(retry["read_retried"])
+                self.assertEqual(transport.sends, [])
+                transport.respond(sid, self.cut_raw())
+                if kind == "observe":
+                    self.wait_prepared()
+        self.assertEqual(self.fixture.engine.await_count, 1)
+        self.assertEqual(len(transport.sends), 1)
+
+    def test_pdd_late_observation_during_generation_keeps_worker_and_requires_fresh_target(self):
+        self.pdd_cut_ready()
+        ticket = self.submit_cut()
+        f, c = self.fixture, self.controller
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        async def delayed_generation(_job):
+            while not gate.is_set():
+                await asyncio.sleep(0.005)
+            return {"text": "synthetic reply", "jev_available": True, "may_auto_send": True,
+                    "reason": "ready", "verdict_summary": "synthetic"}
+
+        f.engine.side_effect = delayed_generation
+        try:
+            f.transport.respond(f.sid, self.cut_raw())
+            f.spin(lambda: f.engine.await_count == 1)
+            worker = c._workers[f.sid]
+            c.tick()
+            f.now += c.js_timeout
+            f.transport.respond(f.sid, self.cut_raw(target="B"))
+            self.assertIs(c._store_tickets[f.sid], ticket)
+            self.assertIs(c._workers[f.sid], worker)
+            self.assertTrue(c._pending[f.sid]["read_retried"])
+            self.assertEqual(f.transport.sends, [])
+            # A fresh read still showing a different buyer must end the ticket.
+            f.transport.respond(f.sid, self.cut_raw(target="B"))
+            self.assertFalse(c.is_enabled(f.sid))
+            self.assertNotIn(f.sid, c._store_tickets)
+        finally:
+            gate.set()
+        self.wait_idle()
+        self.assertEqual(f.engine.await_count, 1)
+        self.assertEqual(f.transport.sends, [])
+
+    def test_pdd_second_expired_callback_cannot_generate_or_send(self):
+        self.pdd_cut_ready()
+        self.submit_cut()
+        sid, transport = self.fixture.sid, self.fixture.transport
+        for _ in range(2):
+            self.fixture.now += self.controller.js_timeout
+            transport.respond(sid, self.cut_raw())
+        self.assertFalse(self.controller.is_enabled(sid))
+        self.assertNotIn(sid, self.controller._pending)
+        self.assertNotIn(sid, self.controller._store_tickets)
+        self.fixture.engine.assert_not_awaited()
+        self.assertEqual(transport.sends, [])
+
+    def test_pdd_unexpired_unverified_read_still_retires_with_redacted_reason(self):
+        self.pdd_cut_ready()
+        self.submit_cut()
+        sid = self.fixture.sid
+        with patch.object(self.controller, "_trace") as trace, patch.object(
+            self.controller, "_target_snapshot", side_effect=ValueError("synthetic-private-data")
+        ):
+            self.fixture.transport.respond(sid, self.cut_raw())
+        trace.assert_any_call("store_target_read_rejected", kind="observe", reason="target_read_failed")
+        self.assertNotIn("synthetic-private-data", str(trace.call_args_list))
+        self.assertFalse(self.controller.is_enabled(sid))
+        self.fixture.engine.assert_not_awaited()
+        self.assertEqual(self.fixture.transport.sends, [])
+
+    def test_pdd_second_read_timeout_preserves_store_pause_without_send(self):
+        self.pdd_cut_ready()
+        self.submit_cut()
+        sid, transport = self.fixture.sid, self.fixture.transport
+        original_reads = len(transport.calls)
+        for _ in range(2):
+            self.fixture.now += self.controller.js_timeout + 0.1
+            self.controller.tick()
+        self.assertEqual(len(transport.calls), original_reads + 1)
+        self.assertFalse(self.controller.is_enabled(sid))
+        self.assertNotIn(sid, self.controller._pending)
+        self.assertEqual(transport.sends, [])
+        self.fixture.engine.assert_not_awaited()
+
+    def test_pdd_read_timeout_does_not_retry_after_owned_page_changes(self):
+        self.pdd_cut_ready()
+        self.submit_cut()
+        sid, transport = self.fixture.sid, self.fixture.transport
+        _, _, late = transport.pending.pop()
+        original_reads = len(transport.calls)
+        self.fixture.host._identity_epochs[sid] += 1
+        self.fixture.now += self.controller.js_timeout + 0.1
+        self.controller.tick()
+        late(self.cut_raw())
+        self.assertEqual(len(transport.calls), original_reads)
+        self.assertNotIn(sid, self.controller._store_tickets)
+        self.assertEqual(transport.sends, [])
+        self.fixture.engine.assert_not_awaited()
+
+    def test_pdd_live_delivery_stop_isolates_only_the_exact_unconfirmed_buyer(self):
+        from core.reception_receipts import PddReceiptStore
+        from tests.test_reception_receipt_native_integration import ReceiptNativeIntegrationTests
+        from tests.test_reception_receipt_recovery import Page
+        from tests.test_reception_receipts import ReceiptStoreTests
+        from ui.reception_receipt_recovery import PddReceiptRecovery
+
+        page = Page()
+        self.pdd_cut_ready(document_epoch="1234567.5", page=page)
+        self.ref = lambda name, target="A": StoreMessageRef(f"buyer-{target}", f"buyer-{target}", name)
+        f, sid, controller = self.fixture, self.fixture.sid, self.controller
+        store = PddReceiptStore(f.core._ledger.path, clock=lambda: f.now)
+        recovery = PddReceiptRecovery(controller, store=store, autostart=False,
+                                      clock=lambda: f.now, wall_clock=lambda: f.now)
+        controller._receipt_recovery = recovery
+        controller._receipt_recovery_required = True
+
+        def pdd_raw(name="new-a", target="A"):
+            raw = self.cut_raw(name, target)
+            raw["baseline"]["document_epoch"] = "1234567.5"
+            raw["identity"]["conversation_id"] = f"buyer-{target}"
+            for message in raw["messages"]:
+                message["conversation_id"] = f"buyer-{target}"
+            raw["latest_inbound"]["conversation_id"] = f"buyer-{target}"
+            return raw
+
+        ticket = self.submit_cut()
+        raw = pdd_raw()
+        f.transport.respond(sid, raw)
+        self.wait_prepared()
+        f.transport.respond(sid, raw)
+        self.assertEqual(len(f.transport.sends), 1)
+        f.transport.respond(sid, {"status": "SENT_UNVERIFIED", "submitted": True}, "send")
+        record = store.list_unresolved()[0]
+        self.assertEqual(record.state, "SUBMITTED")
+        f.now += controller._confirmation_limit(controller._sends[sid]) + 1
+        controller.tick()
+        self.wait_idle()
+        f.spin(lambda: sid not in controller._workers)
+        self.assertIs(controller._store_tickets[sid], ticket)
+        self.assertNotIn(sid, controller._sends)
+        self.assertTrue(f.core.store_guarded("pinduoduo", self.scope.shop_id))
+
+        source = dict(cleanup_done=True, cleanup_confirmed=True)
+        pause = set()
+        f.host.fleet = SimpleNamespace(store_metadata=lambda _: {
+            "phase": "STOP_UNVERIFIED", "reason": "DELIVERY_UNVERIFIED"},
+            _explicit_pause=pause, _targets={sid}, _source_metadata=lambda _: source)
+        f.now = record.submitted_at + 181
+        self.assertFalse(controller.release_pdd_isolated_handoff(sid, record, ticket))
+
+        def history():
+            fixture = ReceiptStoreTests()
+            recovery.tick()
+            identity = ReceiptNativeIntegrationTests.identity_for(record.context)
+            page.respond(identity)
+            read = recovery._work["ticket"]
+            page.respond(fixture.envelope(read, record.context, fixture.rows(record.context)[1:]))
+            page.respond(identity)
+            f.now += 11
+
+        pause.add(sid)
+        history()
+        self.assertIs(controller._store_tickets[sid], ticket)
+        pause.clear()
+        source["cleanup_confirmed"] = False
+        history()
+        self.assertIs(controller._store_tickets[sid], ticket)
+        source["cleanup_confirmed"] = True
+        controller._unverified_dispatches[sid]["unrelated-reservation"] = f.now
+        history()
+        self.assertTrue(f.core.store_guarded("pinduoduo", self.scope.shop_id))
+        controller._unverified_dispatches[sid].pop("unrelated-reservation")
+        f.now += controller._dispatch_uncertainty_ttl() + 1
+        self.assertFalse(controller.has_unverified_dispatch(sid))
+        controller.set_enabled(sid, False)
+        self.assertIs(controller._store_tickets[sid], ticket)
+        self.assertEqual(f.core._ledger.status(record.context.message_key), "SENT_UNVERIFIED")
+        history()
+        self.assertEqual(recovery.reason, "RECEIPT_BUYER_DELIVERY_HELD")
+        self.assertNotIn(sid, controller._store_tickets)
+        self.assertFalse(controller.has_unverified_dispatch(sid))
+        self.assertFalse(controller.is_enabled(sid))
+        self.assertFalse(self.scheduler.metadata(self.scope)["in_flight"])
+        self.assertFalse(f.core.store_guarded("pinduoduo", self.scope.shop_id))
+        self.assertTrue(f.core._ledger.pdd_buyer_delivery_held(self.scope.shop_id, "buyer-A", "buyer-A"))
+        self.assertFalse(f.core._ledger.pdd_buyer_delivery_held(self.scope.shop_id, "buyer-B", "buyer-B"))
+        self.assertEqual(store.list_unresolved(), [record])
+        self.assertEqual(f.core._ledger.status(record.context.message_key), "SENT_UNVERIFIED")
+        self.cut_ready()
+        self.submit_cut("another-buyer", "B")
+        raw = pdd_raw("another-buyer", "B")
+        f.transport.respond(sid, raw)
+        self.wait_prepared()
+        self.assertEqual(len(f.transport.sends), 1)
+        f.transport.respond(sid, raw)
+        self.assertEqual(len(f.transport.sends), 2)
+        expected = controller._sends[sid]["reservation"].job.snapshot
+        self.assertEqual((expected.customer_uid, expected.message_id), ("buyer-B", "another-buyer"))
+        self.assertEqual(f.core._ledger.status(record.context.message_key), "SENT_UNVERIFIED")
 
     def submit_cut(self,name="new-a",target="A",sequence=11):
         self.enqueue(name,target,registration_sequence=sequence)
@@ -129,6 +484,8 @@ class ReceptionStoreProductionTests(unittest.TestCase):
             self.fixture.transport.respond(self.fixture.sid,self.cut_raw(name,target,outgoing="synthetic safe candidate"))
             self.wait_idle()
             self.assertFalse(self.scheduler.metadata(self.scope)["in_flight"])
+            self.assertEqual(self.controller._store_baselines, set())
+            self.assertEqual(self.fixture.core._target_states, {})
         self.assertEqual(self.fixture.engine.await_count,2)
         self.assertEqual(len(self.fixture.transport.sends),2)  # synthetic transport only
 
@@ -147,6 +504,26 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.fixture.engine.assert_not_awaited()
         self.assertEqual(self.controller._store_baselines,set())
         self.assertEqual(self.fixture.transport.sends,[])
+
+    def test_finished_targets_do_not_exhaust_baseline_capacity_during_reception(self):
+        self.cut_ready()
+        sid = self.fixture.sid
+        core = self.fixture.core
+        first = None
+        for index in range(257):
+            target = f"buyer-{index}"
+            name = f"incoming-{index}"
+            self.submit_cut(name, target, sequence=11 + index)
+            _, snapshot = self.controller._snapshot(sid, self.cut_raw(name, target))
+            if first is None:
+                first = replace(snapshot, message_id="hidden-old-" + target)
+            self.controller._retire_store(sid, "NOT_SENT", pause=False)
+            self.fixture.transport.pending.clear()
+        self.assertEqual(self.controller._store_baselines, set())
+        self.assertEqual(core._target_states, {})
+        self.assertEqual(core.status_for(first), "BASELINE")
+        self.assertEqual(self.scheduler.metadata(self.scope)["status"], "READY")
+        self.assertEqual(self.fixture.transport.sends, [])
 
     def test_generated_pdd_baseline_contract_reaches_shared_cut_generation(self):
         from tests import test_reception_pinduoduo_send_closure as pdd_fixtures
@@ -238,6 +615,68 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.assertEqual(self.scheduler.handoff(ticket, self.controller).status, "DELEGATED")
         return ticket
 
+    def test_realtime_buyer_hold_can_resume_through_fresh_official_pending(self):
+        self.cut_ready()
+        sid = self.fixture.sid
+        original = self.submit_cut()
+        with patch.object(self.fixture.core._ledger, "buyer_delivery_held", return_value=True):
+            self.fixture.transport.respond(sid, self.cut_raw())
+        self.assertEqual(self.fixture.core.last_outcomes[sid].reason, "buyer_delivery_held")
+        self.assertNotIn(sid, self.controller._store_tickets)
+        self.assertEqual(self.fixture.transport.sends, [])
+        self.fixture.engine.assert_not_awaited()
+        self.assertTrue(self.controller.is_enabled(sid))
+
+        self.fixture.now += 1
+        resumed = self.pending_ticket()
+        self.assertEqual(resumed.request.event.message, original.request.event.message)
+        self.fixture.transport.respond(sid, self.cut_raw())
+        self.wait_prepared()
+        self.assertEqual(self.fixture.engine.await_count, 1)
+        self.assertEqual(self.fixture.transport.sends, [])
+
+        self.fixture.transport.respond(sid, self.cut_raw())
+        self.assertEqual(len(self.fixture.transport.sends), 1)
+        self.fixture.transport.respond(sid, {"status": "SENT_UNVERIFIED", "submitted": True}, "send")
+        self.controller.tick()
+        self.fixture.transport.respond(sid, self.cut_raw(outgoing="synthetic safe candidate"))
+        self.wait_idle()
+        self.assertEqual(self.fixture.core.last_outcomes[sid].status, "SENT")
+        self.assertEqual(len(self.fixture.transport.sends), 1)
+
+    def test_pdd_buyer_hold_from_controller_releases_the_ticket_for_a_later_panel_read(self):
+        from core.reception_auto_reply import ReplyOutcome
+        from core.reception_store_dispatch import WAITING_BUYER_RECEIPT
+
+        scope = replace(self.scope, platform="pinduoduo", page_url="https://mms.pinduoduo.com/chat-merchant/index.html")
+        self.scheduler.arm(scope, 1)
+        cohort = StoreCohort(scope, 1, self.fixture.now, (self.ref("old"),),
+            source="verified_store_cohort", complete=True, message_identity_verified=True,
+            association_verified=True, generation_verified=True)
+        self.assertEqual(self.scheduler.install_baseline(cohort).status, "READY")
+        event = StoreInboundEvent(scope, 1, self.ref("pdd-source"), self.fixture.now,
+            source="verified_realtime_event", realtime_verified=True, message_identity_verified=True,
+            association_verified=True, direction_verified=True, generation_verified=True, direction="buyer",
+            history=False, automated_source=False, suppressed=False)
+        self.assertEqual(self.scheduler.observe(event).status, "QUEUED")
+        request = self.scheduler.next_target(scope, 1)
+        proof = StoreFocusProof(scope, 1, event.message, self.fixture.now, account_verified=True,
+            association_verified=True, page_ready=True, observation_complete=True,
+            composer_empty=True, attachments_present=False, at_latest=True, is_unreplied=True, manual=False)
+        ticket = self.scheduler.focus_complete(request, proof)
+        adapter = SimpleNamespace(submit_target=lambda _: True, cancel_scope=lambda *_: None)
+        self.assertEqual(self.scheduler.handoff(ticket, adapter).status, "DELEGATED")
+        sid = self.fixture.sid
+        self.controller._store_tickets[sid] = ticket
+        self.fixture.core.last_outcomes[sid] = ReplyOutcome("DRAFT_REVIEW", "buyer_delivery_held", "", "")
+
+        self.controller._store_status(sid, "DRAFT_REVIEW", "synthetic held receipt")
+        key = self.scheduler._key(scope, event.message, event.kind)
+        self.assertEqual(self.scheduler._records[key][1], WAITING_BUYER_RECEIPT)
+        self.assertFalse(self.scheduler.metadata(scope)["in_flight"])
+        self.assertNotIn(sid, self.controller._store_tickets)
+        self.assertEqual(self.fixture.transport.sends, [])
+
     def test_official_send_is_reserved_before_transport_and_replay_never_resends(self):
         from core.reception_reply_obligation import ReplyObligationLedger
         self.scheduler._obligation_ledger = ledger = ReplyObligationLedger(
@@ -258,6 +697,39 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.assertEqual(ledger.counts(), {"completed": 1})
         self.assertEqual(len(self.fixture.transport.sends), 1)
         self.assertEqual(self.scheduler._obligation_gate(ticket.request.event), "OBLIGATION_CLOSED")
+
+    def test_official_duplicate_with_unknown_prior_send_preserves_review_reason(self):
+        import time
+        from core.reception_reply_obligation import OfficialPendingSignal, ReplyObligationLedger
+
+        sender = self.fixture.core._ledger
+        self.scheduler._obligation_ledger = ledger = ReplyObligationLedger(
+            sender.path.with_name("test-obligations.sqlite3"))
+        self.pending_ready()
+        ticket = self.pending_ticket()
+        sid = self.fixture.sid
+        dispatch_key = self.scheduler._dispatch_key(ticket)
+        with closing(sqlite3.connect(sender.path)) as db, db:
+            db.execute("INSERT INTO reception_messages VALUES (?, 'CANCELLED', ?)",
+                       (dispatch_key, time.time() - 172800))
+        self.fixture.transport.respond(sid, self.cut_raw())
+
+        message = ticket.request.event.message
+        signal = OfficialPendingSignal("douyin", self.scope.shop_id, message.conversation_id,
+                                       "session_unread", time.time(), message.message_id)
+        self.assertEqual(self.fixture.core.last_outcomes[sid].reason, "duplicate_message")
+        self.assertEqual(self.fixture.transport.sends, [])
+        self.assertEqual(sender.status(dispatch_key), "CANCELLED")
+        self.assertIsNone(sender.dispatch_evidence(dispatch_key))
+        self.assertTrue(self.controller.is_enabled(sid))
+        self.assertEqual(ledger.get(signal.obligation_key).status, "open")
+        self.assertEqual(ledger.recent_attempts(signal.obligation_key)[0]["detail"], "duplicate_message")
+
+        for offset in range(5):
+            self.assertTrue(ledger.mark_attempt(signal.obligation_key, result="failed", channel="store_dispatch",
+                detail="duplicate_message", now=time.time() + offset, message_key=message.message_id))
+        self.assertEqual(ledger.review_reason_counts([signal.store_key]),
+                         {signal.store_key: {"duplicate_message": 1}})
 
     def test_pre_existing_platform_tail_does_not_cancel_pending_generation(self):
         """官方预警权威收尾（真机 baseline_len=0 铁证）：registration-cut 店铺
@@ -539,6 +1011,38 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.assertFalse(self.controller.is_enabled(self.fixture.sid))
         self.assertEqual(self.scheduler.arm(self.scope, 1).reason, "HANDOFF_PENDING")
         self.controller.tick()
+        self.assertEqual(len(self.fixture.transport.sends), 1)
+
+    def test_aged_douyin_hold_releases_the_paused_ticket_without_replaying_send(self):
+        from core.reception_douyin_attempts import DouyinAttemptStore
+
+        sid = self.fixture.sid
+        ledger = self.fixture.core._ledger
+        store = self.controller._douyin_attempt_store = DouyinAttemptStore(ledger.path, clock=lambda: 100.0)
+        ticket = self.focus_and_submit()
+        self.wait_prepared()
+        self.fixture.transport.respond(sid, self.raw())
+        self.assertEqual(len(self.fixture.transport.sends), 1)
+        self.fixture.transport.respond(sid, {"status": "SENT_UNVERIFIED", "submitted": True}, "send")
+        self.fixture.now += self.controller.confirmation_timeout + 1
+        self.controller.tick()
+        attempt = store.list_unresolved()[0]
+        self.assertIs(self.controller._store_tickets[sid], ticket)
+        self.assertFalse(self.controller.isolate_aged_douyin_attempt(sid, attempt))
+
+        with closing(sqlite3.connect(ledger.path)) as db, db:
+            db.execute("UPDATE reception_messages SET updated_at=100 WHERE message_key=?", (attempt.message_key,))
+        self.assertEqual(ledger.settle_stale_unverified(1), 1)
+        foreign = replace(attempt, context=dict(attempt.context, operator_id="foreign-operator"))
+        self.assertFalse(self.controller.isolate_aged_douyin_attempt(sid, foreign))
+        self.fixture.spin(lambda: sid not in self.controller._workers)
+        self.assertTrue(self.controller.isolate_aged_douyin_attempt(sid, attempt))
+        self.assertFalse(self.scheduler.metadata(self.scope)["in_flight"])
+        self.assertNotIn(sid, self.controller._store_tickets)
+        self.assertFalse(self.controller.has_unverified_dispatch(sid))
+        self.assertFalse(self.controller.is_enabled(sid))
+        self.assertIsNone(ledger.dispatch_evidence(attempt.message_key))
+        self.assertEqual(self.scheduler.arm(self.scope, 1).status, "BASELINE_PENDING")
         self.assertEqual(len(self.fixture.transport.sends), 1)
 
     def pdd_unknown_ticket(self):

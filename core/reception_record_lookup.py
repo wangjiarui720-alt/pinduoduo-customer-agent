@@ -133,9 +133,11 @@ def pending_send_reviews(ledger_path=None, *, settle_ttl_seconds: float = 0.0
             unverified.append(entry)
         guards = []
         if "reception_store_unverified_v1" in tables:
+            guard_table = ("reception_unverified_guards_v1" if "reception_pdd_delivery_holds_v1" in tables
+                           else "reception_store_unverified_v1")
             for store_key, message_key, owner in connection.execute(
                     "SELECT store_key, message_key, owner "
-                    "FROM reception_store_unverified_v1").fetchall():
+                    f"FROM {guard_table}").fetchall():
                 guards.append({"store_key": store_key, "message_key": message_key,
                                "owner": owner or ""})
         return {"unverified": unverified, "store_guards": guards}

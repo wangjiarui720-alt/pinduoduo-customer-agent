@@ -49,7 +49,7 @@ class FleetMenuViewportTests(unittest.TestCase):
                 host.fleet_pause_button.click()
                 fleet.preflight.assert_called_once_with()
                 fleet.start.assert_called_once_with()
-                fleet.pause.assert_called_once_with()
+                fleet.pause.assert_called_once_with(persist=True)
                 scroll.ensureWidgetVisible(host.logout_button)
                 app.processEvents()
                 actual = QRect(host.logout_button.mapTo(viewport, QPoint(0, 0)), host.logout_button.size())

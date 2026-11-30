@@ -10,8 +10,11 @@ import subprocess
 import shutil
 import platform
 import argparse
-from pathlib import Path
+from ast import literal_eval
+from pathlib import Path, PureWindowsPath
 import json
+import re
+import tomllib
 
 def run_command(cmd, cwd=None):
     """运行命令并输出日志"""
@@ -59,17 +62,13 @@ def build_executable(mode="release"):
     if not spec_file.exists():
         raise FileNotFoundError(f"找不到 spec 文件: {spec_file}")
 
-    # 检测 pyinstaller 路径
-    # 优先使用虚拟环境中的 pyinstaller，避免 editable install 导致的注册表问题
-    venv_pyinstaller = Path(".venv/Scripts/pyinstaller.exe" if platform.system() == "Windows" else ".venv/bin/pyinstaller")
-    if venv_pyinstaller.exists():
-        pyinstaller_cmd = str(venv_pyinstaller)
-    else:
-        pyinstaller_cmd = "pyinstaller"
+    # A copied Windows console launcher can retain the old checkout's interpreter.
+    venv_python = Path(".venv/Scripts/python.exe" if platform.system() == "Windows" else ".venv/bin/python")
+    python_cmd = str(venv_python) if venv_python.is_file() else sys.executable
 
     # 构建命令
     cmd = [
-        pyinstaller_cmd,
+        python_cmd, "-m", "PyInstaller",
         "--noconfirm",
         "--distpath", "dist",
         "--workpath", "build",
@@ -116,26 +115,11 @@ def build_executable(mode="release"):
 def create_distribution_files(dist_path):
     """创建分发包需要的额外文件"""
     # 创建 README.txt
-    readme_content = """Agent-Customer 电商AI客服助手
+    readme_content = """观潮客服助手 · Vutide
 
-运行说明：
-1. 双击 AgentCustomer.exe 启动程序
-2. 首次运行会自动创建 temp 目录用于存储数据库
-3. 配置文件 config.json 可根据需要修改
-
-注意事项：
-- 程序需要网络连接才能正常工作
-- 建议关闭杀毒软件的实时防护或添加白名单
-- 如遇到问题，请查看 dist 目录下的日志文件
-- Playwright 浏览器采用外置模式，需要单独安装
-
-配置说明：
-- config.json 包含 API 密钥等配置信息
-- 请根据实际情况修改相关配置
-
-技术支持：
-- 项目地址: https://github.com/your-repo/Agent-Customer
-- 问题反馈: 请通过 GitHub Issues 提交
+将整个文件夹解压到当前 Windows 用户可以写入的目录，再双击 AgentCustomer.exe。
+首次启动会在程序目录创建本地配置。登录店铺和配置模型后可开启自动接待。
+需要 Playwright 浏览器的旧版功能从程序目录下的 .browsers 读取浏览器。
 """
 
     (dist_path / "README.txt").write_text(readme_content, encoding="utf-8")
@@ -155,105 +139,79 @@ pause
 """
         (dist_path / "run.bat").write_text(bat_content, encoding="gbk")
 
-    # 复制必要的配置文件（如果不存在）
-    config_src = Path("config.json")
-    config_dst = dist_path / "config.json"
-    if config_src.exists() and not config_dst.exists():
-        shutil.copy2(config_src, config_dst)
-        print(f"复制配置文件: {config_dst}")
+def _installer_payload(app_dir, collect_manifest):
+    """只读取 PyInstaller 本次收集的文件，排除启动后生成的数据。"""
+    (entries,) = literal_eval(collect_manifest.read_text(encoding="utf-8"))
+    payload = {}
+    for name, _, kind in entries:
+        rel = PureWindowsPath(name)
+        if rel.anchor or ".." in rel.parts or not rel.name or re.search(r'[<>:"|?*\x00-\x1f]', name):
+            raise ValueError(f"无效的打包路径: {name}")
+        rel = Path(*rel.parts)
+        if kind != "EXECUTABLE":
+            rel = Path("_internal") / rel
+        source = app_dir / rel
+        if not source.is_file() or source.resolve() != source:
+            raise ValueError(f"构建文件缺失或为链接: {source}")
+        key = rel.as_posix().casefold()
+        if key in payload:
+            raise ValueError(f"重复的打包路径: {name}")
+        payload[key] = rel
+    if "agentcustomer.exe" not in payload or not any(key.startswith("_internal/") for key in payload):
+        raise ValueError("PyInstaller 收集清单缺少主程序或内置资源")
+    return sorted(payload.values())
 
-def create_installer_script(dist_path):
-    """创建 NSIS 安装包脚本"""
-    nsis_script = f"""
-; Agent-Customer 安装包脚本
-; 需要 NSIS (https://nsis.sourceforge.io/)
 
-!define APP_NAME "Agent-Customer"
-!define APP_VERSION "0.1.0"
-!define APP_PUBLISHER "Agent-Customer Team"
-!define APP_URL "https://github.com/your-repo/Agent-Customer"
-!define APP_EXE "AgentCustomer.exe"
+def create_installer_script(dist_path, collect_manifest=Path("build/agent_customer/COLLECT-00.toc")):
+    """为本次 Windows 构建生成逐文件安装与卸载脚本。"""
+    dist_path = dist_path.resolve()
+    app_dir = dist_path / "AgentCustomer"
+    if app_dir.resolve() != app_dir:
+        raise ValueError(f"构建目录为链接: {app_dir}")
+    payload = _installer_payload(app_dir, collect_manifest)
+    project = Path(__file__).resolve().parents[1]
+    with (project / "pyproject.toml").open("rb") as config:
+        version = tomllib.load(config)["project"]["version"]
+    if not re.fullmatch(r"[0-9A-Za-z.+!-]+", version):
+        raise ValueError(f"无效的版本号: {version}")
 
-; 包含现代 UI
-!include "MUI2.nsh"
+    def path_arg(path):
+        return "\\".join(path.parts).replace("$", "$$")
 
-; 基本设置
-Name "${{APP_NAME}}"
-OutFile "${{APP_NAME}}-${{APP_VERSION}}-Setup.exe"
-InstallDir "$PROGRAMFILES64\\${{APP_NAME}}"
-InstallDirRegKey HKCU "Software\\${{APP_NAME}}" ""
-RequestExecutionLevel admin
+    # Absolute builder paths already have native separators including the drive root.
+    def build_path_arg(path):
+        return str(path).replace("$", "$$")
 
-; 界面设置
-!define MUI_ABORTWARNING
-!define MUI_ICON "icon\\icon.ico"
-!define MUI_UNICON "icon\\icon.ico"
+    install_lines = []
+    uninstall_lines = []
+    directories = set()
+    current_parent = None
+    for relative in payload:
+        parent = relative.parent
+        if current_parent != parent:
+            suffix = "" if parent == Path(".") else "\\" + path_arg(parent)
+            install_lines.append(f'    SetOutPath "$INSTDIR{suffix}"')
+            current_parent = parent
+        install_lines.append(f'    File "{build_path_arg(app_dir / relative)}"')
+        uninstall_lines.append(f'    Delete "$INSTDIR\\{path_arg(relative)}"')
+        directories.update(p for p in relative.parents if p != Path("."))
+    for directory in sorted(directories, key=lambda path: (-len(path.parts), path)):
+        uninstall_lines.append(f'    RMDir "$INSTDIR\\{path_arg(directory)}"')
 
-; 安装页面
-!insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_LICENSE "LICENSE.txt"
-!insertmacro MUI_PAGE_COMPONENTS
-!insertmacro MUI_PAGE_DIRECTORY
-!insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_PAGE_FINISH
+    template = (project / "scripts" / "installer.nsi.in").read_text(encoding="utf-8")
+    for token, value in (
+        ("@VERSION@", version),
+        ("@LICENSE@", build_path_arg(project / "LICENSE")),
+        ("@ICON@", build_path_arg(project / "icon" / "icon.ico")),
+        ("@INSTALL_FILES@", "\n".join(install_lines)),
+        ("@UNINSTALL_FILES@", "\n".join(uninstall_lines)),
+    ):
+        template = template.replace(token, value)
 
-; 卸载页面
-!insertmacro MUI_UNPAGE_WELCOME
-!insertmacro MUI_UNPAGE_CONFIRM
-!insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_UNPAGE_FINISH
-
-; 语言
-!insertmacro MUI_LANGUAGE "SimpChinese"
-
-; 安装组件
-Section "主程序" SecMain
-    SetOutPath "$INSTDIR"
-    File /r "dist\\*"
-
-    ; 创建开始菜单快捷方式
-    CreateDirectory "$SMPROGRAMS\\${{APP_NAME}}"
-    CreateShortCut "$SMPROGRAMS\\${{APP_NAME}}\\${{APP_NAME}}.lnk" "$INSTDIR\\${{APP_EXE}}"
-    CreateShortCut "$SMPROGRAMS\\${{APP_NAME}}\\卸载.lnk" "$INSTDIR\\Uninstall.exe"
-
-    ; 创建桌面快捷方式
-    CreateShortCut "$DESKTOP\\${{APP_NAME}}.lnk" "$INSTDIR\\${{APP_EXE}}"
-
-    ; 注册表项
-    WriteRegStr HKCU "Software\\${{APP_NAME}}" "" $INSTDIR
-
-    ; 卸载信息
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APP_NAME}}" "DisplayName" "${{APP_NAME}}"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APP_NAME}}" "UninstallString" "$INSTDIR\\Uninstall.exe"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APP_NAME}}" "DisplayVersion" "${{APP_VERSION}}"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APP_NAME}}" "Publisher" "${{APP_PUBLISHER}}"
-    WriteRegStr HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APP_NAME}}" "URLInfoAbout" "${{APP_URL}}"
-
-    WriteUninstaller "$INSTDIR\\Uninstall.exe"
-SectionEnd
-
-Section "启动程序" SecRun
-    ExecWait "$INSTDIR\\${{APP_EXE}}"
-SectionEnd
-
-; 卸载程序
-Section "Uninstall"
-    Delete "$INSTDIR\\Uninstall.exe"
-    RMDir /r "$INSTDIR"
-
-    Delete "$SMPROGRAMS\\${{APP_NAME}}\\*.*"
-    RMDir "$SMPROGRAMS\\${{APP_NAME}}"
-    Delete "$DESKTOP\\${{APP_NAME}}.lnk"
-
-    DeleteRegKey HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${{APP_NAME}}"
-    DeleteRegKey HKCU "Software\\${{APP_NAME}}"
-SectionEnd
-"""
-
-    nsis_file = Path("installer.nsi")
-    nsis_file.write_text(nsis_script, encoding="utf-8")
+    nsis_file = dist_path / "installer.nsi"
+    nsis_file.write_text(template, encoding="utf-8-sig")
     print(f"\nNSIS 安装包脚本已创建: {nsis_file}")
-    print("请使用 NSIS 编译器生成安装包")
+    return nsis_file
 
 def clean_build():
     """清理构建文件"""
@@ -276,7 +234,6 @@ def check_dependencies():
     """检查必要的文件是否存在"""
     required_files = [
         "app.py",
-        "config.json",
         "icon/icon.ico",
         "scripts/agent_customer.spec",
         "pyproject.toml",
@@ -384,7 +341,7 @@ def main():
 
         # 创建安装包
         if args.installer:
-            create_installer_script(Path("dist"))
+            nsis_file = create_installer_script(Path("dist"))
 
         print("\n" + "=" * 60)
         print("[成功] 构建完成！")
@@ -393,7 +350,7 @@ def main():
         print(f"发布目录: {Path('dist').absolute()}")
 
         if args.installer:
-            print(f"安装包脚本: {Path('installer.nsi').absolute()}")
+            print(f"安装包脚本: {nsis_file}")
 
         print("\n运行说明：")
         print("1. 进入 dist/AgentCustomer 目录")

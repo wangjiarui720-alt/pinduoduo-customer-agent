@@ -128,10 +128,10 @@ class ProductionNativeAutoReplyController(NativeAutoReplyController):
             self._scope_valid(sid)
         return super().tick()
 
-    def _request(self, sid, kind, payload=None):
+    def _request(self, sid, kind, payload=None, *, read_retried=False):
         if not self._scope_valid(sid):
             return False
-        return super()._request(sid, kind, payload)
+        return super()._request(sid, kind, payload, read_retried=read_retried)
 
     def _context_valid(self, sid, pending):
         return self._scope_valid(sid) and super()._context_valid(sid, pending)

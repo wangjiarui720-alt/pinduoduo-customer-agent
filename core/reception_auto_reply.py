@@ -33,7 +33,7 @@ _ENGINE_REASONS = {"ready", "empty_source", "invalid_context", "llm_unavailable"
                    "knowledge_unavailable", "identity_unverified", "jev_unavailable", "jev_error", "jev_rejected",
                    "ai_disabled", "auto_reply_disabled", "strategy_unavailable", "policy_rejected", "shop_settings_unavailable",
                    "unverified_action_claim", "image_reference_unverified", "image_download_failed",
-                   "image_recognition_unavailable", "risk_handoff", "human_handoff"}
+                   "image_recognition_unavailable", "risk_handoff", "human_handoff", "repeat_answer_unavailable"}
 # 这些 reason 表示商家配置/策略/安全门禁决定"本轮不发送"，兜底也不应代答：
 #   human_handoff          = 商家规则明确转人工
 #   auto_reply_disabled    = 商家关闭了自动回复
@@ -45,7 +45,7 @@ _ENGINE_REASONS = {"ready", "empty_source", "invalid_context", "llm_unavailable"
 # 状态 SKIPPED（无候选）或 DRAFT_REVIEW（候选保留人工核对），绝不自动发送。
 # 只有真正的技术性失败（llm_unavailable / empty_candidate 等）才兜底先回复。
 _NO_FALLBACK_REASONS = {"human_handoff", "auto_reply_disabled", "ai_disabled", "strategy_unavailable",
-                        "policy_rejected", "unverified_action_claim"}
+                        "policy_rejected", "unverified_action_claim", "repeat_answer_unavailable"}
 # pending ticket 复活 CANCELLED 的行龄上限：调度器的 pending 证据是实时
 # 证明，只对近期作废的决定有追溯力（事件过期/调度作废都发生在当次扫描
 # 附近）；超过窗口的 CANCELLED 视为来源不明，与 ownerless legacy 行同等
@@ -104,6 +104,7 @@ class ReceptionSnapshot:
     image_url: str = field(default="", repr=False)
     # 候选类型："" 普通回复 / "card" 系统卡尾收尾（走收尾语而非 AI 生成）。
     kind: str = ""
+    repeat_answer_notice_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -261,6 +262,13 @@ class _Ledger:
             connection.execute("CREATE TABLE IF NOT EXISTS reception_message_owners_v1 (message_key TEXT PRIMARY KEY, owner TEXT NOT NULL)")
             connection.execute("CREATE TABLE IF NOT EXISTS reception_local_unsent_retry_v1 (message_key TEXT PRIMARY KEY, state TEXT NOT NULL)")
             connection.execute("CREATE TABLE IF NOT EXISTS reception_store_unverified_v1 (store_key TEXT PRIMARY KEY, message_key TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, reservation_id TEXT NOT NULL UNIQUE)")
+            connection.execute("""CREATE TABLE IF NOT EXISTS reception_pdd_delivery_holds_v1 (
+                store_key TEXT NOT NULL, message_key TEXT PRIMARY KEY, owner TEXT NOT NULL,
+                reservation_id TEXT NOT NULL UNIQUE)""")
+            connection.execute("""CREATE VIEW IF NOT EXISTS reception_unverified_guards_v1 AS
+                SELECT store_key,message_key,owner,reservation_id FROM reception_store_unverified_v1
+                UNION ALL
+                SELECT store_key,message_key,owner,reservation_id FROM reception_pdd_delivery_holds_v1""")
             # Only transitions proven by a new-version owned job write this
             # separate marker. A legacy status alone never proves no send.
             connection.execute("CREATE TABLE IF NOT EXISTS reception_unsent_origin_v1 (message_key TEXT PRIMARY KEY, status TEXT NOT NULL, origin TEXT NOT NULL)")
@@ -273,6 +281,8 @@ class _Ledger:
             # optional shop timeout fallback was already spent on it. No text,
             # identity or reply is stored; the key is the existing digest.
             connection.execute("CREATE TABLE IF NOT EXISTS reception_reply_timing_v1 (message_key TEXT PRIMARY KEY, first_seen_at REAL NOT NULL, fallback_done INTEGER NOT NULL DEFAULT 0)")
+            connection.execute("CREATE TABLE IF NOT EXISTS reception_reply_wall_timing_v1"
+                               " (message_key TEXT PRIMARY KEY, first_seen_at REAL NOT NULL)")
             # 2026-11-25 提醒驱动闭环（用户权威标准）：发送成功≠完成——平台
             # 待回复提醒（页内信号=扫描器「最后业务消息是买家」候选仍在）消失
             # 才算完成。本表登记每次成功发送的回访预算：pending ticket 三重
@@ -295,10 +305,16 @@ class _Ledger:
         """Record when an eligible buyer message was first observed, once."""
         if not isinstance(now, (int, float)) or not math.isfinite(now):
             return
+        observed_at = time.time()
         with self.lock, self._connect() as connection:
-            connection.execute("INSERT OR IGNORE INTO reception_reply_timing_v1"
-                               " (message_key, first_seen_at, fallback_done) VALUES (?, ?, 0)",
-                               (key, float(now)))
+            inserted = connection.execute("INSERT OR IGNORE INTO reception_reply_timing_v1"
+                                          " (message_key, first_seen_at, fallback_done) VALUES (?, ?, 0)",
+                                          (key, float(now)))
+            # Old rows have only a monotonic timestamp. A replay cannot
+            # recover the wall-clock time at which they were first seen.
+            if inserted.rowcount == 1:
+                connection.execute("INSERT INTO reception_reply_wall_timing_v1"
+                                   " (message_key, first_seen_at) VALUES (?, ?)", (key, observed_at))
 
     def timing_state(self, key):
         with self.lock, self._connect() as connection:
@@ -335,17 +351,18 @@ class _Ledger:
         return connection.execute("SELECT state FROM reception_local_unsent_retry_v1 WHERE message_key=?", (key,)).fetchone()
 
     @staticmethod
-    def _has_unsent_origin(connection, key, status):
+    def _unsent_origin_for_status(connection, key, status):
         row = connection.execute("SELECT status,origin FROM reception_unsent_origin_v1 WHERE message_key=?", (key,)).fetchone()
         allowed = {"OWNED_PRE_SEND": {"CANCELLED", "DRAFT_REVIEW", "ERROR", "SKIPPED"},
                    "OWNED_RECOVERY": {"DRAFT_REVIEW"}, "OWNED_NOT_SENT": {"CANCELLED"}}
-        return bool(row and row[0] == status and status in allowed.get(row[1], ()))
+        return row[1] if row and row[0] == status and status in allowed.get(row[1], ()) else None
 
     @staticmethod
     def _write_unsent_origin(connection, key, status, origin):
         connection.execute("INSERT OR REPLACE INTO reception_unsent_origin_v1 VALUES (?,?,?)", (key, status, origin))
 
-    def claim_owned(self, key, owner, *, pending=False, cancelled_target=False, fresh_only=False, revive_unreplied=False):
+    def claim_owned(self, key, owner, *, pending=False, cancelled_target=False, fresh_only=False,
+                    revive_unreplied=False, retry_verified_not_sent=False):
         """Claim and fence one generation in a single transaction.
 
         A newer process may recover a pre-send generation, but the displaced
@@ -395,24 +412,17 @@ class _Ledger:
                 # pending 的官方待回复授权并列，但语义是「此刻确未回复」。
                 if revive_unreplied:
                     allowed.add('BASELINE')
-                # pending ticket 的 CANCELLED 复活（2026-11-19 抖音积压修复）
-                # 仅限**无 origin 凭证且新鲜**的行：事件过期/调度作废的
-                # CANCELLED 没有任何 origin 记录可循，pending 的实时三重证据
-                # （官方待回复授权 + 调度器新鲜聚焦 + 扫描器「最后业务消息是
-                # 买家」页面判定）本身就是未送达证明。带 origin 的 CANCELLED
-                # （用户/策略取消 OWNED_PRE_SEND、恢复期作废 OWNED_RECOVERY、
-                # TTL 结算）永远走 origin 组合映射：pending 不得取代
-                # cancelled_target 的显式授权，ownerless 远古行（legacy 种子
-                # updated_at=1.0）与来源不明的旧 CANCELLED 一律拒绝。
-                has_origin = self._has_unsent_origin(connection, key, row[0])
-                fresh_cancelled = (pending and row[0] == 'CANCELLED' and not has_origin
+                origin = self._unsent_origin_for_status(connection, key, row[0])
+                fresh_cancelled = (pending and row[0] == 'CANCELLED' and origin is None
                                    and isinstance(row[1], (int, float))
                                    and time.time() - row[1] <= _PENDING_CANCELLED_MAX_AGE_SECONDS)
-                if cancelled_target or fresh_cancelled:
+                verified_cancelled = (pending and retry_verified_not_sent is True
+                                      and origin == 'OWNED_NOT_SENT')
+                if cancelled_target or fresh_cancelled or verified_cancelled:
                     allowed.add('CANCELLED')
                 if row[0] not in allowed:
                     return False
-                if row[0] != 'BASELINE' and not fresh_cancelled and retry is None and not has_origin:
+                if row[0] != 'BASELINE' and not fresh_cancelled and retry is None and origin is None:
                     return False
                 changed = connection.execute("UPDATE reception_messages SET status='GENERATING', updated_at=? WHERE message_key=? AND status=?", (time.time(), key, row[0]))
                 if changed.rowcount != 1:
@@ -440,7 +450,7 @@ class _Ledger:
             row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
             if (owned != (owner,) or row is None or row[0] not in expected
                     or row[0] not in {"GENERATING", "PREPARED"}
-                    or connection.execute("SELECT 1 FROM reception_store_unverified_v1 WHERE message_key=?", (key,)).fetchone()):
+                    or connection.execute("SELECT 1 FROM reception_unverified_guards_v1 WHERE message_key=?", (key,)).fetchone()):
                 return False
             marker = self._local_retry_state(connection, key)
             eligible = pending_retry is True and marker is None and not self._has_single_retry_marker(connection, key)
@@ -473,7 +483,7 @@ class _Ledger:
             if release:
                 if (previous and previous[0] in {"GENERATING", "PREPARED"}
                         and status in {"CANCELLED", "DRAFT_REVIEW", "ERROR", "SKIPPED"}
-                        and not connection.execute("SELECT 1 FROM reception_store_unverified_v1 WHERE message_key=?", (key,)).fetchone()):
+                        and not connection.execute("SELECT 1 FROM reception_unverified_guards_v1 WHERE message_key=?", (key,)).fetchone()):
                     self._write_unsent_origin(connection, key, status, "OWNED_PRE_SEND")
                 connection.execute("DELETE FROM reception_message_owners_v1 WHERE message_key=? AND owner=?", (key, owner))
             return True
@@ -497,7 +507,7 @@ class _Ledger:
             return True
         orphan_message = connection.execute("""
             SELECT 1 FROM reception_messages m
-            LEFT JOIN reception_store_unverified_v1 g ON g.message_key=m.message_key
+            LEFT JOIN reception_unverified_guards_v1 g ON g.message_key=m.message_key
             LEFT JOIN reception_message_owners_v1 o ON o.message_key=m.message_key
             WHERE m.status='SENT_UNVERIFIED' AND (
                 (g.message_key IS NULL AND (o.owner IS NOT NULL OR ? = 0
@@ -517,7 +527,7 @@ class _Ledger:
                 return True
             rows = connection.execute("""
                 SELECT m.message_key FROM reception_messages m
-                LEFT JOIN reception_store_unverified_v1 g ON g.message_key=m.message_key
+                LEFT JOIN reception_unverified_guards_v1 g ON g.message_key=m.message_key
                 LEFT JOIN reception_message_owners_v1 o ON o.message_key=m.message_key
                 WHERE m.status='SENT_UNVERIFIED' AND g.message_key IS NULL AND o.message_key IS NULL
                 LIMIT 4097
@@ -527,8 +537,8 @@ class _Ledger:
         # Also reject corrupted guard rows in the reverse direction; otherwise
         # a guard detached from its ledger row would silently disappear from
         # queries for every other store.
-        return connection.execute("""
-            SELECT 1 FROM reception_store_unverified_v1 g
+        inconsistent = connection.execute("""
+            SELECT 1 FROM reception_unverified_guards_v1 g
             LEFT JOIN reception_messages m ON m.message_key=g.message_key
             LEFT JOIN reception_message_owners_v1 o ON o.message_key=g.message_key
             WHERE m.message_key IS NULL OR m.status IS NULL OR m.status != 'SENT_UNVERIFIED'
@@ -539,6 +549,16 @@ class _Ledger:
                 OR typeof(g.reservation_id) != 'text' OR length(g.reservation_id) != 32 OR g.reservation_id GLOB '*[^0-9a-f]*'
             LIMIT 1
         """).fetchone() is not None
+        if inconsistent:
+            return True
+        # An isolated record is usable only while its complete receipt still
+        # proves which buyer it protects. An inconsistent scope blocks sends.
+        try:
+            from core.reception_receipts import isolated_pdd_buyers
+            isolated_pdd_buyers(connection)
+        except (ValueError, TypeError, KeyError, IndexError, RuntimeError, sqlite3.Error):
+            return True
+        return False
 
     def legacy_unverified_present(self):
         with self.lock, self._connect() as connection:
@@ -551,7 +571,7 @@ class _Ledger:
             # Validate corruption independently before accepting any waiver.
             rows = connection.execute("""
                 SELECT m.message_key FROM reception_messages m
-                LEFT JOIN reception_store_unverified_v1 g ON g.message_key=m.message_key
+                LEFT JOIN reception_unverified_guards_v1 g ON g.message_key=m.message_key
                 LEFT JOIN reception_message_owners_v1 o ON o.message_key=m.message_key
                 WHERE m.status='SENT_UNVERIFIED' AND g.message_key IS NULL AND o.message_key IS NULL
                 LIMIT 4097
@@ -574,7 +594,40 @@ class _Ledger:
                 return True
             return connection.execute("SELECT 1 FROM reception_store_unverified_v1 WHERE store_key=?", (store_key,)).fetchone() is not None
 
-    def reserve_owned_store(self, key, owner, reservation_id, platform, shop_id, *, _pilot_capability=None, _pilot_allowed_keys=None):
+    @staticmethod
+    def _pdd_buyer_delivery_held(connection, store_key, buyer_id, conversation_id, *, source_message_id=None):
+        from core.reception_receipts import isolated_pdd_buyers
+        target_verified = _target_id(buyer_id) and _target_id(conversation_id) and buyer_id == conversation_id
+        holds = isolated_pdd_buyers(connection, source_message_id=source_message_id if target_verified else None)
+        if not any(key == store_key for key, _ in holds):
+            return False
+        return not target_verified or (store_key, buyer_id) in holds
+
+    def pdd_buyer_delivery_held(self, shop_id, buyer_id, conversation_id, *, source_message_id=None):
+        with self.lock, self._connect() as connection:
+            return self._pdd_buyer_delivery_held(connection, _store_key("pinduoduo", shop_id),
+                                                buyer_id, conversation_id, source_message_id=source_message_id)
+
+    @staticmethod
+    def _douyin_buyer_delivery_held(connection, shop_id, buyer_id, conversation_id, *, source_message_id=None):
+        from core.reception_douyin_attempts import isolated_douyin_buyers
+        if not _target_id(buyer_id) or not _target_id(conversation_id):
+            source_message_id = None
+        buyers = isolated_douyin_buyers(connection, shop_id, conversation_id=conversation_id,
+                                       source_message_id=source_message_id)
+        return bool(buyers and (not _target_id(buyer_id) or not _target_id(conversation_id) or buyer_id in buyers))
+
+    def buyer_delivery_held(self, platform, shop_id, buyer_id, conversation_id, *, source_message_id=None):
+        if platform == "pinduoduo":
+            return self.pdd_buyer_delivery_held(shop_id, buyer_id, conversation_id, source_message_id=source_message_id)
+        if platform == "douyin":
+            with self.lock, self._connect() as connection:
+                return self._douyin_buyer_delivery_held(connection, shop_id, buyer_id, conversation_id,
+                                                       source_message_id=source_message_id)
+        return False
+
+    def reserve_owned_store(self, key, owner, reservation_id, platform, shop_id, *, buyer_id=None, conversation_id=None,
+                            source_message_id=None, _pilot_capability=None, _pilot_allowed_keys=None):
         """Atomically fence the job and reserve one send per stable store."""
         store_key = _store_key(platform, shop_id)
         with self.lock, self._connect() as connection:
@@ -591,15 +644,43 @@ class _Ledger:
                 return "LEGACY_UNVERIFIED"
             if connection.execute("SELECT 1 FROM reception_store_unverified_v1 WHERE store_key=?", (store_key,)).fetchone():
                 return "STORE_BLOCKED"
+            if platform == "pinduoduo":
+                if source_message_id is not None:
+                    from core.reception_receipts import receipt_message_key
+                    try:
+                        expected_key = receipt_message_key(platform=platform, shop_id=shop_id, customer_id=buyer_id,
+                            conversation_id=conversation_id, source_message_id=source_message_id)
+                    except ValueError:
+                        expected_key = None
+                    if expected_key != key:
+                        source_message_id = None
+                if self._pdd_buyer_delivery_held(connection, store_key, buyer_id, conversation_id,
+                                                source_message_id=source_message_id):
+                    return "BUYER_BLOCKED"
+            if platform == "douyin":
+                if all(_target_id(value) for value in (buyer_id, conversation_id, source_message_id)):
+                    identity = (platform, shop_id, buyer_id, conversation_id, source_message_id)
+                    expected_key = hashlib.sha256(json.dumps(identity, ensure_ascii=False,
+                        separators=(",", ":")).encode("utf-8")).hexdigest()
+                    if expected_key != key:
+                        source_message_id = None
+                else:
+                    source_message_id = None
+                if self._douyin_buyer_delivery_held(connection, shop_id, buyer_id, conversation_id,
+                                                    source_message_id=source_message_id):
+                    return "BUYER_BLOCKED"
             changed = connection.execute("UPDATE reception_messages SET status='SENT_UNVERIFIED',updated_at=? WHERE message_key=? AND status='PREPARED'", (time.time(), key))
             if changed.rowcount != 1:
                 return "NOT_OWNER"
             connection.execute("INSERT INTO reception_store_unverified_v1 VALUES (?,?,?,?)", (store_key, key, owner, reservation_id))
             return "RESERVED"
 
-    def complete_owned_store(self, key, owner, reservation_id, platform, shop_id, status):
+    def complete_owned_store(self, key, owner, reservation_id, platform, shop_id, status, *,
+                             douyin_outgoing_id=None):
         """Settle only the exact reserved message; unknown stays blocked."""
         if status not in {"SENT", "CANCELLED", "SENT_UNVERIFIED"}:
+            return False
+        if douyin_outgoing_id is not None and (platform != "douyin" or status != "SENT"):
             return False
         store_key = _store_key(platform, shop_id)
         with self.lock, self._connect() as connection:
@@ -611,6 +692,10 @@ class _Ledger:
             changed = connection.execute("UPDATE reception_messages SET status=?,updated_at=? WHERE message_key=? AND status='SENT_UNVERIFIED'", (status, time.time(), key))
             if changed.rowcount != 1:
                 return False
+            if douyin_outgoing_id is not None:
+                from core.reception_douyin_attempts import persist_douyin_confirmation
+
+                persist_douyin_confirmation(connection, key, reservation_id, shop_id, douyin_outgoing_id)
             if status != "SENT_UNVERIFIED":
                 deleted = connection.execute("DELETE FROM reception_store_unverified_v1 WHERE store_key=? AND message_key=? AND owner=? AND reservation_id=?", (store_key, key, owner, reservation_id))
                 if deleted.rowcount != 1:
@@ -660,7 +745,7 @@ class _Ledger:
             if created.rowcount == 1:
                 return True
             row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
-            if not row or (row[0] != 'BASELINE' and not self._has_unsent_origin(connection, key, row[0])):
+            if not row or (row[0] != 'BASELINE' and not self._unsent_origin_for_status(connection, key, row[0])):
                 return False
             changed = connection.execute("UPDATE reception_messages SET status='GENERATING', updated_at=? "
                 "WHERE message_key=? AND status IN ('BASELINE', 'SKIPPED', 'ERROR', 'DRAFT_REVIEW', 'PREPARED')",
@@ -693,7 +778,7 @@ class _Ledger:
             connection.execute("BEGIN IMMEDIATE")
             if self._has_owner(connection, key) or self._has_single_retry_marker(connection, key) or self._local_retry_state(connection, key) is not None:
                 return False
-            if not self._has_unsent_origin(connection, key, 'CANCELLED'):
+            if not self._unsent_origin_for_status(connection, key, 'CANCELLED'):
                 return False
             result = connection.execute("UPDATE reception_messages SET status='GENERATING', updated_at=? "
                 "WHERE message_key=? AND status='CANCELLED'", (time.time(), key))
@@ -708,7 +793,7 @@ class _Ledger:
             if self._has_owner(connection, key) or self._has_single_retry_marker(connection, key) or self._local_retry_state(connection, key) is not None:
                 return False
             row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
-            if not row or not self._has_unsent_origin(connection, key, row[0]):
+            if not row or not self._unsent_origin_for_status(connection, key, row[0]):
                 return False
             changed = connection.execute("UPDATE reception_messages SET status='GENERATING', updated_at=? "
                 "WHERE message_key=? AND status IN ('SKIPPED','ERROR','DRAFT_REVIEW','PREPARED')", (time.time(), key))
@@ -774,7 +859,7 @@ class _Ledger:
                 "AND typeof(o.owner)='text' AND length(o.owner)=32 AND o.owner NOT GLOB '*[^0-9a-f]*' "
                 "AND typeof(m.message_key)='text' AND length(m.message_key)=64 AND m.message_key NOT GLOB '*[^0-9a-f]*' "
                 "AND NOT EXISTS "
-                "(SELECT 1 FROM reception_store_unverified_v1 g WHERE g.message_key=m.message_key)").fetchall()
+                "(SELECT 1 FROM reception_unverified_guards_v1 g WHERE g.message_key=m.message_key)").fetchall()
             for (key,) in recoverable:
                 changed = connection.execute("UPDATE reception_messages SET status='DRAFT_REVIEW',updated_at=? "
                     "WHERE message_key=? AND status IN ('PREPARED','GENERATING')", (time.time(), key))
@@ -798,13 +883,13 @@ class _Ledger:
                     "SELECT message_key FROM reception_messages WHERE status IN ('PREPARED','GENERATING') "
                     "AND message_key IN "
                     f"(SELECT message_key FROM {retry_table} WHERE state='CONSUMED') "
-                    "AND NOT EXISTS (SELECT 1 FROM reception_store_unverified_v1 g WHERE g.message_key=reception_messages.message_key)").fetchall()
+                    "AND NOT EXISTS (SELECT 1 FROM reception_unverified_guards_v1 g WHERE g.message_key=reception_messages.message_key)").fetchall()
                 if not demoted:
                     continue
                 connection.execute("UPDATE reception_messages SET status='DRAFT_REVIEW',updated_at=? "
                     "WHERE status IN ('PREPARED','GENERATING') AND message_key IN "
                     f"(SELECT message_key FROM {retry_table} WHERE state='CONSUMED') "
-                    "AND NOT EXISTS (SELECT 1 FROM reception_store_unverified_v1 g WHERE g.message_key=reception_messages.message_key)", (time.time(),))
+                    "AND NOT EXISTS (SELECT 1 FROM reception_unverified_guards_v1 g WHERE g.message_key=reception_messages.message_key)", (time.time(),))
                 for (key,) in demoted:
                     # 降级携带来源（OWNED_RECOVERY）：无 provenance 的 DRAFT_REVIEW
                     # 不可被 claim_pending 再认领（规格：现有生产入口仍可绕过
@@ -841,7 +926,9 @@ class _Ledger:
                              if has_receipts else "")
             rows = connection.execute(
                 "SELECT m.message_key FROM reception_messages m "
-                "WHERE m.status='SENT_UNVERIFIED' AND m.updated_at<?" + receipt_guard, (cutoff,)).fetchall()
+                "WHERE m.status='SENT_UNVERIFIED' AND m.updated_at<?"
+                " AND NOT EXISTS (SELECT 1 FROM reception_pdd_delivery_holds_v1 h WHERE h.message_key=m.message_key)"
+                + receipt_guard, (cutoff,)).fetchall()
             if not rows:
                 return 0
             keys = [row[0] for row in rows]
@@ -866,7 +953,7 @@ class _Ledger:
             row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
             return row[0] if row else None
 
-    def dispatch_evidence(self, key):
+    def dispatch_evidence(self, key, *, include_unsettled=False):
         """Only explicit settlement for this durable message key is evidence."""
         with self.lock, self._connect() as connection:
             row = connection.execute(
@@ -874,6 +961,13 @@ class _Ledger:
                 " LEFT JOIN reception_unsent_origin_v1 o ON o.message_key=m.message_key AND o.status=m.status"
                 " WHERE m.message_key=?", (key,),
             ).fetchone()
+            if row is not None and include_unsettled and (
+                    row[0] in {"GENERATING", "PREPARED", "SENT_UNVERIFIED"}
+                    or row[0] == "CANCELLED" and connection.execute(
+                        "SELECT 1 FROM reception_settlement_audit_v1 WHERE message_key=? AND status_before='SENT_UNVERIFIED'",
+                        (key,),
+                    ).fetchone()):
+                return "unsettled"
         if row is None:
             return None
         if row[0] == "SENT":
@@ -883,6 +977,42 @@ class _Ledger:
         if row == ("CANCELLED", "OWNED_NOT_SENT"):
             return "verified_not_sent"
         return None
+
+    def verified_not_sent_douyin_source(self, shop_id, operator_id, conversation_id, source_message_id):
+        """Read terminal native evidence for one original source; never grant a send."""
+        from core.reception_douyin_attempts import _restore
+        with self.lock, self._connect() as connection:
+            if not connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='douyin_attempt_evidence_v1'"
+            ).fetchone():
+                return False
+            rows = connection.execute(
+                "SELECT message_key,reservation_id,context_json,created_at,state FROM douyin_attempt_evidence_v1"
+                " WHERE json_extract(context_json,'$.shop_id')=?"
+                " AND json_extract(context_json,'$.conversation_id')=?"
+                " AND json_extract(context_json,'$.source_message_id')=? LIMIT 65",
+                (shop_id, conversation_id, source_message_id),
+            ).fetchall()
+        if not rows or len(rows) > 64 or any(row[4] != "NOT_SENT" for row in rows):
+            return False
+        try:
+            attempts = [_restore(row[:4]) for row in rows]
+        except ValueError:
+            return False
+        keys = {attempt.message_key for attempt in attempts}
+        if (len(keys) != 1 or any(attempt.context["operator_id"] != operator_id
+                                or attempt.context.get("card_tail", False) for attempt in attempts)):
+            return False
+        return self.dispatch_evidence(next(iter(keys)), include_unsettled=True) == "verified_not_sent"
+
+    def aged_delivery_unverified(self, key):
+        with self.lock, self._connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM reception_messages m JOIN reception_settlement_audit_v1 a"
+                " ON a.message_key=m.message_key AND a.settled_at=m.updated_at"
+                " WHERE m.message_key=? AND m.status='CANCELLED' AND a.status_before='SENT_UNVERIFIED'",
+                (key,),
+            ).fetchone() is not None
 
     def unsent_origin(self, key):
         """只读诊断：未发出证明（reception_unsent_origin_v1 的 origin）。"""
@@ -1010,6 +1140,26 @@ class ReceptionAutoReply:
                 self._target_states.pop(key, None)
                 self._target_latest.pop(key, None)
 
+    def release_idle_target(self, *, platform, session_id, shop_id, operator_id,
+                            page_epoch, customer_uid, conversation_id):
+        """Release one finished target's in-memory observations, leaving the ledger intact."""
+        self._assert_owner()
+        key = (platform, session_id, shop_id, operator_id, page_epoch, customer_uid, conversation_id)
+        if not all(_target_id(value) for value in key):
+            return False
+        with self._lock:
+            if key not in self._target_states and key not in self._target_latest:
+                return True
+            if any(job.snapshot.route_mode == "target" and _target_key(job.snapshot) == key
+                   for job in self._jobs.values()):
+                return False
+            if any(reservation.job.snapshot.route_mode == "target" and _target_key(reservation.job.snapshot) == key
+                   for reservation in self._reservations.values()):
+                return False
+            self._target_states.pop(key, None)
+            self._target_latest.pop(key, None)
+            return True
+
     def _sync_target_scope(self, snapshot, base_reason):
         state = self._state(snapshot.session_id)
         if base_reason in {"identity_unverified", "invalid_identity", "invalid_page_epoch", "page_not_ready",
@@ -1081,7 +1231,7 @@ class ReceptionAutoReply:
         timeout, and no fallback was spent on it yet. Spending happens here so
         a later failure can never send the fallback twice.
         """
-        if snapshot.platform not in {"pinduoduo", "douyin"} or not snapshot.shop_id:
+        if snapshot.repeat_answer_notice_id or snapshot.platform not in {"pinduoduo", "douyin"} or not snapshot.shop_id:
             return ""
         try:
             from core.reception_reply_timing import fallback_due, fallback_text
@@ -1306,6 +1456,9 @@ class ReceptionAutoReply:
             return "target_changed"
         if _source(current) != _source(job.snapshot):
             return "source_changed"
+        if (current.repeat_answer_notice_id != job.snapshot.repeat_answer_notice_id
+                or (current.repeat_answer_notice_id and current.history != job.snapshot.history)):
+            return "source_changed"
         if current.source_kind != job.snapshot.source_kind or current.image_url != job.snapshot.image_url:
             return "source_changed"
         if current.ai_enabled != job.snapshot.ai_enabled or current.auto_reply_enabled != job.snapshot.auto_reply_enabled:
@@ -1436,7 +1589,7 @@ class ReceptionAutoReply:
                     db.execute("BEGIN IMMEDIATE")
                     rows = db.execute("""
                         SELECT m.message_key FROM reception_messages m
-                        LEFT JOIN reception_store_unverified_v1 g ON g.message_key=m.message_key
+                        LEFT JOIN reception_unverified_guards_v1 g ON g.message_key=m.message_key
                         LEFT JOIN reception_message_owners_v1 o ON o.message_key=m.message_key
                         WHERE m.status='SENT_UNVERIFIED' AND g.message_key IS NULL AND o.message_key IS NULL
                         LIMIT 4097
@@ -1597,14 +1750,27 @@ class ReceptionAutoReply:
                 self._outcome(snapshot.session_id, "SKIPPED", "pilot_ticket_unverified")
                 return None
         try:
+            source_context = ({"source_message_id": snapshot.message_id}
+                              if snapshot.platform in {"pinduoduo", "douyin"} and snapshot.kind != "card" else {})
+            if self._ledger.buyer_delivery_held(
+                    snapshot.platform, snapshot.shop_id, snapshot.customer_uid, snapshot.conversation_id, **source_context):
+                self._outcome(snapshot.session_id, "DRAFT_REVIEW", "buyer_delivery_held")
+                return None
             pending = snapshot.pending_reply_authorized is True
             # Preserve the existing PDD target-only cancellation admission;
             # a platform-unknown result is never treated as CANCELLED.
             cancelled_target = (not pending and snapshot.platform == "pinduoduo"
                                 and snapshot.route_mode == "target" and snapshot.target_proof is True)
+            # Official pending can include an automated outbound tail. A resend
+            # requires the current buyer tail as well as the exact NOT_SENT proof.
+            retry_verified_not_sent = (pending and snapshot.is_unreplied is True and snapshot.kind != "card")
             claimed = self._ledger.claim_owned(key, job_id, pending=pending, cancelled_target=cancelled_target,
-                                               fresh_only=pilot is not None, revive_unreplied=revive_unreplied)
-        except sqlite3.Error:
+                                               fresh_only=pilot is not None, revive_unreplied=revive_unreplied,
+                                               retry_verified_not_sent=retry_verified_not_sent)
+            if not claimed and pending and self._ledger.aged_delivery_unverified(key):
+                self._outcome(snapshot.session_id, "DRAFT_REVIEW", "delivery_unverified_no_retry")
+                return None
+        except (ValueError, TypeError, KeyError, IndexError, RuntimeError, sqlite3.Error):
             self._outcome(snapshot.session_id, "ERROR", "ledger_unavailable")
             return None
         if not claimed:
@@ -1802,7 +1968,7 @@ class ReceptionAutoReply:
     def _platform_event_comfort_text(self, job):
         """平台事件安抚（原生链路）：命中安全事件白名单返回中性话术，否则 None。"""
         snapshot = job.snapshot
-        if snapshot.kind == "card" or snapshot.direction != "incoming":
+        if snapshot.repeat_answer_notice_id or snapshot.kind == "card" or snapshot.direction != "incoming":
             return None
         text = snapshot.source_text or ""
         if not text.strip():
@@ -1849,6 +2015,8 @@ class ReceptionAutoReply:
         review_note, comp_result = "", None
         status = "DRAFT_REVIEW"
         try:
+            if job.snapshot.repeat_answer_notice_id and self.reply_engine is None:
+                raise ValueError("repeat_answer_engine_required")
             if self.reply_engine is not None:
                 # 2026-11-19 平台事件安抚接入原生链路：纠纷预警/退款成功/工单
                 # 创建等平台推送的事件类"消息"不是买家问句，AI 内容回复答非
@@ -1928,6 +2096,10 @@ class ReceptionAutoReply:
             with self._lock:
                 self._preparing.discard(job.job_id)
         with self._lock:
+            if job.snapshot.repeat_answer_notice_id and reason == "fallback":
+                text, available, allowed, status = "", False, False, "SKIPPED"
+                reason = (supplied_reason if isinstance(supplied_reason, str) and supplied_reason in _ENGINE_REASONS
+                          else "repeat_answer_unavailable")
             stale = self._freshness_reason(job, self._job_latest(job))
             if stale:
                 status, allowed, reason = "CANCELLED", False, stale
@@ -1992,6 +2164,10 @@ class ReceptionAutoReply:
             try:
                 kwargs = ({"_pilot_capability": self._ledger._pilot_capability,
                            "_pilot_allowed_keys": pilot_entry[4]} if pilot_entry is not None else {})
+                if job.snapshot.platform in {"pinduoduo", "douyin"}:
+                    kwargs.update(buyer_id=job.snapshot.customer_uid, conversation_id=job.snapshot.conversation_id)
+                if job.snapshot.platform in {"pinduoduo", "douyin"} and job.snapshot.kind != "card":
+                    kwargs["source_message_id"] = job.snapshot.message_id
                 reserved = self._ledger.reserve_owned_store(job.message_key, job.job_id, reservation_id,
                                                             job.snapshot.platform, job.snapshot.shop_id, **kwargs)
             except (sqlite3.Error, ValueError):
@@ -2000,11 +2176,13 @@ class ReceptionAutoReply:
                 # No reservation has been returned. If PREPARED still belongs
                 # to this job, release it as unsent; a different generation or
                 # an ambiguous commit cannot satisfy this conditional update.
-                if reserved in {"STORE_BLOCKED", "LEGACY_UNVERIFIED"}:
+                if reserved in {"STORE_BLOCKED", "LEGACY_UNVERIFIED", "BUYER_BLOCKED"}:
                     self._advance_job(job, "DRAFT_REVIEW", expected=("PREPARED",), release=True)
                 else:
                     self._cleanup_unsent_job(job, expected=("PREPARED",), allow_fresh_pending=True)
                 self._release(job)
+                if reserved == "BUYER_BLOCKED":
+                    return self._outcome(session_id, "DRAFT_REVIEW", "buyer_delivery_held", job)
                 return self._outcome(session_id, "CANCELLED", "store_unverified" if reserved in {"STORE_BLOCKED", "LEGACY_UNVERIFIED"} else "ledger_ownership_lost", job, prepared.candidate_text)
             reservation = SendReservation(reservation_id, job, prepared.candidate_text, self.clock(), job.created_at + self.max_job_age,
                                           risk_review=getattr(prepared, "risk_review", False),
@@ -2063,7 +2241,7 @@ class ReceptionAutoReply:
                     row = db.execute('''SELECT m.status, o.owner, g.store_key, g.owner, g.reservation_id
                         FROM reception_messages m
                         LEFT JOIN reception_message_owners_v1 o ON o.message_key=m.message_key
-                        LEFT JOIN reception_store_unverified_v1 g ON g.message_key=m.message_key
+                        LEFT JOIN reception_unverified_guards_v1 g ON g.message_key=m.message_key
                         WHERE m.message_key=?''', (job.message_key,)).fetchone()
                     expected = ('SENT_UNVERIFIED', job.job_id,
                                 _store_key(job.snapshot.platform, job.snapshot.shop_id), job.job_id, rid)
@@ -2081,7 +2259,7 @@ class ReceptionAutoReply:
                     and self._bounded_pilot_permits.get(sid) is entry[3]
                     and self._reservations.get(rid) is reservation)
 
-    def complete_send(self, reservation, result=None):
+    def complete_send(self, reservation, result=None, *, douyin_attempt_captured=False):
         """UI callback: uncertain effects remain terminal SENT_UNVERIFIED."""
         self._assert_owner()
         with self._lock:
@@ -2099,7 +2277,15 @@ class ReceptionAutoReply:
                         and result.reservation_id == reservation.reservation_id and result.side_effect_started is False)
             status = "SENT" if confirmed else "CANCELLED" if not_sent else "SENT_UNVERIFIED"
             reason = "platform_confirmed" if confirmed else "adapter_cancelled_before_side_effect" if not_sent else "delivery_unverified_no_retry"
-            if confirmed:
+            douyin_outgoing_id = (result.outgoing_message_id if confirmed and douyin_attempt_captured is True
+                                  and job.snapshot.platform == "douyin" else None)
+            try:
+                advanced = self._ledger.complete_owned_store(job.message_key, job.job_id, reservation.reservation_id,
+                                                             job.snapshot.platform, job.snapshot.shop_id, status,
+                                                             douyin_outgoing_id=douyin_outgoing_id)
+            except sqlite3.Error:
+                advanced = False
+            if confirmed and advanced:
                 # Membership metering: only platform-confirmed sends count.
                 # Idempotent by job.message_key; offline reports queue and
                 # replay, so a lost network never overcharges or undercounts.
@@ -2126,11 +2312,6 @@ class ReceptionAutoReply:
                                               job.snapshot.platform)
                     except Exception:
                         pass
-            try:
-                advanced = self._ledger.complete_owned_store(job.message_key, job.job_id, reservation.reservation_id,
-                                                             job.snapshot.platform, job.snapshot.shop_id, status)
-            except sqlite3.Error:
-                advanced = False
             answer_present = False
             if not advanced and job.snapshot.platform == "pinduoduo":
                 try:
@@ -2215,6 +2396,35 @@ class ReceptionAutoReply:
         except Exception:
             pass
 
+    def defer_prepared_read_timeout(self, prepared):
+        """Release an exact unsent pending job after an owned read timeout.
+
+        This never reuses the candidate or revives an old CANCELLED record.
+        The existing atomic ledger grants at most one fresh pending recheck;
+        current identity, policy and latest-message proof are still required.
+        Explicit pause, invalidation, a reservation or a lost owner cannot
+        acquire this permission.
+        """
+        self._assert_owner()
+        if not isinstance(prepared, PreparedReply):
+            return False
+        job = prepared.job
+        with self._lock:
+            snapshot = job.snapshot
+            if (self._douyin_pilot_only or job.job_id in self._pilot_jobs
+                    or snapshot.platform != "douyin" or snapshot.route_mode != "target"
+                    or snapshot.pending_reply_authorized is not True
+                    or prepared.status != "PREPARED" or prepared.may_auto_send is not True
+                    or self._jobs.get(job.job_id) is not job
+                    or self._prepared.get(job.job_id) is not prepared
+                    or self._freshness_reason(job, snapshot) not in {"", "job_expired"}
+                    or any(r.job.job_id == job.job_id for r in self._reservations.values())):
+                return False
+            if not self._cleanup_unsent_job(job, expected=("PREPARED",), allow_fresh_pending=True):
+                return False
+            self._release(job)
+            return True
+
     def cancel_old_prepared_only(self, prepared):
         """Release exactly one unsent job without changing session outcomes.
 
@@ -2243,7 +2453,7 @@ class ReceptionAutoReply:
                         db.execute("BEGIN IMMEDIATE")
                         status = db.execute("SELECT status FROM reception_messages WHERE message_key=?", (job.message_key,)).fetchone()
                         owner = db.execute("SELECT owner FROM reception_message_owners_v1 WHERE message_key=?", (job.message_key,)).fetchone()
-                        guard = db.execute("SELECT 1 FROM reception_store_unverified_v1 WHERE message_key=?", (job.message_key,)).fetchone()
+                        guard = db.execute("SELECT 1 FROM reception_unverified_guards_v1 WHERE message_key=?", (job.message_key,)).fetchone()
                         if status != ("DRAFT_REVIEW",) or owner is not None or guard is not None:
                             return False
                     self._release(job)

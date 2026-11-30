@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from qfluentwidgets import (CaptionLabel, CardWidget, CheckBox, FlowLayout, LineEdit,
                             PrimaryPushButton, PushButton, RadioButton,
                             StrongBodyLabel, SwitchButton)
-from PyQt6.QtCore import QEvent, QTextBoundaryFinder, Qt
+from PyQt6.QtCore import QEvent, QTextBoundaryFinder, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (QBoxLayout, QButtonGroup, QFormLayout, QFrame, QHBoxLayout, QHeaderView,
                              QLabel, QSizePolicy, QTableWidget, QTableWidgetItem,
@@ -110,7 +111,9 @@ class CrossShopNoticeCard(CardWidget):
 
 
 class NetworkDiagnosticsCard(CardWidget):
-    """网络诊断（原程序：检测各平台网络连通性 + 开始检测 + 结果列表）。"""
+    """手动检测服务响应、JEV 决策和店铺状态快照。"""
+
+    _result_ready = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -125,22 +128,48 @@ class NetworkDiagnosticsCard(CardWidget):
         row.addStretch(1)
         layout.addLayout(row)
 
-        self._result_label = CaptionLabel("点击「开始检测」查看服务端响应和店铺状态快照。")
+        self._result_label = CaptionLabel("点击「开始检测」查看服务端响应和店铺状态快照，并用固定样本检测 JEV 决策接口。")
         self._result_label.setStyleSheet("color:#66758A;")
+        self._result_label.setTextFormat(Qt.TextFormat.PlainText)
         self._result_label.setWordWrap(True)
         layout.addWidget(self._result_label)
+        self._result_ready.connect(self._apply_results)
 
     def refresh(self):
+        if not self._probe_btn.isEnabled():
+            return
+        self._probe_btn.setEnabled(False)
+        self._result_label.setText("正在检测服务响应与店铺状态…")
+        try:
+            threading.Thread(target=self._run_detection, name="network-diagnostics", daemon=True).start()
+        except RuntimeError:
+            self._apply_results("无法启动检测，请稍后重试。")
+
+    def _run_detection(self):
+        result = self._read_results()
+        try:
+            self._result_ready.emit(result)
+        except RuntimeError:
+            # The window may have closed before the background check finished.
+            pass
+
+    @staticmethod
+    def _read_results():
         lines = []
         try:
-            client = quota_client()
-            snapshot = client.refresh_quota()
+            quota_responded = quota_client().check_quota_response()
         except Exception:
-            snapshot = None
-        if isinstance(snapshot, dict) and snapshot:
+            quota_responded = False
+        if quota_responded is True:
             lines.append("服务端额度接口：已返回数据")
         else:
             lines.append("服务端额度接口：未确认（可能未登录或请求失败）")
+        try:
+            from core.network_diagnostics import check_jev_api
+            detail = check_jev_api()["detail"]
+        except Exception:
+            detail = "检测未完成，请稍后重试。"
+        lines.append(f"JEV 决策 · {detail}")
         lines.append("店铺状态快照（不代表平台网络检测结果）：")
         try:
             stores = _fleet_store_states()
@@ -170,7 +199,11 @@ class NetworkDiagnosticsCard(CardWidget):
             lines.append("暂无可用店铺状态快照")
         if incomplete:
             lines.append("部分店铺状态快照无法完整读取")
-        self._result_label.setText("\n".join(lines))
+        return "\n".join(lines)
+
+    def _apply_results(self, text):
+        self._result_label.setText(text)
+        self._probe_btn.setEnabled(True)
 
 
 class CacheManageCard(CardWidget):

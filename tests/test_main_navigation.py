@@ -52,6 +52,7 @@ class _Reception(_View):
     def __init__(self, parent=None, **kwargs):
         super().__init__(parent, **kwargs)
         self.workers = []
+        self.registry = types.SimpleNamespace(list_sessions=lambda: [])
         self.status = QLabel(self)
         self.pause_native_auto = Mock()
         self.pause_native_scope = Mock()

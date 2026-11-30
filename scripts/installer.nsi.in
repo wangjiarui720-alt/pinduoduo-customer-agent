@@ -1,0 +1,61 @@
+Unicode true
+!ifndef APP_ID
+!define APP_ID "VutideAgent"
+!endif
+!ifndef APP_NAME
+!define APP_NAME "观潮客服助手 · Vutide"
+!endif
+!define APP_VERSION "@VERSION@"
+!define APP_EXE "AgentCustomer.exe"
+!define INSTALL_KEY "Software\${APP_ID}"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
+
+!include "MUI2.nsh"
+
+Name "${APP_NAME}"
+OutFile "${APP_ID}-${APP_VERSION}-Setup.exe"
+InstallDir "$LOCALAPPDATA\Programs\${APP_ID}"
+InstallDirRegKey HKCU "${INSTALL_KEY}" "InstallDir"
+RequestExecutionLevel user
+SetCompressor zlib
+
+!define MUI_ABORTWARNING
+!define MUI_ICON "@ICON@"
+!define MUI_UNICON "@ICON@"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "将移除程序文件和快捷方式，并保留店铺登录资料、本地配置与业务记录。"
+
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_LICENSE "@LICENSE@"
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "SimpChinese"
+
+Section "主程序"
+    SetShellVarContext current
+@INSTALL_FILES@
+    SetOutPath "$INSTDIR"
+    WriteUninstaller "$INSTDIR\Uninstall.exe"
+    CreateShortCut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+
+    WriteRegStr HKCU "${INSTALL_KEY}" "InstallDir" "$INSTDIR"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
+    WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
+    WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+SectionEnd
+
+Section "Uninstall"
+    SetShellVarContext current
+@UNINSTALL_FILES@
+    Delete "$INSTDIR\Uninstall.exe"
+    Delete "$SMPROGRAMS\${APP_NAME}.lnk"
+    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    DeleteRegKey HKCU "${INSTALL_KEY}"
+    RMDir "$INSTDIR"
+SectionEnd

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -13,7 +14,8 @@ from unittest.mock import Mock, patch
 
 from core.reception_auto_reply import ReceptionAutoReply, ReceptionSnapshot, SendAdapterResult, SendReservation
 from core.reception_dom import normalize_snapshot
-from core.reception_media import ImageRecognition, image_reference_from_snapshot, recognize_snapshot_image
+from core.reception_media import (ImageMessageReference, ImageRecognition, WindowsImageRecognizer,
+    image_reference_from_snapshot, recognize_snapshot_image)
 from tests import test_reception_auto_reply as flow_tests
 from tests import test_reception_douyin_target as target_tests
 from tests import test_reception_douyin_sdk_send as send_tests
@@ -23,6 +25,48 @@ from tests import test_reception_reply_engine as engine_tests
 IMAGE_URL = "https://p3-pigeon-sign.ecombdimg.com/synthetic.png?signature=ONLY_SYNTHETIC"
 OTHER_URL = "https://p9-pigeon-sign.ecombdimg.com/other.png?signature=ONLY_SYNTHETIC"
 P6_URL = "https://p6-pigeon-sign.ecombdimg.com/synthetic.png?signature=ONLY_SYNTHETIC"
+
+
+class PddImageWorkerTests(unittest.TestCase):
+    def test_pinduoduo_uses_only_its_observed_cdn_for_ocr(self):
+        url = "https://chat-img.pddugc.com/synthetic.png"
+        snapshot = SimpleNamespace(platform="pinduoduo", shop_id="shop", operator_id="op",
+            customer_uid="buyer", conversation_id="buyer", message_id="123",
+            identity_verified=True, source_kind="image", source_text="[图片]", image_url=url)
+        with patch("core.reception_media.download_verified_image", return_value=b"test") as download, \
+                patch("core.reception_media.WindowsImageRecognizer") as recognizer:
+            recognize_snapshot_image(snapshot)
+            download.assert_called_once_with(url, allowed_hosts=frozenset({"chat-img.pddugc.com"}))
+            reference = recognizer.return_value.recognize.call_args.args[1]
+            self.assertTrue(reference.valid())
+            snapshot.image_url = IMAGE_URL
+            with self.assertRaisesRegex(ValueError, "MEDIA_IDENTITY_INVALID"):
+                recognize_snapshot_image(snapshot)
+            self.assertEqual(download.call_count, 1)
+
+    def test_windowed_package_uses_only_the_bundled_ocr_executable(self):
+        reference = ImageMessageReference.from_content(platform="pinduoduo", shop_id="shop",
+            operator_id="op", customer_uid="buyer", conversation_id="buyer", message_id="123",
+            raw_content="[图片]", media_url="https://chat-img.pddugc.com/synthetic.png")
+
+        result_bytes = json.dumps({"schema_version": 1, "status": "RECOGNIZED", "reason": "OCR_RECOGNIZED",
+            "width": 1, "height": 1, "language": "zh-Hans-CN", "text": "合成验收"}).encode("ascii")
+        run = Mock(return_value=SimpleNamespace(returncode=0, stdout=result_bytes))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            worker = root / "VutideOcrWorker.exe"
+            worker.touch()
+            with patch.object(sys, "frozen", True, create=True), \
+                    patch.object(sys, "executable", str(root / "AgentCustomer.exe")), \
+                    patch("core.reception_media._normalize_image", return_value=(b"fixture", 1, 1)):
+                result = WindowsImageRecognizer(runner=run).recognize(b"fixture", reference)
+            args = run.call_args.args[0]
+            self.assertEqual(args[0], str(worker))
+            self.assertEqual(Path(args[1]).name, "input.png")
+            self.assertEqual(args[2:], ["zh-Hans-CN"])
+        self.assertEqual((result.status, result.text), ("RECOGNIZED", "合成验收"))
+
+
 IMAGE_MODES = r'''
 if(mode.startsWith('imageObserved')||mode==='imageUrlMutated'){
  store(message,'content','[图片]');

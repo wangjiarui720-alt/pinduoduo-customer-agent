@@ -2,6 +2,7 @@
 import copy
 from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import Mock
 
 from tests.test_reception_fleet_reconnect import Harness
 from tests import test_reception_store_dual_source as dual
@@ -147,6 +148,143 @@ class StartupCacheSourceTests(unittest.TestCase):
         self.assertEqual(f.baselines + f.events, [])
 
 
+class FailedStartupPageTests(unittest.TestCase):
+    def fixture(self):
+        h = Harness()
+        h.c.timeout = 300.0
+        record = h.registry.get("a")
+        record.update(ai_enabled=True, auto_reply_enabled=True)
+        browser = h.host.browsers["a"]
+        browser.current_route_kind = "chat_url"
+        browser.session = dict(record)
+        browser._disposed = False
+        browser.reload = Mock()
+        page = NS(profile=lambda: browser.profile)
+        browser.view.page = lambda: page
+        h.host.page_states = {"a": ("error", "load failed")}
+        h.host.account_states["a"] = "unverified"
+        h.source["a"].update(phase="OFF", subscription_attempted=False)
+        h.adapter.ready["a"] = False
+        return h, browser
+
+    def test_owned_background_load_failure_retries_before_admission_timeout(self):
+        h, browser = self.fixture()
+        state = h.start()["stores"]["a"]
+        browser.reload.assert_called_once_with()
+        self.assertEqual(state["phase"], "PREPARING")
+        self.assertEqual(h.adapter.runs, {})
+        h.now = 30.0
+        h.c.tick()
+        browser.reload.assert_called_once_with()
+        h.host.page_states["a"] = ("ready", "")
+        h.host.account_states["a"] = "verified"
+        h.adapter.ready["a"] = True
+        self.assertTrue(h.c.tick()["stores"]["a"]["ready"])
+        self.assertEqual(h.adapter.runs, {"a": 1})
+
+    def merchant_fixture(self):
+        h, browser = self.fixture()
+        entry = "https://im.jinritemai.com/pc_seller_v2/main/workspace"
+        h.registry.get("a")["entry_url"] = entry
+        browser.session["entry_url"] = entry
+        browser.view.url = lambda: NS(toString=lambda: "https://fxg.jinritemai.com/ffa/mshop/homepage/index")
+        browser.current_route_kind = "merchant"
+        browser.return_to_entry = Mock(return_value=True)
+        h.host.page_states["a"] = ("ready", "")
+        return h, browser
+
+    def test_merchant_redirect_retries_known_chat_entry_once_then_waits_for_identity(self):
+        h, browser = self.merchant_fixture()
+        self.assertEqual(h.start()["stores"]["a"]["phase"], "PREPARING")
+        h.now = 14.0
+        h.c.tick()
+        browser.return_to_entry.assert_not_called()
+        h.now = 15.0
+        self.assertEqual(h.c.tick()["stores"]["a"]["phase"], "PREPARING")
+        browser.return_to_entry.assert_called_once_with()
+        self.assertEqual(h.adapter.runs, {})
+        h.now = 45.0
+        h.c.tick()
+        browser.return_to_entry.assert_called_once_with()
+        browser.reload.assert_not_called()
+
+        browser.current_route_kind = "chat_url"
+        h.host.account_states["a"] = "verified"
+        h.adapter.ready["a"] = True
+        self.assertTrue(h.c.tick()["stores"]["a"]["ready"])
+        self.assertEqual(h.adapter.runs, {"a": 1})
+
+    def test_loading_merchant_wait_does_not_hold_admission_on_page_resources(self):
+        h, browser = self.merchant_fixture()
+        browser.advance_loading_workbench = Mock(return_value=True)
+        h.host.page_states["a"] = ("loading", "")
+        h.start()
+        h.now = 14.0
+        h.c.tick()
+        browser.advance_loading_workbench.assert_not_called()
+        h.now = 15.0
+        self.assertEqual(h.c.tick()["stores"]["a"]["phase"], "PREPARING")
+        browser.advance_loading_workbench.assert_called_once_with()
+        browser.return_to_entry.assert_not_called()
+        self.assertEqual(h.adapter.runs, {})
+        h.now = 45.0
+        h.c.tick()
+        browser.advance_loading_workbench.assert_called_once_with()
+
+    def test_merchant_retry_requires_background_owner_and_canonical_entry(self):
+        for condition in ("selected", "cleanup", "foreign_url", "wrong_entry"):
+            with self.subTest(condition=condition):
+                h, browser = self.merchant_fixture()
+                if condition == "selected":
+                    h.host.current_session_id = "a"
+                elif condition == "cleanup":
+                    h.source["a"]["cleanup_confirmed"] = False
+                elif condition == "foreign_url":
+                    browser.view.url = lambda: NS(toString=lambda: "https://example.invalid")
+                else:
+                    browser.session["entry_url"] = "https://example.invalid"
+                h.start()
+                h.now = 20.0
+                h.c.tick()
+                browser.return_to_entry.assert_not_called()
+                self.assertEqual(h.adapter.runs, {})
+
+    def test_selecting_the_merchant_page_restarts_the_background_wait(self):
+        h, browser = self.merchant_fixture()
+        h.start()
+        h.now = 5.0
+        h.host.current_session_id = "a"
+        h.c.tick()
+        h.now = 25.0
+        h.host.current_session_id = None
+        h.c.tick()
+        browser.return_to_entry.assert_not_called()
+        h.now = 40.0
+        h.c.tick()
+        browser.return_to_entry.assert_called_once_with()
+
+    def test_ambiguous_or_operator_owned_page_never_reloads(self):
+        for issue in ("selected", "cleaning", "pending", "wrong_profile", "different_binding", "login"):
+            with self.subTest(issue=issue):
+                h, browser = self.fixture()
+                if issue == "selected":
+                    h.host.current_session_id = "a"
+                elif issue == "cleaning":
+                    h.source["a"]["cleanup_confirmed"] = False
+                elif issue == "pending":
+                    h.shutdown["a"] = {"pending": True}
+                elif issue == "wrong_profile":
+                    page = NS(profile=object)
+                    browser.view.page = lambda: page
+                elif issue == "different_binding":
+                    browser.session["shop_id"] = "other"
+                else:
+                    browser.current_route_kind = "login"
+                h.start()
+                browser.reload.assert_not_called()
+                self.assertEqual(h.adapter.runs, {})
+
+
 class FleetStartupRetryTests(unittest.TestCase):
     def harness(self):
         h = Harness()
@@ -289,6 +427,67 @@ class FleetStartupRetryTests(unittest.TestCase):
         # enable 钩子拒绝，runs 记两次全量尝试。
         self.assertFalse(h.c.desired("a"))
         self.assertEqual(h.adapter.runs["a"], 2)
+
+
+class RuntimeStallReloadTests(unittest.TestCase):
+    """运行时停顿自愈：RUNNING 店页面崩溃/收包停顿有界时长后页内 reload。"""
+
+    def _running(self):
+        h = Harness()
+        browser = h.host.browsers["a"]
+        browser.reload = Mock()
+        h.c._targets.add("a")
+        h.c.fleet.metadata = lambda session_ids=None: {
+            "phase": "RUNNING", "total": 1, "ready": 1, "requested": 1,
+            "stores": {"a": {"platform": "douyin", "enabled": True, "requested": True,
+                              "ready": True, "phase": "RUNNING", "dispatch_pending": False,
+                              "stop_unverified": False, "can_send": False}}}
+        return h, browser
+
+    def test_renderer_error_reloads_after_bounded_duration(self):
+        h, browser = self._running()
+        h.host.page_states = {"a": ("error", "renderer dead")}
+        h.c._tick_runtime_stalls()  # now=0，未达 120s
+        browser.reload.assert_not_called()
+        h.now = 200.0
+        h.c._tick_runtime_stalls()
+        browser.reload.assert_called_once_with()
+
+    def test_receive_unverified_stall_reloads(self):
+        h, browser = self._running()
+        h.source["a"]["receive_result_unverified"] = True
+        h.c._tick_runtime_stalls()  # now=0，first=0，未达 120s
+        browser.reload.assert_not_called()
+        h.now = 200.0
+        h.c._tick_runtime_stalls()
+        browser.reload.assert_called_once_with()
+
+    def test_native_callback_timeout_stall_reloads(self):
+        h, browser = self._running()
+        h.source["a"]["last_source_failure"] = {"action": "poll",
+            "check": "native_source_callback_timeout", "diagnostics": []}
+        h.c._tick_runtime_stalls()  # now=0，first=0，未达 120s
+        browser.reload.assert_not_called()
+        h.now = 200.0
+        h.c._tick_runtime_stalls()
+        browser.reload.assert_called_once_with()
+
+    def test_healthy_shop_never_reloads(self):
+        h, browser = self._running()
+        h.now = 1000.0
+        h.c._tick_runtime_stalls()
+        browser.reload.assert_not_called()
+
+    def test_reload_respects_cooldown(self):
+        h, browser = self._running()
+        h.host.page_states = {"a": ("error", "renderer dead")}
+        h.c._tick_runtime_stalls()  # now=0，first=0，未达 120s
+        h.now = 200.0
+        h.c._tick_runtime_stalls()
+        browser.reload.assert_called_once_with()
+        h.now = 400.0
+        h.c._tick_runtime_stalls()  # 600s 冷却内不重复
+        browser.reload.assert_called_once_with()
 
 
 if __name__ == "__main__":

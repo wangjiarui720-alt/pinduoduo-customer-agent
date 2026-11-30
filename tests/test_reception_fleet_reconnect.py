@@ -234,6 +234,67 @@ class FleetReconnectTests(unittest.TestCase):
         self.assertTrue(ready["ready"])
         self.assertEqual(h.adapter.runs["a"], 3)
 
+    def test_ready_probe_waiting_for_stop_proof_expires_and_gets_a_fresh_probe(self):
+        h = Harness()
+        stopped = []
+        h.adapter.stop_runtime = stopped.append
+        h.start(["a", "b"])
+        h.retire()
+        h.c.tick()
+        h.now = 2.0
+        h.c.tick()  # Recovery prepared a new probe while stop proof was clean.
+        original_probe = h.c._pending_tokens["a"]
+        h.source["a"].update(cleanup_done=False, cleanup_confirmed=False)
+        waiting = h.c.tick()["stores"]["a"]
+        self.assertEqual(waiting["recovery_phase"], "WAIT_CLEANUP")
+        self.assertIs(h.c._pending_tokens["a"], original_probe)
+
+        stopped.clear()
+        h.now += h.c.timeout + 1
+        h.c.tick()
+        self.assertNotIn("a", h.c._pending)
+        self.assertNotIn("a", h.c._pending_tokens)
+        self.assertEqual(stopped, ["a"])
+        intent = h.c._intents["a"]
+        self.assertTrue(intent["desired"])
+        self.assertEqual(h.adapter.runs, {"a": 1, "b": 1})
+
+        h.now = intent["next_retry"] + 1
+        h.c.tick()
+        self.assertNotIn("a", h.c._pending_tokens)
+        h.source["a"].update(cleanup_done=True, cleanup_confirmed=True)
+        h.c.tick()
+        self.assertIsNot(h.c._pending_tokens["a"], original_probe)
+        self.assertEqual(h.adapter.prepares.count("a"), 3)
+        states = h.c.tick()["stores"]
+        self.assertTrue(states["a"]["ready"])
+        self.assertTrue(states["b"]["ready"])
+        self.assertEqual(h.adapter.runs, {"a": 2, "b": 1})
+
+    def test_expiring_probe_cannot_replace_an_operator_pause_during_cleanup(self):
+        h = Harness()
+        h.start()
+        h.retire()
+        h.c.tick()
+        h.now = 2.0
+        h.c.tick()
+        h.source["a"].update(cleanup_done=False, cleanup_confirmed=False)
+
+        def pause_during_stop(sid):
+            h.c.pause([sid])
+            raise RuntimeError("old stop no longer owns this admission")
+
+        h.adapter.stop_runtime = pause_during_stop
+        h.now += h.c.timeout + 1
+        h.c.tick()
+        self.assertIn("a", h.c._explicit_pause)
+        self.assertNotIn("a", h.c._blocked)
+        self.assertNotIn("a", h.c._pending_tokens)
+        h.now += 31
+        h.source["a"].update(cleanup_done=True, cleanup_confirmed=True)
+        self.assertFalse(h.c.tick()["stores"]["a"]["desired"])
+        self.assertEqual(h.adapter.runs["a"], 1)
+
     def test_failed_reconnect_enable_keeps_intent_but_waits_for_cleanup(self):
         h = Harness()
         h.start()
@@ -246,6 +307,7 @@ class FleetReconnectTests(unittest.TestCase):
         self.assertTrue(waiting["desired"])
         self.assertTrue(waiting["reconnecting"])
         self.assertFalse(waiting["enabled"])
+        self.assertEqual(waiting["recovery_reason"], "RECOVERY_RETRY_FAILED")
         attempts = h.adapter.runs["a"]
         h.source["a"].update(cleanup_done=False, cleanup_confirmed=False)
         h.now += 31
@@ -255,6 +317,97 @@ class FleetReconnectTests(unittest.TestCase):
         h.adapter.enable_hook = None
         ready = h.finish_retry()["stores"]["a"]
         self.assertTrue(ready["ready"])
+
+    def _rejected_saved_douyin_start(self):
+        shop = record("a")
+        shop.update(auto_reply_enabled=True, ai_enabled=True)
+        h = Harness([shop])
+
+        def reject_source(sid, enabled):
+            if enabled:
+                h.source[sid].update(cleanup_done=False, cleanup_confirmed=False)
+            h.adapter.states[sid].update(enabled=False, ready=False, phase="PAUSED",
+                                         reason="SOURCE_START_REJECTED")
+
+        h.adapter.enable_hook = reject_source
+        return h, h.start()["stores"]["a"]
+
+    def test_saved_douyin_start_rejection_defers_for_cleanup_then_readmits(self):
+        h, waiting = self._rejected_saved_douyin_start()
+        self.assertTrue(waiting["desired"])
+        self.assertTrue(waiting["reconnecting"])
+        self.assertEqual(waiting["recovery_phase"], "RETRY_WAIT")
+        self.assertFalse(h.c._intents["a"]["admitted"])
+        self.assertEqual(h.adapter.runs["a"], 1)
+
+        h.now = 30
+        h.c.tick()
+        self.assertEqual(h.adapter.runs["a"], 1)
+        self.assertEqual(h.adapter.prepares.count("a"), 1)
+        h.source["a"].update(cleanup_done=True, cleanup_confirmed=True)
+        h.adapter.enable_hook = None
+        ready = h.finish_retry()["stores"]["a"]
+        self.assertTrue(ready["ready"])
+        self.assertEqual(h.adapter.runs["a"], 2)
+
+    def test_saved_start_retry_cannot_override_pause_unknown_send_or_owner_change(self):
+        for obstruction in ("pause", "unknown_send", "owner_change"):
+            with self.subTest(obstruction=obstruction):
+                h, _ = self._rejected_saved_douyin_start()
+                h.source["a"].update(cleanup_done=True, cleanup_confirmed=True)
+                h.adapter.enable_hook = None
+                if obstruction == "pause":
+                    h.c.pause(["a"])
+                elif obstruction == "unknown_send":
+                    h.unknown["a"] = True
+                else:
+                    h.host._identity_epochs["a"] += 1
+                h.now = 30.0
+                self.assertFalse(h.c.tick()["stores"]["a"]["desired"])
+                self.assertEqual(h.adapter.runs["a"], 1)
+
+    def test_saved_start_retry_uses_native_only_cleanup_proof(self):
+        h, _ = self._rejected_saved_douyin_start()
+        source = h.source["a"]
+        source.pop("binary_cleanup_done")
+        source.pop("binary_cleanup_confirmed")
+        source.update(cleanup_done=True, cleanup_confirmed=True)
+        h.now = 5.0
+        self.assertEqual(h.c.tick()["stores"]["a"]["recovery_reason"], "WAIT_CLEANUP")
+        self.assertEqual(h.adapter.runs["a"], 1)
+        source["cleanup_requires_binary"] = False
+        h.adapter.enable_hook = None
+        self.assertTrue(h.finish_retry()["stores"]["a"]["ready"])
+        self.assertEqual(h.adapter.runs["a"], 2)
+
+    def test_native_cleanup_marker_cannot_override_an_unconfirmed_binary_stop(self):
+        h, _ = self._rejected_saved_douyin_start()
+        h.source["a"].update(cleanup_done=True, cleanup_confirmed=True,
+                             cleanup_requires_binary=False,
+                             binary_cleanup_done=True, binary_cleanup_confirmed=False)
+        h.now = 5.0
+        state = h.c.tick()["stores"]["a"]
+        self.assertEqual(state["recovery_reason"], "RECOVERY_CLEANUP_UNCONFIRMED")
+        self.assertEqual(h.adapter.runs["a"], 1)
+
+    def test_initial_baseline_wait_uses_one_deadline(self):
+        h = Harness()
+
+        def wait_for_baseline(sid, enabled):
+            if enabled:
+                h.adapter.states[sid].update(ready=False, phase="STARTING", reason="BASELINE_PENDING")
+
+        h.adapter.enable_hook = wait_for_baseline
+        pending = h.start()["stores"]["a"]
+        self.assertTrue(pending["desired"])
+        self.assertEqual(pending["recovery_phase"], "PREPARING")
+        h.now = 299.0
+        self.assertTrue(h.c.tick()["stores"]["a"]["desired"])
+        h.now = 301.0
+        expired = h.c.tick()["stores"]["a"]
+        self.assertFalse(expired["desired"])
+        self.assertEqual(expired["recovery_reason"], "RECOVERY_BACKEND_STALLED")
+        self.assertEqual(h.adapter.runs["a"], 1)
 
     def test_failed_enable_backoff_cannot_bypass_unknown_send_or_failed_cleanup(self):
         for blocker in ("unknown_send", "cleanup_failed", "manual_pause"):

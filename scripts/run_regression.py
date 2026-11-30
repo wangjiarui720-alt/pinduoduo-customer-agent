@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -62,6 +63,21 @@ def all_test_modules():
     return {"tests." + p.stem for p in (ROOT / "tests").glob("test_*.py")}
 
 
+def _read_batch_report(path, modules):
+    try:
+        rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if type(rows) is not list or len(rows) != len(modules):
+        return None
+    for row, module in zip(rows, modules):
+        if (type(row) is not dict or row.get("module") != module
+                or any(type(row.get(key)) is not int or row[key] < 0
+                       for key in ("ran", "fail", "error"))):
+            return None
+    return rows
+
+
 def run_batch(mods, out_path, timeout):
     cmd = [sys.executable, "-X", "utf8", str(RUNNER), str(out_path), *mods]
     try:
@@ -70,7 +86,7 @@ def run_batch(mods, out_path, timeout):
             errors="replace", timeout=timeout, cwd=str(ROOT),
         )
         if p.returncode == 0 and "RUNNER DONE" in (p.stdout or ""):
-            return json.loads(Path(out_path).read_text(encoding="utf-8")), False
+            return _read_batch_report(out_path, mods), False
         return None, False
     except subprocess.TimeoutExpired:
         return None, True
@@ -94,13 +110,15 @@ def main() -> int:
             batch_size = int(sys.argv[bidx + 1])
     mods = sorted((CORE | collect_affected(changed)) if changed else all_test_modules())
     print(f"回归模块: {len(mods)} (batch={batch_size}, timeout={timeout}s)", flush=True)
+    with tempfile.TemporaryDirectory(prefix="vutide-regression-") as reports:
+        return _run_modules(mods, batch_size, timeout, Path(reports))
 
+
+def _run_modules(mods, batch_size, timeout, out_dir):
     started = time.time()
     payload_all = []
     batches = [mods[i:i + batch_size] for i in range(0, len(mods), batch_size)]
     procs = []
-    out_dir = ROOT / "temp"
-    out_dir.mkdir(exist_ok=True)
     for bi, batch in enumerate(batches):
         out = str(out_dir / f"reg_batch{bi}.json")
         p = subprocess.Popen(
@@ -110,12 +128,11 @@ def main() -> int:
         procs.append((bi, batch, out, p, time.time()))
     for bi, batch, out, p, t0 in procs:
         try:
-            p.wait(timeout=max(timeout * len(batch) // batch_size * 2, 120))
-            done = Path(out).exists()
+            code = p.wait(timeout=max(timeout * len(batch) // batch_size * 2, 120))
+            payload = _read_batch_report(out, batch) if code == 0 else None
         except subprocess.TimeoutExpired:
-            done = False
-        if done:
-            payload = json.loads(Path(out).read_text(encoding="utf-8"))
+            payload = None
+        if payload is not None:
             status = "done"
         else:
             # 批超时/异常 → 批内逐模块串行重试（隔离坏模块）

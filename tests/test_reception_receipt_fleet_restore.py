@@ -1,10 +1,157 @@
-"""A proved late receipt releases only the same automatically stopped run."""
+"""Receipt recovery respects the stopped run and permits a guarded cold start."""
 import unittest
+from unittest.mock import Mock, patch
 
-from tests.test_reception_fleet_reconnect import Harness, record
+from tests import test_reception_receipts as receipt_fixtures
+from tests.test_reception_fleet_reconnect import Harness, Timer, record
 
 
 class ReceiptFleetRestoreTests(unittest.TestCase):
+    def test_cold_launch_opens_the_blocked_store_for_history_until_receipt_clears(self):
+        fixture = receipt_fixtures.ReceiptStoreTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        ledger, attempt = fixture.submitted_with_guard()
+        context = attempt.context
+        h = Harness([record("a", shop=context.shop_id, user=context.operator_id, platform="pinduoduo")])
+        h.host.auto_controller.core = ledger
+        browser = h.host.browsers.pop("a")
+        browser.open = Mock()
+        h.host.ensure_session_browser = Mock(side_effect=lambda sid: h.host.browsers.setdefault(sid, browser))
+
+        with patch.object(Timer, "deleteLater", create=True):
+            h.c.start_on_launch()
+        self.assertEqual(h.c.store_metadata("a")["reason"], "STORE_DELIVERY_UNVERIFIED")
+        h.host.ensure_session_browser.assert_called_once_with("a")
+        browser.open.assert_called_once()
+        self.assertEqual(h.adapter.enables, [])
+        self.assertTrue(ledger.store_guarded("pinduoduo", context.shop_id))
+
+        h.c.tick()
+        browser.open.assert_called_once()
+        self.assertEqual(h.adapter.enables, [])
+        proof = fixture.reconcile_idle(attempt, fixture.rows(context))
+        self.assertEqual(proof.reason, "RECEIPT_OFFICIAL_ANSWER_PRESENT")
+        self.assertEqual(fixture.status(context), "ANSWER_PRESENT")
+
+        h.adapter.ready["a"] = False
+        h.c.tick()
+        self.assertEqual(h.adapter.enables, [])
+        h.adapter.ready["a"] = True
+        h.c.tick()
+        self.assertTrue(h.c.store_metadata("a")["ready"])
+        self.assertEqual(h.adapter.enables, [("a", True)])
+
+    def test_guarded_history_page_does_not_reopen_after_pause_or_binding_change(self):
+        for change in ("explicit_pause", "saved_identity_change"):
+            with self.subTest(change=change):
+                h = Harness([record("a", platform="pinduoduo")])
+                h.host.auto_controller.core.store_guarded = lambda *_: True
+                original = h.host.browsers.pop("a")
+                original.open = Mock()
+                def create(sid):
+                    h.host.browsers[sid] = original
+                    if change == "explicit_pause":
+                        h.c.pause([sid])
+                    else:
+                        h.registry.get(sid)["user_id"] = "different"
+                    return original
+
+                h.host.ensure_session_browser = Mock(side_effect=create)
+                with patch.object(Timer, "deleteLater", create=True):
+                    h.c.start_on_launch()
+                h.host.ensure_session_browser.assert_called_once_with("a")
+                original.open.assert_not_called()
+                self.assertNotIn(("a", True), h.adapter.enables)
+
+    def test_cold_history_page_creation_retries_after_the_existing_startup_cooldown(self):
+        h = Harness([record("a", platform="pinduoduo")])
+        h.host.auto_controller.core.store_guarded = lambda *_: True
+        browser = h.host.browsers.pop("a")
+        browser.open = Mock()
+
+        def create(sid):
+            if h.host.ensure_session_browser.call_count == 1:
+                raise RuntimeError("synthetic page creation error")
+            return h.host.browsers.setdefault(sid, browser)
+
+        h.host.ensure_session_browser = Mock(side_effect=create)
+        with patch.object(Timer, "deleteLater", create=True):
+            h.c.start_on_launch()
+        h.now = 29.0
+        h.c.tick()
+        h.host.ensure_session_browser.assert_called_once_with("a")
+        h.now = 30.0
+        h.c.tick()
+        self.assertEqual(h.host.ensure_session_browser.call_count, 2)
+        browser.open.assert_called_once()
+        self.assertEqual(h.adapter.enables, [])
+
+    def test_cold_history_open_retries_after_the_browser_was_registered(self):
+        fixture = receipt_fixtures.ReceiptStoreTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        ledger, attempt = fixture.submitted_with_guard()
+        context = attempt.context
+        h = Harness([record("a", shop=context.shop_id, user=context.operator_id, platform="pinduoduo")])
+        h.host.auto_controller.core = ledger
+        browser = h.host.browsers.pop("a")
+        browser.open = Mock(side_effect=[RuntimeError("synthetic first load failure"), None])
+        browser.view.url = Mock()
+        browser.view.url.return_value.isEmpty.return_value = True
+        h.host._identity_epochs.pop("a")
+        h.host.page_states = {}
+        h.host.ensure_session_browser = Mock(side_effect=lambda sid: h.host.browsers.setdefault(sid, browser))
+
+        with patch.object(Timer, "deleteLater", create=True):
+            h.c.start_on_launch()
+        self.assertIs(h.host.browsers["a"], browser)
+        h.now = 29.0
+        h.c.tick()
+        browser.open.assert_called_once()
+        h.now = 30.0
+        h.c.tick()
+        h.c.tick()
+        self.assertEqual(browser.open.call_count, 2)
+        h.host.ensure_session_browser.assert_called_once_with("a")
+        self.assertTrue(ledger.store_guarded("pinduoduo", context.shop_id))
+        self.assertEqual(h.adapter.enables, [])
+
+        proof = fixture.reconcile_idle(attempt, fixture.rows(context))
+        self.assertEqual(proof.reason, "RECEIPT_OFFICIAL_ANSWER_PRESENT")
+        h.c.tick()
+        self.assertEqual(h.adapter.enables, [("a", True)])
+        self.assertTrue(h.c.store_metadata("a")["ready"])
+
+    def test_guarded_history_reloads_only_an_idle_background_chat_error(self):
+        h = Harness([record("a", platform="pinduoduo")])
+        h.host.auto_controller.core.store_guarded = lambda *_: True
+        browser = h.host.browsers["a"]
+        browser.open = Mock()
+        browser.reload = Mock()
+        browser.current_route_kind = "login_url"
+        h.host.page_states = {"a": ("error", "")}
+        h.host.ensure_session_browser = Mock(return_value=browser)
+        with patch.object(Timer, "deleteLater", create=True):
+            h.c.start_on_launch()
+
+        browser.reload.assert_not_called()
+        browser.current_route_kind = "chat_url"
+        h.host.current_session_id = "a"
+        h.c.tick()
+        browser.reload.assert_not_called()
+        h.host.current_session_id = "other"
+        h.shutdown["a"] = {"in_flight": True}
+        h.c.tick()
+        browser.reload.assert_not_called()
+        h.shutdown["a"] = {}
+        h.c.tick()
+        h.c.tick()
+        browser.reload.assert_called_once()
+        browser.open.assert_not_called()
+        h.host.ensure_session_browser.assert_not_called()
+        self.assertEqual(h.adapter.enables, [])
+
     def stopped(self):
         h = Harness([record("a", platform="pinduoduo")])
         h.start()

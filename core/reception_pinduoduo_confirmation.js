@@ -77,21 +77,25 @@
                 rows.indexOf(r)<rows.indexOf(incoming[0]));
             if(outgoing.length!==1||incoming.length!==1){state.last_reason='REPLY_NOT_IN_WINDOW:'+outgoing.length;return;}
             const sent=outgoing[0],source=incoming[0],server=id(sent.msg_id);
+            const image=expected.baseline.latest_inbound_kind==='image';
+            const sourceBody=image?expected.baseline.latest_inbound_image_url:expected.baseline.latest_inbound_text;
             if(rows.filter(r=>id(r?.msg_id)===server).length!==1){state.last_reason='SERVER_ID_DUP';return;}
             if(sent.type!==0||sent.content!==text||sent.from?.role!=='mall_cs'||id(sent.from.mall_id)!==shop||
                 id(sent.from.uid)!==shop||!validId(id(sent.from.csid))||sent.to?.role!=='user'||id(sent.to.uid)!==conv||
-                sent.manual_reply!==1||sent.is_aut!==0||source.type!==0||source.from?.role!=='user'||id(source.from.uid)!==conv||
-                source.content!==expected.baseline.latest_inbound_text||source.to?.role!=='mall_cs'||
+                sent.manual_reply!==1||sent.is_aut!==0||source.type!==(image?1:0)||source.from?.role!=='user'||id(source.from.uid)!==conv||
+                source.content!==sourceBody||source.to?.role!=='mall_cs'||
                 (id(source.to.mall_id)!==shop&&id(source.to.uid)!==shop)||rows.indexOf(sent)>=rows.indexOf(source))
                 {state.last_reason='RECORD_MISMATCH';return;}
             // Independent history must establish a reply newer than the inbound.
-            if(id(sent.pre_msg_id)!==sourceId&&!(timestamp(sent.ts)>timestamp(source.ts))){state.last_reason='ORDER_MISMATCH';return;}
+            if(id(sent.pre_msg_id)!==sourceId&&(image||!(timestamp(sent.ts)>timestamp(source.ts)))){state.last_reason='ORDER_MISMATCH';return;}
             const snapshot=JSON.parse(JSON.stringify(expected));
             snapshot.messages=[{...expected.latest_inbound},{message_id:server,id_kind:'platform',direction:'outbound',
                 conversation_id:conv,text,kind:'text'}];
             snapshot.latest_message=snapshot.messages[1];snapshot.latest_inbound=snapshot.messages[0];
             snapshot.baseline={document_epoch:expected.baseline.document_epoch,message_ids:[sourceId,server],
-                latest_message_id:server,latest_inbound_id:sourceId,latest_inbound_text:source.content,latest_inbound_kind:'text'};
+                latest_message_id:server,latest_inbound_id:sourceId,latest_inbound_text:expected.baseline.latest_inbound_text,
+                latest_inbound_kind:expected.baseline.latest_inbound_kind};
+            if(image)snapshot.baseline.latest_inbound_image_url=sourceBody;
             snapshot.replyable=false;snapshot.diagnostics=[];snapshot.render_pending=false;
             snapshot.observation_source='official_pdd_history';
             snapshot.delivery_evidence={source:'same_origin_fresh_history',account_verified:true,

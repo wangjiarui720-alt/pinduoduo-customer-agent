@@ -8,6 +8,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel
 from core.embedded_sessions import EmbeddedSessionRegistry
+from core.reception_reply_obligation import obligation_store_key
 from tests.test_native_reception import FakeBrowser
 from ui.native_reception import NativeReceptionUI
 
@@ -55,6 +56,100 @@ class HumanAlertUnavailableTests(unittest.TestCase):
     def click_item(self, item):
         view=self.ui._human_popup._scroll; view.scrollToItem(item); self.app.processEvents()
         QTest.mouseClick(view.viewport(),Qt.MouseButton.LeftButton,pos=view.visualItemRect(item).center())
+
+    def test_persistent_reviews_stay_visible_without_current_scan_and_recheck_navigation(self):
+        for sid, platform in ((self.a, 'douyin'), (self.b, 'pinduoduo')):
+            self.registry.bind_verified_identity(sid, {'success': True, 'platform': platform,
+                'shop_id': 'shop-' + platform, 'user_id': 'operator-' + platform})
+            self.ui.account_states[sid] = 'verified'
+            self.rows[sid] = []
+        self.ui.open_session(self.b)
+        self.ui.account_states[self.b] = 'verified'
+        self.ui.source_text.setPlainText('当前店草稿')
+        page = self.ui.pages.currentWidget()
+        keys = {platform: obligation_store_key(platform, 'shop-' + platform)
+                for platform in ('douyin', 'pinduoduo')}
+        reasons = {keys['douyin']: {'delivery_unverified': 1, 'duplicate_message': 1, 'manual_review': 1},
+                   keys['pinduoduo']: {'focus_timeout': 1, 'silent_recommendation_review': 1}}
+        reader = Mock(side_effect=lambda selected: {key: reasons[key] for key in selected if key in reasons})
+        self.ui.store_runtime.scheduler = SimpleNamespace(pending_review_reasons=reader,
+            pending_review_counts=lambda selected: {key: sum(reasons[key].values()) for key in selected})
+        def source_managed(sid):
+            status = self.metadata(sid)
+            if sid == self.b:
+                status['pending_replies'] = {'phase': 'SOURCE_MANAGED'}
+            return status
+        self.ui.store_runtime.metadata = source_managed
+        self.ui._refresh_human_intervention()
+
+        popup = self.ui._human_popup
+        self.assertTrue(popup.isVisible())
+        self.assertEqual(popup._review_badge.text(), '人工复核 5')
+        self.assertEqual(popup._rows, [])
+        self.assertEqual([row['sid'] for row in popup._unknown_stores], [self.b])
+        self.assertEqual({row['sid']: row['_review_count'] for row in popup._review_stores},
+                         {self.a: 3, self.b: 2})
+        self.app.processEvents()
+        self.assertLess(popup._badge.geometry().bottom(), popup._review_badge.geometry().top())
+        popup._toggle_rows()
+        self.assertTrue(popup._review_badge.isVisible())
+        self.assertFalse(popup._scroll.isVisible())
+        popup._toggle_rows()
+        popup._on_jump = Mock()
+        index = next(i for i, row in enumerate(popup._review_stores) if row['sid'] == self.a)
+        item = popup._model.index(index, 0)
+        self.assertIn('发送待核验 1 · 去重拦截待核对 1 · 人工确认 1', item.data(Qt.ItemDataRole.DisplayRole))
+        self.assertIn('核对平台会话和发送记录', item.data(Qt.ItemDataRole.ToolTipRole))
+        pdd_index = next(i for i, row in enumerate(popup._review_stores) if row['sid'] == self.b)
+        pdd_item = popup._model.index(pdd_index, 0)
+        self.assertIn('平台限制回复 1', pdd_item.data(Qt.ItemDataRole.DisplayRole))
+        popup._activate_item(item)
+        popup._on_jump.assert_called_once()
+        call = popup._on_jump.call_args
+        self.assertEqual(call.args, (self.a,))
+        self.assertIsNone(call.kwargs['conversation_id'])
+        guard = call.kwargs['guard']
+        self.assertTrue(guard())
+        reasons[keys['douyin']] = {}
+        self.assertFalse(guard())
+        self.assertEqual(self.ui.current_session_id, self.b)
+        self.assertIs(self.ui.pages.currentWidget(), page)
+        self.assertEqual(self.ui.source_text.toPlainText(), '当前店草稿')
+
+    def test_review_read_failure_and_rebound_store_do_not_reuse_previous_counts(self):
+        self.registry.bind_verified_identity(self.b, {'success': True, 'platform': 'pinduoduo',
+            'shop_id': 'shop-pinduoduo', 'user_id': 'operator-pinduoduo'})
+        self.rows[self.b] = []
+        self.ui.account_states[self.b] = 'verified'
+        key = obligation_store_key('pinduoduo', 'shop-pinduoduo')
+        reader = Mock(return_value={key: {'focus_timeout': 2}})
+        self.ui.store_runtime.scheduler = SimpleNamespace(pending_review_reasons=reader)
+        self.ui._refresh_human_intervention()
+        popup = self.ui._human_popup
+        self.assertEqual(popup._review_badge.text(), '人工复核 2')
+        self.ui.account_states[self.b] = 'mismatch'
+        self.ui._refresh_human_intervention()
+        self.assertTrue(popup._review_stores[0]['_stale'])
+        self.assertFalse(bool(popup._model.index(len(popup._rows), 0).flags() & Qt.ItemFlag.ItemIsEnabled))
+        self.ui.account_states[self.b] = 'verified'
+
+        reader.return_value = {key: {'unexpected legacy payload': 2}}
+        self.ui._refresh_human_intervention()
+        self.assertEqual(popup._review_stores, [])
+        self.assertEqual(popup._review_badge.text(), '人工复核待核验')
+
+        reader.side_effect = RuntimeError('fake ledger unavailable')
+        self.ui._refresh_human_intervention()
+        self.assertEqual(popup._review_stores, [])
+        self.assertEqual(popup._review_badge.text(), '人工复核待核验')
+
+        def rebound(_):
+            self.ui._identity_epochs[self.b] = self.ui._identity_epochs.get(self.b, 0) + 1
+            return {key: {'focus_timeout': 2}}
+        reader.side_effect = rebound
+        self.ui._refresh_human_intervention()
+        self.assertEqual(popup._review_stores, [])
+        self.assertEqual(popup._review_badge.text(), '人工复核待核验')
     def test_unavailable_status_names_only_affected_store_without_fabricating_buyer(self):
         self.ui._human_intervention_cache={}
         self.failed.add(self.a)
@@ -306,12 +401,23 @@ class HumanAlertUnavailableTests(unittest.TestCase):
         normal=self.rows[self.a][0]
         for rows in ([dict(normal) for _ in range(9)], [dict(normal,c='x'*17)],
                      [dict(normal,r='x'*5)], [dict(normal,t='x'*9)],
-                     [dict(normal,h='x'*25)], [dict(normal,first_seen=float('nan'))]):
+                     [dict(normal,h='x'*25)], [dict(normal,m='x'*25)], [dict(normal,m=12)],
+                     [dict(normal,first_seen=float('nan'))]):
             with self.subTest(rows=rows):
                 self.ui.store_runtime.metadata=lambda sid: {'enabled':True,'phase':'RUNNING','ready':True,'pending_replies':{'phase':'READY','watchdog':rows,'watchdog_clock':100}} if sid==self.a else self.metadata(sid)
                 self.ui.refresh_sessions()
                 self.assertTrue(next(r for r in self.ui._human_popup._rows if r['sid']==self.a)['_stale'])
                 self.assertIn('待核验',self.ui._human_popup._badge.text())
+
+    def test_message_anchor_is_accepted_and_a_changed_anchor_invalidates_the_old_row(self):
+        self.rows[self.a][0]['m'] = 'platform-message-one'
+        self.ui._refresh_human_intervention()
+        row = next(r for r in self.ui._human_popup._rows if r['sid'] == self.a)
+        self.assertFalse(row['_stale'])
+        self.assertEqual(row['message_id'], 'platform-message-one')
+        self.assertTrue(self.ui._human_intervention_row_current(row))
+        self.rows[self.a][0]['m'] = 'platform-message-two'
+        self.assertFalse(self.ui._human_intervention_row_current(row))
     def test_missing_invalid_or_regressing_scan_clock_is_unknown(self):
         for clock in (None,'100',float('nan'),4):
             with self.subTest(clock=clock):

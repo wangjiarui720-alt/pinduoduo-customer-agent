@@ -313,7 +313,7 @@ class ReceptionFleet:
         return self.metadata(ids)
 
     def pause_runtime(self, session_ids=None):
-        """Stop for an internal page transition without changing user intent."""
+        """Stop an internal page/process lifecycle without changing user intent."""
         self._assert_owner()
         ids = tuple(self._entries) if session_ids is None else self._ids(session_ids)
         for sid in ids:
@@ -366,5 +366,5 @@ class ReceptionFleet:
     def dispose(self):
         self._assert_owner()
         self._disposed = True
-        self.disable()
+        self.pause_runtime()
 

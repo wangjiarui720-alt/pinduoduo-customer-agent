@@ -17,7 +17,11 @@ global.performance={timeOrigin:1234567.5};
 global.document={querySelector(){actions++;throw Error('no UI');}};
 global.setTimeout=fn=>{timerCallback=fn;return 1;};global.clearTimeout=()=>{};
 const cfg={readToken:'a'.repeat(32),requestId:now,shopId:'shop-a',operatorId:'operator-a',customerId:'buyer-a',
- documentEpoch:'1234567.5',timeoutMs:4000,startedAtMs:now,expiresAtMs:now+15000,ttlMs:15000};
+ sourceMessageId:'source',documentEpoch:'1234567.5',timeoutMs:4000,startedAtMs:now,expiresAtMs:now+15000,ttlMs:15000};
+if(['agedHistoryRetry','agedHistoryExpired','overlongFetch','longFetchOnShortTicket'].includes(mode)){
+ cfg.timeoutMs=mode==='overlongFetch'?24001:24000;
+ if(mode!=='longFetchOnShortTicket'){cfg.ttlMs=30000;cfg.expiresAtMs=now+cfg.ttlMs;}
+}
 let identity={schema_version:1,platform:'pinduoduo',account_identity_verified:true,account_diagnostics:[],
  identity:{shop_id:'shop-a',operator_id:'operator-a'}};
 const account=()=>identity;
@@ -30,14 +34,40 @@ if(mode==='tooManyRows')raw.result.messages=Array.from({length:12},()=>({}));
 if(mode==='badJSON')response.text=async()=>'{invalid';
 if(mode==='largeBody')response.text=async()=>'x'.repeat(262145);
 if(mode==='HTTP')response.status=500;
+if(mode==='duplicateSource'){
+ const source={msg_id:'source',ts:1000,content:'buyer question'};
+ raw.result.messages=[source,{...source}];
+}
 let pages=null;
-if(mode==='paged'){
+if(['paged','sourceOnFirst','sourceOnSecond','slowPaged','slowPagedExtended','latePagedExtended','pagedErrorCode','pagedBoundary','pagedConflict',
+    'paymentNoticeBoundary','paymentNoticeBoundaryMismatch'].includes(mode)){
  pages=[
   {success:true,result:{response:'list',result:'ok',request_id:cfg.requestId,
    messages:Array.from({length:11},(_,i)=>({msg_id:String(100-i),ts:1000-i}))}},
   {success:true,result:{response:'list',result:'ok',request_id:cfg.requestId+1,
    messages:[{msg_id:'89',ts:89},{msg_id:'88',ts:88}]}},
  ];
+ if(mode==='sourceOnFirst')cfg.sourceMessageId='99';
+ if(mode==='sourceOnSecond')cfg.sourceMessageId='89';
+ if(['slowPaged','slowPagedExtended','latePagedExtended'].includes(mode)){
+  cfg.sourceMessageId='89';
+  cfg.timeoutMs=mode==='slowPaged'?8000:12000;
+ }
+ if(mode==='pagedErrorCode')pages[1].result.errorCode=53;
+ if(mode==='pagedBoundary'||mode==='pagedConflict'){
+  cfg.sourceMessageId='89';
+  pages[0].result.messages[10]={msg_id:'90',ts:990,content:'reply',from:{role:'mall_cs',uid:'shop-a'},is_read:0};
+  pages[1].result.messages.unshift({from:{uid:'shop-a',role:'mall_cs'},
+   content:mode==='pagedConflict'?'another reply':'reply',ts:990,msg_id:'90',is_read:1});
+ }
+ if(mode==='paymentNoticeBoundary'||mode==='paymentNoticeBoundaryMismatch'){
+  cfg.sourceMessageId='89';
+  const notice={msg_id:'90',type:31,ts:990,content:'payment notice fixture',is_aut:0,no_unreply_hint:1,
+   info:{version:1,mall_item_content:[{type:'menu_item'}]}};
+  pages[0].result.messages[10]=notice;
+  pages[1].result.messages.unshift({...notice,info:{...notice.info,
+   mall_item_content:[{type:mode==='paymentNoticeBoundaryMismatch'?'not_menu':'menu_item'}]}});
+ }
 }
 if(mode==='pagedOverlap'){
  pages=[
@@ -50,8 +80,10 @@ if(mode==='pagedOverlap'){
  ];
 }
 global.fetch=(url,options)=>{fetches++;calls.push({url,...options,signal:undefined,body:JSON.parse(options.body)});
- if(pages){const page=pages[fetches-1];
-  if(!page)page={success:true,result:{response:'list',result:'ok',request_id:cfg.requestId,messages:[]}};
+ if(mode==='sourceOnFirst'&&fetches>1)return Promise.reject(Error('older page failed'));
+ if(['slowPaged','slowPagedExtended','latePagedExtended'].includes(mode))now+=mode==='latePagedExtended'?6250:4500;
+ if(mode==='agedHistoryRetry'||mode==='agedHistoryExpired')now+=mode==='agedHistoryExpired'?24000:19000;
+ if(pages){const page=pages[fetches-1]||{success:true,result:{response:'list',result:'ok',request_id:cfg.requestId,messages:[]}};
   return Promise.resolve({status:200,text:async()=>JSON.stringify(page)});}
  if(mode==='rejectFetch')return Promise.reject(Error('fixture'));
  if(['deferredAccount','deferredEpoch','deferredSlot','abort','clockDuring'].includes(mode))
@@ -65,6 +97,7 @@ if(mode==='unownedSlot')window[slot]=new Map();
 if(mode==='slotGetter')Object.defineProperty(window,slot,{get(){gets++;throw Error('getter');}});
 if(mode==='expired')now+=15000;
 if(mode==='clockBefore')now-=1;
+if(mode==='queuedBeforeStart')now+=5000;
 if(mode==='invalidTTL')cfg.ttlMs=999;
 if(mode==='capacity'){
  const slots=new Map();Object.defineProperty(slots,'receiptBrand',{value:'duoduo-pdd-receipt-read-v1'});
@@ -83,6 +116,7 @@ if(mode==='capacity'){
  if(mode==='afterReadyEpoch')performance.timeOrigin=2;
  const pollCfg={...cfg};
  if(mode==='changedCustomer')pollCfg.customerId='buyer-other';
+ if(mode==='changedSource')pollCfg.sourceMessageId='other-source';
  if(mode==='changedRequest')pollCfg.requestId++;
  if(mode==='changedLifetime'){pollCfg.startedAtMs++;pollCfg.expiresAtMs++;}
  if(mode==='expiredAfterReady')now+=15000;
@@ -108,6 +142,18 @@ class PddReceiptReconcileTests(unittest.TestCase):
         self.assertEqual(data["gets"], 0)
         self.assertTrue(data["synchronous"])
         return data
+
+    def test_recovery_window_accepts_a_slow_official_read_only_within_the_new_ticket(self):
+        accepted = self.run_script("agedHistoryRetry")
+        self.assertEqual(accepted["first"]["status"], "PENDING")
+        self.assertEqual(accepted["second"]["status"], "READY")
+        self.assertEqual(accepted["fetches"], 1)
+        self.assertIs(accepted["second"]["can_send"], False)
+        for mode in ("longFetchOnShortTicket", "overlongFetch", "agedHistoryExpired"):
+            with self.subTest(mode=mode):
+                rejected = self.run_script(mode)
+                self.assertEqual(rejected["second"]["status"], "REJECTED")
+                self.assertNotIn("send", [c["body"]["data"]["cmd"] for c in rejected["calls"]])
 
     def test_qt_gets_plain_pending_then_ready_with_one_fixed_read_only_history_request(self):
         data = self.run_script()
@@ -149,9 +195,12 @@ class PddReceiptReconcileTests(unittest.TestCase):
                 self.assertIsNone(data["second"]["raw"])
                 self.assertNotEqual(data["third"]["status"], "READY")
                 self.assertEqual(data["fetches"], 1)
+                if mode == "abort":
+                    self.assertEqual(data["second"]["reason"], "RECEIPT_HISTORY_TIMEOUT")
 
     def test_completed_result_cannot_cross_identity_or_ticket_binding(self):
-        for mode in ("afterReadyAccount", "afterReadyEpoch", "changedCustomer", "changedRequest", "changedLifetime", "expiredAfterReady"):
+        for mode in ("afterReadyAccount", "afterReadyEpoch", "changedCustomer", "changedSource", "changedRequest",
+                     "changedLifetime", "expiredAfterReady"):
             with self.subTest(mode=mode):
                 data = self.run_script(mode)
                 self.assertEqual(data["second"]["status"], "REJECTED")
@@ -178,18 +227,91 @@ class PddReceiptReconcileTests(unittest.TestCase):
         self.assertEqual(len(merged), 22)
         self.assertEqual(data["calls"][2]["body"]["data"]["list"]["start_msg_id"], "79")
 
+    def test_boundary_row_with_same_proof_can_overlap_despite_read_status_change(self):
+        data = self.run_script("pagedBoundary")
+        self.assertEqual(data["second"]["status"], "READY")
+        self.assertEqual(data["fetches"], 2)
+        merged = data["second"]["raw"]["result"]["messages"]
+        self.assertEqual([(row["msg_id"], row.get("content")) for row in merged[-3:]],
+            [("90", "reply"), ("89", None), ("88", None)])
+
+    def test_history_rejects_duplicate_source_or_conflicting_overlap(self):
+        for mode, fetches in (("duplicateSource", 1), ("pagedConflict", 2)):
+            with self.subTest(mode=mode):
+                data = self.run_script(mode)
+                self.assertEqual(data["first"]["status"], "PENDING")
+                self.assertEqual(data["second"]["status"], "REJECTED")
+                self.assertEqual(data["second"]["reason"], "RECEIPT_HISTORY_ROWS_INVALID")
+                self.assertIsNone(data["second"]["raw"])
+                self.assertEqual(data["third"]["status"], "REJECTED")
+                self.assertEqual(data["fetches"], fetches)
+
+    def test_page_overlap_preserves_payment_notice_evidence(self):
+        agreed = self.run_script("paymentNoticeBoundary")
+        self.assertEqual(agreed["second"]["status"], "READY")
+        self.assertEqual(agreed["fetches"], 2)
+        changed = self.run_script("paymentNoticeBoundaryMismatch")
+        self.assertEqual(changed["second"]["status"], "REJECTED")
+        self.assertEqual(changed["second"]["reason"], "RECEIPT_HISTORY_ROWS_INVALID")
+        self.assertIsNone(changed["second"]["raw"])
+
+    def test_history_stops_after_the_first_page_containing_the_source(self):
+        for mode, expected_fetches in (("sourceOnFirst", 1), ("sourceOnSecond", 2)):
+            with self.subTest(mode=mode):
+                data = self.run_script(mode)
+                self.assertEqual(data["second"]["status"], "READY")
+                self.assertEqual(data["fetches"], expected_fetches)
+
+    def test_host_queue_delay_inside_ticket_does_not_consume_fetch_budget(self):
+        data = self.run_script("queuedBeforeStart")
+        self.assertEqual(data["second"]["status"], "READY")
+        self.assertEqual(data["fetches"], 1)
+
+    def test_history_retry_can_read_slow_pages_within_the_original_ticket(self):
+        ordinary = self.run_script("slowPaged")
+        self.assertEqual(ordinary["second"]["reason"], "RECEIPT_HISTORY_TIMEOUT")
+        self.assertIsNone(ordinary["second"]["raw"])
+
+        extended = self.run_script("slowPagedExtended")
+        self.assertEqual(extended["fetches"], 2)
+        self.assertEqual(extended["second"]["status"], "READY")
+        self.assertEqual(extended["second"]["raw"]["result"]["messages"][-2]["msg_id"], "89")
+        self.assertIs(extended["second"]["can_send"], False)
+
+        late = self.run_script("latePagedExtended")
+        self.assertEqual(late["second"]["reason"], "RECEIPT_HISTORY_TIMEOUT")
+        self.assertIsNone(late["second"]["raw"])
+
+    def test_later_page_with_platform_error_is_not_merged(self):
+        data = self.run_script("pagedErrorCode")
+        self.assertEqual(data["fetches"], 2)
+        self.assertEqual(data["second"]["status"], "REJECTED")
+        self.assertEqual(data["second"]["reason"], "RECEIPT_HISTORY_ENVELOPE_INVALID")
+        self.assertIsNone(data["second"]["raw"])
+
 
 class ReceiptQtBridgeTests(unittest.TestCase):
-    def test_production_recovery_accepts_large_request_id_through_real_qt(self):
+    def read_in_qt(self, *flags):
         fixture = Path(__file__).parent / "fixtures/pdd_receipt_browser.py"
-        run = subprocess.run([sys.executable, "-X", "utf8", str(fixture)],
+        run = subprocess.run([sys.executable, "-X", "utf8", str(fixture), *flags],
             capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         report = json.loads(run.stdout.strip().splitlines()[-1])
-        self.assertEqual(report["production_recovery_phase"], "CONFIRMED")
-        self.assertEqual(report["ledger"], "ANSWER_PRESENT")
+        self.assertEqual(report["browser_reads"], 2)
         self.assertFalse(report["network_allowed"])
         self.assertEqual(report["send_count"], 0)
+        return report
+
+    def test_production_recovery_accepts_large_request_id_through_real_qt(self):
+        report = self.read_in_qt()
+        self.assertEqual(report["production_recovery_phase"], "CONFIRMED")
+        self.assertEqual(report["ledger"], "ANSWER_PRESENT")
+
+    def test_real_qt_reads_the_live_account_after_history_is_ready(self):
+        report = self.read_in_qt("--changed-account-after-history")
+        self.assertEqual(report["production_recovery_phase"], "WAIT")
+        self.assertEqual(report["reason"], "RECEIPT_ACCOUNT_IDENTITY_UNVERIFIED")
+        self.assertEqual(report["ledger"], "SENT_UNVERIFIED")
 
 
 if __name__ == "__main__":

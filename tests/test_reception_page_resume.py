@@ -1,7 +1,8 @@
 import unittest
 from types import SimpleNamespace as NS
+from unittest.mock import Mock
 
-from tests.test_reception_fleet_reconnect import Harness
+from tests.test_reception_fleet_reconnect import Harness, _scope, record
 
 
 class PageResumeTests(unittest.TestCase):
@@ -40,13 +41,69 @@ class PageResumeTests(unittest.TestCase):
                 self.assertNotIn('a', h.c._page_resumes)
                 self.assertEqual(len(h.adapter.prepares), before)
 
-    def harness(self):
-        h = Harness()
+    def test_pdd_identity_timeout_stops_with_exact_run_and_waits_for_fresh_checks(self):
+        h = self.harness('pinduoduo')
+        expect_stop = h.host.store_source.expect_identity_timeout_stop
+        expect_stop.side_effect = lambda *_: h.adapter.metadata('a')['enabled']
+        self.assertFalse(h.c.capture_page_resume('a'))
+        expect_stop.assert_not_called()
+
+        self.assertTrue(h.c.capture_page_resume('a', identity_timeout=True))
+        expect_stop.assert_called_once_with('a', h.host.store_source.current_scope('a')[0])
+        self.assertFalse(h.adapter.metadata('a')['enabled'])
+        self.assertTrue(h.registry.get('a')['auto_reply_enabled'])
+        self.assertEqual(h.c.store_metadata('a')['phase'], 'RECONNECTING')
+
+        h.c._tick_page_resumes()
+        self.assertIn('a', h.c._page_resumes)  # The saved identity is insufficient.
+        h.source['a']['ready'] = False
+        h.c.identity_probe_verified('a')
+        h.c._tick_page_resumes()
+        self.assertIn('a', h.c._page_resumes)  # A new identity alone is insufficient.
+        h.source['a']['ready'] = True
+        h.c._tick_page_resumes()
+        h.c.tick()
+        h.c._tick_page_resumes()
+        self.assertEqual(h.adapter.runs['a'], 2)
+        self.assertTrue(h.c.store_metadata('a')['ready'])
+
+    def test_pdd_identity_timeout_requires_original_run_and_idle_dispatch(self):
+        for case in ('different_run', 'in_flight'):
+            with self.subTest(case=case):
+                h = self.harness('pinduoduo')
+                expect_stop = h.host.store_source.expect_identity_timeout_stop
+                if case == 'different_run':
+                    expect_stop.return_value = False
+                else:
+                    h.shutdown['a'] = {'in_flight': True}
+                self.assertFalse(h.c.capture_page_resume('a', identity_timeout=True))
+                self.assertNotIn('a', h.c._page_resumes)
+                self.assertTrue(h.adapter.metadata('a')['enabled'])
+                self.assertEqual(expect_stop.call_count, int(case == 'different_run'))
+
+    def harness(self, platform='douyin'):
+        h = Harness() if platform == 'douyin' else Harness([record('a', platform=platform)])
         h.host.page_states = {'a': ('ready', '')}
         h.document = '1:1000'
         h.host.store_source.current_scope = lambda sid: (NS(
-            platform='douyin', shop_id='shop-a', operator_id='user-a',
+            platform=platform, shop_id='shop-a', operator_id='user-a',
             document_epoch=h.document), 1)
+        if platform == 'pinduoduo':
+            h.host.store_source.expect_identity_timeout_stop = Mock(return_value=True)
+            h.source['a']['ready'] = True
+
+            def stop_runtime(sid, enabled):
+                self.assertFalse(enabled)
+                h.adapter.states[sid].update(enabled=False, ready=False, phase='PAUSED')
+                return True
+
+            h.host._set_auto_enabled = stop_runtime
+            adapter = _scope['PinduoduoFleetAdapter'](h.host)
+            adapter.prepare = h.adapter.prepare
+            adapter.inspect = h.adapter.inspect
+            adapter.metadata = h.adapter.metadata
+            adapter.set_enabled = h.adapter.set_enabled
+            h.c.adapters[platform] = h.c.fleet.adapters[platform] = adapter
         h.start()
         return h
 

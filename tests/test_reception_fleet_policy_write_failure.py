@@ -241,6 +241,9 @@ class StopUnverifiedSettlementTests(unittest.TestCase):
             _pending_tokens={}, _explicit_pause=set(), _pilot_only=set(), _ever_enabled={sid}, _restore_at={},
             clock=lambda: 0.0, _restore_launch_policy=Mock(),
             _store_guard=lambda _sid: "STORE_DELIVERY_UNVERIFIED", fleet=Mock())
+        subject._open_guarded_receipt_page = (
+            lambda sid: ReceptionFleetCoordinator._open_guarded_receipt_page(subject, sid)
+        )
         ReceptionFleetCoordinator._tick_restore(subject)
         self.assertEqual(subject._blocked[sid], "STORE_DELIVERY_UNVERIFIED")
 

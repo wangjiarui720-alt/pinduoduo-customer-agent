@@ -38,6 +38,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 import hashlib
+import inspect
 import math
 import os
 import sqlite3
@@ -46,7 +47,12 @@ import time
 import uuid
 
 from core.reception_ingress import OwnedIngressScope, _identifier, _scope_reason
-from core.reception_reply_obligation import OfficialPendingSignal, json_canonical, obligation_store_key
+from core.reception_reply_obligation import (
+    OfficialPendingSignal, PDD_CONSULTATION_REVIEW_REASON, PDD_ORDER_CONFIRMATION_REVIEW_REASON,
+    PDD_SILENT_RECOMMENDATION_REVIEW_REASON,
+    PDD_SOURCE_CARD_RECOVERY_PENDING,
+    PDD_IMAGE_TAIL_RECOVERY_PENDING,
+    json_canonical, obligation_store_key)
 
 
 def dispatch_event_age_seconds(default=300.0):
@@ -70,7 +76,10 @@ _PAUSE_REASONS = frozenset({"EXPLICIT_PAUSE", "MANUAL_INTERVENTION", "ACCOUNT_UN
     "POLICY_DISABLED", "SCOPE_CHANGED", "GENERATION_CHANGED", "EXPIRED", "QUEUE_OVERFLOW",
     "RECORD_LIMIT", "MESSAGE_ID_CONFLICT", "FOCUS_UNVERIFIED", "FOCUS_CHANGED", "ADAPTER_FAILED",
     "DELIVERY_UNVERIFIED"})
-_COMPLETIONS = frozenset({"COMPLETED", "ANSWER_PRESENT", "NEEDS_HUMAN", "SKIPPED", "CANCELLED", "NOT_SENT", "UNVERIFIED"})
+WAITING_BUYER_RECEIPT = "WAITING_BUYER_RECEIPT"
+SKIPPED_DUPLICATE = "SKIPPED_DUPLICATE"
+_COMPLETIONS = frozenset({"COMPLETED", "ANSWER_PRESENT", "NEEDS_HUMAN", "SKIPPED", "CANCELLED",
+                          "NOT_SENT", "UNVERIFIED", WAITING_BUYER_RECEIPT, SKIPPED_DUPLICATE})
 SDK_DELIVERY_CONTRACT = "owned_store_sdk_delivery_v3"
 CDP_DELIVERY_CONTRACT = "owned_store_cdp_text_delivery_v4"
 CDP_BINARY_DELIVERY_CONTRACT = "owned_store_cdp_binary_delivery_v5"
@@ -82,6 +91,15 @@ PENDING_REPLY_BASELINE_KIND = "verified_pending_reply_snapshot"
 # DOM stream, not an SDK callback. source is "verified_pdd_native_delivery".
 PDD_NATIVE_DELIVERY_CONTRACT = "owned_store_pdd_native_delivery_v1"
 PDD_NATIVE_EVENT_SOURCE = "verified_pdd_native_delivery"
+PDD_CONSULTATION_REVIEW_KIND = "official_unreply_panel_consultation_review"
+PDD_ORDER_CONFIRMATION_REVIEW_KIND = "official_unreply_panel_order_confirmation_review"
+PDD_SILENT_RECOMMENDATION_REVIEW_KIND = "official_page_silent_recommendation_review"
+PDD_PANEL_REVIEW_REASONS = {
+    PDD_CONSULTATION_REVIEW_KIND: PDD_CONSULTATION_REVIEW_REASON,
+    PDD_ORDER_CONFIRMATION_REVIEW_KIND: PDD_ORDER_CONFIRMATION_REVIEW_REASON,
+    PDD_SILENT_RECOMMENDATION_REVIEW_KIND: PDD_SILENT_RECOMMENDATION_REVIEW_REASON,
+}
+_PDD_PANEL_KINDS = {"official_unreply_panel", *PDD_PANEL_REVIEW_REASONS}
 
 
 class _Private:
@@ -98,7 +116,7 @@ class StoreMessageRef(_Private):
 
 def _pdd_official_panel(event):
     return (type(event) is StoreInboundEvent and type(event.scope) is OwnedIngressScope
-            and event.scope.platform == "pinduoduo" and event.kind == "official_unreply_panel"
+            and event.scope.platform == "pinduoduo" and type(event.kind) is str and event.kind in _PDD_PANEL_KINDS
             and event_delivery_contract(event) == PDD_NATIVE_DELIVERY_CONTRACT)
 
 
@@ -106,6 +124,13 @@ def _official_pending_event(event):
     return (type(event) is StoreInboundEvent and (event.pending_reply_verified is True
             or _pdd_official_panel(event)
             or event.kind == "official_unreply_panel" and event.delivery_contract == ""))
+
+
+def _can_wait_for_buyer_receipt(event):
+    """An ordinary text reply may wait on a different send for this buyer."""
+    if event.kind in ("", "reply"):
+        return event.scope.platform in {"douyin", "pinduoduo"}
+    return event.kind == "official_unreply_panel" and _pdd_official_panel(event)
 
 
 @dataclass(frozen=True, repr=False)
@@ -133,6 +158,8 @@ class StoreInboundEvent(_Private):
     cdp_binary_delivery_verified: bool = False
     pending_reply_verified: bool = False
     kind: str = ""
+    verified_source_card_history: bool = False
+    verified_buyer_image_tail: bool = False
     can_send: bool = field(default=False, init=False)
 
 
@@ -158,6 +185,7 @@ class StorePendingCandidate(_Private):
     pending_reply_verified: bool = False
     observation_complete: bool = False
     kind: str = ""
+    verified_sender_history: bool = False
     can_send: bool = field(default=False, init=False)
 
 
@@ -214,6 +242,14 @@ class StoreFocusFailure(_Private):
     request: StoreFocusRequest
     reason: str
     can_send: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True, repr=False)
+class StoreFocusAnswer(_Private):
+    """An already answered panel source, never a send ticket."""
+    request: StoreFocusRequest
+    outgoing_message_id: str
+    observed_at: float
 
 
 @dataclass(frozen=True, repr=False)
@@ -294,7 +330,23 @@ def event_delivery_contract(event):
             or any(getattr(event, key) is not True for key in
                 ("message_identity_verified", "association_verified", "direction_verified", "generation_verified"))
             or type(event.direction) is not str or event.direction != "buyer"
-            or type(event.source) is not str or type(event.delivery_contract) is not str):
+            or type(event.source) is not str or type(event.delivery_contract) is not str
+            or type(event.kind) is not str):
+        return None
+    if event.kind in PDD_PANEL_REVIEW_REASONS and (
+            type(event.scope) is not OwnedIngressScope or event.scope.platform != "pinduoduo"
+            or event.delivery_contract != PDD_NATIVE_DELIVERY_CONTRACT):
+        return None
+    if (event.kind in (PDD_ORDER_CONFIRMATION_REVIEW_KIND, PDD_SILENT_RECOMMENDATION_REVIEW_KIND)
+            and event.message.buyer_id != event.message.conversation_id):
+        return None
+    if (type(event.verified_source_card_history) is not bool or type(event.verified_buyer_image_tail) is not bool
+            or (event.verified_source_card_history and event.verified_buyer_image_tail)
+            or (event.verified_source_card_history or event.verified_buyer_image_tail) and (
+                type(event.scope) is not OwnedIngressScope or event.scope.platform != "pinduoduo"
+                or event.delivery_contract != PDD_NATIVE_DELIVERY_CONTRACT
+                or event.kind != "official_unreply_panel"
+                or event.message.buyer_id != event.message.conversation_id)):
         return None
     if event.delivery_contract == PENDING_REPLY_CONTRACT:
         if (event.source == "verified_official_pending_reply" and event.pending_reply_verified is True
@@ -380,6 +432,12 @@ def _target(message):
     return message.buyer_id, message.conversation_id
 
 
+def _dispatch_message_key(scope, message, kind):
+    identity = (scope.platform, scope.shop_id, message.buyer_id, message.conversation_id,
+                "__card_tail__" if kind == "card" else message.message_id)
+    return hashlib.sha256(json_canonical(identity).encode("utf-8")).hexdigest()
+
+
 class StoreDispatchScheduler:
     """RAM routing only; a caller must explicitly arm every store this run.
 
@@ -416,11 +474,27 @@ class StoreDispatchScheduler:
         # official-pending 事件的未完成分支都落账留痕（重启不清零），
         # 平台确认/官方回执才算完成；None=不记账（既有测试零影响）。
         self._obligation_ledger = obligation_ledger
+        self._dispatch_evidence_lookup = None
+        self._buyer_delivery_hold_lookup = None
+        self._buyer_hold_accepts_source = False
+        self._dispatch_status_lookup = None
+        self._verified_unsent_source_lookup = None
         self._confirmation_cursor = {}
+        # needs_human 自动恢复冷却期（秒）：连续失败(failed)到点后重开，避免永久积压。
+        # 只作用于无在途发送(dispatch_key='')的 failed 记录；带 dispatch_key 的
+        # 发送确认与人工/面板复核不在此列。
+        self.needs_human_reopen_cooldown = 1800.0
 
     def _assert_owner(self):
         if threading.get_ident() != self._owner:
             raise RuntimeError("store_dispatch_owner_thread_required")
+
+    @property
+    def pending_queue_limit(self):
+        # One pending scan can discover up to 32 conversations and 16 tail
+        # candidates. Keep that batch bound and reserve a live slot when
+        # the configured queue has room for both kinds of work.
+        return min(48, max(1, self.max_queue - 1))
 
     def _fresh(self, observed_at, limit):
         now = self.clock()
@@ -470,7 +544,7 @@ class StoreDispatchScheduler:
 
     def _obligation_signal(self, event, reason):
         message = event.message
-        signal_type = ("official_unreply_panel" if event.kind == "official_unreply_panel"
+        signal_type = ("official_unreply_panel" if type(event.kind) is str and event.kind in _PDD_PANEL_KINDS
                        else "session_unread" if event.scope.platform == "douyin"
                        else "official_page_pending")
         return OfficialPendingSignal(event.scope.platform, event.scope.shop_id,
@@ -484,14 +558,127 @@ class StoreDispatchScheduler:
             return None, None
         return ledger, self._obligation_signal(event, "").obligation_key
 
-    def _obligation_gate(self, event, *, observe=False):
+    def pending_review_counts(self, store_keys):
+        """Read persisted review counts from this runtime's existing ledger."""
+        self._assert_owner()
+        if self._obligation_ledger is None:
+            return {}
+        return {key: counts["needs_human"]
+                for key, counts in self._obligation_ledger.backlog_counts(store_keys).items()}
+
+    def pending_review_reasons(self, store_keys):
+        """Read reason counts from this runtime's existing ledger."""
+        self._assert_owner()
+        return self._obligation_ledger.review_reason_counts(store_keys) if self._obligation_ledger is not None else {}
+
+    def bind_dispatch_evidence_lookup(self, lookup):
+        """Read durable settlement from the existing reply controller's ledger."""
+        self._assert_owner()
+        if not callable(lookup):
+            raise ValueError("dispatch_evidence_lookup_required")
+        self._dispatch_evidence_lookup = lookup
+
+    def bind_buyer_delivery_hold_lookup(self, lookup):
+        """Reuse the sender's durable buyer guard before selecting a target."""
+        self._assert_owner()
+        if not callable(lookup):
+            raise ValueError("buyer_delivery_hold_lookup_required")
+        self._buyer_delivery_hold_lookup = lookup
+        try:
+            self._buyer_hold_accepts_source = "source_message_id" in inspect.signature(lookup).parameters
+        except (TypeError, ValueError):
+            self._buyer_hold_accepts_source = False
+
+    def bind_verified_unsent_source_lookup(self, lookup):
+        """Bind a read-only native proof for a closed conversation's exact source."""
+        self._assert_owner()
+        if not callable(lookup):
+            raise ValueError("verified_unsent_source_lookup_required")
+        self._verified_unsent_source_lookup = lookup
+
+    def bind_dispatch_status_lookup(self, lookup):
+        """Check whether the existing durable sender has ever claimed the source."""
+        self._assert_owner()
+        if not callable(lookup):
+            raise ValueError("dispatch_status_lookup_required")
+        self._dispatch_status_lookup = lookup
+
+    def sender_history_review_anchors(self, scope, generation):
+        self._assert_owner()
+        if self._obligation_ledger is None or _scope_reason(scope) or scope.platform != "douyin":
+            return ()
+        state = self._shops.get(_shop_key(scope))
+        if state is None or state.scope != scope or state.generation != generation or state.status != "READY":
+            return ()
+        return self._obligation_ledger.sender_history_review_anchors(
+            obligation_store_key(scope.platform, scope.shop_id), now=time.time())
+
+    def _unclaimed_source_for_recovery(self, event):
+        if self._dispatch_status_lookup is None:
+            return False
+        scope, message = event.scope, event.message
+        dispatch_key = _dispatch_message_key(scope, message, event.kind)
+        try:
+            return self._dispatch_status_lookup(dispatch_key) is None and self._buyer_hold_state(event) is False
+        except (ValueError, TypeError, RuntimeError, sqlite3.Error, OSError):
+            return False
+
+    def _buyer_hold_state(self, event):
+        if self._buyer_delivery_hold_lookup is None:
+            return None
+        scope, message = event.scope, event.message
+        source_aware = scope.platform == "pinduoduo" or (scope.platform == "douyin" and self._buyer_hold_accepts_source)
+        source = ({"source_message_id": message.message_id}
+                  if source_aware and _can_wait_for_buyer_receipt(event) else {})
+        try:
+            held = self._buyer_delivery_hold_lookup(scope.platform, scope.shop_id,
+                                                   message.buyer_id, message.conversation_id, **source)
+        except (ValueError, TypeError, RuntimeError, sqlite3.Error, OSError):
+            return None
+        return held if type(held) is bool else None
+
+    def _obligation_gate(self, event, *, observe=False, verified_sender_history=False, before_handoff=False):
         ledger, key = self._obligation_target(event)
         if ledger is None:
             return ""
         try:
+            signal = None
             if observe:
-                ledger.upsert_signal(self._obligation_signal(event, "official_pending"))
+                signal = self._obligation_signal(event, "official_pending")
+                ledger.upsert_signal(signal)
             row = ledger.get(key)
+            # A durable answer can precede the pending signal or arrive after
+            # failed attempts moved the source to review. A retained dispatch
+            # key must still settle through that dispatch's confirmation path.
+            if (signal is not None and row is not None and row.status in {"open", "needs_human"}
+                    and not row.dispatch_key and row.message_key == event.message.message_id
+                    and ((event.scope.platform == "douyin" and event.kind in ("", "reply"))
+                         or (event.kind == "official_unreply_panel" and _pdd_official_panel(event)))
+                    and self._dispatch_evidence_lookup is not None):
+                dispatch_key = _dispatch_message_key(event.scope, event.message, event.kind)
+                evidence = self._dispatch_evidence_lookup(dispatch_key)
+                if evidence in ("platform_confirmed", "answer_present"):
+                    if ledger.complete(key, evidence=evidence, now=time.time(),
+                                       message_key=row.message_key, dispatch_key=""):
+                        return "OBLIGATION_CLOSED"
+                    row = ledger.get(key)
+            if (signal is not None and row is not None and row.status == "needs_human"
+                    and row.last_result == "failed" and not row.dispatch_key):
+                douyin_pending = event.scope.platform == "douyin" and event.pending_reply_verified is True
+                pdd_tail_proven = ((event.verified_source_card_history or event.verified_buyer_image_tail)
+                                   and _pdd_official_panel(event))
+                recovered = (verified_sender_history is True and douyin_pending and event.kind in ("", "reply")
+                             and self._unclaimed_source_for_recovery(event)
+                             and ledger.reopen_focus_failure(signal, verified_sender_history=True))
+                if (pdd_tail_proven and row.message_key == event.message.message_id
+                        and self._unclaimed_source_for_recovery(event)):
+                    recovered = ledger.reopen_focus_failure(signal,
+                        verified_source_card_history=event.verified_source_card_history,
+                        verified_buyer_image_tail=event.verified_buyer_image_tail)
+                if (recovered or ((douyin_pending and event.kind == "reply")
+                                  or (event.kind == "official_unreply_panel" and _pdd_official_panel(event)))
+                        and ledger.reopen_focus_failure(signal)):
+                    row = ledger.get(key)
         except (ValueError, sqlite3.Error, OSError):
             return "OBLIGATION_LEDGER_UNAVAILABLE"
         if row is None:
@@ -502,9 +689,43 @@ class StoreDispatchScheduler:
             return "OBLIGATION_MESSAGE_CHANGED"
         if row.status != "open":
             return "OBLIGATION_NEEDS_HUMAN" if row.status == "needs_human" else "OBLIGATION_CLOSED"
+        if row.last_result in (PDD_SOURCE_CARD_RECOVERY_PENDING, PDD_IMAGE_TAIL_RECOVERY_PENDING):
+            tail_verified = (event.verified_source_card_history if row.last_result == PDD_SOURCE_CARD_RECOVERY_PENDING
+                             else event.verified_buyer_image_tail)
+            if tail_verified is not True:
+                return "OBLIGATION_NEEDS_HUMAN"
+            # The send reservation runs after the controller has claimed the
+            # source. Check absence before entering that controller, not then.
+            if (observe or before_handoff) and not self._unclaimed_source_for_recovery(event):
+                return "OBLIGATION_RECOVERY_OWNERSHIP_UNVERIFIED"
         if row.retry_after is not None and row.retry_after > time.time():
             return "OBLIGATION_RETRY_WAIT"
+        if (observe and _can_wait_for_buyer_receipt(event)
+                and self._buyer_delivery_hold_lookup is not None):
+            # Leave this source open so the next official scan can proceed
+            # once the prior receipt is resolved. The sender rechecks its guard.
+            held = self._buyer_hold_state(event)
+            if held is None:
+                return "OBLIGATION_LEDGER_UNAVAILABLE"
+            if held:
+                return "OBLIGATION_AWAITING_BUYER_RECEIPT"
         return ""
+
+    def _route_pdd_panel_review(self, state, event, key, target, previous_gate, reason):
+        ledger, obligation_key = self._obligation_target(event)
+        try:
+            if ledger is None:
+                return self._out(state, "SKIPPED", "OBLIGATION_LEDGER_UNAVAILABLE")
+            marked = ledger.needs_human(obligation_key, reason=reason,
+                 now=time.time(), message_key=event.message.message_id, dispatch_key="")
+            if not marked:
+                return self._out(state, "SKIPPED", previous_gate or "OBLIGATION_LEDGER_UNAVAILABLE")
+        except (ValueError, sqlite3.Error, OSError):
+            return self._out(state, "SKIPPED", "OBLIGATION_LEDGER_UNAVAILABLE")
+        if key in self._records or len(self._records) < self.max_records:
+            self._record(event, status="NEEDS_HUMAN")
+            state.target_sequences[target] = (event.registration_sequence, event.message.message_id)
+        return self._out(state, "SKIPPED", reason)
 
     def recovery_due(self, scope):
         """Advisory only: a due record may request a new scan, never a send."""
@@ -514,7 +735,39 @@ class StoreDispatchScheduler:
         return bool(self._obligation_ledger.due(now=time.time(), platform=scope.platform,
             store_key=obligation_store_key(scope.platform, scope.shop_id), limit=1, open_only=True))
 
-    def reconcile_legacy_panel(self, evidence_for):
+    def reconcile_closed_douyin(self, scope, generation, conversations, *, observed_before):
+        """Apply explicit closure only on the generation that read the official page."""
+        self._assert_owner()
+        if self._obligation_ledger is None or _scope_reason(scope) or scope.platform != "douyin":
+            return 0
+        state = self._shops.get(_shop_key(scope))
+        if (state is None or state.status != "READY" or state.scope != scope
+                or not _generation(generation) or state.generation != generation
+                or state.active is not None or self._count(state)):
+            return 0
+        retired = 0
+        try:
+            retired = self._obligation_ledger.retire_douyin_closed(
+                scope.shop_id, conversations, observed_before=observed_before)
+            lookup = self._verified_unsent_source_lookup
+            if lookup is None:
+                return retired
+            reviews = self._obligation_ledger.failed_closed_douyin_reviews(
+                scope.shop_id, conversations, observed_before=observed_before)
+            for record in reviews:
+                verified = lookup(scope.shop_id, scope.operator_id, record.conversation_key, record.message_key)
+                if (self._shops.get(_shop_key(scope)) is not state or state.status != "READY"
+                        or state.scope != scope or state.generation != generation
+                        or state.active is not None or self._count(state)):
+                    return retired
+                if verified is True:
+                    retired += int(self._obligation_ledger.retire_verified_unsent_closed_review(
+                        record, observed_before=observed_before))
+            return retired
+        except (ValueError, TypeError, RuntimeError, sqlite3.Error, OSError):
+            return retired
+
+    def reconcile_legacy_panel(self, evidence_for, *, coverage_for=None, isolated_submission_for=None):
         """PDD panel identities use buyer == conversation; old keys can be joined exactly."""
         self._assert_owner()
         ledger = self._obligation_ledger
@@ -524,28 +777,44 @@ class StoreDispatchScheduler:
                   and state.scope.platform == "pinduoduo" and not _scope_reason(state.scope)]
         if not states:
             return
-        from core.reception_receipts import receipt_message_key
+        from core.reception_receipts import ReceiptRecord, receipt_message_key
         cursor = self._confirmation_cursor.get("legacy_store", 0) % len(states)
         self._confirmation_cursor["legacy_store"] = cursor + 1
         state = states[cursor]
         store_key = obligation_store_key(state.scope.platform, state.scope.shop_id)
         after = self._confirmation_cursor.get(store_key, "")
         try:
+            coverage = (coverage_for(state.scope.session_id) if callable(coverage_for)
+                        and state.active is None and not any(state.queues.values()) else None)
+            cutoff, present = (coverage[1:] if coverage is not None and coverage[0] == state.scope
+                               else (None, ()))
             rows = ledger.legacy_panel_obligations(store_key, after=after, limit=8)
-            self._confirmation_cursor[store_key] = rows[-1].obligation_key if len(rows) == 8 else ""
-            for row in rows:
-                try:
-                    key = receipt_message_key(platform="pinduoduo", shop_id=state.scope.shop_id,
-                        customer_id=row.conversation_key, conversation_id=row.conversation_key,
-                        source_message_id=row.message_key)
-                except ValueError:
-                    continue
+        except (ValueError, sqlite3.Error, OSError):
+            return
+        self._confirmation_cursor[store_key] = rows[-1].obligation_key if len(rows) == 8 else ""
+        for row in rows:
+            try:
+                key = receipt_message_key(platform="pinduoduo", shop_id=state.scope.shop_id,
+                    customer_id=row.conversation_key, conversation_id=row.conversation_key,
+                    source_message_id=row.message_key)
                 evidence = evidence_for(key)
                 if evidence in {"platform_confirmed", "answer_present"}:
                     ledger.complete(row.obligation_key, evidence=evidence, now=time.time(),
                                     message_key=row.message_key, dispatch_key="")
-        except (ValueError, sqlite3.Error, OSError):
-            pass
+                elif (evidence == "unsettled" and row.last_result == "verified_not_sent"
+                        and callable(isolated_submission_for)):
+                    receipt = isolated_submission_for(key)
+                    if type(receipt) is ReceiptRecord and receipt.state == "SUBMITTED":
+                        context = receipt.context
+                        if ((context.platform, context.shop_id, context.operator_id, context.customer_id,
+                             context.conversation_id, context.source_message_id, context.message_key)
+                            == ("pinduoduo", state.scope.shop_id, state.scope.operator_id, row.conversation_key,
+                                row.conversation_key, row.message_key, key)):
+                            ledger.restore_pdd_unverified_dispatch(row, dispatch_key=key, receipt_created_at=context.created_at)
+                elif cutoff is not None and evidence != "unsettled" and row.conversation_key not in present:
+                    ledger.retire_pdd_panel_signal(row, observed_before=cutoff)
+            except (ValueError, sqlite3.Error, OSError):
+                continue
 
     def reconcile_obligations(self, evidence_for):
         self._assert_owner()
@@ -557,8 +826,11 @@ class StoreDispatchScheduler:
             after = self._confirmation_cursor.get(status, "")
             try:
                 rows = ledger.pending_confirmations(status, after=after, limit=8)
-                self._confirmation_cursor[status] = rows[-1].obligation_key if len(rows) == 8 else ""
-                for record in rows:
+            except (ValueError, sqlite3.Error, OSError):
+                continue
+            self._confirmation_cursor[status] = rows[-1].obligation_key if len(rows) == 8 else ""
+            for record in rows:
+                try:
                     evidence = evidence_for(record.dispatch_key)
                     if evidence is not None:
                         ledger.resolve_confirmation(record, evidence=evidence, now=now)
@@ -566,6 +838,23 @@ class StoreDispatchScheduler:
                             and now - record.last_attempt_at >= 900.0):
                         ledger.needs_human(record.obligation_key, reason="delivery_unverified", now=now,
                             message_key=record.message_key, dispatch_key=record.dispatch_key)
+                except (ValueError, sqlite3.Error, OSError):
+                    # Keep the original dispatch protected and let the next
+                    # page sweep retry this row. Other buyers can settle now.
+                    continue
+        # 自动恢复（1.2）：连续失败(failed)且无在途发送的 needs_human，冷却期后
+        # 重开，让下轮 _obligation_gate 放行重新走完整回复链。人工/面板复核
+        # （reason 非 failed）与带 dispatch_key 的发送确认不在此列（防重复发送）。
+        reopen_after = self._confirmation_cursor.get("reopen", "")
+        try:
+            stale = ledger.stale_needs_human(now, self.needs_human_reopen_cooldown,
+                                             after=reopen_after, limit=8)
+        except (ValueError, sqlite3.Error, OSError):
+            stale = []
+        self._confirmation_cursor["reopen"] = stale[-1].obligation_key if len(stale) == 8 else ""
+        for record in stale:
+            try:
+                ledger.reopen(record.obligation_key, now=now)
             except (ValueError, sqlite3.Error, OSError):
                 continue
 
@@ -599,9 +888,7 @@ class StoreDispatchScheduler:
     def _dispatch_key(ticket):
         event = ticket.request.event
         anchor = ticket.anchor_message or event.message
-        identity = (event.scope.platform, event.scope.shop_id, anchor.buyer_id, anchor.conversation_id,
-                    "__card_tail__" if event.kind == "card" else anchor.message_id)
-        return hashlib.sha256(json_canonical(identity).encode("utf-8")).hexdigest()
+        return _dispatch_message_key(event.scope, anchor, event.kind)
 
     def _obligation_terminal(self, ticket, outcome):
         event = ticket.request.event
@@ -624,8 +911,11 @@ class StoreDispatchScheduler:
             elif outcome == "NEEDS_HUMAN":
                 ledger.needs_human(key, reason="manual_review", now=now,
                     message_key=event.message.message_id, dispatch_key="")
-            elif outcome == "SKIPPED":
-                self._obligation_attempt(event, "failed", detail="SKIPPED")
+            elif outcome in {"SKIPPED", SKIPPED_DUPLICATE}:
+                detail = "duplicate_message" if outcome == SKIPPED_DUPLICATE else "SKIPPED"
+                # 环境性跳过（队列过期/暂停/去重）不构成发送失败，记 skipped
+                # 而非 failed：既不计入「连续 failed≥阈值转人工」，也打断连败。
+                self._obligation_attempt(event, "skipped", detail=detail)
             elif outcome == "CANCELLED":
                 self._obligation_attempt(event, "skipped", detail="CANCELLED")
         except (ValueError, sqlite3.Error, OSError):
@@ -787,6 +1077,7 @@ class StoreDispatchScheduler:
                 or candidate.scope.platform != "douyin" or not _generation(candidate.generation)
                 or not _ref(candidate.message) or type(candidate.source) is not str
                 or candidate.source != "verified_official_pending_snapshot"
+                or type(candidate.verified_sender_history) is not bool
                 or any(getattr(candidate, key) is not True for key in ("account_verified",
                     "message_identity_verified", "association_verified", "direction_verified", "generation_verified",
                     "latest_incoming_verified", "pending_reply_verified", "observation_complete"))):
@@ -795,7 +1086,7 @@ class StoreDispatchScheduler:
             candidate.observed_at, source="verified_official_pending_reply", message_identity_verified=True,
             association_verified=True, direction_verified=True, generation_verified=True, direction="buyer",
             delivery_contract=PENDING_REPLY_CONTRACT, pending_reply_verified=True, kind=candidate.kind)
-        return self._observe(event, pending=True)
+        return self._observe(event, pending=True, verified_sender_history=candidate.verified_sender_history)
 
     def observe(self, event):
         self._assert_owner()
@@ -803,7 +1094,7 @@ class StoreDispatchScheduler:
             return StoreDispatchOutcome("REJECTED", "PENDING_REPLY_SEPARATE_ADMISSION_REQUIRED")
         return self._observe(event)
 
-    def _observe(self, event, *, pending=False):
+    def _observe(self, event, *, pending=False, verified_sender_history=False):
         if type(event) is not StoreInboundEvent:
             return StoreDispatchOutcome("REJECTED", "EVENT_UNVERIFIED")
         # An unknown/cache observation must not mutate an armed baseline.
@@ -856,10 +1147,21 @@ class StoreDispatchScheduler:
             return self._pause(state, "MESSAGE_ID_CONFLICT")
         if previous is not None and previous[1] in {"QUEUED", "FOCUS", "HANDOFF", "HANDOFF_UNVERIFIED"}:
             return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
-        obligation_block = self._obligation_gate(event, observe=True)
+        obligation_block = self._obligation_gate(event, observe=True, verified_sender_history=verified_sender_history)
+        review_reason = PDD_PANEL_REVIEW_REASONS.get(event.kind)
+        if review_reason and obligation_block in (
+                "", "OBLIGATION_RETRY_WAIT", "OBLIGATION_NEEDS_HUMAN"):
+            return self._route_pdd_panel_review(state, event, key, target, obligation_block, review_reason)
         if obligation_block:
             return self._out(state, "SKIPPED", obligation_block)
         if key in self._records:
+            if self._records[key][1] == WAITING_BUYER_RECEIPT:
+                if not (_can_wait_for_buyer_receipt(event) and (pending or _pdd_official_panel(event))):
+                    return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
+                if self._buyer_hold_state(event) is not False:
+                    return self._out(state, "SKIPPED", "OBLIGATION_AWAITING_BUYER_RECEIPT")
+                if event.observed_at <= self._pending_retry_after.get(key, float("-inf")):
+                    return self._out(state, "REJECTED", "PENDING_PROOF_EXPIRED")
             if pending and self._records[key][1] == "PENDING_FOCUS_RETRY_EXHAUSTED":
                 # 判死不是永久死亡：聚焦连续失败的主因是输入框人工草稿
                 # （适配器不得打扰人工输入）。长退避（5 分钟）到期后，
@@ -885,7 +1187,7 @@ class StoreDispatchScheduler:
                         and event.observed_at <= self._pending_retry_after[key]):
                     return self._out(state, "DUPLICATE", "MESSAGE_ALREADY_OBSERVED")
             elif (not pending or self._records[key][1] not in {"BASELINE", "PENDING_PROOF_EXPIRED",
-                    "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT", "SKIPPED"}) and not (
+                    "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT", "SKIPPED", WAITING_BUYER_RECEIPT}) and not (
                     # 2026-11-26 用户权威标准（监测层与抖音对齐）：页面/官方待回
                     # 复提示为标准，有就必须回复。PDD 官方面板候选 deadline 失败
                     # （PENDING_PROOF_EXPIRED/PENDING_FOCUS_RETRY_EXHAUSTED）后，
@@ -899,7 +1201,7 @@ class StoreDispatchScheduler:
                     # 防护由 UNVERIFIED/COMPLETED 白名单外 DUPLICATE 保持。
                     not pending and _official_pending_event(event)
                     and self._records[key][1] in {"CANCELLED", "PENDING_PROOF_EXPIRED",
-                        "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT", "SKIPPED"}):
+                        "PENDING_FOCUS_RETRY_EXHAUSTED", "NOT_SENT", "SKIPPED", WAITING_BUYER_RECEIPT}):
                 # 2026-11-25 积压回补诊断：DUPLICATE 时记录的历史状态是
                 # 判定链的最后谜底（QUEUED 白名单外/EXPIRED 清除路径/pause
                 # CANCELLED 路径三者的区分证据）。
@@ -932,8 +1234,6 @@ class StoreDispatchScheduler:
                 and _target((state.active.request.event if type(state.active) is StoreDispatchTicket
                              else state.active.event).message) == target):
             return self._out(state, "SKIPPED", "PENDING_TARGET_BUSY")
-        if key not in self._records and len(self._records) >= self.max_records:
-            return self._pause(state, "RECORD_LIMIT")
         # Buyer bursts coalesce before admission, not by pretending A1 is
         # still latest after A2 arrives. Already handed-off work is cancelled
         # by the existing controller's fresh-source guard, never recalled here.
@@ -941,11 +1241,20 @@ class StoreDispatchScheduler:
         if state.active is not None:
             active_event = (state.active.request.event if type(state.active) is StoreDispatchTicket
                             else state.active.event)
-        if (active_event is not None and _target(active_event.message) == target
-                and state.phase in {"FOCUS", "FOCUSED"}):
+        replacing = target in state.queues
+        replaces_focus = (active_event is not None and _target(active_event.message) == target
+                          and state.phase in {"FOCUS", "FOCUSED"})
+        # Pinduoduo panel candidates share the native transport with live
+        # events. A deferred panel candidate remains an open obligation and
+        # can be admitted on its next verified read without spending an attempt.
+        if (not replacing and not replaces_focus and (pending or _pdd_official_panel(event))
+                and self._count(state) + int(state.active is not None) >= self.pending_queue_limit):
+            return self._out(state, "SKIPPED", "PENDING_QUEUE_BUSY")
+        if key not in self._records and len(self._records) >= self.max_records:
+            return self._pause(state, "RECORD_LIMIT")
+        if replaces_focus:
             self._record(active_event, status="SUPERSEDED")
             state.active, state.phase, state.adapter = None, "", None
-        replacing = target in state.queues
         if not replacing and self._count(state) + int(state.active is not None) >= self.max_queue:
             return self._pause(state, "QUEUE_OVERFLOW")
         if target not in state.queues:
@@ -992,13 +1301,22 @@ class StoreDispatchScheduler:
             return self._out(state, "REJECTED", "STALE_SCOPE")
         return self._pause(state, reason if type(reason) is str and reason in _PAUSE_REASONS else "EXPLICIT_PAUSE")
 
-    def next_target(self, scope, generation):
+    def next_target(self, scope, generation, *, realtime_excluding=None):
+        """Claim a fresh target. During a focus backoff, leave pending work queued."""
         self._assert_owner()
         state, failure = self._context(scope, generation)
         if failure or state.status != "READY" or state.active is not None or not state.turns:
             return None
         while state.turns:
-            target = state.turns.popleft()
+            if realtime_excluding is None:
+                target = state.turns.popleft()
+            else:
+                target = next((candidate for candidate in state.turns
+                    if candidate not in realtime_excluding
+                    and not _official_pending_event(state.queues[candidate][0])), None)
+                if target is None:
+                    return None
+                state.turns.remove(target)
             event = state.queues[target].popleft()
             if state.queues[target]:
                 state.turns.append(target)
@@ -1039,6 +1357,9 @@ class StoreDispatchScheduler:
         # 全平台统一：PDD 官方面板候选与抖音 pending 快照享同一权威判定。
         official = _official_pending_event(request.event)
         panel = _pdd_official_panel(request.event)
+        if (request.event.verified_source_card_history or request.event.verified_buyer_image_tail) and (
+                proof.message != request.event.message or proof.at_latest is not True or proof.is_unreplied is not True):
+            return "PENDING_CANDIDATE_CHANGED"
         if (panel and proof.association_verified is True and proof.page_ready is True
                 and proof.observation_complete is True
                 and _target(proof.message) == _target(request.event.message)
@@ -1125,6 +1446,40 @@ class StoreDispatchScheduler:
             return "FOCUS_CHANGED"
         return None
 
+    def _settle_focused_pdd_answer(self, state, request, proof):
+        event = request.event
+        outgoing = proof.outgoing_message_id
+        source = event.message.message_id
+        identifiers = (source, outgoing)
+        if (proof.request is not request or event.kind != "official_unreply_panel" or not _pdd_official_panel(event)
+                or event.message.buyer_id != event.message.conversation_id
+                or any(type(value) is not str or not 0 < len(value) <= 256 or not value.isascii()
+                       or not value.isdecimal() or value.startswith("0") for value in identifiers)
+                or (len(outgoing), outgoing) <= (len(source), source)
+                or state.status != "READY" or state.scope != event.scope or state.generation != event.generation
+                or request.scheduler_epoch != state.epoch or self.clock() >= request.expires_at
+                or not self._fresh(proof.observed_at, self.max_focus_age) or proof.observed_at < event.observed_at):
+            self._pause(state, "FOCUS_UNVERIFIED")
+            return
+        ledger, obligation_key = self._obligation_target(event)
+        closed = False
+        try:
+            if ledger is not None and self._unclaimed_source_for_recovery(event):
+                closed = ledger.complete(obligation_key, evidence="answer_present", now=time.time(),
+                                         message_key=source, dispatch_key="")
+        except (ValueError, sqlite3.Error, OSError):
+            pass
+        key = self._key(event.scope, event.message, event.kind)
+        if closed:
+            self._record(event, status="ANSWER_PRESENT")
+            self._pending_retry_after.pop(key, None)
+            self._pending_focus_failures.pop(key, None)
+        else:
+            self._record(event, status="PENDING_PROOF_EXPIRED")
+            self._pending_retry_after[key] = self.clock() + 300.0
+        state.active, state.phase, state.adapter = None, "", None
+        state.reason = "OBLIGATION_CLOSED" if closed else "OBLIGATION_AWAITING_CONFIRMATION"
+
     def focus_complete(self, request, proof):
         self._assert_owner()
         if type(request) is not StoreFocusRequest:
@@ -1145,17 +1500,21 @@ class StoreDispatchScheduler:
                 except Exception:
                     pass
             return None
+        if type(proof) is StoreFocusAnswer:
+            self._settle_focused_pdd_answer(state, request, proof)
+            return None
         if type(proof) is StoreFocusFailure:
             now = self.clock()
-            if (proof.request is request and type(proof.reason) is str
-                    and proof.reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED"}
+            finite_clock = type(now) in (int, float) and math.isfinite(now)
+            expired = (finite_clock and type(proof.reason) is str
+                       and proof.reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED"} and now >= request.expires_at)
+            target_conflict = (finite_clock and type(proof.reason) is str and proof.reason == "TARGET_BUYER_UNVERIFIED"
+                               and request.event.scope.platform == "douyin" and now < request.expires_at)
+            if (proof.request is request and (expired or target_conflict)
                     and state.status == "READY" and request.scheduler_epoch == state.epoch
-                    and request.event.scope == state.scope and request.event.generation == state.generation
-                    and type(now) in (int, float) and math.isfinite(now)
-                    and now >= request.expires_at):
-                # No controller handoff or send has happened. A new official
-                # pending read may retry selection; the expired observation
-                # and late callback must never revive this request.
+                    and request.event.scope == state.scope and request.event.generation == state.generation):
+                # No handoff or send occurred. Only a fresh official signal
+                # can retry this candidate after the failed read.
                 if _official_pending_event(request.event):
                     # 2026-11-26 全平台统一：PDD 官方 unreply 面板候选与抖音
                     # pending 快照候选同享失败计数/退避语义（deadline 前未
@@ -1169,21 +1528,23 @@ class StoreDispatchScheduler:
                     # 获得新一轮有界预算。
                     if failures >= 3:
                         self._record(request.event, status="PENDING_FOCUS_RETRY_EXHAUSTED")
-                        self._note_focus_failure(request.event, "focus_retry_exhausted")
+                        self._note_focus_failure(request.event,
+                            "target_buyer_unverified" if target_conflict else "focus_deadline_retry_exhausted")
                         self._pending_retry_after[key] = now + 300.0
                         self._pending_focus_failures[key] = 0
                     else:
                         self._pending_focus_failures[key] = failures
                         self._record(request.event, status="PENDING_PROOF_EXPIRED")
-                        self._note_focus_failure(request.event, "focus_deadline_failed")
-                        self._pending_retry_after[key] = now
+                        self._note_focus_failure(request.event,
+                            "target_buyer_unverified" if target_conflict else "focus_deadline_failed")
+                        self._pending_retry_after[key] = now + self.focus_timeout if target_conflict else now
                 else:
                     self._record(request.event, status="CANCELLED")
                     if request.event.scope.platform == "douyin":
                         key = self._key(request.event.scope, request.event.message, request.event.kind)
                         self._pending_retry_after[key] = now
                 state.active, state.phase, state.adapter = None, "", None
-                state.reason = "FOCUS_CANDIDATE_EXPIRED"
+                state.reason = "TARGET_BUYER_UNVERIFIED" if target_conflict else "FOCUS_CANDIDATE_EXPIRED"
                 return None
             self._pause(state, "FOCUS_UNVERIFIED")
             return None
@@ -1292,6 +1653,13 @@ class StoreDispatchScheduler:
         reason = self._focus_valid(state, ticket.request, ticket.proof)
         if reason:
             return self._pause(state, reason)
+        if ticket.request.event.verified_source_card_history or ticket.request.event.verified_buyer_image_tail:
+            reason = self._obligation_gate(ticket.request.event, before_handoff=True)
+            if reason:
+                self._record(ticket.request.event, status="PENDING_PROOF_EXPIRED")
+                self._note_focus_failure(ticket.request.event, reason.lower())
+                state.active, state.phase, state.adapter = None, "", None
+                return self._out(state, "SKIPPED", reason)
         if not callable(getattr(adapter, "submit_target", None)) or not callable(getattr(adapter, "cancel_scope", None)):
             return self._pause(state, "ADAPTER_FAILED")
         # Commit before calling external code: it can synchronously re-enter,
@@ -1348,10 +1716,35 @@ class StoreDispatchScheduler:
             return self._pause(state, "DELIVERY_UNVERIFIED")
         if state.phase == "HANDOFF_UNVERIFIED" and outcome not in {"COMPLETED", "ANSWER_PRESENT", "NOT_SENT"}:
             return self._out(state, reason="HANDOFF_PENDING")
-        self._record(ticket.request.event, status="COMPLETED" if outcome == "ANSWER_PRESENT" else outcome)
+        event = ticket.request.event
+        if outcome == WAITING_BUYER_RECEIPT and not _can_wait_for_buyer_receipt(event):
+            return self._out(state, "REJECTED", "COMPLETION_UNVERIFIED")
+        status = {"ANSWER_PRESENT": "COMPLETED", SKIPPED_DUPLICATE: "SKIPPED"}.get(outcome, outcome)
+        self._record(event, status=status)
+        if outcome == WAITING_BUYER_RECEIPT:
+            # A snapshot from before this failed pre-send attempt cannot retry it.
+            self._pending_retry_after[self._key(event.scope, event.message, event.kind)] = self.clock()
         self._obligation_terminal(ticket, outcome)
         state.active, state.phase, state.adapter = None, "", None
         return self._out(state, reason="CONTROLLER_TERMINAL_OBSERVED")
+
+    def can_release_isolated_handoff(self, ticket):
+        """Check ownership of a paused handoff without granting send permission."""
+        self._assert_owner()
+        if type(ticket) is not StoreDispatchTicket or ticket.request.event.scope.platform not in {"douyin", "pinduoduo"}:
+            return False
+        state = self._shops.get(_shop_key(ticket.request.event.scope))
+        return (state is not None and state.active is ticket and state.status == "PAUSED"
+                and state.phase == "HANDOFF_UNVERIFIED")
+
+    def release_isolated_handoff(self, ticket):
+        """Release scheduling capacity after the controller checks the durable buyer hold."""
+        if not self.can_release_isolated_handoff(ticket):
+            return False
+        state = self._shops[_shop_key(ticket.request.event.scope)]
+        # Keep the original event and its obligation unverified until a receipt.
+        state.active, state.phase, state.adapter = None, "", None
+        return True
 
     def expire(self):
         self._assert_owner()

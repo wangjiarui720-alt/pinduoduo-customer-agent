@@ -15,6 +15,8 @@ import unittest
 
 from pathlib import Path
 
+from ui.reception_store_source import build_source_script
+
 ROOT = Path(__file__).resolve().parents[1]
 READER = ROOT / "core" / "reception_pinduoduo_native_ingress.js"
 
@@ -29,10 +31,10 @@ _HEADER = {
 }
 
 # 2026-11-20 官方待回复面板同源轮询：poll 输出在基础 header 之上追加
-# panel_* 五字段（Python store_source 侧 _PANEL_POLL_FIELDS 已消费）。
+# panel_* 字段由 Python store_source 侧投影与验证。
 # preflight 不带 panel 字段。
 _PANEL_POLL_EXTRA = {
-    "panel_candidates", "panel_known", "panel_verified", "panel_busy", "panel_diag",
+    "panel_candidates", "panel_known", "panel_verified", "panel_busy", "panel_diag", "panel_coverage",
 }
 _BOOLS = {"private_payload", "readonly", "text_exported", "can_send", "account_verified",
           "source_verified", "document_matches", "active", "subscription_installed",
@@ -68,16 +70,36 @@ function makeList(items){ return { nodeType: 1, children: items, _items: items,
 const domGroups = (scenario.dom && scenario.dom.length) ? (Array.isArray(scenario.dom[0]) ? scenario.dom : [scenario.dom]) : [];
 const lists = domGroups.map(group => makeList(group.map(it => makeItem(it.random, it.text || ''))));
 function currentItems(){ return lists.reduce((acc, l) => acc.concat(l._items), []); }
+let listsVisible = true;
+let failObserveAt = 0;
 
 const observers = [];
-function MutationObserverStub(cb){ this.cb = cb; this.disconnected = false; observers.push(this); }
-MutationObserverStub.prototype.observe = function(el, opts){ this._opts = opts; };
+function MutationObserverStub(cb){ this.cb = cb; this.disconnected = false; this.targets = 0; observers.push(this); }
+MutationObserverStub.prototype.observe = function(el, opts){
+  if (++this.targets === failObserveAt) throw Error('simulated attach failure');
+  this._opts = opts;
+};
 MutationObserverStub.prototype.disconnect = function(){ this.disconnected = true; };
+MutationObserverStub.prototype.takeRecords = function(){ return this.pendingRecords || []; };
 
 const store = { state: { chatList: scenario.chatList || [] } };
+const virtualTimers = new Map();
+let nextTimer = 0;
+const schedule = (callback, delay) => {
+  const id = ++nextTimer;
+  virtualTimers.set(id, {callback, due: clock + delay});
+  return id;
+};
+const runTimers = () => {
+  for(const [id,timer] of virtualTimers){
+    if(timer.due>clock)continue;
+    virtualTimers.delete(id);
+    timer.callback();
+  }
+};
 const documentMock = {
   querySelectorAll(sel){
-    if (sel === '.chat-list') return lists;
+    if (sel === '.chat-list') return listsVisible ? lists : [];
     if (sel === '.chat-item-box') return currentItems();
     return [];
   },
@@ -94,10 +116,13 @@ const windowMock = {
   uid: scenario.globals.uid,
   MutationObserver: MutationObserverStub,
   document: documentMock,
-  setTimeout, clearTimeout, AbortController,
+  setTimeout: scenario.virtualTimers ? schedule : setTimeout,
+  clearTimeout: scenario.virtualTimers ? id=>virtualTimers.delete(id) : clearTimeout,
+  AbortController,
 };
 global.window = windowMock;
 global.document = documentMock;
+const location = windowMock.location, performance = windowMock.performance;
 
 const fn = eval('(' + readerSrc + ')');
 const account = scenario.account || {
@@ -110,18 +135,29 @@ const results = [];
 let clock=1700000000000;
 Date.now=()=>clock;
 const historyRequests = [];
+const panelPages = [];
+const panelSignals = [];
 let history = scenario.history || {};
 let panel = scenario.panel || {};
 const heldReads = [];
+const heldPanels = [];
 const settle = async () => { for(let i=0;i<12;i++)await Promise.resolve(); };
 windowMock.fetch = (url, options) => {
   const body=JSON.parse(options.body);
   if(url==='/plateau/chat/unreply_conversations'){
+    panelPages.push(body.page);
+    panelSignals.push(options.signal);
     const rows=(panel&&Array.isArray(panel.rows))?panel.rows:[];
     const raw={success:panel.success!==undefined?panel.success:true,
       error_code:panel.errorCode===undefined?1000000:panel.errorCode,
-      result:{conversations:rows}};
-    return Promise.resolve({status:200,json:async()=>raw});
+      result:{conversations:rows,has_more:panel.more}};
+    const response={status:200,json:async()=>raw};
+    if(panel.hold)return new Promise((resolve,reject)=>{
+      heldPanels.push(()=>resolve(response));
+      if(scenario.virtualTimers)
+        options.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true});
+    });
+    return Promise.resolve(response);
   }
   const buyer=body.data.list.with.id;
   if(url!=='/plateau/chat/list')throw new Error('unexpected endpoint');
@@ -146,15 +182,20 @@ windowMock.fetch = (url, options) => {
 };
 (async()=>{for (const step of scenario.steps) {
   if(step.advanceMs)clock+=step.advanceMs;
+  if(scenario.virtualTimers)runTimers();
   if(step.history!==undefined)history=step.history;
   if(step.panel!==undefined)panel=step.panel;
   if(step.account!==undefined)Object.assign(account,step.account);
+  if(step.listsVisible!==undefined)listsVisible=step.listsVisible;
+  if(step.failObserveAt!==undefined)failObserveAt=step.failObserveAt;
   if(step.epoch!==undefined)windowMock.performance.timeOrigin=step.epoch;
   if(step.ownerToken!==undefined)cfg.ownerToken=step.ownerToken;
+  cfg.cancelPanelReadOnIdentityStop=step.cancelPanelReadOnIdentityStop===true;
   if(step.legacySlot){
     const slot=windowMock.__duoduo_pdd_native_ingress_v1__;
     for(const key of ['histories','historyReads','historyRequestId','historyControllers','historyCursor'])delete slot[key];
   }
+  if(step.legacySequence)delete windowMock.__duoduo_pdd_native_ingress_v1__.exportedSequence;
   if (step.chatList !== undefined) store.state.chatList = step.chatList;
   for (const m of (step.mutate || [])) {
     if (m.add) {
@@ -174,9 +215,16 @@ windowMock.fetch = (url, options) => {
   }
   if(step.advanceAfterMutationMs)clock+=step.advanceAfterMutationMs;
   if(step.resolveHistory)while(heldReads.length)heldReads.shift()();
+  if(step.resolvePanel)while(heldPanels.length)heldPanels.shift()();
+  if(step.undeliveredMutation&&observers.length)observers[observers.length-1].pendingRecords=[{}];
   await settle();
-  const out = fn(step.action, cfg, () => account);
-  results.push({ step: step.action, out: out,
+  const projected = step.action === 'poll' ? scenario.projectedPoll
+    : step.action === 'start' ? scenario.projectedStart : null;
+  const out = projected ? eval(projected) : fn(step.action, cfg, () => account);
+  results.push({ step: step.action, out: out, activeObservers:observers.filter(o=>!o.disconnected).length,
+    goodsContext:scenario.captureGoods ? windowMock.__duoduo_pdd_native_ingress_v1__?.histories?.get('buyer1')?.goodsContext : undefined,
+    panelPages:[...panelPages],
+    panelAborted:panelSignals.map(signal=>signal.aborted),
     requests:historyRequests.map(r=>({...r,aborted:r.aborted()})) });
   await settle();
 }
@@ -209,10 +257,17 @@ class PinduoduoIngressContractTest(unittest.TestCase):
 
     def _assert_contract(self, raw):
         # panel_* 五字段只在 poll 输出（官方待回复面板同源轮询），preflight
-        # /start/stop 保持基础 header。
+        # /start 保持基础 header；实际解绑可附带队列检查标志。
         expected = _HEADER
         if raw["action"] == "poll" and raw["status"] != "BLOCKED":
             expected = _HEADER | _PANEL_POLL_EXTRA
+        if raw["action"] == "stop" and raw["cleanup_reason"] == "explicit_stop":
+            expected = _HEADER | {"stop_inspection"}
+            self.assertIn(raw["stop_inspection"], ("owned-pdd-idle-stop-v1", "pdd-stop-document-changed-v1",
+                "owned-pdd-panel-read-cancelled-stop-v1",
+                "pdd-stop-account-unverified-v1", "pdd-stop-observer-unverified-v1", "pdd-stop-events-pending-v1",
+                "pdd-stop-history-pending-v1", "pdd-stop-panel-pending-v1", "pdd-stop-mutations-pending-v1",
+                "pdd-stop-inspection-failed-v1"))
         self.assertEqual(set(raw.keys()), expected, "header keys")
         for key in _BOOLS:
             self.assertIs(type(raw[key]), bool, "bool field %s" % key)
@@ -372,6 +427,71 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         self.assertGreater(event["seq"], delivered["registration_cut"])
         self.assertEqual(empty2["events"], [])
 
+    def test_duplicate_start_reuses_exact_baseline_and_preserves_pending_event(self):
+        scenario = self._base_scenario()
+        next_msg_id = "1792891329000"
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "start", "chatList": [
+                {"userInfo": {"uid": "5113171232"}, "lastMessage": {
+                    "type": 0, "from": {"uid": "5113171232"}, "msg_id": next_msg_id,
+                    "content": "这条是新消息"}},
+            ], "mutate": [{"add": {"random": "5113171232-3-unRead", "text": "这条是新消息"}}]},
+            {"action": "poll"},
+            {"action": "poll"},
+            {"action": "stop"},
+        ]
+        first, repeated, polled, repeated_poll, stopped = self._run(scenario)
+        self.assertEqual(repeated["activeObservers"], 1)
+        self.assertEqual(repeated["out"], first["out"])
+        self.assertEqual([row["message_id"] for row in polled["out"]["events"]], [next_msg_id])
+        self.assertEqual(repeated_poll["out"]["events"], [])
+        self.assertEqual(stopped["activeObservers"], 0)
+
+    def test_start_waits_when_verified_page_temporarily_loses_list(self):
+        scenario = self._base_scenario()
+        cfg = scenario["cfg"]
+        scenario["projectedStart"] = build_source_script("start", cfg["shopId"], cfg["operatorId"],
+            cfg["ownerToken"], cfg["documentEpoch"], platform="pinduoduo", account_script="account")
+        scenario["steps"] = [
+            {"action": "preflight"},
+            {"action": "start", "listsVisible": False},
+            {"action": "start", "listsVisible": True},
+        ]
+        preflight, waiting, started = self._run(scenario)
+        self.assertEqual(preflight["out"]["status"], "READY")
+        self.assertEqual(waiting["out"]["start_inspection"], "owned-pdd-list-not-installed-v1")
+        self.assertEqual(waiting["out"]["diagnostics"], ["INGRESS_SOURCE_UNVERIFIED"])
+        self.assertEqual(waiting["activeObservers"], 0)
+        self.assertEqual(started["activeObservers"], 1)
+        self.assertEqual(started["out"]["status"], "STARTED")
+
+    def test_start_failure_while_attaching_second_list_disconnects_partial_observer(self):
+        scenario = self._base_scenario()
+        items = scenario["dom"]
+        scenario["dom"] = [items[:1], items[1:]]
+        scenario["steps"] = [
+            {"action": "start", "failObserveAt": 2},
+            {"action": "start", "failObserveAt": 0},
+        ]
+        failed, started = self._run(scenario)
+        self.assertEqual(failed["out"]["diagnostics"], ["INGRESS_SUBSCRIBE_FAILED"])
+        self.assertEqual(failed["activeObservers"], 0)
+        self.assertEqual(started["activeObservers"], 1)
+
+    def test_unverified_start_cannot_disconnect_the_existing_listener(self):
+        scenario = self._base_scenario()
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "start", "ownerToken": "b" * 32, "epoch": "unexpected-document"},
+            {"action": "stop", "ownerToken": _TOKEN, "epoch": "1"},
+        ]
+        _, rejected, stopped = self._run(scenario)
+        self.assertEqual(rejected["out"]["diagnostics"], ["INGRESS_DOCUMENT_UNVERIFIED"])
+        self.assertEqual(rejected["activeObservers"], 1)
+        self.assertEqual(stopped["out"]["status"], "STOPPED")
+        self.assertEqual(stopped["activeObservers"], 0)
+
     def test_poll_reports_kind_reply_buyer_message(self):
         # PDD data-random third segment: "reply" marks buyer messages (both
         # new and historical); "unRead"/"all" mark robot/system rows. kind must
@@ -448,6 +568,65 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         self.assertTrue(stop["unsubscribe_called"])
         self.assertTrue(stop["cleanup_verified"])
         self.assertEqual(stop["cleanup_reason"], "explicit_stop")
+        self.assertEqual(stop["stop_inspection"], "owned-pdd-idle-stop-v1")
+
+    def test_stop_does_not_prove_idle_with_pending_observer_records_or_wrong_account(self):
+        failures = (
+            ({"undeliveredMutation": True}, "pdd-stop-mutations-pending-v1"),
+            ({"account": {"account_identity_verified": False}}, "pdd-stop-account-unverified-v1"),
+            ({"epoch": 1234568}, "pdd-stop-document-changed-v1"),
+        )
+        for change, inspection in failures:
+            with self.subTest(change=change):
+                scenario = self._base_scenario()
+                scenario["steps"] = [{"action": "start"}, {"action": "stop", **change}]
+                stop = self._run(scenario)[1]["out"]
+                self._assert_contract(stop)
+                self.assertTrue(stop["cleanup_verified"])
+                self.assertEqual(stop["stop_inspection"], inspection)
+
+    def test_stop_reports_pending_panel_without_proving_idle(self):
+        scenario = self._base_scenario()
+        scenario["steps"] = [{"action": "start"}, {"action": "poll", "panel": {"hold": True}},
+                             {"action": "stop"}]
+        results = self._run(scenario)
+        self.assertTrue(results[1]["out"]["panel_busy"])
+        stop = results[2]["out"]
+        self._assert_contract(stop)
+        self.assertTrue(stop["cleanup_verified"])
+        self.assertEqual(stop["stop_inspection"], "pdd-stop-panel-pending-v1")
+
+    def test_identity_stop_cancels_only_its_panel_read_and_rescans_on_reconnect(self):
+        scenario = self._panel_scenario([])
+        pending = scenario["panel"]
+        scenario["steps"] = [
+            {"action": "start"}, {"action": "poll", "panel": {**pending, "hold": True}},
+            {"action": "stop", "cancelPanelReadOnIdentityStop": True},
+            {"action": "start", "ownerToken": "b" * 32},
+            {"action": "poll", "resolvePanel": True, "panel": pending},
+            {"action": "poll"}, {"action": "poll"}, {"action": "poll"},
+        ]
+        results = self._run(scenario)
+        stop = results[2]
+        self._assert_contract(stop["out"])
+        self.assertEqual(stop["out"]["stop_inspection"], "owned-pdd-panel-read-cancelled-stop-v1")
+        self.assertTrue(stop["out"]["cleanup_verified"])
+        self.assertEqual(stop["panelAborted"], [True])
+        self.assertEqual(results[4]["out"]["panel_candidates"], 0)
+        self.assertEqual(results[-1]["panelPages"], [1, 1])
+        events = [e for step in results for e in step["out"]["events"]]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["message_id"], pending["rows"][0]["msg_id"])
+
+    def test_identity_stop_with_unprocessed_mutation_cannot_prove_idle(self):
+        scenario = self._base_scenario()
+        scenario["steps"] = [
+            {"action": "start"}, {"action": "poll", "panel": {"hold": True}},
+            {"action": "stop", "cancelPanelReadOnIdentityStop": True, "undeliveredMutation": True},
+        ]
+        stop = self._run(scenario)[-1]
+        self.assertEqual(stop["out"]["stop_inspection"], "pdd-stop-mutations-pending-v1")
+        self.assertEqual(stop["panelAborted"], [False])
 
     def test_poll_without_start_blocked(self):
         scenario = self._base_scenario()
@@ -532,6 +711,83 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         for result in results:
             self._assert_contract(result["out"])
 
+    def test_linked_silent_product_recommendation_is_reported_as_review(self):
+        for variant in ("exact", "wrong_shop", "broken_link", "no_silence", "foreign_template",
+                        "duplicate_message", "duplicate_conversation", "pending_cleared", "legacy"):
+            with self.subTest(variant=variant):
+                scenario = self._base_scenario()
+                cfg = scenario["cfg"]
+                cfg["silentRecommendationReview"] = variant != "legacy"
+                buyer = "123"
+                question = {"type": 0, "msg_id": "101", "content": "请问哪个颜色适合",
+                            "from": {"uid": buyer, "role": "user"},
+                            "to": {"uid": cfg["shopId"], "role": "mall_cs"}}
+                hint = dict(question, type=31, msg_id="102", pre_msg_id="101",
+                            template_name="merchant_robot_system_hint_action_button_behind",
+                            no_unreply_hint=1, conv_silent=True, context={}, content="平台提示")
+                card = dict(hint, type=51, msg_id="103", pre_msg_id="102",
+                            template_name="mall_goods_recommend", content="[商品推荐]")
+                card.pop("conv_silent")
+                history = [question, hint, card]
+                if variant == "wrong_shop":
+                    hint["to"] = {"uid": "700", "role": "mall_cs"}
+                elif variant == "broken_link":
+                    hint["pre_msg_id"] = "100"
+                elif variant == "no_silence":
+                    hint["conv_silent"] = False
+                elif variant == "foreign_template":
+                    hint["template_name"] = "other_robot_hint"
+                elif variant == "duplicate_message":
+                    history.insert(0, dict(question))
+                record = {"userInfo": {"uid": buyer}, "lastMessage": card, "messageList": history,
+                          "unReplyTs": "1700000000" if variant != "pending_cleared" else ""}
+                scenario.update(chatList=[record, dict(record)] if variant == "duplicate_conversation" else [record],
+                                steps=[{"action": "start"}, {"action": "poll"}, {"action": "poll"}])
+                results = self._run(scenario)
+                events = [event for result in results for event in result["out"]["events"]]
+                expected = [] if variant == "pending_cleared" else [
+                    ("103", "silent_recommendation_review" if variant == "exact" else "1")]
+                self.assertEqual([(event["message_id"], event["official_pending"]) for event in events], expected)
+
+    def test_standalone_consultation_task_uses_existing_review_route(self):
+        for variant in ("exact", "wrong_shop", "older_card", "missing_order", "missing_apply",
+                        "auto_card", "ambiguous", "legacy"):
+            with self.subTest(variant=variant):
+                scenario = self._base_scenario()
+                cfg = scenario["cfg"]
+                cfg["consultationReview"] = variant != "legacy"
+                buyer = "123"
+                previous = {"type": 0, "msg_id": "109", "content": "请问能处理吗",
+                            "from": {"uid": buyer, "role": "user"},
+                            "to": {"uid": cfg["shopId"], "role": "mall_cs"}}
+                card = dict(previous, type=64, msg_id="110", pre_msg_id="109",
+                            template_name="apply_for_consultation_card_new", content="[售后咨询]",
+                            biz_context={"order_sn": "synthetic-order", "after_sales_id": "synthetic-after-sales"},
+                            info={"data": {"apply_info": {}}})
+                last = card
+                rows = [previous, card]
+                if variant == "wrong_shop":
+                    card["to"] = {"uid": "876", "role": "mall_cs"}
+                elif variant == "older_card":
+                    last = dict(previous, msg_id="111", type=1)
+                    rows.append(last)
+                elif variant == "missing_order":
+                    card["biz_context"].pop("order_sn")
+                elif variant == "missing_apply":
+                    card.pop("info")
+                elif variant == "auto_card":
+                    card["is_aut"] = 1
+                elif variant == "ambiguous":
+                    rows.insert(1, dict(card))
+                scenario.update(chatList=[{"userInfo": {"uid": buyer}, "lastMessage": last,
+                                          "messageList": rows, "unReplyTs": "1700000000"}],
+                                steps=[{"action": "start"}, {"action": "poll"}, {"action": "poll"}])
+                results = self._run(scenario)
+                events = [event for result in results for event in result["out"]["events"]]
+                expected = ("111" if variant == "older_card" else "110",
+                            "consultation_review" if variant == "exact" else "1")
+                self.assertEqual([(event["message_id"], event["official_pending"]) for event in events], [expected])
+
     def test_pending_mall_cs_text_tail_is_not_re_emitted(self):
         """待回复提示行的尾消息已是商家人工文本回复（回复残留/渲染滞后）
         时不得投递——已回复不是待回复。"""
@@ -545,6 +801,58 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
         for result in results:
             self._assert_contract(result["out"])
+
+    def test_page_only_pending_image_retries_only_while_current(self):
+        for vuex_only in (False, True):
+            for update in ("still_pending", "reminder_cleared", "seller_replied"):
+                with self.subTest(vuex_only=vuex_only, update=update):
+                    scenario = self._base_scenario()
+                    pending = {"random": "buyer1-0-unTimeout", "text": ""}
+                    quiet = {"random": "buyer1-0-reply", "text": ""}
+                    row = {"userInfo": {"uid": "buyer1"}, "lastMessage": {
+                        "type": 1, "from": {"uid": "buyer1"}, "msg_id": "10001"}}
+                    if vuex_only:
+                        row["unReplyTs"] = "1795660000"
+                    scenario.update(dom=[quiet if vuex_only else pending], chatList=[row])
+                    final = {"action": "poll", "advanceMs": 130000}
+                    if update == "reminder_cleared":
+                        final["chatList"] = [dict(row, unReplyTs="0")]
+                        if not vuex_only:
+                            final["mutate"] = [{"attrs": {"random": pending["random"],
+                                                         "newRandom": quiet["random"]}}]
+                    elif update == "seller_replied":
+                        final["chatList"] = [dict(row, lastMessage={
+                            "type": 1, "from": {"uid": "348438542"}, "msg_id": "10002"})]
+                    scenario["steps"] = [
+                        {"action": "start"}, {"action": "poll"},
+                        {"action": "poll", "advanceMs": 50000}, final, {"action": "poll"},
+                    ]
+                    results = self._run(scenario)
+                    expected_retry = int(update == "still_pending")
+                    self.assertEqual([len(result["out"]["events"]) for result in results],
+                                     [0, 1, 0, expected_retry, 0])
+                    if expected_retry:
+                        first, retry = (results[i]["out"]["events"][0] for i in (1, 3))
+                        self.assertEqual(retry["message_id"], first["message_id"])
+                        self.assertGreater(retry["seq"], first["seq"])
+
+    def test_queued_page_pending_image_is_dropped_after_reminder_clears(self):
+        scenario = self._base_scenario()
+        scenario["dom"] = [{"random": f"buyer{i}-0-unTimeout", "text": ""} for i in range(17)]
+        scenario["chatList"] = [
+            {"userInfo": {"uid": f"buyer{i}"}, "lastMessage": {
+                "type": 1, "from": {"uid": f"buyer{i}"}, "msg_id": str(10001 + i)}}
+            for i in range(17)
+        ]
+        scenario["steps"] = [
+            {"action": "start"}, {"action": "poll"},
+            {"action": "poll", "mutate": [{"attrs": {"random": "buyer16-0-unTimeout",
+                                                    "newRandom": "buyer16-0-reply"}}]},
+        ]
+        _, first, second = self._run(scenario)
+        self.assertEqual((len(first["out"]["events"]), first["out"]["pending_count"]), (16, 1))
+        self.assertEqual((second["out"]["events"], second["out"]["pending_count"]), ([], 0))
+        self.assertEqual(second["out"]["last_sequence"], first["out"]["last_sequence"])
 
     def test_vuex_unreply_ts_non_text_tail_is_delivered(self):
         """Vuex unReplyTs 非空 = 页面「待回复」倒计时状态（2026-11-26 真机
@@ -562,16 +870,46 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         for result in results:
             self._assert_contract(result["out"])
 
-    def test_vuex_unreply_ts_buyer_text_tail_leaves_to_primary_channel(self):
-        scenario = self._base_scenario()
-        scenario["chatList"] = [{"userInfo": {"uid": "buyer1"}, "unReplyTs": "1795660000",
-            "lastMessage": {"type": 0, "from": {"uid": "buyer1"}, "msg_id": "10001", "content": "hello"}}]
-        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"}]
+    def _vuex_pending_text_scenario(self):
+        scenario = self._pending_history_scenario()
+        scenario["dom"] = [{"random": "other-0-reply", "text": ""}]
+        scenario["chatList"][0]["unReplyTs"] = "1795660000"
+        scenario["panel"] = {"more": False}
+        return scenario
+
+    def test_vuex_pending_buyer_text_is_recovered_on_a_new_listener(self):
+        scenario = self._vuex_pending_text_scenario()
+        scenario["steps"] = [
+            {"action": "start"}, {"action": "stop"},
+            {"action": "start", "ownerToken": "b" * 32},
+            {"action": "poll"}, {"action": "poll"}, {"action": "poll"},
+        ]
         results = self._run(scenario)
-        # 文本尾不经 Vuex 通道抢投；由 DOM pending 行/官方接口候选处理。
-        self.assertEqual(sum(len(r["out"]["events"]) for r in results), 0)
+        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 0, 0, 1, 0])
+        event = results[4]["out"]["events"][0]
+        self.assertEqual((event["conversation_id"], event["message_id"], event["official_pending"]),
+                         ("buyer1", "90071992547409931", "0"))
+        self.assertEqual(len(results[-1]["requests"]), 1)
         for result in results:
             self._assert_contract(result["out"])
+
+    def test_vuex_pending_text_requires_fresh_official_history_and_countdown(self):
+        for history in ({"requestMismatch": True},
+                        {"rows": [self._history_outgoing(), self._history_incoming()]}):
+            with self.subTest(history=history):
+                scenario = self._vuex_pending_text_scenario()
+                scenario["history"] = history
+                results = self._run(scenario)
+                self.assertEqual(len(results[-1]["requests"]), 1)
+                self.assertTrue(all(not item["out"]["events"] for item in results))
+        for countdown in (0, "0", ""):
+            with self.subTest(countdown=countdown):
+                scenario = self._vuex_pending_text_scenario()
+                cleared = dict(scenario["chatList"][0], unReplyTs=countdown)
+                scenario["steps"][2]["chatList"] = [cleared]
+                results = self._run(scenario)
+                self.assertEqual(len(results[-1]["requests"]), 1)
+                self.assertTrue(all(not item["out"]["events"] for item in results))
 
     def test_new_row_without_text_is_retried_after_observer_then_poll(self):
         for kind in ("reply", "unTimeout"):
@@ -678,6 +1016,181 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         for result in results:
             self._assert_contract(result["out"])
 
+    def test_panel_read_can_recover_after_its_own_deadline(self):
+        scenario = self._panel_scenario([])
+        scenario["virtualTimers"] = True
+        scenario["panel"]["hold"] = True
+        scenario["steps"] = [
+            {"action": "start"}, {"action": "poll"},
+            {"action": "poll", "advanceMs": 6000},
+            {"action": "poll", "advanceMs": 14000},
+            {"action": "poll", "advanceMs": 8000, "resolvePanel": True},
+            {"action": "poll"}, {"action": "poll"},
+        ]
+        results = self._run(scenario)
+        self.assertEqual(results[-1]["panelPages"], [1, 1])
+        self.assertEqual(results[-1]["panelAborted"], [True, False])
+        events = [event for result in results for event in result["out"]["events"]]
+        self.assertEqual([event["message_id"] for event in events], ["90071992547409931"])
+
+    def test_panel_history_can_recover_after_its_own_deadline(self):
+        scenario = self._panel_scenario([])
+        scenario["virtualTimers"] = True
+        scenario["history"] = {"hold": True}
+        scenario["steps"] = [
+            {"action": "start"}, {"action": "poll"}, {"action": "poll"},
+            {"action": "poll", "advanceMs": 4000},
+            {"action": "poll", "advanceMs": 2000},
+            {"action": "poll", "advanceMs": 5500, "resolveHistory": True},
+            {"action": "poll"},
+        ]
+        results = self._run(scenario)
+        self.assertEqual([request["aborted"] for request in results[-1]["requests"]], [True, False])
+        events = [event for result in results for event in result["out"]["events"]]
+        self.assertEqual([event["message_id"] for event in events], ["90071992547409931"])
+
+    def test_production_poll_marks_only_official_pending_with_exact_local_source_card_history(self):
+        for variant in ("exact", "newer_reply", "changed_predecessor", "no_incomplete_history"):
+            with self.subTest(variant=variant):
+                scenario = self._panel_scenario([{"action": "start"}] + [{"action": "poll"}] * 4)
+                cfg = scenario["cfg"]
+                scenario["projectedPoll"] = build_source_script("poll", cfg["shopId"], cfg["operatorId"],
+                    cfg["ownerToken"], cfg["documentEpoch"], platform="pinduoduo", account_script="account")
+                panel_row = scenario["panel"]["rows"][0]
+                question = {key: panel_row[key] for key in ("msg_id", "type", "content", "from", "to")}
+                tip = dict(question, msg_id="90071992547409933", pre_msg_id=question["msg_id"],
+                           type=41, template_name="user_source", no_unreply_hint=1)
+                echo = {"msg_id": "90071992547409930", "type": 0, "is_aut": 0, "content": "PRIVATE_OLD_SELLER",
+                        "from": {"role": "mall_cs", "csid": "anonymous-label"},
+                        "to": {"role": "user", "uid": panel_row["user_info"]["uid"]}}
+                if variant == "newer_reply":
+                    echo["msg_id"] = "90071992547409932"
+                elif variant == "changed_predecessor":
+                    tip["pre_msg_id"] = "90071992547409929"
+                elif variant == "no_incomplete_history":
+                    echo["from"]["mall_id"] = cfg["shopId"]
+                scenario["chatList"][0].update(lastMessage=tip, messageList=[tip, question, echo])
+                # The official response is independently verified, even when
+                # the locally loaded conversation cannot support recovery.
+                scenario["history"] = {"rows": [tip, question]}
+                results = self._run(scenario)
+                events = [e for result in results for e in result["out"]["events"]]
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["message_id"], question["msg_id"])
+                self.assertEqual(events[0]["official_pending"], "source_card_recovery" if variant == "exact" else "1")
+                self.assertNotIn("PRIVATE_", json.dumps(events))
+                self.assertEqual(len(results[-1]["requests"]), 1)
+
+    def test_production_poll_marks_image_recovery_only_for_current_scoped_pending_tail(self):
+        for variant in ("exact", "wrong_shop", "newer_row", "no_countdown"):
+            with self.subTest(variant=variant):
+                scenario = self._panel_scenario([{"action": "start"}, {"action": "poll"}])
+                cfg = scenario["cfg"]
+                scenario["projectedPoll"] = build_source_script("poll", cfg["shopId"], cfg["operatorId"],
+                    cfg["ownerToken"], cfg["documentEpoch"], platform="pinduoduo", account_script="account")
+                row = scenario["panel"]["rows"][0]
+                image = dict(row, type=1, content="https://chat-img.pddugc.com/PRIVATE_SAMPLE.png")
+                if variant == "wrong_shop":
+                    image["to"] = {"role": "mall_cs", "uid": "other-shop"}
+                record = scenario["chatList"][0]
+                record.update(lastMessage=image, messageList=[image],
+                              unReplyTs="" if variant == "no_countdown" else "1000")
+                if variant == "newer_row":
+                    record["messageList"].append(dict(row, msg_id="90071992547409932"))
+                scenario["panel"]["rows"] = []
+                results = self._run(scenario)
+                events = results[-1]["out"]["events"]
+                if variant == "no_countdown":
+                    self.assertEqual(events, [])
+                else:
+                    self.assertEqual(len(events), 1)
+                    self.assertEqual(events[0]["message_id"], image["msg_id"])
+                    self.assertEqual(events[0]["official_pending"],
+                                     "image_tail_recovery" if variant == "exact" else "1")
+                self.assertNotIn("PRIVATE_", json.dumps(events))
+
+    def test_panel_rows_in_deduplication_window_do_not_exhaust_tail_reads(self):
+        scenario = self._panel_scenario([])
+        sample = scenario["panel"]["rows"][0]
+        rows = []
+        for index in range(5):
+            buyer = str(9268985832 + index)
+            rows.append({**sample, "msg_id": str(90071992547409931 + index),
+                         "from": {"role": "user", "uid": buyer}, "user_info": {"uid": buyer}})
+        scenario["chatList"] = [
+            {"userInfo": row["user_info"], "lastMessage": {
+                key: row[key] for key in ("type", "from", "msg_id", "content")}}
+            for row in rows
+        ]
+        scenario["panel"] = {"rows": rows[:4]}
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "poll"},
+            {"action": "poll"},
+            {"action": "poll"},
+            {"action": "poll", "advanceMs": 21000, "panel": {"rows": rows}},
+            {"action": "poll", "advanceMs": 4001},
+            {"action": "poll"},
+        ]
+        results = self._run(scenario)
+        self.assertEqual([len(result["out"]["events"]) for result in results], [0, 0, 0, 4, 0, 0, 1])
+        self.assertEqual([req["body"]["data"]["list"]["with"]["id"] for req in results[-1]["requests"]],
+                         [row["user_info"]["uid"] for row in rows])
+        self.assertEqual(results[-1]["out"]["events"][0]["message_id"], rows[-1]["msg_id"])
+
+    def test_panel_retries_failed_deep_page_after_head_and_reaches_later_candidate(self):
+        scenario = self._panel_scenario([])
+        later = {**scenario["panel"], "more": False}
+        continued = {"rows": [], "more": True}
+        failure = {"success": False}
+        page_results = [continued, continued, continued, failure, failure,
+                        continued, continued, continued, later]
+        scenario["steps"] = ([{"action": "start"}]
+            + [{"action": "poll", "advanceMs": 21000, "panel": panel} for panel in page_results]
+            + [{"action": "poll"}, {"action": "poll"}])
+        results = self._run(scenario)
+        self.assertEqual(results[-1]["panelPages"], [1, 2, 1, 3, 1, 1, 3, 1, 4])
+        events = [event for row in results for event in row["out"]["events"]]
+        self.assertEqual([(event["official_pending"], event["message_id"]) for event in events],
+                         [("1", "90071992547409931")])
+        self.assertIsNone(results[-1]["out"]["panel_coverage"])
+        self.assertEqual(len(results[-1]["requests"]), 1)
+
+    def test_panel_returns_to_early_pages_after_a_second_deep_failure(self):
+        scenario = self._panel_scenario([
+            {"action": "start"},
+            {"action": "poll", "panel": {"rows": [], "more": True}},
+            {"action": "poll", "advanceMs": 21000},
+            {"action": "poll", "advanceMs": 21000},
+            {"action": "poll", "advanceMs": 21000, "panel": {"success": False}},
+            {"action": "poll", "advanceMs": 21000, "panel": {"rows": [], "more": True}},
+            {"action": "poll", "advanceMs": 21000, "panel": {"success": False}},
+            {"action": "poll", "advanceMs": 21000, "panel": {"rows": [], "more": True}},
+            {"action": "poll", "advanceMs": 21000},
+        ])
+        result = self._run(scenario)
+        self.assertEqual(result[-1]["panelPages"], [1, 2, 1, 3, 1, 3, 1, 2])
+        self.assertFalse(any(row["out"]["events"] for row in result))
+
+    def test_panel_candidate_on_later_page_uses_the_same_tail_verification(self):
+        scenario = self._panel_scenario([])
+        later = {**scenario["panel"], "more": False}
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "poll", "panel": {"rows": [], "more": True}},
+            {"action": "poll", "advanceMs": 21000, "panel": later},
+            {"action": "poll"},
+            {"action": "poll"},
+            {"action": "poll", "advanceMs": 21000, "panel": {"rows": [], "more": False}},
+            {"action": "poll", "advanceMs": 21000},
+        ]
+        results = self._run(scenario)
+        self.assertEqual(results[-1]["panelPages"], [1, 2, 1, 1])
+        events = [event for row in results for event in row["out"]["events"]]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["official_pending"], "1")
+        self.assertEqual(events[0]["message_id"], "90071992547409931")
+
     def test_verified_empty_panel_retires_retained_candidates(self):
         results = self._run(self._panel_scenario([
             {"action": "start"}, {"action": "poll"}, {"action": "poll"}, {"action": "poll"},
@@ -689,6 +1202,65 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         self.assertEqual(last["panel_candidates"], 0)
         self.assertIn("PANEL_SAMPLE_CURRENT", last["panel_diag"])
         self.assertEqual(last["events"], [])
+
+    def test_complete_panel_coverage_preserves_filtered_hints_and_rejects_partial_reads(self):
+        scenario = self._panel_scenario([])
+        first = dict(scenario["panel"]["rows"][0], type=31, no_unreply_hint=1)
+        second = {**first, "user_info": {"uid": "123"}, "from": {"role": "user", "uid": "123"}}
+        scenario["chatList"] = []
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "poll", "panel": {"rows": [first], "more": False}}, {"action": "poll"},
+            {"action": "poll", "advanceMs": 21000, "panel": {"rows": [second], "more": False}}, {"action": "poll"},
+            {"action": "poll", "advanceMs": 21000, "panel": {"rows": [], "more": True}}, {"action": "poll"},
+        ]
+        results = [item["out"] for item in self._run(scenario)]
+        self.assertIsNone(results[2]["panel_coverage"])
+        self.assertEqual(results[4]["panel_candidates"], 0)
+        self.assertEqual(json.loads(results[4]["panel_coverage"]), [1700000000000, ["9268985832", "123"]])
+        self.assertIsNone(results[6]["panel_coverage"])
+
+    def test_panel_coverage_keeps_pending_buyers_from_the_live_page(self):
+        scenario = self._panel_scenario([])
+        scenario["dom"] = [[{"random": "567-0-timeout"}]]
+        scenario["chatList"] = []
+        empty_panel = {"rows": [], "more": False}
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "poll", "panel": empty_panel}, {"action": "poll"},
+            {"action": "poll", "advanceMs": 21000, "panel": empty_panel},
+            {"action": "poll", "chatList": [{"userInfo": {"uid": "456"}, "unReplyTs": "1700000000123"}]},
+        ]
+        result = self._run(scenario)[-1]["out"]
+        self.assertEqual(result["panel_candidates"], 0)
+        cutoff, present_buyers = json.loads(result["panel_coverage"])
+        self.assertEqual(cutoff, 1700000000000)
+        self.assertCountEqual(present_buyers, ["456", "567"])
+
+    def test_panel_coverage_excludes_only_verified_merchant_session_markers(self):
+        scenario = self._panel_scenario([])
+        session = "session_merchant_a"
+        scenario["dom"] = [[{"random": f"{session}-0-unTimeout"}]]
+        marker = {"userInfo": {"uid": session}, "unReplyTs": "", "lastMessage": {
+            "type": 0, "from": {"role": "mall_cs", "uid": "348438542"},
+            "to": {"role": "session", "uid": session},
+        }}
+        buyer = {"userInfo": {"uid": "456"}, "unReplyTs": "1700000000123"}
+        scenario["chatList"] = [marker, buyer]
+        empty_panel = {"rows": [], "more": False}
+        not_a_session = {**marker, "lastMessage": {
+            **marker["lastMessage"], "to": {"role": "user", "uid": session},
+        }}
+        scenario["steps"] = [
+            {"action": "start"},
+            {"action": "poll", "panel": empty_panel}, {"action": "poll"},
+            {"action": "poll", "advanceMs": 21000, "panel": empty_panel}, {"action": "poll"},
+            {"action": "poll", "chatList": [not_a_session, buyer]},
+        ]
+        results = [item["out"] for item in self._run(scenario)]
+        self.assertIsNotNone(results[4]["panel_coverage"])
+        self.assertEqual(json.loads(results[4]["panel_coverage"]), [1700000000000, ["456"]])
+        self.assertIsNone(results[5]["panel_coverage"])
 
     def test_panel_reemits_when_dom_channel_emitted_same_buyer_first(self):
         """跨通道去重锁死回归（2026-11-26 生产实锤）：emit/pageEmit 写
@@ -760,6 +1332,34 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         self.assertIn("panel-anchor", diag)
         for result in results:
             self._assert_contract(result["out"])
+
+    def test_linked_after_sales_card_is_exposed_as_review_only_for_the_new_bridge(self):
+        steps = [{"action": "start"}] + [{"action": "poll"}] * 5
+        for case in ("linked", "legacy_bridge", "unlinked", "newer_buyer_text"):
+            with self.subTest(case=case):
+                scenario = self._panel_warn_scenario(steps)
+                warning, card = scenario["history"]["rows"]
+                warning.update(template_name="service_todo_warning", is_aut=0, pre_msg_id=card["msg_id"])
+                scenario["panel"]["rows"][0]["template_name"] = warning["template_name"]
+                card.update(type=64, template_name="apply_for_consultation_card_new", is_aut=0,
+                            content="[synthetic after-sales consultation]",
+                            biz_context={"order_sn": "test-order", "after_sales_id": "test-case"},
+                            info={"data": {"apply_info": {"label": "synthetic"}}})
+                if case != "legacy_bridge":
+                    scenario["cfg"]["consultationReview"] = True
+                if case == "unlinked":
+                    warning["pre_msg_id"] = "90071992547409929"
+                elif case == "newer_buyer_text":
+                    source = dict(card, type=0, msg_id="90071992547409933", content="synthetic buyer question")
+                    scenario["history"]["rows"].insert(0, source)
+                results = self._run(scenario)
+                events = [item for result in results for item in result["out"]["events"]]
+                if case == "newer_buyer_text":
+                    self.assertEqual(events, [])
+                else:
+                    self.assertEqual([item["official_pending"] for item in events],
+                                     ["consultation_review" if case == "linked" else "1"])
+                    self.assertEqual(events[0]["message_id"], warning["msg_id"])
 
     def test_robot_hint_superseding_buyer_text_marks_session_silent(self):
         """真机终局（2026-11-26 CDP 铁证：dispatch IMSDKSendMsgWithConv 返回
@@ -869,6 +1469,127 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         self.assertNotIn("panel-silent", diag)
         for result in results:
             self._assert_contract(result["out"])
+
+    def test_panel_reaches_buyer_beneath_three_verified_platform_notes(self):
+        steps = [{"action": "start"}] + [{"action": "poll"}] * 5
+        for variant in ("valid", "text_notice", "manual", "unknown_payment", "locked_robot", "foreign", "new_answer"):
+            with self.subTest(variant=variant):
+                scenario = self._panel_scenario(steps)
+                question = self._history_incoming()
+                question["from"]["uid"] = "9268985832"
+                robot = self._robot_system_hint(msg_id="90071992547409935", conv_silent=False,
+                    template_name="merchant_robot_system_hint_to_merchant_button_middle")
+                origin = dict(question, msg_id="90071992547409934", type=41,
+                              template_name="user_source", no_unreply_hint=1, is_aut=0)
+                payment = dict(self._history_outgoing(), msg_id="90071992547409933", type=31,
+                    content="为保障您的购物权益和资金安全，请联系商家客服使用小额打款或小额收款。请勿在其他平台与商家进行资金往来！",
+                    no_unreply_hint=1, is_aut=0, info={"version": 1, "mall_item_content": [{"type": "menu_item"}]})
+                payment["to"]["uid"] = "9268985832"
+                rows = [robot, origin, payment, question]
+                if variant == "text_notice":
+                    robot["template_name"] = "merchant_robot_system_hint_to_merchant_alone_text"
+                    robot.pop("is_aut")
+                elif variant == "manual":
+                    payment["manual_reply"] = 1
+                elif variant == "unknown_payment":
+                    payment["info"]["version"] = 2
+                elif variant == "locked_robot":
+                    robot["conv_silent"] = True
+                elif variant == "foreign":
+                    payment["to"]["uid"] = "foreign"
+                elif variant == "new_answer":
+                    answer = self._history_outgoing()
+                    answer["to"]["uid"] = "9268985832"
+                    rows.insert(-1, answer)
+                scenario["history"] = {"rows": rows}
+                results = self._run(scenario)
+                emitted = [event["message_id"] for result in results for event in result["out"]["events"]]
+                self.assertEqual(emitted, [question["msg_id"]] if variant in ("valid", "text_notice") else [])
+
+    def test_service_todo_panel_requires_the_exact_current_question_chain(self):
+        steps = [{"action": "start"}] + [{"action": "poll"}] * 5
+        for variant in ("valid", "older_silent", "unlinked", "answered", "foreign",
+                        "silent", "unknown_card", "stale_panel"):
+            with self.subTest(variant=variant):
+                scenario = self._panel_scenario(steps)
+                question = dict(scenario["panel"]["rows"][0], is_aut=0)
+                question.pop("last_unreply_time")
+                robot = self._robot_system_hint(
+                    msg_id="90071992547409932", conv_silent=False,
+                    pre_msg_id=question["msg_id"], template_name="merchant_robot_system_hint_to_merchant_alone_text")
+                second = dict(robot, msg_id="90071992547409933", pre_msg_id=robot["msg_id"],
+                              template_name="service_todo_system_hint")
+                tip = dict(second, msg_id="90071992547409934", pre_msg_id=second["msg_id"])
+                panel = dict(tip, last_unreply_time=60, user_info=question["user_info"])
+                rows = [tip, second, robot, question]
+                if variant == "older_silent":
+                    rows.append(dict(robot, msg_id="90071992547409930", conv_silent=True,
+                                     template_name="mall_robot_man_intervention_and_restart"))
+                elif variant == "unlinked":
+                    second["pre_msg_id"] = question["msg_id"]
+                elif variant == "answered":
+                    answer = dict(self._history_outgoing(), msg_id="90071992547409935",
+                                  to={"role": "user", "uid": question["from"]["uid"]})
+                    rows.insert(0, answer)
+                elif variant == "foreign":
+                    second["to"] = {"uid": "123", "role": "mall_cs"}
+                elif variant == "silent":
+                    robot["conv_silent"] = True
+                elif variant == "unknown_card":
+                    robot["template_name"] = "unverified_notice"
+                elif variant == "stale_panel":
+                    panel["content"] = "synthetic outdated panel text"
+                scenario["panel"]["rows"] = [panel]
+                scenario["chatList"][0].update(lastMessage=tip, unReplyTs="2026-11-28T00:00:00")
+                scenario["history"] = {"rows": rows}
+                results = self._run(scenario)
+                emitted = [event for result in results for event in result["out"]["events"]]
+                self.assertEqual([event["message_id"] for event in emitted],
+                                 [question["msg_id"]] if variant in ("valid", "older_silent") else [])
+                if emitted:
+                    self.assertEqual(emitted[0]["official_pending"], "1")
+
+    def test_service_task_routes_only_the_linked_manual_order_confirmation_to_review(self):
+        for variant in ("valid", "page_countdown", "page_countdown_stale", "production_projection",
+                        "legacy_projection", "unlinked", "ordinary_card", "newer_question", "foreign",
+                        "stale_panel", "unknown_template"):
+            with self.subTest(variant=variant):
+                scenario = self._panel_scenario([{"action": "start"}] + [{"action": "poll"}] * 5)
+                source = scenario["panel"]["rows"][0]
+                question = dict(source, is_aut=0)
+                card = dict(source, msg_id="90071992547409932", pre_msg_id=question["msg_id"],
+                            type=64, template_name="mall_order_confirm_new", is_aut=0, manual_reply=1)
+                tip = dict(source, msg_id="90071992547409933", pre_msg_id=card["msg_id"],
+                           type=31, template_name="service_todo_system_hint", is_aut=0, no_unreply_hint=1)
+                panel = dict(tip)
+                rows = [tip, card, question]
+                if variant == "unlinked":
+                    tip["pre_msg_id"] = question["msg_id"]
+                elif variant == "ordinary_card":
+                    card["manual_reply"] = 0
+                elif variant == "newer_question":
+                    rows.insert(0, dict(question, msg_id="90071992547409934"))
+                elif variant == "foreign":
+                    card["to"] = {"role": "mall_cs", "uid": "123"}
+                elif variant in ("stale_panel", "page_countdown_stale"):
+                    panel["content"] = "stale panel copy"
+                elif variant == "unknown_template":
+                    card["template_name"] = "other_order_card"
+                scenario["cfg"]["orderConfirmationReview"] = variant != "legacy_projection"
+                if variant == "production_projection":
+                    cfg = scenario["cfg"]
+                    scenario["projectedPoll"] = build_source_script(
+                        "poll", cfg["shopId"], cfg["operatorId"], cfg["ownerToken"], cfg["documentEpoch"],
+                        platform="pinduoduo", account_script="account")
+                scenario["panel"]["rows"] = [panel]
+                scenario["chatList"][0]["lastMessage"] = tip
+                if variant in ("page_countdown", "page_countdown_stale"):
+                    scenario["chatList"][0].update(lastMessage=card, unReplyTs="1795660000")
+                scenario["history"] = {"rows": rows}
+                events = [event for result in self._run(scenario) for event in result["out"]["events"]]
+                expected = ([(card["msg_id"], "order_confirmation_review")]
+                            if variant in ("valid", "page_countdown", "production_projection") else [])
+                self.assertEqual([(event["message_id"], event["official_pending"]) for event in events], expected)
         """真机实锤（2026-11-26 CDP 直发 IMSDK 返回 httperror + 页面 toast
         「机器人 [请为机器人配置问题答案]」）：买家文本之后压着 no_unreply_
         hint 机器人提示卡（conv_silent）的会话，平台侧发送通道已关闭——
@@ -1070,10 +1791,32 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         scenario["steps"] = [{"action": "start"}, {"action": "poll"},
             {"action": "poll", "advanceAfterMutationMs": 4000, "mutate": [{"attrs": {
                 "random": "buyer1-0-timeout", "newRandom": "buyer1-0-timeout", "text": "PRIVATE_BODY"}}]},
-            {"action": "poll"}, {"action": "poll"}]
+            {"action": "poll"}, {"action": "poll"}, {"action": "stop"}]
         results = self._run(scenario)
-        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 0, 1, 0])
+        self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 0, 1, 0, 0])
+        cut = results[0]["out"]["registration_cut"]
+        self.assertEqual(results[2]["out"]["last_sequence"], cut)
+        self.assertEqual(results[3]["out"]["events"][0]["seq"], cut + 1)
+        self.assertEqual(results[-1]["out"]["last_sequence"], cut + 1)
+        self.assertEqual(results[-1]["out"]["stop_inspection"], "owned-pdd-idle-stop-v1")
         self.assertEqual(len(results[-1]["requests"]), 2)
+
+    def test_unexported_tail_does_not_advance_handoff_sequence(self):
+        scenario = self._base_scenario()
+        scenario["dom"] = [{"random": f"buyer{i}-0-timeout", "text": "image"} for i in range(18)]
+        scenario["chatList"] = [{"userInfo": {"uid": f"buyer{i}"}, "lastMessage": {
+            "type": 1, "from": {"uid": f"buyer{i}"}, "msg_id": str(10000 + i)}} for i in range(18)]
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"}]
+        first, head, tail = [item["out"] for item in self._run(scenario)]
+        cut = first["registration_cut"]
+        self.assertEqual((head["last_sequence"], head["pending_count"]), (cut + 16, 2))
+        self.assertEqual((tail["last_sequence"], tail["pending_count"]), (cut + 18, 0))
+        self.assertEqual([event["seq"] for event in head["events"] + tail["events"]],
+                         list(range(cut + 1, cut + 19)))
+
+        scenario["steps"][1]["legacySequence"] = True
+        head = self._run(scenario)[1]["out"]
+        self.assertEqual((head["last_sequence"], head["pending_count"]), (cut + 18, 2))
 
     def test_failed_history_read_retries_after_backoff_without_consuming_candidate(self):
         scenario = self._pending_history_scenario()
@@ -1103,6 +1846,204 @@ class PinduoduoIngressContractTest(unittest.TestCase):
         results = self._run(scenario)
         self.assertEqual([len(r["out"]["events"]) for r in results], [0, 0, 1, 0])
         self.assertEqual(len(results[-1]["requests"]), 1)
+
+    def _intervention_pair(self):
+        question = self._history_incoming(is_aut=0)
+        notice = dict(question, msg_id="90071992547409933", type=64,
+                      template_name="mall_no_reply_no_silence_v2", no_unreply_hint=1,
+                      pre_msg_id=question["msg_id"], content="识别到您未解决消费者的问题，平台已介入为消费者提供售后方案")
+        return question, notice
+
+    def test_merchant_faq_tip_targets_the_linked_buyer_question_only(self):
+        question, notice = self._intervention_pair()
+        notice.update(type=31, template_name="guide_merchant_tips",
+                      content="您好像还没有配置消费者问到的常见问题回答，为了提升您的接待效率、减少顾客流失，建议您尽快完善此配置 立即配置",
+                      info={"version": 1, "mall_item_content": [{"type": "text"}, {"type": "menu_item"}]})
+        for case in ("valid", "wrong_link", "history_changed", "unknown_structure",
+                     "foreign_buyer", "no_countdown", "later_seller"):
+            with self.subTest(case=case):
+                scenario = self._pending_history_scenario()
+                original = dict(question)
+                tip = dict(notice)
+                if case == "wrong_link":
+                    tip["pre_msg_id"] = "71"
+                if case == "foreign_buyer":
+                    original["from"] = {"role": "user", "uid": "other"}
+                if case == "unknown_structure":
+                    tip["info"] = {"version": 2, "mall_item_content": []}
+                scenario["chatList"][0].update(lastMessage=tip, messageList=[original, tip],
+                                               unReplyTs="0" if case == "no_countdown" else "1000")
+                history = [dict(tip), original]
+                if case == "history_changed":
+                    history[0]["content"] = "different merchant instruction"
+                if case == "later_seller":
+                    history.insert(0, dict(self._history_outgoing(), msg_id="90071992547409935"))
+                scenario["history"] = {"rows": history}
+                events = [event for poll in self._run(scenario) for event in poll["out"]["events"]]
+                self.assertEqual([(e["message_id"], e["official_pending"]) for e in events],
+                                 [(question["msg_id"], "1")] if case == "valid" else [])
+
+    def test_customer_reminder_confirms_non_automatic_source_in_official_history(self):
+        question, tip = self._intervention_pair()
+        tip.update(type=31, template_name="remind_customer_service_mall", content="消费者催促您，请尽快回复！\n",
+                   info={"version": 1, "mall_item_content": [{"type": "text"}]})
+        for case in ("valid", "invalid_link", "local_auto", "official_source_auto", "official_tip_unknown",
+                     "wrong_content", "later_merchant", "countdown_cleared"):
+            with self.subTest(case=case):
+                scenario = self._pending_history_scenario()
+                local_question, local_tip = dict(question), dict(tip)
+                local_question.pop("is_aut")
+                local_tip.pop("is_aut")
+                official_question, official_tip = dict(question), dict(tip)
+                if case == "invalid_link":
+                    local_tip["pre_msg_id"] = "11"
+                if case == "local_auto":
+                    local_question["is_aut"] = 1
+                if case == "official_source_auto":
+                    official_question["is_aut"] = 1
+                if case == "official_tip_unknown":
+                    official_tip.pop("is_aut")
+                if case == "wrong_content":
+                    official_tip["content"] = "请商家处理其他事项"
+                history = [official_tip, official_question]
+                if case == "later_merchant":
+                    history.insert(0, dict(self._history_outgoing(), msg_id="90071992547409935"))
+                scenario["chatList"][0].update(lastMessage=local_tip, messageList=[local_question, local_tip],
+                                               unReplyTs="0" if case == "countdown_cleared" else "1000")
+                scenario["history"] = {"rows": history}
+                events = [e for step in self._run(scenario) for e in step["out"]["events"]]
+                self.assertEqual([(e["message_id"], e["official_pending"]) for e in events],
+                                 [(question["msg_id"], "1")] if case == "valid" else [])
+
+    def test_intervention_notice_targets_only_the_counted_unanswered_question(self):
+        question, notice = self._intervention_pair()
+        for case in ("valid", "unmounted", "no_list", "no_countdown", "wrong_link", "history_changed", "history_newer",
+                     "silent", "different_shop", "history_missing_card", "history_answer", "foreign_question"):
+            with self.subTest(case=case):
+                scenario = self._pending_history_scenario()
+                tip = dict(notice)
+                original = dict(question)
+                if case == "wrong_link":
+                    tip["pre_msg_id"] = "12"
+                if case == "different_shop":
+                    tip["to"] = {"role": "mall_cs", "uid": "other"}
+                if case == "silent":
+                    tip["conv_silent"] = True
+                if case == "foreign_question":
+                    original["from"] = {"role": "user", "uid": "other"}
+                if case == "unmounted":
+                    scenario["dom"] = [[]]
+                elif case == "no_list":
+                    scenario["dom"] = []
+                rows = [original, tip]
+                scenario["chatList"][0].update(lastMessage=tip, messageList=rows,
+                                               unReplyTs="0" if case == "no_countdown" else "1000")
+                history = [dict(tip), dict(original)]
+                if case == "history_changed":
+                    history[0]["content"] = "different notice"
+                if case == "history_newer":
+                    history.insert(0, dict(notice, msg_id="90071992547409934", type=41, template_name="user_source"))
+                if case == "history_missing_card":
+                    history.pop(0)
+                if case == "history_answer":
+                    history.insert(1, self._history_outgoing())
+                scenario["history"] = {"rows": history}
+                results = self._run(scenario)
+                events = [e for result in results for e in result["out"]["events"]]
+                self.assertEqual([(e["message_id"], e["official_pending"]) for e in events],
+                                 [(question["msg_id"], "1")] if case in ("valid", "unmounted") else [])
+
+    def test_repeat_answer_requires_the_same_shop_question_prior_reply_and_fresh_notice(self):
+        question, notice = self._intervention_pair()
+        notice.update(type=31, template_name="mall_robot_same_answer",
+                      content="机器人反复出现相同的答案内容，请人工检查并跟进")
+        prior = dict(self._history_outgoing(), msg_id="101", type=0,
+                     template_name="mall_robot_text_msg", content="先前机器人答复", is_aut=0, manual_reply=1)
+        for case in ('ok', 'no_countdown', 'silent', 'local_prior_changed', 'prior_is_human', 'newer_answer'):
+            with self.subTest(case=case):
+                scenario = self._pending_history_scenario()
+                local_tip, local_question, local_prior = dict(notice), dict(question), dict(prior)
+                for row in (local_tip, local_question):
+                    row.pop('is_aut', None)
+                if case == 'silent':
+                    local_tip['conv_silent'] = True
+                if case == 'prior_is_human':
+                    local_prior.pop('template_name')
+                if case == 'local_prior_changed':
+                    local_prior['content'] = '不同历史'
+                history = [notice, question, prior]
+                if case == 'newer_answer':
+                    history = [dict(prior, msg_id="90071992547409935"), *history]
+                scenario['chatList'][0].update(lastMessage=local_tip, messageList=[local_prior, local_question, local_tip],
+                    unReplyTs='0' if case == 'no_countdown' else '1000')
+                scenario['history'] = {'rows': history}
+                events = [e for result in self._run(scenario) for e in result['out']['events']]
+                self.assertEqual([(e['message_id'], e['official_pending']) for e in events],
+                                 [(question['msg_id'], '1')] if case == 'ok' else [])
+
+    def test_slow_intervention_history_is_bounded_and_rechecks_the_live_signal(self):
+        for case in ("observed_delay", "expired", "signal_cleared", "other_operator"):
+            with self.subTest(case=case):
+                scenario = self._pending_history_scenario()
+                question, notice = self._intervention_pair()
+                record = scenario["chatList"][0]
+                record.update(lastMessage=notice, messageList=[question, notice], unReplyTs="500")
+                scenario["virtualTimers"] = True
+                scenario["history"] = {"rows": [notice, question], "hold": True}
+                final = {"action": "poll", "advanceMs": 21000 if case == "expired" else 13568,
+                         "resolveHistory": True}
+                if case == "signal_cleared":
+                    final["chatList"] = [dict(record, unReplyTs="")]
+                if case == "other_operator":
+                    final["account"] = {"identity": {"shop_id": "348438542", "operator_id": "other"}}
+                scenario["steps"] = [{"action": "start"}, {"action": "poll"}, final]
+                results = self._run(scenario)
+                self.assertEqual([(e["message_id"], e["official_pending"]) for r in results for e in r["out"]["events"]],
+                                 [(question["msg_id"], "1")] if case == "observed_delay" else [])
+                if case == "expired":
+                    self.assertTrue(results[-1]["requests"][0]["aborted"])
+
+    def test_intervention_reads_leave_slots_for_normal_questions(self):
+        scenario = self._pending_history_scenario()
+        scenario.update(dom=[[]], chatList=[], virtualTimers=True, history={"hold": True})
+        question, notice = self._intervention_pair()
+        for buyer in ("buyer1", "buyer2", "buyer3"):
+            sender = {"role": "user", "uid": buyer}
+            original = dict(question, **{"from": sender})
+            tip = dict(notice, **{"from": sender})
+            rows = [original, tip] if buyer != "buyer3" else [original]
+            scenario["chatList"].append({"userInfo": {"uid": buyer}, "unReplyTs": "500",
+                                         "messageList": rows, "lastMessage": rows[-1]})
+        scenario["steps"] = [{"action": "start"}, {"action": "poll"}, {"action": "poll"}]
+        results = self._run(scenario)
+        readers = [req["body"]["data"]["list"]["with"]["id"] for req in results[-1]["requests"]]
+        self.assertIn("buyer3", readers)
+        self.assertEqual(len(set(readers) & {"buyer1", "buyer2"}), 1)
+
+    def test_intervention_history_returns_the_existing_product_without_a_second_read(self):
+        for case in ("known_product", "foreign_product", "unordered_history"):
+            with self.subTest(case=case):
+                scenario = self._pending_history_scenario()
+                question, notice = self._intervention_pair()
+                record = scenario["chatList"][0]
+                record.update(lastMessage=notice, messageList=[question, notice], unReplyTs="500")
+                older = [dict(question, msg_id=str(n)) for n in range(35, 23, -1)]
+                product = dict(question, msg_id="23", type=41, template_name="user_source",
+                               info={"goods_info": {"goods_id": "1234567"}})
+                if case == "foreign_product":
+                    product["from"] = {"role": "user", "uid": "another-buyer"}
+                if case == "unordered_history":
+                    product["msg_id"] = notice["msg_id"]
+                scenario.update(history={"rows": [notice, question, *older, product]}, captureGoods=True)
+                results = self._run(scenario)
+                reads = results[-1]["requests"]
+                self.assertEqual([r["body"]["data"]["list"]["size"] for r in reads], [100])
+                events = [e for r in results for e in r["out"]["events"]]
+                self.assertEqual(len(events), 0 if case == "unordered_history" else 1)
+                if events:
+                    goods = results[-1]["goodsContext"]
+                    self.assertEqual(goods["gid"], "1234567" if case == "known_product" else "")
+                    self.assertEqual((goods["shop"], goods["operator"]), (scenario["cfg"]["shopId"], scenario["cfg"]["operatorId"]))
 
     def test_source_hint_as_native_last_message_uses_scoped_loaded_business_tail(self):
         question = self._history_incoming()

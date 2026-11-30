@@ -282,6 +282,7 @@ class ReceptionStoreFactoryTests(unittest.TestCase):
         source_module = ModuleType("ui.reception_store_source")
         source_module.OwnedNativeStoreSource = Mock(return_value=source)
         source_module.PRODUCTION_REQUEST_TIMEOUT = 45.0
+        source_module.PRODUCTION_INGRESS_LEASE_MS = 120000
         host = object()
         with patch.dict(sys.modules, {"ui.reception_store_source": source_module}), \
                 patch("core.reception_store_dispatch.StoreDispatchScheduler", return_value=scheduler), \
@@ -295,9 +296,10 @@ class ReceptionStoreFactoryTests(unittest.TestCase):
                 return source, controller, focus
             bundle = create_store_reception_bundle(host)
             source_module.OwnedNativeStoreSource.assert_called_once_with(host, autostart=False,
-                platforms=("douyin", "pinduoduo"), timeout=45.0)
+                platforms=("douyin", "pinduoduo"), timeout=45.0, lease_ms=120000)
             source.bind_controller.assert_called_once_with(controller)
-            controller_type.assert_called_once_with(host, scheduler=scheduler, scope_provider=source.current_scope)
+            controller_type.assert_called_once_with(host, scheduler=scheduler, scope_provider=source.current_scope,
+                                                    recover_douyin_attempts=True)
             self.assertIs(bundle.controller, controller)
             self.assertIs(bundle.source, source)
             self.assertIs(bundle.focus, focus)

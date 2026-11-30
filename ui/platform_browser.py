@@ -391,6 +391,28 @@ class PlatformBrowser(QWidget):
         except Exception:
             return False
 
+    def advance_loading_workbench(self):
+        """Finish a startup handoff while the merchant home is still loading."""
+        if self._disposed or not self._page_loading or self.session.get("platform") != "douyin":
+            return False
+        page = self.view.page()
+        if page is not self._page or page.profile() is not self.profile:
+            return False
+        current = self.view.url().toString()
+        if (reception_page_kind(self.session, current) != "merchant"
+                or reception_page_kind(self.session, page.requestedUrl().toString()) != "merchant"):
+            return False
+        # Share the ordinary post-login budget. A handoff already claimed by
+        # loadFinished must not start another navigation.
+        operation = self._handoff.observe(current, page)
+        if operation is None or operation.target_url != self.session.get("entry_url"):
+            return False
+        target = self._handoff.claim(operation, self.view.url().toString())
+        if not target:
+            return False
+        self.view.load(QUrl(target))
+        return True
+
     def _wave_trace(self, event, detail=""):
         """波源捕捉：全店同秒的页面事件波（SCOPE_CHANGED/停接）日志无痕，
         这里把页面级原始信号（导航去向、加载、渲染进程退出）落盘，等下一波

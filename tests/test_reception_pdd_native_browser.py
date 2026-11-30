@@ -14,5 +14,5 @@ class NativeBrowserInputTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         data = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertTrue(data['real_chromium'])
-        self.assertEqual(len(data['scenarios']), 9)
+        self.assertEqual(len(data['scenarios']), 12)
 

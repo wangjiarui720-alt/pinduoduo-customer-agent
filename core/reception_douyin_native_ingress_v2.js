@@ -49,15 +49,22 @@
         }catch(e){if(e===HALT)throw e;return false;}};
     const refs=()=>{const global=val(window,"__monaGlobalStore"),data=val(global,"data"),context=val(data,"initContextData"),
         root=path(context,["Store","instance"]),info=mval(root,"conversationsInfo"),
-        conversations=nativeMap(mval(info,"conversationMap")),groups=nativeMap(mval(info,"messagesByConversationId")),
+        conversations=nativeMap(mval(info,"conversationMap")),fields=admin(info),
+        groupEntry=fields&&get(fields,"messagesByConversationId"),groupValue=own(val(groupEntry,"value_"),"storedValue"),
+        groups=nativeMap(groupValue.kind==="data"?groupValue.value:undefined),
+        groupsUninitialized=groupValue.kind==="data"&&groupValue.value===undefined&&
+            own(info,"messagesByConversationId").kind==="accessor",
         im=val(context,"im"),stream=val(im,"_message$");
-        return {global,data,context,root,info,conversations,groups,im,stream,
+        return {global,data,context,root,info,conversations,groups,groupEntry,groupsUninitialized,im,stream,
             subscribe:named(stream,"subscribe"),primitive:named(stream,"_subscribe"),createUser:named(im,"createUser")};};
+    // A declared but uninitialized group field is locally empty only while
+    // the finished, verified conversation map contains no conversations.
+    const locallyEmpty=r=>r.groupsUninitialized&&object(r.conversations)&&size(r.conversations)===0;
     const ready=r=>mval(r.info,"isInitPulling")===false&&mval(r.info,"isPullingConversations")===false&&
-        object(r.conversations)&&object(r.groups);
+        object(r.conversations)&&(object(r.groups)||locallyEmpty(r));
     const cacheState=r=>{const initial=mval(r.info,"isInitPulling"),pulling=mval(r.info,"isPullingConversations");
         return {verified:typeof initial==="boolean"&&typeof pulling==="boolean",busy:initial===true||pulling===true};};
-    const same=(a,b)=>["global","data","context","root","info","conversations","groups","im","stream"].every(k=>a[k]===b[k])&&
+    const same=(a,b)=>["global","data","context","root","info","conversations","im","stream"].every(k=>a[k]===b[k])&&
         ["subscribe","primitive","createUser"].every(k=>a[k].kind==="data"&&a[k].value===b[k].value&&a[k].owner===b[k].owner);
     // Conservative token projection: bridge-shaped text in a string/comment
     // cannot establish a source. Unsupported template/regexp syntax is unknown.
@@ -83,15 +90,20 @@
         account_verified:false,source_verified:false,document_matches:false,active:false,subscription_installed:false,handle_verified:false,
         unsubscribe_called:false,cleanup_verified:false,start_acknowledged:false,loaded_id_exclusion_verified:false,loaded_id_count:0,
         registration_cut:null,last_sequence:0,pending_count:0,events:[],diagnostics:[],cleanup_reason:"none",
-        ...(action==="stop"?{stop_inspection:null}:{}),...(action==="start"?{start_inspection:null}:{})});
+        ...(action==="stop"?{stop_inspection:null,exported_count:null}:{}),
+        ...(action==="start"?{start_inspection:null,poll_replay:null}:{}),...(action==="poll"?{poll_id:null}:{})});
     const fail=code=>{const r=result();r.diagnostics=[code];return r;};
     if(!["preflight","start","poll","stop"].includes(action))return fail("INGRESS_ACTION_INVALID");
     if(!cfg||!id(cfg.shopId)||!id(cfg.operatorId)||typeof cfg.ownerToken!=="string"||!/^[0-9a-f]{32}$/.test(cfg.ownerToken)||
         typeof cfg.documentEpoch!=="string"||!/^\d+(?:\.\d+)?$/.test(cfg.documentEpoch)||cfg.documentEpoch.length>32||
         !Number.isInteger(cfg.durationMs)||cfg.durationMs<1000||cfg.durationMs>300000)return fail("INGRESS_CONFIG_INVALID");
+    if(cfg.pollId!==undefined&&!(action==="start"&&cfg.pollId===0||
+        action==="poll"&&Number.isInteger(cfg.pollId)&&cfg.pollId>0&&cfg.pollId<=2147483647))
+        return fail("INGRESS_CONFIG_INVALID");
     const warn=(s,c)=>{if(!s.diagnostics.includes(c)&&s.diagnostics.length<32)s.diagnostics.push(c);};
     const close=(s,status,reason,code)=>{s.retiring=true;s.active=false;s.status=status;
         s.discarded=Math.min(32,s.discarded+s.pending.length+s.events.length);s.pending=[];s.events=[];
+        s.poll_result=null;
         if(s.cleanup_reason==="none")s.cleanup_reason=reason;if(code)warn(s,code);
         if(s.timer!==null){try{clearTimeout(s.timer);}catch(_){}s.timer=null;}
         if(s.installing){s.retiring=false;return;}
@@ -101,35 +113,61 @@
         else if(!s.subscription_attempted)s.cleanup_verified=true;
         s.retiring=false;
     };
-    const exportState=s=>{const r=result();for(const k of ["status","account_verified","source_verified","document_matches","active",
+    const exportState=(s,expiredScopeVerified=false)=>{const r=result();for(const k of ["status","account_verified","source_verified","document_matches","active",
         "subscription_installed","handle_verified","unsubscribe_called","cleanup_verified","start_acknowledged","loaded_id_exclusion_verified",
         "loaded_id_count","registration_cut","last_sequence","cleanup_reason"])r[k]=s[k];
         r.pending_count=action==="stop"?s.discarded:s.pending.length;
-        if(action==="start"){const p=Object.getOwnPropertyDescriptor(s,"start_inspection");if(p&&p.value==="owned-start-inspection-v2"&&p.writable===false&&p.configurable===false&&p.enumerable===false)r.start_inspection=p.value;}
+        if(action==="start"){const p=Object.getOwnPropertyDescriptor(s,"start_inspection");if(p&&p.value==="owned-start-inspection-v2"&&p.writable===false&&p.configurable===false&&p.enumerable===false)r.start_inspection=p.value;
+            if(Number.isInteger(s.poll_id))r.poll_replay="owned-poll-replay-v1";}
         if(action==="stop"){
+            r.exported_count=Number.isInteger(s.exported_count)?s.exported_count:null;
             const proof=Object.getOwnPropertyDescriptor(s,"stop_inspection");
             if(proof&&proof.value==="owned-stop-inspection-v2"&&proof.writable===false&&
                 proof.configurable===false&&proof.enumerable===false)
-                r.stop_inspection=proof.value;
+                r.stop_inspection=expiredScopeVerified?"owned-expired-stop-inspection-v3":proof.value;
         }
         r.diagnostics=s.diagnostics.slice();return r;};
-    const live=s=>{const now=clock();if(now===null){close(s,"ERROR","invalid_state","INGRESS_CLOCK_UNVERIFIED");return false;}
-        if(now>=s.expires_at){close(s,"EXPIRED","expired");return false;}
+    const inspectContext=s=>{
         s.document_matches=epoch()===s.documentEpoch;
-        if(!s.document_matches){close(s,"BLOCKED","document_changed","INGRESS_DOCUMENT_CHANGED");return false;}
-        s.account_verified=account();if(!s.account_verified){close(s,"BLOCKED","account_changed","INGRESS_ACCOUNT_CHANGED");return false;}
-        const current=refs(),cache=cacheState(current);s.cache_busy=cache.busy;
+        if(!s.document_matches){close(s,"BLOCKED","document_changed","INGRESS_DOCUMENT_CHANGED");return null;}
+        s.account_verified=account();if(!s.account_verified){close(s,"BLOCKED","account_changed","INGRESS_ACCOUNT_CHANGED");return null;}
+        const current=refs(),cache=cacheState(current),cold=s.refs.groupsUninitialized;
+        const groupsMatch=cold?current.groupEntry===s.refs.groupEntry&&
+            (current.groupsUninitialized&&!s.hydratingGroups||
+             object(current.groups)&&(!s.hydratingGroups||current.groups===s.hydratingGroups)):current.groups===s.refs.groups;
+        s.cache_busy=cache.busy||cold;
         // A normal second cache pull is not a new Subject/account/document.
         // Unknown flag types or replaced owned references still retire it.
-        s.source_verified=route()&&same(current,s.refs)&&cache.verified&&
+        s.source_verified=route()&&same(current,s.refs)&&groupsMatch&&cache.verified&&
             val(current.stream,"closed")===false&&val(current.stream,"isStopped")===false;
-        if(!s.source_verified){close(s,"BLOCKED","source_changed","INGRESS_SOURCE_CHANGED");return false;}
+        if(!s.source_verified){close(s,"BLOCKED","source_changed","INGRESS_SOURCE_CHANGED");return null;}
+        return {current,cache,cold};
+    };
+    const live=s=>{const now=clock();if(now===null){close(s,"ERROR","invalid_state","INGRESS_CLOCK_UNVERIFIED");return false;}
+        if(now>=s.expires_at){close(s,"EXPIRED","expired");return false;}
+        const observed=inspectContext(s);if(!observed)return false;
+        const {current,cache,cold}=observed;
+        if(cold&&current.groups){
+            s.hydratingGroups=current.groups;
+            if(!cache.busy){
+                // The first loaded batch can contain history. Exclude those IDs
+                // before accepting SDK events; official pending scans can still
+                // act on independently verified outstanding conversations.
+                const loaded=baseline(current);
+                for(const mid of loaded){if(!s.known.has(mid)&&s.known.size>=L.known)throw HALT;s.known.add(mid);}
+                s.loaded_id_count=loaded.size;s.refs=current;s.hydratingGroups=null;s.cache_busy=false;
+            }
+        }
         return true;};
     const armTimer=s=>{if(s.timer!==null)clearTimeout(s.timer);s.timer=setTimeout(()=>{
         if(!s.active)return;const now=clock();if(now===null||now>=s.expires_at)close(s,now===null?"ERROR":"EXPIRED",now===null?"invalid_state":"expired",now===null?"INGRESS_CLOCK_UNVERIFIED":null);
         else try{armTimer(s);}catch(_){close(s,"ERROR","invalid_state","INGRESS_TIMER_FAILED");}
     },Math.max(1,s.expires_at-clock()));};
-    const baseline=r=>{const ids=new Set(),gn=size(r.groups);if(gn>L.groups)throw HALT;const gi=ENTRIES.call(r.groups);let total=0;
+    const renewLease=s=>{const at=clock();if(at===null||at>=s.expires_at){
+        close(s,at===null?"ERROR":"EXPIRED",at===null?"invalid_state":"expired",at===null?"INGRESS_CLOCK_UNVERIFIED":null);return false;}
+        s.expires_at=at+cfg.durationMs;armTimer(s);return true;};
+    const baseline=r=>{const ids=new Set();if(locallyEmpty(r))return ids;
+        const gn=size(r.groups);if(gn>L.groups)throw HALT;const gi=ENTRIES.call(r.groups);let total=0;
         for(let g=0;g<gn;g++){const item=next(gi);if(item.done)throw BAD;const key=item.value[0],group=unwrap(item.value[1]);
             if(!id(key))throw BAD;const map=nativeMap(mval(group,"map"));if(!map)throw BAD;const count=size(map);
             if(total+count>L.messages)throw HALT;total+=count;const mi=ENTRIES.call(map);
@@ -191,33 +229,65 @@
                 return fail("INGRESS_CONFIG_INVALID");
             // Inspect the current account, route, source and lease before unsubscribe.
             if(state.active)live(state);
-            close(state,"STOPPED","explicit_stop");return exportState(state);
+            // Inactive state carries old verification flags. Recheck context
+            // before allowing an expired lease to prove a lossless handoff.
+            const expiredScopeVerified=cfg.inspectExpiredStop===true&&state.cleanup_reason==="expired"&&inspectContext(state)!==null;
+            close(state,"STOPPED","explicit_stop");return exportState(state,expiredScopeVerified);
         }
         if(action==="poll"){
             if(!state||state.token!==cfg.ownerToken)return fail("INGRESS_NOT_STARTED");
             if(state.documentEpoch!==cfg.documentEpoch||state.shopId!==cfg.shopId||state.operatorId!==cfg.operatorId)return fail("INGRESS_CONFIG_INVALID");
             if(!state.active)return exportState(state);if(!live(state))return exportState(state);
+            const numbered=Number.isInteger(state.poll_id);
+            if(numbered!==(cfg.pollId!==undefined))return fail("INGRESS_CONFIG_INVALID");
+            // Only the next number acknowledges the stored result. Reusing
+            // the current number never removes a second batch.
+            if(numbered){
+                if(cfg.pollId===state.poll_id){
+                    const prior=state.poll_result;
+                    if(!prior||(state.cache_busy&&prior.events.length))return fail("INGRESS_CACHE_NOT_READY");
+                    // live() has rechecked this same account/document/source.
+                    // A lost Qt callback may replay close to the lease limit:
+                    // retain its exact batch, but renew the existing listener
+                    // as for a successful poll. Never consume another batch.
+                    if(!renewLease(state))return exportState(state);
+                    return prior;
+                }
+                if(cfg.pollId!==state.poll_id+1)return fail("INGRESS_CONFIG_INVALID");
+            }
             const remaining=[],at=clock();let waiting=false;for(let i=0;i<state.pending.length;i++){const p=state.pending[i];
                 // Preserve callback order across polls. A later hydrated model
                 // cannot overtake an earlier pending callback and subsequently
                 // make its eventual official ID look like a sequence replay.
-                if(at-p.at>=L.pendingMs){warn(state,"INGRESS_JOIN_EXPIRED");continue;}
-                if(state.cache_busy||waiting){remaining.push(p);continue;}const event=join(state,p);
+                // A delayed poll may find the original model already hydrated.
+                // Verify it before timing out an unresolved association; never
+                // extend a busy cache or let a later callback overtake it.
+                const event=!state.cache_busy&&!waiting?join(state,p):null;
                 if(event){if(state.events.length>=L.queue){close(state,"ERROR","capacity","INGRESS_CAPACITY_EXCEEDED");return exportState(state);}state.events.push(event);}
+                else if(at-p.at>=L.pendingMs){warn(state,"INGRESS_JOIN_EXPIRED");}
                 else {remaining.push(p);waiting=true;}}
             state.pending=remaining;if(!live(state))return exportState(state);
             // Renew this exact lease, never the subscription or registration cut.
-            const renewedAt=clock();if(renewedAt===null||renewedAt>=state.expires_at){
-                close(state,renewedAt===null?"ERROR":"EXPIRED",renewedAt===null?"invalid_state":"expired",renewedAt===null?"INGRESS_CLOCK_UNVERIFIED":null);return exportState(state);}
-            state.expires_at=renewedAt+cfg.durationMs;armTimer(state);const r=exportState(state);
+            if(!renewLease(state))return exportState(state);const r=exportState(state);
             // Busy never dispatches already queued or newly correlated IDs.
             // The next ready poll rechecks the unchanged owned source first.
-            r.events=state.cache_busy?[]:state.events.splice(0,L.events);return r;
+            r.events=state.cache_busy?[]:state.events.splice(0,L.events);
+            if(Number.isInteger(state.exported_count))state.exported_count+=r.events.length;
+            if(numbered){r.poll_id=cfg.pollId;state.poll_id=cfg.pollId;state.poll_result=r;}
+            return r;
         }
         if(!route())return fail("INGRESS_ROUTE_UNVERIFIED");
         if(epoch()!==cfg.documentEpoch)return fail("INGRESS_DOCUMENT_UNVERIFIED");
         if(!account())return fail("INGRESS_ACCOUNT_UNVERIFIED");
-        const held=refs();if(!ready(held))return fail("INGRESS_CACHE_NOT_READY");
+        const held=refs();if(!ready(held)){
+            const r=fail("INGRESS_CACHE_NOT_READY");
+            // Verified account/document and an empty slot before installation.
+            if(action==="start"&&state===null&&cacheState(held).verified&&own(window,SLOT).kind==="missing"){
+                r.account_verified=true;r.document_matches=true;
+                r.start_inspection="owned-start-cache-not-installed-v1";
+            }
+            return r;
+        }
         if(!sourceProof(held))return fail("INGRESS_SOURCE_UNVERIFIED");
         if(action==="preflight"){const r=result();r.status="READY";r.account_verified=true;r.source_verified=true;r.document_matches=true;return r;}
         if(state){
@@ -233,8 +303,9 @@
         const loaded=baseline(held),at=clock();if(at===null)return fail("INGRESS_CLOCK_UNVERIFIED");
         state={brand:BRAND,token:cfg.ownerToken,shopId:cfg.shopId,operatorId:cfg.operatorId,documentEpoch:cfg.documentEpoch,refs:held,
             status:"STARTED",active:true,installing:true,subscription_attempted:false,subscription_installed:false,handle_verified:false,handle:null,unsubscribe:null,
-            unsubscribe_called:false,cleanup_verified:false,start_acknowledged:false,loaded_id_exclusion_verified:false,loaded_id_count:loaded.size,
-            registration_cut:null,last_sequence:0,pending:[],events:[],discarded:0,retiring:false,known:new Set(loaded),retiredTokens,diagnostics:[],startup_ambiguous:false,cleanup_reason:"none",timer:null,expires_at:at+cfg.durationMs,
+            unsubscribe_called:false,cleanup_verified:false,start_acknowledged:false,loaded_id_exclusion_verified:false,loaded_id_count:loaded.size,hydratingGroups:null,
+            registration_cut:null,last_sequence:0,exported_count:0,poll_id:cfg.pollId===0?0:null,poll_result:null,
+            pending:[],events:[],discarded:0,retiring:false,known:new Set(loaded),retiredTokens,diagnostics:[],startup_ambiguous:false,cleanup_reason:"none",timer:null,expires_at:at+cfg.durationMs,
             diagnostic_counters:{invalid_server:0,invalid_conversation:0,shop_mismatch:0,role_mismatch:0,type_mismatch:0,invalid_content:0,known:0,accepted:0},
             account_verified:true,source_verified:true,document_matches:true};
         Object.defineProperty(state,"start_inspection",{value:"owned-start-inspection-v2",writable:false,configurable:false,enumerable:false});
@@ -248,7 +319,7 @@
                 close(state,"ERROR","invalid_state","INGRESS_MESSAGE_CONFLICT");else count(state,"known");return;}
             if(state.known.has(p.id)){count(state,"known");return;}
             if(state.known.size>=L.known){close(state,"ERROR","capacity","INGRESS_CAPACITY_EXCEEDED");return;}
-            if(state.installing||!state.start_acknowledged){state.known.add(p.id);return;}
+            if(state.installing||!state.start_acknowledged||!state.refs.groups){state.known.add(p.id);return;}
             if(state.pending.length>=L.pending){close(state,"ERROR","capacity","INGRESS_CAPACITY_EXCEEDED");return;}
             state.known.add(p.id);state.pending.push(p);count(state,"accepted");
         }catch(e){close(state,"ERROR",e===HALT?"capacity":"invalid_state",e===HALT?"INGRESS_BUDGET_EXCEEDED":"INGRESS_READ_FAILED");}};
@@ -262,11 +333,11 @@
         state.installing=false;if(!state.active){close(state,state.status,state.cleanup_reason);return exportState(state);}
         if(state.startup_ambiguous){close(state,"BLOCKED","invalid_state","INGRESS_START_CALLBACK_UNVERIFIED");return exportState(state);}
         if(!live(state))return exportState(state);
-        if(!ready(held)){close(state,"BLOCKED","install_failed","INGRESS_CACHE_NOT_READY");return exportState(state);}
-        const after=baseline(held);for(const x of after){if(state.known.size>=L.known&&!state.known.has(x))throw HALT;state.known.add(x);}
+        if(!ready(state.refs)){close(state,"BLOCKED","install_failed","INGRESS_CACHE_NOT_READY");return exportState(state);}
+        const after=baseline(state.refs);for(const x of after){if(state.known.size>=L.known&&!state.known.has(x))throw HALT;state.known.add(x);}
         state.loaded_id_count=new Set([...loaded,...after]).size;
         if(!live(state))return exportState(state);
-        if(!ready(held)){close(state,"BLOCKED","install_failed","INGRESS_CACHE_NOT_READY");return exportState(state);}
+        if(!ready(state.refs)){close(state,"BLOCKED","install_failed","INGRESS_CACHE_NOT_READY");return exportState(state);}
         state.registration_cut=state.last_sequence;state.loaded_id_exclusion_verified=true;state.start_acknowledged=true;state.status="ACTIVE";
         armTimer(state);const r=exportState(state);r.status="STARTED";return r;
     }catch(e){if(state){close(state,"ERROR",e===HALT?"capacity":"invalid_state",e===HALT?"INGRESS_BUDGET_EXCEEDED":"INGRESS_READ_FAILED");return exportState(state);}

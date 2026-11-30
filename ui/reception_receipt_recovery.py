@@ -8,17 +8,42 @@ from __future__ import annotations
 import json
 import math
 import time
+from typing import NamedTuple
 
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 
+from core.reception_auto_reply import SendReservation
 from core.reception_dom import build_account_identity_script, normalize_account_identity
-from core.reception_receipts import PddReceiptContext, PddReceiptStore, ReceiptConflict, build_pdd_receipt_reconcile_script
+from core.reception_receipts import (
+    PDD_AGED_RECEIPT_SECONDS, PDD_MAX_HISTORY_READ_SECONDS,
+    PDD_ALTERNATE_ANSWER_PRESENT, PDD_NEWER_EXCHANGE_VERIFIED, PDD_OUTBOUND_PROOF_DETAILS, PddReceiptContext, PddReceiptStore,
+    ReceiptConflict, build_pdd_receipt_reconcile_script,
+)
+from ui.reception_native_input import hold_owned_page_active, run_owned_page_script
 
+
+_READ_WORK_SECONDS = 15
+_SUBMITTED_READ_BURST = 2
+_READ_RETRY_SECONDS = 10
+_AGED_HISTORY_RETRY_SECONDS = (_READ_RETRY_SECONDS, 30, 60, 120)
+_AGED_HISTORY_FAILURES = frozenset({
+    "RECEIPT_HISTORY_TIMEOUT", "RECEIPT_OUTBOUND_MISSING_OR_AMBIGUOUS", PDD_NEWER_EXCHANGE_VERIFIED,
+})
+_ORDER_FAILURE_WITH_BUYER_HOLD = "ORDER_UNVERIFIED_WITH_BUYER_HOLD"
+_EXTENDED_HISTORY_TIMEOUT = "EXTENDED_HISTORY_TIMEOUT"
+_DEFERRED_FOR_CURRENT_SEND = "RECEIPT_DEFERRED_FOR_CURRENT_SEND"
+
+# Browser rejection reasons contain no response bodies or routing data.
+_HISTORY_READ_REJECTIONS = frozenset({
+    "RECEIPT_HISTORY_ENVELOPE_INVALID", "RECEIPT_HISTORY_FETCH_FAILED", "RECEIPT_HISTORY_HTTP_ERROR",
+    "RECEIPT_HISTORY_ROWS_INVALID", "RECEIPT_HISTORY_SCOPE_CHANGED", "RECEIPT_HISTORY_TIMEOUT",
+})
 
 # Fixed diagnostic vocabulary only. Never expose arbitrary result reasons,
 # exception text, account identifiers, message text, or platform payloads.
 RECEIPT_DIAGNOSTIC_REASONS = frozenset({
     "RECEIPT_ACCOUNT_IDENTITY_UNVERIFIED", "RECEIPT_ACCOUNT_RESPONSE_INVALID",
+    "RECEIPT_BUYER_DELIVERY_HELD",
     "RECEIPT_CONTEXT_CHANGED", "RECEIPT_CURRENT_SCOPE_INVALID", "RECEIPT_GUARD_MISMATCH",
     "RECEIPT_HISTORY_ENVELOPE_INVALID", "RECEIPT_HISTORY_PENDING", "RECEIPT_HISTORY_READ_REJECTED",
     "RECEIPT_HISTORY_ROWS_INVALID", "RECEIPT_HISTORY_UNVERIFIED", "RECEIPT_LEDGER_CHANGED",
@@ -28,7 +53,27 @@ RECEIPT_DIAGNOSTIC_REASONS = frozenset({
     "RECEIPT_READ_CONTEXT_CHANGED_OR_EXPIRED", "RECEIPT_READ_EXPIRED_OR_CHANGED", "RECEIPT_READ_UNKNOWN",
     "RECEIPT_READ_UNVERIFIED", "RECEIPT_RESPONSE_SCOPE_INVALID", "RECEIPT_SOURCE_MISSING_OR_AMBIGUOUS",
     "RECEIPT_SOURCE_SCOPE_OR_BODY_MISMATCH",
-})
+}) | _HISTORY_READ_REJECTIONS | {_DEFERRED_FOR_CURRENT_SEND, PDD_ALTERNATE_ANSWER_PRESENT, PDD_NEWER_EXCHANGE_VERIFIED}
+RECEIPT_DIAGNOSTIC_DETAILS = frozenset({
+    "NONE", "CONTEXT_CHANGED", "DEADLINE_EXPIRED",
+    "TICKET_SCOPE_REJECTED", "TICKET_LEDGER_CHANGED", "TICKET_CAPACITY",
+    _ORDER_FAILURE_WITH_BUYER_HOLD, _EXTENDED_HISTORY_TIMEOUT,
+}) | PDD_OUTBOUND_PROOF_DETAILS
+
+
+class _AgedHistoryRetry(NamedTuple):
+    attempt: int = -1
+    retry_at: float = 0
+    extended_fetch: bool = False
+    consecutive_timeouts: int = 0
+
+
+_INITIAL_HISTORY_RETRY = _AgedHistoryRetry()
+
+
+def _receipt_identity_expression():
+    account = build_account_identity_script("pinduoduo")
+    return "({account:(" + account + "),document_epoch:String(performance.timeOrigin)})"
 
 
 class PddReceiptRecovery(QObject):
@@ -44,8 +89,10 @@ class PddReceiptRecovery(QObject):
         self._tick_in_progress = False
         self._work = None
         self._retry_at = {}
+        self._aged_history_retry = {}
         self._resume_permits = {}
         self._cursor = 0
+        self._submitted_streak = 0
         self.phase, self.reason = "IDLE", "NO_READ_STARTED"
         # Aggregate fixed-code telemetry only; never retain identities, text or
         # exception values. It is not consulted by the recovery state machine.
@@ -55,6 +102,7 @@ class PddReceiptRecovery(QObject):
         self._diagnostic_last_detail = "NONE"
         self._diagnostic_last_stage = "NONE"
         self._diagnostic_last_waiting = None
+        self._diagnostic_last_final_identity_inline = None
         self._diagnostic_last_elapsed_ms = None
         self._diagnostic_unresolved = None
         self.timer = QTimer(self)
@@ -75,6 +123,7 @@ class PddReceiptRecovery(QObject):
                 "last_reason": self._diagnostic_last_reason,
                 "last_detail": self._diagnostic_last_detail, "last_stage": self._diagnostic_last_stage,
                 "last_waiting": self._diagnostic_last_waiting,
+                "last_final_identity_inline": self._diagnostic_last_final_identity_inline,
                 "last_elapsed_ms": self._diagnostic_last_elapsed_ms,
                 "last_scan_batch_count": self._diagnostic_unresolved}
 
@@ -88,6 +137,11 @@ class PddReceiptRecovery(QObject):
         if sid != source.session_id or self._disposed:
             raise ValueError("receipt_capture_scope_invalid")
         baseline = expected["baseline"]
+        source_kind = getattr(source, "source_kind", "text")
+        source_image_url = getattr(source, "image_url", "")
+        if source_kind == "image" and (baseline.get("latest_inbound_kind") != source_kind
+                or baseline.get("latest_inbound_image_url") != source_image_url):
+            raise ValueError("receipt_capture_image_changed")
         ids = tuple(dict.fromkeys((*baseline.get("message_ids", ()), *baseline.get("model_message_ids", ()))))
         context = PddReceiptContext(message_key=reservation.job.message_key,
             reservation_id=reservation.reservation_id, platform="pinduoduo",
@@ -95,7 +149,8 @@ class PddReceiptRecovery(QObject):
             conversation_id=source.conversation_id, source_message_id=source.message_id,
             source_text=source.source_text, candidate_text=reservation.candidate_text,
             baseline_message_ids=ids, created_at=self.wall_clock(),
-            baseline_document_epoch=baseline.get("document_epoch", ""))
+            baseline_document_epoch=baseline.get("document_epoch", ""),
+            source_kind=source_kind, source_image_url=source_image_url)
         record = self.store.save_before_send(context)
         state["receipt_id"] = record.receipt_id
         capture = getattr(getattr(self.host, "fleet", None), "capture_receipt_resume_permit", None)
@@ -150,6 +205,12 @@ class PddReceiptRecovery(QObject):
         except Exception:
             return False
 
+    @staticmethod
+    def _release_page_activity(work):
+        release = work.pop("release_page_activity", None) if work is not None else None
+        if release is not None:
+            release()
+
     def _end(self, reason, *, confirmed=False, diagnostic_detail="NONE", expected_work=None):
         work = self._work
         if expected_work is not None and work is not expected_work:
@@ -159,20 +220,24 @@ class PddReceiptRecovery(QObject):
             # A clock supplied by a host or test may synchronously install a
             # successor; the old work cannot clear or relabel that successor.
             if self._work is not work:
+                self._release_page_activity(work)
                 return False
         self._work = None
         if work:
-            self._retry_at[work["record"].receipt_id] = ended_at + (0 if confirmed else 10)
+            self._schedule_next_read(work, reason, diagnostic_detail, ended_at, confirmed)
+            if not work.get("submitted_read") and reason != _DEFERRED_FOR_CURRENT_SEND:
+                self._submitted_streak = 0
         # Fixed-code telemetry derived only from the just-ended work. Never
         # let diagnostics change the recovery state or expose page contents.
         try:
             self._diagnostic_last_detail = (diagnostic_detail if type(diagnostic_detail) is str
-                and diagnostic_detail in {"NONE", "CONTEXT_CHANGED", "DEADLINE_EXPIRED",
-                                          "TICKET_SCOPE_REJECTED", "TICKET_LEDGER_CHANGED", "TICKET_CAPACITY"} else "UNREPORTED")
+                and diagnostic_detail in RECEIPT_DIAGNOSTIC_DETAILS else "UNREPORTED")
             stage = work.get("phase") if type(work) is dict else None
             self._diagnostic_last_stage = stage if stage in {"identity", "history", "final_identity"} else "UNREPORTED"
             waiting = work.get("waiting") if type(work) is dict else None
             self._diagnostic_last_waiting = waiting if type(waiting) is bool else None
+            self._diagnostic_last_final_identity_inline = (
+                work.get("final_identity_inline") if stage == "final_identity" else None)
             started = work.get("started") if type(work) is dict else None
             self._diagnostic_last_elapsed_ms = (int(min(600000, max(0, (ended_at - started) * 1000)))
                 if work and type(started) in (float, int) and type(ended_at) in (float, int)
@@ -181,13 +246,41 @@ class PddReceiptRecovery(QObject):
             self._diagnostic_last_detail = "UNREPORTED"
             self._diagnostic_last_stage = "UNREPORTED"
             self._diagnostic_last_waiting = None
+            self._diagnostic_last_final_identity_inline = None
             self._diagnostic_last_elapsed_ms = None
         self.phase, self.reason = ("CONFIRMED" if confirmed else "WAIT"), reason
         self._diagnostic_state = "CONFIRMED" if confirmed else "READ_UNVERIFIED"
         self._diagnostic_last_result = "CONFIRMED" if confirmed else "UNVERIFIED"
         self._diagnostic_last_reason = (reason if type(reason) is str and reason in RECEIPT_DIAGNOSTIC_REASONS
                                         else "UNREPORTED")
-        return True
+        self._release_page_activity(work)
+        return self._work is None
+
+    def _schedule_next_read(self, work, reason, detail, ended_at, confirmed):
+        receipt_id = work["record"].receipt_id
+        if confirmed:
+            self._retry_at.pop(receipt_id, None)
+            self._aged_history_retry.pop(receipt_id, None)
+            return
+        self._retry_at[receipt_id] = ended_at + _READ_RETRY_SECONDS
+        # Age and repeated read failure only affect historical work. The
+        # committed, currently submitted send path still uses the short retry.
+        if not work.get("aged_history") or reason == _DEFERRED_FOR_CURRENT_SEND:
+            return
+        prior = self._aged_history_retry.get(receipt_id, _INITIAL_HISTORY_RETRY)
+        timed_out = reason == "RECEIPT_HISTORY_TIMEOUT" or detail == "DEADLINE_EXPIRED"
+        history_phase = work["phase"] in {"history", "final_identity"}
+        back_off = (history_phase and (timed_out or reason in _AGED_HISTORY_FAILURES
+                                       or detail == _ORDER_FAILURE_WITH_BUYER_HOLD))
+        if back_off or (timed_out and work["record"].state == "SUBMITTED"):
+            attempt = min(prior.attempt + 1, len(_AGED_HISTORY_RETRY_SECONDS) - 1)
+            self._aged_history_retry[receipt_id] = _AgedHistoryRetry(
+                attempt, ended_at + _AGED_HISTORY_RETRY_SECONDS[attempt],
+                prior.extended_fetch or (timed_out and work["phase"] == "history"),
+                min(2, prior.consecutive_timeouts + 1) if timed_out else 0,
+            )
+        elif prior.consecutive_timeouts:
+            self._aged_history_retry[receipt_id] = prior._replace(consecutive_timeouts=0)
 
     def tick(self):
         self._assert_ui()
@@ -206,13 +299,21 @@ class PddReceiptRecovery(QObject):
                 if self._work is work:
                     self._end("RECEIPT_READ_CONTEXT_CHANGED_OR_EXPIRED", diagnostic_detail="CONTEXT_CHANGED", expected_work=work)
                 return
-            elapsed = self.clock() - work["started"]
+            now = self.clock()
             if self._work is not work:
                 return
-            if elapsed >= 15:
+            if now >= work["deadline"]:
                 self._end("RECEIPT_READ_CONTEXT_CHANGED_OR_EXPIRED", diagnostic_detail="DEADLINE_EXPIRED", expected_work=work)
+            # Waiting for the final callback is still a read. Once that
+            # callback begins reconciliation it clears waiting and owns the
+            # ledger update, even if a new submission is already queued.
+            elif (not work.get("submitted_read") and (work["phase"] != "final_identity" or work["waiting"] is True)
+                    and self._submitted_streak < _SUBMITTED_READ_BURST and self._start_submitted_read(work)):
+                return
             elif not work["waiting"] and work["phase"] == "history":
                 self._read_history(work)
+            return
+        if self._submitted_streak < _SUBMITTED_READ_BURST and self._start_submitted_read(None):
             return
         try:
             records = self.store.list_unresolved()
@@ -222,6 +323,10 @@ class PddReceiptRecovery(QObject):
             if self._disposed or self._work is not None:
                 return
             self._diagnostic_unresolved = len(records)
+            if self._aged_history_retry:
+                unresolved = {record.receipt_id for record in records}
+                self._aged_history_retry = {key: state for key, state in self._aged_history_retry.items()
+                                            if key in unresolved}
             self._diagnostic_state = "NO_UNRESOLVED" if not records else "NO_MATCHING_ACCOUNT"
             waiting_retry = False
             waiting_send = False
@@ -236,43 +341,27 @@ class PddReceiptRecovery(QObject):
                 if now < self._retry_at.get(record.receipt_id, 0):
                     waiting_retry = True
                     continue
-                matches = []
-                for session in sessions:
-                    sid = session["session_id"]
-                    # Diagnostics cannot alter admission if a test or extension
-                    # supplies an unexpected session shape.
-                    try:
-                        context = record.context
-                        same_account = (session.get("platform") == "pinduoduo" and session.get("identity_verified") is True
-                            and (session.get("shop_id"), session.get("user_id")) == (context.shop_id, context.operator_id))
-                    except Exception:
-                        same_account = False
-                    if sid in self.controller._sends:
-                        if same_account:
-                            waiting_send = True
-                        continue  # The original live confirmation owns this attempt.
-                    binding = self._bound(sid, record)
-                    if self._disposed or self._work is not None:
-                        return
-                    if binding:
-                        matches.append((sid, *binding))
-                    elif same_account:
-                        matched_not_ready = True
+                matched = self._match_pages(sessions, record, None)
+                if matched is None:
+                    return
+                matches, sending, not_ready = matched
+                waiting_send |= sending
+                matched_not_ready |= not_ready
                 if len(matches) != 1:
                     if len(matches) > 1:
                         ambiguous = True
                     continue
                 sid, browser, page = matches[0]
-                started = self.clock()
-                if self._disposed or self._work is not None:
-                    return
+                submitted = self._matches_submitted_send(sid, self.controller._sends.get(sid), record)
+                if submitted and self._submitted_streak >= _SUBMITTED_READ_BURST:
+                    continue  # Give an eligible historical record its turn.
+                if not submitted and now < self._aged_history_retry.get(record.receipt_id, _INITIAL_HISTORY_RETRY).retry_at:
+                    waiting_retry = True
+                    continue
                 self._cursor = (index + 1) % len(records)
-                work = {"sid": sid, "record": record, "browser": browser, "page": page,
-                        "started": started, "phase": "identity", "waiting": False}
-                self._work = work
-                self.phase, self.reason = "READING", "RECEIPT_ACCOUNT_CHECK"
-                self._diagnostic_state = "CHECKING_ACCOUNT"
-                self._read_identity(work)
+                self._start_read(sid, browser, page, record, submitted=submitted)
+                return
+            if self._submitted_streak >= _SUBMITTED_READ_BURST and self._start_submitted_read(None):
                 return
             if records and waiting_send:
                 self._diagnostic_state = "SOME_SEND_IN_PROGRESS"
@@ -289,16 +378,134 @@ class PddReceiptRecovery(QObject):
             self._diagnostic_state = "STORE_OR_SESSION_UNAVAILABLE"
             self._diagnostic_unresolved = None
 
+    def _match_pages(self, sessions, record, expected_work):
+        matches, waiting_send, not_ready = [], False, False
+        context = record.context
+        for session in sessions:
+            sid = session["session_id"]
+            same_account = (session.get("platform") == "pinduoduo" and session.get("identity_verified") is True
+                            and (session.get("shop_id"), session.get("user_id")) == (context.shop_id, context.operator_id))
+            active_sends = self.controller._sends
+            if sid in active_sends and not self._matches_submitted_send(sid, active_sends[sid], record):
+                waiting_send |= same_account
+                continue
+            binding = self._bound(sid, record)
+            if self._disposed or self._work is not expected_work:
+                return None
+            if binding:
+                matches.append((sid, *binding))
+            else:
+                not_ready |= same_account
+        return matches, waiting_send, not_ready
+
+    def _start_submitted_read(self, previous):
+        """Prefer current sends by exact durable receipt, even outside the catch-up page."""
+        sessions = None
+        try:
+            for sid, send in tuple(self.controller._sends.items()):
+                if (type(send) is not dict or send.get("pdd_history_confirmation") is not True
+                        or send.get("committed") is not True or send.get("submitted") is not True):
+                    continue
+                receipt_id = send.get("receipt_id")
+                if (not isinstance(receipt_id, str) or not receipt_id
+                        or previous is not None and previous["record"].receipt_id == receipt_id
+                        or self.clock() < self._retry_at.get(receipt_id, 0)):
+                    continue
+                record = self.store.get(receipt_id)
+                if self._disposed or self._work is not previous:
+                    return True
+                if record is None or not self._matches_submitted_send(sid, send, record):
+                    continue
+                if sessions is None:
+                    sessions = self.host.registry.list_sessions()
+                matched = self._match_pages(sessions, record, previous)
+                if matched is None:
+                    return True
+                matches, _, _ = matched
+                if len(matches) != 1 or matches[0][0] != sid or self.controller._sends.get(sid) is not send:
+                    continue
+                if previous is not None and not self._end(_DEFERRED_FOR_CURRENT_SEND, expected_work=previous):
+                    return True
+                # Releasing the old page can re-enter the runtime and retire
+                # this exact send before the read has actually started.
+                if self.controller._sends.get(sid) is send:
+                    self._start_read(*matches[0], record, submitted=True)
+                return True
+        except Exception:
+            pass  # Background work can continue when the priority probe fails.
+        return self._disposed or self._work is not previous
+
+    def _start_read(self, sid, browser, page, record, *, submitted):
+        started = self.clock()
+        aged_history = (not submitted and self.wall_clock() - (
+            record.submitted_at if record.submitted_at is not None else record.context.created_at
+        ) >= PDD_AGED_RECEIPT_SECONDS)
+        if self._disposed or self._work is not None:
+            return
+        if submitted:
+            self._submitted_streak = min(_SUBMITTED_READ_BURST, self._submitted_streak + 1)
+        prior = self._aged_history_retry.get(record.receipt_id, _INITIAL_HISTORY_RETRY)
+        slow_retry = aged_history and record.state == "SUBMITTED" and prior.consecutive_timeouts >= 2
+        read_seconds = PDD_MAX_HISTORY_READ_SECONDS if slow_retry else _READ_WORK_SECONDS
+        work = {"sid": sid, "record": record, "browser": browser, "page": page,
+                "slow_retry": slow_retry, "read_seconds": read_seconds,
+                "started": started, "deadline": started + read_seconds,
+                "phase": "identity", "waiting": False, "submitted_read": submitted,
+                "aged_history": aged_history}
+        self._work = work
+        self.phase, self.reason = "READING", "RECEIPT_ACCOUNT_CHECK"
+        self._diagnostic_state = "CHECKING_ACCOUNT"
+        # A PENDING renderer reply ends the current JS call while the history
+        # fetch continues between polls on the background page.
+        try:
+            release = hold_owned_page_active(page)
+        except Exception:
+            self._end("RECEIPT_PAGE_READ_FAILED", expected_work=work)
+            return
+        if self._work is not work:
+            release()
+            return
+        work["release_page_activity"] = release
+        self._read_identity(work)
+
+    @staticmethod
+    def _matches_submitted_send(sid, send, record):
+        """Only the current durable native send may reconcile during its wait."""
+        if (type(send) is not dict or send.get("pdd_history_confirmation") is not True
+                or send.get("committed") is not True or send.get("submitted") is not True
+                or record.state != "SUBMITTED" or send.get("receipt_id") != record.receipt_id):
+            return False
+        reservation = send.get("reservation")
+        return (type(reservation) is SendReservation
+                and reservation.job.snapshot.session_id == sid
+                and reservation.reservation_id == record.context.reservation_id
+                and reservation.job.message_key == record.context.message_key)
+
     def _request(self, work, script, callback):
         if not self._current(work):
             if self._work is work:
                 self._end("RECEIPT_PAGE_CHANGED", expected_work=work)
             return
+        remaining = work["deadline"] - self.clock()
+        if self._work is not work:
+            return
+        if remaining <= 0:
+            self._end("RECEIPT_READ_CONTEXT_CHANGED_OR_EXPIRED",
+                      diagnostic_detail="DEADLINE_EXPIRED", expected_work=work)
+            return
         work["waiting"] = True
+
         def received(raw):
             if not self._current(work):
                 if self._work is work:
                     self._end("RECEIPT_PAGE_CHANGED", expected_work=work)
+                return
+            now = self.clock()
+            if self._work is not work:
+                return
+            if now >= work["deadline"]:
+                self._end("RECEIPT_READ_CONTEXT_CHANGED_OR_EXPIRED",
+                          diagnostic_detail="DEADLINE_EXPIRED", expected_work=work)
                 return
             work["waiting"] = False
             try:
@@ -307,14 +514,13 @@ class PddReceiptRecovery(QObject):
                 if self._work is work:
                     self._end("RECEIPT_READ_UNVERIFIED", expected_work=work)
         try:
-            work["page"].runJavaScript(script, received)
+            run_owned_page_script(work["page"], script, received, timeout_ms=math.ceil(remaining * 1000))
         except Exception:
             if self._work is work:
                 self._end("RECEIPT_PAGE_READ_FAILED", expected_work=work)
 
     def _read_identity(self, work):
-        account = build_account_identity_script("pinduoduo")
-        script = "/* readonly_pdd_receipt_identity */(()=>({account:(" + account + "),document_epoch:String(performance.timeOrigin)}))()"
+        script = "/* readonly_pdd_receipt_identity */" + _receipt_identity_expression()
         self._request(work, script, lambda raw: self._identity_received(work, raw))
 
     def _identity_received(self, work, raw):
@@ -333,9 +539,29 @@ class PddReceiptRecovery(QObject):
         identity = {"shop_id": normalized["shop_id"], "operator_id": normalized["user_id"],
                     "document_epoch": raw.get("document_epoch")}
         if work["phase"] == "final_identity":
-            result = self.store.confirm_history(work["ticket"], work["envelope"], live_identity=identity)
+            sid, original = work["sid"], work["record"]
+            stopped_ticket = self._stopped_handoff_ticket(sid, original)
+            reconcile = self.store.confirm_history
+            if stopped_ticket is not None or self._can_isolate_idle_store(sid):
+                reconcile = self.store.reconcile_idle_store_history
+            if not self._current(work):
+                return
+            result = reconcile(work["ticket"], work["envelope"], live_identity=identity)
+            if (result.status == "ISOLATED" and stopped_ticket is not None
+                    and self._stopped_handoff_ticket(sid, original) is stopped_ticket and self._current(work)):
+                self.controller.release_pdd_isolated_handoff(sid, original, stopped_ticket)
             if result.status != "CONFIRMED":
-                self._end(result.reason, expected_work=work)
+                detail = result.diagnostic_detail
+                if (self._work is work and work.get("aged_history")
+                        and result.reason == "RECEIPT_OUTBOUND_ORDER_UNVERIFIED"):
+                    # Slow only the exact historical submission that no longer
+                    # blocks the whole store. A failed hold read uses normal pacing.
+                    try:
+                        if self.store.is_buyer_isolated(original) is True:
+                            detail = _ORDER_FAILURE_WITH_BUYER_HOLD
+                    except Exception:
+                        pass
+                self._end(result.reason, diagnostic_detail=detail, expected_work=work)
                 return
             record = self.store.get(work["record"].receipt_id)
             if not self._end(result.reason, confirmed=True, expected_work=work):
@@ -349,7 +575,8 @@ class PddReceiptRecovery(QObject):
             self.receipt_confirmed.emit(work["sid"], payload)
             return
         try:
-            work["ticket"] = self.store.begin_history_read(work["record"].receipt_id, live_identity=identity)
+            begin = self.store.begin_aged_history_retry if work["slow_retry"] else self.store.begin_history_read
+            ticket = begin(work["record"].receipt_id, live_identity=identity)
         except ReceiptConflict as exc:
             detail = {
                 "receipt_read_scope_rejected": "TICKET_SCOPE_REJECTED",
@@ -358,34 +585,107 @@ class PddReceiptRecovery(QObject):
             }.get(str(exc), "NONE")
             self._end("RECEIPT_READ_UNVERIFIED", diagnostic_detail=detail, expected_work=work)
             return
+        if self._work is not work:
+            return
+        work["ticket"] = ticket
+        if not work["submitted_read"]:
+            # The historical ticket starts after the initial account probe.
+            # Share its remaining window across history and final identity,
+            # without renewing the ticket or the active-send deadline.
+            ticket_remaining = ticket.expires_at - self.wall_clock()
+            now = self.clock()
+            if self._work is not work:
+                return
+            if now >= work["deadline"]:
+                self._end("RECEIPT_READ_CONTEXT_CHANGED_OR_EXPIRED",
+                          diagnostic_detail="DEADLINE_EXPIRED", expected_work=work)
+                return
+            read_seconds = work["read_seconds"]
+            work["deadline"] = min(work["started"] + 2 * read_seconds,
+                                   now + min(read_seconds, ticket_remaining))
         work["phase"] = "history"
         self._diagnostic_state = "CHECKING_HISTORY"
         self._read_history(work)
 
+    def _stopped_handoff_ticket(self, sid, record):
+        """Require the same runtime stop and an independently cleaned message source."""
+        fleet = getattr(self.host, "fleet", None)
+        inspect = getattr(fleet, "store_metadata", None)
+        inspect_source = getattr(fleet, "_source_metadata", None)
+        ticket_for = getattr(self.controller, "pdd_stopped_receipt_ticket", None)
+        if (not all(callable(method) for method in (inspect, inspect_source, ticket_for))
+                or sid not in getattr(fleet, "_targets", ()) or sid in getattr(fleet, "_explicit_pause", ())):
+            return None
+        state = inspect(sid)
+        if (state.get("phase") != "STOP_UNVERIFIED" or state.get("reason") != "DELIVERY_UNVERIFIED"
+                or state.get("dispatch_pending") is True):
+            return None
+        source = inspect_source(sid)
+        if (source.get("cleanup_done") is not True or source.get("cleanup_confirmed") is not True
+                or source.get("receive_result_unverified") is True):
+            return None
+        return ticket_for(sid, record)
+
+    def _can_isolate_idle_store(self, sid):
+        """Only release a durable boot-time block, never an in-process send."""
+        fleet = getattr(self.host, "fleet", None)
+        metadata = getattr(fleet, "store_metadata", None)
+        shutdown_state = getattr(self.controller, "shutdown_state", None)
+        if not callable(metadata) or not callable(shutdown_state):
+            return False
+        state = metadata(sid)
+        if (state.get("phase") != "BLOCKED" or state.get("reason") != "STORE_DELIVERY_UNVERIFIED"
+                or sid in getattr(fleet, "_explicit_pause", ()) or sid in self.controller._sends):
+            return False
+        stopped = shutdown_state(sid)
+        return all(stopped.get(flag) is False for flag in ("enabled", "pending", "in_flight", "unverified_dispatch"))
+
     def _read_history(self, work):
-        script = build_pdd_receipt_reconcile_script(work["ticket"])
+        prior = self._aged_history_retry.get(work["record"].receipt_id, _INITIAL_HISTORY_RETRY)
+        extended_timeout = work.get("aged_history") is True and prior.extended_fetch
+        script = build_pdd_receipt_reconcile_script(work["ticket"], extended_timeout=extended_timeout)
         # Qt's QVariant bridge turns large JS integers (including millisecond
-        # request IDs) into Python floats. Preserve the validated JSON wire
-        # types instead of weakening the durable proof's exact integer checks.
-        script = "JSON.stringify(" + script.rstrip().removesuffix(";") + ")"
+        # request IDs) into floats. Keep the JSON wire and read the final
+        # identity after READY, within the same browser invocation.
+        script = ("JSON.stringify((()=>{const receipt=" + script.rstrip().removesuffix(";")
+                  + ";if(receipt?.status==='READY')return {...receipt,final_identity:"
+                  + _receipt_identity_expression() + "};return receipt;})())")
         def received(raw):
             if type(raw) is not str or len(raw) > 1_048_576:
                 self._end("RECEIPT_HISTORY_UNVERIFIED", expected_work=work)
                 return
             raw = json.loads(raw)
-            if type(raw) is not dict or raw.get("status") not in {"PENDING", "READY"}:
+            if type(raw) is not dict:
                 self._end("RECEIPT_HISTORY_UNVERIFIED", expected_work=work)
-            elif raw["status"] == "PENDING":
+                return
+            status = raw.get("status")
+            final_identity_inline = "final_identity" in raw
+            if final_identity_inline and status != "READY":
+                self._end("RECEIPT_HISTORY_UNVERIFIED", expected_work=work)
+                return
+            if status == "PENDING":
                 self._diagnostic_state = "WAITING_PLATFORM"
-            elif raw["status"] == "READY":
+            elif status == "READY":
                 work["envelope"], work["phase"] = raw, "final_identity"
+                work["final_identity_inline"] = final_identity_inline
                 self._diagnostic_state = "CHECKING_ACCOUNT"
-                self._read_identity(work)
+                if final_identity_inline:
+                    self._identity_received(work, raw.pop("final_identity"))
+                else:
+                    self._read_identity(work)
+            else:
+                reason = raw.get("reason")
+                if status != "REJECTED" or type(reason) is not str or reason not in _HISTORY_READ_REJECTIONS:
+                    reason = "RECEIPT_HISTORY_UNVERIFIED"
+                detail = (_EXTENDED_HISTORY_TIMEOUT
+                          if extended_timeout and reason == "RECEIPT_HISTORY_TIMEOUT" else "NONE")
+                self._end(reason, diagnostic_detail=detail, expected_work=work)
         self._request(work, script, received)
 
     def dispose(self):
         self._assert_ui()
         self._disposed = True
         self.timer.stop()
-        self._work = None
+        work, self._work = self._work, None
         self._resume_permits.clear()
+        self._release_page_activity(work)

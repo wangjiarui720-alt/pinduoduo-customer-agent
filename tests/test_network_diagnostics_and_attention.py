@@ -1,11 +1,19 @@
 """B-42 网络诊断 + 逐店人工提醒聚合。"""
+import json
+import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import httpx
+
+from Agent.CustomerAgent.custom.jev_client import JevClient
 from core.logistics_tickets import LogisticsTicketStore
 from core.network_diagnostics import (check_jev_api, check_llm_api, check_local_db,
                                       check_outbound_internet, run_diagnosis)
+from core.quota_client import QuotaClient
 from core.reception_attention import per_shop_attention, total_attention
 from core.reception_risk_review import RiskReviewStore
 
@@ -25,10 +33,7 @@ def fake_config(db_path):
 
 class DiagnosticsTests(unittest.TestCase):
     def test_all_ok_with_fake_probe(self):
-        import os
-        from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("TYPESAFE_API_KEY", None)
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {}, clear=True):
             db = Path(folder) / "db.sqlite3"
             import sqlite3
             sqlite3.connect(str(db)).close()
@@ -38,7 +43,7 @@ class DiagnosticsTests(unittest.TestCase):
                              ["ok", "not_configured", "ok", "ok"])
 
     def test_network_down_marks_unreachable(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {}, clear=True):
             db = Path(folder) / "db.sqlite3"
             import sqlite3
             sqlite3.connect(str(db)).close()
@@ -56,16 +61,76 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(result["status"], "error")
 
     def test_jev_configured_but_down(self):
-        import os
-        from unittest.mock import patch
-        with patch.dict(os.environ, {"TYPESAFE_API_KEY": "apikey_test"}):
-            result = check_jev_api(probe=probe_down)
+        def unreachable(request):
+            raise httpx.ConnectError("private transport detail", request=request)
+
+        client = JevClient(api_key="synthetic-key", enabled=True,
+                           transport=httpx.MockTransport(unreachable))
+        result = check_jev_api(client=client)
         self.assertEqual(result["status"], "unreachable")
+        self.assertNotIn("private transport detail", result["detail"])
+
+    def test_jev_diagnosis_uses_configured_decision_endpoint_and_reports_403(self):
+        def forbidden(request):
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(str(request.url), "https://jev.example.test/v1/systemone")
+            self.assertEqual(request.headers["Authorization"], "Bearer synthetic-key")
+            body = json.loads(request.content)
+            self.assertEqual(body["model"], "synthetic-jev-model")
+            self.assertEqual(body["questions"]["diagnostic"]["type"], "noul")
+            return httpx.Response(403, text="provider body with private detail")
+
+        with patch.dict(os.environ, {"TYPESAFE_API_KEY": "synthetic-key",
+                                    "TYPESAFE_API_BASE": "https://wrong.example.test",
+                                    "PDD_JEV_API_BASE": "https://jev.example.test",
+                                    "PDD_JEV_MODEL": "synthetic-jev-model"}, clear=True):
+            client = JevClient(enabled=True, transport=httpx.MockTransport(forbidden))
+            result = check_jev_api(client=client)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("403", result["detail"])
+        self.assertIn("拒绝", result["detail"])
+        self.assertNotIn("synthetic-key", result["detail"])
+        self.assertNotIn("private detail", result["detail"])
+
+    def test_jev_diagnosis_requires_a_valid_answer_to_its_question(self):
+        cases = [({"diagnostic": {"type": "noul", "noul": 0.8}}, "ok"),
+                 ({}, "error"),
+                 ({"unrelated": {"type": "noul", "noul": 0.8}}, "error"),
+                 ({"diagnostic": {"type": "noul"}}, "error"),
+                 ({"diagnostic": {"type": "noul", "noul": 1.5}}, "error")]
+        for answers, expected in cases:
+            with self.subTest(answers=answers):
+                transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"answers": answers}))
+                client = JevClient(api_key="synthetic-key", enabled=True, transport=transport)
+                self.assertEqual(check_jev_api(client=client)["status"], expected)
 
     def test_llm_base_from_config(self):
         with tempfile.TemporaryDirectory() as folder:
             result = check_llm_api(config_get=fake_config(Path(folder)), probe=probe_ok)
         self.assertEqual(result["detail"], "https://api.example-llm.cn/v1")
+
+    def test_quota_diagnosis_gets_a_response_without_updating_account_or_replaying_usage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            outbox = path / "usage.jsonl"
+            existing = b'{"id":"queued-sample","count":1}\n'
+            outbox.write_bytes(existing)
+            with patch.multiple("core.quota_client", _CREDENTIALS=path / "credentials.json",
+                                _PROFILE_CACHE=path / "profile.json", _OUTBOX=outbox), \
+                 patch("core.quota_client.httpx.get", return_value=httpx.Response(200, json={"plan": "synthetic"})) as get, \
+                 patch("core.quota_client.httpx.post") as post:
+                client = QuotaClient()
+                self.assertFalse(client.check_quota_response())
+                get.assert_not_called()
+                client._token = "synthetic"
+                client._token_expires_at = time.time() + 60
+                self.assertTrue(client.check_quota_response())
+                get.assert_called_once()
+                self.assertIn("/api/quota?_=", get.call_args.args[0])
+                post.assert_not_called()
+                self.assertIsNone(client.snapshot())
+                self.assertFalse((path / "profile.json").exists())
+                self.assertEqual(outbox.read_bytes(), existing)
 
 
 class AttentionTests(unittest.TestCase):

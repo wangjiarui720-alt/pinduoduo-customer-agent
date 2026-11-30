@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """客户会话三栏工作台视觉壳层。暂不接管现有消息业务。"""
 import sys
-print("[DEBUG] customer_workspace.py: 开始导入", file=sys.stderr)
 
 import json
 import re
@@ -10,23 +9,18 @@ import time
 import weakref
 from datetime import datetime
 from types import SimpleNamespace
-print("[DEBUG] customer_workspace.py: 基础模块导入完成", file=sys.stderr)
 
 from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal, QSize, QRectF
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen, QFont
 from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QSplitter, QVBoxLayout, QWidget, QMessageBox, QScrollArea, QSizePolicy, QStyledItemDelegate, QStyle, QStyleOptionViewItem, QPushButton
-print("[DEBUG] customer_workspace.py: PyQt6 导入完成", file=sys.stderr)
 
 from qfluentwidgets import BodyLabel, CaptionLabel, LineEdit, PrimaryPushButton, PushButton
-print("[DEBUG] customer_workspace.py: qfluentwidgets 导入完成", file=sys.stderr)
 
 from utils.logger_loguru import get_logger
 from ui.theme import GlassPanel, TOKENS, get_ui_asset
-print("[DEBUG] customer_workspace.py: utils/theme 导入完成", file=sys.stderr)
 
 from ui.message_display import display_content, media_urls
 from ui.message_media import MessageMediaLoader
-print("[DEBUG] customer_workspace.py: message_display/media 导入完成", file=sys.stderr)
 
 _SHOP_IDS_UNSET = object()
 

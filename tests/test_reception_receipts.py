@@ -10,6 +10,7 @@ import unittest
 
 from core.reception_receipts import (PddReceiptContext, PddReceiptStore, ReceiptConflict,
     receipt_message_key, build_pdd_receipt_reconcile_script)
+from core.reception_auto_reply import _Ledger
 
 
 class ReceiptStoreTests(unittest.TestCase):
@@ -68,12 +69,162 @@ class ReceiptStoreTests(unittest.TestCase):
             "account_verified": True, "raw": {"success": True, "result": {"response": "list", "result": "ok",
                 "request_id": ticket.request_id, "messages": self.rows(context) if rows is None else rows}}}
 
+    def test_slow_history_ticket_requires_an_aged_submission_and_cannot_settle_after_expiry(self):
+        record = self.save()
+        with self.assertRaises(ReceiptConflict):
+            self.store.begin_aged_history_retry(record.receipt_id, live_identity=self.live)
+        record = self.store.mark_submitted(record.receipt_id, submitted_at=self.now)
+        with self.assertRaises(ReceiptConflict):
+            self.store.begin_aged_history_retry(record.receipt_id, live_identity=self.live)
+        self.now += 300
+        with self.assertRaises(ReceiptConflict):
+            self.store.begin_aged_history_retry(record.receipt_id, live_identity={**self.live, "operator_id": "other"})
+        ticket = self.store.begin_aged_history_retry(record.receipt_id, live_identity=self.live)
+        self.assertEqual(ticket.expires_at - self.now, 30)
+        self.now = ticket.expires_at
+        result = self.store.confirm_history(ticket, self.envelope(ticket, record.context), live_identity=self.live)
+        self.assertNotEqual(result.status, "CONFIRMED")
+        self.assertEqual(self.status(record.context), "SENT_UNVERIFIED")
+
     def confirm(self, record, mutate=None):
         ticket = self.store.begin_history_read(record.receipt_id, live_identity=self.live)
         envelope = self.envelope(ticket, record.context)
         if mutate:
             mutate(envelope)
         return self.store.confirm_history(ticket, envelope, live_identity=self.live)
+
+    def submitted_with_guard(self):
+        ledger = _Ledger(self.path)
+        context = replace(self.context(), reservation_id="b" * 32)
+        owner = "a" * 32
+        self.ledger(context, "PREPARED")
+        with self.database() as db:
+            db.execute("INSERT INTO reception_message_owners_v1 VALUES (?,?)", (context.message_key, owner))
+        self.assertEqual(ledger.reserve_owned_store(context.message_key, owner, context.reservation_id,
+                                                   context.platform, context.shop_id), "RESERVED")
+        record = self.store.save_before_send(context)
+        return ledger, self.store.mark_submitted(record.receipt_id, submitted_at=self.now)
+
+    def reconcile_idle(self, record, rows):
+        ticket = self.store.begin_history_read(record.receipt_id, live_identity=self.live)
+        return self.store.reconcile_idle_store_history(ticket, self.envelope(ticket, record.context, rows),
+                                                       live_identity=self.live)
+
+    def test_submitted_image_requires_original_scoped_official_media(self):
+        url = "https://chat-img.pddugc.com/synthetic.png"
+        context = replace(self.context(text="[图片]"), source_kind="image", source_image_url=url)
+        self.ledger(context)
+        saved = self.store.save_before_send(context)
+        record = self.store.mark_submitted(saved.receipt_id)
+        self.assertEqual(record.context, saved.context)
+
+        def replace_image(envelope, body):
+            row = envelope["raw"]["result"]["messages"][1]
+            row.update(type=1, content=body)
+
+        wrong = self.confirm(record, lambda envelope: replace_image(envelope, url + "?changed"))
+        self.assertEqual(wrong.reason, "RECEIPT_SOURCE_SCOPE_OR_BODY_MISMATCH")
+        self.assertEqual(self.status(context), "SENT_UNVERIFIED")
+        valid = self.confirm(record, lambda envelope: replace_image(envelope, url))
+        self.assertEqual(valid.reason, "RECEIPT_OFFICIAL_ANSWER_PRESENT")
+        self.assertEqual(self.status(context), "ANSWER_PRESENT")
+
+    def test_idle_history_preserves_unknown_buyer_and_admits_another_buyer_after_restart(self):
+        ledger, record = self.submitted_with_guard()
+        context = record.context
+        self.now += 181
+        self.assertTrue(ledger.store_guarded("pinduoduo", context.shop_id))
+        result = self.reconcile_idle(record, self.rows(context)[1:])
+        self.assertEqual((result.status, result.reason), ("ISOLATED", "RECEIPT_BUYER_DELIVERY_HELD"))
+        reopened = _Ledger(self.path)
+        self.assertFalse(reopened.store_guarded("pinduoduo", context.shop_id))
+        self.assertEqual(self.status(context), "SENT_UNVERIFIED")
+        self.assertEqual(self.store.list_unresolved(), [record])
+        self.assertTrue(reopened.pdd_buyer_delivery_held(context.shop_id, context.customer_id, context.conversation_id))
+        self.assertTrue(reopened.pdd_buyer_delivery_held(context.shop_id, "different", context.conversation_id))
+        self.assertFalse(reopened.pdd_buyer_delivery_held(context.shop_id, "buyer-other", "buyer-other"))
+        for key, target, expected in (("c" * 64, context.customer_id, "BUYER_BLOCKED"),
+                                      ("d" * 64, "buyer-other", "RESERVED")):
+            with self.database() as db:
+                db.execute("INSERT INTO reception_messages VALUES (?,?,?)", (key, "PREPARED", self.now))
+                db.execute("INSERT INTO reception_message_owners_v1 VALUES (?,?)", (key, "a" * 32))
+            self.assertEqual(reopened.reserve_owned_store(key, "a" * 32, "e" * 32, "pinduoduo", context.shop_id,
+                buyer_id=target, conversation_id=target), expected)
+        self.assertTrue(reopened.store_guarded("pinduoduo", context.shop_id))
+        self.assertEqual(self.confirm(record).status, "CONFIRMED")
+        self.assertEqual(self.status(context), "ANSWER_PRESENT")
+        self.assertFalse(reopened.pdd_buyer_delivery_held(context.shop_id, context.customer_id, context.conversation_id))
+        self.assertTrue(reopened.store_guarded("pinduoduo", context.shop_id))
+
+    def test_young_or_unrelated_history_keeps_the_store_guard(self):
+        ledger, record = self.submitted_with_guard()
+        rows = self.rows(record.context)[1:]
+        self.assertEqual(self.reconcile_idle(record, rows).status, "REJECTED")
+        self.now += 181
+        self.assertEqual(self.reconcile_idle(record, []).status, "REJECTED")
+        self.assertTrue(ledger.store_guarded("pinduoduo", record.context.shop_id))
+        self.assertEqual(self.status(record.context), "SENT_UNVERIFIED")
+
+    def test_aged_invalid_answer_order_isolates_only_the_original_buyer(self):
+        ledger, record = self.submitted_with_guard()
+        context = record.context
+        sent, source = self.rows(context)
+        broken_order = [{**sent, "pre_msg_id": "unrelated-id"}, source]
+        normal = self.confirm(record, lambda envelope: envelope["raw"]["result"].update(messages=broken_order))
+        self.assertEqual((normal.status, normal.reason), ("REJECTED", "RECEIPT_OUTBOUND_ORDER_UNVERIFIED"))
+        self.assertEqual(self.reconcile_idle(record, broken_order).status, "REJECTED")
+        self.assertTrue(ledger.store_guarded("pinduoduo", context.shop_id))
+
+        self.now += 181
+        result = self.reconcile_idle(record, broken_order)
+        self.assertEqual((result.status, result.reason), ("ISOLATED", "RECEIPT_BUYER_DELIVERY_HELD"))
+        self.assertTrue(self.store.is_buyer_isolated(record))
+        self.assertFalse(ledger.store_guarded("pinduoduo", context.shop_id))
+        self.assertTrue(ledger.pdd_buyer_delivery_held(context.shop_id, context.customer_id, context.conversation_id))
+        self.assertFalse(ledger.pdd_buyer_delivery_held(context.shop_id, "other-buyer", "other-buyer"))
+        self.assertEqual(self.store.get(record.receipt_id), record)
+        self.assertEqual(self.status(context), "SENT_UNVERIFIED")
+
+        self.assertEqual(self.confirm(record).status, "CONFIRMED")
+        self.assertEqual(self.status(context), "ANSWER_PRESENT")
+
+    def test_outbound_diagnostics_do_not_change_durable_confirmation(self):
+        record = self.save()
+        sent, source = self.rows(record.context)
+        cases = (
+            ([source], "OUTBOUND_NO_NEW_SHOP_TEXT"),
+            ([{**sent, "content": "different text"}, source], "OUTBOUND_DIFFERENT_SHOP_TEXT"),
+            ([{**sent, "manual_reply": 0}, source], "OUTBOUND_BODY_METADATA_MISMATCH"),
+            ([{**sent, "msg_id": "older-id"}, source], "OUTBOUND_EXPECTED_BODY_IN_BASELINE"),
+            ([{**sent, "msg_id": "outgoing-b"}, sent, source], "OUTBOUND_MULTIPLE_CANDIDATES"),
+        )
+        for rows, detail in cases:
+            with self.subTest(detail=detail):
+                result = self.confirm(record, lambda envelope: envelope["raw"]["result"].update(messages=rows))
+                self.assertEqual((result.status, result.reason), ("REJECTED", "RECEIPT_OUTBOUND_MISSING_OR_AMBIGUOUS"))
+                self.assertEqual(result.diagnostic_detail, detail)
+                self.assertEqual(self.status(record.context), "SENT_UNVERIFIED")
+                self.assertIsNone(result.outgoing_message_id)
+
+    def test_outbound_diagnostic_survives_aged_store_isolation(self):
+        ledger, record = self.submitted_with_guard()
+        self.now += 181
+        result = self.reconcile_idle(record, self.rows(record.context)[1:])
+        self.assertEqual((result.status, result.reason), ("ISOLATED", "RECEIPT_BUYER_DELIVERY_HELD"))
+        self.assertEqual(result.diagnostic_detail, "OUTBOUND_NO_NEW_SHOP_TEXT")
+        self.assertFalse(ledger.store_guarded("pinduoduo", record.context.shop_id))
+        self.assertEqual(self.status(record.context), "SENT_UNVERIFIED")
+
+    def test_corrupt_isolated_receipt_blocks_admission_and_cannot_be_aged_out(self):
+        ledger, record = self.submitted_with_guard()
+        self.now += 181
+        self.assertEqual(self.reconcile_idle(record, self.rows(record.context)[1:]).status, "ISOLATED")
+        with self.database() as db:
+            db.execute("DELETE FROM reception_receipts_v1 WHERE receipt_id=?", (record.receipt_id,))
+            db.execute("UPDATE reception_messages SET updated_at=0 WHERE message_key=?", (record.context.message_key,))
+        self.assertTrue(ledger.store_guarded("pinduoduo", record.context.shop_id))
+        self.assertEqual(ledger.settle_stale_unverified(1), 0)
+        self.assertEqual(self.status(record.context), "SENT_UNVERIFIED")
 
     def test_context_is_durable_before_submission_and_restart_does_not_invent_a_send(self):
         record = self.save()
@@ -253,6 +404,86 @@ class ReceiptStoreTests(unittest.TestCase):
                 rows[0]["ts"] = {"no_order": None, "equal_time": 1000, "string_false_time": True}[mode]
             ticket = self.store.begin_history_read(record.receipt_id, live_identity=self.live)
             self.assertEqual(self.store.confirm_history(ticket, self.envelope(ticket, record.context, rows), live_identity=self.live).status, "REJECTED")
+
+    def test_mediation_notices_require_the_exact_baseline_predecessor_chain(self):
+        for variant in ("missing_baseline", "broken_link", "renamed", "other_shop", "silent", "exact"):
+            with self.subTest(variant=variant):
+                base = self.context(source=f"source-{variant}")
+                notices = ("hosting-id", "mediation-id", "warning-id")
+                baseline = (*base.baseline_message_ids, *(notices[1:] if variant == "missing_baseline" else notices))
+                context = replace(base, baseline_message_ids=baseline)
+                self.ledger(context)
+                record = self.store.save_before_send(context)
+                sent, source = self.rows(context, outgoing=f"outgoing-{variant}")
+                sent.update(pre_msg_id=notices[0], ts=1004)
+                hosting = dict(source, msg_id=notices[0], ts=1003, type=8, pre_msg_id=notices[1],
+                               template_name="no_aftersales_hosting_warning_card", content="synthetic hosting")
+                mediation = dict(hosting, msg_id=notices[1], ts=1002, type=64, pre_msg_id=notices[2],
+                                 template_name="aftersale_mediate_process_chat_v2", no_unreply_hint=1)
+                warning = dict(hosting, msg_id=notices[2], ts=1001, pre_msg_id=source["msg_id"],
+                               template_name="dispute_warning")
+                if variant == "broken_link":
+                    mediation["pre_msg_id"] = context.source_message_id
+                elif variant == "renamed":
+                    mediation["template_name"] = "unknown_card"
+                elif variant == "other_shop":
+                    mediation["to"] = {"role": "mall_cs", "mall_id": "other-shop"}
+                elif variant == "silent":
+                    mediation["conv_silent"] = True
+                rows = [sent, hosting, mediation, warning, source]
+                result = self.confirm(record, lambda data: data["raw"]["result"].update(messages=rows))
+                self.assertEqual(result.status, "CONFIRMED" if variant == "exact" else "REJECTED")
+                self.assertEqual(self.status(context), "ANSWER_PRESENT" if variant == "exact" else "SENT_UNVERIFIED")
+
+    def test_hosting_notice_between_question_and_exact_answer(self):
+        for variant in ("exact", "not_in_baseline", "different_buyer", "extra_buyer_text",
+                        "broken_link", "changed_template", "missing_card_fields", "automatic",
+                        "manual", "unread_hint", "silent", "different_answer"):
+            with self.subTest(variant=variant):
+                base = self.context(source="question-" + variant)
+                card_id = "hosting-" + variant
+                baseline = base.baseline_message_ids
+                if variant != "not_in_baseline":
+                    baseline = (*baseline, card_id)
+                context = replace(base, baseline_message_ids=baseline)
+                self.ledger(context)
+                record = self.store.save_before_send(context)
+                self.store.mark_submitted(record.receipt_id, submitted_at=self.now)
+                sent, source = self.rows(context, outgoing="out-" + variant)
+                stamp = int(self.now)
+                source["ts"] = stamp - 2
+                sent.update(pre_msg_id=card_id, ts=stamp)
+                card = dict(source, msg_id=card_id, ts=stamp - 1, pre_msg_id=context.source_message_id,
+                            type=8, template_name="aftersales_hosting_warning_card", is_aut=0,
+                            content="平台售后托管提示", info={"goods_info": {}, "title": "售后提示",
+                                                           "mbtn_list": [], "text_list": []})
+                rows = [sent, card, source]
+                if variant == "different_buyer":
+                    card["from"] = {"role": "user", "uid": "another-buyer"}
+                elif variant == "extra_buyer_text":
+                    extra = dict(source, msg_id="next-question", content="还有一个问题")
+                    card["pre_msg_id"] = extra["msg_id"]
+                    extra.update(pre_msg_id=context.source_message_id, ts=source["ts"])
+                    rows.insert(2, extra)
+                elif variant == "broken_link":
+                    sent["pre_msg_id"] = context.source_message_id
+                elif variant == "changed_template":
+                    card["template_name"] = "other_hosting_card"
+                elif variant == "missing_card_fields":
+                    del card["info"]["mbtn_list"]
+                elif variant == "automatic":
+                    card["is_aut"] = 1
+                elif variant == "manual":
+                    card["manual_reply"] = 1
+                elif variant == "unread_hint":
+                    card["no_unreply_hint"] = 1
+                elif variant == "silent":
+                    card["conv_silent"] = True
+                elif variant == "different_answer":
+                    sent["content"] = "another merchant response"
+                result = self.confirm(record, lambda data: data["raw"]["result"].update(messages=rows))
+                self.assertEqual(result.status, "CONFIRMED" if variant == "exact" else "REJECTED")
+                self.assertEqual(self.status(context), "ANSWER_PRESENT" if variant == "exact" else "SENT_UNVERIFIED")
 
     def test_read_ticket_is_fresh_account_and_page_bound_and_cannot_survive_restart(self):
         record = self.save()

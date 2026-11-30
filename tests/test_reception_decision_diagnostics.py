@@ -20,6 +20,11 @@ class ReplyDecisionDiagnosticsTests(unittest.TestCase):
         value = project_reply_decision(ReplyOutcome("PRIVATE_STATUS", "PRIVATE_REASON", "PRIVATE_JOB", "PRIVATE_BODY"))
         self.assertEqual(value, {"can_send": False, "last_status": "UNREPORTED", "last_reason": "UNREPORTED"})
 
+    def test_a_prior_buyer_hold_is_reported_without_job_or_content(self):
+        outcome = ReplyOutcome("DRAFT_REVIEW", "buyer_delivery_held", "PRIVATE_JOB", "PRIVATE_BODY")
+        self.assertEqual(project_reply_decision(outcome),
+                         {"can_send": False, "last_status": "DRAFT_REVIEW", "last_reason": "buyer_delivery_held"})
+
     def test_unsafe_summary_values_unknown_intent_extra_text_and_unknown_gate_are_not_exported(self):
         for summary in ("intent=PRIVATE_CUSTOMER(1.00) auto=1.00 anger=0.00 refund_risk=0.00; gate=ok",
                         "intent=other(1.00) auto=1.00 anger=0.00 refund_risk=0.00; gate=PRIVATE_URL",

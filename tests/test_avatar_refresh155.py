@@ -160,7 +160,7 @@ class AvatarRefreshTest(unittest.TestCase):
   f=PddAvatarControllerTests('test_verified_result_only_once'); f.setUp()
   try:
    f.begin_read(); f.send_ready(); f.now[0]+=600
-   host=SimpleNamespace(_disposed=False,_identity_probe_enabled=True,browsers={f.sid:f.browser},page_states={},_probe_account_identity=lambda sid,browser:f.controller.probe(sid,browser))
+   host=SimpleNamespace(_disposed=False,_identity_probe_enabled=True,_identity_pending={},browsers={f.sid:f.browser},page_states={},_probe_account_identity=lambda sid,browser:f.controller.probe(sid,browser))
    NativeReceptionUI._probe_open_accounts(host)
    self.assertIn(f.sid,f.controller._pending)
   finally:f.doCleanups()

@@ -2,10 +2,11 @@
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from ui.reception_auto_reply import OwnedPageTransport
 from tests.test_native_auto_reply import QueuedCommitPage
+from tests.test_reception_douyin_pre_send_proof import READY
 from tests import test_reception_continuous_reply as continuous
 from tests import test_reception_douyin_sdk_send as sdk_contract
 
@@ -35,9 +36,13 @@ class ControllerProofTests(unittest.TestCase):
         f.arm_baseline()
         raw = f.generate(0)
         with patch('ui.reception_auto_reply.uuid.uuid4', return_value=SimpleNamespace(hex=NONCE)), \
-             patch('ui.reception_auto_reply.build_send_script', return_value='synthetic-sdk'):
+             patch('ui.reception_auto_reply.build_send_script', return_value='synthetic-sdk'), \
+             patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                   return_value='synthetic-preflight'):
             f.transport.respond(f.sid, raw)
-        self.assertEqual(self.page.calls, ['synthetic-sdk'])
+            self.assertEqual(self.page.calls, ['synthetic-preflight'])
+            self.page.respond('synthetic-preflight', dict(READY))
+        self.assertEqual(self.page.calls, ['synthetic-preflight', 'synthetic-sdk'])
         if replace_page:
             f.host.browsers[f.sid].view.owned_page = object()
         self.page.respond('synthetic-sdk', result or {'status': 'BLOCKED', 'submitted': False, 'confirmed': False,
@@ -56,9 +61,290 @@ class ControllerProofTests(unittest.TestCase):
         self.assertEqual(self.dispatch(NONCE, replace_page=True), 'SENT_UNVERIFIED')
         self.assertTrue(self.fx.controller.has_unverified_dispatch(self.fx.sid))
 
+    def test_changed_source_before_dispatch_cancels_without_a_delivery_hold(self):
+        f = self.fx
+        f.arm_baseline()
+        raw = f.generate(0)
+        with patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                   return_value='synthetic-preflight'), patch('ui.reception_auto_reply.build_send_script') as builder:
+            f.transport.respond(f.sid, raw)
+            self.page.respond('synthetic-preflight', {'status': 'BLOCKED', 'submitted': False,
+                'confirmed': False, 'diagnostics': ['SDK_SEND_CONTEXT_CHANGED'],
+                'context_stage': 'BEFORE_DISCOVERY', 'context_detail': 'SOURCE_CHANGED'})
+            builder.assert_not_called()
+        self.assertEqual(self.page.calls, ['synthetic-preflight'])
+        self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'CANCELLED')
+        self.assertFalse(f.controller.has_unverified_dispatch(f.sid))
+
+    def test_slow_read_only_preflight_keeps_one_send_until_official_echo(self):
+        f = self.fx
+        transport = f.controller.transport
+        transport._sdk_preflight_read_timeout = 30.0
+        transport.clock = lambda: f.now
+        f.arm_baseline()
+        raw = f.generate(0)
+        with patch('ui.reception_auto_reply.uuid.uuid4', return_value=SimpleNamespace(hex=NONCE)), \
+             patch('ui.reception_auto_reply.build_send_script', return_value='synthetic-sdk') as build, \
+             patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                   return_value='synthetic-preflight'), \
+             patch('ui.reception_auto_reply.QTimer.singleShot'):
+            f.transport.respond(f.sid, raw)
+            f.now += 9.0  # Real loaded pages can exceed both old 5s/8s windows.
+            f.controller.tick()
+            self.assertEqual(f.controller._pending[f.sid]['kind'], 'send')
+            self.assertTrue(f.controller.dispatch_pending(f.sid))
+            build.assert_not_called()
+            self.page.respond('synthetic-preflight', dict(READY))
+            build.assert_called_once()
+            f.now += 3.0
+            self.page.respond('synthetic-sdk', {'status': 'SENT_UNVERIFIED',
+                'submitted': True, 'confirmed': False, 'diagnostics': ['SDK_SEND_DISPATCHED']})
+        self.assertEqual(f.controller._pending[f.sid]['kind'], 'confirm')
+        f.messages.append({'message_id': 'official-slow-outbound', 'id_kind': 'platform',
+            'direction': 'outbound', 'kind': 'text', 'text': continuous.CANDIDATES[0],
+            'conversation_id': 'official-conversation'})
+        f.transport.respond(f.sid, f.raw())
+        self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'SENT')
+        self.assertEqual(self.page.calls.count('synthetic-sdk'), 1)
+
+    def test_sdk_read_budget_is_bounded_and_does_not_extend_confirmation(self):
+        controller = self.fx.controller
+        transport = controller.transport
+        for value in (float('nan'), float('inf'), True, '30', None):
+            transport._sdk_preflight_read_timeout = value
+            self.assertEqual(transport._sdk_preflight_read_budget(), 5.0)
+        transport._sdk_preflight_read_timeout = 10000
+        self.assertEqual(transport._sdk_preflight_read_budget(), 30.0)
+        self.assertEqual(controller._request_read_budget({'kind': 'confirm', 'read_budget': 38.0}),
+                         controller.js_timeout)
+        self.assertEqual(controller._request_read_budget({'kind': 'observe', 'read_budget': 38.0}),
+                         controller.js_timeout)
+
+    def test_timeout_before_sdk_is_queued_never_creates_an_unknown_delivery(self):
+        f = self.fx
+        f.controller.transport._sdk_preflight_read_timeout = 30.0
+        f.controller.transport.clock = lambda: f.now
+        f.arm_baseline()
+        raw = f.generate(0)
+        with patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                   return_value='synthetic-preflight'), \
+             patch('ui.reception_auto_reply.build_send_script', return_value='synthetic-sdk'), \
+             patch('ui.reception_auto_reply.QTimer.singleShot'):
+            f.transport.respond(f.sid, raw)
+            f.now += 38.0
+            f.controller.tick()
+            self.page.respond('synthetic-preflight', dict(READY))
+        self.assertEqual(self.page.calls, ['synthetic-preflight'])
+        self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'CANCELLED')
+        self.assertFalse(f.controller.has_unverified_dispatch(f.sid))
+
+    def test_timeout_after_sdk_is_queued_retains_unknown_delivery_protection(self):
+        f = self.fx
+        f.controller.transport._sdk_preflight_read_timeout = 30.0
+        f.controller.transport.clock = lambda: f.now
+        f.arm_baseline()
+        raw = f.generate(0)
+        with patch('ui.reception_auto_reply.uuid.uuid4', return_value=SimpleNamespace(hex=NONCE)), \
+             patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                   return_value='synthetic-preflight'), \
+             patch('ui.reception_auto_reply.build_send_script', return_value='synthetic-sdk'), \
+             patch('ui.reception_auto_reply.QTimer.singleShot'):
+            f.transport.respond(f.sid, raw)
+            self.page.respond('synthetic-preflight', dict(READY))
+        original = f.core._latest[f.sid]
+        f.now += 38.0
+        f.controller.tick()
+        self.page.respond('synthetic-sdk', {'status': 'BLOCKED', 'verified_not_sent': True,
+            'submitted': False, 'confirmed': False})
+        self.assertEqual(self.page.calls, ['synthetic-preflight', 'synthetic-sdk'])
+        self.assertEqual(f.core.status_for(original), 'SENT_UNVERIFIED')
+        self.assertTrue(f.controller.has_unverified_dispatch(f.sid))
+
+    def test_injected_legacy_sdk_handler_keeps_committed_delivery_protection(self):
+        class CustomSdkTransport(DelegatingTransport):
+            def _send_douyin_sdk(self, page, session, profile, expected, text, callback, authorized, dispatch_nonce):
+                page.runJavaScript('custom-sdk-send', callback)
+        f = self.fx
+        f.controller.transport = CustomSdkTransport(f.transport)
+        f.arm_baseline()
+        raw = f.generate(0)
+        f.transport.respond(f.sid, raw)
+        original = f.core._latest[f.sid]
+        self.assertEqual(self.page.calls, ['custom-sdk-send'])
+        f.controller.set_enabled(f.sid, False)
+        self.assertEqual(f.core.status_for(original), 'SENT_UNVERIFIED')
+        self.assertTrue(f.controller.has_unverified_dispatch(f.sid))
+
+    def test_slow_preflight_rechecks_pause_page_and_deadline_before_any_send(self):
+        for change in ('pause', 'page', 'deadline'):
+            with self.subTest(change=change):
+                # Each case needs its own actual controller and durable ledger.
+                case = ControllerProofTests('test_foreign_nonce_remains_unknown')
+                case.setUp()
+                try:
+                    f = case.fx
+                    f.controller.transport._sdk_preflight_read_timeout = 30.0
+                    f.controller.transport.clock = lambda: f.now
+                    f.arm_baseline()
+                    raw = f.generate(0)
+                    with patch('ui.reception_auto_reply.uuid.uuid4', return_value=SimpleNamespace(hex=NONCE)), \
+                         patch('ui.reception_auto_reply.build_send_script', return_value='synthetic-sdk'), \
+                         patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                               return_value='synthetic-preflight'), \
+                         patch('ui.reception_auto_reply.QTimer.singleShot'):
+                        f.transport.respond(f.sid, raw)
+                        f.now += 9.0 if change != 'deadline' else 30.0
+                        if change == 'pause':
+                            f.controller.set_enabled(f.sid, False)
+                        elif change == 'page':
+                            f.host.browsers[f.sid].view.owned_page = object()
+                        case.page.respond('synthetic-preflight', dict(READY))
+                    self.assertEqual(case.page.calls, ['synthetic-preflight'])
+                    self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'CANCELLED')
+                    self.assertFalse(f.controller.has_unverified_dispatch(f.sid))
+                finally:
+                    case.doCleanups()
+
+    def test_failed_sdk_initialization_before_dispatch_creates_no_delivery_hold(self):
+        f = self.fx
+        f.arm_baseline()
+        raw = f.generate(0)
+        with patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                   return_value='synthetic-preflight'), patch('ui.reception_auto_reply.build_send_script') as builder:
+            f.transport.respond(f.sid, raw)
+            self.page.respond('synthetic-preflight', {'status': 'BLOCKED', 'submitted': False,
+                'confirmed': False, 'diagnostics': ['SDK_HISTORY_INITIALIZATION_FAILED']})
+            builder.assert_not_called()
+        self.assertEqual(self.page.calls, ['synthetic-preflight'])
+        self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'CANCELLED')
+        self.assertFalse(f.controller.has_unverified_dispatch(f.sid))
+
+    def test_initializing_sdk_is_rejected_before_queuing_a_send_script(self):
+        f = self.fx
+        f.arm_baseline()
+        raw = f.generate(0)
+        with patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                   return_value='synthetic-preflight'), patch('ui.reception_auto_reply.build_send_script') as builder:
+            f.transport.respond(f.sid, raw)
+            self.page.respond('synthetic-preflight', {'status': 'BLOCKED', 'submitted': False,
+                'confirmed': False, 'diagnostics': ['SDK_INITIALIZATION_PENDING']})
+            builder.assert_not_called()
+        self.assertEqual(self.page.calls, ['synthetic-preflight'])
+        self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'CANCELLED')
+        self.assertFalse(f.controller.has_unverified_dispatch(f.sid))
+
+    def test_sdk_pending_promise_and_slow_read_keep_the_original_send_until_official_echo(self):
+        f = self.fx
+        controller = f.controller
+        browser = f.host.browsers[f.sid]
+        browser.reload = Mock()
+        submitted = {'status': 'SENT_UNVERIFIED', 'submitted': True, 'confirmed': False,
+                     'diagnostics': ['SDK_SEND_DISPATCHED']}
+        pending = {**submitted, 'diagnostics': ['SDK_SEND_NONCE_ALREADY_CONSUMED'],
+                   'sdk_outcome': 'pending'}
+        with patch('ui.reception_auto_reply.QTimer.singleShot') as calls, \
+             patch('ui.reception_auto_reply.build_sdk_send_outcome_script', return_value='read-outcome'):
+            self.assertEqual(self.dispatch(NONCE, result=submitted), 'SENT_UNVERIFIED')
+            state = controller._sends[f.sid]
+            probes = [c.args for c in calls.call_args_list if c.args[0] in (4000, 9000)]
+            self.assertEqual([delay for delay, _ in probes], [4000, 9000])
+            for delay, callback in probes:
+                f.now = state['confirmation_started'] + delay / 1000
+                callback()
+                self.page.respond('read-outcome', pending)
+        browser.reload.assert_not_called()
+
+        # The first receipt poll never reached the host inside its own window.
+        # A subsequent fresh poll can return the original answer at 14 seconds.
+        original_poll = controller._pending[f.sid]
+        f.now = state['confirmation_started'] + 14.0
+        controller.tick()
+        self.assertIs(controller._sends[f.sid], state)
+        self.assertIsNot(controller._pending[f.sid], original_poll)
+        f.messages.append({"message_id": "official-outbound-1", "id_kind": "platform",
+            "direction": "outbound", "kind": "text", "text": continuous.CANDIDATES[0],
+            "conversation_id": "official-conversation"})
+        f.transport.respond(f.sid, f.raw())  # Expired callback cannot settle.
+        self.assertIs(controller._sends[f.sid], state)
+        f.transport.respond(f.sid, f.raw())
+        self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'SENT')
+        self.assertEqual(self.page.calls.count('synthetic-sdk'), 1)
+
+    def test_sdk_late_receipt_callback_can_retry_a_read_but_cannot_extend_the_send_deadline(self):
+        f = self.fx
+        controller = f.controller
+        with patch('ui.reception_auto_reply.QTimer.singleShot'):
+            self.dispatch(NONCE, result={'status': 'SENT_UNVERIFIED', 'submitted': True,
+                                        'diagnostics': ['SDK_SEND_DISPATCHED']})
+        state = controller._sends[f.sid]
+        f.now = state['confirmation_started'] + controller.js_timeout
+        f.transport.respond(f.sid, f.raw())
+        self.assertIs(controller._sends[f.sid], state)
+        self.assertNotIn(f.sid, controller._pending)
+        controller.tick()
+        self.assertEqual(controller._pending[f.sid]['kind'], 'confirm')
+
+        f.now = state['confirmation_started'] + 30.0
+        controller.tick()
+        self.assertNotIn(f.sid, controller._sends)
+        self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'SENT_UNVERIFIED')
+        self.assertTrue(controller.has_unverified_dispatch(f.sid))
+        f.transport.respond(f.sid, f.raw())
+        self.assertEqual(self.page.calls.count('synthetic-sdk'), 1)
+
+    def test_outcome_probe_is_read_only_and_ignores_invalid_or_late_results(self):
+        f = self.fx
+        f.arm_baseline()
+        controller = f.controller
+        state = controller._sends[f.sid] = {'dispatch_nonce': NONCE}
+        self.addCleanup(controller._sends.clear)
+        dispatch_context = {'browser': f.host.browsers[f.sid], 'page': self.page,
+                            'epoch': controller._epochs.get(f.sid)}
+        pending = {'status': 'SENT_UNVERIFIED', 'submitted': True, 'confirmed': False,
+                   'diagnostics': ['SDK_SEND_NONCE_ALREADY_CONSUMED'], 'sdk_outcome': 'pending'}
+
+        browser = f.host.browsers[f.sid]
+        browser.reload = Mock()
+        with patch('ui.reception_auto_reply.build_send_script') as build_send, \
+             patch('ui.reception_auto_reply.build_sdk_send_outcome_script', return_value='read-outcome') as build_read, \
+             patch.object(controller, '_trace') as trace:
+            controller._sdk_send_outcome_probe(f.sid, state, dispatch_context)
+            self.page.respond('read-outcome', {'sdk_outcome': 'pending'})
+            self.assertEqual(trace.call_args.kwargs['outcome'], 'unavailable')
+            controller._sdk_send_outcome_probe(f.sid, state, dispatch_context)
+            self.page.respond('read-outcome', pending)
+            self.assertEqual(trace.call_args.kwargs['outcome'], 'pending')
+            controller._sdk_send_outcome_probe(f.sid, state, dispatch_context)
+            f.host.browsers[f.sid].view.owned_page = object()
+            self.page.respond('read-outcome', pending)
+            controller._sdk_send_outcome_probe(f.sid, state, dispatch_context)
+
+            self.assertEqual(build_read.call_count, 3)
+            self.assertEqual(trace.call_count, 2)
+            build_send.assert_not_called()
+            f.host.browsers[f.sid].view.owned_page = self.page
+            controller._sdk_send_outcome_probe(f.sid, state, dispatch_context)
+            self.page.respond('read-outcome', pending)
+            self.assertEqual(trace.call_count, 3)
+            self.assertEqual(state, {'dispatch_nonce': NONCE})
+            browser.reload.assert_not_called()
+
     def test_real_synthetic_js_block_remains_unknown_in_owned_qt_controller(self):
         javascript = sdk_contract.DouyinSdkSendTests().run_sender('wrongRoute')['first']
         self.assertEqual(self.dispatch(NONCE, result=javascript), 'SENT_UNVERIFIED')
+        self.assertTrue(self.fx.controller.has_unverified_dispatch(self.fx.sid))
+
+    def test_real_context_detail_reaches_trace_without_settling_committed_attempt(self):
+        result = sdk_contract.DouyinSdkSendTests().run_sender(
+            mutations=[None, None, {"path": "baseline.document_epoch", "value": "private-new-document"}]
+        )['first']
+        with patch.object(self.fx.controller, '_trace') as trace:
+            self.assertEqual(self.dispatch(NONCE, result=result), 'SENT_UNVERIFIED')
+        trace.assert_any_call(
+            'send_transport_result', sid=self.fx.sid[:8], status='BLOCKED', code='SDK_SEND_CONTEXT_CHANGED',
+            context_stage='BEFORE_NONCE', context_detail='DOCUMENT_CHANGED',
+        )
+        self.assertNotIn('private-new-document', repr(trace.call_args_list))
         self.assertTrue(self.fx.controller.has_unverified_dispatch(self.fx.sid))
 
     def test_sdk_check_has_run_so_false_result_stays_unknown(self):
@@ -100,9 +386,12 @@ class ControllerProofTests(unittest.TestCase):
                   'dispatch_nonce': NONCE, 'side_effect_started': False}
         script = '(' + json.dumps(result) + ')'
         with patch('ui.reception_auto_reply.uuid.uuid4', return_value=SimpleNamespace(hex=NONCE)), \
-             patch('ui.reception_auto_reply.build_send_script', return_value=script):
+             patch('ui.reception_auto_reply.build_send_script', return_value=script), \
+             patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                   return_value='synthetic-preflight'):
             f.transport.respond(f.sid, raw)
-        self.assertEqual(self.page.calls, [script])
+            self.page.respond('synthetic-preflight', dict(READY))
+        self.assertEqual(self.page.calls, ['synthetic-preflight', script])
         self.page.respond(script, result)
         self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'SENT_UNVERIFIED')
         self.assertTrue(f.controller.has_unverified_dispatch(f.sid))

@@ -259,6 +259,22 @@ class ReceptionAutoReplyTargetTests(unittest.IsolatedAsyncioTestCase):
         flow.pause(current.session_id)
         self.assertEqual((flow._target_states, flow._target_latest), ({}, {}))
 
+    async def test_idle_target_release_does_not_drop_a_live_job_or_persistent_deduplication(self):
+        job, current = self.job()
+        key = {name: getattr(current, name) for name in (
+            "platform", "session_id", "shop_id", "operator_id", "page_epoch",
+            "customer_uid", "conversation_id")}
+        self.assertFalse(self.flow.release_idle_target(**key))
+        prepared = await self.flow.prepare(job)
+        reservation = self.flow.reserve_send(prepared, current)
+        self.assertIsInstance(reservation, SendReservation)
+        self.assertFalse(self.flow.release_idle_target(**key))
+        self.flow.complete_send(reservation)
+        self.assertTrue(self.flow.release_idle_target(**key))
+        self.assertEqual(self.flow._target_states, {})
+        self.assertEqual(self.flow.status_for(current), "SENT_UNVERIFIED")
+        self.assertEqual(self.flow.status_for(self.snapshot()), "BASELINE")
+
     def test_target_limit_configuration_is_strict_and_global(self):
         for value in (0, 1025, True, 1.0, None):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "target_state_limit_required"):

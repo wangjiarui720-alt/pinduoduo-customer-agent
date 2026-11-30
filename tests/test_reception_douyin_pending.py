@@ -53,6 +53,17 @@ if(mode.startsWith('secureSender')){
  if(mode==='secureSenderAccessor')Object.defineProperty(ext,'security_sender_id',{get(){throw Error('forbidden');}});
  else if(mode!=='secureSenderMissing')ext.security_sender_id=mode==='secureSenderWrong'?'other-buyer':'buyer-one';
 }
+if(mode.startsWith('senderReview')){
+ store(message,'sender',mode==='senderReviewConflict'?'other-buyer':'');
+ const ext=values.get(message).get('ext').value_.storedValue;
+ ext.type='text';
+ delete ext.security_conversation_id;
+ if(mode!=='senderReviewNoSignal')store(conversation,'unreadCount',1);
+ if(mode==='senderReviewWrongScope')ext.security_biz_conversation_id='other-conversation';
+ if(mode==='senderReviewWrongShop')ext.shop_id='other-shop';
+ if(mode==='senderReviewSystem')ext.im_sender_role='4';
+ if(mode==='senderReviewSecure')ext.security_sender_id='buyer-one';
+}
 if(mode==='outbound'){
  // 客服发出的消息（2026-11-14 human_replies 采集后合法记录客服文本）：
  // 不能复用买家哨兵文本 PRIVATE_TEXT——换专属客服文本，保留"不当候选"
@@ -65,8 +76,43 @@ if(mode==='outbound'){
 if(mode==='closed')store(conversation,'closed',true);
 if(mode==='otherAgent')store(conversation,'chattingWithOther',true);
 if(mode==='pulling')store(info,'isPullingConversations',true);
+if(mode.startsWith('unhydratedGroups')){
+ store(info,'messagesByConversationId',mode==='unhydratedGroupsInvalid'?[]:undefined);
+ if(mode==='unhydratedGroupsLoading')store(info,'isInitPulling',true);
+}
+const pulls=[];let finishPull;
+if(mode.startsWith('lazyHistory')){
+ const ctx=window.__monaGlobalStore.data.initContextData;
+ for(const [key,entry] of conversations){
+  store(entry.value_.storedValue,'unreadCount',mode==='lazyHistoryNoSignal'?0:1);
+  if(mode==='lazyHistoryEmpty')messages.clear();
+  else if(mode!=='lazyHistoryAlreadyLoaded')groups.delete(key);
+ }
+ class NativeIM{
+  pullMessagesByConversationId(id){
+   if(this!==ctx.im||!conversations.has(id))throw Error('unbound history request');
+   pulls.push(id);
+   const c=conversations.get(id).value_.storedValue;
+   store(c,'isPullingHistoryMessage',true);
+   finishPull=()=>{
+    messages.set('cache-key',wrap(message));groups.set(id,wrap(group));store(c,'isPullingHistoryMessage',false);
+   };
+   return Promise.resolve();
+  }
+ }
+ ctx.im=new NativeIM();
+ if(mode==='lazyHistoryAccessor')Object.defineProperty(ctx.im,'pullMessagesByConversationId',{
+  get(){getters++;throw Error('unexpected application getter');}
+ });
+ if(mode==='lazyHistoryClosed')store(conversation,'closed',true);
+ if(mode==='lazyHistoryWrongBuyer')store(conversation,'buyerId','');
+ if(mode==='lazyHistoryPulling')store(conversation,'isPullingHistoryMessage',true);
+}
 if(mode==='fake')store(message,'isFakeMessage',true);
 if(mode==='media')store(message,'type',2000);
+if(mode==='missingServer')store(message,'serverId','');
+if(mode==='emptyBody')store(message,'content',' ');
+if(mode==='unknownRole')values.get(message).get('ext').value_.storedValue.sender_role='9';
 if(mode==='wrongShop')store(message,'ext',{sender_role:'1',shop_id:'other-shop',security_conversation_id:'conv-one',security_biz_conversation_id:'conv-one'});
 if(mode==='missingBiz')delete values.get(message).get('ext').value_.storedValue.security_biz_conversation_id;
 if(mode==='missingSecurity')delete values.get(message).get('ext').value_.storedValue.security_conversation_id;
@@ -75,6 +121,11 @@ if(mode==='bizAccessor')Object.defineProperty(values.get(message).get('ext').val
 if(mode==='duplicateServer')messages.set('duplicate',wrap(model({id:'other-client',serverId:'message-one',conversationId:'conv-one'})));
 if(mode==='duplicateClient')messages.set('duplicate',wrap(model({id:'client-one',serverId:'message-two',conversationId:'conv-one'})));
 if(mode==='largeHistory')for(let i=0;i<4096;i++)messages.set('old-'+i,wrap(model({id:'old-client-'+i,serverId:'old-server-'+i,conversationId:'conv-one'})));
+if(mode==='denseHistoryPage')for(const [conv,entry] of groups){
+ const history=values.get(entry.value_.storedValue).get('map').value_.storedValue;
+ for(let i=0;i<3999;i++)history.set('older-'+i,wrap(model({
+  id:'older-client-'+i,serverId:'older-server-'+i,conversationId:conv})));
+}
 if(['noticeTail','robotTail','dirtyNoticeTail','timeoutNotice','timeoutWithSystemCard','nearTimeoutNotice'].includes(mode)){
  const notice=model({id:'notice-client',serverId:'notice-server',conversationId:'conv-one',sender:'platform',
   content:mode==='robotTail'?'机器人回复':mode==='nearTimeoutNotice'?'当前会话已长时间未回复，机器人已代答':
@@ -242,27 +293,91 @@ if(mode==='freightRole1')Object.assign(freightExt,{sender_role:'1',shop_id:'shop
  computed.value_=rows.at(-1);values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:0,isComputing_:false});
 }
 const account=()=>{accountCalls++;if(mode==='rootChange'&&accountCalls===2)window.__monaGlobalStore.data.initContextData.Store.instance=model({conversationsInfo:info});
+ if(mode==='lazyHistoryChangedOwner'&&accountCalls===2)window.__monaGlobalStore.data.initContextData.im={};
  if(mode==='bodyChange'&&accountCalls===2)store(message,'content','CHANGED_PRIVATE_TEXT');
  if(mode==='freightMutatedHeader'&&accountCalls===2)freightExt.card_header=JSON.stringify({cardSourceScene:'other',templateType:'pigeon_guarantee_card',cardEntityType:'plan_button_dynamic'});
  return {schema_version:1,platform:'douyin',account_identity_verified:mode!=='account',account_diagnostics:[],identity:{shop_id:'shop-one',operator_id:'operator-one'}};};
-const run=eval(input.source),cfg={shopId:'shop-one',operatorId:'operator-one',documentEpoch:'1000',cursor:input.cursor??0};
+const run=eval(input.source),cfg={shopId:'shop-one',operatorId:'operator-one',documentEpoch:'1000',
+ cursor:input.cursor??0,historyOffset:input.historyOffset,historyOffsetUnit:input.historyOffsetUnit};
 if(input.extended!==false)cfg.diagnosticsVersion=1;
+if(input.observeClosed===true)cfg.observeClosed=true;
+if(input.messageEvidenceDetails===true)cfg.messageEvidenceDetails=true;
 const result=run(cfg,account);
-process.stdout.write(JSON.stringify({result,getters,actions,accountCalls}));
+let followup=null;
+if(input.followup&&finishPull){finishPull();followup=run(cfg,account);}
+process.stdout.write(JSON.stringify({result,getters,actions,accountCalls,pulls,followup}));
 """
 
 
 @unittest.skipUnless(shutil.which("node"), "Node required")
 class PendingReaderTests(unittest.TestCase):
-    def read(self, mode="valid", source=SOURCE, *, count=None, cursor=0, blocked=0, extended=True):
+    def read(self, mode="valid", source=SOURCE, *, count=None, cursor=0, blocked=0, extended=True,
+             expected_pulls=(), history_offset=0, legacy_offset=False, followup=False, observe_closed=True,
+             message_evidence_details=False):
+        fixture = {"source": source, "mode": mode, "count": count, "cursor": cursor, "blocked": blocked,
+                   "extended": extended, "followup": followup, "observeClosed": observe_closed,
+                   "messageEvidenceDetails": message_evidence_details}
+        if history_offset is not None:
+            fixture["historyOffset"] = history_offset
+            if not legacy_offset:
+                fixture["historyOffsetUnit"] = "sweep"
         p = subprocess.run([shutil.which("node"), "-e", HARNESS],
-            input=json.dumps({"source": source, "mode": mode, "count": count, "cursor": cursor, "blocked": blocked,
-                "extended": extended}), capture_output=True, text=True, encoding="utf-8", timeout=15, check=True)
+            input=json.dumps(fixture), capture_output=True,
+            text=True, encoding="utf-8", timeout=15, check=True)
         raw = json.loads(p.stdout)
         self.assertEqual((raw["getters"], raw["actions"]), (0, 0))
+        self.assertEqual(raw["pulls"], list(expected_pulls))
         self.assertNotIn("PRIVATE_TEXT", p.stdout)
         self.assertFalse(raw["result"]["can_send"])
-        return raw["result"]
+        return (raw["result"], raw["followup"]) if followup else raw["result"]
+
+    def test_pending_signal_loads_missing_history_before_submitting_a_candidate(self):
+        for mode in ("lazyHistory", "lazyHistoryEmpty"):
+            with self.subTest(mode=mode):
+                initial, loaded = self.read(mode, expected_pulls=("conv-one",), followup=True)
+                self.assertEqual(initial["status"], "READ")
+                self.assertEqual(initial["candidates"], [])
+                self.assertIn("PENDING_HISTORY_REQUESTED", initial["diagnostics"])
+                self.assertEqual([row["message_id"] for row in loaded["candidates"]], ["message-one"])
+
+    def test_message_verification_reports_only_constant_codes_to_the_new_reader(self):
+        for mode, reason in (
+            ("missingServer", "ID"), ("wrongShop", "SCOPE"), ("bizAccessor", "SCOPE"),
+            ("fake", "STATE"), ("buyer", "SENDER"), ("emptyBody", "BODY"),
+            ("unknownRole", "ROLE"),
+        ):
+            with self.subTest(mode=mode):
+                raw = self.read(mode, message_evidence_details=True)
+                self.assertEqual(raw["candidates"], [])
+                self.assertEqual(raw["skipped"]["message_unverified"], 1)
+                self.assertEqual(raw["diagnostics"],
+                                 ["PENDING_MESSAGE_UNVERIFIED", f"PENDING_MESSAGE_{reason}_UNVERIFIED"])
+                old = self.read(mode)
+                self.assertEqual(old["diagnostics"], ["PENDING_MESSAGE_UNVERIFIED"])
+
+    def test_history_pull_requires_authoritative_signal_and_current_native_owner(self):
+        for mode in ("lazyHistoryNoSignal", "lazyHistoryAccessor", "lazyHistoryClosed",
+                     "lazyHistoryWrongBuyer", "lazyHistoryPulling", "lazyHistoryChangedOwner"):
+            with self.subTest(mode=mode):
+                raw = self.read(mode)
+                self.assertEqual(raw["candidates"], [])
+                self.assertNotIn("PENDING_HISTORY_REQUESTED", raw["diagnostics"])
+        self.assertEqual(self.read("lazyHistoryPulling")["diagnostics"], ["PENDING_HISTORY_LOADING"])
+        self.assertEqual(len(self.read("lazyHistoryAlreadyLoaded")["candidates"]), 1)
+        self.assertEqual(self.read("lazyHistory", extended=False)["candidates"], [])
+        old = self.read("lazyHistoryPulling", history_offset=None)
+        self.assertEqual(old["diagnostics"], ["PENDING_CONVERSATION_UNVERIFIED"])
+        self.assertEqual(self.read("lazyHistory", history_offset=None)["candidates"], [])
+
+    def test_history_pull_is_bounded_per_store_batch(self):
+        raw = self.read("lazyHistory", count=6, expected_pulls=("conv-one",))
+        self.assertEqual(raw["scanned_count"], 6)
+        self.assertEqual(raw["candidates"], [])
+        self.read("lazyHistory", count=6, history_offset=5, expected_pulls=("conv-5",))
+        self.read("lazyHistory", count=64, cursor=32, history_offset=0, expected_pulls=("conv-32",))
+        self.read("lazyHistory", count=64, cursor=32, history_offset=1, expected_pulls=("conv-33",))
+        self.read("lazyHistory", count=64, cursor=32, history_offset=3, legacy_offset=True,
+                  expected_pulls=("conv-33",))
 
     def test_clean_native_latest_is_only_a_candidate_reference(self):
         raw = self.read()
@@ -431,14 +546,30 @@ class PendingReaderTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(self.read(mode)["candidates"], [])
 
+    def test_initialized_empty_map_does_not_require_unhydrated_message_groups(self):
+        raw = self.read("unhydratedGroups", count=0)
+        self.assertEqual((raw["status"], raw["total_count"], raw["scanned_count"]), ("READ", 0, 0))
+        self.assertEqual(raw["diagnostics"], [])
+        for mode, count in (("unhydratedGroups", 1), ("unhydratedGroupsInvalid", 0),
+                            ("unhydratedGroupsLoading", 0)):
+            with self.subTest(mode=mode, count=count):
+                raw = self.read(mode, count=count)
+                self.assertEqual(raw["status"], "UNVERIFIED")
+                self.assertIn("PENDING_CACHE_NOT_READY", raw["diagnostics"])
+
     def test_closed_sessions_with_buyer_tails_leave_stuck_marks(self):
         """平台超时关闭/他人接待的会话仍出现在“当前会话”并计入回复率；
         尾部仍是买家消息（平台可见未回）时必须留下标记供积压排查。"""
         self.assertEqual(self.read("closed")["stuck"], [{"c": "conv-one", "s": "closed"}])
         self.assertEqual(self.read("otherAgent")["stuck"], [{"c": "conv-one", "s": "chatting"}])
+        self.assertEqual(self.read("closed")["closed_conversations"], ["conv-one"])
+        self.assertEqual(self.read("otherAgent")["closed_conversations"], [])
+        self.assertNotIn("closed_conversations", self.read("closed", observe_closed=False))
         for mode in ("account", "pulling"):
             with self.subTest(mode=mode):
-                self.assertEqual(self.read(mode)["stuck"], [])
+                raw = self.read(mode)
+                self.assertEqual(raw["stuck"], [])
+                self.assertEqual(raw["closed_conversations"], [])
 
     def test_roleless_platform_text_tail_is_skipped_and_recorded(self):
         """缺 sender_role 的平台文本（如“服务态度预警”）曾把整条会话封在
@@ -500,6 +631,26 @@ class PendingReaderTests(unittest.TestCase):
                      'secureSenderNull', 'secureSenderUndefined'):
             with self.subTest(mode=mode):
                 self.assertEqual(self.read(mode)['candidates'], [])
+
+    def test_official_unread_with_missing_sender_proof_is_visible_for_human_review(self):
+        raw = self.read("senderReview", message_evidence_details=True)
+        self.assertEqual(raw["candidates"], [])
+        self.assertEqual(raw["watchdog"], [{
+            "c": "conv-one", "r": "1", "t": "1000", "h": "买家身份待核验", "m": "message-one",
+        }])
+        self.assertIn("PENDING_MESSAGE_SENDER_UNVERIFIED", raw["diagnostics"])
+        self.assertEqual(self.read("senderReview")["watchdog"], [])
+
+        for mode in ("senderReviewNoSignal", "senderReviewConflict", "senderReviewWrongScope",
+                     "senderReviewWrongShop", "senderReviewSystem"):
+            with self.subTest(mode=mode):
+                blocked = self.read(mode, message_evidence_details=True)
+                self.assertEqual(blocked["watchdog"], [])
+                self.assertEqual(blocked["candidates"], [])
+
+        recovered = self.read("senderReviewSecure", message_evidence_details=True)
+        self.assertEqual(recovered["watchdog"], [])
+        self.assertEqual([row["message_id"] for row in recovered["candidates"]], ["message-one"])
 
     def test_same_server_or_client_ambiguity_is_not_resolved_by_content(self):
         for mode in ("duplicateServer", "duplicateClient"):
@@ -592,6 +743,20 @@ class PendingReaderTests(unittest.TestCase):
         self.assertEqual(raw["skipped"]["history_limit"], 1)
         self.assertEqual(raw["diagnostics"], ["PENDING_HISTORY_LIMIT"])
         self.assertEqual([row["message_id"] for row in raw["candidates"]], ["message-1"])
+
+    def test_dense_history_page_continues_through_every_loaded_conversation(self):
+        seen = []
+        cursor = 0
+        for _ in range(6):
+            raw = self.read("denseHistoryPage", count=6, cursor=cursor)
+            self.assertEqual(raw["status"], "READ", raw["diagnostics"])
+            self.assertEqual(raw["scanned_count"], len(raw["candidates"]))
+            self.assertEqual(raw["total_count"], 6)
+            seen.extend(row["message_id"] for row in raw["candidates"])
+            cursor = raw["next_cursor"]
+            if cursor == 0:
+                break
+        self.assertEqual((cursor, seen), (0, ["message-one"] + [f"message-{i}" for i in range(1, 6)]))
 
     def test_old_client_without_capability_keeps_exact_result_shape_and_codes(self):
         fields = {"schema_version", "platform", "source", "readonly", "can_send", "status",

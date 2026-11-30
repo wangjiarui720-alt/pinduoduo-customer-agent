@@ -1241,7 +1241,7 @@ class SettingUI(QFrame):
               self.membership_card)),
             ("消息提醒", "跨店铺消息提醒", "当前全店接待是否读取该提醒设置尚未确认",
              (self.cross_shop_notice_card, self.night_mode_card)),
-            ("网络诊断", "网络诊断", "查看服务端响应及店铺状态快照",
+            ("网络诊断", "网络诊断", "查看服务端响应及店铺状态快照，验证 JEV 决策接口",
              (self.network_diagnostics_card,)),
             ("通用设置", None, "",
              (self.cache_manage_card, self.business_hours_card,

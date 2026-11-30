@@ -56,6 +56,11 @@ OBLIGATION_STATUS_IN_FLIGHT = "in_flight"
 OBLIGATION_STATUS_COMPLETED = "completed"
 OBLIGATION_STATUS_NEEDS_HUMAN = "needs_human"
 OBLIGATION_STATUS_RETIRED = "retired"
+PDD_CONSULTATION_REVIEW_REASON = "PDD_CONSULTATION_CARD_NEEDS_HUMAN"
+PDD_ORDER_CONFIRMATION_REVIEW_REASON = "PDD_ORDER_CONFIRMATION_NEEDS_HUMAN"
+PDD_SILENT_RECOMMENDATION_REVIEW_REASON = "PDD_SILENT_RECOMMENDATION_NEEDS_HUMAN"
+_PDD_PANEL_REVIEW_REASONS = (PDD_CONSULTATION_REVIEW_REASON, PDD_ORDER_CONFIRMATION_REVIEW_REASON,
+                            PDD_SILENT_RECOMMENDATION_REVIEW_REASON)
 
 # 进程级共享账本（runtime/reply_obligations.sqlite3）。测试可用
 # VUTIDE_REPLY_OBLIGATIONS_PATH 指向临时库隔离。
@@ -112,6 +117,10 @@ _RETRY_BACKOFF_MAX_SECONDS = 300.0
 # 只统计 failed——skipped 是环境性跳过（店铺暂停/队列过期），不代表方法链
 # 耗尽，不计入升级序列。新官方信号到达会按 upsert_signal 语义重新拉起。
 _NEEDS_HUMAN_AFTER_FAILURES = 6
+_FOCUS_RECOVERY_PENDING = "focus_recovery_pending"
+PDD_SOURCE_CARD_RECOVERY_PENDING = "pdd_source_card_recovery_pending"
+PDD_IMAGE_TAIL_RECOVERY_PENDING = "pdd_image_tail_recovery_pending"
+_FOCUS_ONLY_FAILURES = frozenset({"focus_deadline_failed", "focus_deadline_retry_exhausted"})
 
 
 def _finite_time(value) -> Optional[float]:
@@ -401,6 +410,53 @@ class ReplyObligationLedger:
                     counts[key][status] = count
         return counts
 
+    def review_reason_counts(self, store_keys):
+        """Group persisted manual reviews using fixed codes and exact attempt evidence."""
+        keys = tuple(dict.fromkeys(store_keys))
+        counts = {key: {} for key in keys}
+        if not keys:
+            return counts
+        focus_details = tuple(sorted(_FOCUS_ONLY_FAILURES))
+        focus_marks = ",".join("?" * len(focus_details))
+        with self.lock, self._connect() as connection:
+            for start in range(0, len(keys), 256):
+                batch = keys[start:start + 256]
+                marks = ",".join("?" * len(batch))
+                rows = connection.execute(f"""
+                    SELECT o.store_key,
+                        CASE
+                            WHEN o.dispatch_key<>'' OR o.last_result='delivery_unverified'
+                                THEN 'delivery_unverified'
+                            WHEN o.last_result=? THEN 'consultation_review'
+                            WHEN o.last_result=? THEN 'order_confirmation_review'
+                            WHEN o.last_result=? THEN 'silent_recommendation_review'
+                            WHEN o.last_result='manual_review' THEN 'manual_review'
+                            WHEN o.last_result='verified_not_sent' THEN 'verified_not_sent'
+                            WHEN o.last_result='failed' AND a.channel='store_dispatch' AND a.result='failed'
+                                 AND (a.detail IN ({focus_marks})
+                                      OR (o.platform='pinduoduo' AND a.detail='focus_retry_exhausted'))
+                                THEN 'focus_timeout'
+                            WHEN o.last_result='failed' AND a.channel='store_dispatch' AND a.result='failed'
+                                 AND a.detail='target_buyer_unverified' THEN 'target_unverified'
+                            WHEN o.last_result='failed' AND a.channel='store_dispatch' AND a.result='failed'
+                                 AND a.detail='duplicate_message' THEN 'duplicate_message'
+                            WHEN o.last_result IN ('failed', 'skipped') THEN 'processing_incomplete'
+                            ELSE 'reason_unverified'
+                        END AS reason_code,
+                        COUNT(*)
+                    FROM reply_obligations_v1 o
+                    LEFT JOIN reply_attempts_v1 a ON a.attempt_id=(
+                        SELECT id.attempt_id FROM reply_attempts_v1 id
+                        WHERE id.obligation_key=o.obligation_key AND id.at=o.last_attempt_at
+                        ORDER BY id.attempt_id DESC LIMIT 1
+                    )
+                    WHERE o.store_key IN ({marks}) AND o.status='needs_human'
+                    GROUP BY o.store_key, reason_code
+                    """, (*_PDD_PANEL_REVIEW_REASONS, *focus_details, *batch))
+                for key, reason, count in rows:
+                    counts[key][reason] = count
+        return counts
+
     @staticmethod
     def retry_delay(attempts: int) -> float:
         """指数退避：5s 起步，封顶 300s。"""
@@ -444,7 +500,7 @@ class ReplyObligationLedger:
         with self.lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT attempts, message_key, last_attempt_at FROM reply_obligations_v1"
+                "SELECT attempts, message_key, last_attempt_at, last_result FROM reply_obligations_v1"
                 " WHERE obligation_key=? AND status='open'", (obligation_key,),
             ).fetchone()
             if (row is None or message_key is not None and row[1] != message_key
@@ -453,8 +509,12 @@ class ReplyObligationLedger:
             previous_attempts = int(row[0])
             delay = (self.retry_delay(previous_attempts + 1) if retry_after is None
                      else max(0.0, float(retry_after)))
-            if result == "failed" and (self._failed_streak(connection, obligation_key, previous_attempts) + 1
-                                      >= _NEEDS_HUMAN_AFTER_FAILURES):
+            recovery_ended = row[3] in (
+                _FOCUS_RECOVERY_PENDING, PDD_SOURCE_CARD_RECOVERY_PENDING, PDD_IMAGE_TAIL_RECOVERY_PENDING
+            ) and not dispatched
+            failures_exhausted = (result == "failed"
+                and self._failed_streak(connection, obligation_key, previous_attempts) + 1 >= _NEEDS_HUMAN_AFTER_FAILURES)
+            if recovery_ended or failures_exhausted:
                 new_status = OBLIGATION_STATUS_NEEDS_HUMAN
             connection.execute(
                 "UPDATE reply_obligations_v1 SET attempts=attempts+1, last_attempt_at=?,"
@@ -477,6 +537,68 @@ class ReplyObligationLedger:
                 ),
             )
         return True
+
+    def sender_history_review_anchors(self, store_key, *, now):
+        """Bounded candidates for an owned, read-only check. Does not reopen a review."""
+        with self.lock, self._connect() as connection:
+            return tuple(connection.execute(
+                "SELECT o.conversation_key, o.message_key FROM reply_obligations_v1 AS o"
+                " WHERE o.store_key=? AND o.platform='douyin' AND o.signal_type='session_unread'"
+                " AND o.status='needs_human' AND o.last_result='failed' AND o.dispatch_key=''"
+                " AND o.attempts=? AND o.last_attempt_at<=? AND o.message_key<>''"
+                " AND (SELECT COUNT(*) FROM (SELECT a.channel, a.result, a.detail FROM reply_attempts_v1 AS a"
+                " WHERE a.obligation_key=o.obligation_key ORDER BY a.attempt_id DESC LIMIT ?)"
+                " WHERE channel='store_dispatch' AND result='failed' AND detail='target_buyer_unverified')=?"
+                " ORDER BY o.last_signal_at DESC, o.obligation_key LIMIT 8",
+                (store_key, _NEEDS_HUMAN_AFTER_FAILURES, now - _RETRY_BACKOFF_MAX_SECONDS,
+                 _NEEDS_HUMAN_AFTER_FAILURES, _NEEDS_HUMAN_AFTER_FAILURES),
+            ).fetchall())
+
+    def reopen_focus_failure(self, signal: OfficialPendingSignal, *, verified_sender_history=False,
+                             verified_source_card_history=False, verified_buyer_image_tail=False) -> bool:
+        """Allow one fresh focus attempt after exclusively pre-handoff timeouts."""
+        checked = signal.validated()
+        if (not checked.message_key or (checked.platform, checked.signal_type) not in {
+                ("pinduoduo", "official_unreply_panel"), ("douyin", "session_unread")}):
+            return False
+        # Older Douyin exhaustion records can hide a buyer mismatch.
+        details = (_FOCUS_ONLY_FAILURES | {"focus_retry_exhausted"} if checked.platform == "pinduoduo"
+                   else _FOCUS_ONLY_FAILURES)
+        attempt_count, recovery_state = _NEEDS_HUMAN_AFTER_FAILURES, _FOCUS_RECOVERY_PENDING
+        if verified_source_card_history is True or verified_buyer_image_tail is True:
+            if (checked.platform != "pinduoduo" or verified_sender_history
+                    or (verified_source_card_history and verified_buyer_image_tail)):
+                return False
+            # The seventh attempt was the original one-shot focus recovery.
+            # The newly supported tail must be proved before one more attempt.
+            attempt_count += 1
+            details = _FOCUS_ONLY_FAILURES
+            recovery_state = (PDD_IMAGE_TAIL_RECOVERY_PENDING if verified_buyer_image_tail
+                              else PDD_SOURCE_CARD_RECOVERY_PENDING)
+        if verified_sender_history is True:
+            if checked.platform != "douyin":
+                return False
+            details = {"target_buyer_unverified"}
+        key, at = checked.obligation_key, checked.observed_at
+        with self.lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            attempts = connection.execute(
+                "SELECT channel, result, detail FROM reply_attempts_v1 WHERE obligation_key=?"
+                " ORDER BY attempt_id DESC LIMIT ?", (key, attempt_count),
+            ).fetchall()
+            if (len(attempts) != attempt_count
+                    or any(channel != "store_dispatch" or result != "failed" or detail not in details
+                           for channel, result, detail in attempts)):
+                return False
+            changed = connection.execute(
+                "UPDATE reply_obligations_v1 SET status='open', last_result=?, retry_after=NULL"
+                " WHERE obligation_key=? AND platform=? AND signal_type=? AND message_key=?"
+                " AND last_signal_at=? AND last_attempt_at<=? AND dispatch_key=''"
+                " AND status='needs_human' AND last_result='failed' AND attempts=?",
+                (recovery_state, key, checked.platform, checked.signal_type, checked.message_key,
+                 at, at - _RETRY_BACKOFF_MAX_SECONDS, attempt_count),
+            )
+            return changed.rowcount == 1
 
     def complete(self, obligation_key: str, *, evidence: str, now=None,
                  message_key=None, dispatch_key=None) -> bool:
@@ -524,17 +646,82 @@ class ReplyObligationLedger:
             )
             return changed.rowcount == 1
 
+    def restore_pdd_unverified_dispatch(self, record, *, dispatch_key, receipt_created_at):
+        """Repair the previous no-send conclusion when the exact submitted receipt was retained."""
+        attempted = _finite_time(record.last_attempt_at)
+        created = _finite_time(receipt_created_at)
+        if (attempted is None or created is None or not 0 < attempted <= created
+                or type(dispatch_key) is not str or len(dispatch_key) != 64
+                or any(char not in "0123456789abcdef" for char in dispatch_key)):
+            return False
+        with self.lock, self._connect() as connection:
+            changed = connection.execute("""
+                UPDATE reply_obligations_v1
+                SET status='in_flight', last_result='sent_unverified', retry_after=NULL, dispatch_key=?
+                WHERE obligation_key=? AND platform='pinduoduo' AND signal_type='official_unreply_panel'
+                  AND status=? AND status IN ('open','needs_human') AND last_result='verified_not_sent'
+                  AND store_key=? AND conversation_key=? AND message_key=? AND dispatch_key=''
+                  AND attempts=? AND last_attempt_at=? AND last_signal_at=?
+                  AND EXISTS (
+                    SELECT 1 FROM reply_attempts_v1 a
+                    WHERE a.attempt_id=(SELECT max(attempt_id) FROM reply_attempts_v1
+                        WHERE obligation_key=reply_obligations_v1.obligation_key)
+                      AND a.at=reply_obligations_v1.last_attempt_at
+                      AND a.channel='store_dispatch' AND a.result='sent_unverified'
+                  )
+            """, (dispatch_key, record.obligation_key, record.status, record.store_key, record.conversation_key,
+                  record.message_key, record.attempts, attempted, record.last_signal_at))
+            return changed.rowcount == 1
+
     def needs_human(self, obligation_key: str, *, reason: str, now=None,
                     message_key=None, dispatch_key=None) -> bool:
         """Escalate without losing the exact outstanding confirmation key."""
         if _finite_time(now) is None:
             raise ValueError("obligation_human_time_invalid")
+        review_failed_card = (reason in _PDD_PANEL_REVIEW_REASONS
+                              and message_key is not None and dispatch_key == "")
         with self.lock, self._connect() as connection:
             cursor = connection.execute(
                 "UPDATE reply_obligations_v1 SET status='needs_human', last_result=?, retry_after=NULL"
-                " WHERE obligation_key=? AND status IN ('open','in_flight')"
+                " WHERE obligation_key=? AND (status IN ('open','in_flight') OR"
+                " (? AND platform='pinduoduo' AND signal_type='official_unreply_panel'"
+                " AND status='needs_human' AND last_result='failed'))"
                 " AND (? IS NULL OR message_key=?) AND (? IS NULL OR dispatch_key=?)",
-                (_short_text(reason, 96), obligation_key, message_key, message_key, dispatch_key, dispatch_key),
+                (_short_text(reason, 96), obligation_key, review_failed_card,
+                 message_key, message_key, dispatch_key, dispatch_key),
+            )
+            return cursor.rowcount == 1
+
+    def stale_needs_human(self, now, cooldown, *, after="", limit=64):
+        """可自动重开的 needs_human：连续失败(failed)且无在途发送(dispatch_key='')，
+        距上次尝试超过冷却期。人工复核/面板卡复核(reason 非 failed)不在此列。"""
+        at = _finite_time(now)
+        if at is None:
+            return []
+        cutoff = at - max(0.0, float(cooldown))
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM reply_obligations_v1 WHERE status='needs_human'"
+                " AND dispatch_key='' AND last_result='failed'"
+                " AND last_attempt_at IS NOT NULL AND last_attempt_at<=?"
+                " AND obligation_key>? ORDER BY obligation_key LIMIT ?",
+                (cutoff, after, max(1, min(int(limit), 64))),
+            ).fetchall()
+        return [self._record(row) for row in rows]
+
+    def reopen(self, obligation_key: str, *, now, reason="auto_reopen") -> bool:
+        """自动恢复：needs_human → open，清空 retry_after，保留 attempts。
+        仅对「连续失败(failed)且无在途发送」生效，绝不重开带 dispatch_key 的
+        发送确认，避免重复打扰买家。"""
+        at = _finite_time(now)
+        if at is None:
+            return False
+        with self.lock, self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE reply_obligations_v1 SET status='open', retry_after=NULL,"
+                " last_result=? WHERE obligation_key=? AND status='needs_human'"
+                " AND dispatch_key='' AND last_result='failed'",
+                (_short_text(reason, 96), obligation_key),
             )
             return cursor.rowcount == 1
 
@@ -551,6 +738,123 @@ class ReplyObligationLedger:
                 (OBLIGATION_STATUS_RETIRED, _short_text(reason, 96), obligation_key),
             )
             return cursor.rowcount == 1
+
+    @staticmethod
+    def _has_pre_dispatch_attempts(connection, key, attempts, last_attempt_at):
+        if attempts <= 0 or last_attempt_at is None:
+            return False
+        # The counter resets for a new source. Match only the current round
+        # while retaining earlier messages and any unresolved send evidence.
+        recent = connection.execute(
+            "SELECT at, channel, result FROM reply_attempts_v1 WHERE obligation_key=?"
+            " ORDER BY attempt_id DESC LIMIT ?", (key, attempts),
+        ).fetchall()
+        return (len(recent) == attempts and recent[0][0] == last_attempt_at
+                and all(channel == "store_dispatch" and result in {"failed", "skipped"}
+                        for _, channel, result in recent))
+
+    def retire_pdd_panel_signal(self, record, *, observed_before):
+        """Retire this exact old signal after verified complete coverage."""
+        checked = _finite_time(observed_before)
+        buyer = record.conversation_key
+        # Older than both reads, with one panel delivery retry interval as grace.
+        failed_review = record.status == OBLIGATION_STATUS_NEEDS_HUMAN and record.last_result == "failed"
+        clearable = failed_review or record.status == OBLIGATION_STATUS_OPEN or (
+            record.status == OBLIGATION_STATUS_NEEDS_HUMAN and record.last_result in _PDD_PANEL_REVIEW_REASONS)
+        if (checked is None or record.last_signal_at >= checked - 120 or not clearable
+                or not 0 < len(buyer) <= 256 or not buyer.isascii() or not buyer.isdecimal()
+                or buyer.startswith("0")):
+            return False
+        with self.lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if failed_review and (record.last_attempt_at is None or record.last_attempt_at >= checked
+                    or not self._has_pre_dispatch_attempts(
+                        connection, record.obligation_key, record.attempts, record.last_attempt_at)):
+                return False
+            result = connection.execute(
+                "UPDATE reply_obligations_v1 SET status='retired', last_result='official_signal_cleared',"
+                " retry_after=NULL, last_signal_at=?"
+                " WHERE obligation_key=? AND platform='pinduoduo' AND signal_type='official_unreply_panel'"
+                " AND status=? AND (status='open' OR last_result=?)"
+                " AND dispatch_key='' AND last_signal_at=? AND message_key=? AND message_key<>''"
+                " AND attempts=? AND last_attempt_at IS ?",
+                (checked, record.obligation_key, record.status, record.last_result,
+                 record.last_signal_at, record.message_key, record.attempts, record.last_attempt_at),
+            )
+            return result.rowcount == 1
+
+    def retire_douyin_closed(self, shop_id, conversations, *, observed_before):
+        """Retire stale obligations when the platform explicitly closes their conversation."""
+        at = _finite_time(observed_before)
+        if (at is None or not isinstance(shop_id, str) or not shop_id
+                or type(conversations) not in (list, tuple) or not 1 <= len(conversations) <= 32
+                or any(not isinstance(conv, str) or not 0 < len(conv) <= 256 for conv in conversations)):
+            return 0
+        placeholders = ",".join("?" for _ in conversations)
+        scope = (
+            "platform='douyin' AND store_key=? AND signal_type='session_unread'"
+            " AND dispatch_key='' AND last_signal_at<?"
+            " AND (last_attempt_at IS NULL OR last_attempt_at<?)"
+            f" AND conversation_key IN ({placeholders})"
+        )
+        params = (obligation_store_key("douyin", shop_id), at, at, *conversations)
+        with self.lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            reviews = connection.execute(
+                f"SELECT obligation_key, attempts, last_attempt_at FROM reply_obligations_v1 WHERE {scope}"
+                " AND status='needs_human' AND last_result='failed' AND message_key<>'' AND attempts>0",
+                params,
+            ).fetchall()
+            clearable = [key for key, attempts, last_attempt_at in reviews
+                         if self._has_pre_dispatch_attempts(connection, key, attempts, last_attempt_at)]
+            status = "status='open'"
+            if clearable:
+                marks = ",".join("?" for _ in clearable)
+                status = f"({status} OR obligation_key IN ({marks}))"
+            result = connection.execute(
+                "UPDATE reply_obligations_v1 SET status='retired', last_result='platform_conversation_closed',"
+                f" retry_after=NULL, last_signal_at=? WHERE {scope} AND {status}",
+                (at, *params, *clearable),
+            )
+            return result.rowcount
+
+    def failed_closed_douyin_reviews(self, shop_id, conversations, *, observed_before):
+        """Read only the original failed reviews covered by an explicit closure."""
+        if (_finite_time(observed_before) is None or not isinstance(shop_id, str) or not shop_id
+                or type(conversations) not in (list, tuple) or not 1 <= len(conversations) <= 32
+                or any(not isinstance(value, str) or not 0 < len(value) <= 256 for value in conversations)):
+            return ()
+        marks = ",".join("?" for _ in conversations)
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM reply_obligations_v1 WHERE platform='douyin' AND store_key=?"
+                " AND signal_type='session_unread' AND status='needs_human' AND last_result='failed'"
+                " AND dispatch_key='' AND message_key<>'' AND attempts>0 AND last_signal_at<?"
+                f" AND last_attempt_at<? AND conversation_key IN ({marks}) ORDER BY obligation_key LIMIT 32",
+                (obligation_store_key("douyin", shop_id), observed_before, observed_before, *conversations),
+            ).fetchall()
+        return tuple(self._record(row) for row in rows)
+
+    def retire_verified_unsent_closed_review(self, record, *, observed_before):
+        """Retire the exact closed-source snapshot after independent unsent proof."""
+        if (type(record) is not ObligationRecord or record.platform != "douyin"
+                or record.signal_type != "session_unread" or record.status != "needs_human"
+                or record.last_result != "failed" or record.dispatch_key or not record.message_key
+                or record.attempts <= 0 or _finite_time(observed_before) is None
+                or record.last_attempt_at is None or record.last_attempt_at >= observed_before
+                or record.last_signal_at >= observed_before):
+            return False
+        with self.lock, self._connect() as connection:
+            result = connection.execute(
+                "UPDATE reply_obligations_v1 SET status='retired', last_result='platform_conversation_closed',"
+                " retry_after=NULL, last_signal_at=? WHERE obligation_key=? AND platform='douyin'"
+                " AND signal_type='session_unread' AND status='needs_human' AND last_result='failed'"
+                " AND dispatch_key='' AND store_key=? AND conversation_key=? AND message_key=?"
+                " AND attempts=? AND last_attempt_at=? AND last_signal_at=?",
+                (observed_before, record.obligation_key, record.store_key, record.conversation_key,
+                 record.message_key, record.attempts, record.last_attempt_at, record.last_signal_at),
+            )
+            return result.rowcount == 1
 
     def recent_attempts(self, obligation_key: str, limit: int = 20) -> List[dict]:
         with self.lock, self._connect() as connection:

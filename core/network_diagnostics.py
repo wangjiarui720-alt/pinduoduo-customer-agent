@@ -9,7 +9,7 @@ not_configured / error；not_configured 只算 WARN 不算失败。
 """
 from __future__ import annotations
 
-import os
+import asyncio
 import sqlite3
 import time
 from contextlib import closing
@@ -21,7 +21,6 @@ from utils.logger_loguru import get_logger
 logger = get_logger("NetworkDiagnostics")
 
 DEFAULT_LLM_BASE = "https://api.deepseek.com"
-DEFAULT_JEV_BASE = "https://api.typesafe.ai"
 
 
 def _probe(url: str, *, headers: Optional[Dict[str, str]] = None,
@@ -63,19 +62,53 @@ def check_llm_api(*, config_get=None, probe=None) -> Dict[str, Any]:
             "latency_ms": result.get("latency_ms")}
 
 
-def check_jev_api(*, probe=None) -> Dict[str, Any]:
-    probe = probe or _probe
-    if not os.environ.get("TYPESAFE_API_KEY"):
+async def _request_jev_diagnostic(client):
+    return await asyncio.wait_for(
+        client.decide(
+            {"diagnostic": "这是客户端网络诊断样本。"},
+            {"diagnostic": {"type": "noul", "instructions": "这是否为客户端网络诊断样本？"}},
+        ),
+        timeout=client.timeout_seconds,
+    )
+
+
+def check_jev_api(*, client=None) -> Dict[str, Any]:
+    """Manually verify a decision with the same client settings as native reception."""
+    import httpx
+    from Agent.CustomerAgent.custom.jev_client import JevClient, JevNotConfiguredError, JevResponseError
+
+    started = time.monotonic()
+    try:
+        if client is None:
+            client = JevClient(enabled=True)
+        answers = asyncio.run(_request_jev_diagnostic(client))
+        answer = answers.get("diagnostic")
+        if answer is None or answer.kind != "noul" or answer.noul is None or not 0 <= answer.noul <= 1:
+            raise JevResponseError("missing or invalid diagnostic answer")
+    except JevNotConfiguredError:
         return {"name": "jev_api", "status": "not_configured",
-                "detail": "TYPESAFE_API_KEY 未设置（措辞建议不可用，不阻断接待）",
-                "latency_ms": None}
-    base = os.environ.get("TYPESAFE_API_BASE", DEFAULT_JEV_BASE).rstrip("/")
-    result = probe(base)
-    if result["reachable"]:
-        return {"name": "jev_api", "status": "ok", "detail": base,
-                "latency_ms": result.get("latency_ms")}
-    return {"name": "jev_api", "status": "unreachable", "detail": base,
-            "latency_ms": result.get("latency_ms")}
+                "detail": "未配置决策接口凭据，建议暂不可用", "latency_ms": None}
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        status = "error"
+        if code in (401, 403):
+            detail = f"服务可达，决策请求被拒绝（HTTP {code}）"
+        elif code == 429:
+            detail = "服务可达，决策请求受到限流（HTTP 429）"
+        else:
+            detail = f"决策接口返回异常（HTTP {code}）"
+    except (httpx.TimeoutException, TimeoutError):
+        status, detail = "unreachable", "决策接口请求超时"
+    except httpx.TransportError:
+        status, detail = "unreachable", "无法连接决策接口"
+    except JevResponseError:
+        status, detail = "error", "决策接口未返回有效的样本答案"
+    except Exception:
+        status, detail = "error", "决策请求或结果读取失败"
+    else:
+        status, detail = "ok", "决策接口已返回有效的样本答案"
+    return {"name": "jev_api", "status": status, "detail": detail,
+            "latency_ms": round((time.monotonic() - started) * 1000)}
 
 
 def check_outbound_internet(*, probe=None) -> Dict[str, Any]:
@@ -115,7 +148,7 @@ def check_local_db(*, config_get=None) -> Dict[str, Any]:
 def run_diagnosis(*, config_get=None, probe=None) -> Dict[str, Any]:
     checks = [
         check_llm_api(config_get=config_get, probe=probe),
-        check_jev_api(probe=probe),
+        check_jev_api(),
         check_outbound_internet(probe=probe),
         check_local_db(config_get=config_get),
     ]

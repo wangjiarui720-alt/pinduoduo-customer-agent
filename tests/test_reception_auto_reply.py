@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from core.reception_auto_reply import (CARD_SIGNOFF, PreparedReply, ReceptionAutoReply, ReceptionSnapshot,
-                                       ReplyOutcome, SendAdapterResult, SendReservation)
+                                       ReplyOutcome, SendAdapterResult, SendReservation, _message_key)
 
 
 class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
@@ -31,6 +31,24 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
             page_ready=True, observation_complete=True)
         return replace(base, **changes)
 
+    def test_first_observation_preserves_both_clocks_without_backdating_legacy_rows(self):
+        legacy = self.snapshot(message_id="m-legacy")
+        fresh = self.snapshot(message_id="m-fresh")
+        old_key, fresh_key = _message_key(legacy), _message_key(fresh)
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute("INSERT INTO reception_reply_timing_v1 VALUES (?, ?, 1)", (old_key, 800.0))
+        with patch("core.reception_auto_reply.time.time", return_value=1_750_000_000.0):
+            self.flow._note_message(legacy)
+            self.flow._note_message(fresh)
+        self.now += 10
+        with patch("core.reception_auto_reply.time.time", return_value=1_750_000_010.0):
+            self.flow._note_message(fresh)
+        self.assertEqual(self.flow._ledger.timing_state(old_key), (800.0, True))
+        self.assertEqual(self.flow._ledger.timing_state(fresh_key), (1000.0, False))
+        with closing(sqlite3.connect(self.path)) as conn:
+            rows = conn.execute("SELECT message_key, first_seen_at FROM reception_reply_wall_timing_v1").fetchall()
+        self.assertEqual(rows, [(fresh_key, 1_750_000_000.0)])
+
     def job(self, flow=None, **changes):
         flow = flow or self.flow
         flow.set_enabled("session-private", True)
@@ -44,6 +62,20 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
         flow = flow or self.flow
         job, current = self.job(flow)
         return await flow.prepare(job), current
+
+    async def test_repeat_notice_generation_failure_cannot_send_a_generic_fallback(self):
+        job, _ = self.job(repeat_answer_notice_id="103")
+        self.engine.side_effect = RuntimeError("test model unavailable")
+        prepared = await self.flow.prepare(job)
+        self.assertFalse(prepared.may_auto_send)
+        self.assertEqual((prepared.status, prepared.reason), ("SKIPPED", "repeat_answer_unavailable"))
+        self.assertFalse(prepared.candidate_text)
+
+    async def test_repeat_notice_must_still_match_before_send(self):
+        job, current = self.job(repeat_answer_notice_id="103")
+        prepared = await self.flow.prepare(job)
+        result = self.flow.reserve_send(prepared, replace(current, repeat_answer_notice_id=""))
+        self.assertEqual((result.status, result.reason), ("CANCELLED", "source_changed"))
 
     def test_disabled_by_default_and_enable_starts_new_baseline(self):
         self.assertIsNone(self.flow.observe(self.snapshot()))

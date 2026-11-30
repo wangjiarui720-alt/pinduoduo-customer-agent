@@ -325,7 +325,7 @@ class ShopSidebarReadFailureTests(unittest.TestCase):
                 self.ui.fleet_pause_button.click()
             finally:
                 self.ui.auto_controller = old_controller
-            self.pause.assert_called_once_with()
+            self.pause.assert_called_once_with(persist=True)
             self.pause.reset_mock()
             self.assert_preserved(page)
         finally:

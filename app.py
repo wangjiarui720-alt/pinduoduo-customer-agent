@@ -117,8 +117,14 @@ def main(*, store_runtime_factory=None):
         flags += ["--disable-background-timer-throttling",
                   "--disable-backgrounding-occluded-windows",
                   "--disable-renderer-backgrounding"]
-        if flags:
-            os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", " ".join(flags))
+        flag_key = "QTWEBENGINE_CHROMIUM_FLAGS"
+        existing_flags = os.environ.get(flag_key, "")
+        # Startup already configured logging and the scoped DevTools origin.
+        # Merge these switches before Qt starts the first WebEngine process.
+        enabled_flags = set(existing_flags.split())
+        missing_flags = [flag for flag in flags if flag not in enabled_flags]
+        if missing_flags:
+            os.environ[flag_key] = " ".join([existing_flags, *missing_flags]).strip()
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("观潮客服助手 · Vutide")
@@ -147,6 +153,8 @@ def main(*, store_runtime_factory=None):
     t_window = time.perf_counter()
     window = (MainWindow() if store_runtime_factory is None
               else MainWindow(store_runtime_factory=store_runtime_factory))
+    app.main_window = window
+    app.aboutToQuit.connect(lambda: logger.info("shutdown_qt_about_to_quit"))
     window.show()
     logger.info(f"  MainWindow 实例化耗时: {time.perf_counter() - t_window:.2f}s")
     logger.info(f"窗口创建与显示总耗时: {time.perf_counter() - t0:.2f}s")
@@ -194,9 +202,6 @@ def main(*, store_runtime_factory=None):
     except Exception as membership_error:
         logger.warning("membership panel unavailable: %s", membership_error)
 
-    # 将窗口设为应用级别的变量，防止被垃圾回收
-    app.main_window = window
-
     # 后台线程启动 Chrome（暂时禁用，排查卡死问题）
     # try:
     #     from core.chrome_manager import get_chrome_manager
@@ -239,8 +244,12 @@ def main(*, store_runtime_factory=None):
     except Exception as e:
         logger.warning(f"超时未回复巡查启动失败: {e}")
 
-    # 运行 Qt 事件循环
-    sys.exit(app.exec())
+    exit_code = app.exec()
+    from threading import current_thread, enumerate as active_threads
+    owner = current_thread()
+    remaining = sum(thread is not owner and not thread.daemon for thread in active_threads())
+    logger.info("shutdown_qt_event_loop_finished code={} non_daemon_threads={}", exit_code, remaining)
+    sys.exit(exit_code)
 
 if __name__ == '__main__':
     raise SystemExit(main())

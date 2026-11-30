@@ -2,6 +2,7 @@
 (function(cfg, mode, readAccount) {
     'use strict';
     const p=cfg.profile,t=p.sdk_target;
+    const receiptHistory=p.receipt_history===true&&p.read_only===true&&p.allow_send===false;
     const out={schema_version:1,platform:'douyin',adapter_verified:true,read_only:p.read_only===true,
         identity:{},identity_sources:{},account_identity_verified:false,account_diagnostics:[],account_state:{},
         diagnostics:[],eligibility_diagnostics:[],messages:[],latest_message:null,latest_inbound:null,baseline:{},
@@ -20,6 +21,10 @@
     };
     const path=(o,keys)=>{for(const k of keys)o=own(o,k);return o;};
     const id=v=>typeof v==='string'&&v.length>0&&v.length<=256&&v===v.trim()&&!/[\x00-\x1f\x7f]/.test(v)&&!/^(0|-1|null|undefined|unknown|none)$/i.test(v);
+    const officialSequence=v=>typeof v==='string'&&/^[1-9][0-9]{0,31}$/.test(v);
+    const beforeAnchor=server=>officialSequence(server)&&officialSequence(t.source_message_id)&&
+        (server.length<t.source_message_id.length||
+         (server.length===t.source_message_id.length&&server<t.source_message_id));
     const imageURL=value=>{if(typeof value!=='string'||!value.length||value.length>8192||/[\x00-\x20\x7f]/.test(value))return '';
       try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password&&!u.hash&&(!u.port||u.port==='443')&&
        ['p3-pigeon-sign.ecombdimg.com','p6-pigeon-sign.ecombdimg.com','p9-pigeon-sign.ecombdimg.com'].includes(u.hostname)?value:'';}catch(_){return '';}};
@@ -101,9 +106,42 @@
         const info=field(root,'conversationsInfo');
         if(field(info,'isInitPulling')!==false||field(info,'isPullingConversations')!==false)bad('SDK_TARGET_MODEL_PENDING');
         const conversations=map(field(info,'conversationMap')),groups=map(field(info,'messagesByConversationId'));
-        const conversation=stored(get(conversations,t.conversation_id)),group=stored(get(groups,t.conversation_id));
+        const entry=get(conversations,t.conversation_id);
+        if(receiptHistory&&entry===undefined&&groups){
+            const again=readAccount();
+            if(!route()||String(performance.timeOrigin)!==epoch||again.account_identity_verified!==true||
+                !Array.isArray(again.account_diagnostics)||again.account_diagnostics.length||
+                again.identity.shop_id!==t.shop_id||again.identity.operator_id!==t.operator_id||
+                checks.some(c=>!c()))bad('SDK_TARGET_CHANGED_DURING_READ');
+            bad('SDK_TARGET_CONVERSATION_NOT_CACHED');
+        }
+        const conversation=stored(entry),group=stored(get(groups,t.conversation_id));
         if(field(conversation,'id')!==t.conversation_id||field(conversation,'buyerId')!==t.buyer_id)bad('SDK_TARGET_ASSOCIATION_CHANGED');
-        if(field(conversation,'isPullingHistoryMessage')!==false)bad('SDK_TARGET_MODEL_PENDING');
+        const loadingHistory=field(conversation,'isPullingHistoryMessage');
+        if(loadingHistory===true&&cfg.suppress_history_requests===true)bad('SDK_TARGET_HISTORY_LOADING');
+        if(loadingHistory!==false)bad('SDK_TARGET_MODEL_PENDING');
+        // Recovery can request one refresh of this bound conversation's cache.
+        // Its result is only read by a later, independently verified snapshot.
+        const refreshReceiptHistory=()=>{
+            if(cfg.suppress_history_requests===true||!receiptHistory||p.refresh_missing_history!==true||!id(t.source_message_id))return;
+            const again=readAccount();
+            if(!route()||String(performance.timeOrigin)!==epoch||again.account_identity_verified!==true||
+                !Array.isArray(again.account_diagnostics)||again.account_diagnostics.length||
+                again.account_state?.login_expired!==false||again.account_state?.network_error!==false||
+                again.identity.shop_id!==t.shop_id||again.identity.operator_id!==t.operator_id||
+                checks.some(c=>!c()))return;
+            const im=own(ctx,'im'),method='pullMessagesByConversationId';
+            if(!object(im)||Object.getOwnPropertyDescriptor(im,method))return;
+            const read=own(Object.getPrototypeOf(im),method);
+            if(typeof read!=='function'||Object.getOwnPropertyDescriptor(read,'length')?.value!==1||
+                checks.some(c=>!c()))return;
+            out.receipt_history_requested=true;
+            try{
+                const result=Reflect.apply(read,im,[t.conversation_id]);
+                try{Promise.prototype.then.call(result,undefined,()=>undefined);}catch(_){}
+            }catch(_){}
+            bad('SDK_TARGET_RECEIPT_HISTORY_REQUESTED');
+        };
         // 2026-11-20 积压会话历史消息懒加载：group.map 可能为空（消息 model 未物化），
         // 而页面不会主动拉取从未打开的会话，isPullingHistoryMessage 恒 false 但读不到
         // 消息。主动 fire-and-forget 触发 pullMessagesByConversationId（同步置
@@ -112,24 +150,34 @@
         // 回 false、group.map 有消息即正常读取，避免此前空 map 直接 fail 或死等超时。
         const earlyMessages=map(field(group,'map'));
         if(!earlyMessages||earlyMessages.size<=0){
-            const sdkIm=own(ctx,'im');
-            if(object(sdkIm)&&typeof sdkIm.pullMessagesByConversationId==='function'){
-                try{sdkIm.pullMessagesByConversationId(t.conversation_id);}catch(_){}
+            refreshReceiptHistory();
+            if(cfg.suppress_history_requests!==true&&p.read_only!==true){
+                const sdkIm=own(ctx,'im');
+                if(object(sdkIm)&&typeof sdkIm.pullMessagesByConversationId==='function'){
+                    try{sdkIm.pullMessagesByConversationId(t.conversation_id);}catch(_){}
+                }
             }
             bad('SDK_TARGET_MODEL_PENDING');
         }
         const closed=field(conversation,'closed'),other=field(conversation,'chattingWithOther');
         if(typeof closed!=='boolean'||typeof other!=='boolean')bad('SDK_TARGET_STATE_UNVERIFIED');
         // 2026-11-20 MobX 6 无 sortedMessages/lastMessage computed（group 已改版），
-        // 消息列表直接从 group.map 遍历（Map 按消息到达顺序插入）。members 集合
-        // 用于后续校验消息 model 归属；data 即真实消息 model 列表。
+        // 历史补拉会把旧消息追加到 Map 中；平台正式序号用于恢复消息顺序。
+        // members 用于后续校验消息 model 归属，不修改 SDK 的消息集合。
         const messages=map(field(group,'map')),seen=new Set(),notifications=[],notificationChecks=[];
         if(!messages)bad('SDK_TARGET_MESSAGES_UNAVAILABLE');
         const members=new Set();
         const size=messages.size;
         if(!Number.isInteger(size)||size<=0||size>4096)bad('SDK_TARGET_MESSAGES_UNAVAILABLE');
-        const data=[];
-        for(const [k,e] of messages.entries()){const m=stored(e);members.add(m);data.push(m);}
+        const entries=[];
+        let lastUnattributed=-1;
+        for(const [k,e] of messages.entries()){
+            const m=stored(e);members.add(m);entries.push({model:m,id:field(m,'serverId')});
+        }
+        if(entries.every(entry=>officialSequence(entry.id))){
+            entries.sort((a,b)=>a.id.length-b.id.length||(a.id<b.id?-1:a.id>b.id?1:0));
+        }
+        const data=entries.map(entry=>entry.model);
         for(const m of data){
             const server=field(m,'serverId'),conv=field(m,'conversationId'),ext=field(m,'ext');
             // 2026-11-20 飞鸽注入「商品知识补充卡片/挽单方案配置」系统卡片时，
@@ -143,10 +191,18 @@
             if(conv!==t.conversation_id)bad('SDK_TARGET_MESSAGE_CONVERSATION_CHANGED');
             if(field(m,'isFakeMessage')!==false)bad('SDK_TARGET_SYNTHETIC_MESSAGE');
             if(typeof text!=='string'||text.length>20000)bad('SDK_TARGET_MESSAGE_CONTENT_UNVERIFIED');
-            // Empty legacy sender is accepted only with the exact official
-            // security identity; conflicting populated senders still fail.
-            if(role==='1'&&sender!==t.buyer_id&&
-                !(sender===''&&own(ext,'security_sender_id')===t.buyer_id))bad('SDK_TARGET_BUYER_CHANGED');
+            // Preserve an older senderless row's ID when the exact current
+            // source can be proved later. Its body and direction stay opaque.
+            const unattributed=role==='1'&&sender===''
+                &&object(ext)&&!('security_sender_id' in ext)&&beforeAnchor(server);
+            if(role==='1'&&sender!==t.buyer_id) {
+                if(unattributed) {
+                    lastUnattributed=out.messages.length;
+                    checks.push(()=>!('security_sender_id' in ext));
+                } else if(!(sender===''&&own(ext,'security_sender_id')===t.buyer_id)) {
+                    bad('SDK_TARGET_BUYER_CHANGED');
+                }
+            }
             if(role==='1'||role==='2'){
                 for(const key of ['security_conversation_id','security_biz_conversation_id']){
                     const d=object(ext)&&Object.getOwnPropertyDescriptor(ext,key);
@@ -157,7 +213,17 @@
                 // aliases. Require its independent account ID and current model
                 // membership instead; present conflicting aliases still fail.
                 const localEcho=role==='2'&&sender===t.operator_id&&security===undefined&&biz===undefined;
-                if(own(ext,'shop_id')!==t.shop_id||!((security===conv||biz===conv||localEcho)&&
+                // Native buyer rows can omit both redundant security aliases.
+                // Their exact sender, shop and conversation are independently
+                // held by this stable native conversation/message model.
+                const noAliases=object(ext)&&
+                    Object.getOwnPropertyDescriptor(ext,'security_conversation_id')===undefined&&
+                    Object.getOwnPropertyDescriptor(ext,'security_biz_conversation_id')===undefined;
+                const nativeBuyer=role==='1'&&sender===t.buyer_id&&noAliases;
+                if(nativeBuyer)checks.push(()=>
+                    Object.getOwnPropertyDescriptor(ext,'security_conversation_id')===undefined&&
+                    Object.getOwnPropertyDescriptor(ext,'security_biz_conversation_id')===undefined);
+                if(own(ext,'shop_id')!==t.shop_id||!((security===conv||biz===conv||localEcho||nativeBuyer)&&
                     (security===undefined||security===conv)&&(biz===undefined||biz===conv)))bad('SDK_TARGET_MESSAGE_SCOPE_CHANGED');
             }
             seen.add(server);
@@ -166,11 +232,11 @@
             if(notification)notificationChecks.push(()=>knownNotice(m));
             // Retain opaque official entries in the baseline/tail. They are
             // neither buyer prompts nor outbound receipts nor AI history.
-            const conversational=role==='1'||role==='2';
-            const image=role==='1'&&type===1000&&text==='[图片]'?imageURL(own(ext,'imageUrl')):'';
+            const conversational=!unattributed&&(role==='1'||role==='2');
+            const image=conversational&&role==='1'&&type===1000&&text==='[图片]'?imageURL(own(ext,'imageUrl')):'';
             const kind=image?'image':conversational&&type===1000&&text.trim()&&text.trim()!=='【卡片消息】'&&!/^\[(图片|视频|语音|商品|订单|文件)\]$/.test(text.trim())?'text':'unverified';
             out.messages.push({message_id:server,id_kind:'platform',conversation_id:conv,text:conversational?text:'',kind,
-                direction:role==='1'?'inbound':role==='2'?'outbound':'system',...(image?{image_url:image}:{})});
+                direction:unattributed?'system':role==='1'?'inbound':role==='2'?'outbound':'system',...(image?{image_url:image}:{})});
         }
         out.identity.customer_id=t.buyer_id;out.identity.conversation_id=t.conversation_id;
         out.identity_sources.customer_id=source(['conversationsInfo','conversationMap','buyerId']);
@@ -183,6 +249,14 @@
         }
         if(!out.messages.length)bad('SDK_TARGET_NO_BUSINESS_MESSAGE');
         out.latest_message=out.messages.at(-1);out.latest_inbound=[...out.messages].reverse().find(m=>m.direction==='inbound')||null;
+        if(lastUnattributed>=0){
+            // Recovery can prove an older question without turning it into a
+            // send target. The send reader still requires the current tail.
+            const anchor=receiptHistory?
+                out.messages.find(m=>m.message_id===t.source_message_id&&m.direction==='inbound'):out.latest_inbound;
+            if(!anchor||anchor.message_id!==t.source_message_id||!['text','image'].includes(anchor.kind)||
+                out.messages.indexOf(anchor)<=lastUnattributed)bad('SDK_TARGET_BUYER_CHANGED');
+        }
         // Do not disturb a human editor, even when it belongs to another customer.
         const editors=[...document.querySelectorAll('#im-input-box textarea, #im-input-box [contenteditable="true"]')];
         out.composer_empty=editors.every(e=>!String(e.value??e.textContent??'').trim());
@@ -192,7 +266,7 @@
         for(let depth=0;object(proto)&&depth<5;depth++,proto=Object.getPrototypeOf(proto)){
             if(!send)send=own(proto,'sendText');if(!check)check=own(proto,'checkCanSendMessage');
         }
-        out.send_enabled=typeof send==='function'&&typeof check==='function'&&!closed&&!other;
+        out.send_enabled=!receiptHistory&&typeof send==='function'&&typeof check==='function'&&!closed&&!other;
         out.at_latest=true; // Native ordered tail, not a claim about viewport geometry.
         const ids=out.messages.map(m=>m.message_id),inbound=out.latest_inbound||{};
         out.baseline={document_epoch:epoch,message_ids:ids,model_message_ids:allIds,model_count:allIds.length,
@@ -208,6 +282,8 @@
         if(!route()||String(performance.timeOrigin)!==epoch||again.account_identity_verified!==true||
             again.identity.shop_id!==t.shop_id||again.identity.operator_id!==t.operator_id||notificationChecks.some(c=>!c())||checks.some(c=>!c())||
             messages.size!==size)bad('SDK_TARGET_CHANGED_DURING_READ');
+        if(!seen.has(t.source_message_id))refreshReceiptHistory();
+        if(lastUnattributed>=0)out.position_proof.verified_sender_history=true;
         // 官方预警权威收尾形态：尾部是商家/平台侧消息（欢迎语、机器人代答、
         // 未识别系统文案），不构成人工回复，平台仍要求回复。此时只声明「尾部
         // 覆盖了一条有文本的买家消息」这一能力；真正的发送授权由 Python 侧
@@ -221,6 +297,19 @@
         return out;
     } catch(e) {
         out.diagnostics.push(typeof e==='string'?e:'SDK_TARGET_SCHEMA_CHANGED');
-        out.at_latest=false;out.replyable=false;out.render_pending=true;return out;
+        out.at_latest=false;out.replyable=false;out.render_pending=true;
+        if(e==='SDK_TARGET_BUYER_CHANGED'&&out.account_identity_verified===true){
+            // A conversation-row conflict must not manufacture a send baseline.
+            // Verify the account and document independently for safe deferral.
+            try{
+                const current=readAccount(),epoch=String(performance.timeOrigin);
+                if(route()&&epoch===t.document_epoch&&current.account_identity_verified===true&&
+                    Array.isArray(current.account_diagnostics)&&current.account_diagnostics.length===0&&
+                    current.account_state?.login_expired===false&&current.account_state?.network_error===false&&
+                    current.identity.shop_id===t.shop_id&&current.identity.operator_id===t.operator_id)
+                    out.target_read_document_epoch=epoch;
+            }catch(_){/* An unverified page must follow the normal rejection path. */}
+        }
+        return out;
     }
 })

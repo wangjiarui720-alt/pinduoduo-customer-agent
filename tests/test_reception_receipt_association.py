@@ -1,6 +1,8 @@
 """Synthetic receipt association; no platform or account access."""
 import copy
+from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
 from core import reception_receipts as receipts
 from tests import test_reception_receipts as fixtures
@@ -52,6 +54,361 @@ class StrictReceiptAssociationTests(unittest.TestCase):
                         {'msg_id': 'system', 'from': {'role': 'system'}}):
             with self.subTest(between=between['msg_id']):
                 self.assertEqual(self.proof([sent, between, source]).status, 'REJECTED')
+
+    def product_hint_chain(self, context):
+        sent, source = self.f.rows(context)
+        hint = {**source, 'msg_id': 'older-id', 'pre_msg_id': context.source_message_id,
+                'type': 41, 'template_name': 'user_source', 'no_unreply_hint': 1,
+                'is_aut': 0, 'ts': 1001, 'content': 'synthetic product entry'}
+        sent.update(pre_msg_id=hint['msg_id'], ts=1002)
+        return [sent, hint, source]
+
+    def test_verified_product_hint_chain_settles_answer_without_counting_our_send(self):
+        ledger, record = self.f.submitted_with_guard()
+        context = record.context
+        self.assertTrue(ledger.store_guarded(context.platform, context.shop_id))
+        result = self.f.reconcile_idle(record, self.product_hint_chain(context))
+        self.assertEqual((result.status, result.reason), ('CONFIRMED', 'RECEIPT_OFFICIAL_ANSWER_PRESENT'))
+        self.assertEqual(self.f.status(context), 'ANSWER_PRESENT')
+        self.assertFalse(ledger.store_guarded(context.platform, context.shop_id))
+
+    def test_merchant_only_robot_notice_can_link_an_official_answer(self):
+        ledger, record = self.f.submitted_with_guard()
+        context = record.context
+        rows = self.product_hint_chain(context)
+        rows[1].update(type=31, template_name='merchant_robot_system_hint_to_merchant_alone_text')
+        result = self.f.reconcile_idle(record, rows)
+        self.assertEqual((result.status, result.reason), ('CONFIRMED', 'RECEIPT_OFFICIAL_ANSWER_PRESENT'))
+        self.assertEqual(self.f.status(context), 'ANSWER_PRESENT')
+        self.assertFalse(ledger.store_guarded(context.platform, context.shop_id))
+
+    def test_old_buyer_hold_accepts_a_different_official_answer_linked_to_the_original(self):
+        ledger, record = self.f.submitted_with_guard()
+        context = record.context
+        answer, notice, source = self.product_hint_chain(context)
+        source_time = int(record.submitted_at)
+        source["ts"] = source_time - 2
+        notice.update(type=31, template_name="merchant_robot_system_hint_to_merchant_alone_text",
+                      ts=source_time - 1)
+        answer.update(msg_id="different-answer", content="a separate merchant answer", ts=source_time + 1)
+        unlinked_draft = {**answer, "msg_id": "unlinked-draft", "content": context.candidate_text,
+                          "pre_msg_id": "different-answer", "ts": source_time + 4}
+        rows = [unlinked_draft, answer, notice, source]
+
+        self.assertEqual(self.f.reconcile_idle(record, rows).status, "REJECTED")
+        self.assertTrue(ledger.store_guarded(context.platform, context.shop_id))
+        self.f.now += 181
+        self.assertEqual(self.f.reconcile_idle(record, [source]).status, "ISOLATED")
+        self.assertTrue(self.f.store.is_buyer_isolated(record))
+
+        def read(history):
+            ticket = self.f.store.begin_history_read(record.receipt_id, live_identity=self.f.live)
+            envelope = self.f.envelope(ticket, context, history)
+            return self.f.store.confirm_history(ticket, envelope, live_identity=self.f.live)
+
+        for edit in ({"pre_msg_id": "new-question"}, {"ts": source_time - 0.5},
+                     {"ts": source_time - 1}, {"manual_reply": 0}, {"conv_silent": True},
+                     {"msg_id": "older-id"}, {"is_aut": 1},
+                     {"to": {"role": "user", "uid": "another-buyer"}}):
+            with self.subTest(edit=edit):
+                invalid = [unlinked_draft, {**answer, **edit}, notice, source]
+                self.assertEqual(read(invalid).status, "REJECTED")
+                self.assertTrue(self.f.store.is_buyer_isolated(record))
+
+        proof = read(rows)
+        self.assertEqual((proof.status, proof.reason, proof.outgoing_message_id),
+                         ("CONFIRMED", "RECEIPT_OFFICIAL_ALTERNATE_ANSWER_PRESENT", "different-answer"))
+        self.assertEqual(self.f.status(context), "ANSWER_PRESENT")
+        self.assertEqual(self.f.store.get(record.receipt_id).outgoing_message_id, "different-answer")
+        self.assertFalse(ledger.pdd_buyer_delivery_held(context.shop_id, context.customer_id, context.conversation_id))
+
+    def test_aged_apology_after_hosting_warning_confirms_only_the_original_buyer_answer(self):
+        ledger, record = self.f.submitted_with_guard()
+        context = record.context
+        submitted = int(record.submitted_at)
+        candidate, source = self.f.rows(context)
+        source["ts"] = submitted - 3
+        hosting = {**source, "msg_id": "older-id", "pre_msg_id": source["msg_id"],
+                   "type": 8, "template_name": "aftersales_hosting_warning_card",
+                   "is_aut": 0, "ts": submitted - 2, "content": "平台售后托管提示",
+                   "info": {"goods_info": {}, "title": "售后提示", "mbtn_list": [], "text_list": []}}
+        apology = {**candidate, "msg_id": "apology", "template_name": "apology_msg_card",
+                   "content": "另一条商家答复", "pre_msg_id": hosting["msg_id"], "ts": submitted + 1}
+        explanation = {**apology, "msg_id": "explanation", "type": 64,
+                       "template_name": "apology_msg_explain_hint", "pre_msg_id": apology["msg_id"],
+                       "no_unreply_hint": 1}
+        explanation.pop("manual_reply")
+        candidate.update(pre_msg_id=explanation["msg_id"], ts=submitted + 8)
+        rows = [candidate, explanation, apology, hosting, source]
+        self.assertEqual(self.f.reconcile_idle(record, rows).status, "REJECTED")
+        self.assertTrue(ledger.store_guarded(context.platform, context.shop_id))
+        self.f.now += 181
+        self.assertEqual(self.f.reconcile_idle(record, [source]).status, "ISOLATED")
+        self.f.now += 120
+
+        def read(history):
+            ticket = self.f.store.begin_history_read(record.receipt_id, live_identity=self.f.live)
+            return self.f.store.confirm_history(ticket, self.f.envelope(ticket, context, history),
+                                               live_identity=self.f.live)
+
+        for variant in ("before_submission", "future_answer", "automatic", "manual_missing",
+                        "silent", "other_buyer", "other_shop", "missing_baseline",
+                        "broken_link", "missing_card_field", "unknown_template", "new_buyer_question"):
+            with self.subTest(variant=variant):
+                invalid = copy.deepcopy(rows)
+                answer, card = invalid[2], invalid[3]
+                if variant == "before_submission":
+                    answer["ts"] = submitted - 1
+                elif variant == "future_answer":
+                    answer["ts"] = int(self.f.now) + 1
+                elif variant == "automatic":
+                    answer["is_aut"] = 1
+                elif variant == "manual_missing":
+                    del answer["manual_reply"]
+                elif variant == "silent":
+                    answer["conv_silent"] = True
+                elif variant == "other_buyer":
+                    answer["to"]["uid"] = "another-buyer"
+                elif variant == "other_shop":
+                    answer["from"]["mall_id"] = "another-shop"
+                elif variant == "missing_baseline":
+                    card["msg_id"] = answer["pre_msg_id"] = "unobserved-card"
+                elif variant == "broken_link":
+                    card["pre_msg_id"] = "another-question"
+                elif variant == "missing_card_field":
+                    del card["info"]["title"]
+                elif variant == "unknown_template":
+                    card["template_name"] = "other-hosting-card"
+                elif variant == "new_buyer_question":
+                    extra = {**source, "msg_id": "next-question", "content": "另一问题",
+                             "pre_msg_id": card["msg_id"]}
+                    answer["pre_msg_id"] = extra["msg_id"]
+                    invalid.insert(3, extra)
+                self.assertNotEqual(read(invalid).status, "CONFIRMED")
+                self.assertTrue(self.f.store.is_buyer_isolated(record))
+
+        proof = read(rows)
+        self.assertEqual((proof.status, proof.reason, proof.outgoing_message_id),
+                         ("CONFIRMED", "RECEIPT_OFFICIAL_ALTERNATE_ANSWER_PRESENT", "apology"))
+        self.assertEqual(self.f.status(context), "ANSWER_PRESENT")
+        self.assertFalse(ledger.pdd_buyer_delivery_held(context.shop_id, context.customer_id, context.conversation_id))
+
+    def robot_option_only_chain(self, context):
+        rows = self.product_hint_chain(context)
+        rows[1].update(type=64, template_name='merchant_robot_confirming_option_card')
+        return rows
+
+    def test_verified_later_exchange_only_admits_messages_after_its_outbound(self):
+        with patch.object(self.f, "context", return_value=self.f.context(source="1000")):
+            ledger, record = self.f.submitted_with_guard()
+        context = record.context
+        answer, source = self.f.rows(context, "1010")
+        start = int(record.submitted_at)
+        source["ts"] = start - 1
+        later_source = {**source, "msg_id": "1008", "content": "new buyer question",
+                        "ts": start + 60, "is_aut": 0}
+        answer.update(pre_msg_id="1008", content="reply to the new question", ts=start + 61)
+
+        self.f.now += 3600
+        self.assertEqual(self.f.reconcile_idle(record, [source]).status, "ISOLATED")
+        for rows in (
+                [answer, source],
+                [answer, {**later_source, "is_aut": 1}, source],
+                [answer, {**later_source, "msg_id": "1011"}, source],
+                [{**answer, "pre_msg_id": "1000"}, later_source, source],
+                [{**answer, "manual_reply": 0}, later_source, source],
+                [{**answer, "conv_silent": True}, later_source, source],
+                [answer, later_source, {**source, "msg_id": "1009"}, source]):
+            with self.subTest(rows=len(rows)):
+                self.assertEqual(self.f.reconcile_idle(record, rows).status, "ISOLATED")
+                self.assertTrue(ledger.pdd_buyer_delivery_held(
+                    context.shop_id, context.customer_id, context.conversation_id))
+
+        pending = {**later_source, "msg_id": "1011", "content": "latest still-open question", "ts": start + 62}
+        result = self.f.reconcile_idle(record, [pending, answer, later_source, source])
+        self.assertEqual((result.status, result.reason),
+                         ("BOUNDED", "RECEIPT_NEWER_EXCHANGE_VERIFIED"))
+        self.assertIsNone(result.outgoing_message_id)
+        self.assertEqual(self.f.status(context), "SENT_UNVERIFIED")
+        self.assertTrue(self.f.store.is_buyer_isolated(record))
+        reopened = type(ledger)(self.f.path)
+        self.assertFalse(reopened.legacy_unverified_present())
+        for mid in ("1000", "1008", "1010", "1011", None, "unknown"):
+            with self.subTest(incoming=mid):
+                self.assertEqual(reopened.pdd_buyer_delivery_held(
+                    context.shop_id, context.customer_id, context.conversation_id, source_message_id=mid),
+                    mid != "1011")
+
+        make_key = lambda mid: receipts.receipt_message_key(
+            platform=context.platform, shop_id=context.shop_id, customer_id=context.customer_id,
+            conversation_id=context.conversation_id, source_message_id=mid)
+        with self.f.database() as db:
+            for mid in ("1008", "1011"):
+                db.execute("INSERT INTO reception_messages VALUES (?,'PREPARED',?)", (make_key(mid), self.f.now))
+                db.execute("INSERT INTO reception_message_owners_v1 VALUES (?,?)", (make_key(mid), "a" * 32))
+        for mid in ("1008", "1011"):
+            self.assertEqual(reopened.reserve_owned_store(make_key(mid), "a" * 32, "d" * 32,
+                context.platform, context.shop_id, buyer_id=context.customer_id,
+                conversation_id=context.conversation_id, source_message_id="1011"),
+                "RESERVED" if mid == "1011" else "BUYER_BLOCKED")
+        self.assertEqual(self.f.confirm(record).status, "CONFIRMED")
+        with self.f.database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reception_pdd_hold_boundaries_v1").fetchone(), (0,))
+        self.assertTrue(reopened.store_guarded(context.platform, context.shop_id))
+
+    def payment_safety_chain(self, context):
+        sent, origin, source = self.product_hint_chain(context)
+        safety = {**sent, "msg_id": "safety-id", "pre_msg_id": source["msg_id"],
+                  "type": 31, "no_unreply_hint": 1, "ts": origin["ts"],
+                  "content": "为保障您的购物权益和资金安全，请联系商家客服使用小额打款或小额收款。请勿在其他平台与商家进行资金往来！",
+                  "info": {"version": 1, "mall_item_content": [{"type": "menu_item"}]}}
+        safety.pop("manual_reply")
+        origin["pre_msg_id"] = safety["msg_id"]
+        return [sent, origin, safety, source]
+
+    def test_exact_payment_safety_and_product_chain_releases_held_buyer(self):
+        context = replace(self.c, baseline_message_ids=(*self.c.baseline_message_ids, "safety-id"))
+        with patch.object(self.f, "context", return_value=context):
+            ledger, record = self.f.submitted_with_guard()
+        self.f.now += 181
+        sent, origin, safety, source = self.payment_safety_chain(context)
+        before = int(record.submitted_at) - 1000
+        source.update(ts=before)
+        origin.update(ts=before + 1)
+        safety.update(ts=before + 1)
+        sent.update(content="merchant's actual reply", ts=int(record.submitted_at) + 1)
+        self.assertEqual(self.f.reconcile_idle(record, [source]).status, "ISOLATED")
+        for edit in ({"template_name": None}, {"content": "different payment notice"},
+                     {"info": {"version": 2, "mall_item_content": [{"type": "menu_item"}]}},
+                     {"info": {"version": 1, "mall_item_content": [{"type": "text"}]}},
+                     {"manual_reply": 0}, {"is_aut": 1}, {"conv_silent": True},
+                     {"no_unreply_hint": True}, {"pre_msg_id": "different-source"},
+                     {"to": {"role": "user", "uid": "different-buyer"}}):
+            with self.subTest(edit=edit):
+                rows = [sent, origin, {**safety, **edit}, source]
+                result = self.f.reconcile_idle(record, rows)
+                self.assertEqual(result.status, "ISOLATED")
+                self.assertTrue(self.f.store.is_buyer_isolated(record))
+        result = self.f.reconcile_idle(record, [sent, origin, safety, source])
+        self.assertEqual((result.status, result.reason, result.outgoing_message_id),
+                         ("CONFIRMED", "RECEIPT_OFFICIAL_ALTERNATE_ANSWER_PRESENT", "outgoing-a"))
+        self.assertEqual(self.f.status(context), "ANSWER_PRESENT")
+        self.assertFalse(ledger.pdd_buyer_delivery_held(context.shop_id, context.customer_id, context.conversation_id))
+
+    def test_verified_single_robot_option_releases_original_buyer_hold(self):
+        ledger, record = self.f.submitted_with_guard()
+        context = record.context
+        self.f.now += 181
+        self.assertEqual(self.f.reconcile_idle(record, [self.f.rows(context)[1]]).status, 'ISOLATED')
+        self.assertTrue(ledger.pdd_buyer_delivery_held(context.shop_id, context.customer_id, context.conversation_id))
+
+        result = self.f.reconcile_idle(record, self.robot_option_only_chain(context))
+        self.assertEqual((result.status, result.reason, result.outgoing_message_id),
+                         ('CONFIRMED', 'RECEIPT_OFFICIAL_ANSWER_PRESENT', 'outgoing-a'))
+        self.assertEqual(self.f.status(context), 'ANSWER_PRESENT')
+        self.assertFalse(ledger.pdd_buyer_delivery_held(context.shop_id, context.customer_id, context.conversation_id))
+
+    def test_single_robot_option_rejects_unbound_or_actionable_card(self):
+        for edit in (
+                {'msg_id': 'not-in-baseline'}, {'pre_msg_id': 'unrelated-question'},
+                {'manual_reply': 1}, {'is_aut': 1}, {'conv_silent': True},
+                {'no_unreply_hint': 0}, {'ts': None},
+                {'from': {'role': 'user', 'uid': 'another-buyer'}},
+                {'to': {'role': 'mall_cs', 'mall_id': 'another-shop'}}):
+            with self.subTest(edit=edit):
+                rows = self.robot_option_only_chain(self.c)
+                rows[1].update(edit)
+                if 'msg_id' in edit:
+                    rows[0]['pre_msg_id'] = edit['msg_id']
+                self.assertEqual(self.proof(rows).reason, 'RECEIPT_OUTBOUND_ORDER_UNVERIFIED')
+
+    def product_and_robot_card_chain(self, context):
+        sent, origin, source = self.product_hint_chain(context)
+        option = {**origin, 'msg_id': 'robot-option-id', 'pre_msg_id': origin['msg_id'],
+                  'type': 64, 'template_name': 'merchant_robot_confirming_option_card', 'ts': 1002}
+        sent.update(pre_msg_id=option['msg_id'], ts=1003)
+        return [sent, option, origin, source]
+
+    def test_exact_product_and_robot_card_chain_releases_the_original_guard(self):
+        context = replace(self.c, baseline_message_ids=(*self.c.baseline_message_ids, 'robot-option-id'))
+        with patch.object(self.f, 'context', return_value=context):
+            ledger, record = self.f.submitted_with_guard()
+        result = self.f.reconcile_idle(record, self.product_and_robot_card_chain(record.context))
+        self.assertEqual((result.status, result.reason), ('CONFIRMED', 'RECEIPT_OFFICIAL_ANSWER_PRESENT'))
+        self.assertEqual(self.f.status(context), 'ANSWER_PRESENT')
+        self.assertFalse(ledger.store_guarded(context.platform, context.shop_id))
+
+    def test_two_card_link_rejects_altered_card_and_message_scope(self):
+        self.c = replace(self.c, baseline_message_ids=(*self.c.baseline_message_ids, 'robot-option-id'))
+        edits = (
+            (1, {'template_name': 'apply_for_consultation_card_new'}),
+            (1, {'type': 31}),
+            (1, {'no_unreply_hint': 0}),
+            (1, {'msg_id': 'new-option'}),
+            (1, {'pre_msg_id': self.c.source_message_id}),
+            (1, {'manual_reply': 1}),
+            (1, {'conv_silent': True}),
+            (1, {'is_aut': 1}),
+            (1, {'ts': 999}),
+            (2, {'conv_silent': 'false'}),
+            (2, {'manual_reply': True}),
+            (2, {'from': {'role': 'user', 'uid': 'different-buyer'}}),
+            (2, {'to': {'role': 'mall_cs', 'mall_id': 'wrong-shop'}}),
+            (0, {'pre_msg_id': 'older-id'}),
+        )
+        for index, fields in edits:
+            with self.subTest(index=index, fields=fields):
+                rows = self.product_and_robot_card_chain(self.c)
+                rows[index].update(fields)
+                if fields.get('msg_id') == 'new-option':
+                    rows[0]['pre_msg_id'] = 'new-option'
+                self.assertEqual(self.proof(rows).reason, 'RECEIPT_OUTBOUND_ORDER_UNVERIFIED')
+        rows = self.product_and_robot_card_chain(self.c)
+        rows.append(copy.deepcopy(rows[1]))
+        self.assertEqual(self.proof(rows).reason, 'RECEIPT_OUTBOUND_ORDER_UNVERIFIED')
+        rows = self.product_and_robot_card_chain(self.c)
+        rows.insert(2, self.new_inbound())
+        self.assertEqual(self.proof(rows).reason, 'RECEIPT_OUTBOUND_ORDER_UNVERIFIED')
+
+    def test_merchant_robot_notice_requires_narrow_link_and_unmuted_platform_shape(self):
+        for override in (
+                {'template_name': 'merchant_robot_system_hint_to_merchant_button_middle'},
+                {'manual_reply': 1}, {'conv_silent': True}, {'conv_silent': 'false'},
+                {'is_aut': 1}, {'pre_msg_id': 'other-message'}, {'no_unreply_hint': 0}):
+            with self.subTest(override=override):
+                rows = self.product_hint_chain(self.c)
+                rows[1].update(type=31, template_name='merchant_robot_system_hint_to_merchant_alone_text')
+                rows[1].update(override)
+                self.assertEqual(self.proof(rows).reason, 'RECEIPT_OUTBOUND_ORDER_UNVERIFIED')
+
+    def test_product_hint_requires_recently_bound_scope_and_both_message_links(self):
+        for invalid in ('new-hint', 'different-buyer', 'different-shop', 'unknown-card',
+                        'wrong-predecessor', 'outbound-skips-hint', 'time-reversed',
+                        'no-hint-time', 'duplicate-hint', 'other-turn'):
+            with self.subTest(invalid=invalid):
+                rows = self.product_hint_chain(self.c)
+                sent, hint, _source = rows
+                if invalid == 'new-hint':
+                    hint['msg_id'] = sent['pre_msg_id'] = 'not-in-baseline'
+                elif invalid == 'different-buyer':
+                    hint['from'] = {'role': 'user', 'uid': 'foreign-buyer'}
+                elif invalid == 'different-shop':
+                    hint['to'] = {'role': 'mall_cs', 'uid': self.c.shop_id, 'mall_id': 'foreign-shop'}
+                elif invalid == 'unknown-card':
+                    hint['template_name'] = 'unrecognized_card'
+                elif invalid == 'wrong-predecessor':
+                    hint['pre_msg_id'] = 'different-question'
+                elif invalid == 'outbound-skips-hint':
+                    sent['pre_msg_id'] = self.c.source_message_id
+                elif invalid == 'time-reversed':
+                    hint['ts'] = sent['ts'] + 1
+                elif invalid == 'no-hint-time':
+                    hint.pop('ts')
+                elif invalid == 'duplicate-hint':
+                    rows.append(copy.deepcopy(hint))
+                elif invalid == 'other-turn':
+                    rows.insert(2, self.new_inbound())
+                self.assertEqual(self.proof(rows).reason, 'RECEIPT_OUTBOUND_ORDER_UNVERIFIED')
 
     def test_direct_reference_with_reversed_or_malformed_time_blocks(self):
         for mode in ('reverse', 'sent-malformed', 'source-malformed'):

@@ -2,10 +2,11 @@
 from dataclasses import replace
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, Mock, patch
 
 from core.reception_ingress import OwnedIngressScope
-from core.reception_store_dispatch import StoreDispatchOutcome
+from core.reception_store_dispatch import (StoreCohort, StoreDispatchOutcome, StoreDispatchScheduler,
+    StoreInboundEvent, StoreMessageRef)
 from ui.reception_pending import PendingReplyScanner, build_pending_script, PENDING_SKIP_COUNTS
 
 
@@ -62,6 +63,23 @@ class PendingScannerTests(unittest.TestCase):
         self.scanner.tick()
         return self.runtime.callbacks[-1]
 
+    def test_recovery_marker_applies_only_to_the_requested_conversation_and_source(self):
+        anchors = (("conv-source-one", "source-one"), ("different-conversation", "source-two"))
+        self.runtime.scheduler.sender_history_review_anchors = Mock(return_value=anchors)
+        for marker, expected in ((["source-one"], [True, False]),
+                                 (["source-two"], [False, False]),
+                                 (["source-one", "source-two"], [False, False])):
+            with self.subTest(marker=marker):
+                batch = result("source-one", "source-two")
+                batch["verified_sender_history"] = marker
+                self.runtime.accepted.clear()
+                self.read()(batch)
+                self.runtime.scheduler.sender_history_review_anchors.assert_called_with(scope(), 1)
+                self.build_mock.assert_called_with(scope(), cursor=0, history_offset=ANY,
+                                                  sender_review_anchors=anchors)
+                self.assertEqual([row.verified_sender_history for row in self.runtime.accepted], expected)
+                self.runtime.now += 30
+
     def test_due_obligation_requests_only_a_fresh_scan_after_minimum_interval(self):
         calls = []
         self.runtime.scheduler.recovery_due = lambda scope: calls.append(scope.shop_id) or True
@@ -105,6 +123,28 @@ class PendingScannerTests(unittest.TestCase):
         self.read()(with_watchdog())
         self.assertEqual(self.scanner.metadata(sid)["watchdog"][0]["first_seen"], 70.0)
 
+    def test_watchdog_clock_survives_other_pages_and_resets_with_a_new_anchor_or_owner(self):
+        sid = scope().session_id
+        row = {"c": "conv-watch", "h": "买家身份待核验", "r": "1", "t": "1000", "m": "old-message"}
+        head = dict(result(), next_cursor=32, total_count=64, scanned_count=32, watchdog=[row])
+        tail = dict(result(), total_count=64, scanned_count=32)
+        self.read()(head)
+        self.runtime.now = 30.0
+        self.read()(tail)
+        self.assertEqual(self.scanner.metadata(sid)["watchdog"], [])
+        self.runtime.now = 50.0
+        self.read()(head)
+        self.assertEqual(self.scanner.metadata(sid)["watchdog"][0]["first_seen"], 10.0)
+
+        self.runtime.now = 70.0
+        self.read()(dict(tail, watchdog=[dict(row, m="new-message")]))
+        self.assertEqual(self.scanner.metadata(sid)["watchdog"][0]["first_seen"], 70.0)
+        rebound = replace(scope(), operator_id="operator-other")
+        self.runtime.context = rebound, 2, object(), self.runtime.page
+        self.runtime.now = 90.0
+        self.read()(head)
+        self.assertEqual(self.scanner.metadata(sid)["watchdog"][0]["first_seen"], 90.0)
+
     def test_valid_current_candidates_use_separate_scheduler_method(self):
         self.read()(result("message-one", "message-two"))
         self.assertEqual(len(self.runtime.accepted), 2)
@@ -113,6 +153,56 @@ class PendingScannerTests(unittest.TestCase):
             self.assertTrue(candidate.latest_incoming_verified)
             self.assertEqual(candidate.observed_at, 10.0)
         self.assertEqual(self.scanner.metadata("11111111-1111-4111-8111-111111111111")["queued_total"], 2)
+
+    def test_closed_conversations_only_apply_to_current_verified_snapshot(self):
+        retire = self.runtime.scheduler.reconcile_closed_douyin = Mock(return_value=1)
+        closed = result()
+        closed.update(closed_conversations=["conv-closed"], scanned_count=1, total_count=1)
+        closed["skipped"]["inactive"] = 1
+        with patch("ui.reception_pending.time.time", return_value=100.0):
+            self.read()(closed)
+        retire.assert_called_once_with(scope(), self.runtime.context[1], ["conv-closed"],
+                                       observed_before=100.0)
+        self.assertEqual(self.runtime.accepted, [])
+
+        retire.reset_mock()
+        self.runtime.now += 20
+        callback = self.read()
+        self.runtime.context = self.runtime.context[0], 2, object(), self.runtime.page
+        callback(closed)
+        retire.assert_not_called()
+
+    def test_inactive_and_pending_reports_for_same_conversation_are_rejected(self):
+        retire = self.runtime.scheduler.reconcile_closed_douyin = Mock()
+        raw = result("message-one")
+        raw.update(closed_conversations=["conv-message-one"], scanned_count=2, total_count=2)
+        raw["skipped"]["inactive"] = 1
+        self.read()(raw)
+        retire.assert_not_called()
+        self.assertEqual(self.runtime.accepted, [])
+        self.assertEqual(self.scanner.metadata(scope().session_id)["phase"], "UNVERIFIED")
+
+    def test_submission_summary_counts_card_jobs_and_only_fixed_blocker_codes(self):
+        sid = scope().session_id
+        raw = result("message-one", "message-two")
+        raw["card_replies"] = [
+            {"buyer_id": "buyer-card", "conversation_id": "conv-card", "message_id": "message-card"},
+        ]
+        self.runtime.submit_pending = Mock(side_effect=[
+            StoreDispatchOutcome("SKIPPED", "OBLIGATION_NEEDS_HUMAN"),
+            StoreDispatchOutcome("DUPLICATE", "MESSAGE_ALREADY_OBSERVED"),
+            StoreDispatchOutcome("REJECTED", "PRIVATE-CONTEXT"),
+        ])
+        self.read()(raw)
+        meta = self.scanner.metadata(sid)
+        self.assertEqual(meta["candidate_count"], 2)
+        self.assertEqual(meta["last_submission_count"], 3)
+        self.assertEqual(meta["last_blocked_count"], 2)
+        self.assertEqual(meta["last_blocked_reasons"], {"OBLIGATION_NEEDS_HUMAN": 1, "OTHER": 1})
+        self.runtime.now += 20.0
+        self.read()
+        self.assertIsNone(self.scanner.metadata(sid)["last_blocked_count"])
+        self.assertNotIn("last_blocked_reasons", self.scanner.metadata(sid))
 
     def test_stale_card_jobs_close_after_ttl_and_stop_resubmitting(self):
         # 2026-11-14 队列结案：派发不活跃时卡尾收尾候选会永久挂队（调度器
@@ -167,6 +257,67 @@ class PendingScannerTests(unittest.TestCase):
         self.runtime.queue["queued"] = 1
         self.scanner.tick()
         self.assertEqual(self.runtime.scripts, [])
+
+    def test_available_queue_room_allows_scan_while_other_work_is_queued(self):
+        self.runtime.scheduler.pending_queue_limit = 4
+        self.runtime.queue["queued"] = 1
+        self.read()(result("pending-with-room"))
+        self.assertEqual([item.message.message_id for item in self.runtime.accepted], ["pending-with-room"])
+
+    def test_live_dispatch_started_during_read_does_not_starve_other_conversations(self):
+        current = self.runtime.context[0]
+        flow = StoreDispatchScheduler(clock=lambda: self.runtime.now, max_queue=4)
+        self.runtime.scheduler = flow
+        self.runtime.submit_pending = lambda sid, token, candidate: flow.observe_pending(candidate)
+        flow.arm(current, 1)
+        cohort = StoreCohort(current, 1, self.runtime.now, (), source="verified_store_cohort",
+            complete=True, message_identity_verified=True, association_verified=True, generation_verified=True)
+        self.assertEqual(flow.install_baseline(cohort).status, "READY")
+        live = StoreInboundEvent(current, 1, StoreMessageRef("buyer-active", "conv-active", "original-live"),
+            self.runtime.now, source="verified_realtime_event", realtime_verified=True, message_identity_verified=True,
+            association_verified=True, direction_verified=True, generation_verified=True, direction="buyer",
+            history=False, automated_source=False, suppressed=False)
+        self.assertEqual(flow.observe(live).status, "QUEUED")
+        callback = self.read()
+        active = flow.next_target(current, 1)
+        self.assertEqual(active.event.message.message_id, "original-live")
+
+        # In production the runtime can start dispatch in the same tick that
+        # launched the read. The snapshot must leave that active target alone.
+        self.runtime.controller.can_accept_target = lambda _: False
+        page = result("active", "other")
+        page.update(scanned_count=32, total_count=40, next_cursor=32)
+        callback(page)
+        report = self.scanner.metadata(current.session_id)
+        self.assertEqual(report["queued_total"], 1)
+        self.assertEqual(report["last_blocked_reasons"], {"PENDING_TARGET_BUSY": 1})
+        self.assertEqual(self.scanner._cursors[current.session_id], 32)
+        self.assertTrue(flow.metadata(current)["in_flight"])
+        self.assertEqual(flow.metadata(current)["queued"], 1)
+
+    def test_capacity_deferred_candidates_are_rechecked_before_advancing_page(self):
+        scheduler = self.runtime.scheduler
+        scheduler.pending_queue_limit = 4
+        self.runtime.queue["queued"] = 1
+        page = result("deferred")
+        page.update(scanned_count=32, total_count=40, next_cursor=32)
+        callback = self.read()
+        self.runtime.submit_pending = Mock(return_value=StoreDispatchOutcome("SKIPPED", "PENDING_QUEUE_BUSY"))
+        callback(page)
+        sid = scope().session_id
+        self.assertEqual(self.scanner._cursors[sid], 0)
+        self.assertEqual(self.scanner.metadata(sid)["last_blocked_reasons"], {"PENDING_QUEUE_BUSY": 1})
+        self.assertEqual(self.scanner.metadata(sid)["phase"], "PARTIAL")
+        self.runtime.queue["queued"] = 4
+        self.runtime.now = 25.0
+        self.scanner.tick()
+        self.assertEqual(len(self.runtime.callbacks), 1)
+        self.runtime.queue["queued"] = 2
+        self.runtime.now = 26.0
+        self.runtime.submit_pending.return_value = StoreDispatchOutcome("QUEUED", "VERIFIED_PENDING_REPLY")
+        self.read()(page)
+        self.assertEqual(self.runtime.submit_pending.call_args.args[-1].observed_at, 26.0)
+        self.assertEqual(self.scanner._cursors[sid], 32)
 
     def test_pre_submit_reentry_does_not_remove_newer_pending_read(self):
         sid = scope().session_id
@@ -352,6 +503,8 @@ class PendingScannerTests(unittest.TestCase):
         script = build_pending_script(scope(), reader_source="function(c,a){return a()}", account_script="({})")
         self.assertIn('"documentEpoch": "1000"', script)
         self.assertIn('"diagnosticsVersion": 1', script)
+        self.assertIn('"messageEvidenceDetails": true', script)
+        self.assertIn('"historyOffsetUnit": "sweep"', script)
         self.assertNotIn("sendMessage", script)
         with self.assertRaises(ValueError):
             build_pending_script(replace(scope(), document_epoch="unknown"), account_script="({})")
@@ -366,13 +519,40 @@ class PendingScannerTests(unittest.TestCase):
         self.advance_head()
         self.runtime.now = 25.0
         callback = self.read()
-        self.build_mock.assert_called_with(self.runtime.context[0], cursor=32)
+        self.build_mock.assert_called_with(self.runtime.context[0], cursor=32, history_offset=ANY)
+        first, second = self.build_mock.call_args_list[-2:]
+        self.assertEqual(second.kwargs['history_offset'], first.kwargs['history_offset'])
         raw = result("tail-one")
         raw["scanned_count"] = 8
         raw["total_count"] = 40
         callback(raw)
         self.assertEqual([r.message.message_id for r in self.runtime.accepted], ["tail-one"])
         self.assertEqual(self.scanner._cursors[scope().session_id], 0)
+
+    def test_history_rotation_survives_timeouts_and_same_account_reconnect(self):
+        head = dict(result(), next_cursor=32, scanned_count=32, total_count=64)
+        tail = dict(result(), scanned_count=32, total_count=64)
+        attempts = []
+        for sweep in range(3):
+            for batch in (head, tail):
+                stale_callback = self.read()
+                attempts.append(self.build_mock.call_args.kwargs["history_offset"])
+                self.runtime.now += self.scanner.read_timeout + 1
+                valid_callback = self.read()
+                attempts.append(self.build_mock.call_args.kwargs["history_offset"])
+                self.assertIsNot(stale_callback, valid_callback)
+                stale_callback(batch)
+                valid_callback(batch)
+                self.runtime.now += self.scanner.interval
+            if sweep == 0:
+                resumed = replace(self.runtime.context[0], document_epoch="3:2000", connection_epoch="owner-two")
+                self.runtime.context = (resumed, 2, object(), self.runtime.page)
+        self.assertEqual(attempts, [0] * 4 + [1] * 4 + [2] * 4)
+
+        rebound = replace(self.runtime.context[0], operator_id="operator-other")
+        self.runtime.context = (rebound, 2, object(), self.runtime.page)
+        self.read()
+        self.build_mock.assert_called_with(rebound, cursor=0, history_offset=0)
 
     def test_all_duplicate_or_held_head_candidates_still_advance(self):
         for status in ("DUPLICATE", "SKIPPED"):
@@ -385,7 +565,7 @@ class PendingScannerTests(unittest.TestCase):
                 self.assertEqual(self.scanner._cursors[scope().session_id], 32)
                 self.runtime.now = 25.0
                 self.read()
-                self.build_mock.assert_called_with(self.runtime.context[0], cursor=32)
+                self.build_mock.assert_called_with(self.runtime.context[0], cursor=32, history_offset=ANY)
 
     def test_fatal_or_obsolete_diagnostics_in_read_result_cannot_queue_or_advance(self):
         for code in ("PENDING_ACCOUNT_UNVERIFIED", "PENDING_CACHE_NOT_READY", "PENDING_STATE_CHANGED",
@@ -436,7 +616,7 @@ class PendingScannerTests(unittest.TestCase):
             self.read()(raw)
             self.runtime.now += 15
         callback = self.read()
-        self.build_mock.assert_called_with(self.runtime.context[0], cursor=288)
+        self.build_mock.assert_called_with(self.runtime.context[0], cursor=288, history_offset=ANY)
         tail = result("tail-299")
         tail.update(scanned_count=12, total_count=300)
         tail["skipped"]["inactive"] = 11
@@ -478,14 +658,35 @@ class PendingScannerTests(unittest.TestCase):
                 self.assertEqual(self.runtime.accepted, [])
                 self.assertEqual(self.scanner._cursors[scope().session_id], 0)
 
-    def test_new_context_resets_cursor_and_old_callback_cannot_overwrite_it(self):
+    def test_short_verified_pages_advance_only_by_the_scanned_prefix(self):
+        sid = scope().session_id
+        head = dict(result("head"), scanned_count=2, next_cursor=2, total_count=6)
+        self.read()(dict(head, next_cursor=4))
+        self.assertEqual(self.runtime.accepted, [])
+        self.assertEqual(self.scanner.metadata(sid)["phase"], "UNVERIFIED")
+        self.assertEqual(self.scanner._cursors[sid], 0)
+
+        self.runtime.now += self.scanner.interval
+        self.read()(head)
+        self.runtime.now += self.scanner.interval
+        self.read()(dict(result("middle"), scanned_count=2, next_cursor=4, total_count=6))
+        self.runtime.now += self.scanner.interval
+        callback = self.read()
+        self.build_mock.assert_called_with(scope(), cursor=4, history_offset=0)
+        callback(dict(result("tail"), scanned_count=2, total_count=6))
+        self.assertEqual([item.message.message_id for item in self.runtime.accepted],
+                         ["head", "middle", "tail"])
+        self.assertEqual(self.scanner._scan_progress[sid][1:], (0, 1))
+
+    def test_account_change_resets_cursor_and_old_callback_cannot_overwrite_it(self):
         self.advance_head()
         self.runtime.now = 25.0
         old_callback = self.read()
-        self.runtime.context = (self.runtime.context[0], 2, object(), self.runtime.page)
+        rebound = replace(self.runtime.context[0], operator_id="operator-two")
+        self.runtime.context = (rebound, 2, object(), self.runtime.page)
         self.runtime.now = 26.0
         self.scanner.tick()
-        self.build_mock.assert_called_with(self.runtime.context[0], cursor=0)
+        self.build_mock.assert_called_with(self.runtime.context[0], cursor=0, history_offset=ANY)
         self.assertEqual(self.scanner._cursors[scope().session_id], 0)
         raw = result("old-one"); raw.update(next_cursor=99)
         old_callback(raw)
@@ -493,6 +694,53 @@ class PendingScannerTests(unittest.TestCase):
         self.assertEqual(self.runtime.accepted, [])
         self.runtime.callbacks[-1](result("new-one"))
         self.assertEqual([r.message.message_id for r in self.runtime.accepted], ["new-one"])
+
+    def test_same_account_reconnect_reaches_tail_with_fresh_page_proof(self):
+        head = result()
+        head.update(scanned_count=32, total_count=72, next_cursor=32)
+        self.read()(head)
+        self.runtime.now = 25.0
+        stale = self.read()
+        self.runtime.now = 26.0
+        self.runtime.context = None
+        self.scanner.tick()
+
+        new_scope = replace(scope(), document_epoch="3:2000", connection_epoch="owner-two")
+        new_page = SimpleNamespace(runJavaScript=self.runtime.page.runJavaScript)
+        self.runtime.context = (new_scope, 2, object(), new_page)
+        self.runtime.now = 27.0
+        current = self.read()
+        self.build_mock.assert_called_with(new_scope, cursor=32, history_offset=ANY)
+        stale(result("stale-tail"))
+        self.assertEqual(self.runtime.accepted, [])
+        middle = result()
+        middle.update(scanned_count=32, total_count=72, next_cursor=64)
+        current(middle)
+
+        tail_scope = replace(new_scope, document_epoch="4:3000", connection_epoch="owner-three")
+        self.runtime.context = (tail_scope, 3, object(), self.runtime.page)
+        self.runtime.now = 28.0
+        tail_callback = self.read()
+        self.build_mock.assert_called_with(tail_scope, cursor=64, history_offset=ANY)
+        tail = result("verified-tail")
+        tail.update(scanned_count=8, total_count=72)
+        tail_callback(tail)
+        self.assertEqual([item.message.message_id for item in self.runtime.accepted], ["verified-tail"])
+        self.assertEqual(self.runtime.accepted[0].scope, tail_scope)
+        self.assertEqual(self.runtime.accepted[0].observed_at, 28.0)
+        self.assertEqual(self.scanner._cursors[scope().session_id], 0)
+
+    def test_removed_store_cannot_reuse_its_old_scan_progress(self):
+        self.advance_head()
+        sid = scope().session_id
+        previous = self.runtime._runs.pop(sid)
+        self.runtime.now = 11.0
+        self.scanner.tick()
+        self.runtime._runs[sid] = previous
+        self.runtime.context = (scope(), 2, object(), self.runtime.page)
+        self.runtime.now = 12.0
+        self.read()
+        self.build_mock.assert_called_with(scope(), cursor=0, history_offset=ANY)
 
     def test_disable_dispose_and_old_callbacks_cannot_advance_cursor(self):
         for mode in ("disable", "dispose"):
@@ -535,7 +783,7 @@ class PendingScannerTests(unittest.TestCase):
 
     def test_builder_cursor_validation_and_first_page_zero_are_explicit(self):
         self.read()
-        self.build_mock.assert_called_with(self.runtime.context[0], cursor=0)
+        self.build_mock.assert_called_with(self.runtime.context[0], cursor=0, history_offset=ANY)
         for cursor in (-1, 1000000, True, "32", 1.2):
             with self.subTest(cursor=cursor):
                 with self.assertRaises(ValueError):

@@ -219,17 +219,31 @@ class QuotaClient:
 
     # ---- snapshot --------------------------------------------------------
 
+    def _request_quota(self):
+        # Avoid stale CDN responses before the service-side cache expires.
+        return httpx.get(_base_url() + "/api/quota?_=" + str(int(time.time() * 1000)),
+                         headers={"Authorization": "Bearer " + self._token},
+                         timeout=_REQUEST_TIMEOUT)
+
+    def check_quota_response(self):
+        """Check the quota endpoint without refreshing state or replaying usage."""
+        if httpx is None or not self.logged_in():
+            return False
+        try:
+            response = self._request_quota()
+            if response.status_code != 200:
+                return False
+            data = response.json()
+        except Exception:
+            return False
+        return isinstance(data, dict) and bool(data)
+
     def refresh_quota(self):
         """Blocking sync; returns the snapshot dict or None on failure."""
         if httpx is None or not self.logged_in():
             return None
         try:
-            # cache buster: the API domain sits behind a CDN that cached
-            # responses before the server-side no-store fix rolled out; stale
-            # entries may serve old quota snapshots until their TTL expires.
-            response = httpx.get(_base_url() + "/api/quota?_=" + str(int(time.time() * 1000)),
-                                 headers={"Authorization": "Bearer " + self._token},
-                                 timeout=_REQUEST_TIMEOUT)
+            response = self._request_quota()
             if response.status_code != 200:
                 return None
             data = response.json()

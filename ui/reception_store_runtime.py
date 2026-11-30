@@ -49,16 +49,17 @@ the source independently proves each format, and shared official IDs dedupe.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import time
 
 from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
 
 from core.reception_ingress import OwnedIngressScope, _identifier, _scope_reason
-from core.reception_store_dispatch import (StoreCohort, StoreInboundEvent, StoreFocusFailure,
+from core.reception_store_dispatch import (StoreCohort, StoreInboundEvent, StoreFocusAnswer, StoreFocusFailure,
     SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT,
-    CDP_DUAL_DELIVERY_CONTRACT, PDD_NATIVE_DELIVERY_CONTRACT, event_delivery_contract)
+    CDP_DUAL_DELIVERY_CONTRACT, PDD_NATIVE_DELIVERY_CONTRACT, PDD_PANEL_REVIEW_REASONS,
+    event_delivery_contract)
 from ui.reception_store_production import StoreProductionNativeAutoReplyController
 from ui.reception_auto_reply import store_enable_guard_reason, effective_session
 from ui.store_trace import store_trace
@@ -139,6 +140,7 @@ class _Run:
     # 上限 5 分钟；草稿一旦清掉（人工发出或删除），下一轮自动恢复派发。
     focus_retry_at: float = 0.0
     focus_failures: int = 0
+    focus_retry_targets: dict[tuple[str, str], float] = field(default_factory=dict)
 
 
 class StoreReceptionRuntime(QObject):
@@ -602,7 +604,11 @@ class StoreReceptionRuntime(QObject):
         if outcome.status == "PAUSED":
             self._pause(run, "RECORD_LIMIT" if outcome.reason == "RECORD_LIMIT" else "EVENT_OR_QUEUE_REJECTED")
         elif self._current(run):
-            run.reason = "EVENT_QUEUED" if outcome.status == "QUEUED" else "EVENT_NOT_ADMITTED"
+            review_reason = PDD_PANEL_REVIEW_REASONS.get(event.kind)
+            if review_reason and outcome.reason in {review_reason, "OBLIGATION_NEEDS_HUMAN"}:
+                run.reason = review_reason
+            else:
+                run.reason = "EVENT_QUEUED" if outcome.status == "QUEUED" else "EVENT_NOT_ADMITTED"
             self._publish(run)
 
     def manual_intervention_focus(self, sid, conversation_id, message_id):
@@ -662,7 +668,7 @@ class StoreReceptionRuntime(QObject):
             # The adapter's shorter read budget cannot shorten the scheduler's
             # registered lease. No further action/proof is accepted for this request.
             run.expired_focus = request
-            self._focus_backoff(run)
+            self._focus_backoff(run, request)
             run.reason = "FOCUS_SUPERSEDED_OR_REJECTED"
             store_trace("_focus_runtime_trace.log",
                         "FAIL sid=%s reason=%s failures=%s retry_in=%.0fs" % (
@@ -684,7 +690,13 @@ class StoreReceptionRuntime(QObject):
                         and reason in FOCUS_REJECTION_REASONS else "FOCUS_REJECTION_UNREPORTED")
                 self._pause(run, "FOCUS_RECHECK_REJECTED")
             elif self._current(run):
-                self._focus_backoff(run)
+                if (type(proof) is StoreFocusAnswer
+                        and state.get("reason") in {"OBLIGATION_CLOSED", "OBLIGATION_AWAITING_CONFIRMATION"}):
+                    run.reason = state["reason"]
+                    self._publish(run)
+                    return
+                if state.get("reason") != "TARGET_BUYER_UNVERIFIED":
+                    self._focus_backoff(run, request)
                 run.reason = "FOCUS_SUPERSEDED_OR_REJECTED"
                 # 2026-11-25 积压回补诊断：focus_complete 失败的具体原因
                 # （scheduler 侧 state.reason / 队列状态），聚焦连续失败的
@@ -703,7 +715,9 @@ class StoreReceptionRuntime(QObject):
                                    run.focus_retry_at - self.clock()))
                 self._publish(run)
             return
-        run.focus_failures = 0
+        if self.clock() >= run.focus_retry_at:
+            run.focus_failures = 0
+            run.focus_retry_targets.clear()
         outcome = self.scheduler.handoff(ticket, self.controller)
         if not self._current(run):
             return
@@ -713,13 +727,11 @@ class StoreReceptionRuntime(QObject):
             run.reason = outcome.reason
             self._publish(run)
 
-    def _focus_backoff(self, run):
+    def _focus_backoff(self, run, request):
         """Exponential stand-down after consecutive focus failures.
 
-        The dominant recurring cause is a human draft in the workbench
-        composer (the focus adapter must not disturb a human editor).
-        Retrying every window against that wall only churns; the queued
-        candidate is dispatched as soon as the draft is gone anyway.
+        Keep pending work on the original backoff. Fresh live work for
+        other targets still has to pass the existing focus and editor checks.
 
         The stand-down is measured in focus-lease periods so it always
         outlives the registered lease: a backoff shorter than ``focus_timeout``
@@ -729,8 +741,13 @@ class StoreReceptionRuntime(QObject):
         second-failure 10s backoff shorter than the lease).
         """
         lease = getattr(self.scheduler, "focus_timeout", 12.0)
+        now = self.clock()
         run.focus_failures = min(int(getattr(run, "focus_failures", 0)) + 1, 9)
-        run.focus_retry_at = self.clock() + min(lease * (2 ** (run.focus_failures - 1)), 300.0)
+        run.focus_retry_at = now + min(lease * (2 ** (run.focus_failures - 1)), 300.0)
+        run.focus_retry_targets = {target: deadline for target, deadline in run.focus_retry_targets.items()
+                                   if now < deadline}
+        message = request.event.message
+        run.focus_retry_targets[(message.buyer_id, message.conversation_id)] = run.focus_retry_at
 
     def tick(self):
         self._assert_ui()
@@ -766,8 +783,7 @@ class StoreReceptionRuntime(QObject):
             index = (self._cursor + offset) % len(candidates)
             run = self._runs[candidates[index]]
             if (not self._current(run) or run.phase != "RUNNING" or run.source_started is not True
-                    or run.focus is not None or not self.controller.can_accept_target(run.sid)
-                    or self.clock() < run.focus_retry_at):
+                    or run.focus is not None or not self.controller.can_accept_target(run.sid)):
                 # 2026-11-25 积压回补诊断：消费循环的前置条件挡住了
                 # next_target 调用（claim_trace 从未出现——队列项在
                 # expire() 里过期清除），记录首个不满足的分量定位卡点。
@@ -785,7 +801,12 @@ class StoreReceptionRuntime(QObject):
                     except Exception:
                         pass
                 continue
-            request = self.scheduler.next_target(run.scope, run.generation)
+            now = self.clock()
+            if now < run.focus_retry_at:
+                cooling = {target for target, deadline in run.focus_retry_targets.items() if now < deadline}
+                request = self.scheduler.next_target(run.scope, run.generation, realtime_excluding=cooling)
+            else:
+                request = self.scheduler.next_target(run.scope, run.generation)
             if request is None:
                 # Fault-safe diagnostic: if this shop has queued work but
                 # next_target returns None, log why (state.active stuck / turns
@@ -899,7 +920,7 @@ class StoreReceptionRuntime(QObject):
                 except Exception:
                     count = None
                 if type(count) is int and 0 <= count <= 100:
-                    result["pending_replies"].update(coverage="PANEL_FIRST_PAGE", candidate_count=count)
+                    result["pending_replies"].update(coverage="PARTIAL_SAMPLE", candidate_count=count)
         elif (platform == "douyin" and scanner is not None
               and run.held[-2] in {CDP_DUAL_DELIVERY_CONTRACT, SDK_DELIVERY_CONTRACT}):
             result["pending_replies"] = scanner.metadata(sid)

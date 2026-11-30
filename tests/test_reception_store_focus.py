@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 from core.reception_dom import DEFAULT_PROFILES
 from core.reception_ingress import OwnedIngressScope
-from core.reception_store_dispatch import StoreCohort, StoreFocusFailure, SDK_DELIVERY_CONTRACT
+from core.reception_store_dispatch import (PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE,
+    PENDING_REPLY_CONTRACT, SDK_DELIVERY_CONTRACT,
+    StoreCohort, StoreFocusAnswer, StoreFocusFailure, StoreFocusRequest, StoreInboundEvent, StoreMessageRef)
 from tests import test_reception_store_production as fixtures
 from ui.reception_store_focus import OwnedStoreFocusAdapter, build_focus_script, _SCROLL_TO_LATEST_SCRIPT
 from ui.reception_store_production import StoreProductionNativeAutoReplyController
@@ -69,6 +71,75 @@ class StoreFocusAdapterTests(unittest.TestCase):
         self.assertTrue(self.adapter.focus(request, self.proofs.append))
         self.assertEqual(len(self.page.commands), 1)
         return request
+
+    def test_full_history_recovers_after_original_request_leases_expire(self):
+        request = self.request()
+        self.enable()
+        sid, clock = self.sid, self.f
+        first = replace(request, token=f"{0:032x}")
+        with patch.object(self.adapter, "_capture", return_value=self.adapter._fresh_capture(sid)), \
+                patch("ui.reception_store_focus.build_focus_script", return_value="synthetic"):
+            for number in range(4096):
+                current = replace(first, token=f"{number:032x}")
+                self.assertTrue(self.adapter.focus(current, self.proofs.append))
+                self.adapter.cancel(current)
+            next_request = replace(first, token=f"{4096:032x}")
+            self.assertFalse(self.adapter.focus(first, self.proofs.append))
+            self.assertFalse(self.adapter.focus(next_request, self.proofs.append))
+            self.assertEqual(len(self.page.commands), 4096)
+
+            clock.now = first.expires_at
+            fresh = replace(next_request, expires_at=clock.now + 12.0)
+            self.assertTrue(self.adapter.focus(fresh, self.proofs.append))
+            self.assertFalse(self.adapter.focus(first, self.proofs.append))
+            self.page.respond(ACTION_RESULT, index=0)
+            self.assertEqual(self.proofs, [])
+            self.assertEqual(len(self.page.commands), 4097)
+            self.assertEqual(self.adapter.metadata(sid)["phase"], "ACTION")
+        self.assert_no_reply_work()
+
+    def test_sdk_buyer_conflict_is_local_only_with_the_exact_verified_document(self):
+        from tests.test_reception_douyin_sdk_send import PROFILE
+
+        self.controller.profiles[self.sid] = dict(PROFILE)
+        self.controller._store_sdk_target_mode = True
+        request = self.start()
+        self.page.respond({"schema_version": 1, "platform": "douyin", "observation_source": "native_sdk_target",
+            "adapter_verified": True, "render_pending": True, "replyable": False,
+            "account_identity_verified": True, "account_diagnostics": [],
+            "identity": {"shop_id": self.scope.shop_id, "operator_id": self.scope.operator_id},
+            "target_read_document_epoch": self.scope.document_epoch.split(":", 1)[1],
+            "diagnostics": ["SDK_TARGET_BUYER_CHANGED"]})
+        self.assertEqual(len(self.proofs), 1)
+        failure = self.proofs[0]
+        self.assertIs(type(failure), StoreFocusFailure)
+        self.assertIs(failure.request, request)
+        self.assertEqual(failure.reason, "TARGET_BUYER_UNVERIFIED")
+        self.assertFalse(failure.can_send)
+        self.assert_no_reply_work()
+
+    def test_sdk_target_read_keeps_its_owned_page_active_until_deadline(self):
+        from tests.test_reception_douyin_sdk_send import PROFILE
+
+        self.controller.profiles[self.sid] = dict(PROFILE)
+        self.controller._store_sdk_target_mode = True
+        with patch("ui.reception_store_focus.hold_owned_page_active") as activity:
+            request = self.start()
+            activity.assert_called_once_with(self.page)
+            release = activity.return_value
+            release.assert_not_called()
+            self.f.now += 1
+            self.adapter.tick()
+            release.assert_not_called()
+            self.f.now += 10
+            self.adapter.tick()
+            release.assert_called_once_with()
+            self.assertEqual(self.proofs[0].request, request)
+            self.assertFalse(self.proofs[0].can_send)
+            self.page.respond({})
+            self.assertEqual(len(self.proofs), 1)
+            release.assert_called_once_with()
+        self.assert_no_reply_work()
 
     def unsettled_position(self, *, outgoing=None):
         # The real reader can commit the target before its native scroll
@@ -611,65 +682,13 @@ class StoreFocusAdapterTests(unittest.TestCase):
         self.assertEqual(len(self.page.commands), 1)
         self.assert_no_reply_work()
 
-    # ---- 2026-11-26 打开列表外会话（PDD） ----
-
-    OPEN_RESULT = {"schema_version": 1, "status": "BLOCKED", "invoked": False,
-                   "can_send": False, "reason": "FOCUS_OPEN_DISPATCHED"}
-
-    def test_open_dispatched_waits_for_read_without_failing(self):
-        """FOCUS_OPEN_DISPATCHED：不判死，等待后回读取循环直到证明落定。"""
-        self.start()
-        self.page.respond(self.OPEN_RESULT)
-        self.assertEqual(self.proofs, [])
-        self.assertEqual(self.adapter.metadata(self.sid)["phase"], "WAIT")
-        action = self.adapter.metadata(self.sid)["last_action_result"]
-        self.assertEqual((action["status"], action["reason"]), ("BLOCKED", "FOCUS_OPEN_DISPATCHED"))
-        # 打开路径只等待，不重复派发任何动作脚本。
-        self.assertEqual(len(self.page.commands), 1)
-        self.f.now += 1.1
-        self.adapter.tick()
-        self.assertEqual(len(self.page.commands), 2)
-        self.assertIn("function (cfg, mode)", self.page.commands[-1][0])
-        # 目标仍未成为当前会话：继续等待重读，不判死。
-        self.page.respond(self.case.raw("history-B", "B"))
-        self.assertEqual(self.proofs, [])
-        self.assertEqual(self.adapter.metadata(self.sid)["phase"], "WAIT")
-        self.f.now += 0.2
-        self.adapter.tick()
-        self.page.respond(self.case.raw())
-        self.assertEqual(len(self.proofs), 1)
-        self.assertTrue(self.proofs[0].association_verified)
-        self.assert_no_reply_work()
-
-    def test_open_dispatched_redispatches_selection_after_repeated_read_retries(self):
-        """持续未落定超阈值：重新派发一次选择脚本（JS 侧节流再试）。"""
-        self.start()
-        self.page.respond(self.OPEN_RESULT)
-        self.f.now += 1.1
-        self.adapter.tick()
-        for _ in range(25):
-            self.page.respond(self.case.raw("history-B", "B"))
-            if len(self.page.commands) > 2 and self.adapter.metadata(self.sid)["phase"] == "ACTION":
-                break
-            self.f.now += 0.2
-            self.adapter.tick()
-        # 第 25 次未落定读取后重派发选择脚本（含打开动作与聚焦槽位标记）。
-        self.assertEqual(self.adapter.metadata(self.sid)["phase"], "ACTION")
-        self.assertIn("__duoduo_owned_focus_v1__", self.page.commands[-1][0])
-        self.assertIn("__duoduo_owned_open_v1__", self.page.commands[-1][0])
-        self.page.respond(ACTION_RESULT)
-        self.f.now += 0.2
-        self.adapter.tick()
-        self.page.respond(self.case.raw())
-        self.assertEqual(len(self.proofs), 1)
-        self.assertTrue(self.proofs[0].association_verified)
-        self.assert_no_reply_work()
-
-
 class PddFocusCaptureTests(unittest.TestCase):
     # The embedded pinduoduo session must pass the same owned-store focus
     # capture as douyin: browser session platform must match the scope, and
     # the approved pdd_native_delivery send profile is required.
+
+    OPEN_RESULT = {"schema_version": 1, "status": "BLOCKED", "invoked": False,
+                   "can_send": False, "reason": "FOCUS_OPEN_DISPATCHED"}
 
     @staticmethod
     def _scope(sid):
@@ -710,10 +729,232 @@ class PddFocusCaptureTests(unittest.TestCase):
         adapter.controller = controller
         adapter.scope_provider = lambda s: (scope, 1)
         adapter.clock = lambda: 1.0
-        adapter._enabled, adapter._pending, adapter._attempted = {}, {}, set()
+        adapter._enabled, adapter._pending, adapter._attempted = {}, {}, {}
         adapter._diagnostics = {}
         adapter._disposed = False
         return adapter, record, browser, scope
+
+    def _start(self, *, native_text_panel=False, timer=None):
+        adapter, _, browser, scope = self._fixture()
+        adapter._assert_ui = lambda: None  # No Qt timer or real renderer in this fixture.
+        adapter.controller._disposed = False
+        if timer is None:
+            timer = SimpleNamespace(now=1.0)
+        adapter.clock = lambda: timer.now
+        page = browser.view.owned_page = RecordingPage(browser.profile)
+        event = StoreInboundEvent(scope, 1, StoreMessageRef("buyer-A", "conv-A", "message-A"),
+            timer.now, source="verified_official_pending_reply", message_identity_verified=True,
+            association_verified=True, direction_verified=True, generation_verified=True,
+            direction="buyer", pending_reply_verified=True, delivery_contract=PENDING_REPLY_CONTRACT,
+            kind="official_unreply_panel")
+        if native_text_panel:
+            event = replace(event, message=StoreMessageRef("217", "217", "420"),
+                source=PDD_NATIVE_EVENT_SOURCE, delivery_contract=PDD_NATIVE_DELIVERY_CONTRACT,
+                pending_reply_verified=False, protocol_buyer_verified=True,
+                loaded_id_exclusion_verified=True, registration_sequence=1)
+        proofs = []
+        request = StoreFocusRequest(event, "a" * 32, 1, timer.now + 12)
+        self.assertTrue(adapter.set_enabled(scope.session_id, True))
+        self.assertTrue(adapter.focus(request, proofs.append))
+        return adapter, page, timer, scope, proofs
+
+    def _read(self, page, scope, target, *, draft="", empty_history=False):
+        data = {"account_identity_verified": True, "composer_empty": not draft, "attachments_present": False}
+        snapshot = SimpleNamespace(platform=scope.platform, session_id=scope.session_id,
+            shop_id=scope.shop_id, operator_id=scope.operator_id, page_epoch=scope.document_epoch,
+            customer_uid="buyer-"+target, conversation_id="conv-"+target, message_id="message-"+target,
+            manual=bool(draft), draft_text=draft, identity_verified=True, page_ready=True,
+            observation_complete=True, baseline_complete=True, is_latest=True, is_unreplied=True)
+        raw = {}
+        if empty_history:
+            raw["diagnostics"] = ["CONVERSATION_LAST_MESSAGE_UNAVAILABLE", "CONVERSATION_NATIVE_HISTORY_EMPTY"]
+            snapshot.message_id = ""
+            snapshot.identity_verified = snapshot.observation_complete = False
+            snapshot.is_latest = snapshot.is_unreplied = False
+        with patch("ui.reception_store_focus.NativeAutoReplyController._snapshot", return_value=(data, snapshot)):
+            page.respond(raw)
+
+    def test_native_panel_answer_is_bound_to_the_selected_document(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                adapter, page, _, scope, proofs = self._start(native_text_panel=True)
+                page.respond(ACTION_RESULT)
+                self.assertIn('"pdd_panel_source": "420"', page.commands[-1][0])
+                data = dict(adapter_verified=True, account_identity_verified=True, render_pending=False,
+                            replyable=False, composer_empty=True, attachments_present=False)
+                snapshot = SimpleNamespace(platform=scope.platform, session_id=scope.session_id,
+                    shop_id=scope.shop_id, operator_id=scope.operator_id,
+                    page_epoch="replaced-document" if changed else scope.document_epoch, customer_uid="217",
+                    conversation_id="217", message_id="", manual=False, draft_text="",
+                    identity_verified=False, page_ready=True, observation_complete=False,
+                    baseline_complete=True, is_latest=False, is_unreplied=False)
+                raw = {"pdd_panel_answer": {"source_message_id": "420", "outgoing_message_id": "421"},
+                       "diagnostics": ["LATEST_MESSAGE_NOT_UNREPLIED_BUYER_TEXT"]}
+                with patch("ui.reception_store_focus.NativeAutoReplyController._snapshot", return_value=(data, snapshot)):
+                    page.respond(raw)
+                if changed:
+                    self.assertFalse(any(type(proof) is StoreFocusAnswer for proof in proofs))
+                else:
+                    self.assertEqual(len(proofs), 1)
+                    self.assertIs(type(proofs[0]), StoreFocusAnswer)
+                    self.assertEqual(proofs[0].outgoing_message_id, "421")
+                self.assertEqual(len(page.commands), 2)
+
+    def test_selected_pdd_with_empty_native_history_reopens_at_most_once(self):
+        adapter, page, timer, scope, proofs = self._start()
+        page.respond(ACTION_RESULT)
+        self._read(page, scope, "A", empty_history=True)
+        timer.now = 4.3
+        adapter.tick()
+        self._read(page, scope, "A", empty_history=True)
+        self.assertEqual(adapter.metadata(scope.session_id)["phase"], "ACTION")
+        self.assertIn('"pdd_reopen_anchor": "message-A"', page.commands[-1][0])
+        self.assertEqual(proofs, [])
+        page.respond(self.OPEN_RESULT)
+        timer.now += 1.1
+        adapter.tick()
+        count = len(page.commands)
+        self._read(page, scope, "A", empty_history=True)
+        self.assertEqual(len(page.commands), count)
+        timer.now += 0.2
+        adapter.tick()
+        self._read(page, scope, "A")
+        self.assertEqual(len(proofs), 1)
+        self.assertTrue(proofs[0].association_verified)
+
+    def test_pending_read_preserves_last_completed_diagnostics_through_timeout(self):
+        adapter, page, timer, scope, proofs = self._start()
+        page.respond(ACTION_RESULT)
+        self._read(page, scope, "A", empty_history=True)
+        timer.now += 0.2
+        adapter.tick()
+        self.assertEqual(adapter.metadata(scope.session_id)["last_read_result"], "PENDING")
+        timer.now = adapter._pending[scope.session_id].deadline
+        adapter.tick()
+        verdict = adapter.metadata(scope.session_id)
+        self.assertEqual(verdict["last_read_diagnostics"], ["CONVERSATION_LAST_MESSAGE_UNAVAILABLE",
+                                                            "CONVERSATION_NATIVE_HISTORY_EMPTY"])
+        self.assertFalse(verdict["last_read_checks"]["trigger_message_matches"])
+        self.assertIs(type(proofs[0]), StoreFocusFailure)
+
+    def test_open_dispatched_waits_until_the_requested_selection_is_proven(self):
+        adapter, page, timer, scope, proofs = self._start()
+        page.respond(self.OPEN_RESULT)
+        self.assertEqual(len(page.commands), 1)
+        self.assertEqual(adapter.metadata(scope.session_id)["phase"], "WAIT")
+        timer.now += 1.1
+        adapter.tick()
+        self._read(page, scope, "A")
+        self.assertEqual(len(proofs), 1)
+        self.assertTrue(proofs[0].association_verified)
+
+    def test_background_preparation_does_not_consume_or_extend_the_selection_lease(self):
+        for delay, expected_ms in ((2.0, 5000), (6.0, 4000)):
+            with self.subTest(delay=delay):
+                timer = SimpleNamespace(now=1.0)
+
+                def activate(_page):
+                    timer.now += delay
+                    return lambda: None
+
+                with patch("ui.reception_store_focus.hold_owned_page_active", side_effect=activate), patch(
+                        "ui.reception_store_focus.time.time", side_effect=lambda: timer.now):
+                    adapter, page, _, scope, proofs = self._start(timer=timer)
+
+                self.assertEqual(len(page.commands), 1)
+                arguments = page.commands[0][0].split(")(", 1)[1].split(",function(){return ", 1)[0]
+                config = json.loads(arguments)
+                remaining = config["expires_ms"] - int(timer.now * 1000)
+                self.assertEqual(remaining, expected_ms)
+                deadline = adapter._pending[scope.session_id].deadline
+                self.assertLessEqual(config["expires_ms"], int(deadline * 1000))
+
+                timer.now = deadline + 0.1
+                page.respond(ACTION_RESULT)
+                self.assertIs(type(proofs[0]), StoreFocusFailure)
+                self.assertEqual(len(page.commands), 1)
+
+    def test_background_activity_spans_open_wait_and_read_until_original_deadline(self):
+        with patch("ui.reception_store_focus.hold_owned_page_active", create=True) as activity:
+            adapter, page, timer, scope, proofs = self._start()
+            activity.assert_called_once_with(page)
+            release = activity.return_value
+            release.assert_not_called()
+            page.respond(self.OPEN_RESULT)
+            release.assert_not_called()
+            self.assertEqual(adapter.metadata(scope.session_id)["phase"], "WAIT")
+            timer.now = 3.0
+            adapter.tick()
+            activity.assert_called_once_with(page)
+            release.assert_not_called()
+
+            timer.now = 11.1
+            self._read(page, scope, "A")
+            self.assertEqual(len(proofs), 1)
+            self.assertIs(type(proofs[0]), StoreFocusFailure)
+            self.assertEqual(proofs[0].reason, "DEADLINE_EXPIRED")
+            release.assert_called_once_with()
+
+    def test_background_activity_is_released_after_verified_read_or_cancel(self):
+        for complete in (True, False):
+            with self.subTest(complete=complete), patch(
+                    "ui.reception_store_focus.hold_owned_page_active", create=True) as activity:
+                adapter, page, _timer, scope, proofs = self._start()
+                request = adapter._pending[scope.session_id].request
+                release = activity.return_value
+                page.respond(ACTION_RESULT)
+                release.assert_not_called()
+                if complete:
+                    self._read(page, scope, "A")
+                    self.assertEqual(len(proofs), 1)
+                    self.assertTrue(proofs[0].association_verified)
+                else:
+                    adapter.cancel(request)
+                    self._read(page, scope, "A")
+                    self.assertEqual(proofs, [])
+                adapter.set_enabled(scope.session_id, False)
+                release.assert_called_once_with()
+
+    def test_stalled_pdd_selection_reopens_once_after_elapsed_time(self):
+        for initial_result in (ACTION_RESULT, self.OPEN_RESULT):
+            with self.subTest(initial=initial_result["reason"]):
+                adapter, page, timer, scope, proofs = self._start()
+                page.respond(initial_result)
+                if initial_result == self.OPEN_RESULT:
+                    timer.now += 1.1
+                    adapter.tick()
+                self._read(page, scope, "B")
+                timer.now = 4.3
+                adapter.tick()
+                self._read(page, scope, "B")
+                self.assertEqual(adapter.metadata(scope.session_id)["phase"], "ACTION")
+                self.assertIn('"pdd_reopen_from": ["buyer-B", "conv-B"]', page.commands[-1][0])
+                page.respond(initial_result, index=0)  # Stale callback from the first action.
+                self.assertEqual(adapter.metadata(scope.session_id)["phase"], "ACTION")
+                page.respond(self.OPEN_RESULT)
+                timer.now = 8.1
+                adapter.tick()
+                count = len(page.commands)
+                self._read(page, scope, "B")
+                self.assertEqual(len(page.commands), count)
+                self.assertEqual(proofs, [])
+                timer.now += 0.2
+                adapter.tick()
+                self._read(page, scope, "A")
+                self.assertEqual(len(proofs), 1)
+                self.assertTrue(proofs[0].association_verified)
+
+    def test_pdd_stall_does_not_reopen_when_selection_or_draft_changed(self):
+        for target, draft in (("C", ""), ("B", "人工草稿")):
+            with self.subTest(target=target, has_draft=bool(draft)):
+                adapter, page, timer, scope, _ = self._start()
+                page.respond(ACTION_RESULT)
+                self._read(page, scope, "B")
+                timer.now = 4.3
+                adapter.tick()
+                count = len(page.commands)
+                self._read(page, scope, target, draft=draft)
+                self.assertEqual(len(page.commands), count)
 
     def test_pinduoduo_session_passes_owned_capture_and_enable(self):
         adapter, _, _, scope = self._fixture()

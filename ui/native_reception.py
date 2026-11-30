@@ -11,6 +11,8 @@ from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QVBoxLayout, QBo
     QMenu, QStyle, QStyleOptionTab, QStyleOptionComboBox, QStyleOptionButton, QStylePainter, QWidgetAction, QScrollArea, QCheckBox, QGridLayout, QToolButton, QMessageBox, QLayout)
 from core.embedded_sessions import EmbeddedSessionRegistry, DEFAULT_PATH as EMBEDDED_SESSION_PATH
 from core.platform_catalog import PlatformCatalog
+from core.reception_store_dispatch import (PDD_CONSULTATION_REVIEW_REASON, PDD_ORDER_CONFIRMATION_REVIEW_REASON,
+    PDD_SILENT_RECOMMENDATION_REVIEW_REASON)
 from ui.reception_workers import CancellableReceptionThread
 from ui.reception_page_stack import ReceptionPageStack
 from ui.reception_status_reporter import count_requested_reception_stores
@@ -26,6 +28,30 @@ _AVATAR_IMAGE_REFRESH_SECONDS = 600
 _AVATAR_IMAGE_RETRY_SECONDS = 120
 _AVATAR_IMAGE_REFRESH_MAX_INFLIGHT = 2
 _SIDEBAR_AVATAR_BASE_ROLE = int(Qt.ItemDataRole.UserRole) + 51
+_ACCOUNT_PROBE_PERIOD_MS = 15_000
+_ACCOUNT_PROBE_SPREAD_MS = 10_000
+_ACCOUNT_PROBE_TIMEOUT_MS = 8_000
+_PRODUCTION_ACCOUNT_PROBE_TIMEOUT_MS = 30_000
+_DOUYIN_START_IDENTITY_RECHECK_MS = 4_000
+_PERIODIC_ACCOUNT_PROBE_MAX_PENDING = 2
+_PERIODIC_ACCOUNT_PROBE_RETRY_MS = 250
+_PERIODIC_ACCOUNT_POLL_MAX_AGE_SECONDS = 3.0
+
+
+def _account_probe_read_timeout_ms(host, sid, page, platform):
+    """Bound a real production read; custom transports and pilots keep 8s."""
+    try:
+        if platform not in {"douyin", "pinduoduo"} or NativeReceptionUI._strict_account_probe(host, sid):
+            return _ACCOUNT_PROBE_TIMEOUT_MS
+        from PyQt6.QtWebEngineCore import QWebEnginePage
+        from ui.reception_auto_reply import OwnedPageTransport
+        transport = getattr(getattr(host, "auto_controller", None), "transport", None)
+        if (isinstance(page, QWebEnginePage) and type(transport) is OwnedPageTransport
+                and transport._sdk_preflight_read_budget() == 30.0):
+            return _PRODUCTION_ACCOUNT_PROBE_TIMEOUT_MS
+    except Exception:
+        pass
+    return _ACCOUNT_PROBE_TIMEOUT_MS
 
 def _shop_avatar_cache_key(platform, url):
     if not url:
@@ -108,9 +134,6 @@ _PENDING_DETAIL_REASONS = {
     "system_tail_unverified": "系统提示后的消息状态未核实",
 }
 _PENDING_DETAIL_SKIP_KEYS = frozenset(_PENDING_DETAIL_REASONS) | {"inactive", "not_buyer"}
-_PENDING_DETAIL_CODES = frozenset({"PENDING_LATEST_UNVERIFIED", "PENDING_CONVERSATION_UNVERIFIED",
-    "PENDING_UNSUPPORTED_TYPE", "PENDING_MESSAGE_UNVERIFIED", "PENDING_HISTORY_UNVERIFIED",
-    "PENDING_HISTORY_LIMIT", "PENDING_MESSAGE_AMBIGUOUS", "PENDING_SYSTEM_TAIL_UNVERIFIED"})
 _PDD_LOGO_CACHE_SECONDS = 60.0
 _PDD_LOGO_ERROR_RETRY_SECONDS = 15.0
 
@@ -169,6 +192,9 @@ _PENDING_PROGRESS_TEXT = {
 
 def _pending_scan_detail(store):
     """Format a single validated loaded batch; never infer platform backlog."""
+    from ui.reception_pending import (PENDING_ADMISSION_BLOCKERS, PENDING_MESSAGE_EVIDENCE_REASONS,
+                                      PENDING_READ_DIAGNOSTICS, pending_submission_summary)
+
     if type(store) is not dict or store.get("enabled") is not True or store.get("ready") is not True:
         return _PENDING_DETAIL_UNKNOWN
     pending = store.get("pending_replies")
@@ -179,28 +205,33 @@ def _pending_scan_detail(store):
     candidate = pending.get("candidate_count")
     read_count = pending.get("read_count")
     total = pending.get("total_count")
-    blocked = pending.get("last_blocked_count")
+    submission = pending_submission_summary(pending)
     skipped = pending.get("skipped")
     codes = pending.get("diagnostics")
     if (type(scanned) is not int or not 0 <= scanned <= 32
             or type(candidate) is not int or not 0 <= candidate <= scanned
             or type(read_count) is not int or read_count < 1
             or type(total) is not int or not scanned <= total <= 1000000
-            or type(blocked) is not int or not 0 <= blocked <= candidate
+            or submission is None
             or type(skipped) is not dict or set(skipped) != _PENDING_DETAIL_SKIP_KEYS
             or any(type(v) is not int or not 0 <= v <= 32 for v in skipped.values())
             or sum(skipped.values()) + candidate > scanned
-            or type(codes) is not list or len(codes) > len(_PENDING_DETAIL_CODES)
-            or any(type(code) is not str or code not in _PENDING_DETAIL_CODES for code in codes)):
+            or type(codes) is not list or len(codes) > len(PENDING_READ_DIAGNOSTICS)
+            or any(type(code) is not str or code not in PENDING_READ_DIAGNOSTICS for code in codes)):
         return _PENDING_DETAIL_UNKNOWN
     incomplete = bool(codes or any(skipped[key] for key in _PENDING_DETAIL_REASONS))
     if (pending["phase"] == "PARTIAL") != incomplete:
         return _PENDING_DETAIL_UNKNOWN
+    submitted, blocked, blockers = submission
     lines = ["最近一次已加载批次，非平台全部；状态可能变化。",
-             f"本批扫描 {scanned} 个会话，候选 {candidate} 个。"]
+             f"本批扫描 {scanned} 个会话，买家候选 {candidate} 个。"]
     if scanned < total:
         lines.append(f"当前页面缓存 {total} 个会话，其中 {total - scanned} 个未纳入本批。")
-    lines.append(f"本批候选提交受阻：{blocked} 个（不含去重）。")
+    lines.append(f"本批尝试入队 {submitted} 条，受阻 {blocked} 条（不含去重）。")
+    if submitted > candidate:
+        lines.append(f"另有 {submitted - candidate} 条来自卡片尾或客服尾。")
+    lines.extend(f"{label}：{blockers[key]} 条。"
+                 for key, label in PENDING_ADMISSION_BLOCKERS.items() if key in blockers)
     queued_total = pending.get("queued_total")
     if type(queued_total) is int and queued_total > 0:
         lines.append(f"扫描累计入队 {queued_total} 条，当前排队数请查看接待状态。")
@@ -215,6 +246,13 @@ def _pending_scan_detail(store):
     if skipped["not_buyer"]:
         lines.append(f"末条消息非买家消息：{skipped['not_buyer']} 个。")
     lines.extend(f"{label}：{skipped[key]}" for key, label in _PENDING_DETAIL_REASONS.items() if skipped[key])
+    evidence_hints = [label for code, label in PENDING_MESSAGE_EVIDENCE_REASONS.items() if code in codes]
+    if skipped["message_unverified"] and evidence_hints:
+        lines.append("本批消息核验线索包括" + "、".join(evidence_hints) + "。")
+    if "PENDING_HISTORY_REQUESTED" in codes:
+        lines.append("已请求平台补读一条待回复会话的历史消息。")
+    if "PENDING_HISTORY_LOADING" in codes:
+        lines.append("平台正在加载会话历史，本轮尚未核验。")
     if not any(skipped[key] for key in _PENDING_DETAIL_REASONS):
         lines.append("本批未记录可显示的跳过原因，不代表没有待回复。")
     if codes:
@@ -1623,7 +1661,7 @@ class NativeReceptionUI(QFrame):
         self.fleet_start_button.setToolTip(_FLEET_PILOT_START_HELP if os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1" else _FLEET_START_HELP)
         self.fleet_start_button.clicked.connect(self.start_native_auto)
         self.fleet_pause_button.setToolTip(_FLEET_PAUSE_HELP)
-        self.fleet_pause_button.clicked.connect(self.pause_native_auto)
+        self.fleet_pause_button.clicked.connect(lambda _checked=False: self.pause_native_auto(persist=True))
         fleet_row = QHBoxLayout()
         fleet_row.setSpacing(4)
         fleet_row.addWidget(self.fleet_check_button)
@@ -1804,7 +1842,7 @@ class NativeReceptionUI(QFrame):
         except Exception:
             self._update_human_intervention([], 1)
         self.identity_timer = QTimer(self)
-        self.identity_timer.setInterval(15000)
+        self.identity_timer.setInterval(_ACCOUNT_PROBE_PERIOD_MS)
         self.identity_timer.timeout.connect(self._probe_open_accounts)
         # Coalesce high-frequency backend status/source/fleet signals into one
         # shop-list rebuild. Each inbound CDP frame publishes status; rebuilding
@@ -1812,7 +1850,12 @@ class NativeReceptionUI(QFrame):
         # frame starved the Qt main thread and froze live message dispatch.
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
-        self._refresh_timer.setInterval(300)
+        # Nine live stores produced four full sidebar refreshes in a 1.75s
+        # status burst. Presentation work also took about a quarter of the
+        # sampled main thread, delaying native page callbacks. Give backend
+        # events one second to coalesce; the first signal still bounds this
+        # wait, and explicit refresh/user actions keep their immediate path.
+        self._refresh_timer.setInterval(1000)
         self._refresh_timer.timeout.connect(self._flush_scheduled_refresh)
         self._refresh_pending = False
         if enable_identity_probe and not self._host_lock_failed:
@@ -1948,14 +1991,19 @@ class NativeReceptionUI(QFrame):
             self.cache_scope_label.setText("会话缓存：等待页面核验")
 
     def _probe_open_accounts(self):
-        if self._disposed or not self._identity_probe_enabled:
+        if (self._disposed or not self._identity_probe_enabled
+                or getattr(self, "_identity_probe_round", None) is not None):
             return
+        browsers = tuple(self.browsers.items())
+        if not browsers:
+            return
+        round_token = self._identity_probe_round = object()
         try:
             from pathlib import Path as _P
             import time as _t
             _lp = _P(__file__).resolve().parents[1] / "temp" / "_identity_trace.log"
             _parts = [_t.strftime("%H:%M:%S"), "probe_open"]
-            for _sid, _br in list(self.browsers.items()):
+            for _sid, _br in browsers:
                 _ps = self.page_states.get(_sid, ("", ""))[0]
                 _rt = getattr(_br, "current_route_kind", "")
                 _parts.append(str(_sid)[:8] + ":" + _ps + "/" + str(_rt))
@@ -1963,8 +2011,88 @@ class NativeReceptionUI(QFrame):
                 _f.write(" ".join(_parts) + "\n")
         except Exception:
             pass
-        for sid, browser in list(self.browsers.items()):
-            self._probe_account_identity(sid, browser)
+
+        def probe(sid, browser):
+            def current():
+                return (not self._disposed and self._identity_probe_enabled
+                        and self._identity_probe_round is round_token and self.browsers.get(sid) is browser)
+
+            if not current():
+                return True
+            evidence = NativeReceptionUI._periodic_account_source_evidence(self, sid)
+            if not current():
+                return True
+            if evidence == "VERIFIED":
+                self._identity_fail_streak.pop(sid, None)
+            elif evidence == "START_PENDING":
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).info("douyin_periodic_account_probe_deferred_live_start")
+            elif sid not in self._identity_pending:
+                if len(self._identity_pending) >= _PERIODIC_ACCOUNT_PROBE_MAX_PENDING:
+                    return False
+                self._probe_account_identity(sid, browser)
+            return True
+
+        # Schedule only the next dispatch. If the GUI stalls past several
+        # nominal times, it cannot submit all of them in one burst.
+        delay = max(1, _ACCOUNT_PROBE_SPREAD_MS // len(browsers))
+
+        def dispatch(index):
+            if self._identity_probe_round is not round_token:
+                return
+            if self._disposed or not self._identity_probe_enabled:
+                self._identity_probe_round = None
+                return
+            next_index, next_delay = index + 1, delay
+            try:
+                if not probe(*browsers[index]):
+                    next_index, next_delay = index, _PERIODIC_ACCOUNT_PROBE_RETRY_MS
+            finally:
+                if self._identity_probe_round is round_token:
+                    if next_index < len(browsers) and not self._disposed and self._identity_probe_enabled:
+                        QTimer.singleShot(next_delay, lambda: dispatch(next_index))
+                    else:
+                        self._identity_probe_round = None
+
+        dispatch(0)
+
+    def _strict_account_probe(self, sid):
+        guarded = (getattr(self, "_pilot_guard_sid", "") == sid
+                   and getattr(self, "_pilot_guard_token", None) is not None)
+        once = getattr(self, "_pilot_once", None)
+        try:
+            active = getattr(self._pilot_core(), "pilot_active", None)
+            pilot = callable(active) and active(sid) is True
+        except Exception:
+            pilot = False
+        return guarded or pilot or (once is not None and getattr(once, "sid", None) == sid)
+
+    def _periodic_account_source_evidence(self, sid):
+        """Keep a background probe from competing with the owned source's startup."""
+        source = getattr(self, "store_source", None)
+
+        def eligible():
+            return (sid != self.current_session_id and self.account_states.get(sid) == "verified"
+                    and self.page_states.get(sid, (None,))[0] == "ready"
+                    and sid not in self._identity_pending
+                    and not NativeReceptionUI._strict_account_probe(self, sid))
+
+        try:
+            if not eligible():
+                return ""
+            now = time.monotonic()
+            poll = getattr(source, "has_fresh_account_poll", None)
+            if callable(poll) and poll(sid, now - _PERIODIC_ACCOUNT_POLL_MAX_AGE_SECONDS) is True:
+                return "VERIFIED" if eligible() else ""
+            startup = getattr(source, "startup_account_observation", None)
+            if callable(startup) and eligible():
+                observation = startup(sid, now)
+                if (type(observation) is tuple and len(observation) == 3
+                        and observation[0] == "PENDING" and eligible()):
+                    return "START_PENDING"
+        except Exception:
+            pass
+        return ""
 
     def _probe_account_identity(self, sid, browser):
         """Account-only reads never arm AI or inspect customer message bodies."""
@@ -1986,7 +2114,8 @@ class NativeReceptionUI(QFrame):
             # is what flips account_states[sid] to "verified" and lets the
             # owned store source/runtime admit the embedded-page delivery.
             requested_loading = self.page_states[sid][0] == "loading"
-            binding = tuple(session.get(key) for key in ("platform", "identity_verified", "shop_id", "user_id"))
+            binding_keys = ("platform", "identity_verified", "shop_id", "user_id")
+            binding = tuple(session.get(key) for key in binding_keys)
             if requested_loading and (session.get("identity_verified") is not True
                     or any(type(session.get(key)) is not str or not session[key].strip() for key in ("shop_id", "user_id"))):
                 return
@@ -2000,6 +2129,7 @@ class NativeReceptionUI(QFrame):
             if (requested_loading or url is not None) and reception_page_kind(session, url) != "chat_url":
                 return
             epoch = self._identity_epochs.get(sid, 0)
+            probe_timeout_ms = _account_probe_read_timeout_ms(self, sid, page, session["platform"])
             requested_at = time.monotonic()
             token = object()
             self._identity_pending[sid] = token
@@ -2012,24 +2142,6 @@ class NativeReceptionUI(QFrame):
                     and (profile is None or (getattr(browser, "profile", None) is profile and page.profile() is profile))
                     and (url is None or (page.url().toString() == url and reception_page_kind(session, url) == "chat_url"))
                     and getattr(browser, "current_route_kind", "") == "chat_url")
-
-            def pilot_strict():
-                """pilot 试点守卫期间保持探针失败立即降级。
-
-                试运行是发送前的保守模式，探针失败必须立刻停 pilot；
-                连续失败宽限只服务于普通接待的稳定性（网络抖动不掉线）。
-                三种 pilot 守卫都算：guard token、pilot_active、一次性 once。
-                """
-                guarded = (getattr(self, "_pilot_guard_sid", "") == sid
-                           and getattr(self, "_pilot_guard_token", None) is not None)
-                once = getattr(self, "_pilot_once", None)
-                try:
-                    core = self._pilot_core()
-                    active = getattr(core, "pilot_active", None)
-                    pilot = callable(active) and active(sid) is True
-                except Exception:
-                    pilot = False
-                return guarded or pilot or (once is not None and getattr(once, "sid", None) == sid)
 
             def cancel_pending_avatar():
                 # Identity grace keeps reception running, but an in-flight
@@ -2051,6 +2163,88 @@ class NativeReceptionUI(QFrame):
                 except Exception:
                     pass  # Optional avatar work must not change reception state.
 
+            def probe_timed_out(stage, state_before, waiting_start=None):
+                cancel_pending_avatar()
+                strict = NativeReceptionUI._strict_account_probe(self, sid)
+                if stage == "DEADLINE" and not strict and self.account_states.get(sid) == "verified":
+                    confirmation = None
+                    start_wait = None
+                    try:
+                        store_source = getattr(self, "store_source", None)
+                        check = getattr(store_source, "has_fresh_account_poll", None)
+                        if callable(check) and check(sid, requested_at) is True:
+                            confirmation = "poll"
+                        elif session["platform"] == "douyin":
+                            read_start = getattr(store_source, "startup_account_observation", None)
+                            observation = read_start(sid, requested_at, waiting_start) if callable(read_start) else None
+                            if observation is not None:
+                                status, run_token, remaining = observation
+                                if status == "VERIFIED":
+                                    confirmation = "start"
+                                elif (status == "PENDING" and waiting_start is None and run_token is not None
+                                        and remaining > 0 and self._identity_fail_streak.get(sid, 0) >= 1):
+                                    start_wait = (run_token, min(_DOUYIN_START_IDENTITY_RECHECK_MS,
+                                                                max(1, int(remaining * 1000))))
+                        if confirmation is not None or start_wait is not None:
+                            stored = self.registry.get(sid)
+                            if type(stored) is not dict or tuple(stored.get(key) for key in binding_keys) != binding:
+                                confirmation = start_wait = None
+                    except Exception:
+                        confirmation = start_wait = None
+                    if not current() or sid in self._identity_pending:
+                        return
+                    strict = NativeReceptionUI._strict_account_probe(self, sid)
+                    verified = self.account_states.get(sid) == "verified" and not strict
+                    if confirmation is not None and verified:
+                        self._identity_fail_streak.pop(sid, None)
+                        try:
+                            from utils.logger_loguru import get_logger
+                            get_logger(__name__).info("account_probe_deadline_confirmed_by_{} platform={}",
+                                                      confirmation, session["platform"])
+                        except Exception:
+                            pass
+                        return
+                    if start_wait is not None and verified:
+                        run_token, delay = start_wait
+                        recheck_token = object()
+                        self._identity_pending[sid] = recheck_token
+
+                        def recheck_start():
+                            if self._identity_pending.get(sid) is not recheck_token:
+                                return
+                            self._identity_pending.pop(sid, None)
+                            if current():
+                                probe_timed_out(stage, state_before, run_token)
+
+                        # The original probe token stays retired. This one
+                        # rechecks proof without issuing another page call.
+                        QTimer.singleShot(delay, recheck_start)
+                        try:
+                            from utils.logger_loguru import get_logger
+                            get_logger(__name__).info("douyin_account_probe_waiting_for_start wait_ms={}", delay)
+                        except Exception:
+                            pass
+                        return
+                streak = 2 if strict else self._identity_fail_streak.get(sid, 0) + 1
+                self._identity_fail_streak[sid] = streak
+                # Record the first signal before a synchronous pause or stop
+                # can replace it with the resulting receive state.
+                try:
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "account_probe_timeout platform={} stage={} streak={}", session["platform"], stage, streak)
+                except Exception:
+                    pass
+                if streak >= 2:
+                    if self.fleet is not None:
+                        self.fleet.capture_page_resume(sid, identity_timeout=True)
+                    self._probe_identity_unverified(sid)
+                if self.cache_observer:
+                    self.cache_observer.invalidate(sid)
+                if (not self._disposed
+                        and (self.account_states.get(sid), self.page_states.get(sid)) != state_before):
+                    self._schedule_refresh()
+
             def received(raw):
                 if self._identity_pending.get(sid) is not token:
                     return
@@ -2061,29 +2255,12 @@ class NativeReceptionUI(QFrame):
                 try:
                     if not current():
                         return
-                    if time.monotonic() - requested_at >= 8.0:
-                        cancel_pending_avatar()
-                        # OneDesk 稳定对齐：一次瞬态探针超时不掉线，连续两次
-                        # 超时才判账号失效。单次网络抖动只宽限，等下一轮探针；
-                        # pilot 试点守卫期间保持立即降级（保守安全）。
-                        if pilot_strict():
-                            streak = self._identity_fail_streak[sid] = 2
-                        else:
-                            streak = self._identity_fail_streak.get(sid, 0) + 1
-                            self._identity_fail_streak[sid] = streak
-                        if streak >= 2:
-                            if self.fleet is not None:
-                                self.fleet.capture_page_resume(sid, identity_timeout=True)
-                            self._probe_identity_unverified(sid)
-                        if self.cache_observer:
-                            self.cache_observer.invalidate(sid)
-                        if (self.account_states.get(sid), self.page_states.get(sid)) != state_before:
-                            self._schedule_refresh()
+                    if time.monotonic() - requested_at >= probe_timeout_ms / 1000:
+                        probe_timed_out("LATE_CALLBACK", state_before)
                         return
                     stored = self.registry.get(sid)
                     if (type(stored) is not dict or stored.get("identity_verified") is not session.get("identity_verified")
-                            or tuple(stored.get(key) for key in
-                            ("platform", "identity_verified", "shop_id", "user_id")) != binding):
+                            or tuple(stored.get(key) for key in binding_keys) != binding):
                         self._probe_identity_unverified(sid)
                         if self.cache_observer:
                             self.cache_observer.invalidate(sid)
@@ -2113,7 +2290,7 @@ class NativeReceptionUI(QFrame):
                         # 探针返回「未核验」也做宽限：连续两次才降级，避免
                         # 页面/脚本瞬态失败导致的抖动掉线；pilot 守卫期间
                         # 保持立即降级。
-                        if pilot_strict():
+                        if NativeReceptionUI._strict_account_probe(self, sid):
                             streak = self._identity_fail_streak[sid] = 2
                         else:
                             streak = self._identity_fail_streak.get(sid, 0) + 1
@@ -2202,25 +2379,8 @@ class NativeReceptionUI(QFrame):
                     self._identity_pending.pop(sid, None)
                     if not current():
                         return
-                    cancel_pending_avatar()
                     expired_state_before = (self.account_states.get(sid), self.page_states.get(sid))
-                    # OneDesk 稳定对齐：单次探针超时不掉线，连续两次才判账号
-                    # 失效并降级（与 received() 里的迟到响应宽限保持一致）；
-                    # pilot 守卫期间保持立即降级。
-                    if pilot_strict():
-                        streak = self._identity_fail_streak[sid] = 2
-                    else:
-                        streak = self._identity_fail_streak.get(sid, 0) + 1
-                        self._identity_fail_streak[sid] = streak
-                    if streak >= 2:
-                        if self.fleet is not None:
-                            self.fleet.capture_page_resume(sid, identity_timeout=True)
-                        self._probe_identity_unverified(sid)
-                    if self.cache_observer:
-                        self.cache_observer.invalidate(sid)
-                    if (not self._disposed
-                            and (self.account_states.get(sid), self.page_states.get(sid)) != expired_state_before):
-                        self._schedule_refresh()
+                    probe_timed_out("DEADLINE", expired_state_before)
 
             source = build_account_identity_script(session["platform"])
             script = "(()=>{try{const r=" + source + ";if(!r||typeof r!=='object')return null;" \
@@ -2229,8 +2389,8 @@ class NativeReceptionUI(QFrame):
                 "if(d&&'value'in d)out[k]=d.value;}out.document_ready=document.readyState==='interactive'||" \
                 "document.readyState==='complete';return out;}catch(_){return null;}})()"
             from ui.reception_native_input import run_owned_page_script
-            run_owned_page_script(page, script, received, timeout_ms=8000)
-            QTimer.singleShot(8000, expired)
+            run_owned_page_script(page, script, received, timeout_ms=probe_timeout_ms)
+            QTimer.singleShot(probe_timeout_ms, expired)
         except Exception:
             self._identity_pending.pop(sid, None)
             self._probe_identity_unverified(sid)
@@ -2987,6 +3147,12 @@ class NativeReceptionUI(QFrame):
                             # neither it nor an old GENERATING event proves a
                             # model is still running on the current task.
                             text = "本店接待运行中 · 消息处理中"
+                        elif store.get("reason") == PDD_CONSULTATION_REVIEW_REASON:
+                            text = "本店接待运行中 · 有售后咨询卡待人工核对，请查看平台待回复"
+                        elif store.get("reason") == PDD_ORDER_CONFIRMATION_REVIEW_REASON:
+                            text = "本店接待运行中 · 有订单确认卡待人工核对，请查看平台待回复"
+                        elif store.get("reason") == PDD_SILENT_RECOMMENDATION_REVIEW_REASON:
+                            text = "本店接待运行中 · 有会话受平台回复限制，请到拼多多工作台查看"
                         elif kind == "SENT":
                             text = "本店接待运行中 · 最近一次回复已获平台确认"
                         elif kind == "SENT_UNVERIFIED":
@@ -3026,7 +3192,7 @@ class NativeReceptionUI(QFrame):
                             blocked = pending_replies.get("last_blocked_count")
                             if (batch_valid and isinstance(pending_phase, str)
                                     and pending_phase in {"READY", "PARTIAL"}
-                                    and type(blocked) is int and 0 < blocked <= 32):
+                                    and type(blocked) is int and blocked > 0):
                                 text += f" · 上次扫描 {blocked} 条候选提交受阻（不含去重），状态可能已变化，请核对"
                 else:
                     text = runtime or "自动回复未开启 · 仅处理本店已打开会话的新消息，发送前仍需核验"
@@ -3947,6 +4113,7 @@ class NativeReceptionUI(QFrame):
                       "ACCOUNT_MISMATCH": "当前登录账号与店铺绑定不符，请人工核对",
                       "LOGIN_REQUIRED": "平台登录已过期，请重新扫码登录",
                       "RECOVERY_RETRY_FAILED": "上次接入尝试失败 · 正在自动重试，无需人工操作",
+                      "STARTUP_WAIT_RETRY": "消息源启动超时，等待单店重新接入",
                       "PREFLIGHT_REJECTED": "接入预检未通过 · 正在自动重试"}.get(reason, "需要核对账号和消息源")
             return "本店未运行 · " + detail
         return "本店自动接待未开启 · 扫码核验后可开启接待"
@@ -4496,11 +4663,16 @@ class NativeReceptionUI(QFrame):
         if self.fleet is not None and not self._disposed:
             self.fleet.start()
 
-    def pause_native_auto(self):
+    def pause_native_auto(self, *, persist=False):
         self._cancel_pilot_once()
         self._fleet_start_timer.stop()
         if self.fleet is not None:
-            self.fleet.pause()
+            if persist:
+                self.fleet.pause(persist=True)
+            else:
+                # Closing the application/rule maintenance revokes this run;
+                # only the operator's pause button saves a shop-off preference.
+                self.fleet.pause(explicit=False)
         if self.auto_controller:
             for sid in list(self.browsers):
                 self._set_auto_enabled(sid, False)
@@ -7820,15 +7992,31 @@ class NativeReceptionUI(QFrame):
     @staticmethod
     def _human_watchdog_valid(rows):
         import math
-        return (type(rows) is list and len(rows) <= 8 and all(
-            type(row) is dict
-            and all(type(row.get(key)) is str for key in ('c', 'r', 't', 'h'))
-            and len(row['c']) <= 16 and len(row['r']) <= 4
-            and len(row['t']) <= 8 and len(row['h']) <= 24
-            and ((bool(row['c']) and set(row) == {'c', 'r', 't', 'h', 'first_seen'}
-                  and type(row['first_seen']) in (int, float) and math.isfinite(row['first_seen']))
-                 or (not row['c'] and set(row) == {'c', 'r', 't', 'h'}))
-            for row in rows))
+        from ui.reception_pending import _watchdog_ok
+
+        if type(rows) is not list or len(rows) > 8:
+            return False
+        samples = []
+        for row in rows:
+            if type(row) is not dict:
+                return False
+            sample = dict(row)
+            if row.get('c'):
+                first_seen = sample.pop('first_seen', None)
+                if type(first_seen) not in (int, float) or not math.isfinite(first_seen):
+                    return False
+            samples.append(sample)
+        return _watchdog_ok(samples)
+
+    @staticmethod
+    def _human_review_store_key(session):
+        from core.reception_reply_obligation import SUPPORTED_PLATFORMS, obligation_store_key
+        platform = session.get('platform')
+        if session.get('identity_verified') is True and type(platform) is str and platform in SUPPORTED_PLATFORMS:
+            shop = session.get('shop_id')
+            if type(shop) is str and shop:
+                return obligation_store_key(platform, shop)
+        return None
 
     def _refresh_human_intervention(self):
         """Collect all stores independently of the visible sidebar filter.
@@ -7841,18 +8029,22 @@ class NativeReceptionUI(QFrame):
             return
         import copy
         import math
+        from collections import Counter
 
         revision = getattr(self, '_human_intervention_revision', 0) + 1
         self._human_intervention_revision = revision
         runtime = self.store_runtime
         registry = self.registry
+        scheduler = getattr(runtime, 'scheduler', None)
+        review_reader = getattr(scheduler, 'pending_review_reasons', None)
         previous = getattr(self, '_human_intervention_cache', {})
         if not isinstance(previous, dict):
             previous = {}
 
         def current():
             return (not self._disposed and self._human_intervention_revision == revision
-                    and self.registry is registry and self.store_runtime is runtime)
+                    and self.registry is registry and self.store_runtime is runtime
+                    and getattr(runtime, 'scheduler', None) is scheduler)
 
         try:
             sessions = registry.list_sessions()
@@ -7861,7 +8053,7 @@ class NativeReceptionUI(QFrame):
         except Exception:
             if current():
                 stale = [dict(row, _stale=True) for _binding, _epoch, rows in previous.values() for row in rows]
-                self._update_human_intervention(stale, 1)
+                self._update_human_intervention(stale, 1, review_unknown=callable(review_reader))
             return
 
         def index_sessions(items):
@@ -7881,7 +8073,7 @@ class NativeReceptionUI(QFrame):
         except Exception:
             if current():
                 stale = [dict(row, _stale=True) for _binding, _epoch, rows in previous.values() for row in rows]
-                self._update_human_intervention(stale, 1)
+                self._update_human_intervention(stale, 1, review_unknown=callable(review_reader))
             return
 
         observations = {}
@@ -7954,6 +8146,20 @@ class NativeReceptionUI(QFrame):
             if not current():
                 return
 
+        review_keys, review_counts = {}, {}
+        if callable(review_reader):
+            review_keys = {sid: key for sid, session in before.items()
+                           if sid not in self._deleting_sessions
+                           and (key := self._human_review_store_key(session)) is not None}
+            if review_keys:
+                try:
+                    data = review_reader(tuple(dict.fromkeys(review_keys.values())))
+                    if type(data) is dict:
+                        review_counts = data
+                except Exception:
+                    pass  # A failed ledger read cannot supply a zero count.
+        key_uses = Counter(review_keys.values())
+
         # One second full snapshot verifies every store without an O(N²)
         # sequence of registry.get() calls on each high-frequency UI refresh.
         try:
@@ -7961,11 +8167,12 @@ class NativeReceptionUI(QFrame):
         except Exception:
             if current():
                 stale = [dict(row, _stale=True) for _binding, _epoch, rows in previous.values() for row in rows]
-                self._update_human_intervention(stale, 1)
+                self._update_human_intervention(stale, 1, review_unknown=callable(review_reader))
             return
         if not current():
             return
         result, next_cache, unknown, unknown_stores = [], {}, 0, []
+        review_stores, review_unknown = [], False
         prior_overflow = getattr(self, '_human_intervention_overflow', {})
         if type(prior_overflow) is not dict:
             prior_overflow = {}
@@ -7981,7 +8188,22 @@ class NativeReceptionUI(QFrame):
                     or getattr(self, '_identity_epochs', {}).get(sid, 0) != epoch
                     or sid in self._deleting_sessions):
                 unknown += 1
+                review_unknown |= sid in review_keys
                 continue
+            if sid in review_keys:
+                key = review_keys[sid]
+                reasons = review_counts.get(key)
+                if (type(reasons) is not dict
+                        or any(reason not in _REVIEW_REASON_LABELS or type(n) is not int or n <= 0
+                               for reason, n in reasons.items())
+                        or (reasons and key_uses[key] != 1)):
+                    review_unknown = True
+                elif reasons:
+                    review_stores.append({'sid': sid, 'shop': str(after[sid].get('display_name') or '未命名店铺'),
+                        '_review_count': sum(reasons.values()), '_binding': binding, '_identity_epoch': epoch,
+                        '_review_reasons': tuple(f"{label} {reasons[code]}" for code, label in _REVIEW_REASON_LABELS.items()
+                                                 if code in reasons),
+                        '_stale': self.account_states.get(sid) != 'verified'})
             unidentified = (prior_unidentified.get(sid) == (binding, epoch)
                             or phase in {'PARTIAL_UNIDENTIFIED', 'PARTIAL_UNIDENTIFIED_SCAN'})
             if unidentified:
@@ -8034,7 +8256,8 @@ class NativeReceptionUI(QFrame):
             self._human_intervention_cache = next_cache
             self._human_intervention_overflow = next_overflow
             self._human_intervention_unidentified = next_unidentified
-            self._update_human_intervention(result, unknown, unknown_stores)
+            self._update_human_intervention(result, unknown, unknown_stores,
+                review_stores=review_stores, review_unknown=review_unknown)
 
     def _human_intervention_row_current(self, row):
         """Recheck store ownership and current evidence before navigation."""
@@ -8047,12 +8270,24 @@ class NativeReceptionUI(QFrame):
                 return (not self._disposed and self.registry is registry and self.store_runtime is runtime
                         and self._human_intervention_revision == revision and sid not in self._deleting_sessions
                         and getattr(self, '_identity_epochs', {}).get(sid, 0) == epoch)
-            if (row.get('_stale') is True or runtime is None or not unchanged()
-                    or type(row.get('conversation_id')) is not str or not row['conversation_id']):
+            if row.get('_stale') is True or runtime is None or not unchanged():
+                return False
+            is_review = '_review_count' in row
+            if not is_review and (type(row.get('conversation_id')) is not str or not row['conversation_id']):
                 return False
             before = registry.get(sid)
             if self._shop_card_binding(before) != binding or not unchanged():
                 return False
+            if is_review:
+                if self.account_states.get(sid) != 'verified':
+                    return False
+                key = self._human_review_store_key(before)
+                scheduler = runtime.scheduler
+                count = scheduler.pending_review_counts((key,)).get(key) if key else None
+                return (type(count) is int and count > 0
+                        and self._shop_card_binding(registry.get(sid)) == binding
+                        and runtime.scheduler is scheduler
+                        and self.account_states.get(sid) == 'verified' and unchanged())
             data = runtime.metadata(sid)
             if (type(data) is not dict or data.get('enabled') is not True
                     or data.get('phase') != 'RUNNING' or data.get('ready') is not True):
@@ -8064,7 +8299,8 @@ class NativeReceptionUI(QFrame):
                     or not math.isfinite(pending['watchdog_clock'])
                     or any(item['first_seen'] > pending['watchdog_clock'] for item in rows if item['c'])
                     or not any(type(item) is dict and item.get('c') == row['conversation_id']
-                               and str(item.get('h') or '未读会话') == row['headline'] for item in rows)
+                               and str(item.get('h') or '未读会话') == row['headline']
+                               and (item.get('m') or '') == row.get('message_id', '') for item in rows)
                     or not unchanged()):
                 return False
             after = registry.get(sid)
@@ -8072,7 +8308,8 @@ class NativeReceptionUI(QFrame):
         except Exception:
             return False
 
-    def _update_human_intervention(self, entries, unknown_count=0, unknown_stores=()):
+    def _update_human_intervention(self, entries, unknown_count=0, unknown_stores=(),
+                                   *, review_stores=(), review_unknown=False):
         """Show current alerts separately from last-known, unverified rows."""
         if self._disposed:
             return
@@ -8081,7 +8318,8 @@ class NativeReceptionUI(QFrame):
                 self._human_popup = _HumanInterventionPopup(
                     self, on_jump=self._jump_to_pending_conversation,
                     is_current=self._human_intervention_row_current)
-            self._human_popup.set_rows(entries, unknown_count, unknown_stores)
+            self._human_popup.set_rows(entries, unknown_count, unknown_stores,
+                review_stores=review_stores, review_unknown=review_unknown)
         except Exception:
             pass
 
@@ -10925,6 +11163,21 @@ class _PendingRowFrame(QFrame):
         super().mousePressEvent(event)
 
 
+_REVIEW_REASON_LABELS = {
+    'delivery_unverified': '发送待核验',
+    'target_unverified': '会话待核验',
+    'focus_timeout': '定位超时',
+    'verified_not_sent': '已核实未发送',
+    'duplicate_message': '去重拦截待核对',
+    'processing_incomplete': '处理未完成',
+    'manual_review': '人工确认',
+    'consultation_review': '咨询卡复核',
+    'order_confirmation_review': '订单确认卡复核',
+    'silent_recommendation_review': '平台限制回复',
+    'reason_unverified': '原因待核验',
+}
+
+
 class _HumanAlertModel(QAbstractListModel):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -10955,6 +11208,10 @@ class _HumanAlertModel(QAbstractListModel):
         if role == Qt.ItemDataRole.SizeHintRole:
             return QSize(300, 58)
         if role == Qt.ItemDataRole.DisplayRole:
+            if '_review_count' in row:
+                login = " · 登录待核验" if row.get('_stale') is True else ""
+                detail = ' · '.join(row.get('_review_reasons', ('原因待核验',)))
+                return f"{row['shop']} · 复核 {row['_review_count']} 条{login}\n{detail}"
             if row.get('_status_only') is True:
                 return f"店铺记录：{row.get('shop') or '未命名店铺'}\n{row.get('headline') or '状态待核验'}"
             wait = row.get('wait') or 0
@@ -10964,6 +11221,11 @@ class _HumanAlertModel(QAbstractListModel):
                 tip = '上次发现（' + str(row.get('_reason') or '当前状态待核验') + '）：' + tip
             return f"{row.get('shop') or ''}   {when}\n{tip}"
         if role == Qt.ItemDataRole.ToolTipRole:
+            if '_review_count' in row:
+                detail = '、'.join(row.get('_review_reasons', ('原因待核验',)))
+                next_action = ('店铺登录待核验，请先核对店铺身份。' if row.get('_stale') is True
+                               else '点击进入店铺，核对平台会话和发送记录。')
+                return _literal_tooltip(f"{row['shop']} · 历史复核 {row['_review_count']} 条。{detail}。{next_action}")
             if row.get('_status_only') is True:
                 return '店铺记录的扫描状态待核验，请在店铺接待页检查；此项不代表具体客户。'
             return ('上次观察结果，当前状态待核验；请核对店铺接待页。' if row.get('_stale') is True else
@@ -11026,6 +11288,8 @@ class _HumanInterventionPopup(QFrame):
         self._on_jump = on_jump
         self._is_current = is_current
         self._rows = []
+        self._review_stores = []
+        self._review_unknown = False
         self._unknown_stores = []
         self._unknown_count = 0
         self._generation = 0
@@ -11043,7 +11307,16 @@ class _HumanInterventionPopup(QFrame):
         h.setContentsMargins(12, 8, 8, 8)
         self._badge = QLabel("待核验线索 0")
         self._badge.setStyleSheet("color:#D4380D;font-weight:600;font-size:13px;background:none;border:none;")
-        h.addWidget(self._badge)
+        titles = QVBoxLayout()
+        titles.setSpacing(3)
+        titles.addWidget(self._badge)
+        self._review_badge = QLabel()
+        self._review_badge.setStyleSheet("color:#2455A4;font-weight:600;font-size:13px;background:none;border:none;")
+        self._review_badge.setToolTip("已绑定店铺的历史人工复核，请核对相关会话和发送状态。")
+        self._review_badge.setAccessibleDescription(self._review_badge.toolTip())
+        self._review_badge.hide()
+        titles.addWidget(self._review_badge)
+        h.addLayout(titles)
         h.addStretch(1)
         self._toggle = QPushButton("收起")
         self._toggle.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -11143,26 +11416,37 @@ class _HumanInterventionPopup(QFrame):
     def _anchor_geometry_changed(self, _geometry):
         self.reposition()
 
-    def set_rows(self, rows, unknown_count=0, unknown_stores=()):
+    def set_rows(self, rows, unknown_count=0, unknown_stores=(), *, review_stores=(), review_unknown=False):
         rows = [dict(row) for row in (rows or [])]
         unknown_stores = [dict(row) for row in (unknown_stores or [])]
+        review_stores = [dict(row) for row in review_stores]
         unknown_count = max(0, unknown_count) if type(unknown_count) is int else 1
-        if rows == self._rows and unknown_count == self._unknown_count and unknown_stores == self._unknown_stores:
+        review_count = sum(row['_review_count'] for row in review_stores)
+        if review_count:
+            review_text = f"人工复核 {review_count}" + (" · 部分待核验" if review_unknown else "")
+        else:
+            review_text = "人工复核待核验" if review_unknown else ""
+        if (rows == self._rows and unknown_count == self._unknown_count and unknown_stores == self._unknown_stores
+                and review_stores == self._review_stores and review_unknown == self._review_unknown
+                and self._review_badge.text() == review_text):
             return
         # This key is only for retaining the viewport, never for customer
         # navigation or asserting that a truncated conversation ID is unique.
         def anchor_key(row):
             if (type(row.get('sid')) is not str or not row['sid']
-                    or type(row.get('conversation_id')) is not str or not row['conversation_id']
                     or type(row.get('_binding')) is not tuple
                     or type(row.get('_identity_epoch')) is not int):
                 return None
+            if '_review_count' in row:
+                return (row['sid'], row['_binding'], row['_identity_epoch'])
+            if type(row.get('conversation_id')) is not str or not row['conversation_id']:
+                return None
             return (row['sid'], row['conversation_id'], row.get('headline'),
                     row['_binding'], row['_identity_epoch'])
-        old_rows = self._rows + self._unknown_stores
+        old_rows = self._rows + self._review_stores + self._unknown_stores
         top = self._scroll.indexAt(QPoint(4, 4))
         anchor = anchor_key(old_rows[top.row()]) if top.isValid() and top.row() < len(old_rows) else None
-        new_rows = rows + unknown_stores
+        new_rows = rows + review_stores + unknown_stores
         anchor_row = None
         if anchor is not None:
             old_matches = [i for i, row in enumerate(old_rows) if anchor_key(row) == anchor]
@@ -11176,10 +11460,13 @@ class _HumanInterventionPopup(QFrame):
             return [{key: value for key, value in row.items() if key != 'wait'} for row in items]
         structural_change = (without_wait(self._rows) != without_wait(rows)
                 or without_wait(self._unknown_stores) != without_wait(unknown_stores)
+                 or self._review_stores != review_stores or self._review_unknown != review_unknown
                 or self._unknown_count != unknown_count)
         if structural_change:
             self._generation += 1
         self._rows = rows
+        self._review_stores = review_stores
+        self._review_unknown = review_unknown
         self._unknown_stores = unknown_stores
         self._unknown_count = unknown_count
         current_count = sum(row.get('_stale') is not True for row in rows)
@@ -11192,13 +11479,18 @@ class _HumanInterventionPopup(QFrame):
         self._badge.setAccessibleName(self._badge.text())
         self._badge.setToolTip("巡查线索可能包含无需回复的平台通知，也可能包含需要人工回复的会话，不等于待回复客户数量。仅显示本批扫描及有限历史；请到平台核对。会话前缀不能确认买家身份。")
         self._badge.setAccessibleDescription(self._badge.toolTip())
+        self._badge.setVisible(bool(rows or unknown_count))
+        self._review_badge.setText(review_text)
+        self._review_badge.setAccessibleName(review_text)
+        self._review_badge.setVisible(bool(review_text))
         self._toggle.setText("收起" if self._expanded else "展开")
         if structural_change:
-            self._model.replace(self._rows + self._unknown_stores, self._generation)
+            self._model.replace(new_rows, self._generation)
         else:
-            self._model.update_waits(self._rows + self._unknown_stores)
-        self._scroll.setVisible(self._expanded and bool(self._rows or self._unknown_stores))
-        if not self._rows and not unknown_count:
+            self._model.update_waits(new_rows)
+        self._scope_note.setVisible(self._expanded and bool(rows or unknown_count))
+        self._scroll.setVisible(self._expanded and bool(new_rows))
+        if not (rows or unknown_count or review_text):
             self.hide()
             return
         self.reposition()
@@ -11210,20 +11502,22 @@ class _HumanInterventionPopup(QFrame):
 
     def _activate_item(self, item):
         data = item.data(Qt.ItemDataRole.UserRole)
+        actionable_rows = self._rows + self._review_stores
         if (type(data) is not tuple or len(data) != 2 or data[0] != self._generation
-                or type(data[1]) is not int or not 0 <= data[1] < len(self._rows)):
+                or type(data[1]) is not int or not 0 <= data[1] < len(actionable_rows)):
             return
-        row = self._rows[data[1]]
+        row = actionable_rows[data[1]]
         generation = self._generation
-        stale = row.get('_stale') is True
+        stale = row.get('_stale') is True or ('_review_count' in row and not callable(self._is_current))
         def guard():
             return (not stale and self._generation == generation
                     and (self._is_current is None or self._is_current(row) is True)
                     and self._generation == generation)
         if not guard():
             if self._generation == generation:
-                self._badge.setText("提醒已变化，请核对店铺接待页")
-                self._badge.setAccessibleName(self._badge.text())
+                badge = self._review_badge if '_review_count' in row else self._badge
+                badge.setText("提醒已变化，请核对店铺接待页")
+                badge.setAccessibleName(badge.text())
             return
         if callable(self._on_jump):
             if self._is_current is None:
@@ -11238,8 +11532,8 @@ class _HumanInterventionPopup(QFrame):
     def _toggle_rows(self):
         self._expanded = not self._expanded
         self._toggle.setText("收起" if self._expanded else "展开")
-        self._scope_note.setVisible(self._expanded)
-        self._scroll.setVisible(self._expanded and bool(self._rows or self._unknown_stores))
+        self._scope_note.setVisible(self._expanded and bool(self._rows or self._unknown_count))
+        self._scroll.setVisible(self._expanded and bool(self._rows or self._review_stores or self._unknown_stores))
         self.reposition()
 
     def eventFilter(self, watched, event):
@@ -11282,7 +11576,12 @@ class _HumanInterventionPopup(QFrame):
         available_geo = screen.availableGeometry() if screen is not None else geo
         available = available_geo.height()
         self._scroll.setMaximumHeight(max(80, min(480, available - 120, geo.height() - 100)))
-        self._scroll.setMinimumHeight(min(self._scroll.maximumHeight(), max(58, 58 * (len(self._rows) + len(self._unknown_stores)))))
+        self._scroll.setMinimumHeight(min(self._scroll.maximumHeight(), max(58, 58 * self._model.rowCount())))
+        metrics = self._scroll.fontMetrics()
+        reason_width = max((metrics.horizontalAdvance(' · '.join(row.get('_review_reasons', ())))
+                            for row in self._review_stores), default=0)
+        self._scroll.setMinimumWidth(min(360, max(0, available_geo.width() - 16), reason_width + 28)
+                                     if reason_width else 0)
         self.setMaximumWidth(max(1, available_geo.width()))
         self.adjustSize()
         margin = 16

@@ -67,6 +67,18 @@ class BatchStateRegression(unittest.TestCase):
   raw['diagnostics']=['PENDING_LATEST_UNVERIFIED'];raw['skipped']['latest_unverified']=1
   state=self.scan(raw);self.assertEqual(state['phase'],'PARTIAL')
   text=self.render(state);self.assertIn('部分待回复状态未核实',text);self.assertIn('上次扫描 1 条候选提交受阻（不含去重）',text)
+
+ def test_history_loading_is_visible_without_creating_a_reply_candidate(self):
+  raw=fixture.result();raw['scanned_count']=raw['total_count']=1
+  raw['diagnostics']=['PENDING_HISTORY_REQUESTED','PENDING_HISTORY_LOADING']
+  raw['skipped']['history_unverified']=1
+  state=self.scan(raw)
+  self.assertEqual((state['phase'],state['candidate_count'],state['last_submission_count']),('PARTIAL',0,0))
+  pending=reporter._fixed_state({'pending_replies':state})['pending_replies']
+  self.assertEqual(pending['diagnostics'],raw['diagnostics'])
+  detail=native._pending_scan_detail({'enabled':True,'ready':True,'pending_replies':pending})
+  self.assertIn('已请求平台补读',detail)
+  self.assertIn('正在加载会话历史',detail)
  def test_nonfinal_state_clears_last_count(self):
   self.block()
   for phase in ('READ_TIMEOUT','OFF','WAIT','READING','UNVERIFIED'):
@@ -97,13 +109,18 @@ class BatchStateRegression(unittest.TestCase):
   self.assertIn('状态可能已变化',text)
   self.assertNotIn('本轮 1 条',text)
  def test_reporter_copies_only_valid_current_batch_integer(self):
-  report=lambda x:reporter._fixed_state({'pending_replies':{'phase':'READY','last_blocked_count':x}})['pending_replies']
+  report=lambda x:reporter._fixed_state({'pending_replies':{'phase':'READY','candidate_count':3,
+                                                           'last_blocked_count':x}})['pending_replies']
   self.assertEqual(report(1)['last_blocked_count'],1)
-  for value in (None,True,-1,'1',33):
+  for value in (None,True,-1,'1',4,33):
    with self.subTest(value=value): self.assertNotIn('last_blocked_count',report(value))
+  missing_candidates=reporter._fixed_state({'pending_replies':{'phase':'READY',
+                                      'last_blocked_count':1}})['pending_replies']
+  self.assertNotIn('last_blocked_count',missing_candidates)
   for phase in ('OFF','WAIT','READING','READ_TIMEOUT','UNVERIFIED','SOURCE_MANAGED',None,[],{}):
    with self.subTest(phase=phase):
-    item=reporter._fixed_state({'pending_replies':{'phase':phase,'last_blocked_count':1}})['pending_replies']
+    item=reporter._fixed_state({'pending_replies':{'phase':phase,'candidate_count':3,
+                                                 'last_blocked_count':1}})['pending_replies']
     self.assertNotIn('last_blocked_count',item)
 
 if __name__=='__main__':unittest.main(verbosity=2)

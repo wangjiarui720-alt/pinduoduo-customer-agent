@@ -4,7 +4,7 @@ import copy
 from pathlib import Path
 from types import MethodType, SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from core.reception_store_dispatch import StoreDispatchOutcome, StoreMessageRef, StorePendingCandidate
 from tests.test_reception_pending import FakeRuntime, result, scope
@@ -146,18 +146,18 @@ class PendingLifecycleReviewTests(unittest.TestCase):
         self.runtime.now = 26.0
         self.scanner.tick()
         fresh_callback = self.runtime.callbacks[-1]
-        self.build_mock.assert_called_with(self.runtime.context[0], cursor=0)
-        self.assertEqual(self.scanner._cursors[self.sid], 0)
+        self.build_mock.assert_called_with(self.runtime.context[0], cursor=32, history_offset=ANY)
+        self.assertEqual(self.scanner._cursors[self.sid], 32)
         old = result("fixture-old-run")
         old.update(next_cursor=99, scanned_count=32, total_count=128)
         old_callback(old)
-        self.assertEqual(self.scanner._cursors[self.sid], 0)
+        self.assertEqual(self.scanner._cursors[self.sid], 32)
         self.assertEqual(self.runtime.accepted, [])
         self.assertEqual(self.scanner.metadata(self.sid)["phase"], "READING")
         fresh = result("fixture-fresh-run")
-        fresh.update(next_cursor=32, scanned_count=32, total_count=128)
+        fresh.update(next_cursor=64, scanned_count=32, total_count=128)
         fresh_callback(fresh)
-        self.assertEqual(self.scanner._cursors[self.sid], 32)
+        self.assertEqual(self.scanner._cursors[self.sid], 64)
         self.assertEqual([candidate.message.message_id for candidate in self.runtime.accepted], ["fixture-fresh-run"])
 
 

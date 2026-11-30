@@ -611,6 +611,24 @@ class ReceptionStoreDispatchTests(unittest.TestCase):
         self.assertEqual(records.observe(self.event()).reason, "RECORD_LIMIT")
         self.assertEqual(records.metadata(self.scope)["status"], "PAUSED")
 
+    def test_pending_queue_backpressure_preserves_existing_targets_and_a_live_slot(self):
+        flow = self.make_flow(max_queue=3)
+        self.ready(flow)
+        self.assertEqual(flow.observe(self.event("live-first")).status, "QUEUED")
+        pending = StorePendingCandidate(self.scope, 1, self.message("pending-b", "B"), self.now,
+            source="verified_official_pending_snapshot", account_verified=True, message_identity_verified=True,
+            association_verified=True, direction_verified=True, generation_verified=True,
+            latest_incoming_verified=True, pending_reply_verified=True, observation_complete=True)
+        more = replace(pending, message=self.message("pending-c", "C"))
+        self.assertEqual(flow.observe_pending(pending).status, "QUEUED")
+        self.assertEqual(flow.observe_pending(pending).status, "DUPLICATE")
+        result = flow.observe_pending(more)
+        self.assertEqual((result.status, result.reason, result.queued), ("SKIPPED", "PENDING_QUEUE_BUSY", 2))
+        self.assertEqual(flow.metadata(self.scope)["status"], "READY")
+        self.assertEqual(flow.observe(self.event("new-live", "D")).status, "QUEUED")
+        first = flow.next_target(self.scope, 1)
+        self.assertEqual(first.event.message.message_id, "live-first")
+
     def test_official_message_id_dedupe_conflicts_and_cohort_commit_are_atomic(self):
         self.ready()
         self.assertEqual(self.flow.observe(self.event()).status, "QUEUED")

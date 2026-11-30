@@ -18,6 +18,7 @@ from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineUrlRequestInterceptor
 from tests.test_reception_receipts import ReceiptStoreTests
 from ui.reception_receipt_recovery import PddReceiptRecovery
+from ui.reception_native_input import run_owned_page_script
 
 
 class DenyNetwork(QWebEngineUrlRequestInterceptor):
@@ -77,18 +78,27 @@ try:
         'identity_sources': {key: {'kind': 'window_descriptor', 'global_key': 'synthetic', 'path': [key],
             'evidence': 'synthetic owned account'} for key in ('shop_id', 'operator_id')},
         'account_state': {'login_expired': False, 'network_error': False}}
-    def history_script(ticket):
-        return '(' + json.dumps(fixture.envelope(ticket, record.context)) + ');'
-    with patch('ui.reception_receipt_recovery.build_account_identity_script', return_value=json.dumps(account)), \
-            patch('ui.reception_receipt_recovery.build_pdd_receipt_reconcile_script', side_effect=history_script):
+    changed_account = '--changed-account-after-history' in sys.argv
+    account_script = ('(()=>{const account=' + json.dumps(account)
+        + ';if(window.__receiptFixtureAccountChanged)account.identity.operator_id="other-operator";'
+          'return account;})()')
+
+    def history_script(ticket, *, extended_timeout=False):
+        assert extended_timeout is False
+        prefix = 'window.__receiptFixtureAccountChanged=true,' if changed_account else ''
+        return '(' + prefix + json.dumps(fixture.envelope(ticket, record.context)) + ');'
+    with patch('ui.reception_receipt_recovery.build_account_identity_script', return_value=account_script), \
+            patch('ui.reception_receipt_recovery.build_pdd_receipt_reconcile_script', side_effect=history_script), \
+            patch('ui.reception_receipt_recovery.run_owned_page_script', wraps=run_owned_page_script) as reads:
         recovery.tick()
         spin(lambda: bool(results) or recovery.phase == 'WAIT')
     report = {'qt_object_request_id_type': type(values[0]['request_id']).__name__,
         'production_recovery_phase': recovery.phase, 'reason': recovery.reason,
-        'ledger': fixture.status(record.context), 'network_allowed': False, 'send_count': 0}
+        'ledger': fixture.status(record.context), 'network_allowed': False, 'send_count': 0,
+        'browser_reads': reads.call_count}
     print(json.dumps(report))
-    assert len(results) == 1, report
-    assert fixture.status(record.context) == 'ANSWER_PRESENT'
+    assert len(results) == (0 if changed_account else 1), report
+    assert fixture.status(record.context) == ('SENT_UNVERIFIED' if changed_account else 'ANSWER_PRESENT'), report
     assert session['auto_reply_enabled'] is False
     recovery.dispose()
 finally:

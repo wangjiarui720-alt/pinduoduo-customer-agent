@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -17,7 +18,8 @@ from PyQt6.QtWidgets import QApplication, QWidget
 
 from core.embedded_sessions import EmbeddedSessionRegistry
 from core.reception_store_dispatch import (StoreDispatchScheduler, event_delivery_contract,
-    PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE)
+    PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE, PDD_CONSULTATION_REVIEW_KIND,
+    PDD_ORDER_CONFIRMATION_REVIEW_KIND, PDD_SILENT_RECOMMENDATION_REVIEW_KIND)
 from ui.reception_store_runtime import SOURCE_CAPABILITY_V3, SOURCE_CAPABILITY_PDD
 from ui.reception_store_source import OwnedNativeStoreSource, build_source_script
 
@@ -185,6 +187,29 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.source.bind_controller(self.controller)
 
+    def test_open_idle_pages_do_not_hide_a_later_store_from_preflight_or_poll(self):
+        earlier = [self.registry.create("douyin", f"Idle shop {i}")["session_id"] for i in range(16)]
+        self.host.browsers = {**dict.fromkeys(earlier, SimpleNamespace()), self.sid: self.browser}
+        self.source.start_preflight()
+        for _ in range(2):
+            self.source.tick()
+        self.assertEqual([call[0] for call in self.page.calls], ["preflight"])
+        self.respond("preflight")
+        self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_V3)
+        self.assertEqual(set(self.source._contexts), {self.sid})
+
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.now += 0.5
+        for _ in range(2):
+            self.source.tick()
+        self.assertEqual([call[0] for call in self.page.calls], ["preflight", "start", "poll"])
+        self.respond("poll", events=[self.event_row()], last_sequence=11)
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0][-1].message.message_id, "new-a")
+        self.assertEqual(set(self.source._contexts), {self.sid})
+
     def test_preflight_wait_revokes_old_readiness_and_requires_new_proof(self):
         from ui.reception_status_reporter import _fixed_state
 
@@ -205,6 +230,25 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         self.respond("preflight")
         self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_V3)
         self.assertEqual(self.baselines + self.events + self.statuses, [])
+
+    def test_idle_preflight_refresh_withholds_admission_but_active_poll_does_not(self):
+        self.preflight()
+        self.controller._epochs[self.sid] = 1
+        self.now += 5
+        self.source.tick()
+        self.assertEqual(self.page.calls[-1][0], "preflight")
+        self.assertIsNone(self.source.capability(self.sid))
+        self.assertEqual([call[0] for call in self.page.calls], ["preflight", "preflight"])
+
+        self.respond("preflight")
+        self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_V3)
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.source.tick()
+        self.assertEqual(self.page.calls[-1][0], "poll")
+        self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_V3)
+        self.respond("poll")
+        self.assertEqual(len(self.baselines), 1)
 
     def test_release_waits_for_unsubscribe_and_does_not_recreate_profile(self):
         self.start()
@@ -362,6 +406,59 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
                       self.source._trace.call_args_list)
         self.assertIn(unittest.mock.call(self.sid, 'RUN_RETIRED', ' cause=RECEIVE_RESULT_UNVERIFIED'),
                       self.source._trace.call_args_list)
+        self.assertEqual(self.source.metadata(self.sid)["last_source_failure"], {
+            "action": "poll", "check": "native_source_callback_timeout", "diagnostics": [],
+        })
+
+    def test_poll_expired_before_submission_reports_local_timeout(self):
+        from ui import reception_store_source as source_module
+
+        self.start()
+        original = source_module.build_source_script
+
+        def build_late(*args, **kwargs):
+            if args[0] == "poll":
+                self.now += self.source.timeout + 1
+            return original(*args, **kwargs)
+
+        with patch.object(source_module, "build_source_script", side_effect=build_late):
+            self.source.tick()
+        self.assertEqual([call[0] for call in self.page.calls], ["preflight", "start", "stop"])
+        metadata = self.source.metadata(self.sid)
+        self.assertTrue(metadata["receive_result_unverified"])
+        self.assertEqual(metadata["last_source_failure"], {
+            "action": "poll", "check": "native_source_request_not_submitted", "diagnostics": [],
+        })
+
+    def test_cache_busy_before_install_does_not_block_a_fresh_preflight(self):
+        self.preflight()
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start", status="BLOCKED", source_verified=False, active=False,
+                     subscription_installed=False, handle_verified=False,
+                     start_acknowledged=False, loaded_id_exclusion_verified=False,
+                     loaded_id_count=0, last_sequence=0, registration_cut=None,
+                     start_inspection="owned-start-cache-not-installed-v1",
+                     diagnostics=["INGRESS_CACHE_NOT_READY"])
+        state = self.source.metadata(self.sid)
+        self.assertFalse(state.get("receive_result_unverified", False))
+        self.assertIs(state["cleanup_requires_binary"], False)
+        self.assertEqual([call[0] for call in self.page.calls], ["preflight", "start"])
+        self.assertFalse(self.baselines)
+        self.source.tick()
+        self.respond("preflight")
+        new_token = object()
+        self.assertTrue(self.source.start(self.sid, new_token))
+        self.respond("start")
+        self.assertEqual([row[1] for row in self.baselines], [new_token])
+
+    def test_cache_busy_claim_with_a_subscription_does_not_lift_receive_protection(self):
+        self.preflight()
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start", status="BLOCKED", start_inspection="owned-start-cache-not-installed-v1",
+                     diagnostics=["INGRESS_CACHE_NOT_READY"])
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        self.assertEqual(self.page.calls[-1][0], "stop")
+        self.assertFalse(self.baselines)
 
     def test_scope_change_after_start_ack_marks_receive_uncertain(self):
         # The guard above is narrow on purpose: once the subscription was
@@ -447,10 +544,15 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
     def test_receive_unverified_cause_reported_in_metadata(self):
         # 失败原因透出：metadata 必须携带打标原因码与打标时长——fleet_status
         # 才能看到「为什么卡在接收待核验」，不再只能靠 trace 日志逆向。
-        from ui import reception_store_source as source_module
         self.start()
         ctx = self.source._contexts[self.sid]
-        self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
+        with patch("utils.logger_loguru.get_logger") as get_logger:
+            self.source._retire(self.sid, ctx, "SCOPE_CHANGED")
+            self.source._mark_receive_unverified(self.sid, ctx)
+        incidents = [call.args for call in get_logger.return_value.warning.call_args_list
+            if call.args and call.args[0].startswith("native_reception_receive_unverified ")]
+        self.assertEqual(incidents, [("native_reception_receive_unverified pid={} platform={} cause={}",
+                                     os.getpid(), "douyin", "RECEIVE_MARK_RETIRE")])
         meta = self.source.metadata(self.sid)
         self.assertTrue(meta["receive_result_unverified"])
         self.assertEqual(meta.get("receive_unverified_cause"), "RECEIVE_MARK_RETIRE")
@@ -621,6 +723,100 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
         for private in (self.sid, "official-shop", "official-operator", "1234567.5", self.page.calls[0][1]["ownerToken"], "https://"):
             self.assertNotIn(private, metadata)
         self.assertEqual(len(self.baselines), 1)
+
+    def test_identity_proof_requires_fresh_successful_poll_of_current_run(self):
+        self.start()
+        self.assertFalse(self.source.has_fresh_account_poll(self.sid, self.now))
+        self.source.tick()
+        poll_started = self.now
+        self.now += 2
+        self.respond("poll")
+        self.assertTrue(self.source.has_fresh_account_poll(self.sid, poll_started - 1))
+        self.assertFalse(self.source.has_fresh_account_poll(self.sid, poll_started + 1))
+        self.host._identity_epochs[self.sid] += 1
+        self.assertFalse(self.source.has_fresh_account_poll(self.sid, poll_started - 1))
+
+    def test_expired_or_rejected_poll_cannot_vouch_for_account(self):
+        self.start()
+        self.source.tick()
+        started = self.now
+        self.respond("poll")
+        self.now += 4
+        self.assertFalse(self.source.has_fresh_account_poll(self.sid, started - 1))
+        self.source.tick()
+        self.respond("poll", account_verified=False)
+        self.assertFalse(self.source.has_fresh_account_poll(self.sid, self.now - 1))
+
+    def test_pending_native_start_is_not_verified_until_the_exact_callback(self):
+        self.preflight()
+        self.controller._epochs[self.sid] = 1
+        sent = self.now
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.now += 5
+        self.assertEqual(self.source.startup_account_observation(self.sid, sent - 1),
+                         ('PENDING', self.token, self.source.timeout - 5))
+        # A probe issued after this request can wait for it, but cannot
+        # treat its earlier identity read as new verification.
+        self.assertEqual(self.source.startup_account_observation(self.sid, sent + 1),
+                         ('PENDING', self.token, self.source.timeout - 5))
+        self.assertIsNone(self.source.startup_account_observation(self.sid, self.now + 1))
+        self.assertIsNone(self.source.startup_account_observation(self.sid, sent, object()))
+        self.assertFalse(self.source.has_fresh_account_poll(self.sid, sent))
+        request = self.source._pending[self.sid]
+        request.submitted = False
+        self.assertIsNone(self.source.startup_account_observation(self.sid, sent))
+        request.submitted = True
+
+        self.respond("start")
+        self.assertEqual(self.source.startup_account_observation(self.sid, sent, self.token),
+                         ('VERIFIED', self.token, 0.))
+        self.assertIsNone(self.source.startup_account_observation(self.sid, sent + 1, self.token))
+        self.assertFalse(self.source.has_fresh_account_poll(self.sid, sent))
+        self.host._identity_epochs[self.sid] += 1
+        self.assertIsNone(self.source.startup_account_observation(self.sid, sent, self.token))
+
+    def test_timed_out_native_start_never_confirms_a_late_registration(self):
+        self.preflight()
+        self.controller._epochs[self.sid] = 1
+        sent = self.now
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.now += self.source.timeout
+        self.assertIsNone(self.source.startup_account_observation(self.sid, sent))
+        self.respond("start")
+        self.assertIsNone(self.source.startup_account_observation(self.sid, sent))
+        self.assertEqual(self.baselines, [])
+
+    def test_identity_timeout_clean_stop_keeps_normal_preflight_available(self):
+        self.start()
+        self.source.tick()
+        self.respond("poll", last_sequence=11, events=[self.event_row()])
+        scope, _generation = self.source.current_scope(self.sid)
+        self.assertTrue(self.source.expect_identity_timeout_stop(self.sid, scope))
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.host.account_states[self.sid] = "unverified"
+        self.respond("stop", last_sequence=11)
+        state = self.source.metadata(self.sid)
+        self.assertTrue(state["cleanup_confirmed"])
+        self.assertFalse(state.get("receive_result_unverified", False))
+        self.assertIsNone(self.source.capability(self.sid))
+        self.host.account_states[self.sid] = "verified"
+        self.source.tick()
+        self.assertEqual(self.page.calls[-1][0], "preflight")
+        self.respond("preflight")
+        self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_V3)
+
+    def test_identity_timeout_stop_with_a_gap_keeps_receive_guard(self):
+        self.start()
+        self.source.tick()
+        self.respond("poll", last_sequence=12, events=[self.event_row(sequence=12)])
+        scope, _generation = self.source.current_scope(self.sid)
+        self.assertTrue(self.source.expect_identity_timeout_stop(self.sid, scope))
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.host.account_states[self.sid] = "unverified"
+        with patch.object(self.source, "_log_identity_timeout_stop") as log:
+            self.respond("stop", last_sequence=12)
+        log.assert_called_once_with("douyin", "handoff_sequence_unverified", False)
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
 
     def test_expired_or_unknown_sequence_conflict_never_restarts_or_emits_second_partial_batch(self):
         self.start()
@@ -848,6 +1044,7 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
             for key in ("panel_candidates", "panel_known", "panel_verified", "panel_busy"):
                 raw.setdefault(key, 0)
             raw.setdefault("panel_diag", "")
+            raw.setdefault("panel_coverage", None)
         return raw
 
     def respond(self, action, **changes):
@@ -895,6 +1092,45 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         self.respond("preflight")
         self.assertEqual(self.source.capability(self.sid), SOURCE_CAPABILITY_PDD)
         self.assertEqual(self.baselines + self.events + self.statuses, [])
+
+    def test_proven_uninstalled_start_rechecks_page_and_recovers_without_receive_hold(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start", status="BLOCKED", start_inspection="owned-pdd-list-not-installed-v1",
+                     source_verified=False, subscription_installed=False, handle_verified=False,
+                     start_acknowledged=False, loaded_id_exclusion_verified=False, active=False,
+                     loaded_id_count=0, registration_cut=None, last_sequence=0,
+                     diagnostics=["INGRESS_SOURCE_UNVERIFIED"], cleanup_reason="not_started")
+        state = self.source.metadata(self.sid)
+        self.assertFalse(state.get("receive_result_unverified", False))
+        self.assertEqual(state["last_source_failure"]["check"], "native_source_list_wait_before_install")
+        self.assertEqual([call[0] for call in self.page.calls], ["preflight", "start"])
+        self.assertEqual(self.baselines, [])
+        self.assertIsNone(self.source.capability(self.sid))
+
+        self.source.tick()
+        self.respond("preflight")
+        next_token = object()
+        self.assertTrue(self.source.start(self.sid, next_token))
+        self.respond("start", start_inspection=None)
+        self.assertEqual(self.source.metadata(self.sid)["phase"], "ACTIVE")
+        self.assertEqual(len(self.baselines), 1)
+        self.assertIs(self.baselines[0][1], next_token)
+
+    def test_uninstalled_inspection_with_subscription_claim_keeps_receive_hold(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start", status="BLOCKED", start_inspection="owned-pdd-list-not-installed-v1",
+                     diagnostics=["INGRESS_SOURCE_UNVERIFIED"], cleanup_reason="not_started")
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        self.assertEqual(self.baselines, [])
+        self.assertIn("stop", [call[0] for call in self.page.calls])
 
     def test_scope_changed_unconfirmed_stop_stays_blocked_after_cooldown(self):
         # A later preflight cannot prove that a failed stop retained every
@@ -944,6 +1180,7 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         self.assertEqual(self.baselines[0][2].delivery_contract, PDD_NATIVE_DELIVERY_CONTRACT)
         self.source.tick()
         self.respond("poll", last_sequence=12, events=[self.event_row("b2", 12, "B")])
+        self.assertTrue(self.source.has_fresh_account_poll(self.sid, self.now))
         self.assertEqual(len(self.events), 1)
         sid, token, event = self.events[0]
         self.assertEqual(event.source, PDD_NATIVE_EVENT_SOURCE)
@@ -953,6 +1190,130 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         self.assertTrue(event.loaded_id_exclusion_verified)
         self.assertEqual(event_delivery_contract(event), PDD_NATIVE_DELIVERY_CONTRACT)
         self.assertEqual(scheduler.metadata(scope)["queued"], 1)
+
+    def test_pdd_identity_timeout_requires_pre_cleanup_queue_inspection(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.source.tick()
+        self.respond("poll", last_sequence=11, events=[self.event_row()])
+        scope, _generation = self.source.current_scope(self.sid)
+        self.assertTrue(self.source.expect_identity_timeout_stop(self.sid, scope))
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.host.account_states[self.sid] = "unverified"
+        self.respond("stop", last_sequence=11, stop_inspection="owned-pdd-idle-stop-v1")
+        self.assertFalse(self.source.metadata(self.sid).get("receive_result_unverified", False))
+
+    def test_pdd_idle_stop_cannot_clear_an_export_that_never_arrived(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.source.tick()
+        scope, _generation = self.source.current_scope(self.sid)
+        self.assertTrue(self.source.expect_identity_timeout_stop(self.sid, scope))
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.host.account_states[self.sid] = "unverified"
+        with patch.object(self.source, "_log_identity_timeout_stop") as log:
+            self.respond("stop", last_sequence=11, stop_inspection="owned-pdd-idle-stop-v1")
+        log.assert_called_once_with("pinduoduo", "handoff_sequence_unverified", False)
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+
+    def test_pdd_identity_timeout_can_rescan_after_cancelling_panel_query(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.source.tick()
+        scope, _ = self.source.current_scope(self.sid)
+        self.assertTrue(self.source.expect_identity_timeout_stop(self.sid, scope))
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.assertIs(self.page.calls[-1][1]["cancelPanelReadOnIdentityStop"], True)
+        self.host.account_states[self.sid] = "unverified"
+        with patch.object(self.source, "_log_identity_timeout_stop") as log:
+            self.respond("stop", stop_inspection="owned-pdd-panel-read-cancelled-stop-v1")
+        log.assert_called_once_with("pinduoduo", None, True)
+        self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
+        self.assertFalse(self.source.metadata(self.sid).get("receive_result_unverified", False))
+        self.assertEqual(self.events, [])
+
+        self.host.account_states[self.sid] = "verified"
+        self.source.tick()
+        self.respond("preflight")
+        self.assertTrue(self.source.start(self.sid, object()))
+
+    def test_pdd_panel_cancellation_cannot_prove_an_unexported_sequence(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.source.tick()
+        scope, _ = self.source.current_scope(self.sid)
+        self.assertTrue(self.source.expect_identity_timeout_stop(self.sid, scope))
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.host.account_states[self.sid] = "unverified"
+        self.respond("stop", last_sequence=11, stop_inspection="owned-pdd-panel-read-cancelled-stop-v1")
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+
+    def test_pdd_contiguous_handoffs_outlive_source_tracking_budget(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        total = 4112
+        for first in range(11, 11 + total, 16):
+            batch = [self.event_row(f"message-{seq}", seq) for seq in range(first, first + 16)]
+            self.now += 1
+            self.source.tick()
+            self.respond("poll", last_sequence=first + 15, events=batch)
+
+        state = self.source.metadata(self.sid)
+        self.assertEqual(len(self.events), total)
+        self.assertEqual(state["delivered_events"], total)
+        self.assertEqual(state["phase"], "ACTIVE")
+        self.assertLessEqual(len(self.source._contexts[self.sid].run.delivered), 4096)
+        # A replay from outside the retained sequence window must never emit.
+        self.now += 1
+        self.source.tick()
+        self.respond("poll", last_sequence=total + 10, events=[self.event_row("message-11", 11)])
+        self.assertEqual(len(self.events), total)
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+
+    def test_pdd_legacy_zero_pending_stop_cannot_waive_receive_guard(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        scope, _generation = self.source.current_scope(self.sid)
+        self.assertTrue(self.source.expect_identity_timeout_stop(self.sid, scope))
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.host.account_states[self.sid] = "unverified"
+        self.respond("stop", pending_count=0)
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+
+    def test_pdd_identity_timeout_reports_busy_inspection_but_does_not_lift_guard(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        scope, _generation = self.source.current_scope(self.sid)
+        self.assertTrue(self.source.expect_identity_timeout_stop(self.sid, scope))
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.host.account_states[self.sid] = "unverified"
+        with patch.object(self.source, "_log_identity_timeout_stop") as log:
+            self.respond("stop", stop_inspection="pdd-stop-panel-pending-v1")
+        log.assert_called_once_with("pinduoduo", "renderer_panel_pending", False)
+        self.assertTrue(self.source.metadata(self.sid)["cleanup_confirmed"])
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
 
     def test_pdd_poll_accepts_reader_backlog_without_relaxing_event_validation(self):
         self.source.start_preflight()
@@ -976,6 +1337,22 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         self.assertEqual(state["last_source_failure"], {"action": "poll",
             "check": "native_source_result_unverified", "diagnostics": []})
 
+    def test_pdd_complete_panel_coverage_is_private_and_owned_by_current_run(self):
+        self.source.start_preflight()
+        self.source.tick()
+        self.respond("preflight")
+        self.controller._epochs[self.sid] = 1
+        scope, _ = self.source.current_scope(self.sid)
+        self.assertTrue(self.source.start(self.sid, self.token))
+        self.respond("start")
+        self.source.tick()
+        cutoff = int((time.time() - 30) * 1000)
+        self.respond("poll", panel_diag="PANEL_SAMPLE_CURRENT", panel_coverage=json.dumps([cutoff, ["123"]]))
+        self.assertEqual(self.source.pending_panel_coverage(self.sid), (scope, cutoff / 1000, ("123",)))
+        self.assertNotIn("panel_coverage", self.source.metadata(self.sid))
+        self.controller._epochs[self.sid] += 1
+        self.assertIsNone(self.source.pending_panel_coverage(self.sid))
+
     def test_pdd_official_panel_candidate_carries_official_kind(self):
         """2026-11-26 全平台统一：PDD 官方 unreply 面板候选（official_pending
         ='1'）在 Python 侧标记 kind=official_unreply_panel，使调度器焦点
@@ -997,11 +1374,43 @@ class OwnedNativeStorePinduoduoSourceTests(unittest.TestCase):
         self.respond("poll", last_sequence=12, events=[panel_row])
         self.assertEqual(len(self.events), 1)
         self.assertEqual(self.events[0][2].kind, "official_unreply_panel")
+        self.source.tick()
+        review_row = dict(self.event_row("review-card", 13, "B"), official_pending="consultation_review")
+        self.respond("poll", last_sequence=13, events=[review_row])
+        self.assertEqual(len(self.events), 2)
+        self.assertEqual(self.events[-1][2].kind, PDD_CONSULTATION_REVIEW_KIND)
+        self.assertEqual(scheduler.metadata(scope)["queued"], 1)
+        self.source.tick()
+        recovered = dict(self.event_row("same-source", 14, "B"), official_pending="source_card_recovery")
+        self.respond("poll", last_sequence=14, events=[recovered])
+        self.assertEqual(len(self.events), 3)
+        self.assertEqual(self.events[-1][2].kind, "official_unreply_panel")
+        self.assertIs(self.events[-1][2].verified_source_card_history, True)
+        self.source.tick()
+        manual = dict(self.event_row("order-card", 15, "B"), conversation_id="buyer-B",
+                      official_pending="order_confirmation_review")
+        self.respond("poll", last_sequence=15, events=[manual])
+        self.assertEqual(len(self.events), 4)
+        self.assertEqual(self.events[-1][2].kind, PDD_ORDER_CONFIRMATION_REVIEW_KIND)
+        self.assertIs(self.events[-1][2].verified_source_card_history, False)
+        self.source.tick()
+        image = dict(self.event_row("image-source", 16, "B"), conversation_id="buyer-B",
+                     official_pending="image_tail_recovery")
+        self.respond("poll", last_sequence=16, events=[image])
+        self.assertEqual(len(self.events), 5)
+        self.assertEqual(self.events[-1][2].kind, "official_unreply_panel")
+        self.assertIs(self.events[-1][2].verified_buyer_image_tail, True)
+        self.source.tick()
+        silent_card = dict(self.event_row("silent-card", 17, "B"), conversation_id="buyer-B",
+                           official_pending="silent_recommendation_review")
+        self.respond("poll", last_sequence=17, events=[silent_card])
+        self.assertEqual(len(self.events), 6)
+        self.assertEqual(self.events[-1][2].kind, PDD_SILENT_RECOMMENDATION_REVIEW_KIND)
         # 非法标记值：整帧拒绝，不产生事件。
         self.source.tick()
-        bad_row = dict(self.event_row("b3", 13, "B"), official_pending="2")
-        self.respond("poll", last_sequence=13, events=[bad_row])
-        self.assertEqual(len(self.events), 1)
+        bad_row = dict(self.event_row("b3", 18, "B"), official_pending="2")
+        self.respond("poll", last_sequence=18, events=[bad_row])
+        self.assertEqual(len(self.events), 6)
 
     def test_legacy_pdd_reader_without_official_marker_still_accepted(self):
         """热更兼容：进程重启后已打开的页面仍运行旧 reader（5 键、无

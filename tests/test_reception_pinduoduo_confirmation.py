@@ -20,6 +20,7 @@ const p=JSON.parse(require('fs').readFileSync(0,'utf8'));
  const sent={msg_id:'out-1',type:0,content:'AI reply',from:{role:'mall_cs',uid:'shop-actual-1',mall_id:'shop-actual-1',csid:'operator-name'},
    to:{role:'user',uid:'conv'},is_aut:0,manual_reply:1,ts:2000,pre_msg_id:'m1'};
  const inbound={msg_id:'m1',type:0,content:'hi',from:{role:'user',uid:'conv'},to:{role:'mall_cs',mall_id:'shop-actual-1'},ts:1000};
+ if(e.baseline.latest_inbound_kind==='image'){inbound.type=1;inbound.content=e.baseline.latest_inbound_image_url;}
  const record={userInfo:{uid:'conv'},lastMessage:sent};
  const app={__vue__:{$store:{state:{chatList:[record]}}}};
  const otherRow={className:'chat-item-box active',getAttribute:()=>s==='different-selected-row'?'another-0-all':selected+'-0-all'};
@@ -49,6 +50,8 @@ const p=JSON.parse(require('fs').readFileSync(0,'utf8'));
   if(s==='wrong-content')copy.content='different';
   if(s==='wrong-history-shop')copy.from.mall_id='different';
   if(s==='wrong-source')source.content='different question';
+  if(s==='image-changed')source.content+='?changed';
+  if(s==='image-missing-link')copy.pre_msg_id='';
   if(s==='old-echo'){copy.pre_msg_id='older';copy.ts=500;}
   if(s==='string-timestamps'){copy.pre_msg_id='';copy.ts='2000';source.ts='1000';source.to={role:'mall_cs',uid:'shop-actual-1'};}
   if(s==='invalid-timestamps'){copy.pre_msg_id='';copy.ts='garbage';source.ts='1000';}
@@ -71,6 +74,12 @@ const p=JSON.parse(require('fs').readFileSync(0,'utf8'));
 class PddOfficialHistoryTests(unittest.TestCase):
     def run_page(self, scenario):
         expected=fixtures.PddSendScriptTests()._expected()
+        if scenario.startswith('image-'):
+            url = 'https://chat-img.pddugc.com/synthetic.png'
+            for message in (*expected['messages'], expected['latest_inbound'], expected['latest_message']):
+                message.update(kind='image', text='[图片]', image_url=url)
+            expected['baseline'].update(latest_inbound_kind='image', latest_inbound_text='[图片]',
+                                       latest_inbound_image_url=url)
         script=build_pdd_confirmation_script(expected,'AI reply')
         result=subprocess.run([shutil.which('node'),'-e',HARNESS],input=json.dumps(dict(expected=expected,script=script,scenario=scenario)),
             text=True,encoding='utf-8',capture_output=True,check=True,timeout=8)
@@ -83,6 +92,14 @@ class PddOfficialHistoryTests(unittest.TestCase):
         self.assertTrue(result['confirmed'])
         self.assertEqual(result['platform_message_id'],'out-1')
         self.assertEqual(out['calls'],1)
+
+    def test_image_confirmation_requires_the_original_media_and_predecessor(self):
+        for scenario in ('image-valid', 'image-changed', 'image-missing-link'):
+            with self.subTest(scenario=scenario):
+                expected, out = self.run_page(scenario)
+                result = confirm_outbound(out['final'], expected, 'AI reply')
+                self.assertEqual(result['confirmed'], scenario == 'image-valid')
+                self.assertEqual(out['clicked'], 0)
 
     def test_delayed_official_history_still_confirms_once_within_twenty_seconds(self):
         expected,out=self.run_page('delayed-history')

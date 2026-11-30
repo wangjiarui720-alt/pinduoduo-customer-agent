@@ -9,13 +9,15 @@ prove the current target before a StoreFocusProof can reach the scheduler.
 
 The recovered action contract is static evidence, not live focus acceptance.
 Cancellation can discard callbacks; it cannot retract an already dispatched
-renderer action. No failure automatically retries that action.
+renderer action. Pinduoduo may use one alternative conversation open after a
+stalled selection. It never extends the scheduler lease.
 The shared V3 source validator means SDK delivery after registration, possibly
 offline/reconnect delivery; it does not certify message creation time or a
 human buyer. Focus never substitutes those assertions with legacy booleans.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import copy
 import json
@@ -26,11 +28,12 @@ import uuid
 
 from PyQt6.QtCore import QObject, QThread, QTimer
 
-from core.reception_dom import build_snapshot_script, validate_profile, sdk_target_profile
+from core.reception_dom import build_focus_snapshot_script, validate_profile, sdk_target_profile
 from core.reception_ingress import _identifier, _scope_reason
-from core.reception_store_dispatch import (StoreFocusProof, StoreFocusRequest, StoreFocusFailure, StoreInboundEvent,
-    StoreMessageRef, event_delivery_contract)
+from core.reception_store_dispatch import (PDD_NATIVE_DELIVERY_CONTRACT, StoreFocusAnswer, StoreFocusProof,
+    StoreFocusRequest, StoreFocusFailure, StoreInboundEvent, StoreMessageRef, event_delivery_contract)
 from ui.reception_auto_reply import NativeAutoReplyController, effective_session
+from ui.reception_native_input import hold_owned_page_active
 from ui.reception_store_production import StoreProductionNativeAutoReplyController
 from ui.store_trace import store_trace
 
@@ -46,6 +49,15 @@ _RENDERER_REASONS = frozenset(("FOCUS_UNVERIFIED", "FOCUS_NONCE_UNVERIFIED",
     "FOCUS_TARGET_UNVERIFIED", "FOCUS_PRECOMMIT_CHANGED", "FOCUS_ACTION_UNKNOWN",
     "FOCUS_SNAPSHOT_REQUIRED", "FOCUS_READ_FAILED", "FOCUS_OPEN_DISPATCHED"))
 _RENDERER_STATUSES = frozenset(("BLOCKED", "FOCUS_UNVERIFIED", "FOCUS_INVOKED"))
+_PDD_REOPEN_DELAY = 3.2  # Allow the initial action and the renderer's 3s cooldown to settle.
+_MAX_FOCUS_ATTEMPTS = 4096
+_PDD_EMPTY_HISTORY = "CONVERSATION_NATIVE_HISTORY_EMPTY"
+
+
+def _pdd_answer_panel(event):
+    return (event.scope.platform == "pinduoduo" and event.kind == "official_unreply_panel"
+            and event.message.buyer_id == event.message.conversation_id
+            and event_delivery_contract(event) == PDD_NATIVE_DELIVERY_CONTRACT)
 
 # View-only: scroll the native message viewport to the latest message. This
 # never changes data, the composer, attachments or sends; it only normalizes
@@ -99,7 +111,8 @@ def _request_valid(request, now):
         and event_delivery_contract(event) is not None)
 
 
-def build_focus_script(request, profile, controller_epoch, *, enabled=False, now_ms=None, nonce=None, lease_ms=5000):
+def build_focus_script(request, profile, controller_epoch, *, enabled=False, now_ms=None,
+                       nonce=None, lease_ms=5000, pdd_reopen_from=None):
     """Build the action for an explicitly authorized held page; default is off.
 
     The snapshot expression is the existing reader, evaluated inside the same
@@ -125,7 +138,16 @@ def build_focus_script(request, profile, controller_epoch, *, enabled=False, now
         "document_epoch": scope.document_epoch[len(prefix):],
         "nonce": uuid.uuid4().hex if nonce is None else nonce,
         "issued_ms": issued, "expires_ms": issued + lease_ms}
-    reader = build_snapshot_script(platform, verified)
+    if pdd_reopen_from is not None:
+        if (platform != "pinduoduo" or type(pdd_reopen_from) is not tuple or len(pdd_reopen_from) != 2
+                or not all(_identifier(value) for value in pdd_reopen_from)):
+            raise ValueError("pdd_reopen_selection_required")
+        config["pdd_reopen_from"] = pdd_reopen_from
+        if pdd_reopen_from == (message.buyer_id, message.conversation_id):
+            if request.event.kind != "official_unreply_panel":
+                raise ValueError("pdd_reopen_anchor_unverified")
+            config["pdd_reopen_anchor"] = message.message_id
+    reader = build_focus_snapshot_script(platform, verified)
     return "(" + _SOURCE.read_text(encoding="utf-8") + ")(" + json.dumps(config,
         ensure_ascii=True, allow_nan=False) + ",function(){return " + reader + ";})"
 
@@ -150,14 +172,17 @@ class _Pending:
     # 2026-11-25 拉取聊天记录：锚点不在会话模型（懒加载滞后）时的滚动
     # 拉取次数上限（防无效滚动刷屏，deadline 兜底）。
     anchor_scroll_attempts: int = 0
-    # 2026-11-26 打开列表外会话（PDD）：选择脚本通过官方 store 发起打开
-    # 动作后（FOCUS_OPEN_DISPATCHED），读取循环等待其落定；持续未成为
-    # 当前会话超过阈值时重新派发一次选择脚本（JS 侧 3s/30s 节流，可再试
-    # 一次）。None=本请求未走打开路径，计数与重派发均不生效。
-    pdd_open_reads: int | None = None
-    pdd_open_redispatched: bool = False
+    pdd_reopen_at: float | None = None
+    pdd_reopen_from: tuple[str, str] | None = None
+    pdd_reopen_used: bool = False
     diagnostics: dict | None = None
     failure_reason: str | None = None
+    release_activity: Callable[[], None] | None = None
+
+    def release_page(self):
+        release, self.release_activity = self.release_activity, None
+        if release is not None:
+            release()
 
 
 class OwnedStoreFocusAdapter(QObject):
@@ -175,7 +200,7 @@ class OwnedStoreFocusAdapter(QObject):
                 or not callable(scope_provider)):
             raise ValueError("owned_store_focus_controller_required")
         self.host, self.controller, self.scope_provider, self.clock = host, controller, scope_provider, clock
-        self._enabled, self._pending, self._attempted = {}, {}, set()
+        self._enabled, self._pending, self._attempted = {}, {}, {}
         self._diagnostics = {}
         self._disposed = False
         self.timer = QTimer(self)
@@ -267,11 +292,11 @@ class OwnedStoreFocusAdapter(QObject):
         return True
 
     def _retire(self, sid):
-        pending = self._pending.get(sid)
+        pending = self._pending.pop(sid, None)
+        self._enabled.pop(sid, None)
         if pending is not None:
             self._failure(sid, "PENDING_RETIRED", pending.phase, pending=pending)
-        self._enabled.pop(sid, None)
-        self._pending.pop(sid, None)
+            pending.release_page()
 
     @staticmethod
     def _capture_reason(error):
@@ -415,6 +440,7 @@ class OwnedStoreFocusAdapter(QObject):
             except Exception:
                 pass
             return False
+        pending = None
         try:
             held, profile = self._fresh_capture(sid)
             if held != self._enabled.get(sid) or (held[0], held[1]) != (request.event.scope, request.event.generation):
@@ -434,7 +460,14 @@ class OwnedStoreFocusAdapter(QObject):
                 self._failure(sid, "STAMP_CHANGED", "IDLE")
                 self._retire(sid)
                 return False
-            if len(self._attempted) >= 4096:
+            if len(self._attempted) >= _MAX_FOCUS_ATTEMPTS:
+                # An expired scheduler request cannot be dispatched again.
+                # Keep live claims even after success, cancellation, or re-arm.
+                now = self.clock()
+                self._attempted = {token: expires_at for token, expires_at in self._attempted.items()
+                                   if expires_at > now}
+            if (sid in self._pending or request.token in self._attempted
+                    or len(self._attempted) >= _MAX_FOCUS_ATTEMPTS):
                 return False
             # Both platforms need the full window: pinduoduo loads messages
             # asynchronously after a row click, and douyin's SDK target read
@@ -459,15 +492,29 @@ class OwnedStoreFocusAdapter(QObject):
                     pass
                 return False
             native_target = profile.get("store_sdk_target_mode") is True and request.event.scope.platform == "douyin"
-            script = None if native_target else build_focus_script(request, profile, held[5], enabled=True, lease_ms=lease_ms)
+            pdd_page = request.event.scope.platform == "pinduoduo"
+            script = None
+            if not native_target and not pdd_page:
+                script = build_focus_script(request, profile, held[5], enabled=True, lease_ms=lease_ms)
             self._pending[sid] = pending
             self._record_detail(pending, "last_action_result", None)
             self._record_detail(pending, "last_read_result", None)
             self._record_detail(pending, "last_read_checks", None)
-            self._attempted.add(request.token)  # before renderer dispatch/reentry
+            self._attempted[request.token] = request.expires_at  # before renderer dispatch/reentry
             if not self._valid(pending):
                 self._fail(pending)
                 return False
+            if pdd_page or native_target:
+                # Both target readers may wait for asynchronous history.
+                # Keep the owned page runnable until the existing deadline.
+                release = hold_owned_page_active(held[3])
+                if self._pending.get(sid) is not pending:
+                    release()
+                    return False
+                pending.release_activity = release
+                if not self._local_valid(pending, self.clock()):
+                    self._fail(pending)
+                    return False
             if native_target:
                 # SDK sends address the requested conversation directly. The
                 # subsequent owned-model read proves it without a UI selection.
@@ -475,7 +522,22 @@ class OwnedStoreFocusAdapter(QObject):
                 self._record_detail(pending, "last_action_result", {"status": "SDK_TARGET_READ", "invoked": False})
                 self._read(pending)
             else:
-                held[3].runJavaScript(script, lambda raw, p=pending: self._selected(p, raw))
+                if pdd_page:
+                    # Page activation and the fresh ownership check can outlast a
+                    # renderer lease. Issue it once at dispatch, inside the same
+                    # scheduler deadline and the original five-second action cap.
+                    issued_ms = int(time.time() * 1000)
+                    lease_ms = min(lease_ms, int((pending.deadline - self.clock()) * 1000))
+                    if lease_ms < 1:
+                        self._failure(sid, "DEADLINE_EXPIRED", pending.phase, pending=pending)
+                        self._fail(pending)
+                        return False
+                    script = build_focus_script(request, profile, held[5], enabled=True,
+                                                now_ms=issued_ms, lease_ms=lease_ms)
+                    if not self._local_valid(pending, self.clock()):
+                        self._fail(pending)
+                        return False
+                self._run_action(pending, script)
             return True
         except Exception as error:
             # 2026-11-19 微信店 FOCUS_START_REJECTED 根因观测：异常发生在
@@ -487,13 +549,20 @@ class OwnedStoreFocusAdapter(QObject):
                     sid[:12], str(error)[:120], sid in self._pending)
             except Exception:
                 pass
-            if sid in self._pending:
-                self._fail(self._pending[sid])
+            if pending is not None and self._pending.get(sid) is pending:
+                self._fail(pending)
             return False
 
-    def _selected(self, pending, raw):
+    def _run_action(self, pending, script):
+        pending.phase, pending.serial = "ACTION", pending.serial + 1
+        serial = pending.serial
+        pending.held[3].runJavaScript(script, lambda raw: self._selected(pending, serial, raw))
+
+    def _selected(self, pending, serial, raw):
         self._assert_ui()
-        if self._pending.get(pending.request.event.scope.session_id) is not pending or pending.phase != "ACTION":
+        scope = pending.request.event.scope
+        if (self._pending.get(scope.session_id) is not pending or pending.phase != "ACTION"
+                or pending.serial != serial):
             return
         # Diagnostics are detached from admission: the original validation below
         # remains authoritative, including its ownership/deadline rechecks.
@@ -507,18 +576,43 @@ class OwnedStoreFocusAdapter(QObject):
             # 选择脚本已通过官方 store 发起打开动作（fetch 历史 → 写入
             # chatList → 官方切换），仍未声称任何选择。等待落定后回到
             # 读取循环验证；打开失败由原 deadline 兜底，不提前判死。
-            if (self._valid(pending) and type(raw) is dict and set(raw) ==
+            if (scope.platform == "pinduoduo" and self._valid(pending) and type(raw) is dict and set(raw) ==
                     {"schema_version", "status", "invoked", "can_send", "reason"}
                     and raw.get("schema_version") == 1 and raw.get("status") == "BLOCKED"
                     and raw.get("invoked") is False and raw.get("can_send") is False
                     and raw.get("reason") == "FOCUS_OPEN_DISPATCHED"):
-                pending.pdd_open_reads, pending.pdd_open_redispatched = 0, False
+                if pending.pdd_reopen_at is None:
+                    pending.pdd_reopen_at = self.clock() + _PDD_REOPEN_DELAY
                 pending.phase, pending.retry_at = "WAIT", self.clock() + 1.0
                 return
             self._fail(pending)
             return
+        if scope.platform == "pinduoduo" and pending.pdd_reopen_at is None:
+            pending.pdd_reopen_at = self.clock() + _PDD_REOPEN_DELAY
         pending.phase = "WAIT"
         self._read(pending)
+
+    def _pdd_reopen_if_stalled(self, pending, selection, target_matches, *, empty_history=False):
+        if pending.pdd_reopen_at is None or pending.pdd_reopen_used:
+            return False
+        if pending.pdd_reopen_from is None and all(_identifier(value) for value in selection):
+            pending.pdd_reopen_from = selection
+        if ((target_matches and not empty_history) or (not target_matches
+                and pending.pdd_reopen_from is not None and pending.pdd_reopen_from != selection)):
+            pending.pdd_reopen_used = True
+            return False
+        now = self.clock()
+        lease_ms = min(5000, int((pending.deadline - now) * 1000))
+        if pending.pdd_reopen_from is None or now < pending.pdd_reopen_at or lease_ms < 1000:
+            return False
+        pending.pdd_reopen_used = True
+        script = build_focus_script(pending.request, pending.profile, pending.held[5], enabled=True,
+                                    lease_ms=lease_ms, pdd_reopen_from=selection)
+        if self._local_valid(pending, self.clock()):
+            self._run_action(pending, script)
+        else:
+            self._fail(pending)
+        return True
 
     def _scroll_to_latest(self, pending):
         """View-only: normalize the native message viewport to the latest message.
@@ -558,16 +652,18 @@ class OwnedStoreFocusAdapter(QObject):
         pending.phase, pending.serial = "READ", pending.serial + 1
         serial = pending.serial
         self._record_detail(pending, "last_read_result", "PENDING")
-        self._record_detail(pending, "last_read_diagnostics", [])
-        self._record_detail(pending, "last_read_checks", None)
+        # Keep the most recent completed read's diagnostics if this read times out.
         try:
-            platform = pending.request.event.scope.platform
+            event = pending.request.event
+            platform = event.scope.platform
             profile = pending.profile
             if profile.get("store_sdk_target_mode") is True and platform == "douyin":
-                event = pending.request.event
                 profile = sdk_target_profile(profile, event.scope, event.message, pending.held[5])
-            pending.held[3].runJavaScript(build_snapshot_script(platform, profile),
-                lambda raw, p=pending, serial=serial: self._read_done(p, serial, raw))
+            page = pending.held[3]
+            source = {"pdd_panel_source": event.message.message_id} if _pdd_answer_panel(event) else {}
+            script = build_focus_snapshot_script(platform, profile, **source)
+            callback = lambda raw: self._read_done(pending, serial, raw)
+            page.runJavaScript(script, callback)
         except Exception:
             self._fail(pending)
 
@@ -585,10 +681,29 @@ class OwnedStoreFocusAdapter(QObject):
             known = {"SDK_TARGET_MODEL_PENDING", "SDK_TARGET_ACCOUNT_CHANGED", "SDK_TARGET_SCHEMA_CHANGED",
                      "SDK_TARGET_ASSOCIATION_CHANGED", "SDK_TARGET_TAIL_CHANGED",
                      "SDK_TARGET_CHANGED_DURING_READ", "SDK_TARGET_MESSAGES_UNAVAILABLE",
-                     "COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT"}
+                     "SDK_TARGET_BUYER_CHANGED", "SDK_TARGET_MESSAGE_SCOPE_CHANGED",
+                     "COMPOSER_UNAVAILABLE", "MANUAL_INPUT_PRESENT",
+                     "CONVERSATION_LAST_MESSAGE_UNAVAILABLE", "LATEST_MESSAGE_NOT_UNREPLIED_BUYER_TEXT",
+                     "CONVERSATION_MODEL_BASELINE_UNVERIFIED", "SEND_CONTROL_UNVERIFIED",
+                     _PDD_EMPTY_HISTORY}
             self._record_detail(pending, "last_read_diagnostics",
                 [code if type(code) is str and code in known else "OTHER_READER_DIAGNOSTIC"
                  for code in codes[:16]] if type(codes) is list else [])
+            if (pending.profile.get("store_sdk_target_mode") is True and scope.platform == "douyin"
+                    and type(raw) is dict and type(raw.get("schema_version")) is int and raw["schema_version"] == 1
+                    and raw.get("platform") == "douyin" and raw.get("observation_source") == "native_sdk_target"
+                    and raw.get("adapter_verified") is True and raw.get("render_pending") is True
+                    and raw.get("replyable") is False and raw.get("account_identity_verified") is True
+                    and raw.get("account_diagnostics") == [] and type(raw.get("identity")) is dict
+                    and (raw["identity"].get("shop_id"), raw["identity"].get("operator_id"))
+                        == (scope.shop_id, scope.operator_id)
+                    and type(raw.get("target_read_document_epoch")) is str
+                    and f"{pending.held[5]}:{raw['target_read_document_epoch']}" == scope.document_epoch
+                    and codes == ["SDK_TARGET_BUYER_CHANGED"]):
+                self._record_detail(pending, "last_read_result", "TARGET_BUYER_UNVERIFIED")
+                self._failure(sid, "TARGET_BUYER_UNVERIFIED", pending.phase, pending=pending)
+                self._fail(pending)
+                return
             # A dirty/lazy MobX model is not an account failure. The target
             # reader has verified the account but has not produced a baseline
             # or composer proof yet. Retry only this exact transient result,
@@ -620,14 +735,30 @@ class OwnedStoreFocusAdapter(QObject):
                     except Exception:
                         pending.phase, pending.retry_at = "WAIT", self.clock() + 0.1
                         return
-                    pending.phase = "ACTION"
-                    pending.held[3].runJavaScript(script, lambda raw2, p=pending: self._selected(p, raw2))
+                    self._run_action(pending, script)
                     return
                 pending.phase, pending.retry_at = "WAIT", self.clock() + 0.1
                 return
             # Bypass StoreProduction's ticket admission override. This is the
             # unchanged selected-page normalization, with no core observation.
             data, snapshot = NativeAutoReplyController._snapshot(self.controller, sid, raw)
+            event = pending.request.event
+            answer = raw.get("pdd_panel_answer") if type(raw) is dict else None
+            if (type(answer) is dict and set(answer) == {"source_message_id", "outgoing_message_id"}
+                    and _pdd_answer_panel(event) and answer["source_message_id"] == event.message.message_id
+                    and data.get("adapter_verified") is True and data.get("account_identity_verified") is True
+                    and data.get("render_pending") is False and data.get("replyable") is False
+                    and snapshot.page_ready is True
+                    and (snapshot.platform, snapshot.session_id, snapshot.shop_id, snapshot.operator_id,
+                         snapshot.customer_uid, snapshot.conversation_id, snapshot.page_epoch)
+                        == (event.scope.platform, sid, event.scope.shop_id, event.scope.operator_id,
+                            event.message.buyer_id, event.message.conversation_id, event.scope.document_epoch)):
+                observed = self.clock()
+                if self._local_valid(pending, observed):
+                    self._finish(pending, StoreFocusAnswer(pending.request, answer["outgoing_message_id"], observed))
+                else:
+                    self._fail(pending)
+                return
             # 2026-11-26 官方预警收尾：聚焦时刻验证帧的尾 id 交给控制器——
             # followup 检测据此区分「聚焦前已存在的平台自动回复尾」与「聚焦
             # 后新出现的商家消息」（registration-cut/pending 店铺的调度器
@@ -664,7 +795,6 @@ class OwnedStoreFocusAdapter(QObject):
             # 2026-11-26 官方预警收尾：deadline 警告打在 _read 派发后（checks
             # 已被重置为 None），必须保留上一轮已完成读取的校验结果才能定位
             # PDD READ 死循环卡在哪一项。
-            pending.last_checks = checks
             self._record_detail(pending, "last_read_checks", checks)
             if (identity != (scope.platform, scope.session_id, scope.shop_id, scope.operator_id)
                     or data.get("account_identity_verified") is not True or snapshot.page_epoch != scope.document_epoch
@@ -672,11 +802,19 @@ class OwnedStoreFocusAdapter(QObject):
                     or snapshot.manual is not False or snapshot.draft_text):
                 self._fail(pending)
                 return
-            target_matches = (snapshot.customer_uid, snapshot.conversation_id) == (expected.buyer_id, expected.conversation_id)
+            selection = (snapshot.customer_uid, snapshot.conversation_id)
+            target_matches = selection == (expected.buyer_id, expected.conversation_id)
+            empty_history = (scope.platform == "pinduoduo" and target_matches
+                and pending.request.event.kind == "official_unreply_panel"
+                and snapshot.page_ready is True and not snapshot.message_id
+                and type(codes) is list and _PDD_EMPTY_HISTORY in codes)
+            if self._pdd_reopen_if_stalled(pending, selection, target_matches, empty_history=empty_history):
+                return
             complete = (snapshot.identity_verified is True and snapshot.page_ready is True
-                and snapshot.observation_complete is True and snapshot.baseline_complete is True)
-            # Rendering the action is asynchronous. Only reads may be retried;
-            # this neither repeats the action nor changes/clears any input.
+                and snapshot.observation_complete is True and snapshot.baseline_complete is True
+                and (not pending.request.event.verified_buyer_image_tail or snapshot.source_kind == "image"))
+            # Rendering the action is asynchronous. Wait for a new read before
+            # issuing proof. An unsettled target tail never triggers reopening.
             # The target and model tail can commit before the native scroll
             # viewport settles. Wait within the original deadline for the
             # unchanged reader to prove its position. A later official reply
@@ -699,25 +837,6 @@ class OwnedStoreFocusAdapter(QObject):
                 pending.anchor_scroll_attempts += 1
             if (not target_matches or not complete or position_pending
                     or (anchor_missing and pending.anchor_scroll_attempts <= 6)):
-                # 2026-11-26 打开列表外会话：打开动作发出后目标仍未成为
-                # 当前会话（fetch 失败/写列表失败/切换未完成）。与抖音 SDK
-                # 模型降级同构：重试读取超过阈值后重新派发一次选择脚本
-                # （JS 侧有 3s/30s 节流，打开动作可再试），随后回读取循环。
-                if (pending.pdd_open_reads is not None
-                        and not pending.pdd_open_redispatched):
-                    pending.pdd_open_reads += 1
-                    if pending.pdd_open_reads >= 25 and self.clock() < pending.deadline:
-                        pending.pdd_open_redispatched = True
-                        try:
-                            script = build_focus_script(pending.request, pending.profile,
-                                                        pending.held[5], enabled=True,
-                                                        lease_ms=max(1, min(5000, int((pending.deadline - self.clock()) * 1000))))
-                        except Exception:
-                            pending.phase, pending.retry_at = "WAIT", self.clock() + 0.1
-                            return
-                        pending.phase = "ACTION"
-                        pending.held[3].runJavaScript(script, lambda raw2, p=pending: self._selected(p, raw2))
-                        return
                 pending.phase, pending.retry_at = "WAIT", self.clock() + 0.1
                 # The native viewport does not always auto-scroll to the
                 # latest message after selection. Normalize the view-only
@@ -749,6 +868,7 @@ class OwnedStoreFocusAdapter(QObject):
         if self._pending.get(sid) is not pending:
             return
         self._pending.pop(sid, None)
+        pending.release_page()
         pending.callback(proof)
 
     def _fail(self, pending):
@@ -778,22 +898,17 @@ class OwnedStoreFocusAdapter(QObject):
                     last[sid] = now
                     scope = pending.request.event.scope
                     from utils.logger_loguru import get_logger
+                    checks = diagnostics.get("last_read_checks") or {}
                     get_logger(__name__).warning(
-                        "[focus] deadline sid={} platform={} phase={} expected=({},{},{}) "
-                        "checks={} action={}",
-                        sid[:12], scope.platform, pending.phase,
-                        getattr(pending.request.event.message, "buyer_id", "-"),
-                        getattr(pending.request.event.message, "conversation_id", "-"),
-                        getattr(pending.request.event.message, "message_id", "-"),
-                        str(diagnostics.get("last_read_result"))[:40],
-                        str(getattr(pending, "last_checks", None)
-                            or diagnostics.get("last_read_checks"))[:260],
-                        str(diagnostics.get("last_action_result"))[:120])
+                        "[focus] deadline sid={} platform={} phase={} result={} failed_checks={} action={} reader_codes={}",
+                        sid[:12], scope.platform, pending.phase, diagnostics.get("last_read_result"),
+                        [name for name, passed in checks.items() if not passed], diagnostics.get("last_action_result"),
+                        diagnostics.get("last_read_diagnostics", []))
             except Exception:
                 pass
         if self._pending.get(sid) is pending and pending.failure_reason is None:
             self._failure(sid, "LOCAL_REVOKED", pending.phase, pending=pending)
-        if pending.failure_reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED"}:
+        if pending.failure_reason in {"DEADLINE_EXPIRED", "REQUEST_EXPIRED", "TARGET_BUYER_UNVERIFIED"}:
             self._finish(pending, StoreFocusFailure(pending.request, pending.failure_reason))
         else:
             self._finish(pending, StoreFocusProof(pending.request.event.scope, pending.request.event.generation,
@@ -807,6 +922,7 @@ class OwnedStoreFocusAdapter(QObject):
             if pending is not None and pending.request is request:
                 self._failure(sid, "PENDING_RETIRED", pending.phase, pending=pending)
                 self._pending.pop(sid, None)
+                pending.release_page()
 
     def tick(self):
         self._assert_ui()
@@ -830,5 +946,8 @@ class OwnedStoreFocusAdapter(QObject):
         self._assert_ui()
         self._disposed = True
         self.timer.stop()
-        self._pending.clear()
+        pending, self._pending = self._pending, {}
         self._enabled.clear()
+        self._attempted.clear()
+        for work in pending.values():
+            work.release_page()

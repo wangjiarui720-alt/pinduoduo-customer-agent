@@ -165,6 +165,32 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await self.flush()
         self.assertEqual(self.verified[0][0].page, 2)
         self.assertEqual(self.runtime.metadata()["page"], 1)
+    async def test_unavailable_later_page_returns_to_head_and_admits_fresh_candidate(self):
+        self.pages = lambda page, run: page_result(page, more=True)
+        await self.arm()
+        self.executor.complete()
+        await self.flush()
+        self.assertEqual(self.runtime.metadata()["page"], 2)
+
+        ref = reference()
+        self.pages = lambda page, run: (
+            PddPendingObservation("UNKNOWN", "PDD_PENDING_RESPONSE_UNVERIFIED", page=page)
+            if page > 1 else page_result(page, (ref,)))
+        await self.next_cycle()
+        self.executor.complete()
+        await self.flush()
+        self.assertEqual(self.runtime.metadata()["last_failure"], "PDD_PENDING_RUNTIME_DISCOVERY_UNVERIFIED")
+        self.assertEqual(self.runtime.metadata()["page"], 1)
+        self.assertFalse(self.admitted)
+
+        await self.next_cycle()
+        self.executor.complete()
+        await self.spin(lambda: bool(self.executor.pending()))
+        self.executor.complete()
+        await self.flush()
+        self.assertEqual([page for page, _ in self.discoveries], [1, 2, 1])
+        self.assertEqual([item for item, _, _ in self.admitted], [ref])
+
     async def test_page_256_wraps_without_claiming_complete(self):
         self.pages = lambda page, run: page_result(page, more=True)
         self.runtime.arm(self.run)

@@ -23,7 +23,12 @@ def prepare_runtime():
     from core.reception_debugging import configure_owned_debugging
     from core.reception_binary_resources import prepare_binary_worker_command
 
-    node = shutil.which("node")
+    node = None
+    if getattr(sys, "frozen", False):
+        driver = PROJECT_ROOT / "playwright" / "driver" / ("node.exe" if os.name == "nt" else "node")
+        if driver.is_file():
+            node = driver
+    node = node or shutil.which("node")
     if node is None:
         raise RuntimeError("integrated_reception_node_unavailable")
     node = str(Path(node).resolve(strict=True))

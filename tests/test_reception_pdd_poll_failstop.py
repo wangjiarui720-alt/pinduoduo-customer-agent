@@ -52,10 +52,86 @@ class Probe(base.OwnedNativeStorePinduoduoSourceTests):
 
     def test_stop_with_poll_in_flight_marks_unverified(self):
         self.arm_and_poll()
+        late = self.page.calls[-1]
         self.assertTrue(self.source.stop(self.sid, self.token))
+        self.assertFalse(self.source.metadata(self.sid)["cleanup_done"])
+        self.respond("stop", stop_inspection="owned-pdd-idle-stop-v1", last_sequence=11)
+        late[2](self.result(late, last_sequence=11, events=[self.event_row()]))
         self.assertTrue(self.source.metadata(self.sid).get('receive_result_unverified', False))
-        self.respond('stop')
         self.assertIsNone(self.source.capability(self.sid))
+        self.assertEqual(self.events, [])
+
+    def test_matching_idle_stop_proves_interrupted_empty_poll(self):
+        self.arm_and_poll()
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.respond("stop", stop_inspection="owned-pdd-idle-stop-v1")
+        self.assertFalse(self.source.metadata(self.sid).get("receive_result_unverified", False))
+        self.source.tick()
+        self.respond("preflight")
+        self.assertTrue(self.source.start(self.sid, object()))
+
+    def test_interrupted_poll_with_pending_panel_is_not_proven_idle(self):
+        self.arm_and_poll()
+        self.assertTrue(self.source.stop(self.sid, self.token))
+        self.respond("stop", stop_inspection="pdd-stop-panel-pending-v1")
+        self.assertTrue(self.source.metadata(self.sid).get("receive_result_unverified", False))
+
+    def test_stop_on_empty_poll_resumes_after_exact_handoff(self):
+        self.check_stop_during_verified_poll(with_event=False, stop_matches=True)
+
+    def test_stop_on_empty_poll_protects_after_mismatched_handoff(self):
+        self.check_stop_during_verified_poll(with_event=False, stop_matches=False)
+
+    def test_stop_after_event_resumes_after_exact_handoff(self):
+        self.check_stop_during_verified_poll(with_event=True, stop_matches=True)
+
+    def test_stop_after_event_protects_after_mismatched_handoff(self):
+        self.check_stop_during_verified_poll(with_event=True, stop_matches=False)
+
+    def check_stop_during_verified_poll(self, *, with_event, stop_matches):
+        self.arm_and_poll()
+        stops = []
+
+        def stop_on_result(sid, token, value):
+            if not stops and (with_event or value == "READY"):
+                stops.append(self.source.stop(sid, token))
+
+        signal = self.source.event if with_event else self.source.status
+        signal.connect(stop_on_result)
+        last_sequence = 11 if with_event else 10
+        self.respond("poll", last_sequence=last_sequence, events=[self.event_row()] if with_event else [])
+        signal.disconnect(stop_on_result)
+        self.assertEqual(len(self.events), int(with_event))
+        self.assertEqual(stops, [True])
+        self.assertFalse(self.source.metadata(self.sid).get("receive_result_unverified", False))
+        self.assertEqual(self.source._pending[self.sid].action, "stop")
+        self.assertEqual(sum(call[0] == "stop" for call in self.page.calls), 1)
+        self.respond("stop", stop_inspection="owned-pdd-idle-stop-v1",
+                     last_sequence=last_sequence if stop_matches else last_sequence + 1)
+        self.assertEqual(self.source.metadata(self.sid).get("receive_result_unverified", False),
+                         not stop_matches)
+        if stop_matches:
+            self.source.tick()
+            self.respond("preflight")
+            run_token = object()
+            self.assertTrue(self.source.start(self.sid, run_token))
+            self.respond("start")
+            self.assertTrue(self.source.stop(self.sid, run_token))
+            self.respond("stop")
+
+    def test_stop_on_ready_keeps_protection_for_event_not_handed_off(self):
+        self.arm_and_poll()
+
+        def stop_on_ready(sid, token, kind):
+            if kind == "READY":
+                self.source.stop(sid, token)
+
+        self.source.status.connect(stop_on_ready)
+        self.respond("poll", last_sequence=11, events=[self.event_row()])
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
+        self.respond("stop", stop_inspection="owned-pdd-idle-stop-v1", last_sequence=11)
+        self.assertTrue(self.source.metadata(self.sid)["receive_result_unverified"])
 
     def test_same_shop_guard_survives_new_source_but_does_not_block_other_shop(self):
         request = self.arm_and_poll()

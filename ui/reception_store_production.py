@@ -25,12 +25,15 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+from core.reception_douyin_attempts import DouyinUnresolvedAttempt
 from core.reception_ingress import _identifier, _scope_reason
 from core.reception_dom import sdk_target_profile
+from core.reception_receipts import ReceiptRecord
 from core.reception_store_dispatch import (StoreDispatchTicket, PENDING_REPLY_CONTRACT,
     PENDING_REPLY_BASELINE_KIND, event_delivery_contract, SDK_DELIVERY_CONTRACT,
-    CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT, _pdd_official_panel)
-from ui.reception_auto_reply import effective_session
+    CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT,
+    SKIPPED_DUPLICATE, WAITING_BUYER_RECEIPT, _can_wait_for_buyer_receipt, _pdd_official_panel)
+from ui.reception_auto_reply import OwnedPageTransport, effective_session
 from ui.reception_production import ProductionNativeAutoReplyController
 
 
@@ -131,7 +134,30 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         # 店铺的调度器基线为空，真机 baseline_len=0 铁证）」与「聚焦后新出现
         # 的商家消息」。
         self._store_focus_tails = {}
+        owns_transport = options.get("transport") is None
         super().__init__(host, **options)
+        if owns_transport and isinstance(self.transport, OwnedPageTransport):
+            # Loaded merchant pages have taken 7-12s to answer a read-only
+            # probe. Keep this production SDK preflight bounded independently
+            # of native input, actual dispatch leases and receipt deadlines.
+            self.transport._sdk_preflight_read_timeout = 30.0
+        ledger = getattr(self.core, "_ledger", None)
+        bind_evidence = getattr(scheduler, "bind_dispatch_evidence_lookup", None)
+        evidence_for = getattr(ledger, "dispatch_evidence", None)
+        if callable(bind_evidence) and callable(evidence_for):
+            bind_evidence(evidence_for)
+        bind_status = getattr(scheduler, "bind_dispatch_status_lookup", None)
+        status_for = getattr(ledger, "status", None)
+        if callable(bind_status) and callable(status_for):
+            bind_status(status_for)
+        bind_unsent = getattr(scheduler, "bind_verified_unsent_source_lookup", None)
+        unsent_for = getattr(ledger, "verified_not_sent_douyin_source", None)
+        if callable(bind_unsent) and callable(unsent_for):
+            bind_unsent(unsent_for)
+        bind_hold = getattr(scheduler, "bind_buyer_delivery_hold_lookup", None)
+        hold_for = getattr(ledger, "buyer_delivery_held", None)
+        if callable(bind_hold) and callable(hold_for):
+            bind_hold(hold_for)
         self.status_changed.connect(self._store_status)
         # Connected during construction, before the host's fleet resume slot.
         self.receipt_confirmed.connect(self._store_receipt_confirmed)
@@ -206,38 +232,48 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             raise ValueError("store_saved_profile_mismatch")
         return (browser, page, profile, self._epochs.get(sid), self.host._identity_epochs.get(sid, 0))
 
+    def _context_rejected(self, reason):
+        self._trace("store_ticket_context_rejected", reason=reason)
+        return False
+
     def _ticket_context(self, sid, ticket):
+        stage = "ticket"
         try:
             event = ticket.request.event
             if (self._disposed or not self.is_enabled(sid) or event.scope.session_id != sid
                     or self.scheduler.owns_ticket(ticket) is not True):
-                return False
+                return self._context_rejected("ticket_inactive")
+            stage = "source"
             current = self.scope_provider(sid)
             if (type(current) is not tuple or len(current) != 2 or _scope_reason(current[0])
                     or type(current[1]) is not int or current != (event.scope, event.generation)):
-                return False
+                return self._context_rejected("source_changed")
+            stage = "account"
             session = effective_session(self.host, self.core, sid)
             browser = self.host.browsers.get(sid)
             if (type(session) is not dict or session.get("identity_verified") is not True
                     or (session.get("session_id"), session.get("platform"), session.get("shop_id"), session.get("user_id"))
-                    != (sid, event.scope.platform, event.scope.shop_id, event.scope.operator_id)
-                    or session.get("auto_reply_enabled") is not True
+                    != (sid, event.scope.platform, event.scope.shop_id, event.scope.operator_id)):
+                return self._context_rejected("account_binding")
+            if (session.get("auto_reply_enabled") is not True
                     or self.host.account_states.get(sid) != "verified"
-                    or self.host.page_states.get(sid, (None,))[0] != "ready"
-                    # 2026-11-22 快语是 hash 路由 SPA：点开会话后 URL 追加
-                    # #ud=<buyer>，scope.page_url 是聚焦时刻快照，此后 hash 随
-                    # 会话切换变化导致这里恒 fail（实测 submit_target_rejected
-                    # ctx=False，page_state/route_kind/account_state 全绿）。
-                    # 与 focus 校验（81d8cde）同款修复：URL 比较忽略 hash 段。
-                    or (browser.view.url().toString() or "").split("#")[0]
-                        != (event.scope.page_url or "").split("#")[0]):
-                return False
+                    or self.host.page_states.get(sid, (None,))[0] != "ready"):
+                return self._context_rejected("reception_not_ready")
+            stage = "route"
+            # Kuaishou changes the fragment when a different chat is focused.
+            if ((browser.view.url().toString() or "").split("#")[0]
+                    != (event.scope.page_url or "").split("#")[0]):
+                return self._context_rejected("route_changed")
+            stage = "page"
             held = self._store_owned.get(sid)
             if held is not None and self._owned_stamp(sid) != held:
-                return False
-            return self._scope_valid(sid)
+                return self._context_rejected("owned_page_changed")
+            stage = "profile"
+            if not self._scope_valid(sid):
+                return self._context_rejected("profile_changed")
+            return True
         except Exception:
-            return False
+            return self._context_rejected(stage + "_unavailable")
 
     def can_accept_target(self, sid):
         """Backpressure query for the owner before obtaining a focus lease."""
@@ -288,13 +324,15 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 except Exception:
                     pass
                 return False
-        if not self.can_accept_target(sid) or not self._ticket_context(sid, ticket):
+        can_accept = self.can_accept_target(sid)
+        context_valid = self._ticket_context(sid, ticket) if can_accept else None
+        if not can_accept or not context_valid:
             try:
                 from utils.logger_loguru import get_logger
                 get_logger(__name__).warning(
                     "[store_production] submit_target_rejected sid={} can_accept={} ctx={} "
                     "enabled={} has_ticket={} page_state={} route_kind={} account_state={}",
-                    sid[:12], self.can_accept_target(sid), self._ticket_context(sid, ticket),
+                    sid[:12], can_accept, context_valid,
                     self.is_enabled(sid), sid in self._store_tickets,
                     self.host.page_states.get(sid, (None,))[0],
                     getattr(self.host.browsers.get(sid), "current_route_kind", "?"),
@@ -321,6 +359,7 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         if sid in self._store_retiring:
             return super().set_enabled(sid, False)
         if sid in self._store_tickets:
+            self._trace("store_target_stopped", reason="scope_revoked", generating=sid in self._workers)
             self._retire_store(sid, "CANCELLED", pause=True)
         elif self.is_enabled(sid):
             super().set_enabled(sid, False)
@@ -330,23 +369,27 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         ticket = self._store_tickets.get(sid)
         if ticket is None or not self._ticket_context(sid, ticket):
             raise ValueError("store_target_context_changed")
-        message, scope = ticket.request.event.message, ticket.request.event.scope
-        if ((snapshot.platform, snapshot.session_id, snapshot.shop_id, snapshot.operator_id,
-                snapshot.customer_uid, snapshot.conversation_id)
-                != (scope.platform, scope.session_id, scope.shop_id, scope.operator_id,
-                    message.buyer_id, message.conversation_id)
-                or snapshot.identity_verified is not True or snapshot.page_ready is not True
-                or snapshot.observation_complete is not True or snapshot.baseline_complete is not True
-                or snapshot.page_epoch != scope.document_epoch
-                or data.get("account_identity_verified") is not True
-                or data.get("composer_empty") is not True or data.get("attachments_present") is not False
-                or snapshot.manual is not False or snapshot.draft_text):
+        event = ticket.request.event
+        message, scope = event.message, event.scope
+        same_account = ((snapshot.platform, snapshot.session_id, snapshot.shop_id, snapshot.operator_id)
+                        == (scope.platform, scope.session_id, scope.shop_id, scope.operator_id))
+        same_buyer = (snapshot.customer_uid, snapshot.conversation_id) == (message.buyer_id, message.conversation_id)
+        identity_ok = snapshot.identity_verified is True and data.get("account_identity_verified") is True
+        frame_ok = (snapshot.page_ready is True and snapshot.observation_complete is True
+                    and snapshot.baseline_complete is True)
+        document_ok = snapshot.page_epoch == scope.document_epoch
+        composer_ok = (data.get("composer_empty") is True and data.get("attachments_present") is False
+                       and snapshot.manual is False and not snapshot.draft_text)
+        kind_ok = not event.verified_buyer_image_tail or snapshot.source_kind == "image"
+        if not (same_account and same_buyer and identity_ok and frame_ok and document_ok and composer_ok and kind_ok):
+            self._trace("store_target_snapshot_rejected", same_account=same_account, same_buyer=same_buyer,
+                        identity_ok=identity_ok, frame_ok=frame_ok, document_ok=document_ok,
+                        composer_ok=composer_ok, kind_ok=kind_ok)
             raise ValueError("store_target_snapshot_unverified")
         previous = self._store_documents.get(sid)
         if previous is not None and snapshot.page_epoch != previous:
             raise ValueError("store_target_document_changed")
         self._store_documents[sid] = snapshot.page_epoch
-        event = ticket.request.event
         panel = _pdd_official_panel(event)
         pending = event_delivery_contract(event) == PENDING_REPLY_CONTRACT
         if (ticket.baseline_kind == PENDING_REPLY_BASELINE_KIND) != (pending or panel):
@@ -454,89 +497,103 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             # enter the parent's dynamic target snapshot and become ERROR.
             self._pending.pop(sid, None)
             return
-        if (pending["kind"] in {"observe", "before_send"}
-                and sid in self._store_tickets and self._context_valid(sid, pending)):
-            card = self._store_tickets[sid].request.event.kind == "card"
-            # 2026-11-25 积压回补授权语义：followup 检测基准同样用锚点
-            # （聚焦放行漂移后的实时消息）——锚点即「聚焦时页面最后买家
-            # 消息」，买家再发新消息时 fresh != anchor 才是真实的 followup。
-            _tk = self._store_tickets[sid]
-            old = _tk.anchor_message if _tk.anchor_message is not None else _tk.request.event.message
-            try:
-                data, fresh = self._target_snapshot(sid, raw)
-                # Same-customer follow-ups cancel the old core generation but
-                # never admit the replacement here. Its separately verified
-                # event must get its own scheduler ticket and real fresh read.
-                # 系统卡收尾候选（kind='card'）的 is_latest/is_unreplied 天然为
-                # False（尾部是系统卡，不是买家新消息），不能当作 followup 信号；
-                # 只按聚焦锚点 message 是否变化判定，尾部是否仍为系统卡由
-                # _snapshot 的 card 校验兜底。
-                # 2026-11-25 权威语义：followup 只认「新的买家消息」——页面
-                # 最新消息是商家侧（平台自动回复在锚点之后，direction=
-                # outbound）不算会话前进；is_unreplied/is_latest 判定会被
-                # 平台自动回复干扰（is_latest 混入「买家消息是尾部」成分，
-                # 自动回复场景恒 False——真机 ...21804 循环根因），视口判定
-                # 用 data.at_latest（JS 层纯滚动/渲染判定）；买家是否又发了
-                # 新消息由 latest_inbound 是否仍为锚点判定。
-                followup_new_inbound = (fresh.message_id != old.message_id
-                                        and fresh.direction == "incoming")
-                # 生成期间新出现的商家侧消息（人工回复→drain 防重复发送，既有
-                # 契约保持）：区分「聚焦前已存在的平台自动回复」（在聚焦时固化
-                # 的 baseline_message_ids 中，不触发）与「生成期间新出现的」
-                # （不在集合中，触发）。
-                _tk2 = self._store_tickets.get(sid)
-                _baseline_ids = set(getattr(_tk2, "baseline_message_ids", ()) or ())
-                # 2026-11-26 官方预警收尾：cut/pending 店铺的 ticket 基线为空
-                # （调度器 state.baseline={}），followup 检测若只读 ticket
-                # 基线，会把聚焦前已存在的平台自动回复尾（欢迎语/机器人代答）
-                # 误判为「生成期新出现的商家消息」并取消轮次（真机铁证）。
-                # 并入聚焦读取时验证帧记录的尾 id（note_focus_tail）——聚焦前
-                # 已存在的尾不构成 followup；聚焦后新出现的商家消息不在其中，
-                # 仍触发（drain 契约保留）。complete_store_cohort 店铺 ticket
-                # 基线本就完整，行为不变。
-                if _tk2 is not None and _tk2.baseline_kind in {
-                        "nonreplaying_registration_cut", PENDING_REPLY_BASELINE_KIND}:
-                    _focus_tail = self._store_focus_tails.get(sid)
-                    if _focus_tail:
-                        _baseline_ids.add(_focus_tail)
-                _latest_out = data.get("latest_message") or {}
-                followup_outbound_new = (not card and _latest_out.get("direction") == "outbound"
-                                         and _latest_out.get("message_id")
-                                         and _latest_out.get("message_id") not in _baseline_ids)
-                followup_stale_view = (not card and (data.get("at_latest") is not True
-                                                     or (data.get("latest_inbound") or {}).get("message_id")
-                                                     != old.message_id))
-                if followup_new_inbound or followup_outbound_new or followup_stale_view:
-                    # 2026-11-26 官方预警收尾诊断：记录具体触发分支与消息 id，
-                    # 区分「既有平台自动回复被误判为生成期新消息」（ticket 基线
-                    # 不含尾部商家消息）与真实 followup。
-                    try:
-                        from utils.logger_loguru import get_logger
-                        get_logger(__name__).warning(
-                            "[store_production] followup_detected sid={} kind={} new_inbound={} out_new={} "
-                            "stale_view={} anchor={} fresh_id={} tail={} tail_dir={} baseline_len={} tail_in_baseline={} "
-                            "tk_kind={} focus_tail={}",
-                            sid[:12], pending["kind"], followup_new_inbound, followup_outbound_new,
-                            followup_stale_view, old.message_id, fresh.message_id,
-                            _latest_out.get("message_id"), _latest_out.get("direction"),
-                            len(_baseline_ids), _latest_out.get("message_id") in _baseline_ids,
-                            getattr(_tk2, "baseline_kind", None),
-                            (self._store_focus_tails.get(sid) or "")[:16])
-                    except Exception:
-                        pass
-                    self._pending.pop(sid, None)
-                    self.core.observe(fresh, allow_new_job=False)
-                    self._discard_prepared(sid)
-                    self._store_followups[sid] = (data.get("latest_message") or {}).get("direction") == "outbound"
-                    if sid in self._workers:
-                        self._store_draining.add(sid)
-                    else:
-                        self._complete_followup(sid)
-                    return
-            except Exception:
-                self._retire_store(sid, "CANCELLED", pause=True)
-                return
         return super()._receive(sid, token, raw)
+
+    def _consume_read_followup(self, sid, pending, raw):
+        # The parent has verified the token, page owner and read deadline.
+        ticket = self._store_tickets.get(sid)
+        if ticket is None:
+            return True
+        card = ticket.request.event.kind == "card"
+        # 2026-11-25 积压回补授权语义：followup 检测基准同样用锚点
+        # （聚焦放行漂移后的实时消息）——锚点即「聚焦时页面最后买家
+        # 消息」，买家再发新消息时 fresh != anchor 才是真实的 followup。
+        old = ticket.anchor_message or ticket.request.event.message
+        try:
+            data, fresh = self._target_snapshot(sid, raw)
+            if self._store_tickets.get(sid) is not ticket or sid in self._pending:
+                return True
+            # Same-customer follow-ups cancel the old core generation but
+            # never admit the replacement here. Its separately verified
+            # event must get its own scheduler ticket and real fresh read.
+            # 系统卡收尾候选（kind='card'）的 is_latest/is_unreplied 天然为
+            # False（尾部是系统卡，不是买家新消息），不能当作 followup 信号；
+            # 只按聚焦锚点 message 是否变化判定，尾部是否仍为系统卡由
+            # _snapshot 的 card 校验兜底。
+            # 2026-11-25 权威语义：followup 只认「新的买家消息」——页面
+            # 最新消息是商家侧（平台自动回复在锚点之后，direction=
+            # outbound）不算会话前进；is_unreplied/is_latest 判定会被
+            # 平台自动回复干扰（is_latest 混入「买家消息是尾部」成分，
+            # 自动回复场景恒 False——真机 ...21804 循环根因），视口判定
+            # 用 data.at_latest（JS 层纯滚动/渲染判定）；买家是否又发了
+            # 新消息由 latest_inbound 是否仍为锚点判定。
+            followup_new_inbound = (fresh.message_id != old.message_id
+                                    and fresh.direction == "incoming")
+            # 生成期间新出现的商家侧消息（人工回复→drain 防重复发送，既有
+            # 契约保持）：区分「聚焦前已存在的平台自动回复」（在聚焦时固化
+            # 的 baseline_message_ids 中，不触发）与「生成期间新出现的」
+            # （不在集合中，触发）。
+            _tk2 = self._store_tickets.get(sid)
+            _baseline_ids = set(getattr(_tk2, "baseline_message_ids", ()) or ())
+            # 2026-11-26 官方预警收尾：cut/pending 店铺的 ticket 基线为空
+            # （调度器 state.baseline={}），followup 检测若只读 ticket
+            # 基线，会把聚焦前已存在的平台自动回复尾（欢迎语/机器人代答）
+            # 误判为「生成期新出现的商家消息」并取消轮次（真机铁证）。
+            # 并入聚焦读取时验证帧记录的尾 id（note_focus_tail）——聚焦前
+            # 已存在的尾不构成 followup；聚焦后新出现的商家消息不在其中，
+            # 仍触发（drain 契约保留）。complete_store_cohort 店铺 ticket
+            # 基线本就完整，行为不变。
+            if _tk2 is not None and _tk2.baseline_kind in {
+                    "nonreplaying_registration_cut", PENDING_REPLY_BASELINE_KIND}:
+                _focus_tail = self._store_focus_tails.get(sid)
+                if _focus_tail:
+                    _baseline_ids.add(_focus_tail)
+            _latest_out = data.get("latest_message") or {}
+            followup_outbound_new = (not card and _latest_out.get("direction") == "outbound"
+                                     and _latest_out.get("message_id")
+                                     and _latest_out.get("message_id") not in _baseline_ids)
+            followup_stale_view = (not card and (data.get("at_latest") is not True
+                                                 or (data.get("latest_inbound") or {}).get("message_id")
+                                                 != old.message_id))
+            if followup_new_inbound or followup_outbound_new or followup_stale_view:
+                # 2026-11-26 官方预警收尾诊断：记录具体触发分支与消息 id，
+                # 区分「既有平台自动回复被误判为生成期新消息」（ticket 基线
+                # 不含尾部商家消息）与真实 followup。
+                try:
+                    from utils.logger_loguru import get_logger
+                    get_logger(__name__).warning(
+                        "[store_production] followup_detected sid={} kind={} new_inbound={} out_new={} "
+                        "stale_view={} anchor={} fresh_id={} tail={} tail_dir={} baseline_len={} tail_in_baseline={} "
+                        "tk_kind={} focus_tail={}",
+                        sid[:12], pending["kind"], followup_new_inbound, followup_outbound_new,
+                        followup_stale_view, old.message_id, fresh.message_id,
+                        _latest_out.get("message_id"), _latest_out.get("direction"),
+                        len(_baseline_ids), _latest_out.get("message_id") in _baseline_ids,
+                        getattr(_tk2, "baseline_kind", None),
+                        (self._store_focus_tails.get(sid) or "")[:16])
+                except Exception:
+                    pass
+                self.core.observe(fresh, allow_new_job=False)
+                self._discard_prepared(sid)
+                self._store_followups[sid] = (data.get("latest_message") or {}).get("direction") == "outbound"
+                if sid in self._workers:
+                    self._store_draining.add(sid)
+                else:
+                    self._complete_followup(sid)
+                return True
+        except Exception as exc:
+            reason = exc.args[0] if type(exc) is ValueError and len(exc.args) == 1 else None
+            if type(reason) is not str or reason not in {
+                "store_target_context_changed", "store_target_snapshot_unverified",
+                "store_target_document_changed", "store_pending_ticket_unverified",
+                "store_target_kind_unverified",
+            }:
+                reason = "target_read_failed"
+            self._trace("store_target_read_rejected", kind=pending["kind"], reason=reason)
+            if self._store_tickets.get(sid) is ticket and sid not in self._pending:
+                self._retire_store(sid, "CANCELLED", pause=True)
+            return True
+        return False
 
     def _start_worker(self, sid, job):
         ticket = self._store_tickets.get(sid)
@@ -609,10 +666,47 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 reconcile(evidence_for)
                 reconcile_legacy = getattr(self.scheduler, "reconcile_legacy_panel", None)
                 if callable(reconcile_legacy):
-                    reconcile_legacy(evidence_for)
+                    source = getattr(self.host, "store_source", None)
+                    receipts = getattr(self._receipt_recovery, "store", None)
+                    reconcile_legacy(lambda key: evidence_for(key, include_unsettled=True),
+                                     coverage_for=getattr(source, "pending_panel_coverage", None),
+                                     isolated_submission_for=getattr(receipts, "isolated_submission", None))
         return super().tick()
 
-    def _request(self, sid, kind, payload=None):
+    def _retry_expired_read(self, sid, pending):
+        """Re-read an owned target once before any send has been created."""
+        kind, payload = pending["kind"], pending["payload"]
+        ticket = self._store_tickets.get(sid)
+        platform = ticket.request.event.scope.platform if ticket is not None else None
+        douyin_read = (platform == "douyin" and kind == "before_send"
+                       and type(self.transport) is OwnedPageTransport
+                       and self.transport._sdk_preflight_read_budget() == 30.0)
+        if (kind not in {"observe", "before_send"}
+                or pending.get("native_account_required") is not True or ticket is None
+                or (platform != "pinduoduo" and not douyin_read)
+                or sid in self._store_draining or sid in self._store_retiring
+                or sid in self._sends or self.has_unverified_dispatch(sid)
+                or (kind == "before_send" and self._prepared.get(sid) is not payload)):
+            return False
+        if not self._context_valid(sid, pending) or not self._ticket_context(sid, ticket):
+            return self._store_tickets.get(sid) is not ticket
+        if pending.get("read_retried") is True:
+            # No reservation or send script exists. Retire this candidate
+            # before ERROR synchronously pauses the store. Only the current
+            # owned pending job may get the ledger's single fresh-recheck
+            # permit; old cancellations and unknown sends are untouched.
+            defer = getattr(self.core, "defer_prepared_read_timeout", None)
+            if (douyin_read and ticket.request.event.pending_reply_verified is True
+                    and callable(defer) and defer(payload)):
+                self._prepared.pop(sid, None)
+                self._trace("dy_unsent_read_deferred", sid=sid[:8])
+            return False
+        self._trace("dy_pre_dispatch_read_retry" if douyin_read else "pdd_pre_dispatch_read_retry",
+                    sid=sid[:8], kind=kind)
+        requested = self._request(sid, kind, payload, read_retried=True)
+        return requested or self._store_tickets.get(sid) is not ticket
+
+    def _request(self, sid, kind, payload=None, *, read_retried=False):
         ticket = self._store_tickets.get(sid)
         if ticket is None or not self._ticket_context(sid, ticket):
             if ticket is not None:
@@ -622,7 +716,7 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             reserve = getattr(self.scheduler, "reserve_obligation", None)
             if callable(reserve) and not reserve(ticket, payload["reservation"].job.message_key):
                 return False
-        return super()._request(sid, kind, payload)
+        return super()._request(sid, kind, payload, read_retried=read_retried)
 
     def _send_authorized(self, sid, pending, initial_session, token):
         ticket = self._store_tickets.get(sid)
@@ -649,6 +743,15 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             self.core.reserve_send(prepared, replace(prepared.job.snapshot,
                 is_latest=False, is_unreplied=False))
 
+    def _pdd_handoff_delivery_unverified(self, ticket):
+        if ticket.request.event.scope.platform != "pinduoduo":
+            return False
+        try:
+            key = self.scheduler._dispatch_key(ticket)
+            return self.core._ledger.status(key) == "SENT_UNVERIFIED"
+        except Exception:
+            return True  # A missing read cannot prove the handoff was unsent.
+
     def _retire_store(self, sid, outcome, *, pause):
         ticket = self._store_tickets.get(sid)
         if ticket is None or sid in self._store_retiring:
@@ -667,35 +770,107 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 worker = self._workers.get(sid)
                 if worker is not None:
                     worker.request_stop()
-            if self.has_unverified_dispatch(sid):
+            if (self.has_unverified_dispatch(sid)
+                    or outcome in {"CANCELLED", "SKIPPED", SKIPPED_DUPLICATE, "NOT_SENT"}
+                    and self._pdd_handoff_delivery_unverified(ticket)):
                 outcome, pause = "UNVERIFIED", True
                 self._revoke_pilot(sid)
                 self.scheduler.pause(ticket.request.event.scope, "DELIVERY_UNVERIFIED")
                 super().set_enabled(sid, False)
-            elif pause and outcome in {"CANCELLED", "SKIPPED"}:
+            elif pause and outcome in {"CANCELLED", "SKIPPED", SKIPPED_DUPLICATE}:
                 # The existing controller has just cancelled all uncommitted
                 # work. This is explicit NOT_SENT, not an unknown recall claim.
                 outcome = "NOT_SENT"
             self.scheduler.complete(ticket, outcome)
             if outcome != "UNVERIFIED":
-                prepared = self._prepared.pop(sid, None)
-                if prepared is not None:
-                    self._cancel_unsent_prepared(prepared)
-                self._store_tickets.pop(sid, None)
-                self._store_owned.pop(sid, None)
-                self._store_documents.pop(sid, None)
-                self._store_worker_tickets.pop(sid, None)
-                self._store_followups.pop(sid, None)
+                self._forget_store_ticket(sid)
             self._store_draining.discard(sid)
         finally:
             self._store_retiring.discard(sid)
+
+    def _forget_store_ticket(self, sid):
+        prepared = self._prepared.pop(sid, None)
+        if prepared is not None:
+            self._cancel_unsent_prepared(prepared)
+        ticket = self._store_tickets.pop(sid, None)
+        page_epoch = self._store_documents.pop(sid, None)
+        if ticket is not None and page_epoch is not None:
+            event = ticket.request.event
+            anchor = ticket.anchor_message or event.message
+            scope = event.scope
+            if self.core.release_idle_target(platform=scope.platform, session_id=sid, shop_id=scope.shop_id,
+                                             operator_id=scope.operator_id, page_epoch=page_epoch,
+                                             customer_uid=anchor.buyer_id, conversation_id=anchor.conversation_id):
+                self._store_baselines.discard((ticket.request.scheduler_epoch, scope, event.generation,
+                                               anchor.buyer_id, anchor.conversation_id))
+        self._store_owned.pop(sid, None)
+        self._store_worker_tickets.pop(sid, None)
+        self._store_followups.pop(sid, None)
+
+    def isolate_aged_douyin_attempt(self, sid, attempt):
+        """Free a paused store's old ticket once its exact buyer is durably held."""
+        self._assert_ui()
+        ticket = self._store_tickets.get(sid)
+        if (type(attempt) is not DouyinUnresolvedAttempt or self._disposed or ticket is None
+                or sid in self._store_retiring or self.is_enabled(sid)
+                or sid in self._pending or sid in self._sends or sid in self._prepared or sid in self._workers
+                or self._douyin_attempt_store is None):
+            return False
+        event, context = ticket.request.event, attempt.context
+        anchor = ticket.anchor_message or event.message
+        if ((event.scope.platform, event.scope.session_id, event.scope.shop_id, event.scope.operator_id,
+             anchor.buyer_id, anchor.conversation_id, anchor.message_id)
+                != ("douyin", sid, context["shop_id"], context["operator_id"],
+                    context["customer_id"], context["conversation_id"], context["source_message_id"])
+                or self.scheduler._dispatch_key(ticket) != attempt.message_key):
+            return False
+        markers = self._unverified_dispatches.get(sid, {})
+        if (set(markers) - {attempt.reservation_id} or not self._douyin_attempt_store.is_buyer_isolated(attempt)
+                or not self.scheduler.release_isolated_handoff(ticket)):
+            return False
+        self._unverified_dispatches.pop(sid, None)
+        self._forget_store_ticket(sid)
+        self._store_draining.discard(sid)
+        return True
+
+    def pdd_stopped_receipt_ticket(self, sid, record):
+        """Match an idle PDD controller to the exact handoff still awaiting proof."""
+        self._assert_ui()
+        ticket = self._store_tickets.get(sid)
+        if (type(record) is not ReceiptRecord or record.state != "SUBMITTED" or self._disposed
+                or ticket is None or sid in self._store_retiring or self.is_enabled(sid)
+                or sid in self._pending or sid in self._sends or sid in self._prepared or sid in self._workers
+                or not self.scheduler.can_release_isolated_handoff(ticket)):
+            return None
+        event, context = ticket.request.event, record.context
+        anchor = ticket.anchor_message or event.message
+        if ((event.scope.platform, event.scope.session_id, event.scope.shop_id, event.scope.operator_id,
+             anchor.buyer_id, anchor.conversation_id, anchor.message_id)
+                != ("pinduoduo", sid, context.shop_id, context.operator_id,
+                    context.customer_id, context.conversation_id, context.source_message_id)
+                or not context.reservation_id or self.scheduler._dispatch_key(ticket) != context.message_key
+                or set(self._unverified_dispatches.get(sid, {})) - {context.reservation_id}):
+            return None
+        return ticket
+
+    def release_pdd_isolated_handoff(self, sid, record, ticket):
+        """Retire only the old scheduler ticket, retaining the buyer's delivery hold."""
+        if (self._receipt_recovery is None or ticket is None
+                or self.pdd_stopped_receipt_ticket(sid, record) is not ticket
+                or not self._receipt_recovery.store.is_buyer_isolated(record)
+                or not self.scheduler.release_isolated_handoff(ticket)):
+            return False
+        self._unverified_dispatches.pop(sid, None)
+        self._forget_store_ticket(sid)
+        self._store_draining.discard(sid)
+        return True
 
     def _store_receipt_confirmed(self, sid, receipt):
         """Release only the original ticket proven by this late receipt."""
         self._assert_ui()
         ticket = self._store_tickets.get(sid)
         if (self._disposed or ticket is None or type(receipt) is not dict
-                or receipt.get("status") != "CONFIRMED" or receipt.get("platform") != "pinduoduo"
+                or receipt.get("status") != "CONFIRMED" or receipt.get("platform") not in {"pinduoduo", "douyin"}
                 or not receipt.get("receipt_id") or not receipt.get("outgoing_message_id")):
             return
         event = ticket.request.event
@@ -750,19 +925,33 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 return
             ticket = self._store_tickets[sid]
             mapped = "NEEDS_HUMAN" if kind == "DRAFT_REVIEW" else kind
+            event = ticket.request.event
+            if (kind == "DRAFT_REVIEW" and reason == "buyer_delivery_held"
+                    and getattr(outcome, "status", None) == "DRAFT_REVIEW"
+                    and _can_wait_for_buyer_receipt(event)
+                    and sid not in self._sends):
+                # Waiting for another message's receipt has not attempted
+                # this source. A fresh official read can retry it later.
+                mapped = WAITING_BUYER_RECEIPT
             if mapped == "CANCELLED" or mapped == "SKIPPED" and reason == "duplicate_message":
                 from core.reception_store_dispatch import _official_pending_event
-                if _official_pending_event(ticket.request.event):
+                if _official_pending_event(event):
                     try:
-                        evidence = self.core._ledger.dispatch_evidence(self.scheduler._dispatch_key(ticket))
+                        dispatch_key = self.scheduler._dispatch_key(ticket)
+                        evidence = self.core._ledger.dispatch_evidence(dispatch_key)
+                        duplicate_unresolved = (evidence is None and kind == "SKIPPED"
+                            and getattr(outcome, "status", None) == "SKIPPED"
+                            and self.core._ledger.status(dispatch_key) == "CANCELLED")
                     except Exception:
-                        evidence = None
+                        evidence, duplicate_unresolved = None, False
                     if evidence == "platform_confirmed":
                         mapped = "COMPLETED"
                     elif evidence == "answer_present":
                         mapped = "ANSWER_PRESENT"
                     elif evidence == "verified_not_sent" and kind == "CANCELLED":
                         mapped = "NOT_SENT"
+                    elif duplicate_unresolved:
+                        mapped = SKIPPED_DUPLICATE
             self._retire_store(sid, mapped, pause=False)
         elif kind in {"PAUSED", "ERROR", "UNAVAILABLE", "DIAGNOSTIC"}:
             self._retire_store(sid, "CANCELLED", pause=True)
@@ -776,6 +965,7 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         elif enabled is True and not self.is_enabled(sid):
             self._clear_store_baselines(sid)
         if enabled is False and sid in self._store_tickets and sid not in self._store_retiring:
+            self._trace("store_target_stopped", reason="controller_disabled", generating=sid in self._workers)
             self._retire_store(sid, "CANCELLED", pause=True)
             return
         return super().set_enabled(sid, enabled)
@@ -803,7 +993,10 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 self._retire_store(sid, "CANCELLED", pause=True)
             elif self.is_enabled(sid):
                 self._pause_idle_scope(sid)
-        return super().bind_browser(sid, browser)
+        result = super().bind_browser(sid, browser)
+        from ui.reception_sdk_http_budget import install
+        install(self, sid, browser)
+        return result
 
     def _page_changed(self, sid, browser):
         if self._bindings.get(sid) is browser:

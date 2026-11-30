@@ -2287,9 +2287,17 @@ class MainWindow(FluentWindow):
         shop_manager = getattr(self, "reception_shop_manager_view", None)
         if shop_manager is not None:
             shop_manager.dispose()
+        legacy_replies_stopped = False
         try:
             from ui.auto_reply.manager import auto_reply_manager
             auto_reply_manager.stop_all()
+            legacy_replies_stopped = auto_reply_manager.get_running_count() == 0
         except Exception as exc:
             self.logger.warning(f"关闭窗口时停止自动回复失败：{exc}")
         a0.accept()
+        app = QApplication.instance()
+        if legacy_replies_stopped and getattr(app, "main_window", None) is self:
+            # Only the application root requests exit. Auxiliary windows
+            # still receive their Qt close events and can defer the quit.
+            self.logger.info("shutdown_main_window_accepted")
+            QTimer.singleShot(0, app.quit)

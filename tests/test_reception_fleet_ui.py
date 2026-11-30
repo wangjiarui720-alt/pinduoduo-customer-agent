@@ -280,6 +280,8 @@ class PureCoordinatorHarness:
         self.now, self.timeout = 0.0, 10.0
         self.clock = lambda: self.now
         self._pending, self._targets, self._blocked = {}, set(), {}
+        self._launch_waiting = {}
+        self._launch_timer = None
         self._restore_at = {}
         self._startup_reloads = {}
         self._explicit_pause = _read_explicit_pause(self.registry)
@@ -440,17 +442,104 @@ class FleetCoordinatorContractTests(unittest.TestCase):
         from unittest.mock import patch
 
         c = self.coordinator
-        c._ADMIT_INTERVAL_MS = ReceptionFleetCoordinator._ADMIT_INTERVAL_MS
         timer = Mock()
         with patch("ui.reception_fleet.QTimer", return_value=timer):
             ReceptionFleetCoordinator._admit_sequentially(c, ["a", "b"])
             self.assertEqual(c.adapter.prepares, ["a"])
             c.pause(["b"])
             step = timer.timeout.connect.call_args.args[0]
+            c.now = 25.0
             step()
         self.assertIn("b", c._explicit_pause)
         self.assertEqual(c.adapter.prepares, ["a"])
         self.assertNotIn(("b", True), c.adapter.enables)
+
+    def test_launch_advances_after_predecessor_is_ready_and_idle(self):
+        from unittest.mock import patch
+
+        c = self.coordinator
+        c.host.store_source = SimpleNamespace(metadata=Mock(return_value={"phase": "ACTIVE", "ready": True}))
+        scanner = SimpleNamespace(metadata=Mock(return_value={"phase": "READING"}))
+        c.host.store_runtime = SimpleNamespace(pending_scanner=scanner)
+        timer = Mock()
+        with patch("ui.reception_fleet.QTimer", return_value=timer):
+            ReceptionFleetCoordinator._admit_sequentially(c, ["a", "b"])
+            step = timer.timeout.connect.call_args.args[0]
+            c.now = 10.0
+            step()
+            self.assertEqual(c.adapter.prepares, ["a"])
+            scanner.metadata.return_value = {"phase": "READY"}
+            self.assertEqual(c.store_metadata("a")["phase"], "RUNNING")
+            c.now = 11.0
+            c.fleet._entries["a"].dispatch_pending = True
+            step()
+            self.assertEqual(c.adapter.prepares, ["a"])
+            c.fleet._entries["a"].dispatch_pending = False
+            c.now = 12.0
+            step()
+        self.assertEqual(c.adapter.prepares, ["a", "b"])
+
+    def test_launch_keeps_original_interval_for_unsettled_predecessor(self):
+        from unittest.mock import patch
+
+        c = self.coordinator
+        c.adapter.ready = False
+        c.timeout = 300.0
+        timer = Mock()
+        with patch("ui.reception_fleet.QTimer", return_value=timer):
+            ReceptionFleetCoordinator._admit_sequentially(c, ["a", "b"])
+            step = timer.timeout.connect.call_args.args[0]
+            for c.now in (10.0, 24.9):
+                step()
+                self.assertEqual(c.adapter.prepares, ["a"])
+            c.now = 25.0
+            step()
+        self.assertEqual(c.adapter.prepares, ["a", "b"])
+        self.assertIn("a", c._pending)
+
+    def test_pause_all_cancels_queued_launch_and_keeps_pause_after_relaunch(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as base:
+            path = Path(base) / "embedded_sessions.json"
+            self.records["b"]["auto_reply_enabled"] = True
+            c = PureCoordinatorHarness(self.records, path)
+            timer = Mock()
+            with patch("ui.reception_fleet.QTimer", return_value=timer):
+                ReceptionFleetCoordinator._admit_sequentially(c, ["a", "b"])
+                self.assertEqual(c.adapter.prepares, ["a"])
+                step = timer.timeout.connect.call_args.args[0]
+                c.pause(persist=True)
+                c.now = 26.0
+                step()
+            self.assertEqual(c.adapter.prepares, ["a"])
+            self.assertFalse(self.records["b"]["auto_reply_enabled"])
+            timer.stop.assert_called_once()
+            relaunch = PureCoordinatorHarness(self.records, path)
+            relaunch.start_on_launch()
+            self.assertEqual(relaunch.adapter.prepares, [])
+            relaunch.start()
+            self.assertEqual(relaunch.adapter.prepares, ["a", "b"])
+            self.assertEqual(_read_explicit_pause(relaunch.registry), set())
+
+    def test_close_stops_queued_launch_without_saving_an_operator_pause(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as base:
+            path = Path(base) / "embedded_sessions.json"
+            c = PureCoordinatorHarness(self.records, path)
+            with patch("ui.reception_fleet.QTimer", return_value=Mock()):
+                ReceptionFleetCoordinator._admit_sequentially(c, ["a", "b"])
+                c.pause()
+            self.assertEqual(c.adapter.prepares, ["a"])
+            self.assertEqual(_read_explicit_pause(c.registry), set())
+            relaunch = PureCoordinatorHarness(self.records, path)
+            relaunch.start_on_launch()
+            self.assertEqual(relaunch.adapter.prepares, ["a", "b"])
 
     def test_delayed_launch_preserves_ai_setting_pause_and_pending_admission(self):
         c = self.coordinator
@@ -600,18 +689,52 @@ class FleetCoordinatorContractTests(unittest.TestCase):
         self.assertEqual(reloads, ["a"])
         self.assertEqual(c._startup_reloads["a"]["count"], 0)
         self.assertEqual(c._startup_reloads["a"]["at"], 95.0)
-        # Still stuck: the counter rebuilds across later timeout cycles, but
-        # the cooldown window suppresses any further reload attempt.
+        # Repeated timeout cycles cannot reload again inside the cooldown.
         for now in (126.0, 137.0, 168.0, 179.0, 210.0, 221.0):
             c.now = now
             c.tick()
         self.assertEqual(reloads, ["a"])
         self.assertEqual(c._startup_reloads["a"]["count"], 3)
-        # After the cooldown expires the next threshold crossing reloads again.
         c.now = 700.0
         c._maybe_reload_stuck_startup("a")
         self.assertEqual(reloads, ["a", "a"])
         self.assertEqual(c._startup_reloads["a"]["count"], 0)
+
+    def test_verified_douyin_cache_stall_reloads_one_page_before_normal_timeout(self):
+        for interruption in (None, "page_changed", "cleanup_unverified", "paused", "selected"):
+            with self.subTest(interruption=interruption):
+                c = PureCoordinatorHarness({"a": {**coordinator_record("a"), "profile_dir": "store-a",
+                    "auto_reply_enabled": True}})
+                c.timeout = 300.0
+                c.adapter.ready = False
+                c.adapter.stop_runtime = lambda sid: c.adapter.set_enabled(sid, False)
+                page = object()
+                reload = Mock()
+                c.host.browsers = {"a": SimpleNamespace(profile=object(), view=SimpleNamespace(page=lambda: page),
+                    reload=reload)}
+                c.host._identity_epochs = {"a": 1}
+                c.host.auto_controller._epochs = {"a": 1}
+                c.host.account_states = {"a": "verified"}
+                c.host.page_states = {"a": ("ready",)}
+                source = {"phase": "CHECKING", "reason": "INGRESS_CACHE_NOT_READY",
+                          "cleanup_done": True, "cleanup_confirmed": True}
+                c.host.store_source = SimpleNamespace(metadata=lambda _sid: source)
+                c.start(["a"])
+                c.now = 89.0
+                c.tick()
+                reload.assert_not_called()
+                if interruption == "page_changed":
+                    c.host._identity_epochs["a"] += 1
+                elif interruption == "cleanup_unverified":
+                    source["cleanup_confirmed"] = False
+                elif interruption == "paused":
+                    c.pause(["a"])
+                elif interruption == "selected":
+                    c.host.current_session_id = "a"
+                c.now = 90.0
+                c.tick()
+                self.assertEqual(reload.call_count, 1 if interruption is None else 0)
+                self.assertNotIn(("a", True), c.adapter.enables)
 
     def test_startup_reload_respects_pause_and_missing_browser(self):
         record = {**coordinator_record("a"), "auto_reply_enabled": True}

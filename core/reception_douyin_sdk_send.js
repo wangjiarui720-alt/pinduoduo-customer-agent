@@ -16,12 +16,40 @@ function (cfg, mode, payload, candidate, readSnapshot) {
                 ?{kind:"data",value:found.value}:{kind:"accessor"};
         }catch(_){return {kind:"opaque"};}
     };
+    const CONTEXT_PATH=["__monaGlobalStore","data","initContextData","im"];
+    const initializationIssue=()=>{
+        let owner=window;
+        for(const key of CONTEXT_PATH){
+            const part=descriptor(owner,key);
+            if(part.kind!=="data"||!object(part.value))return "";
+            owner=part.value;
+        }
+        const sdk=descriptor(owner,"pigeonIM");
+        if(sdk.kind!=="data"||!object(sdk.value))return "";
+        const result=descriptor(sdk.value,"initResult"),task=descriptor(sdk.value,"_initPromise"),
+            lock=descriptor(sdk.value,"_initOrFallbackLock");
+        const core=descriptor(sdk.value,"_coreIM"),context=core.kind==="data"?descriptor(core.value,"ctx"):{},
+            coreResult=context.kind==="data"?descriptor(context.value,"initResult"):{};
+        // Observed platform enum: 3=Succeeded, 5=PrepareHistoryForInboxError.
+        // innerInit rejects before the facade resolves initialized. A settled
+        // failure must not enter sendText, which would wait indefinitely.
+        // Missing fields, accessors and an active retry are not this proof.
+        if(result.kind==="data"&&result.value===5&&coreResult.kind==="data"&&coreResult.value===5&&
+            task.kind==="data"&&task.value===null&&
+            lock.kind==="data"&&lock.value===false)return "SDK_HISTORY_INITIALIZATION_FAILED";
+        // The observed native _sendMsg awaits initialized before dispatch.
+        // Do not reserve a new call while that exact SDK is still starting.
+        return result.kind==="data"&&[0,5].includes(result.value)&&
+            coreResult.kind==="data"&&coreResult.value===1&&task.kind==="data"&&object(task.value)&&
+            lock.kind==="data"&&lock.value===true?"SDK_INITIALIZATION_PENDING":"";
+    };
     const routeOK=()=>cfg&&cfg.schema_version===1&&cfg.platform==="douyin"&&
         location.protocol==="https:"&&location.hostname==="im.jinritemai.com"&&
         (!location.port||location.port==="443")&&
         location.pathname.replace(/\/$/,"")==="/pc_seller_v2/main/workspace";
-    if(!["probe","send"].includes(mode))return blocked("SDK_MODE_UNSUPPORTED");
+    if(!["probe","preflight","send","outcome"].includes(mode))return blocked("SDK_MODE_UNSUPPORTED");
     const key="__jveNativeSdkSendV1";
+    const nonceLimit=2048, receiptRetentionMs=120000;
     const consumed=()=>{
         if(!payload||typeof payload.nonce!=="string")return null;
         const state=descriptor(window,key);
@@ -38,8 +66,11 @@ function (cfg, mode, payload, candidate, readSnapshot) {
             // this attempt only; the receipt lookup may carry it to the operator
             // trace. Fulfillment is still never an official receipt.
             const outcome=descriptor(record,"sdk_outcome");
-            if(outcome.kind==="data"&&(outcome.value==="fulfilled"||outcome.value==="rejected"))
+            if(outcome.kind==="data"&&["pending","fulfilled","rejected"].includes(outcome.value))
                 result.sdk_outcome=outcome.value;
+            const receipt=descriptor(record,"sdk_receipt_id");
+            if(mode==="outcome"&&result.sdk_outcome==="fulfilled"&&receipt.kind==="data"&&typeof receipt.value==="string")
+                result.sdk_receipt_id=receipt.value;
             return result;
         }catch(_){return null;}
     };
@@ -48,11 +79,12 @@ function (cfg, mode, payload, candidate, readSnapshot) {
     // dispatch. Only a new nonce proceeds to all current sending guards.
     if(mode==="send"){const previous=consumed();if(previous)return previous;}
     if(!routeOK())return blocked("SDK_OFFICIAL_WORKSPACE_REQUIRED");
+    if(mode==="outcome")return consumed()||blocked("SDK_SEND_OUTCOME_NOT_FOUND");
     const profile=cfg.profile;
     if(!profile||profile.verified!==true||profile.reader!=="douyin_native_mst_v1")
         return blocked("SDK_PROFILE_UNVERIFIED");
     const approved=profile.read_only===false&&profile.allow_send===true&&profile.send_protocol==="native_sdk_v1";
-    if(mode==="send"&&!approved)return blocked("SDK_SEND_NOT_APPROVED");
+    if((mode==="send"||mode==="preflight")&&!approved)return blocked("SDK_SEND_NOT_APPROVED");
     const leaseOK=()=>payload&&typeof payload.nonce==="string"&&/^[0-9a-f]{32}$/.test(payload.nonce)&&
         Number.isSafeInteger(cfg.issued_ms)&&Number.isSafeInteger(cfg.expires_ms)&&
         cfg.expires_ms-cfg.issued_ms===(cfg.lease_ms??5000)&&Date.now()>=cfg.issued_ms-1000&&Date.now()<=cfg.expires_ms;
@@ -62,15 +94,18 @@ function (cfg, mode, payload, candidate, readSnapshot) {
     const imageURL=value=>{if(typeof value!=='string'||!value.length||value.length>8192||/[\x00-\x20\x7f]/.test(value))return false;
         try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password&&!u.hash&&(!u.port||u.port==='443')&&
             ['p3-pigeon-sign.ecombdimg.com','p6-pigeon-sign.ecombdimg.com','p9-pigeon-sign.ecombdimg.com'].includes(u.hostname);}catch(_){return false;}};
-    const complete=snapshot=>{
-        if(!snapshot||snapshot.schema_version!==1||snapshot.platform!=="douyin"||
-            snapshot.adapter_verified!==true||snapshot.account_identity_verified!==true||
-            !Array.isArray(snapshot.diagnostics)||snapshot.diagnostics.length||
-            !Array.isArray(snapshot.account_diagnostics)||snapshot.account_diagnostics.length||
-            !snapshot.account_state||snapshot.account_state.login_expired!==false||snapshot.account_state.network_error!==false||
-            snapshot.replyable!==true||snapshot.at_latest!==true||snapshot.render_pending!==false||
-            snapshot.composer_empty!==true||snapshot.attachments_present!==false||snapshot.send_enabled!==true||
-            !snapshot.identity||!fields.every(field=>validId(snapshot.identity[field])))return false;
+    const snapshotIssue=snapshot=>{
+        if(!snapshot)return "SNAPSHOT_UNAVAILABLE";
+        if(snapshot.schema_version!==1||snapshot.platform!=="douyin")return "SNAPSHOT_INVALID";
+        if(snapshot.account_identity_verified!==true||!Array.isArray(snapshot.account_diagnostics)||
+            snapshot.account_diagnostics.length||!snapshot.account_state||
+            snapshot.account_state.login_expired!==false||snapshot.account_state.network_error!==false)
+            return "ACCOUNT_UNVERIFIED";
+        if(snapshot.replyable!==true||snapshot.at_latest!==true||snapshot.render_pending!==false||
+            snapshot.composer_empty!==true||snapshot.attachments_present!==false||snapshot.send_enabled!==true)
+            return "PAGE_NOT_READY";
+        if(snapshot.adapter_verified!==true||!Array.isArray(snapshot.diagnostics)||snapshot.diagnostics.length||
+            !snapshot.identity||!fields.every(field=>validId(snapshot.identity[field])))return "SNAPSHOT_INVALID";
         const baseline=snapshot.baseline,latest=snapshot.latest_message,inbound=snapshot.latest_inbound;
         const inputKindOK=!!(baseline&&latest&&inbound&&(
             latest.kind==='text'&&inbound.kind==='text'&&baseline.latest_inbound_kind==='text'||
@@ -88,11 +123,11 @@ function (cfg, mode, payload, candidate, readSnapshot) {
             !Array.isArray(baseline.model_message_ids)||!baseline.model_message_ids.length||baseline.model_message_ids.length>1000||
             !baseline.model_message_ids.every(validId)||new Set(baseline.model_message_ids).size!==baseline.model_message_ids.length||
             baseline.model_count!==baseline.model_message_ids.length||baseline.tail_server_id!==baseline.model_message_ids.at(-1)||
-            !latest||!inbound||(!nativeTail&&latest.message_id!==baseline.tail_server_id))return false;
+            !latest||!inbound||(!nativeTail&&latest.message_id!==baseline.tail_server_id))return "BASELINE_INVALID";
         // 官方预警权威收尾（reader 的 official_pending_reply 形态标记）：尾部
         // 是商家/平台侧消息、最后买家消息带文本。仅放宽「买家消息在尾部 +
         // text/image 形态 + 与尾同文」的形状校验；live 与 expected 的 baseline
-        // 仍由 same() 全量钉死，普通回复（买家尾）走原有严格路径。
+        // 仍由 snapshotChange 全量比较，普通回复（买家尾）走原有严格路径。
         const signoff=snapshot.official_pending_reply===true;
         if((!signoff&&inbound.message_id!==latest.message_id)||
             inbound.direction!=="inbound"||
@@ -103,21 +138,56 @@ function (cfg, mode, payload, candidate, readSnapshot) {
             inbound.text.length>20000||
             (!signoff&&latest.text!==inbound.text)||baseline.latest_message_id!==latest.message_id||
             baseline.latest_inbound_id!==inbound.message_id||baseline.latest_inbound_text!==inbound.text||
-            (!signoff&&baseline.latest_inbound_kind!==latest.kind))return false;
-        return true;
+            (!signoff&&baseline.latest_inbound_kind!==latest.kind))return "SOURCE_INVALID";
+        return "";
     };
-    const same=(current,expected)=>complete(current)&&complete(expected)&&
-        fields.every(field=>current.identity[field]===expected.identity[field])&&
-        ["document_epoch","model_count","tail_server_id","latest_message_id","latest_inbound_id","latest_inbound_text","latest_inbound_kind"]
-            .every(field=>current.baseline[field]===expected.baseline[field])&&
-        (current.baseline.latest_inbound_image_url||'')===(expected.baseline.latest_inbound_image_url||'')&&
-        JSON.stringify(current.baseline.model_message_ids)===JSON.stringify(expected.baseline.model_message_ids);
-    const snapshot=()=>{try{return typeof readSnapshot==="function"?readSnapshot(cfg,"snapshot"):null;}catch(_){return null;}};
+    const snapshotChange=(current,expected)=>{
+        const issue=snapshotIssue(current);
+        if(issue)return issue;
+        if(snapshotIssue(expected))return "EXPECTED_INVALID";
+        if(current.identity.shop_id!==expected.identity.shop_id||current.identity.operator_id!==expected.identity.operator_id)
+            return "ACCOUNT_CHANGED";
+        if(current.identity.customer_id!==expected.identity.customer_id||
+            current.identity.conversation_id!==expected.identity.conversation_id)return "CONVERSATION_CHANGED";
+        const before=expected.baseline,after=current.baseline;
+        if(before.document_epoch!==after.document_epoch)return "DOCUMENT_CHANGED";
+        if(["latest_message_id","latest_inbound_id","latest_inbound_text","latest_inbound_kind"]
+            .some(field=>before[field]!==after[field])||
+            (before.latest_inbound_image_url||'')!==(after.latest_inbound_image_url||''))return "SOURCE_CHANGED";
+        if(before.model_count!==after.model_count||before.tail_server_id!==after.tail_server_id||
+            JSON.stringify(before.model_message_ids)!==JSON.stringify(after.model_message_ids))return "MODEL_CHANGED";
+        return "";
+    };
+    const snapshot=()=>{
+        const readConfig=mode==="preflight"?{...cfg,suppress_history_requests:true}:cfg;
+        try{return typeof readSnapshot==="function"?readSnapshot(readConfig,"snapshot"):null;}catch(_){return null;}
+    };
+    const contextBlock=(stage,detail)=>detail?{
+        ...blocked("SDK_SEND_CONTEXT_CHANGED"),context_stage:stage,context_detail:detail
+    }:null;
+    if(mode==="preflight"){
+        if(!leaseOK())return blocked("SDK_SEND_LEASE_EXPIRED");
+        const live=snapshot(),expected=payload.expected,target=profile.sdk_target;
+        const change=snapshotChange(live,expected);
+        if(change==="PAGE_NOT_READY"&&target&&!snapshotIssue(expected)&&
+            live.observation_source==="native_sdk_target"&&live.render_pending===true&&
+            live.diagnostics?.length===1&&live.diagnostics[0]==="SDK_TARGET_HISTORY_LOADING"&&
+            live.identity?.shop_id===target.shop_id&&live.identity.operator_id===target.operator_id&&
+            expected.identity.shop_id===target.shop_id&&expected.identity.operator_id===target.operator_id&&
+            expected.identity.customer_id===target.buyer_id&&expected.identity.conversation_id===target.conversation_id&&
+            expected.baseline.document_epoch===target.document_epoch&&expected.latest_inbound.message_id===target.source_message_id)
+            return {...contextBlock("BEFORE_DISCOVERY","TARGET_HISTORY_LOADING"),dispatch_nonce:payload.nonce};
+        if(change)return contextBlock("BEFORE_DISCOVERY",change);
+        const initIssue=initializationIssue();if(initIssue)return blocked(initIssue);
+        return {...response("READY","SDK_SEND_PREFLIGHT_READY"),dispatch_nonce:payload.nonce};
+    }
     if(mode==="send") {
         if(!leaseOK())return blocked("SDK_SEND_LEASE_EXPIRED");
         if(typeof candidate!=="string"||!candidate.trim()||candidate.length>800||candidate.includes("\u0000"))
             return blocked("SDK_SEND_TEXT_INVALID");
-        if(!payload||!same(snapshot(),payload.expected))return blocked("SDK_SEND_CONTEXT_CHANGED");
+        const context=contextBlock("BEFORE_DISCOVERY",snapshotChange(snapshot(),payload.expected));
+        if(context)return context;
+        const initIssue=initializationIssue();if(initIssue)return blocked(initIssue);
     }
     const LIMIT={objects:600,members:5000,entries:300,keys:160,depth:3,prototype:4,candidates:8};
     const scan={objects:0,data_members:0,map_entries:0,accessors_rejected:0,budget_exhausted:false};
@@ -146,7 +216,6 @@ function (cfg, mode, payload, candidate, readSnapshot) {
         return null;
     };
     const method=(value,name)=>{const found=methodInfo(value,name);return found?found.fn:null;};
-    const CONTEXT_PATH=["__monaGlobalStore","data","initContextData","im"];
     // 2026-11-19 飞鸽前端升级：sendText 4→5 参（新增引用消息 o 与尾参 i，
     // 现有 3 参调用 [conversation_id, text, ext] 在新签名下兼容——o/i 均可
     // 省略：`null==o?void 0:o.referenceMessageOrServerId`）、sendImage 6→7
@@ -237,8 +306,8 @@ function (cfg, mode, payload, candidate, readSnapshot) {
             if(root.kind==="data")inspect(root.value,0);
         }
     }catch(_){opaque=true;}
-    const issue=preferred.state==="invalid"?preferred.reason:scan.budget_exhausted?"SDK_DISCOVERY_BUDGET_EXHAUSTED":opaque?"SDK_DISCOVERY_UNVERIFIED":
-        owners.size>1?"SDK_MULTIPLE_SERVICE_OWNERS":owners.size===0?"SDK_MODERN_SERVICE_NOT_FOUND":"";
+    const issue=(preferred.state==="ready"?initializationIssue():"")||(preferred.state==="invalid"?preferred.reason:scan.budget_exhausted?"SDK_DISCOVERY_BUDGET_EXHAUSTED":opaque?"SDK_DISCOVERY_UNVERIFIED":
+        owners.size>1?"SDK_MULTIPLE_SERVICE_OWNERS":owners.size===0?"SDK_MODERN_SERVICE_NOT_FOUND":"");
     if(mode==="probe")return {schema_version:1,platform:"douyin",readonly:true,capability_only:true,
         values_redacted:true,available:!issue&&preferred.state==="ready",
         send_approved:approved&&!issue&&preferred.state==="ready",candidate_count:owners.size,
@@ -247,11 +316,12 @@ function (cfg, mode, payload, candidate, readSnapshot) {
         diagnostics:preferred.state==="ready"?(issue?[issue]:[]):Array.from(new Set([...(issue?[issue]:[]),"SDK_NATIVE_CONTEXT_REQUIRED"]))};
     if(issue)return blocked(issue);
     if(!leaseOK())return blocked("SDK_SEND_LEASE_EXPIRED");
-    if(!routeOK()||!same(snapshot(),payload.expected))return blocked("SDK_SEND_CONTEXT_CHANGED");
+    const afterDiscovery=contextBlock("AFTER_DISCOVERY",routeOK()?snapshotChange(snapshot(),payload.expected):"ROUTE_CHANGED");
+    if(afterDiscovery)return afterDiscovery;
     const [owner,resolved]=owners.entries().next().value;
     const serviceUnchanged=()=>{
         const current=nativeContext();
-        return current.state==="ready"&&current.owner===owner&&
+        return current.state==="ready"&&current.owner===owner&&!initializationIssue()&&
             Object.keys(CONTEXT_SHAPE).every(name=>current.methods[name]===resolved.methods[name]);
     };
     if(!serviceUnchanged())
@@ -269,15 +339,34 @@ function (cfg, mode, payload, candidate, readSnapshot) {
         return blocked("SDK_NONCE_STATE_UNAVAILABLE");
     const records=entries.value;
     try{Map.prototype.has.call(records,null);}catch(_){return blocked("SDK_NONCE_STATE_UNAVAILABLE");}
-    const previous=consumed();if(previous)return previous;
-    const recordCount=Reflect.apply(Object.getOwnPropertyDescriptor(Map.prototype,"size").get,records,[]);
-    if(recordCount>=2048)return blocked("SDK_NONCE_BUDGET_EXHAUSTED");
-    if(!routeOK()||!same(snapshot(),payload.expected))return blocked("SDK_SEND_CONTEXT_CHANGED");
+    const beforeNonce=contextBlock("BEFORE_NONCE",routeOK()?snapshotChange(snapshot(),payload.expected):"ROUTE_CHANGED");
+    if(beforeNonce)return beforeNonce;
     if(!serviceUnchanged())return blocked("SDK_SERVICE_CHANGED");
     if(!leaseOK())return blocked("SDK_SEND_LEASE_EXPIRED");
+    const previous=consumed();if(previous)return previous;
+    const retirement=descriptor(state.value,"retired_through_ms");
+    let retiredThrough=retirement.kind==="missing"?0:retirement.value;
+    if(!Number.isSafeInteger(retiredThrough)||retiredThrough<0)return blocked("SDK_NONCE_STATE_UNAVAILABLE");
+    if(cfg.issued_ms<=retiredThrough)return blocked("SDK_SEND_LEASE_EXPIRED");
+    const recordCount=Reflect.apply(Object.getOwnPropertyDescriptor(Map.prototype,"size").get,records,[]);
+    if(recordCount>=nonceLimit){
+        const cutoff=Date.now()-receiptRetentionMs, expired=[];
+        for(const [nonce,record] of Map.prototype.entries.call(records)){
+            const expiry=descriptor(record,"expires_ms");
+            if(expiry.kind!=="data"||!Number.isSafeInteger(expiry.value)||expiry.value<=0||expiry.value>cutoff)continue;
+            retiredThrough=Math.max(retiredThrough,expiry.value);
+            expired.push(nonce);
+        }
+        if(!expired.length)return blocked("SDK_NONCE_BUDGET_EXHAUSTED");
+        // Reject retired leases even if the wall clock later moves backwards.
+        try{Object.defineProperty(state.value,"retired_through_ms",{value:retiredThrough,writable:true});}
+        catch(_){return blocked("SDK_NONCE_STATE_UNAVAILABLE");}
+        for(const nonce of expired)Map.prototype.delete.call(records,nonce);
+        if(cfg.issued_ms<=retiredThrough||!leaseOK())return blocked("SDK_SEND_LEASE_EXPIRED");
+    }
     // Consume before either application call. Reentrancy, exceptions, missing
     // callback and Promise rejection cannot turn this into another send.
-    const record={status:"SENT_UNVERIFIED"};
+    const record={status:"SENT_UNVERIFIED",expires_ms:cfg.expires_ms};
     Map.prototype.set.call(records,payload.nonce,record);
     if(resolved.check) {
         try{
@@ -290,21 +379,33 @@ function (cfg, mode, payload, candidate, readSnapshot) {
                 return response("SENT_UNVERIFIED","SDK_CHECK_UNVERIFIED");
             }
         }catch(_){return response("SENT_UNVERIFIED","SDK_CHECK_UNCERTAIN");}
-        if(!leaseOK()||!routeOK()||!same(snapshot(),payload.expected))
-            return response("SENT_UNVERIFIED","SDK_CONTEXT_CHANGED_AFTER_CHECK");
+        const contextIssue=!leaseOK()?"LEASE_EXPIRED":!routeOK()?"ROUTE_CHANGED":snapshotChange(snapshot(),payload.expected);
+        if(contextIssue)return {...response("SENT_UNVERIFIED","SDK_CONTEXT_CHANGED_AFTER_CHECK"),
+            context_stage:"AFTER_PLATFORM_CHECK",context_detail:contextIssue};
         if(!serviceUnchanged())
             return response("SENT_UNVERIFIED","SDK_SERVICE_CHANGED_AFTER_CHECK");
     }
     try{
         const outcome=Reflect.apply(resolved.send,owner,[payload.expected.identity.conversation_id,candidate,{}]);
         // Qt's synchronous callback cannot await delivery. Only attach native
-        // Promise handlers; never inspect arbitrary thenables or treat an SDK
-        // return as an official receipt. The outcome is still recorded on our
-        // own nonce record: a silent application rejection used to be
-        // indistinguishable from a delivered-but-unconfirmed message.
-        try{Promise.prototype.then.call(outcome,
-            ()=>{record.sdk_outcome="fulfilled";},
-            ()=>{record.sdk_outcome="rejected";});}catch(_){}
+        // Promise handlers, never arbitrary thenables. Only the known fields
+        // of the returned native message are read for independent history
+        // correlation. The native result by itself leaves delivery unverified.
+        try{
+            Promise.prototype.then.call(outcome,
+                value=>{
+                    record.sdk_outcome="fulfilled";
+                    try{
+                        const target=payload.expected.identity, id=value?.serverId;
+                        if(validId(id)&&value.conversationId===target.conversation_id&&value.sender===target.operator_id&&
+                            value.content===candidate&&value.isFakeMessage===false&&
+                            !payload.expected.baseline.model_message_ids.includes(id))
+                            record.sdk_receipt_id=id;
+                    }catch(_){/* A different SDK result shape carries no receipt. */}
+                },
+                ()=>{record.sdk_outcome="rejected";});
+            record.sdk_outcome="pending";
+        }catch(_){}
         return response("SENT_UNVERIFIED","SDK_SEND_DISPATCHED");
     }catch(_){return response("SENT_UNVERIFIED","SDK_SEND_UNCERTAIN");}
 }

@@ -2,10 +2,13 @@
 (function (cfg, readSnapshot) {
     "use strict";
     const result = {schema_version:1, status:"BLOCKED", invoked:false, can_send:false, reason:"FOCUS_UNVERIFIED"};
-    const SLOT="__duoduo_owned_focus_v1__", BRAND="duoduo-owned-focus-v1";
+    const LEGACY_SLOT="__duoduo_owned_focus_v1__", LEGACY_BRAND="duoduo-owned-focus-v1";
+    const SLOT="__duoduo_owned_focus_v2__", BRAND="duoduo-owned-focus-v2", FOCUS_LIMIT=2048;
     const GET=Map.prototype.get, HAS=Map.prototype.has, SET=Map.prototype.set;
+    const ENTRIES=Map.prototype.entries, DELETE=Map.prototype.delete;
     const SIZE=Object.getOwnPropertyDescriptor(Map.prototype,"size").get;
     const APPLY=Reflect.apply;
+    let state;
     let operations=0;
     const object=value=>value!==null&&typeof value==="object";
     const own=(value,key)=> {
@@ -75,9 +78,34 @@
         id(s.identity.customer_id)&&id(s.identity.conversation_id)&&
         s.baseline&&s.baseline.document_epoch===cfg.document_epoch&&
         s.render_pending===false&&s.composer_empty===true&&s.attachments_present===false;
-    const lease=()=>Number.isFinite(cfg.issued_ms)&&Number.isFinite(cfg.expires_ms)&&
+    const lease=(now=Date.now())=>Number.isFinite(cfg.issued_ms)&&Number.isFinite(cfg.expires_ms)&&
         cfg.expires_ms>cfg.issued_ms&&cfg.expires_ms-cfg.issued_ms<=5000&&
-        Date.now()>=cfg.issued_ms&&Date.now()<cfg.expires_ms;
+        now>=cfg.issued_ms&&now<cfg.expires_ms&&
+        (state===undefined||cfg.expires_ms>own(state,"retiredThrough"));
+    const consumeSelection=()=> {
+        const now=Date.now();
+        if(!lease(now))return false;
+        if(state===undefined) {
+            if(Object.getOwnPropertyDescriptor(window,SLOT))return false;
+            state={brand:BRAND,records:new Map(),retiredThrough:-Infinity};
+            Object.defineProperty(window,SLOT,{value:state,enumerable:false,configurable:true,writable:false});
+        }
+        const records=own(state,"records");
+        if(own(window,SLOT)!==state||own(state,"brand")!==BRAND||HAS.call(records,cfg.nonce))return false;
+        if(SIZE.call(records)>=FOCUS_LIMIT) {
+            // Remember the cutoff after eviction so a wall-clock rollback
+            // cannot make a discarded lease executable again.
+            for(const [nonce, expires] of ENTRIES.call(records)) {
+                if(Number.isFinite(expires)&&expires<=now) {
+                    DELETE.call(records,nonce);
+                    state.retiredThrough=Math.max(state.retiredThrough,expires);
+                }
+            }
+        }
+        if(SIZE.call(records)>=FOCUS_LIMIT||!lease())return false;
+        SET.call(records,cfg.nonce,cfg.expires_ms);
+        return true;
+    };
     // An unselected workspace has no message-list/composer snapshot. Its
     // independent proof permits selection only; it never fills reader flags.
     const emptyProof=()=> {
@@ -172,16 +200,47 @@
     // 内至多 3 次，全局槽位有界（64 买家）。
     const OPEN_BRAND="duoduo-owned-open-v1", OPEN_SLOT="__duoduo_owned_open_v1__";
     const OPEN_COOLDOWN_MS=3000, OPEN_WINDOW_MS=30000, OPEN_WINDOW_MAX=3,
-        OPEN_TIMEOUT_MS=3000, OPEN_HISTORY_LIMIT=11;
+        OPEN_TIMEOUT_MS=3000, OPEN_HISTORY_LIMIT=11, OPEN_BUYER_LIMIT=64;
     const decimalId=value=> {
         const text=typeof value==="number"&&Number.isSafeInteger(value)?String(value):value;
         return typeof text==="string"&&/^[1-9][0-9]{0,255}$/.test(text)?text:null;
     };
     const newerId=(a,b)=>a.length>b.length||a.length===b.length&&a>b;
-    const openConversation=()=> {
+    const pddRoute=()=>route()&&location.hostname==="mms.pinduoduo.com";
+    const pddAccountOk=s=>object(s)&&s.schema_version===1&&s.platform==="pinduoduo"&&
+        s.adapter_verified===true&&s.account_identity_verified===true&&
+        Array.isArray(s.account_diagnostics)&&s.account_diagnostics.length===0&&
+        s.account_state&&s.account_state.login_expired===false&&s.account_state.network_error===false&&
+        s.identity&&s.identity.shop_id===cfg.shop_id&&s.identity.operator_id===cfg.operator_id;
+    const pddSelectionSafe=s=> {
+        if(!pddAccountOk(s)||s.render_pending!==false||s.attachments_present!==false||
+            !s.baseline||s.baseline.document_epoch!==cfg.document_epoch)return false;
+        // A verified unselected workspace has no composer. An occupied
+        // composer in an active conversation never qualifies.
+        return s.composer_empty===true||(s.composer_empty===false&&
+            !id(s.identity.customer_id)&&!id(s.identity.conversation_id)&&Array.isArray(s.diagnostics)&&
+            s.diagnostics.includes("SELECTED_CONVERSATION_UNVERIFIED")&&s.diagnostics.includes("COMPOSER_UNAVAILABLE"));
+    };
+    const pddEmptyHistory=s=>pddSelectionSafe(s)&&s.composer_empty===true&&
+        s.identity.customer_id===cfg.buyer_id&&s.identity.conversation_id===cfg.conversation_id&&
+        s.latest_message===null&&s.latest_inbound===null&&s.replyable===false&&
+        Array.isArray(s.diagnostics)&&s.diagnostics.includes("CONVERSATION_NATIVE_HISTORY_EMPTY");
+    const pddShopEndpoint=s=>s&&s.role==="mall_cs"&&
+        (String(s.uid)===cfg.shop_id||String(s.mall_id)===cfg.shop_id)&&
+        (!("uid" in s)||String(s.uid)===cfg.shop_id)&&(!("mall_id" in s)||String(s.mall_id)===cfg.shop_id);
+    const pddBuyerEndpoint=s=>s&&s.role==="user"&&String(s.uid)===cfg.buyer_id;
+    const replyChannelOpen=row=>row.conv_silent===undefined||row.conv_silent===false;
+    const linkedPddSourceCard=(row,anchor)=>row.type===41&&row.template_name==="user_source"&&
+        decimalId(row.pre_msg_id)===anchor&&row.no_unreply_hint===1&&replyChannelOpen(row)&&
+        (row.is_aut===undefined||row.is_aut===0)&&(row.manual_reply===undefined||row.manual_reply===0)&&
+        pddBuyerEndpoint(row.from)&&pddShopEndpoint(row.to);
+    const openConversation=(before, anchor)=> {
         try {
-            if(cfg.platform!=="pinduoduo"||!id(cfg.buyer_id)||!id(cfg.conversation_id))return false;
+            if(!pddRoute()||!lease()||!id(cfg.buyer_id)||!id(cfg.conversation_id))return false;
             if(typeof fetch!=="function"||typeof AbortController!=="function")return false;
+            const buyerBefore=before.identity.customer_id, conversationBefore=before.identity.conversation_id;
+            const unselected=before.composer_empty===false;
+            if(!unselected&&(!id(buyerBefore)||!id(conversationBefore)))return false;
             const now=Date.now();
             let slot=own(window,OPEN_SLOT);
             if(slot!==undefined&&own(slot,"brand")!==OPEN_BRAND)slot=undefined;
@@ -192,9 +251,19 @@
             }
             if(own(window,OPEN_SLOT)!==slot)return false;
             const attempts=own(slot,"attempts");
-            if(!attempts||SIZE.call(attempts)>64)return false;
+            if(!attempts)return false;
             const buyer=cfg.buyer_id;
-            const previous=HAS.call(attempts,buyer)?GET.call(attempts,buyer):null;
+            const previous=GET.call(attempts,buyer)??null;
+            if(previous===null&&SIZE.call(attempts)>=OPEN_BUYER_LIMIT) {
+                // Retain recent buyers and their retry limits. A record past
+                // the full window since its last attempt is also past its lease.
+                for(const [key, record] of ENTRIES.call(attempts)) {
+                    const lastAttempt=own(record,"at");
+                    if(Number.isFinite(lastAttempt)&&now-lastAttempt>=OPEN_WINDOW_MS)
+                        DELETE.call(attempts,key);
+                }
+                if(SIZE.call(attempts)>=OPEN_BUYER_LIMIT)return false;
+            }
             if(previous!==null) {
                 if(now-own(previous,"at")<OPEN_COOLDOWN_MS)return own(previous,"dispatched")===true;
                 if(now-own(previous,"window")>=OPEN_WINDOW_MS)
@@ -207,7 +276,7 @@
             } else SET.call(attempts,buyer,{at:now,window:now,count:1,dispatched:false});
             const record=GET.call(attempts,buyer);
             const requestId=now, controller=new AbortController();
-            const timer=setTimeout(()=>controller.abort(),OPEN_TIMEOUT_MS);
+            const timer=setTimeout(()=>controller.abort(),Math.min(OPEN_TIMEOUT_MS,cfg.expires_ms-now));
             fetch('/plateau/chat/list',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',
                 signal:controller.signal,headers:{'Content-Type':'application/json'},
                 body:JSON.stringify({client:'WEB',data:{cmd:'list',request_id:requestId,
@@ -223,16 +292,42 @@
                 const rows=data.messages;
                 if(!Array.isArray(rows)||rows.length<1||rows.length>OPEN_HISTORY_LIMIT)return;
                 for(const row of rows)if(!decimalId(row&&row.msg_id))return;
-                let tail=null,tailId=null;
+                let tail=null,tailId=null,anchorRow=null;
+                const historyIds=new Set();
                 for(const row of rows) {
                     const mid=decimalId(row.msg_id);
+                    if(anchor!==undefined) {
+                        const inbound=pddBuyerEndpoint(row.from)&&pddShopEndpoint(row.to);
+                        const outbound=pddShopEndpoint(row.from)&&pddBuyerEndpoint(row.to);
+                        if(!(inbound||outbound)||historyIds.has(mid))return;
+                        historyIds.add(mid);
+                        if(mid===anchor)anchorRow=row;
+                    }
                     if(!tailId||newerId(mid,tailId)){tail=row;tailId=mid;}
+                }
+                if(anchor!==undefined) {
+                    if(!anchorRow||!pddBuyerEndpoint(anchorRow.from)||!pddShopEndpoint(anchorRow.to)||
+                        anchorRow.type!==0||typeof anchorRow.content!=="string"||!anchorRow.content.trim()||
+                        !replyChannelOpen(anchorRow))return;
+                    if(tailId!==anchor&&(!linkedPddSourceCard(tail,anchor)||
+                        rows.some(row=>row!==tail&&newerId(decimalId(row.msg_id),anchor))))return;
                 }
                 const root=typeof document!=="undefined"&&document&&typeof document.querySelector==="function"?
                     document.querySelector("#app"):null;
                 const store=root&&object(root.__vue__)&&root.__vue__.$store;
                 if(!tail||!store||typeof store.commit!=="function"||typeof store.dispatch!=="function")return;
-                const payload={userInfo:{uid:buyer},messageList:rows,lastMessage:tail};
+                if(controller.signal.aborted||!pddRoute()||!lease()||own(window,OPEN_SLOT)!==slot||
+                    GET.call(attempts,buyer)!==record)return;
+                const current=readSnapshot();
+                if(!pddSelectionSafe(current)||current.identity.customer_id!==buyerBefore||
+                    current.identity.conversation_id!==conversationBefore||
+                    (unselected&&current.composer_empty!==false)||!pddRoute()||!lease())return;
+                if(anchor!==undefined&&(!pddEmptyHistory(current)||own(window,OPEN_SLOT)!==slot||
+                    GET.call(attempts,buyer)!==record))return;
+                // The selected chat reader consumes the native cache oldest first.
+                const messageList=anchor===undefined?rows:rows.slice().sort(
+                    (a,b)=>newerId(decimalId(a.msg_id),decimalId(b.msg_id))?1:-1);
+                const payload={userInfo:{uid:buyer},messageList,lastMessage:tail};
                 store.commit("UPDATE_CHAT_LIST_ONE",payload);
                 const returned=store.dispatch("changeCurrentUserInfo",payload);
                 record.dispatched=true;
@@ -246,15 +341,23 @@
         if(!object(cfg)||!/^\w{32}$/.test(cfg.nonce)||!/^[0-9a-f]{32}$/.test(cfg.nonce))return result;
         // An attempted selection cannot be undone by route/permission changes.
         // Replays return its original uncertain outcome and never invoke again.
-        let state=own(window,SLOT);
-        if(state!==undefined) {
-            if(own(state,"brand")!==BRAND)return fail("FOCUS_NONCE_UNVERIFIED");
-            const records=own(state,"records");
+        const legacy=own(window,LEGACY_SLOT);
+        if(legacy===undefined) {
+            if(Object.getOwnPropertyDescriptor(window,LEGACY_SLOT))return fail("FOCUS_NONCE_UNVERIFIED");
+        } else {
+            if(own(legacy,"brand")!==LEGACY_BRAND)return fail("FOCUS_NONCE_UNVERIFIED");
+            const records=own(legacy,"records");
             if(HAS.call(records,cfg.nonce)) {
-                const previous=GET.call(records,cfg.nonce);
-                if(own(previous,"invoked")===true)return {...result,status:"FOCUS_UNVERIFIED",invoked:true,reason:"FOCUS_ALREADY_INVOKED"};
+                if(own(GET.call(records,cfg.nonce),"invoked")===true)
+                    return {...result,status:"FOCUS_UNVERIFIED",invoked:true,reason:"FOCUS_ALREADY_INVOKED"};
                 return fail("FOCUS_NONCE_UNVERIFIED");
             }
+        }
+        state=own(window,SLOT);
+        if(state!==undefined) {
+            if(own(state,"brand")!==BRAND)return fail("FOCUS_NONCE_UNVERIFIED");
+            if(HAS.call(own(state,"records"),cfg.nonce))
+                return {...result,status:"FOCUS_UNVERIFIED",invoked:true,reason:"FOCUS_ALREADY_INVOKED"};
         }
         if(cfg.enabled!==true)return fail("FOCUS_DISABLED");
         if(cfg.platform==="pinduoduo") {
@@ -263,36 +366,29 @@
             // Otherwise click the target .chat-item-box (data-random prefix match)
             // to navigate into it; the follow-up read loop then verifies the
             // selection settled. Fail-closed: never click when the page is unsafe
-            // (human draft, attachments, account issue, doc epoch drift) or when
-            // no matching row exists in the list.
-            if(!route())return fail("FOCUS_ROUTE_UNVERIFIED");
+            // (human draft, attachments, account issue, doc epoch drift).
+            if(!pddRoute())return fail("FOCUS_ROUTE_UNVERIFIED");
             if(!lease())return fail("FOCUS_LEASE_EXPIRED");
             const before=readSnapshot();
-            const accountOk=object(before)&&before.platform==="pinduoduo"&&
-                before.adapter_verified===true&&before.account_identity_verified===true&&
-                Array.isArray(before.account_diagnostics)&&before.account_diagnostics.length===0&&
-                before.account_state&&before.account_state.login_expired===false&&
-                before.account_state.network_error===false&&before.identity&&
-                before.identity.shop_id===cfg.shop_id&&before.identity.operator_id===cfg.operator_id;
-            const onTarget=accountOk&&before.identity.customer_id===cfg.buyer_id&&
+            const onTarget=pddAccountOk(before)&&before.identity.customer_id===cfg.buyer_id&&
                 before.identity.conversation_id===cfg.conversation_id;
+            const anchor=cfg.pdd_reopen_anchor;
+            if(anchor!==undefined) {
+                const from=cfg.pdd_reopen_from;
+                if(decimalId(anchor)!==anchor||!Array.isArray(from)||from.length!==2||
+                    from[0]!==cfg.buyer_id||from[1]!==cfg.conversation_id||!pddEmptyHistory(before))
+                    return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                return fail(openConversation(before,anchor)?"FOCUS_OPEN_DISPATCHED":"FOCUS_CURRENT_PAGE_UNVERIFIED");
+            }
             if(!onTarget) {
-                // An unselected workspace has no composer at all, so the reader
-                // cannot prove it empty: it reports composer_empty=false together
-                // with SELECTED_CONVERSATION_UNVERIFIED and COMPOSER_UNAVAILABLE.
-                // That is an absent composer, not a human draft, and the draft
-                // guard must not block selecting the target conversation. A real
-                // draft still has a selected conversation and no COMPOSER_UNAVAILABLE.
-                const unselectedComposer=before.identity&&
-                    !id(before.identity.customer_id)&&!id(before.identity.conversation_id)&&
-                    before.composer_empty===false&&Array.isArray(before.diagnostics)&&
-                    before.diagnostics.indexOf("SELECTED_CONVERSATION_UNVERIFIED")>=0&&
-                    before.diagnostics.indexOf("COMPOSER_UNAVAILABLE")>=0;
-                const composerSafe=before.composer_empty===true||unselectedComposer===true;
-                const safe=accountOk&&before.render_pending===false&&composerSafe&&
-                    before.attachments_present===false&&before.baseline&&
-                    before.baseline.document_epoch===cfg.document_epoch;
-                if(!safe)return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                if(!pddSelectionSafe(before))return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                const reopenFrom=cfg.pdd_reopen_from;
+                if(reopenFrom!==undefined) {
+                    if(!Array.isArray(reopenFrom)||reopenFrom.length!==2||!reopenFrom.every(id)||
+                        reopenFrom[0]!==before.identity.customer_id||reopenFrom[1]!==before.identity.conversation_id)
+                        return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                    return fail(openConversation(before)?"FOCUS_OPEN_DISPATCHED":"FOCUS_CURRENT_PAGE_UNVERIFIED");
+                }
                 const matches=[];
                 try {
                     if(typeof document!=="undefined"&&document&&typeof document.querySelectorAll==="function") {
@@ -315,7 +411,7 @@
                     // read loop verify the selection settled within the
                     // original deadline. Still fail-closed: no selection is
                     // claimed and no message is sent.
-                    return fail(openConversation()?"FOCUS_OPEN_DISPATCHED":"FOCUS_CURRENT_PAGE_UNVERIFIED");
+                    return fail(openConversation(before)?"FOCUS_OPEN_DISPATCHED":"FOCUS_CURRENT_PAGE_UNVERIFIED");
                 }
                 // Prefer a row that is actually visible in the viewport. The same
                 // conv appears once per tab (待回复/全部); a hidden row in an
@@ -324,8 +420,10 @@
                     node.getClientRects&&node.getClientRects().length>0;}catch(_){return false;}};
                 let targetItem=null;
                 for(let i=0;i<matches.length;i++)if(visible(matches[i])){targetItem=matches[i];break;}
-                if(!targetItem)targetItem=matches[0];
+                if(!targetItem)
+                    return fail(openConversation(before)?"FOCUS_OPEN_DISPATCHED":"FOCUS_CURRENT_PAGE_UNVERIFIED");
                 if(!route()||!lease())return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                if(!consumeSelection())return fail("FOCUS_NONCE_UNVERIFIED");
                 try{if(typeof targetItem.scrollIntoView==="function")targetItem.scrollIntoView({block:"nearest"});}catch(_){}
                 try{
                     // Element.click() fires a synthetic click; dispatch a full
@@ -335,16 +433,9 @@
                     targetItem.dispatchEvent(new MouseEvent("mouseup",opts));
                     targetItem.click();
                 }catch(_){return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");}
-            }
-            if(state===undefined) {
-                if(Object.getOwnPropertyDescriptor(window,SLOT))return fail("FOCUS_NONCE_UNVERIFIED");
-                state={brand:BRAND,records:new Map()};
-                Object.defineProperty(window,SLOT,{value:state,enumerable:false,configurable:true,writable:false});
-            }
-            const records=own(state,"records");
-            if(own(window,SLOT)!==state||own(state,"brand")!==BRAND||SIZE.call(records)>=2048||HAS.call(records,cfg.nonce))
+            } else if(!consumeSelection()) {
                 return fail("FOCUS_NONCE_UNVERIFIED");
-            SET.call(records,cfg.nonce,{invoked:true});
+            }
             result.status="FOCUS_INVOKED";result.invoked=true;result.reason="FOCUS_SNAPSHOT_REQUIRED";
             return result;
         }
@@ -430,6 +521,7 @@
                 for(let i=0;i<matches.length;i++)if(visible(matches[i])){targetItem=matches[i];break;}
                 if(!targetItem)targetItem=matches[0];
                 if(!route()||!lease())return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");
+                if(!consumeSelection())return fail("FOCUS_NONCE_UNVERIFIED");
                 try{if(typeof targetItem.scrollIntoView==="function")targetItem.scrollIntoView({block:"nearest"});}catch(_){}
                 try{
                     const opts={bubbles:true,cancelable:true,view:window};
@@ -437,16 +529,9 @@
                     targetItem.dispatchEvent(new MouseEvent("mouseup",opts));
                     targetItem.click();
                 }catch(_){return fail("FOCUS_CURRENT_PAGE_UNVERIFIED");}
-            }
-            if(state===undefined) {
-                if(Object.getOwnPropertyDescriptor(window,SLOT))return fail("FOCUS_NONCE_UNVERIFIED");
-                state={brand:BRAND,records:new Map()};
-                Object.defineProperty(window,SLOT,{value:state,enumerable:false,configurable:true,writable:false});
-            }
-            const records2=own(state,"records");
-            if(own(window,SLOT)!==state||own(state,"brand")!==BRAND||SIZE.call(records2)>=2048||HAS.call(records2,cfg.nonce))
+            } else if(!consumeSelection()) {
                 return fail("FOCUS_NONCE_UNVERIFIED");
-            SET.call(records2,cfg.nonce,{invoked:true});
+            }
             result.status="FOCUS_INVOKED";result.invoked=true;result.reason="FOCUS_SNAPSHOT_REQUIRED";
             return result;
         }
@@ -494,18 +579,9 @@
             latest.identity.conversation_id===before.identity.conversation_id:emptySnapshotOK(latest)&&empty();
         if(!pageStable||!stable()||!route()||!lease())
             return fail("FOCUS_PRECOMMIT_CHANGED");
-        if(state===undefined) {
-            // Only our own bounded nonce table is written outside the action.
-            if(Object.getOwnPropertyDescriptor(window,SLOT))return fail("FOCUS_NONCE_UNVERIFIED");
-            state={brand:BRAND,records:new Map()};
-            Object.defineProperty(window,SLOT,{value:state,enumerable:false,configurable:true,writable:false});
-        }
-        const records=own(state,"records");
-        if(own(window,SLOT)!==state||own(state,"brand")!==BRAND||SIZE.call(records)>=2048||HAS.call(records,cfg.nonce))
-            return fail("FOCUS_NONCE_UNVERIFIED");
         // Consume immediately before invocation. Exceptions/unknown returns do
         // not permit another selection attempt or authorize any message send.
-        SET.call(records,cfg.nonce,{invoked:true});
+        if(!consumeSelection())return fail("FOCUS_NONCE_UNVERIFIED");
         result.status="FOCUS_UNVERIFIED";result.invoked=true;result.reason="FOCUS_ACTION_UNKNOWN";
         try {
             const returned=APPLY(action,buyerMap,[cfg.buyer_id,cfg.shop_id,undefined]);

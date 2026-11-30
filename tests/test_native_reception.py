@@ -432,7 +432,7 @@ class NativeReceptionTests(unittest.TestCase):
             host.fleet_pause_button.click()
             fleet.preflight.assert_called_once_with()
             fleet.start.assert_called_once_with()
-            fleet.pause.assert_called_once_with()
+            fleet.pause.assert_called_once_with(persist=True)
             self.assertEqual(host.current_session_id, self.a["session_id"])
             self.assertIs(host.pages.currentWidget(), page)
             with patch.dict(os.environ, {"VUTIDE_DOUYIN_PILOT_ONLY": "1"}):
@@ -549,7 +549,7 @@ class NativeReceptionTests(unittest.TestCase):
             self.assertEqual(label.toolTip(), label.text())
 
     def test_manual_fleet_actions_and_disposal_cancel_pending_startup(self):
-        for action in ("automatic", "tools_pause", "dispose"):
+        for action in ("automatic", "tools_pause", "temporary_pause", "dispose"):
             with self.subTest(action=action):
                 fleet = Mock()
                 fleet.dispose.return_value = True
@@ -565,6 +565,8 @@ class NativeReceptionTests(unittest.TestCase):
                     host._fleet_start_timer.start(40)
                     if action == "tools_pause":
                         host.fleet_pause_button.click()
+                    elif action == "temporary_pause":
+                        host.pause_native_auto()
                     elif action == "dispose":
                         host._schedule_refresh()
                         host.dispose()
@@ -581,12 +583,12 @@ class NativeReceptionTests(unittest.TestCase):
                     self.assertEqual(fleet.start_on_launch.call_count, 1 if action == "automatic" else 0)
                     self.assertEqual(fleet.start.call_count, 0)
                     if action != "automatic":
-                        # 窗口关闭不是运营者关店：dispose 走 explicit=False；
-                        # 用户按钮/管理页暂停是显式选择，保持默认 explicit。
                         if action == "dispose":
                             fleet.pause.assert_called_once_with(explicit=False)
+                        elif action == "tools_pause":
+                            fleet.pause.assert_called_once_with(persist=True)
                         else:
-                            fleet.pause.assert_called_once_with()
+                            fleet.pause.assert_called_once_with(explicit=False)
                 finally:
                     host.dispose()
                     host.close()
@@ -935,10 +937,11 @@ class NativeReceptionTests(unittest.TestCase):
         # 时长），点击整行直达对应店铺接待页，全部处理完毕自动隐藏。
         from ui.native_reception import _HumanInterventionPopup
         jumps = []
-        popup = _HumanInterventionPopup(None, on_jump=jumps.append)
+        popup = _HumanInterventionPopup(None, on_jump=lambda sid, *, conversation_id, message_id:
+                                        jumps.append((sid, conversation_id, message_id)))
         popup.set_rows([
             {"sid": "s1", "shop": "馨之蔓穿搭店", "headline": "【卡片消息】", "wait": 720,
-             "conversation_id": "AQ1"},
+             "conversation_id": "AQ1", "message_id": "anchor-1"},
             {"sid": "s2", "shop": "姿兰服饰女装店", "headline": "[平台主动介入]", "wait": 30,
              "conversation_id": "AQ2"},
         ])
@@ -955,7 +958,7 @@ class NativeReceptionTests(unittest.TestCase):
         QApplication.processEvents()
         QTest.mouseClick(popup._scroll.viewport(), Qt.MouseButton.LeftButton,
                          pos=popup._scroll.visualItemRect(row0).center())
-        self.assertEqual(jumps, ["s1"])
+        self.assertEqual(jumps, [("s1", "AQ1", "anchor-1")])
         popup.set_rows([])
         self.assertFalse(popup.isVisible())
 

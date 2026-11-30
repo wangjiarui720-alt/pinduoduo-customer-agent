@@ -66,6 +66,11 @@ if(p.case==='bridgeString')im.createUser=function(){return 'this.pigeonIM.onMess
 if(p.case==='bridgeComment')im.createUser=function(){/*this.pigeonIM.onMessageReceive(e=>this._message$.next(e))*/};
 if(p.case==='replayPrimitive')streamProto._subscribe=function(fn){this._buffer.forEach(fn);this.observers.push(fn);};
 if(p.case==='unknownReady')leaf(info,'isInitPulling').storedValue=undefined;
+if(['coldEmpty','missingGroupsWithConversations','opaqueColdGroups'].includes(p.case)){
+ if(p.case!=='missingGroupsWithConversations')Map.prototype.clear.call(conversations.data_);
+ leaf(info,'messagesByConversationId').storedValue=undefined;
+ if(p.case==='opaqueColdGroups')Object.defineProperty(leaf(info,'messagesByConversationId'),'storedValue',{get:forbidden});
+}
 if(p.case==='missingLoadedMap')leaf(Map.prototype.get.call(groups.data_,conv).value_.storedValue,'map').storedValue=undefined;
 if(p.case==='invalidOldId')leaf(held[0],'serverId').storedValue=' unknown ';
 if(p.case==='rootGetter')Object.defineProperty(window,'__monaGlobalStore',{get:forbidden});
@@ -78,6 +83,10 @@ for(const a of (p.steps||[{action:'preflight'}])){
  if(a.kind==='source'){context.im={...im};continue;}
  if(a.kind==='ready'){leaf(info,'isInitPulling').storedValue=a.value;continue;}
  if(a.kind==='busy'){for(const k of ['isInitPulling','isPullingConversations'])if(Object.hasOwn(a,k))leaf(info,k).storedValue=a[k];continue;}
+ if(a.kind==='hydrate'){
+  Map.prototype.set.call(conversations.data_,conv,scalar(conversation));
+  leaf(info,'messagesByConversationId').storedValue=groups;continue;}
+ if(a.kind==='replaceGroups'){leaf(info,'messagesByConversationId').storedValue=backing([]);continue;}
  if(a.kind==='holdCallback'){oldCallback=callback;continue;}
  if(a.kind==='oldCallback'){if(oldCallback)oldCallback(raw('OFFICIAL_MESSAGE_OLD_OWNER'));continue;}
  if(a.kind==='timer'){for(const t of [...timers.values()])t.fn();continue;}
@@ -105,6 +114,169 @@ process.stdout.write(JSON.stringify({results,getters,business,subscribeCalls,uns
 
 @unittest.skipUnless(shutil.which("node"), "Node required for native ingress fixtures")
 class DouyinNativeIngressTests(unittest.TestCase):
+    def test_delayed_numbered_replay_keeps_owned_listener_alive_without_consuming_twice(self):
+        for original_has_event in (False, True):
+            with self.subTest(original_has_event=original_has_event):
+                first = ([{"kind": "callback", "id": "OFFICIAL_MESSAGE_FIRST"},
+                          {"kind": "model", "id": "OFFICIAL_MESSAGE_FIRST"}]
+                         if original_has_event else [])
+                out = self.run_case([
+                    {"action": "start", "cfg": {"pollId": 0}}, *first,
+                    {"action": "poll", "cfg": {"pollId": 1}},
+                    {"kind": "clock", "value": 25000},
+                    {"action": "poll", "cfg": {"pollId": 1}},
+                    {"kind": "clock", "value": 31000}, {"kind": "timer"},
+                    {"kind": "callback", "id": "OFFICIAL_MESSAGE_SECOND"},
+                    {"kind": "model", "id": "OFFICIAL_MESSAGE_SECOND"},
+                    {"action": "poll", "cfg": {"pollId": 2}},
+                    {"action": "poll", "cfg": {"pollId": 3}},
+                    {"action": "stop"},
+                ])
+                start, original, replay, following, idle, stopped = out["results"]
+                self.assertEqual(original, replay)
+                self.assertEqual(following["status"], "ACTIVE")
+                self.assertEqual(following["poll_id"], 2)
+                self.assertEqual([e["message_id"] for e in following["events"]],
+                                 ["OFFICIAL_MESSAGE_SECOND"])
+                self.assertEqual(idle["events"], [])
+                self.assertEqual(stopped["exported_count"], 1 + int(original_has_event))
+                self.assertEqual(stopped["registration_cut"], start["registration_cut"])
+                self.assertEqual((out["subscribeCalls"], out["unsubscribeCalls"]), (1, 1))
+
+    def test_rejected_numbered_replay_never_renews_the_listener(self):
+        cases = (
+            ([{"kind": "busy", "isPullingConversations": True}],
+             {"pollId": 1}, "INGRESS_CACHE_NOT_READY"),
+            ([], {"pollId": 3}, "INGRESS_CONFIG_INVALID"),
+            ([], {"pollId": 1, "durationMs": 300001}, "INGRESS_CONFIG_INVALID"),
+        )
+        for changes, replay_cfg, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic, cfg=replay_cfg):
+                out = self.run_case([
+                    {"action": "start", "cfg": {"pollId": 0}},
+                    {"kind": "callback"}, {"kind": "model"},
+                    {"action": "poll", "cfg": {"pollId": 1}},
+                    {"kind": "clock", "value": 25000}, *changes,
+                    {"action": "poll", "cfg": replay_cfg},
+                    {"kind": "busy", "isPullingConversations": False},
+                    {"kind": "clock", "value": 30000}, {"kind": "timer"},
+                    {"action": "poll", "cfg": {"pollId": 2}},
+                ])
+                self.assertIn(diagnostic, out["results"][2]["diagnostics"])
+                self.assertEqual(out["results"][-1]["status"], "EXPIRED")
+                self.assertEqual(out["unsubscribeCalls"], 1)
+
+    def test_numbered_replay_never_revives_expired_or_changed_ownership(self):
+        for change in ({"kind": "clock", "value": 30000},
+                       {"kind": "account", "value": False}, {"kind": "epoch"},
+                       {"kind": "route"}, {"kind": "source"}):
+            with self.subTest(change=change):
+                out = self.run_case([
+                    {"action": "start", "cfg": {"pollId": 0}},
+                    {"action": "poll", "cfg": {"pollId": 1}}, change,
+                    {"action": "poll", "cfg": {"pollId": 1}},
+                ])
+                rejected = out["results"][-1]
+                self.assertFalse(rejected["active"])
+                self.assertEqual(rejected["events"], [])
+                self.assertIsNone(rejected["poll_id"])
+                self.assertEqual((out["subscribeCalls"], out["unsubscribeCalls"]), (1, 1))
+
+    def test_numbered_poll_replays_the_same_result_until_the_next_poll(self):
+        out = self.run_case([
+            {"action": "start", "cfg": {"pollId": 0}},
+            {"kind": "callback", "id": "OFFICIAL_MESSAGE_FIRST"},
+            {"kind": "model", "id": "OFFICIAL_MESSAGE_FIRST"},
+            {"action": "poll", "cfg": {"pollId": 1}},
+            {"kind": "callback", "id": "OFFICIAL_MESSAGE_SECOND"},
+            {"kind": "model", "id": "OFFICIAL_MESSAGE_SECOND"},
+            {"action": "poll", "cfg": {"pollId": 1}},
+            {"action": "poll", "cfg": {"pollId": 3}},
+            {"action": "poll", "cfg": {"pollId": 2}},
+            {"action": "stop"},
+        ])
+        start, original, replay, skipped, following, stopped = out["results"]
+        self.assertEqual(start["poll_replay"], "owned-poll-replay-v1")
+        self.assertEqual(original["poll_id"], 1)
+        self.assertEqual(original, replay)
+        self.assertEqual([e["message_id"] for e in original["events"]], ["OFFICIAL_MESSAGE_FIRST"])
+        self.assertEqual(skipped["events"], [])
+        self.assertEqual(following["poll_id"], 2)
+        self.assertEqual([e["message_id"] for e in following["events"]], ["OFFICIAL_MESSAGE_SECOND"])
+        self.assertEqual(stopped["exported_count"], 2)
+
+    def test_numbered_poll_cannot_replay_after_account_change(self):
+        out = self.run_case([
+            {"action": "start", "cfg": {"pollId": 0}},
+            {"kind": "callback", "id": "OFFICIAL_MESSAGE_X"},
+            {"kind": "model", "id": "OFFICIAL_MESSAGE_X"},
+            {"action": "poll", "cfg": {"pollId": 1}},
+            {"kind": "account", "value": False},
+            {"action": "poll", "cfg": {"pollId": 1}},
+        ])
+        self.assertEqual(len(out["results"][1]["events"]), 1)
+        self.assertEqual(out["results"][-1]["events"], [])
+        self.assertIn("INGRESS_ACCOUNT_CHANGED", out["results"][-1]["diagnostics"])
+
+    def test_expired_numbered_poll_has_no_number_but_stop_reports_durable_handoff_shape(self):
+        out = self.run_case([
+            {"action": "start", "cfg": {"pollId": 0}},
+            {"kind": "callback", "id": "OFFICIAL_MESSAGE_X"},
+            {"kind": "model", "id": "OFFICIAL_MESSAGE_X"},
+            {"action": "poll", "cfg": {"pollId": 1}},
+            {"kind": "clock", "value": 31001},
+            {"action": "poll", "cfg": {"pollId": 2}},
+            {"action": "stop", "cfg": {"inspectExpiredStop": True}},
+        ])
+        exported, expired, stopped = out["results"][1:]
+        self.assertEqual(len(exported["events"]), 1)
+        self.assertEqual((expired["status"], expired["cleanup_reason"], expired["poll_id"]),
+                         ("EXPIRED", "expired", None))
+        self.assertEqual(expired["diagnostics"], [])
+        self.assertEqual((stopped["status"], stopped["cleanup_reason"], stopped["exported_count"], stopped["pending_count"]),
+                         ("STOPPED", "expired", 1, 0))
+        self.assertEqual(stopped["stop_inspection"], "owned-expired-stop-inspection-v3")
+        self.assertTrue(stopped["cleanup_verified"])
+
+    def test_expired_stop_rechecks_the_current_account_and_source(self):
+        for change, field in (({"kind": "account", "value": False}, "account_verified"),
+                              ({"kind": "source"}, "source_verified")):
+            with self.subTest(field=field):
+                out = self.run_case([
+                    {"action": "start", "cfg": {"pollId": 0}},
+                    {"kind": "clock", "value": 31001},
+                    {"kind": "timer"},
+                    change,
+                    {"action": "stop", "cfg": {"inspectExpiredStop": True}},
+                ])
+                stop = out["results"][-1]
+                self.assertEqual(stop["cleanup_reason"], "expired")
+                self.assertFalse(stop[field])
+                self.assertEqual(stop["stop_inspection"], "owned-stop-inspection-v2")
+                self.assertEqual(out["unsubscribeCalls"], 1)
+
+    def test_expired_stop_for_old_caller_keeps_v2_response(self):
+        out = self.run_case([
+            {"action": "start", "cfg": {"pollId": 0}},
+            {"kind": "clock", "value": 31001},
+            {"kind": "timer"},
+            {"action": "stop"},
+        ])
+        self.assertEqual(out["results"][-1]["stop_inspection"], "owned-stop-inspection-v2")
+
+    def test_stop_counts_removed_exports_separately_from_ignored_callbacks(self):
+        out = self.run_case([{"action": "start"},
+            {"kind": "callback", "id": "OFFICIAL_MESSAGE_X"},
+            {"kind": "model", "id": "OFFICIAL_MESSAGE_X"}, {"action": "poll"},
+            {"kind": "callback", "id": "OFFICIAL_MESSAGE_OLD"}, {"action": "poll"}, {"action": "stop"}])
+        start, exported, idle, stopped = out["results"]
+        self.assertEqual(len(exported["events"]), 1)
+        self.assertEqual(idle["events"], [])
+        self.assertGreater(stopped["last_sequence"] - start["registration_cut"], 1)
+        self.assertEqual(stopped["exported_count"], 1)
+        self.assertEqual(stopped["pending_count"], 0)
+        self.assertTrue(stopped["cleanup_verified"])
+
     def test_pending_duplicate_with_changed_text_is_rejected(self):
         out = self.run_case([{"action": "start"},
             {"kind": "callback", "id": "OFFICIAL_MESSAGE_X"},
@@ -200,11 +372,14 @@ class DouyinNativeIngressTests(unittest.TestCase):
         self.assertNotIn("PRIVATE_", p.stdout)
         self.assertNotIn("LOCAL_KEY", p.stdout)
         for r in out["results"]:
-            self.assertEqual(set(r), HEADER | ({"stop_inspection"} if r["action"] == "stop" else set()) | ({"start_inspection"} if r["action"] == "start" else set()))
+            self.assertEqual(set(r), HEADER | ({"stop_inspection", "exported_count"} if r["action"] == "stop" else set()) | ({"start_inspection", "poll_replay"} if r["action"] == "start" else set()) | ({"poll_id"} if r["action"] == "poll" else set()))
             if r["action"] == "stop":
-                self.assertIn(r["stop_inspection"], (None, "owned-stop-inspection-v2"))
+                inspections = ("owned-stop-inspection-v2",)
+                if r["cleanup_reason"] == "expired":
+                    inspections += ("owned-expired-stop-inspection-v3",)
+                self.assertIn(r["stop_inspection"], (None, *inspections))
                 if r["status"] == "STOPPED" and r["subscription_installed"] and r["cleanup_reason"] != "not_started":
-                    self.assertEqual(r["stop_inspection"], "owned-stop-inspection-v2")
+                    self.assertIn(r["stop_inspection"], inspections)
             self.assertEqual((r["schema_version"], r["platform"], r["source"], r["delivery_contract"]),
                              (1, "douyin", "native_sdk_new_delivery", "owned_store_sdk_delivery_v3"))
             self.assertEqual((r["readonly"], r["text_exported"], r["can_send"]), (True, False, False))
@@ -223,6 +398,44 @@ class DouyinNativeIngressTests(unittest.TestCase):
         self.assertIsNone(r["registration_cut"])
         self.assertEqual(out["subscribeCalls"], 0)
         self.assertEqual(out["results"][1]["diagnostics"], ["INGRESS_NOT_STARTED"])
+
+    def test_verified_cold_empty_shop_listens_and_excludes_ids_loaded_at_hydration(self):
+        out = self.run_case([{"action": "preflight"}, {"action": "start"},
+            {"kind": "callback", "id": "OFFICIAL_MESSAGE_COLD"}, {"action": "poll"},
+            {"kind": "hydrate"}, {"action": "poll"},
+            {"kind": "callback", "id": "OFFICIAL_MESSAGE_OLD"},
+            {"kind": "model", "id": "OFFICIAL_MESSAGE_COLD"},
+            {"kind": "callback", "id": "OFFICIAL_MESSAGE_COLD"}, {"action": "poll"},
+            {"kind": "model", "id": "OFFICIAL_MESSAGE_NEW"}, {"kind": "callback"}, {"action": "poll"}],
+            case="coldEmpty")
+        preflight, start, cold, hydrated, replay, live = out["results"]
+        self.assertEqual(preflight["status"], "READY")
+        self.assertEqual(start["status"], "STARTED")
+        self.assertEqual(start["loaded_id_count"], 0)
+        self.assertTrue(start["loaded_id_exclusion_verified"])
+        self.assertEqual((cold["status"], cold["events"], cold["pending_count"]), ("ACTIVE", [], 0))
+        self.assertEqual((hydrated["status"], hydrated["events"]), ("ACTIVE", []))
+        self.assertEqual(hydrated["loaded_id_count"], 1)
+        self.assertEqual(replay["events"], [])
+        self.assertEqual([event["message_id"] for event in live["events"]], ["OFFICIAL_MESSAGE_NEW"])
+        self.assertEqual(out["subscribeCalls"], 1)
+        self.assertEqual({result["registration_cut"] for result in (start, cold, hydrated, live)}, {0})
+
+    def test_missing_groups_are_not_empty_when_conversations_exist_or_storage_is_opaque(self):
+        for case in ("missingGroupsWithConversations", "opaqueColdGroups"):
+            with self.subTest(case=case):
+                out = self.run_case([{"action": "preflight"}, {"action": "start"}], case=case)
+                self.assertEqual(out["subscribeCalls"], 0)
+                self.assertTrue(all(r["status"] == "BLOCKED" for r in out["results"]))
+
+    def test_cold_cache_cannot_rebind_to_a_replaced_group_map_while_hydrating(self):
+        out = self.run_case([{"action": "start"}, {"kind": "hydrate"},
+            {"kind": "busy", "isPullingConversations": True}, {"action": "poll"},
+            {"kind": "replaceGroups"}, {"kind": "busy", "isPullingConversations": False}, {"action": "poll"}],
+            case="coldEmpty")
+        self.assertEqual(out["results"][1]["status"], "ACTIVE")
+        self.assertEqual(out["results"][-1]["status"], "BLOCKED")
+        self.assertEqual(out["results"][-1]["events"], [])
 
     def test_start_has_real_handle_cut_and_empty_delivery_then_unique_model_event(self):
         out = self.run_case([{"action": "start"}, {"kind": "callback"}, {"action": "poll"},
@@ -339,11 +552,17 @@ class DouyinNativeIngressTests(unittest.TestCase):
                     self.assertEqual(result["status"], "BLOCKED")
                     self.assertEqual(result["diagnostics"], ["INGRESS_CACHE_NOT_READY"])
                     self.assertIsNone(result["registration_cut"])
+                self.assertEqual(out["results"][1]["start_inspection"], "owned-start-cache-not-installed-v1")
+                self.assertTrue(out["results"][1]["account_verified"] and out["results"][1]["document_matches"])
                 self.assertEqual(out["subscribeCalls"], 0)
+        occupied = self.run_case([{"action": "start"}, {"kind": "busy", "isInitPulling": True}, {"action": "start"}])
+        self.assertIsNone(occupied["results"][-1]["start_inspection"])
+        self.assertEqual(occupied["subscribeCalls"], 1)
         out = self.run_case([{"action": "start"}], busyDuringInstall=True)
         result = out["results"][0]
         self.assertEqual(result["status"], "BLOCKED")
         self.assertEqual(result["diagnostics"], ["INGRESS_CACHE_NOT_READY"])
+        self.assertEqual(result["start_inspection"], "owned-start-inspection-v2")
         self.assertIsNone(result["registration_cut"])
         self.assertFalse(result["start_acknowledged"] or result["loaded_id_exclusion_verified"])
         self.assertTrue(result["cleanup_verified"])
@@ -382,6 +601,97 @@ class DouyinNativeIngressTests(unittest.TestCase):
                              {"kind": "model"}, {"action": "poll"}])
         self.assertEqual(out["results"][-1]["status"], "ERROR")
         self.assertEqual(out["results"][-1]["events"], [])
+
+    def test_delayed_poll_joins_an_already_hydrated_message_once(self):
+        for poll_at in (5000, 5001, 29000):
+            with self.subTest(poll_at=poll_at):
+                out = self.run_case([
+                    {"action": "start", "cfg": {"pollId": 0}},
+                    {"kind": "callback"}, {"kind": "model"},
+                    {"kind": "clock", "value": poll_at},
+                    {"action": "poll", "cfg": {"pollId": 1}},
+                    {"action": "poll", "cfg": {"pollId": 1}},
+                    {"kind": "callback"},
+                    {"action": "poll", "cfg": {"pollId": 2}},
+                    {"action": "stop"},
+                ])
+                start, received, replay, following, stopped = out["results"]
+                self.assertEqual(received["status"], "ACTIVE")
+                self.assertEqual(len(received["events"]), 1)
+                self.assertEqual(received["events"][0]["seq"], 1)
+                self.assertEqual(received["pending_count"], 0)
+                self.assertEqual(received["diagnostics"], [])
+                self.assertEqual(replay, received)
+                self.assertEqual(following["events"], [])
+                self.assertEqual(stopped["exported_count"], 1)
+                self.assertEqual((out["subscribeCalls"], out["unsubscribeCalls"]), (1, 1))
+                self.assertEqual(start["registration_cut"], stopped["registration_cut"])
+
+    def test_pending_can_finish_hydrating_before_the_next_delayed_poll(self):
+        out = self.run_case([
+            {"action": "start"}, {"kind": "callback"},
+            {"kind": "clock", "value": 1000}, {"action": "poll"},
+            {"kind": "clock", "value": 6000}, {"kind": "model"},
+            {"action": "poll"}, {"action": "poll"},
+        ])
+        self.assertEqual(out["results"][1]["pending_count"], 1)
+        self.assertEqual(len(out["results"][2]["events"]), 1)
+        self.assertEqual(out["results"][2]["diagnostics"], [])
+        self.assertEqual(out["results"][3]["events"], [])
+
+    def test_completed_cache_pull_is_checked_before_expiring_pending_delivery(self):
+        out = self.run_case([
+            {"action": "start"}, {"kind": "busy", "isInitPulling": True},
+            {"kind": "callback"}, {"kind": "model"},
+            {"kind": "clock", "value": 4000}, {"action": "poll"},
+            {"kind": "clock", "value": 6000},
+            {"kind": "busy", "isInitPulling": False},
+            {"action": "poll"}, {"action": "poll"},
+        ])
+        self.assertEqual(out["results"][1]["pending_count"], 1)
+        self.assertEqual(len(out["results"][2]["events"]), 1)
+        self.assertEqual(out["results"][2]["diagnostics"], [])
+        self.assertEqual(out["results"][3]["events"], [])
+
+    def test_delayed_join_still_checks_the_model_and_current_scope(self):
+        cases = [
+            {"kind": "model", "fields": {"content": "DIFFERENT_BODY"}},
+            {"kind": "model", "ext": {"shop_id": "OTHER_SHOP"}},
+            {"kind": "model", "ext": {"sender_role": "2"}},
+        ]
+        for changed_model in cases:
+            with self.subTest(changed_model=changed_model):
+                out = self.run_case([
+                    {"action": "start"}, {"kind": "callback"}, changed_model,
+                    {"kind": "clock", "value": 6000}, {"action": "poll"},
+                ])
+                self.assertEqual(out["results"][-1]["status"], "ERROR")
+                self.assertEqual(out["results"][-1]["events"], [])
+                self.assertIn("INGRESS_READ_FAILED", out["results"][-1]["diagnostics"])
+                self.assertEqual(out["unsubscribeCalls"], 1)
+        for changed_scope in ({"kind": "account", "value": False}, {"kind": "source"},
+                              {"kind": "epoch"}, {"kind": "route"}):
+            with self.subTest(changed_scope=changed_scope):
+                out = self.run_case([
+                    {"action": "start"}, {"kind": "callback"}, {"kind": "model"},
+                    {"kind": "clock", "value": 6000}, changed_scope, {"action": "poll"},
+                ])
+                self.assertEqual(out["results"][-1]["status"], "BLOCKED")
+                self.assertEqual(out["results"][-1]["events"], [])
+
+    def test_two_hydrated_overdue_callbacks_keep_the_original_order(self):
+        out = self.run_case([
+            {"action": "start"}, {"kind": "callback", "id": "FIRST_NEW"},
+            {"kind": "callback", "id": "SECOND_NEW"},
+            {"kind": "model", "id": "SECOND_NEW"},
+            {"kind": "model", "id": "FIRST_NEW"},
+            {"kind": "clock", "value": 6000}, {"action": "poll"},
+        ])
+        received = out["results"][-1]
+        self.assertEqual([event["seq"] for event in received["events"]], [1, 2])
+        self.assertEqual([event["message_id"] for event in received["events"]],
+                         ["FIRST_NEW", "SECOND_NEW"])
+        self.assertEqual(received["diagnostics"], [])
 
     def test_pending_has_bounded_age_and_duplicate_never_resurrects_it(self):
         out = self.run_case([{"action": "start"}, {"kind": "callback"}, {"kind": "clock", "value": 5001},

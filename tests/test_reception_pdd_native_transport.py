@@ -41,7 +41,8 @@ class NativeTransportTests(unittest.TestCase):
                 if not timers: break
                 timers.sort(key=lambda t:t[0])
                 ms, fn = timers.pop(0)
-                if ms >= 5000 or scenario == 'lost_receipt': clock[0] = 6
+                if ms >= 5000 or scenario == 'late_commit' or (scenario == 'lost_receipt' and keys):
+                    clock[0] = 6
                 fn()
                 if results:
                     if scenario == 'late_prepare': captured['prepared']()
@@ -60,6 +61,13 @@ class NativeTransportTests(unittest.TestCase):
             result, keys = self.run_transport(mode)
             self.assertEqual(keys,0)
             self.assertTrue(result['verified_not_sent'])
+
+    def test_commit_callback_after_operation_deadline_never_invokes_native_input(self):
+        result, keys = self.run_transport('late_commit')
+        self.assertEqual(keys, 0)
+        self.assertTrue(result['verified_not_sent'])
+        self.assertEqual(result['reason'], 'SEND_NATIVE_TIMEOUT')
+        self.assertEqual(result['cancel_stage'], 'BEFORE_NATIVE_INPUT')
 
     def test_exception_or_missing_receipt_after_input_stays_unknown(self):
         for mode in ('native_exception','lost_receipt'):

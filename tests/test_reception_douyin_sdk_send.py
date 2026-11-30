@@ -7,7 +7,7 @@ import subprocess
 import unittest
 
 from core.reception_dom import (
-    DEFAULT_PROFILES, build_sdk_send_probe_script, build_sdk_send_script,
+    DEFAULT_PROFILES, build_sdk_send_preflight_script, build_sdk_send_probe_script, build_sdk_send_script,
     build_send_script, build_snapshot_script, normalize_snapshot, send_protocol, validate_profile,
 )
 from tests.test_reception_dom import HARNESS as DOM_HARNESS
@@ -82,6 +82,11 @@ function send(conversation,content,options){sends++;calls.push({conversation,con
  if(p.outcome==='throw')throw Error('private send error');
  if(p.outcome==='reject')return Promise.reject(Error('private promise error'));
  if(p.outcome==='resolve')return Promise.resolve({ok:true,privateId:'PRIVATE_ID'});
+ if(p.outcome==='receipt')return Promise.resolve({
+  serverId:'official-sdk-outbound',conversationId:conversation,sender:'operator-fixture',
+  content,isFakeMessage:false,...p.sdkReceipt,
+ });
+ if(p.outcome==='pending')return new Promise(()=>{});
  if(p.outcome==='thenable'){const result={};Object.defineProperty(result,'then',{get});return result;}
  if(p.outcome==='false')return false;
  return undefined;}
@@ -110,6 +115,11 @@ if(!weakOnly.includes(p.case)){
   sendImage(a,b,c,d,e,f){throw Error('companion must never execute');}
  }
  owner=Object.create(NativeService.prototype);
+ if(p.initialization){
+  owner.pigeonIM={initResult:p.initialization.result,_initPromise:null,_initOrFallbackLock:false,
+   _coreIM:{ctx:{initResult:p.initialization.result}},...p.initialization.fields};
+  if(p.initialization.accessor)Object.defineProperty(owner.pigeonIM,p.initialization.accessor,{get});
+ }
  if(p.case==='expireDiscovery')owner=new Proxy(owner,{getOwnPropertyDescriptor(target,key){now=106000;return Object.getOwnPropertyDescriptor(target,key);}});
  window.__monaGlobalStore={data:{initContextData:{im:owner}}};
  if(p.case==='nativeWeakGlobals'){
@@ -131,9 +141,16 @@ if(!weakOnly.includes(p.case)){
 if(p.case==='wrongRoute')location.hostname='im.jinritemai.com.evil.example';
 if(p.case==='nonceAccessor')Object.defineProperty(window,'__jveNativeSdkSendV1',{get});
 if(p.case==='nonceFieldsAccessor'){const state={version:1};Object.defineProperty(state,'records',{get});window.__jveNativeSdkSendV1=state;}
-if(p.case==='nonceMapSize'||p.case==='nonceBudget'){
+if(['nonceMapSize','nonceBudget','nonceBudgetExpired','nonceBudgetRecent'].includes(p.case)){
  const records=new Map();if(p.case==='nonceMapSize')Object.defineProperty(records,'size',{get});
- else for(let i=0;i<2048;i++)records.set('old-fixture-'+i,{status:'SENT_UNVERIFIED'});
+ else for(let i=0;i<2048;i++){
+  const nonce=i.toString(16).padStart(32,'0');
+  const record={status:'SENT_UNVERIFIED'};
+  if(p.case==='nonceBudgetExpired'||p.case==='nonceBudgetRecent'){
+   record.expires_ms=p.case==='nonceBudgetRecent'||i===2047?1005000:805000;
+  }
+  records.set(nonce,record);
+ }
  window.__jveNativeSdkSendV1={version:1,records};
 }
 function reader(cfg,mode){
@@ -147,21 +164,47 @@ function reader(cfg,mode){
 const cfg={schema_version:1,platform:'douyin',profile:p.profile,issued_ms:100000,expires_ms:105000,...p.config};
 const payload={nonce:'0123456789abcdef0123456789abcdef',expected:p.expected,...p.payload};
 if(p.now!==undefined)now=p.now;
+if(p.case==='nonceBudgetExpired'||p.case==='nonceBudgetRecent'){
+ cfg.issued_ms=1000000;cfg.expires_ms=1005000;now=1000000;
+}
 const fn=eval('('+p.source+')');
 const first=fn(cfg,p.mode||'send',payload,p.text===undefined?'Synthetic reply':p.text,reader);
+let maxRecords=0;
+if(p.bulk){
+ for(let i=1;i<p.bulk;i++){
+  now+=1000;cfg.issued_ms=now;cfg.expires_ms=now+5000;
+  payload.nonce=i.toString(16).padStart(32,'0');
+  const dispatched=fn(cfg,'send',payload,'Synthetic reply',reader);
+  if(dispatched.diagnostics[0]!=='SDK_SEND_DISPATCHED')throw Error('dispatch '+i+': '+dispatched.diagnostics[0]);
+  maxRecords=Math.max(maxRecords,window.__jveNativeSdkSendV1.records.size);
+ }
+}
 if(p.replayExpire)now=106000;
 if(p.replayRoute)location.pathname='/login/common';
 if(p.replayRestoreRoute)location.hostname='im.jinritemai.com';
 if(p.replayCorruptRecords)window.__jveNativeSdkSendV1.records=null;
 if(p.replayRevoke)Object.assign(cfg.profile,p.replayRevoke);
 if(p.replayRemoveProfile)cfg.profile=null;
+if(p.replayInitFailure)owner.pigeonIM={initResult:5,_initPromise:null,_initOrFallbackLock:false};
+if(p.replayInitialization)owner.pigeonIM=p.replayInitialization;
 if(p.replayReplaceContext)window.__monaGlobalStore.data.initContextData.im=Object.create(Object.getPrototypeOf(owner));
 if(p.replayNewNonce)payload.nonce='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+if(p.replayOldNonce)payload.nonce='00000000000000000000000000000000';
+if(p.replayRecentNonce)payload.nonce='000000000000000000000000000007ff';
+if(p.replayOldLease){cfg.issued_ms=800000;cfg.expires_ms=805000;now=801000;}
+if(p.refillBudget){
+ const records=window.__jveNativeSdkSendV1.records;
+ for(let i=0;records.size<2048;i++) {
+  records.set('refill-fixture-'+i,{status:'SENT_UNVERIFIED',expires_ms:1005000});
+ }
+ cfg.issued_ms=1200000;cfg.expires_ms=1205000;now=1200000;
+}
 let second=null;
-const computeSecond=()=>p.replay?fn(cfg,p.mode||'send',payload,'Must never resend',reader):null;
+const computeSecond=()=>p.replay?fn(cfg,p.replayMode||p.mode||'send',payload,'Must never resend',reader):null;
 if(p.replayAfterMicrotasks)setImmediate(()=>{second=computeSecond();});
 else second=computeSecond();
-setImmediate(()=>process.stdout.write(JSON.stringify({first,second,checks,sends,getters,reads,calls,nativeCalls,
+setImmediate(()=>process.stdout.write(JSON.stringify({first,second,checks,sends,getters,reads,calls:p.bulk?[]:calls,
+ maxRecords,nativeCalls,nonceStatePresent:!!Object.getOwnPropertyDescriptor(window,'__jveNativeSdkSendV1'),
  globals:Object.keys(window).filter(key=>key.startsWith('__jve'))})));
 """
 
@@ -172,7 +215,7 @@ class DouyinSdkSendTests(unittest.TestCase):
         process = subprocess.run([shutil.which("node"), "-e", HARNESS],
             input=json.dumps({"source": SOURCE.read_text(encoding="utf-8"), "case": case,
                 "profile": PROFILE, "expected": synthetic_snapshot(), **options}),
-            text=True, encoding="utf-8", capture_output=True, check=True, timeout=10)
+            text=True, encoding="utf-8", capture_output=True, check=True, timeout=25 if options.get("bulk") else 10)
         self.assertNotIn("private check error", process.stdout)
         self.assertNotIn("private send error", process.stdout)
         self.assertNotIn("PRIVATE_ID", process.stdout)
@@ -186,6 +229,101 @@ class DouyinSdkSendTests(unittest.TestCase):
         self.assertFalse(output["first"]["submitted"])
         self.assertEqual(output["sends"], 0)
         self.assertEqual(output["checks"], checks)
+
+    def test_terminal_history_initialization_failure_never_enters_platform_calls(self):
+        for mode in ('preflight', 'send'):
+            with self.subTest(mode=mode):
+                out = self.run_sender(mode=mode, initialization={'result': 5})
+                self.assert_blocked(out)
+                self.assertEqual(out['first']['diagnostics'], ['SDK_HISTORY_INITIALIZATION_FAILED'])
+                self.assertEqual(out['globals'], [])
+                self.assertFalse(out['nonceStatePresent'])
+
+    def test_terminal_history_initialization_failure_is_not_an_available_sdk(self):
+        out = self.run_sender(mode='probe', initialization={'result': 5})
+        self.assertFalse(out['first']['available'])
+        self.assertFalse(out['first']['send_approved'])
+        self.assertEqual(out['first']['diagnostics'], ['SDK_HISTORY_INITIALIZATION_FAILED'])
+        self.assertEqual((out['checks'], out['sends']), (0, 0))
+
+    def test_active_initialization_never_enters_platform_calls_or_creates_a_nonce(self):
+        for result in (0, 5):
+            for mode in ('preflight', 'send'):
+                with self.subTest(result=result, mode=mode):
+                    out = self.run_sender(mode=mode, initialization={'result': result, 'fields': {
+                        '_coreIM': {'ctx': {'initResult': 1}}, '_initPromise': {}, '_initOrFallbackLock': True}})
+                    self.assert_blocked(out)
+                    self.assertEqual(out['first']['diagnostics'], ['SDK_INITIALIZATION_PENDING'])
+                    self.assertFalse(out['nonceStatePresent'])
+
+    def test_active_initialization_probe_does_not_claim_send_readiness(self):
+        out = self.run_sender(mode='probe', initialization={'result': 5, 'fields': {
+            '_coreIM': {'ctx': {'initResult': 1}}, '_initPromise': {}, '_initOrFallbackLock': True}})
+        self.assertFalse(out['first']['available'])
+        self.assertEqual(out['first']['diagnostics'], ['SDK_INITIALIZATION_PENDING'])
+        self.assertEqual((out['checks'], out['sends']), (0, 0))
+
+    def test_prior_nonce_is_not_retracted_when_sdk_starts_initializing(self):
+        out = self.run_sender(replay=True, replayMode='outcome', outcome='pending', replayInitialization={
+            'initResult': 5, '_coreIM': {'ctx': {'initResult': 1}},
+            '_initPromise': {}, '_initOrFallbackLock': True})
+        self.assertEqual(out['second']['diagnostics'], ['SDK_SEND_NONCE_ALREADY_CONSUMED'])
+        self.assertEqual(out['sends'], 1)
+
+    def test_only_observed_settled_history_failure_changes_compatibility(self):
+        cases = ({'result': 3}, {'result': '5'}, {'result': 5, 'fields': {'_initOrFallbackLock': True}},
+                 {'result': 5, 'fields': {'_initPromise': {}}},
+                 {'result': 5, 'fields': {'_coreIM': {'ctx': {'initResult': 3}}}},
+                 {'result': 5, 'fields': {'_coreIM': {}}},
+                 {'result': 5, 'accessor': 'initResult'},
+                 {'result': 5, 'accessor': '_initPromise'},
+                 {'result': 5, 'accessor': '_initOrFallbackLock'})
+        for state in cases:
+            with self.subTest(state=state):
+                out = self.run_sender(mode='preflight', initialization=state)
+                self.assertEqual(out['first']['status'], 'READY')
+                self.assertEqual((out['checks'], out['sends']), (0, 0))
+
+    def test_prior_dispatch_outcome_survives_later_initialization_failure(self):
+        out = self.run_sender(replay=True, replayMode='outcome', replayInitFailure=True,
+                              outcome='pending')
+        self.assertEqual(out['first']['diagnostics'], ['SDK_SEND_DISPATCHED'])
+        self.assertEqual(out['second']['diagnostics'], ['SDK_SEND_NONCE_ALREADY_CONSUMED'])
+        self.assertEqual(out['sends'], 1)
+
+    def test_read_only_preflight_accepts_current_source_and_rejects_a_changed_source(self):
+        ready = self.run_sender(mode="preflight")
+        self.assertEqual(ready["first"]["status"], "READY")
+        self.assertFalse(ready["first"]["submitted"])
+        self.assertEqual(ready["first"]["dispatch_nonce"], "0123456789abcdef0123456789abcdef")
+        self.assertEqual((ready["checks"], ready["sends"]), (0, 0))
+
+        expected = synthetic_snapshot()
+        current = synthetic_snapshot()
+        current["latest_inbound"]["message_id"] = "newer-server-message"
+        current["baseline"].update(model_message_ids=["newer-server-message"],
+            tail_server_id="newer-server-message", latest_message_id="newer-server-message",
+            latest_inbound_id="newer-server-message")
+        stale = self.run_sender(mode="preflight", expected=current, payload={"expected": expected})
+        self.assert_blocked(stale)
+        self.assertEqual(stale["first"]["diagnostics"], ["SDK_SEND_CONTEXT_CHANGED"])
+        self.assertEqual(stale["first"]["context_detail"], "SOURCE_CHANGED")
+
+    def test_only_bound_read_only_target_history_loading_gets_a_retry_reason(self):
+        expected = synthetic_snapshot()
+        target = dict(expected['identity'], buyer_id='customer-fixture',
+                      document_epoch=expected['baseline']['document_epoch'],
+                      source_message_id=expected['latest_inbound']['message_id'])
+        current = dict(expected, at_latest=False, replyable=False, render_pending=True,
+                       observation_source='native_sdk_target', diagnostics=['SDK_TARGET_HISTORY_LOADING'])
+        for mode, override, detail in [('preflight', {}, 'TARGET_HISTORY_LOADING'),
+                ('send', {}, 'PAGE_NOT_READY'), ('preflight', {'buyer_id': 'other'}, 'PAGE_NOT_READY')]:
+            with self.subTest(mode=mode, override=override):
+                out = self.run_sender(mode=mode, expected=current, payload={'expected': expected},
+                                      profile=dict(PROFILE, sdk_target={**target, **override}))
+                self.assert_blocked(out)
+                self.assertEqual(out['first']['context_detail'], detail)
+                self.assertEqual('dispatch_nonce' in out['first'], detail == 'TARGET_HISTORY_LOADING')
 
     def test_exact_modern_contract_owner_binding_and_no_check_companion_execution(self):
         for case in ("global", "prototype", "map", "dictionary", "alias"):
@@ -202,9 +340,11 @@ class DouyinSdkSendTests(unittest.TestCase):
         """A silent application rejection used to be indistinguishable from a
         delivered-but-unconfirmed message; the nonce record now carries the
         outcome and the re-entry receipt lookup surfaces it."""
-        for outcome, expected in (("reject", "rejected"), ("resolve", "fulfilled"), ("throw", None)):
+        for outcome, expected in (("reject", "rejected"), ("resolve", "fulfilled"),
+                                  ("pending", "pending"), ("throw", None)):
             with self.subTest(outcome=outcome):
-                output = self.run_sender(replay=True, replayAfterMicrotasks=True, outcome=outcome)
+                output = self.run_sender(replay=True, replayMode="outcome", replayAfterMicrotasks=True,
+                                         outcome=outcome)
                 self.assertEqual(output["first"]["status"], "SENT_UNVERIFIED")
                 self.assertEqual(output["first"].get("sdk_outcome"), None)
                 if expected is None:
@@ -216,6 +356,55 @@ class DouyinSdkSendTests(unittest.TestCase):
                     self.assertEqual(output["second"]["sdk_outcome"], expected)
                     self.assertEqual(output["second"]["diagnostics"], ["SDK_SEND_NONCE_ALREADY_CONSUMED"])
                 self.assertEqual(output["sends"], 1)
+
+    def test_outcome_without_local_record_cannot_discover_or_send(self):
+        output = self.run_sender(mode="outcome")
+        self.assert_blocked(output)
+        self.assertEqual(output["reads"], 0)
+        self.assertEqual(output["first"]["diagnostics"], ["SDK_SEND_OUTCOME_NOT_FOUND"])
+
+    def test_owned_sdk_promise_projects_only_its_exact_new_outbound_id(self):
+        common = dict(replay=True, replayMode="outcome", replayAfterMicrotasks=True, outcome="receipt")
+        valid = self.run_sender(**common)
+        self.assertNotIn("sdk_receipt_id", valid["first"])
+        self.assertEqual(valid["second"]["sdk_receipt_id"], "official-sdk-outbound")
+        self.assertFalse(valid["second"]["confirmed"])
+        self.assertEqual(valid["sends"], 1)
+        for changed in ({"conversationId": "wrong"}, {"sender": "other-operator"}, {"content": "different"},
+                        {"isFakeMessage": True}, {"serverId": "server-fixture-1"}, {"serverId": ""}):
+            with self.subTest(changed=changed):
+                result = self.run_sender(**common, sdkReceipt=changed)
+                self.assertEqual(result["second"]["sdk_outcome"], "fulfilled")
+                self.assertNotIn("sdk_receipt_id", result["second"])
+
+    def test_nonce_budget_reclaims_passed_leases_and_rejects_exact_old_dispatch(self):
+        output = self.run_sender("nonceBudgetExpired", replay=True, replayOldNonce=True,
+                                 replayOldLease=True)
+        self.assertEqual(output["first"]["diagnostics"], ["SDK_SEND_DISPATCHED"])
+        self.assertEqual(output["second"]["diagnostics"], ["SDK_SEND_LEASE_EXPIRED"])
+        self.assertEqual(output["sends"], 1)
+
+    def test_nonce_budget_keeps_recent_records_for_lookup(self):
+        common = {"replay": True, "replayMode": "outcome"}
+        recent = self.run_sender("nonceBudgetExpired", replayRecentNonce=True, **common)
+        retired = self.run_sender("nonceBudgetExpired", replayOldNonce=True, **common)
+        self.assertEqual(recent["second"]["diagnostics"], ["SDK_SEND_NONCE_ALREADY_CONSUMED"])
+        self.assertEqual(retired["second"]["diagnostics"], ["SDK_SEND_OUTCOME_NOT_FOUND"])
+        self.assertEqual(recent["sends"], 1)
+        self.assertEqual(retired["sends"], 1)
+        self.assert_blocked(self.run_sender("nonceBudgetRecent"))
+
+    def test_nonce_budget_can_be_reclaimed_more_than_once(self):
+        output = self.run_sender("nonceBudgetExpired", replay=True, replayNewNonce=True, refillBudget=True)
+        self.assertEqual(output["first"]["diagnostics"], ["SDK_SEND_DISPATCHED"])
+        self.assertEqual(output["second"]["diagnostics"], ["SDK_SEND_DISPATCHED"])
+        self.assertEqual(output["sends"], 2)
+
+    def test_same_document_dispatches_past_two_nonce_reclamation_cycles(self):
+        output = self.run_sender(bulk=4100)
+        self.assertEqual(output["checks"], 4100)
+        self.assertEqual(output["sends"], 4100)
+        self.assertEqual(output["maxRecords"], 2048)
 
     def test_official_warning_signoff_sends_with_merchant_tail(self):
         """官方预警收尾：尾是商家/平台侧消息、买家消息带文本时 SDK 发送放行；
@@ -367,6 +556,36 @@ class DouyinSdkSendTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assert_blocked(self.run_sender(mutations=[None, {"path": path, "value": value}]))
 
+    def test_context_rejection_identifies_each_read_without_returning_snapshot_values(self):
+        cases = (
+            (0, "identity.operator_id", "private-operator", "BEFORE_DISCOVERY", "ACCOUNT_CHANGED"),
+            (1, "identity.customer_id", "private-customer", "AFTER_DISCOVERY", "CONVERSATION_CHANGED"),
+            (2, "baseline.document_epoch", "private-document", "BEFORE_NONCE", "DOCUMENT_CHANGED"),
+            (2, "composer_empty", False, "BEFORE_NONCE", "PAGE_NOT_READY"),
+        )
+        for index, path, value, stage, detail in cases:
+            with self.subTest(path=path):
+                result = self.run_sender(mutations=[None] * index + [{"path": path, "value": value}])
+                self.assert_blocked(result)
+                self.assertEqual(result["first"], {
+                    "status": "BLOCKED", "submitted": False, "confirmed": False,
+                    "diagnostics": ["SDK_SEND_CONTEXT_CHANGED"],
+                    "context_stage": stage, "context_detail": detail,
+                })
+                self.assertEqual(result["reads"], index + 1)
+
+    def test_context_change_after_platform_check_keeps_nonce_and_reports_reason(self):
+        for check, detail in (("change", "CONVERSATION_CHANGED"), ("expire", "LEASE_EXPIRED")):
+            with self.subTest(check=check):
+                result = self.run_sender(check=check, replay=True)
+                self.assertEqual(result["first"], {
+                    "status": "SENT_UNVERIFIED", "submitted": True, "confirmed": False,
+                    "diagnostics": ["SDK_CONTEXT_CHANGED_AFTER_CHECK"],
+                    "context_stage": "AFTER_PLATFORM_CHECK", "context_detail": detail,
+                })
+                self.assertEqual(result["second"]["diagnostics"], ["SDK_SEND_NONCE_ALREADY_CONSUMED"])
+                self.assertEqual((result["checks"], result["sends"]), (1, 0))
+
     def test_ordered_model_ids_not_only_rendered_window_guard_send(self):
         expected = synthetic_snapshot()
         expected["baseline"].update(model_message_ids=["older-model-0", "older-model-1", "server-fixture-1"], model_count=3)
@@ -498,6 +717,14 @@ class DouyinSdkSendTests(unittest.TestCase):
     def test_public_builder_delegation_uses_real_reader_and_sdk_without_dom_editor_or_click(self):
         expected = normalize_snapshot(self.run_dom(build_snapshot_script("douyin", PROFILE))["result"], "douyin")
         self.assertTrue(expected["replyable"], expected["diagnostics"])
+        nonce = "0123456789abcdef0123456789abcdef"
+        preflight = build_sdk_send_preflight_script("douyin", expected, "Synthetic SDK reply", PROFILE,
+                                                   dispatch_nonce=nonce)
+        self.assertNotIn("Synthetic SDK reply", preflight)
+        checked = self.run_dom(preflight)
+        self.assertEqual(checked["result"], {"status": "READY", "submitted": False, "confirmed": False,
+            "diagnostics": ["SDK_SEND_PREFLIGHT_READY"], "dispatch_nonce": nonce})
+        self.assertEqual((checked["nativeSent"], checked["clicks"], checked["composer"]), ([], 0, ""))
         self.assertIn("__jveNativeSdkSendV1", build_send_script("douyin", expected, "Synthetic SDK reply", PROFILE))
         script = "(()=>{class NativeService{sendText(conv,text,opts,reference){fixtureNative.sent.push({conv,text,opts});}checkCanSendMessage(conv){return true;}sendTextByRobot(a,b,c){throw Error('never robot');}pullMessagesByConversationId(a){throw Error('never pull');}sendImage(a,b,c,d,e,f){throw Error('never image');}}window.__monaGlobalStore.data.initContextData.im=Object.create(NativeService.prototype);return " + build_send_script("douyin", expected, "Synthetic SDK reply", PROFILE) + ";})()"
         result = self.run_dom(script)

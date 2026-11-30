@@ -289,6 +289,11 @@ class PddPendingRuntime:
                 self._state(run, lease, "UNVERIFIED", "PDD_PENDING_RUNTIME_INVALID_DISCOVERY", failure=True)
                 return
             if observation.state != "OBSERVED":
+                # The platform's pending list can shrink during a sweep. An
+                # unavailable later page must not pin discovery to that page.
+                with self._lock:
+                    if self._local(run, lease):
+                        self._page = 1
                 self._state(run, lease, "UNVERIFIED", "PDD_PENDING_RUNTIME_DISCOVERY_UNVERIFIED", failure=True)
                 return
             refs = observation.candidates

@@ -72,22 +72,19 @@ python scripts/build_exe.py --clean --installer
 ```
 
 **输出文件：**
-- `dist/AgentCustomer.exe` - 主程序
-- `dist/temp/` - 临时文件目录
-- `dist/README.txt` - 用户说明
-- `dist/run.bat` - Windows 批处理启动脚本
-- `dist/config.json` - 配置文件模板
-- `installer.nsi` - NSIS 安装包脚本（如果使用 --installer）
+- `dist/AgentCustomer/` - 完整便携目录，含主程序、`_internal` 和使用说明
+- `dist/installer.nsi` - 使用 `--installer` 时生成的安装包脚本
+- `dist/VutideAgent-<版本>-Setup.exe` - 通过 NSIS 编译后的当前用户安装包
 
 **前置要求：**
 - 安装 `uv` 包管理器
 - Windows 操作系统
+- 生成安装包需要 NSIS 3
 - 项目根目录必须包含：
   - `app.py`
-  - `config.json`
   - `icon/icon.ico`
-  - `scripts/agent_customer.spec` (当前不存在，需要创建)
-  - `requirements.txt`
+  - `scripts/agent_customer.spec`
+  - `pyproject.toml`
 
 ---
 
@@ -272,8 +269,10 @@ python scripts/build_exe.py --check-only
 python scripts/build_exe.py --clean --installer
 
 # 3. 生成安装包（使用 NSIS）
-# 打开 installer.nsi 文件，使用 NSIS 编译器生成安装包
+makensis dist/installer.nsi
 ```
+
+安装程序默认写入当前用户的程序目录。卸载按构建清单移除程序文件，会保留本地配置、店铺登录资料和业务数据库。
 
 ### 调试阶段
 ```bash

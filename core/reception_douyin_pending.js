@@ -1,12 +1,17 @@
-/* Current official unanswered state only. No getter, wire event, selection or sender. */
+/* Read official unanswered state and request missing history for verified conversations. */
 (function(cfg,readAccount){
 "use strict";
 const out={schema_version:1,platform:'douyin',source:'official_pending_reply_snapshot',readonly:true,
  can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],card_replies:[],agent_tails:[],human_replies:[],next_cursor:0,scanned_count:0,total_count:0,
+ closed_conversations:[],
  skipped:{inactive:0,conversation_unverified:0,latest_unverified:0,not_buyer:0,system_tail_unverified:0,unsupported_type:0,message_unverified:0,history_unverified:0,history_limit:0,message_ambiguous:0}};
-const L={ops:300000,cacheEntries:1000000,messages:16384,perGroup:4096,candidates:32,symbols:8};
+const L={ops:300000,cacheEntries:1000000,messages:16384,pageMessages:8192,perGroup:4096,candidates:32,symbols:8};
 const extended=cfg!==null&&typeof cfg==='object'&&cfg.diagnosticsVersion===1;
-const expose=()=>{if(extended)return out;const {total_count,skipped,system_cards,watchdog,stuck,card_replies,agent_tails,human_replies,...legacy}=out;
+const observeClosed=extended&&cfg.observeClosed===true;
+const expose=()=>{if(observeClosed)return out;
+ const {closed_conversations,...earlier}=out;
+ if(extended)return earlier;
+ const {total_count,skipped,system_cards,watchdog,stuck,card_replies,agent_tails,human_replies,...legacy}=earlier;
  legacy.diagnostics=out.diagnostics.filter(code=>['PENDING_ACCOUNT_UNVERIFIED','PENDING_CACHE_NOT_READY',
   'PENDING_LATEST_UNVERIFIED','PENDING_BATCH_LIMIT','PENDING_BUDGET_EXCEEDED','PENDING_STATE_CHANGED'].includes(code));return legacy;};
 const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
@@ -14,6 +19,10 @@ const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
 const HALT={},BAD={};let operations=0;
 const warn=c=>{if(!out.diagnostics.includes(c))out.diagnostics.push(c);};
 const skip=(key,code)=>{out.skipped[key]++;if(code)warn(code);};
+const skipMessage=reason=>{
+ skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');
+ if(extended&&cfg.messageEvidenceDetails===true)warn(reason);
+};
 // An unrecognized role-4 tail blocks the whole conversation. Record only the
 // platform template identity (scene/template names, or a bounded head of the
 // platform-generated text) so the whitelist can grow from observation; the
@@ -35,7 +44,7 @@ const systemCard=(ext,content)=>{
 // （角色/类型；内容头仅限平台文案——role-4 或完全缺角色的系统文本，
 // 买家恒为 role-1、客服恒为 role-2，与 systemCard 同纪律：买家内容
 // 一个字都不出页面）。同一会话只记一次。
-const watch=(conv,message)=>{
+const watch=(conv,message,headline='')=>{
  if(!extended||out.watchdog.length>=8)return;step();
  const ext=field(message,'ext')||{},role=own(ext,'sender_role'),content=field(message,'content');
  // m=锚点消息 id（serverId 优先，本地 id 兜底）：人工介入弹窗「点击直达
@@ -43,7 +52,7 @@ const watch=(conv,message)=>{
  // 会话列表里定位客户。
  const row={c:typeof conv==='string'?conv.slice(0,12):'',
   r:String(role||'').slice(0,4),t:String(field(message,'type')??'').slice(0,8),
-  h:(role==='4'||role==null)&&typeof content==='string'?content.slice(0,16):'',
+  h:headline||((role==='4'||role==null)&&typeof content==='string'?content.slice(0,16):''),
   m:String(field(message,'serverId')||field(message,'id')||'').slice(0,24)};
  if(!out.watchdog.some(w=>w.c===row.c))out.watchdog.push(row);};
 // 平台侧积压铁证：被 closed/chattingWithOther 跳过、但尾部仍是买家消息
@@ -232,6 +241,13 @@ const sessionSignal=conversation=>{
  if(typeof unread==='number'&&Number.isFinite(unread)&&unread>0)return true;
  const cd=efield(conversation,'countdownTime');
  return typeof cd==='number'&&Number.isFinite(cd)&&cd>0&&cd<Date.now();};
+const needsSenderReview=(message,ext,conversation,conv)=>{
+ if(field(message,'sender')!==''||rawDesc(ext,'security_sender_id')||
+    own(ext,'type')!=='text'||own(ext,'shop_id')!==cfg.shopId||!sessionSignal(conversation))return false;
+ const imRole=rawDesc(ext,'im_sender_role');
+ if(imRole&&(!Object.hasOwn(imRole,'value')||imRole.value!=='1'))return false;
+ const scopes=[rawDesc(ext,'security_conversation_id'),rawDesc(ext,'security_biz_conversation_id')].filter(Boolean);
+ return scopes.length>0&&scopes.every(d=>Object.hasOwn(d,'value')&&d.value===conv);};
 // 信号授权候选的锚点升级：只接受可验证的买家消息形态（完整校验链在主
 // 循环兜底）；锚点不可用时维持原判定（收尾候选/跳过）。
 const buyerAnchor=(last,conv)=>{
@@ -242,9 +258,18 @@ const buyerAnchor=(last,conv)=>{
   field(m,'type')!==1000||!id(field(m,'serverId'))||field(m,'isFakeMessage')!==false)return null;
  return m;};
 const refs=()=>{const ctx=path(window,['__monaGlobalStore','data','initContextData']),root=path(ctx,['Store','instance']),info=field(root,'conversationsInfo');
- return {root,info,im:field(ctx,'im'),conversations:nativeMap(field(info,'conversationMap')),groups:nativeMap(field(info,'messagesByConversationId'))};};
-const same=(a,b)=>['root','info','conversations','groups'].every(k=>a[k]===b[k]);
+ const groupModel=field(info,'messagesByConversationId');
+ return {root,info,im:own(ctx,'im'),conversations:nativeMap(field(info,'conversationMap')),groups:nativeMap(groupModel),groupModel};};
+const same=(a,b)=>['root','info','conversations','groups','groupModel'].every(k=>a[k]===b[k]);
 const initialized=r=>field(r.info,'isInitPulling')===false&&field(r.info,'isPullingConversations')===false;
+const historyReader=im=>{
+ const name='pullMessagesByConversationId';
+ try{
+  if(!object(im)||rawDesc(im,name))return;
+  const method=own(Object.getPrototypeOf(im),name);
+  if(typeof method==='function'&&Object.getOwnPropertyDescriptor(method,'length')?.value===1)return method;
+ }catch(e){if(e===HALT)throw e;}
+};
 const account=()=>{const a=readAccount(),identity=own(a,'identity'),d=own(a,'account_diagnostics');
  return own(a,'schema_version')===1&&own(a,'platform')==='douyin'&&own(a,'account_identity_verified')===true&&Array.isArray(d)&&d.length===0&&
   own(identity,'shop_id')===cfg.shopId&&own(identity,'operator_id')===cfg.operatorId;};
@@ -252,12 +277,20 @@ try{
  if(!object(cfg)||!id(cfg.shopId)||!id(cfg.operatorId)||typeof cfg.documentEpoch!=='string'||
   !/^\d+(?:\.\d+)?$/.test(cfg.documentEpoch)||typeof readAccount!=='function'||
   !Number.isSafeInteger(cfg.cursor)||cfg.cursor<0||cfg.cursor>=(extended?L.cacheEntries:256))throw BAD;
+ const historyOffset=cfg.historyOffset;
+ if(historyOffset!==undefined&&(!Number.isSafeInteger(historyOffset)||historyOffset<0))throw BAD;
+ const historyEnabled=extended&&historyOffset!==undefined;
  out.document_matches=route()&&String(performance.timeOrigin)===cfg.documentEpoch;
  out.account_verified=account();if(!out.document_matches||!out.account_verified){warn('PENDING_ACCOUNT_UNVERIFIED');return expose();}
- const r=refs();if(!r.groups||!r.conversations||!initialized(r)){warn('PENDING_CACHE_NOT_READY');return expose();}
- const count=size(r.conversations),nGroups=size(r.groups);out.total_count=count;
+ const r=refs();if(!r.conversations||!initialized(r)){warn('PENDING_CACHE_NOT_READY');return expose();}
+ const count=size(r.conversations);
+ // An initialized empty conversation map may have no hydrated message groups.
+ // Keep this result scoped to the loaded page and recheck its identity below.
+ if(!r.groups&&(count!==0||(r.groupModel!==undefined&&r.groupModel!==null))){
+  warn('PENDING_CACHE_NOT_READY');return expose();}
+ const nGroups=r.groups?size(r.groups):0;out.total_count=count;
  if(!extended&&(count>256||nGroups>256))throw HALT;
- const start=count?cfg.cursor%count:0,batch=Math.min(L.candidates,count-start),iterator=ENTRIES.call(r.conversations),checks=[];let examined=0;
+ const start=count?cfg.cursor%count:0,batch=Math.min(L.candidates,count-start),iterator=ENTRIES.call(r.conversations),checks=[],history=[];let examined=0;
  // A native Map has no indexed seek. Bound this separate, field-free walk by
  // its validated size; only this page's <=32 entries consume the proof budget.
  // No getter, message body, selection, or page-persistent cursor is touched.
@@ -269,31 +302,47 @@ try{
   if(!id(conv)||efield(conversation,'id')!==conv||!model){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
   const buyer=efield(conversation,'buyerId');
   if(!id(buyer)){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
-  if(efield(conversation,'closed')===true||efield(conversation,'chattingWithOther')===true){
+   const closed=efield(conversation,'closed')===true;
+   if(closed||efield(conversation,'chattingWithOther')===true){
+    if(observeClosed&&closed){
+     const stillClosed=()=>get(r.conversations,conv)===ce&&stableEntity(conversation)&&
+       efield(conversation,'id')===conv&&efield(conversation,'closed')===true;
+     if(!stillClosed())throw BAD;
+     checks.push(stillClosed);
+     out.closed_conversations.push(conv);
+    }
    // 平台超时关闭/他人接待的会话也会出现在"当前会话"列表里并被计入
    // 回复率。只记录"尾部仍是买家消息"（=平台可见未回）的这类会话的
    // 标记，为积压排查提供铁证；身份之外零内容。
    const _ge=get(r.groups,conv),_group=stored(_ge),_last=_group?businessLatest(model,_group,conv):null;
    const _m=_last?_last.model:null;
    if(_m&&own(field(_m,'ext'),'sender_role')==='1')
-    stuck(conv,efield(conversation,'closed')===true?'closed':'chatting');
+     stuck(conv,closed?'closed':'chatting');
    skip('inactive');continue;}
+  const pulling=efield(conversation,'isPullingHistoryMessage');
   if(efield(conversation,'closed')!==false||efield(conversation,'chattingWithOther')!==false||
-   efield(conversation,'isPullingHistoryMessage')!==false){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
+   (pulling!==false&&pulling!==true)){skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');continue;}
+  if(pulling===true){
+   if(historyEnabled)skip('history_unverified','PENDING_HISTORY_LOADING');
+   else skip('conversation_unverified','PENDING_CONVERSATION_UNVERIFIED');
+   continue;
+  }
   const ge=get(r.groups,conv),group=stored(ge);
-  if(!group){
-   // 2026-11-25 积压消息懒加载（扫描器版，target.js 同款两阶段物化）：
-   // 开放会话的消息 model 可能未物化（messagesByConversationId 无 group），
-   // 页面不会主动拉取从未打开的会话——尾消息角色永远无法判定，会话永不
-   // 成为候选（平台仍提示未读/超时，本轮用户标准下即任务未完成）。
-   // fire-and-forget 调 pullMessagesByConversationId 触发拉取（同步置
-   // isPullingHistoryMessage=true，异步合并进 group.map），本轮按
-   // latest_unverified 跳过，下轮拉取完成后正常判定候选。
-   const pulling=efield(conversation,'isPullingHistoryMessage');
-   // im 的方法在 prototype 链上（own() 只查自有属性拿不到），直接访问。
-   if(pulling===false&&object(r.im)&&typeof r.im.pullMessagesByConversationId==='function'){
-    try{r.im.pullMessagesByConversationId(conv);}catch(_){ /* fire-and-forget */ }
-   }
+  const messages=group?nativeMap(field(group,'map')):undefined;
+  const messageCount=messages?size(messages):0,emptyHistory=messages&&messageCount===0;
+  if(!group||emptyHistory){
+   if(historyEnabled&&(ge===undefined||emptyHistory)&&sessionSignal(conversation))history.push({conv,stillMissing:()=>
+    get(r.conversations,conv)===ce&&stableEntity(conversation)&&efield(conversation,'id')===conv&&
+    efield(conversation,'buyerId')===buyer&&efield(conversation,'closed')===false&&
+    efield(conversation,'chattingWithOther')===false&&efield(conversation,'isPullingHistoryMessage')===false&&
+    sessionSignal(conversation)&&get(r.groups,conv)===ge&&(!emptyHistory||
+     (stored(ge)===group&&nativeMap(field(group,'map'))===messages&&size(messages)===0))});
+   skip('history_unverified','PENDING_HISTORY_UNVERIFIED');continue;
+  }
+  if(extended&&messageCount<=L.perGroup&&examined+messageCount>L.pageMessages){
+   // Let the next page start at this conversation. A heavy prefix should
+   // neither exhaust the proof budget nor hide later conversations.
+   out.scanned_count--;break;
   }
   const last=businessLatest(model,group,conv);
   if(!last){
@@ -362,7 +411,7 @@ try{
       &&extended&&out.card_replies.length<8&&id(last.buyerId)){
     const row={conversation_id:conv,buyer_id:buyer,message_id:last.buyerId};
     if(!out.card_replies.some(r=>r.conversation_id===conv))out.card_replies.push(row);}
-   watch(conv,message);skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
+   watch(conv,message);skipMessage('PENDING_MESSAGE_ROLE_UNVERIFIED');continue;}
   if(field(message,'type')!==1000){watch(conv,message);skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
   // 2026-11-14 买家商品卡语义提取：content 只有平台占位「【卡片消息】」，
   // 结构化信息在 ext.card_header（≤4096 JSON）。仅当 payload 携带商品标识
@@ -371,9 +420,20 @@ try{
   // watchdog 由人工处理。
   if(content==='【卡片消息】'&&!cardHasGoodsPayload(ext)){
    watch(conv,message);skip('unsupported_type','PENDING_UNSUPPORTED_TYPE');continue;}
-  if(!id(server)||!id(client)||conversationId!==conv||field(message,'isFakeMessage')!==false||
-   !buyerMatches(message,ext,buyer)||typeof content!=='string'||!content.trim()||content.length>8000||
-   own(ext,'shop_id')!==cfg.shopId){skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
+  let reason='';
+  if(!id(server)||!id(client))reason='PENDING_MESSAGE_ID_UNVERIFIED';
+  else if(conversationId!==conv)reason='PENDING_MESSAGE_SCOPE_UNVERIFIED';
+  else if(field(message,'isFakeMessage')!==false)reason='PENDING_MESSAGE_STATE_UNVERIFIED';
+  else if(!buyerMatches(message,ext,buyer)){
+   reason='PENDING_MESSAGE_SENDER_UNVERIFIED';
+   // Keep platform-marked conversations visible for human review without
+   // using shop/conversation scope as the missing sender proof.
+   if(extended&&cfg.messageEvidenceDetails===true&&needsSenderReview(message,ext,conversation,conv))
+    watch(conv,message,'买家身份待核验');
+  }
+  else if(typeof content!=='string'||!content.trim()||content.length>8000)reason='PENDING_MESSAGE_BODY_UNVERIFIED';
+  else if(own(ext,'shop_id')!==cfg.shopId)reason='PENDING_MESSAGE_SCOPE_UNVERIFIED';
+  if(reason){skipMessage(reason);continue;}
   const security=desc(ext,'security_conversation_id'),biz=desc(ext,'security_biz_conversation_id');
   // Official pages may supply only the business namespace. Missing is allowed;
   // an accessor, undefined value or conflicting present namespace is not.
@@ -383,9 +443,9 @@ try{
    // 历史买家消息可能两个 security 命名空间都缺失（实测馨之蔓等店的较早消息）；
    // 此时回退到第228行已强制校验的 model 层 conversationId 作为归属证据，不再误判。
    (!security&&!biz&&conversationId!==conv)){
-   watch(conv,message);skip('message_unverified','PENDING_MESSAGE_UNVERIFIED');continue;}
-  const messages=nativeMap(field(group,'map'));if(!messages){skip('history_unverified','PENDING_HISTORY_UNVERIFIED');continue;}
-  const n=size(messages);if(n>L.perGroup||examined+n>L.messages){if(!extended)throw HALT;
+   watch(conv,message);skipMessage('PENDING_MESSAGE_SCOPE_UNVERIFIED');continue;}
+  if(!messages){skip('history_unverified','PENDING_HISTORY_UNVERIFIED');continue;}
+  const n=messageCount;if(n>L.perGroup||examined+n>L.messages){if(!extended)throw HALT;
    skip('history_limit','PENDING_HISTORY_LIMIT');continue;}examined+=n;
   const mi=ENTRIES.call(messages);let matches=0,clientMatches=0,held;
   for(let j=0;j<n;j++){const current=next(mi);if(current.done)throw BAD;const e=entity(current.value[1]);
@@ -407,10 +467,23 @@ try{
   if(!check())throw BAD;
   out.candidates.push({shop_id:cfg.shopId,buyer_id:buyer,conversation_id:conv,message_id:server});checks.push(check);
  }
- if((start+batch===count&&!next(iterator).done)||size(r.conversations)!==count||size(r.groups)!==nGroups||!same(r,refs())||!initialized(r)||!account()||
-  !same(r,refs())||!initialized(r)||!route()||String(performance.timeOrigin)!==cfg.documentEpoch||checks.some(check=>!check()))throw BAD;
- out.next_cursor=start+batch<count?start+batch:0;out.status='READ';return expose();
-}catch(e){out.candidates=[];out.next_cursor=0;out.scanned_count=0;out.total_count=0;
+ const scannedEnd=start+out.scanned_count;
+ if((scannedEnd===count&&!next(iterator).done)||size(r.conversations)!==count||(r.groups?size(r.groups):0)!==nGroups||!same(r,refs())||!initialized(r)||!account()||
+  !same(r,refs())||size(r.conversations)!==count||!initialized(r)||!route()||String(performance.timeOrigin)!==cfg.documentEpoch||checks.some(check=>!check()))throw BAD;
+ if(history.length&&refs().im===r.im){
+  // The host advances the sweep only after a verified final page. Timeouts
+  // and reconnects must not skip a conversation in this page's rotation.
+  // The running host can read an updated script before its next restart.
+  const sweep=cfg.historyOffsetUnit==='sweep'?historyOffset:Math.floor(historyOffset/Math.ceil(count/L.candidates));
+  const target=history[sweep%history.length],read=historyReader(r.im);
+  if(read&&target.stillMissing())try{
+   const result=Reflect.apply(read,r.im,[target.conv]);
+   warn('PENDING_HISTORY_REQUESTED');
+   try{Promise.prototype.then.call(result,undefined,()=>undefined);}catch(_){}
+  }catch(_){}
+ }
+ out.next_cursor=scannedEnd<count?scannedEnd:0;out.status='READ';return expose();
+ }catch(e){out.candidates=[];out.closed_conversations=[];out.next_cursor=0;out.scanned_count=0;out.total_count=0;
  for(const key of Object.keys(out.skipped))out.skipped[key]=0;
  out.status='UNVERIFIED';warn(e===HALT?'PENDING_BUDGET_EXCEEDED':'PENDING_STATE_CHANGED');return expose();}
 })

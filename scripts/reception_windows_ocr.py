@@ -53,7 +53,7 @@ def main():
     except Exception:
         # Exception text can contain paths or image contents; never forward it.
         result = {"schema_version": 1, "status": "ERROR", "reason": "OCR_ENGINE_FAILED"}
-    sys.stdout.write(json.dumps(result, ensure_ascii=False))
+    sys.stdout.write(json.dumps(result, ensure_ascii=True))
 
 
 if __name__ == "__main__":

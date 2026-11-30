@@ -396,6 +396,87 @@ class ReceptionReplyEngineTests(unittest.IsolatedAsyncioTestCase):
             identity_verified=True, **flags,
         ))
 
+    async def test_repeated_robot_answer_uses_history_and_regenerates_before_send(self):
+        job = self._job()
+        job.snapshot.platform = "pinduoduo"
+        job.snapshot.repeat_answer_notice_id = "103"
+        job.snapshot.history = ({"role": "assistant", "content": "您可以看一下商品详情。"},)
+        job.metadata = {"fallback_text": "固定超时话术"}
+        self.engine.strategy_resolver = lambda _: "固定规则话术"
+        self.client.chat.side_effect = [SimpleNamespace(content="您可以看一下商品详情！"),
+                                        SimpleNamespace(content="这款是短袖，尺码表里的胸围是平铺测量的。")]
+        result = await self.engine(job)
+        self.assertTrue(result["may_auto_send"])
+        self.assertEqual(self.client.chat.await_count, 2)
+        first = self.client.chat.await_args_list[0].args[0]
+        self.assertIn("仍未解决", first[0]["content"])
+        self.assertEqual(first[-2:], [job.snapshot.history[0], {"role":"user", "content":"有货吗"}])
+        self.assertEqual(self.gate.evaluate.await_args.kwargs["candidate_reply"], result["text"])
+
+    async def test_repeat_notice_can_send_a_new_model_answer_with_or_without_jev_advice(self):
+        job = self._job()
+        job.snapshot.platform = "pinduoduo"
+        job.snapshot.repeat_answer_notice_id = "103"
+        job.snapshot.source_text = "请问这件衣服是长袖还是短袖？"
+        job.snapshot.history = ({"role": "assistant", "content": "请查看商品详情。"},)
+        self.client.chat.return_value = SimpleNamespace(content="这款是短袖。")
+        for verdict in (JevVerdict(available=False, error="HTTPStatusError"),
+                        JevVerdict(available=True, can_auto_reply=0., intent="other")):
+            with self.subTest(available=verdict.available):
+                self.gate.evaluate.reset_mock()
+                self.gate.evaluate.return_value = verdict
+                result = await self.engine(job)
+                self.assertEqual(result["text"], "这款是短袖。")
+                self.assertEqual(result["jev_available"], verdict.available)
+                self.assertTrue(result["may_auto_send"])
+                self.assertEqual(self.gate.evaluate.await_args.kwargs["candidate_reply"], result["text"])
+                self.gate.may_auto_send.assert_not_called()
+
+    async def test_repeat_notice_advice_failure_preserves_model_answer(self):
+        import asyncio
+
+        job = self._job()
+        job.snapshot.platform = "pinduoduo"
+        job.snapshot.repeat_answer_notice_id = "103"
+        job.snapshot.source_text = "请问这件衣服是长袖还是短袖？"
+        job.snapshot.history = ({"role": "assistant", "content": "请查看商品详情。"},)
+        self.client.chat.return_value = SimpleNamespace(content="这款是短袖。")
+        cancelled = asyncio.Event()
+
+        async def unavailable(**kwargs):
+            raise ConnectionError("synthetic-advice-provider-error")
+
+        async def timeout(**kwargs):
+            try:
+                await asyncio.sleep(60)
+            finally:
+                cancelled.set()
+
+        for failure in (unavailable, timeout):
+            with self.subTest(failure=failure.__name__):
+                self.gate.evaluate.reset_mock()
+                self.gate.evaluate.side_effect = failure
+                with patch("core.reception_reply_engine.JEV_ADVICE_TIMEOUT", 0.05):
+                    result = await asyncio.wait_for(self.engine(job), timeout=5)
+                self.assertTrue(result["may_auto_send"])
+                self.assertEqual(result["reason"], "ready")
+                self.assertEqual(result["text"], "这款是短袖。")
+                self.assertFalse(result["jev_available"])
+                self.gate.evaluate.assert_awaited_once()
+                self.gate.may_auto_send.assert_not_called()
+                self.assertNotIn("synthetic-advice-provider-error", result["text"])
+        self.assertTrue(cancelled.is_set())
+
+    async def test_duplicate_after_regeneration_is_never_released_or_replaced_with_stock_text(self):
+        job = self._job()
+        job.snapshot.platform, job.snapshot.repeat_answer_notice_id = "pinduoduo", "103"
+        job.snapshot.history = ({"role": "assistant", "content": "请查看尺码表。"},)
+        self.client.chat.return_value = SimpleNamespace(content="请查看尺码表！")
+        result = await self.engine(job)
+        self.assertFalse(result["may_auto_send"])
+        self.assertEqual(result["reason"], "repeat_answer_unavailable")
+        self.assertEqual(self.client.chat.await_count, 2)
+
     async def test_fixed_strategy_has_priority_with_ai_disabled(self):
         job = self._job(ai_enabled=False)
         self.engine.strategy_resolver = AsyncMock(return_value={"matched": True, "direct_reply": "库存以当前商品页可选规格为准。"})

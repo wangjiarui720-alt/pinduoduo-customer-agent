@@ -6,6 +6,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from tests import test_reception_store_source as fixtures
 
 class Candidate(unittest.TestCase):
+    idle_stop_inspection = 'owned-stop-inspection-v2'
+
     @classmethod
     def setUpClass(cls): fixtures.OwnedNativeStoreSourceTests.setUpClass()
     def setUp(self):
@@ -65,17 +67,23 @@ class Candidate(unittest.TestCase):
         f.source.tick(); self.assertEqual(f.source._pending[f.sid].action, 'stop')
         f.respond('stop')
     def test_warning_signal_can_replace_pending_before_old_drop(self):
-        f = self.f; fresh = object()
-        def replace(sid): f.source._pending[sid] = fresh
-        f.source.capability_changed.connect(replace)
+        f = self.f
+        fresh = replace(self.old, token=object(), timer=None, release_activity=None)
+        epoch = f.host._identity_epochs[f.sid]
+        def replace_pending(sid): f.source._pending[sid] = fresh
+        f.source.capability_changed.connect(replace_pending)
         try:
+            # Account drift creates a real warning before the old poll is
+            # released. An interrupted poll on the same scope waits for proof.
+            f.host._identity_epochs[f.sid] = epoch + 1
             f.source.stop(f.sid, f.token)
             self.assertIs(f.source._pending[f.sid], fresh)
             self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
             self.assertFalse(f.source.metadata(f.sid)['cleanup_confirmed'])
         finally:
-            f.source.capability_changed.disconnect(replace)
+            f.source.capability_changed.disconnect(replace_pending)
             f.source._pending.pop(f.sid, None)
+            f.host._identity_epochs[f.sid] = epoch
         f.source.tick(); self.assertEqual(f.source._pending[f.sid].action, 'stop')
         f.respond('stop')
     def test_warning_signal_replaces_context_and_pending_before_old_drop(self):
@@ -126,11 +134,21 @@ class Candidate(unittest.TestCase):
         f = self.f
         f.source.stop(f.sid, f.token)
         self.assertEqual(f.source._pending[f.sid].action, 'stop')
-        f.respond('stop')
+        self.assertFalse(f.source.metadata(f.sid).get('receive_result_unverified', False))
+        f.respond('stop', stop_inspection=self.idle_stop_inspection)
+        self.assertTrue(f.source.metadata(f.sid)['cleanup_confirmed'])
+        self.assertFalse(f.source.metadata(f.sid).get('receive_result_unverified', False))
+
+    def test_stop_without_matching_receipt_keeps_receive_warning(self):
+        f = self.f
+        f.source.stop(f.sid, f.token)
+        f.respond('stop', registration_cut=9, stop_inspection=self.idle_stop_inspection)
         self.assertTrue(f.source.metadata(f.sid)['cleanup_confirmed'])
         self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
 
 class PddCandidate(Candidate):
+    idle_stop_inspection = 'owned-pdd-idle-stop-v1'
+
     @classmethod
     def setUpClass(cls): fixtures.OwnedNativeStorePinduoduoSourceTests.setUpClass()
     def setUp(self):

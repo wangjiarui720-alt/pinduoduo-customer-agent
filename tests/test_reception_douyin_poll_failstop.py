@@ -24,7 +24,7 @@ class PollFailStopSourceTests(unittest.TestCase):
             patcher = patch.object(source_module, name, set())
             patcher.start(); self.addCleanup(patcher.stop)
 
-    def create_fixture(self, pdd=False):
+    def create_fixture(self, pdd=False, replay=False):
         cls = (source_fixtures.OwnedNativeStorePinduoduoSourceTests if pdd else
                source_fixtures.OwnedNativeStoreSourceTests)
         if pdd:
@@ -38,9 +38,159 @@ class PollFailStopSourceTests(unittest.TestCase):
             f.source.start_preflight(); f.source.tick(); f.respond('preflight')
             f.controller._epochs[f.sid] = 1
             self.assertTrue(f.source.start(f.sid, f.token)); f.respond('start')
+        elif replay:
+            f.preflight()
+            f.controller._epochs[f.sid] = 1
+            self.assertTrue(f.source.start(f.sid, f.token))
+            self.assertEqual(f.page.calls[-1][1]["pollId"], 0)
+            f.respond("start", poll_replay="owned-poll-replay-v1")
         else:
             f.start()
         return f
+
+    def test_timeout_replays_a_single_numbered_poll_and_hands_off_once(self):
+        f = self.create_fixture(replay=True)
+        f.source.tick()
+        first = f.page.calls[-1]
+        self.assertEqual(first[1]["pollId"], 1)
+        raw = f.result(first, poll_id=1, last_sequence=11, events=[f.event_row()])
+        request = f.source._pending[f.sid]
+        self.assertLess(request.deadline - f.now, f.source.lease_ms / 1000)
+        f.now = request.deadline + 0.01
+        f.source.tick()
+        retry = f.page.calls[-1]
+        self.assertEqual((retry[0], retry[1]["pollId"]), ("poll", 1))
+        self.assertIsNot(retry[2], first[2])
+        first[2](raw)
+        self.assertEqual(f.events, [])
+        f.source.event.connect(lambda *_: f.source.tick())
+        call_count = len(f.page.calls)
+        retry[2](raw)
+        self.assertEqual(len(f.events), 1)
+        self.assertEqual(len(f.page.calls), call_count)
+        self.assertFalse(f.source.metadata(f.sid).get("receive_result_unverified", False))
+        f.source.tick()
+        self.assertEqual(f.page.calls[-1][1]["pollId"], 2)
+
+    def stop_after_second_numbered_poll_timeout(self):
+        f = self.create_fixture(replay=True)
+        f.source.tick()
+        f.now = f.source._pending[f.sid].deadline + 0.01
+        f.source.tick()
+        retry = f.page.calls[-1]
+        self.assertEqual(retry[1]["pollId"], 1)
+        f.now = f.source._pending[f.sid].deadline + 0.01
+        f.source.tick()
+        self.assertEqual(f.page.calls[-1][0], "stop")
+        self.assertEqual(f.events, [])
+        self.assertFalse(f.source.metadata(f.sid).get("receive_result_unverified", False))
+        self.assertFalse(f.source.start(f.sid, object()))
+        return f
+
+    def test_second_timeout_recovers_with_exact_numbered_poll_handoff(self):
+        f = self.stop_after_second_numbered_poll_timeout()
+        f.respond("stop", cleanup_reason="expired", exported_count=0,
+                  stop_inspection="owned-expired-stop-inspection-v3")
+        self.assertFalse(f.source.metadata(f.sid).get("receive_result_unverified", False))
+        f.source.tick()
+        f.respond("preflight")
+        new_token = object()
+        self.assertTrue(f.source.start(f.sid, new_token))
+        f.respond("start")
+        self.assertTrue(f.source.stop(f.sid, new_token))
+        f.respond("stop")
+
+    def test_second_timeout_keeps_receive_uncertainty_for_export_not_delivered(self):
+        f = self.stop_after_second_numbered_poll_timeout()
+        f.respond("stop", cleanup_reason="expired", exported_count=1, last_sequence=11,
+                  stop_inspection="owned-expired-stop-inspection-v3")
+        self.assertTrue(f.source.metadata(f.sid)["receive_result_unverified"])
+
+    def test_second_timeout_keeps_receive_uncertainty_when_stop_times_out(self):
+        f = self.stop_after_second_numbered_poll_timeout()
+        f.now = f.source._pending[f.sid].deadline + 0.01
+        f.source.tick()
+        self.assertTrue(f.source.metadata(f.sid)["receive_result_unverified"])
+        self.assertFalse(f.source.start(f.sid, object()))
+
+    def test_identity_timeout_can_recover_an_idle_lease_that_expired_before_stop(self):
+        f = self.create_fixture(replay=True)
+        f.source.tick()
+        scope, _ = f.source.current_scope(f.sid)
+        self.assertTrue(f.source.expect_identity_timeout_stop(f.sid, scope))
+        self.assertTrue(f.source.stop(f.sid, f.token))
+        f.host.account_states[f.sid] = "unverified"
+        f.respond("stop", cleanup_reason="expired", exported_count=0,
+                  stop_inspection="owned-expired-stop-inspection-v3")
+        self.assertTrue(f.source.metadata(f.sid)["cleanup_confirmed"])
+        self.assertFalse(f.source.metadata(f.sid).get("receive_result_unverified", False))
+
+    def test_identity_timeout_retains_guard_for_legacy_expired_stop(self):
+        f = self.create_fixture(replay=True)
+        f.source.tick()
+        scope, _ = f.source.current_scope(f.sid)
+        self.assertTrue(f.source.expect_identity_timeout_stop(f.sid, scope))
+        self.assertTrue(f.source.stop(f.sid, f.token))
+        f.host.account_states[f.sid] = "unverified"
+        f.respond("stop", cleanup_reason="expired", exported_count=0)
+        self.assertTrue(f.source.metadata(f.sid)["receive_result_unverified"])
+
+    def test_wrong_poll_number_is_not_accepted_as_the_lost_result(self):
+        f = self.create_fixture(replay=True)
+        f.source.tick()
+        f.respond("poll", poll_id=2, last_sequence=11, events=[f.event_row()])
+        self.assertEqual(f.events, [])
+        self.assertTrue(f.source.metadata(f.sid)["receive_result_unverified"])
+
+    @staticmethod
+    def expire_numbered_poll(f, **fields):
+        f.source.tick()
+        expired = {"status": "EXPIRED", "active": False, "cleanup_reason": "expired",
+                   "cleanup_verified": True, "unsubscribe_called": True, "poll_id": None}
+        f.respond("poll", **{**expired, **fields})
+
+    def test_expired_poll_can_readmit_only_after_a_proven_drained_source(self):
+        f = self.create_fixture(replay=True)
+        f.source.tick()
+        f.respond("poll", poll_id=1, last_sequence=11, events=[f.event_row("first")])
+        self.expire_numbered_poll(f, last_sequence=11)
+        self.assertEqual(f.page.calls[-1][0], "stop")
+        self.assertEqual(f.source.metadata(f.sid)["last_source_failure"]["check"], "native_source_poll_lease_expired")
+        self.assertFalse(f.source.start(f.sid, object()))
+        f.respond("stop", cleanup_reason="expired", exported_count=1, last_sequence=11)
+        self.assertTrue(f.source.metadata(f.sid)["cleanup_confirmed"])
+        self.assertFalse(f.source.metadata(f.sid).get("receive_result_unverified", False))
+        self.assertEqual(len(f.events), 1)
+        f.source.tick()
+        f.respond("preflight")
+        self.assertTrue(f.source.start(f.sid, object()))
+
+    def test_expired_poll_keeps_guard_when_stop_proof_is_incomplete(self):
+        for defect in ({"exported_count": None}, {"exported_count": 1, "last_sequence": 11},
+                       {"last_sequence": 11}, {"pending_count": 1}, {"cleanup_reason": "explicit_stop"}):
+            with self.subTest(defect=defect):
+                f = self.create_fixture(replay=True)
+                self.expire_numbered_poll(f)
+                f.respond("stop", **{"cleanup_reason": "expired", "exported_count": 0, **defect})
+                self.assertTrue(f.source.metadata(f.sid)["receive_result_unverified"])
+                self.assertEqual(f.events, [])
+
+    def test_renderer_refusal_and_active_missing_receipt_retain_distinct_protection(self):
+        cases = (
+            ({"status": "BLOCKED", "active": False, "diagnostics": ["INGRESS_ACCOUNT_CHANGED"]},
+             "native_source_poll_renderer_rejected"),
+            ({"poll_id": None}, "native_source_poll_receipt_missing"),
+            ({"poll_id": 2}, "native_source_poll_receipt_unverified"),
+        )
+        for payload, reason in cases:
+            with self.subTest(reason=reason):
+                f = self.create_fixture(replay=True)
+                f.source.tick()
+                f.respond("poll", **payload)
+                state = f.source.metadata(f.sid)
+                self.assertEqual(state["last_source_failure"]["check"], reason)
+                self.assertTrue(state["receive_result_unverified"])
+                self.assertEqual(f.events, [])
 
     def test_late_douyin_poll_pauses_and_cleanup_does_not_clear_uncertainty(self):
         f = self.create_fixture()
@@ -110,11 +260,48 @@ class PollFailStopSourceTests(unittest.TestCase):
         f = self.create_fixture()
         f.source.tick(); call = f.page.calls[-1]
         self.assertEqual(call[0], 'poll')
+        # The renderer exported an event, then closed cleanly. The stop's
+        # discard count is zero because poll already removed the event.
+        late = f.result(call, last_sequence=11, events=[f.event_row()])
         self.assertTrue(f.source.stop(f.sid, f.token))
-        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
-        f.respond('stop')
+        self.assertFalse(f.source.metadata(f.sid)['cleanup_done'])
+        self.assertFalse(f.source.start(f.sid, object()))
+        f.respond('stop', last_sequence=11, exported_count=1)
+        call[2](late)
         self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
         self.assertFalse(f.source.start(f.sid, object()))
+        self.assertEqual(f.events, [])
+
+    def test_interrupted_empty_poll_with_proven_handoff_can_start_a_new_run(self):
+        f = self.create_fixture()
+        f.source.tick()
+        f.respond('poll', last_sequence=11, events=[f.event_row('first')])
+        f.source.tick()
+        # A filtered callback can advance last_sequence without any export.
+        f.respond('poll', last_sequence=12)
+        f.source.tick()
+        old_poll = f.page.calls[-1]
+        self.assertTrue(f.source.stop(f.sid, f.token))
+        f.respond('stop', last_sequence=13, exported_count=1)
+        self.assertTrue(f.source.metadata(f.sid)['cleanup_confirmed'])
+        self.assertFalse(f.source.metadata(f.sid).get('receive_result_unverified', False))
+        f.source.tick()
+        f.respond('preflight')
+        self.assertTrue(f.source.start(f.sid, object()))
+        f.respond('start')
+        f.source.tick()
+        f.respond('poll', last_sequence=11, events=[f.event_row('second')])
+        old_poll[2](f.result(old_poll, last_sequence=13, events=[]))
+        self.assertEqual(len(f.events), 2)
+        self.assertFalse(f.source.metadata(f.sid).get('receive_result_unverified', False))
+
+    def test_interrupted_poll_requires_the_same_registration_cut(self):
+        f = self.create_fixture()
+        f.source.tick()
+        self.assertTrue(f.source.stop(f.sid, f.token))
+        f.respond('stop', registration_cut=9, exported_count=0)
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        self.assertEqual(f.events, [])
 
     def test_reentrant_stop_mid_batch_marks_remaining_results_uncertain(self):
         f = self.create_fixture()

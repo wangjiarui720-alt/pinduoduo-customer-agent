@@ -48,6 +48,33 @@ class PendingFormatTests(unittest.TestCase):
         self.assertNotIn('最近调度记录', text)
         self.assertNotIn('unknown-private-value', text)
 
+    def test_message_evidence_hints_use_fixed_labels_without_changing_candidate_count(self):
+        data = snapshot()
+        pending = data["pending_replies"]
+        pending["skipped"]["message_unverified"] = 1
+        pending["diagnostics"].extend(("PENDING_MESSAGE_UNVERIFIED", "PENDING_MESSAGE_SENDER_UNVERIFIED"))
+        detail = _pending_scan_detail(data)
+        self.assertIn("消息身份未核实：1", detail)
+        self.assertIn("买家发送者未核实", detail)
+        self.assertIn("候选 1", detail)
+        self.assertNotIn("PENDING_MESSAGE_SENDER_UNVERIFIED", detail)
+
+    def test_card_tail_can_block_submission_without_hiding_buyer_scan_detail(self):
+        store = snapshot()
+        pending = store['pending_replies']
+        pending.update(last_submission_count=3, last_blocked_count=3,
+                       last_blocked_reasons={'OBLIGATION_NEEDS_HUMAN': 1, 'OBLIGATION_RETRY_WAIT': 1,
+                                             'OBLIGATION_AWAITING_BUYER_RECEIPT': 1})
+        text = _pending_scan_detail(store)
+        self.assertIn('买家候选 1', text)
+        self.assertIn('尝试入队 3 条，受阻 3 条', text)
+        self.assertIn('2 条来自卡片尾或客服尾', text)
+        self.assertIn('需人工复核：1 条', text)
+        self.assertIn('等待下一次重试：1 条', text)
+        self.assertIn('同一买家的旧回复等待核验：1 条', text)
+        pending['last_blocked_reasons']['PRIVATE-CONTEXT'] = 1
+        self.assertEqual(_pending_scan_detail(store), _PENDING_DETAIL_UNKNOWN)
+
     def test_nonfinal_missing_malformed_and_untrusted_are_unknown(self):
         cases = []
         for phase in ('OFF', 'READING', 'UNVERIFIED', 'READ_TIMEOUT', 'SOURCE_MANAGED', []):

@@ -746,7 +746,7 @@ class ReceptionShopManagerUI(QFrame):
         root.addWidget(self.status_label)
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setInterval(5000)
-        self.refresh_timer.timeout.connect(self.refresh_sessions)
+        self.refresh_timer.timeout.connect(self._refresh_if_visible)
         self._platform_filter_refresh_timer = QTimer(self)
         self._platform_filter_refresh_timer.setSingleShot(True)
         self._platform_filter_refresh_timer.timeout.connect(self.refresh_sessions)
@@ -755,7 +755,7 @@ class ReceptionShopManagerUI(QFrame):
         self.source_refresh_timer = QTimer(self)
         self.source_refresh_timer.setSingleShot(True)
         self.source_refresh_timer.setInterval(100)
-        self.source_refresh_timer.timeout.connect(self.refresh_sessions)
+        self.source_refresh_timer.timeout.connect(self._refresh_if_visible)
         self._manager_avatar_sessions = getattr(self, "_manager_avatar_sessions", ())
         self._avatar_update_timer = QTimer(self)
         self._avatar_update_timer.setSingleShot(True)
@@ -826,8 +826,12 @@ class ReceptionShopManagerUI(QFrame):
         super().resizeEvent(event)
         self._arrange_toolbars()
 
+    def _refresh_if_visible(self):
+        if not self._disposed and self.isVisible():
+            self.refresh_sessions()
+
     def _source_changed(self, _sid):
-        if not self._disposed and not self.source_refresh_timer.isActive():
+        if not self._disposed and self.isVisible() and not self.source_refresh_timer.isActive():
             self.source_refresh_timer.start()
 
     def eventFilter(self, watched, event):

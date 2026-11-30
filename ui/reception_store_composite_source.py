@@ -55,6 +55,22 @@ class CompositeStoreReceptionSource(QObject):
     def metadata(self, sid):
         return self._pick(sid).metadata(sid)
 
+    def pending_panel_coverage(self, sid):
+        reader = getattr(self._pick(sid), "pending_panel_coverage", None)
+        return reader(sid) if callable(reader) else None
+
+    def has_fresh_account_poll(self, sid, since):
+        reader = getattr(self._pick(sid), "has_fresh_account_poll", None)
+        return callable(reader) and reader(sid, since) is True
+
+    def startup_account_observation(self, sid, since, run_token=None):
+        reader = getattr(self._pick(sid), "startup_account_observation", None)
+        return reader(sid, since, run_token) if callable(reader) else None
+
+    def expect_identity_timeout_stop(self, sid, scope):
+        expect = getattr(self._pick(sid), "expect_identity_timeout_stop", None)
+        return callable(expect) and expect(sid, scope) is True
+
     def start(self, sid, run_token):
         return self._pick(sid).start(sid, run_token)
 

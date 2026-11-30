@@ -3,6 +3,7 @@ import json
 import sys
 import unittest
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -11,8 +12,10 @@ from core.reception_watchdog import sweep_once
 from ui.reception_pending import _watchdog_ok
 
 
-def fleet_json(stores):
-    return json.dumps({"host_state": "running", "stores": stores}, ensure_ascii=False)
+def fleet_json(stores, updated_at=1794400000.0):
+    return json.dumps({"host_state": "running", "stores": stores,
+                       "updated_at_utc": datetime.fromtimestamp(updated_at, timezone.utc).isoformat()},
+                      ensure_ascii=False)
 
 
 def douyin_store(alias, pending):
@@ -60,12 +63,67 @@ class WatchdogSweepTests(unittest.TestCase):
         self.assertEqual(sweep_once(Path(self._tmp.name) / "nope.json", self.out), 0)
 
     def test_appends_across_sweeps(self):
-        self.fleet.write_text(fleet_json([
+        stores = [
             douyin_store("shop-3", {"phase": "PARTIAL", "candidate_count": 2, "queued_total": 1,
-                "system_tail_unverified": 2, "watchdog": []})]), encoding="utf-8")
+                "system_tail_unverified": 2, "watchdog": []})]
+        self.fleet.write_text(fleet_json(stores, updated_at=1.0), encoding="utf-8")
         sweep_once(self.fleet, self.out, now=1.0)
+        self.fleet.write_text(fleet_json(stores, updated_at=181.0), encoding="utf-8")
         sweep_once(self.fleet, self.out, now=181.0)
         self.assertEqual(len(self.out.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_frozen_snapshot_is_not_reported_as_current_work(self):
+        store = douyin_store("shop-1", {"phase": "READY", "candidate_count": 1,
+                                      "coverage": "LOADED_CACHE"})
+        store["runtime"].update(queued=2, in_flight=True)
+        store["obligations"] = {"open": 1, "in_flight": 1, "needs_human": 0}
+        original = fleet_json([store], updated_at=1000)
+        self.fleet.write_text(original, encoding="utf-8")
+        self.assertEqual(sweep_once(self.fleet, self.out, now=1001), 1)
+        self.assertEqual(sweep_once(self.fleet, self.out, now=1180), 1)
+        fresh, stale = map(json.loads, self.out.read_text(encoding="utf-8").splitlines())
+        self.assertEqual((fresh["snapshot_state"], fresh["candidates"]), ("fresh", 1))
+        self.assertEqual((stale["snapshot_state"], stale["phase"]), ("stale", "UNVERIFIED"))
+        self.assertEqual(stale["snapshot_age_seconds"], 180)
+        for key in ("candidates", "queued", "dispatch_active", "obligations",
+                    "watchdog_sample_count", "stuck_sample_count", "coverage"):
+            self.assertIsNone(stale[key], key)
+        self.assertEqual(self.fleet.read_text(encoding="utf-8"), original)
+
+    def test_stale_zero_snapshot_still_reports_unknown(self):
+        self.fleet.write_text(fleet_json([
+            douyin_store("shop-1", {"phase": "READY", "candidate_count": 0})], updated_at=1000),
+            encoding="utf-8")
+        self.assertEqual(sweep_once(self.fleet, self.out, now=1001), 0)
+        self.assertEqual(sweep_once(self.fleet, self.out, now=1180), 1)
+        row = json.loads(self.out.read_text(encoding="utf-8"))
+        self.assertEqual(row["snapshot_state"], "stale")
+        self.assertIsNone(row["candidates"])
+
+    def test_snapshot_timestamp_must_be_verified_and_not_from_future(self):
+        for stamp in (None, "not-a-date", "1970-01-01T00:16:40", 1000, True,
+                      "1970-01-01T00:16:46+00:00"):
+            with self.subTest(stamp=stamp):
+                raw = json.loads(fleet_json([
+                    douyin_store("shop-1", {"phase": "READY", "candidate_count": 3})]))
+                raw["updated_at_utc"] = stamp
+                self.fleet.write_text(json.dumps(raw), encoding="utf-8")
+                self.assertEqual(sweep_once(self.fleet, self.out, now=1000), 1)
+                row = json.loads(self.out.read_text(encoding="utf-8").splitlines()[-1])
+                self.assertIn(row["snapshot_state"], {"unverified", "clock_unverified"})
+                self.assertIsNone(row["candidates"])
+                self.assertEqual(row["phase"], "UNVERIFIED")
+
+    def test_timestamp_age_boundary_and_small_clock_skew(self):
+        for stamp, state in ((910, "fresh"), (909.999, "stale"), (1005, "fresh")):
+            with self.subTest(stamp=stamp):
+                self.fleet.write_text(fleet_json([
+                    douyin_store("shop-1", {"phase": "READY", "candidate_count": 1})], updated_at=stamp),
+                    encoding="utf-8")
+                sweep_once(self.fleet, self.out, now=1000)
+                row = json.loads(self.out.read_text(encoding="utf-8").splitlines()[-1])
+                self.assertEqual(row["snapshot_state"], state)
+                self.assertGreaterEqual(row["snapshot_age_seconds"], 0)
 
 
 class WatchdogRowValidationTests(unittest.TestCase):

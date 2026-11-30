@@ -41,7 +41,7 @@ global.HTMLTextAreaElement = class {
 };
 const ta = new HTMLTextAreaElement();
 let selectedId='conv-3-unRead';
-const selected={className:'chat-item-box active',getAttribute:()=>selectedId};
+const selected={className:'chat-item-box active',getAttribute:()=>selectedId,getClientRects:()=>[{}]};
 const send={textContent:'发送',disabled:false,click:()=>{
   clicks++;
   if(scenario==='click-throws') throw new Error('unknown commit result');

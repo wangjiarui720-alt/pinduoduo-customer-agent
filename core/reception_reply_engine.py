@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import os
 import re
+from difflib import SequenceMatcher
 from collections.abc import Mapping
 from types import SimpleNamespace
 
@@ -70,6 +71,19 @@ def _result(text="", *, available=False, allowed=False, reason="invalid_context"
             "reason": reason, "verdict_summary": summary, "handoff": handoff,
             "matched_rule": matched_rule, "review_note": note,
             "compensation": compensation}
+
+
+def _repeats_previous_answer(text, previous):
+    def words(value):
+        return "".join(ch for ch in value.casefold() if ch.isalnum())
+    current = words(text)
+    if not current:
+        return True
+    for answer in previous:
+        prior = words(answer)
+        if prior and (current == prior or SequenceMatcher(None, current, prior).ratio() >= 0.90):
+            return True
+    return False
 
 
 def list_shared_knowledge_sources(*, session_factory=None):
@@ -607,7 +621,17 @@ class ReceptionReplyEngine:
         if (isinstance(metadata, Mapping) and not strategy_text and not strategy_reference
                 and isinstance(metadata.get("fallback_text"), str)):
             fallback_text = metadata["fallback_text"].strip()[:MAX_CANDIDATE_CHARS]
-        return await self.prepare(
+        review = platform == "pinduoduo" and bool(getattr(snapshot, "repeat_answer_notice_id", ""))
+        history = getattr(snapshot, "history", ())
+        policy = getattr(snapshot, "policy_context", "")
+        if review:
+            previous = [row["content"] for row in history if isinstance(row, Mapping)
+                        and row.get("role") == "assistant" and isinstance(row.get("content"), str)
+                        and row["content"].strip()]
+            if not previous:
+                return _result(reason="repeat_answer_unavailable")
+            policy += "\n平台提示此前的答复未解决问题。结合聊天历史，直接回答买家仍未解决的具体问题。不要复述旧答复或仅更换措辞。缺少必要信息时只问一个针对当前问题的澄清问题。"
+        options = dict(
             source_text=snapshot.source_text, platform=platform,
             platform_label=getattr(snapshot, "platform_label", "") or
                 {"pinduoduo": "拼多多", "douyin": "抖音"}.get(platform, platform),
@@ -616,17 +640,31 @@ class ReceptionReplyEngine:
             shop_name=getattr(snapshot, "shop_name", ""),
             session_id=getattr(snapshot, "session_id", ""),
             goods_id=getattr(snapshot, "goods_id", ""),
-            history=getattr(snapshot, "history", ()),
+            history=history,
             knowledge_context=getattr(snapshot, "knowledge_context", ""),
-            policy_context=getattr(snapshot, "policy_context", ""),
+            policy_context=policy,
             ai_enabled=self._job_flag(job, "ai_enabled"),
-            auto_reply_enabled=auto_enabled, direct_reply=fallback_text or strategy_text,
+            auto_reply_enabled=auto_enabled, direct_reply="" if review else (fallback_text or strategy_text),
             strategy_reference=strategy_reference,
             media_context=media_context,
             image_no_text=image_no_text,
             strategy_handoff=strategy_handoff,
             matched_rule=matched_rule,
         )
+        result = await self.prepare(**options)
+        if review:
+            # Generating a second candidate has no platform side effect. No fixed
+            # fallback is eligible when the platform flagged an earlier answer.
+            for attempt in range(2):
+                if not result["may_auto_send"] and result["reason"] != "risk_handoff":
+                    break
+                if not _repeats_previous_answer(result["text"], previous):
+                    break
+                if attempt:
+                    return _result(reason="repeat_answer_unavailable")
+                options["policy_context"] += "\n上一稿仍重复旧回答。请补充已核实的事实或可执行的下一步。"
+                result = await self.prepare(**options)
+        return result
 
     async def prepare(self, *, source_text, platform, platform_label, shop_id="",
                       customer_uid="", identity_verified=False, shop_name="", session_id="",

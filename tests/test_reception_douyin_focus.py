@@ -69,10 +69,33 @@ if(p.case==='inheritedAction'){const action=buyerMap.setCurrentTalkingBuyer;dele
 if(p.case==='initialOnly'){Map.prototype.delete.call(admin(target),'buyerId');target._initialSnapshot={buyerId:'buyer-B'};}
 if(p.case==='badRoute')location.hostname='example.invalid';
 if(p.case==='badNonce')cfg.nonce='not-a-valid-nonce';
+if(p.case==='legacyFull'){
+ const records=new Map([[cfg.nonce,{invoked:true}]]);
+ for(let i=1;i<2048;i++)records.set(i.toString(16).padStart(32,'0'),{invoked:true});
+ Object.defineProperty(window,'__duoduo_owned_focus_v1__',{value:{brand:'duoduo-owned-focus-v1',records}});
+}
 const fn=eval(p.source),first=fn(cfg,reader);
-let replay=null;
+function select(sequence){
+ return fn({...cfg,nonce:sequence.toString(16).padStart(32,'0'),issued_ms:now,expires_ms:now+5000},reader);
+}
+let replay=null,recovered=null,full=null,stillLive=null;
 if(p.replay){location.pathname='/login/common';cfg.enabled=false;now+=6000;replay=fn(cfg,reader);}
-process.stdout.write(JSON.stringify({first,replay,getters,sends,network,actions,reads,called}));
+if(p.case==='capacity'){
+ for(let i=1;i<2047;i++)select(i);
+ now+=2000;
+ const live={...cfg,nonce:(2047).toString(16).padStart(32,'0'),issued_ms:now,expires_ms:now+5000};
+ fn(live,reader);
+ full=select(2048);
+ now+=4000;
+ recovered=select(2049);
+ stillLive=fn(live,reader);
+ now-=6000;
+ replay=fn(cfg,reader);
+}else if(p.case==='legacyFull'){
+ recovered=select(2048);
+ replay=fn(cfg,reader);
+}
+process.stdout.write(JSON.stringify({first,replay,recovered,full,stillLive,getters,sends,network,actions,reads,called}));
 """
 
 
@@ -130,6 +153,21 @@ class DouyinFocusTests(unittest.TestCase):
         self.assertTrue(result["replay"]["invoked"])
         self.assertEqual(result["replay"]["status"], "FOCUS_UNVERIFIED")
         self.assertEqual(result["reads"], 2)
+
+    def test_selection_capacity_recovers_without_allowing_old_replay_on_clock_rollback(self):
+        result = self.run_case("capacity")
+        self.assertIs(result["recovered"]["invoked"], True)
+        self.assertIs(result["full"]["invoked"], False)
+        self.assertEqual(result["stillLive"]["reason"], "FOCUS_ALREADY_INVOKED")
+        self.assertIs(result["replay"]["invoked"], False)
+        self.assertEqual(result["actions"], 2049)
+
+    def test_full_legacy_page_keeps_replay_protection_and_allows_new_selection(self):
+        result = self.run_case("legacyFull")
+        self.assertEqual(result["first"]["reason"], "FOCUS_ALREADY_INVOKED")
+        self.assertIs(result["recovered"]["invoked"], True)
+        self.assertEqual(result["replay"]["reason"], "FOCUS_ALREADY_INVOKED")
+        self.assertEqual(result["actions"], 1)
 
     def test_throw_reject_and_reentry_never_repeat_selection_or_authorize_send(self):
         for case in ("actionThrow", "actionReject", "reentrant"):

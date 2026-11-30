@@ -332,19 +332,26 @@ class NativeAutoReplyTests(unittest.TestCase):
     def test_sdk_transport_requires_current_authorization_and_never_falls_back(self):
         page = QueuedCommitPage()
         results = []
+        nonce = "0123456789abcdef0123456789abcdef"
         with patch("ui.reception_auto_reply.reception_dom.send_protocol", return_value="native_sdk_v1"), \
-             patch("ui.reception_auto_reply.build_send_script", return_value="native-sdk-script"):
+             patch("ui.reception_auto_reply.build_send_script", return_value="native-sdk-script"), \
+             patch("ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script",
+                   return_value="native-sdk-preflight"):
             transport = OwnedPageTransport()
             transport.send(page, self.b, {}, {}, "candidate", results.append)
             self.assertEqual(page.calls, [])
             self.assertFalse(results[-1]["submitted"])
             transport.send(page, self.b, {}, {}, "candidate", results.append, authorized=lambda: False)
             self.assertEqual(page.calls, [])
-            transport.send(page, self.b, {}, {}, "candidate", results.append, authorized=lambda: True)
-            self.assertEqual(page.calls, ["native-sdk-script"])
+            transport.send(page, self.b, {}, {}, "candidate", results.append,
+                           authorized=lambda: True, dispatch_nonce=nonce)
+            self.assertEqual(page.calls, ["native-sdk-preflight"])
+            page.respond("native-sdk-preflight", {"status": "READY", "submitted": False, "confirmed": False,
+                         "diagnostics": ["SDK_SEND_PREFLIGHT_READY"], "dispatch_nonce": nonce})
+            self.assertEqual(page.calls, ["native-sdk-preflight", "native-sdk-script"])
             page.respond("native-sdk-script", {"status": "SENT_UNVERIFIED", "submitted": True, "confirmed": False})
             self.assertTrue(results[-1]["submitted"])
-            self.assertEqual(page.calls, ["native-sdk-script"])
+            self.assertEqual(page.calls, ["native-sdk-preflight", "native-sdk-script"])
 
     def test_two_phase_waits_for_next_qt_turn_and_react_before_submission(self):
         raw = self.begin_two_phase()
@@ -704,6 +711,30 @@ class NativeAutoReplyTests(unittest.TestCase):
                 self.assertFalse(observed.identity_verified)
                 self.assertEqual(observed.history, ())
         self.engine.assert_not_called()
+
+    def test_dedicated_history_passes_only_same_conversation_unambiguous_turns_to_engine(self):
+        self.arm_and_baseline()
+        sid = self.a["session_id"]
+        raw = snapshot(self.a, "latest-inbound", "这个有大一号吗？")
+        inbound = raw["latest_inbound"]
+        earlier = dict(inbound, message_id="earlier", text="这件有蓝色吗？")
+        raw["history"] = [
+            dict(earlier, message_id="wrong-conversation", conversation_id="another-conversation"),
+            {key: value for key, value in earlier.items() if key != "id_kind"},
+            dict(earlier, message_id="ambiguous", text="one weak entry"),
+            dict(earlier, message_id="ambiguous", text="another weak entry"),
+            dict(earlier, message_id="not-platform", id_kind="local"),
+            dict(earlier, message_id="seller", direction="outbound", text="蓝色有货。"),
+            inbound,
+        ]
+        self.controller.tick()
+        self.transport.respond(sid, raw)
+        self.spin(lambda: self.engine.await_args is not None)
+        request = self.engine.await_args.args[0].snapshot
+        self.assertEqual(request.source_text, "这个有大一号吗？")
+        self.assertEqual(request.history, ({"role": "user", "content": "这件有蓝色吗？"},
+                                           {"role": "assistant", "content": "蓝色有货。"}))
+        self.assertEqual(self.transport.sends, [])
 
     def test_changed_source_before_send_prevents_adapter_dispatch(self):
         self.generate_to_fresh_check()

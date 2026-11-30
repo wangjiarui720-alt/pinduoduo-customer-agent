@@ -289,6 +289,11 @@ class EmbeddedSessionRegistry:
                 raise ValueError("自定义接待地址必须是明确的 HTTPS 地址")
 
     def _read(self):
+        # Mutation paths own a detached snapshot, including nested references.
+        return copy.deepcopy(self._read_validated())
+
+    def _read_validated(self):
+        """Private view for locked readers; never return it from a public API."""
         signature = self._file_signature()
         if signature is None:
             # File absent: serve and remember an empty mapping without disk I/O.
@@ -303,8 +308,7 @@ class EmbeddedSessionRegistry:
             for key, item in self._cached_sessions.items():
                 if isinstance(item, dict):
                     self._validate_session(key, item)
-            # Deep copy so callers mutating the result cannot poison the cache.
-            return copy.deepcopy(self._cached_sessions)
+            return self._cached_sessions
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -325,8 +329,10 @@ class EmbeddedSessionRegistry:
                 item.setdefault("mode", "qt_webengine")
             self._validate_session(key, item)
         self._cached_signature = signature
-        self._cached_sessions = copy.deepcopy(payload["sessions"])
-        return payload["sessions"]
+        # JSON creates these objects locally. Only _read() or _public() may
+        # expose a copy; no public caller receives the cached mapping.
+        self._cached_sessions = payload["sessions"]
+        return self._cached_sessions
 
     def _write(self, sessions):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -390,14 +396,14 @@ class EmbeddedSessionRegistry:
             raise ValueError("该平台尚未配置接待地址")
         query = _text(query, "搜索内容", allow_empty=True).casefold()
         with _LOCK:
-            items = self._read().values()
+            items = self._read_validated().values()
             result = [self._public(item) for item in items if (platform is None or item["platform"] == platform)
                       and (not query or query in item["display_name"].casefold() or query in item["shop_id"].casefold())]
         return sorted(result, key=lambda item: (-item["last_opened_at"], -item["created_at"], item["session_id"]))
 
     def get(self, session_id):
         with _LOCK:
-            item = self._read().get(session_id)
+            item = self._read_validated().get(session_id)
             return self._public(item) if item is not None else None
 
     def remove(self, session_id, *, expected=None):

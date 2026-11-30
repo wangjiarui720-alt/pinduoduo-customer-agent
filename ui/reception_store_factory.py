@@ -7,7 +7,8 @@ def create_store_reception_bundle(host):
     from ui.reception_store_focus import OwnedStoreFocusAdapter
     from ui.reception_store_production import StoreProductionNativeAutoReplyController
     from ui.reception_store_runtime import StoreReceptionRuntime
-    from ui.reception_store_source import OwnedNativeStoreSource, PRODUCTION_REQUEST_TIMEOUT
+    from ui.reception_store_source import (OwnedNativeStoreSource, PRODUCTION_REQUEST_TIMEOUT,
+                                           PRODUCTION_INGRESS_LEASE_MS)
 
     source = focus = controller = runtime = None
     try:
@@ -15,7 +16,8 @@ def create_store_reception_bundle(host):
         # an expired stop request marks the shop receive-unverified, which only a
         # restart clears. Keep the request budget well clear of that stall.
         source = OwnedNativeStoreSource(host, autostart=False, platforms=("douyin", "pinduoduo"),
-                                        timeout=PRODUCTION_REQUEST_TIMEOUT)
+                                        timeout=PRODUCTION_REQUEST_TIMEOUT,
+                                        lease_ms=PRODUCTION_INGRESS_LEASE_MS)
         # 强制回复闭环（2026-11-26）：调度器注入持久回复义务账本。
         try:
             from core.reception_reply_obligation import shared_obligation_ledger
@@ -25,7 +27,7 @@ def create_store_reception_bundle(host):
         scheduler = StoreDispatchScheduler(max_event_age=dispatch_event_age_seconds(), max_records=65536,
             obligation_ledger=obligation_ledger)
         controller = StoreProductionNativeAutoReplyController(
-            host, scheduler=scheduler, scope_provider=source.current_scope)
+            host, scheduler=scheduler, scope_provider=source.current_scope, recover_douyin_attempts=True)
         source.bind_controller(controller)
         focus = OwnedStoreFocusAdapter(host, controller=controller,
                                        scope_provider=source.current_scope)

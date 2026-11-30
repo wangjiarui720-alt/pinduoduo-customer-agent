@@ -1,12 +1,12 @@
 """Pure AST tests for diagnostic preservation; no Qt/DB/page is imported."""
 import ast
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MethodType, SimpleNamespace as NS
 import unittest
 
-from core.reception_store_dispatch import StoreFocusFailure
+from core.reception_store_dispatch import StoreFocusAnswer, StoreFocusFailure
 
 
 _SOURCE = Path(__file__).resolve().parents[1] / "ui" / "reception_store_runtime.py"
@@ -22,7 +22,8 @@ def _contracts():
                 and target.id == "FOCUS_REJECTION_REASONS" for target in node.targets)]
     nodes += [node for node in owner.body if isinstance(node, ast.FunctionDef)
               and node.name in {"_focused", "_pause", "metadata", "_focus_backoff"}]
-    scope = {"dataclass": dataclass, "StoreFocusFailure": StoreFocusFailure,
+    scope = {"dataclass": dataclass, "field": field, "StoreFocusFailure": StoreFocusFailure,
+             "StoreFocusAnswer": StoreFocusAnswer,
              "__name__": __name__, "SDK_DELIVERY_CONTRACT": "sdk",
              "CDP_DELIVERY_CONTRACT": "text", "CDP_BINARY_DELIVERY_CONTRACT": "binary",
              "CDP_DUAL_DELIVERY_CONTRACT": "dual", "PDD_NATIVE_DELIVERY_CONTRACT": "pdd",
@@ -53,7 +54,8 @@ class Scheduler:
 class FocusRejectionDiagnosticTests(unittest.TestCase):
     def setUp(self):
         self.contract = _contracts()
-        self.request, self.proof = object(), object()
+        self.request = NS(event=NS(message=NS(buyer_id="fake-buyer", conversation_id="fake-conversation")))
+        self.proof = object()
         self.run = self.contract["_Run"]("fake-session", object(), 1, object(), ("", "cohort"),
                                          phase="RUNNING", reason="FOCUS_PENDING", source_started=True,
                                          focus=self.request)

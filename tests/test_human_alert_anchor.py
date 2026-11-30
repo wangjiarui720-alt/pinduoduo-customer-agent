@@ -41,7 +41,8 @@ class AnchorTests(unittest.TestCase):
     def test_navigation_guard_expires_when_alert_rows_change(self):
         guards = []
         popup = _HumanInterventionPopup(self.window, is_current=lambda row: True,
-            on_jump=lambda sid, guard: guards.append((sid, guard)))
+            on_jump=lambda sid, *, guard, conversation_id, message_id:
+                guards.append((sid, guard)))
         rows = [{'sid': 'shop', 'shop': '模拟店', 'headline': '旧提醒', 'wait': 0}]
         popup.set_rows(rows)
         popup._activate_item(popup._model.index(0, 0))
@@ -53,7 +54,7 @@ class AnchorTests(unittest.TestCase):
     def test_wait_tick_does_not_cancel_same_clue_navigation(self):
         guards = []
         popup = _HumanInterventionPopup(self.window, is_current=lambda row: True,
-            on_jump=lambda sid, guard: guards.append(guard))
+            on_jump=lambda sid, *, guard, conversation_id, message_id: guards.append(guard))
         rows = [{'sid': 'shop', 'shop': '模拟店', 'headline': '提醒', 'wait': 0}]
         popup.set_rows(rows)
         popup._activate_item(popup._model.index(0, 0))

@@ -94,13 +94,28 @@ function (cfg, mode, expected, text) {
         }
         result.account_identity_verified = !!(result.identity.shop_id && result.identity.operator_id);
 
-        // Selected conversation: the active .chat-item-box prefix identifies it.
-        var items = Array.prototype.slice.call(document.querySelectorAll(".chat-item-box"));
-        var active = null, i;
-        for (i = 0; i < items.length; i++) {
-            if (/active|selected|current/i.test(String(items[i].className || ""))) { active = items[i]; break; }
+        // Inactive tabs can retain a second row marked active. Use the visible
+        // selection and require one matching official conversation record.
+        var sourceCardReview = mode === "verify_source_card_history";
+        var imageTailReview = mode === "verify_buyer_image_tail", conv;
+        if (sourceCardReview || imageTailReview) {
+            if (!expected || !result.account_identity_verified ||
+                    expected.shop_id !== result.identity.shop_id || expected.operator_id !== result.identity.operator_id ||
+                    expected.document_epoch !== String(performance.timeOrigin) ||
+                    expected.buyer_id !== expected.conversation_id ||
+                    identifier(expected.buyer_id) !== expected.buyer_id || !expected.buyer_id) return false;
+            conv = expected.conversation_id;
+        } else {
+            var items = Array.prototype.slice.call(document.querySelectorAll(".chat-item-box"));
+            var selectedIds = new Set(), i;
+            for (i = 0; i < items.length; i++) {
+                var item = items[i];
+                if (!/\b(active|selected|current)\b/i.test(String(item.className || "")) ||
+                        !item.getClientRects || !item.getClientRects().length) continue;
+                selectedIds.add(identifier(convOf(item)));
+            }
+            conv = selectedIds.size === 1 ? selectedIds.values().next().value : "";
         }
-        var conv = active ? convOf(active) : "";
         result.identity_sources.customer_id = {kind: "dom_attribute",
             selector: ".chat-item-box", attribute: "data-random",
             path: ["document", ".chat-item-box", "data-random"], evidence: profile.evidence || ""};
@@ -115,8 +130,14 @@ function (cfg, mode, expected, text) {
         if (conv && chatList) {
             for (j = 0; j < chatList.length; j++) {
                 var it = chatList[j];
-                if (it && it.userInfo && identifier(it.userInfo.uid) === conv) { record = it; break; }
+                if (!it || !it.userInfo || identifier(it.userInfo.uid) !== conv) continue;
+                if (record) { record = null; break; }
+                record = it;
             }
+        }
+        if (record) {
+            result.identity.customer_id = conv;
+            result.identity.conversation_id = conv;
         }
         var lm = record && record.lastMessage && typeof record.lastMessage === "object" ? record.lastMessage : null;
         // A verified non-reply user_source card may follow the buyer question.
@@ -140,7 +161,25 @@ function (cfg, mode, expected, text) {
                 (row.is_aut === 0 || row.is_aut === undefined) &&
                 row.from && row.from.role === 'mall_cs' && row.to && row.to.role === 'user';
         }
-        function hintRow(row) { return sourceHint(row) || riskHint(row); }
+        function robotHint(row) {
+            if (!row || row.no_unreply_hint !== 1 || (row.is_aut !== 0 && row.is_aut !== undefined) ||
+                    (row.manual_reply !== 0 && row.manual_reply !== undefined) ||
+                    row.from?.role !== 'user' || row.to?.role !== 'mall_cs') return false;
+            return (row.type === 31 && (row.template_name === 'merchant_robot_system_hint_action_button_behind' ||
+                row.template_name === 'merchant_robot_system_hint_to_merchant_button_middle' ||
+                row.template_name === 'merchant_robot_system_hint_to_merchant_alone_text')) ||
+                (row.type === 64 && row.template_name === 'merchant_robot_confirming_option_card');
+        }
+        function paymentSafetyHint(row) {
+            // Same verified type-31 system notice as the official history check.
+            return row && row.type === 31 && row.template_name === undefined &&
+                row.no_unreply_hint === 1 && row.is_aut === 0 && row.manual_reply === undefined &&
+                row.from?.role === 'mall_cs' && row.to?.role === 'user' && row.info?.version === 1 &&
+                Array.isArray(row.info.mall_item_content) && row.info.mall_item_content.some(item => item?.type === 'menu_item') &&
+                row.content === '为保障您的购物权益和资金安全，请联系商家客服使用小额打款或小额收款。请勿在其他平台与商家进行资金往来！';
+        }
+        function hintRow(row) { return sourceHint(row) || riskHint(row) || robotHint(row) || paymentSafetyHint(row); }
+        function blocksReply(row) { return row && row.conv_silent !== undefined && row.conv_silent !== false; }
         // type=8 纠纷/售后托管预警卡是平台压在买家诉求之上的系统提示
         // （如「请尽快解决售后问题，避免平台介入退款」「纠纷预警」），
         // from.role 仍伪装为 user，无法靠角色区分。与 hintRow 同构：不是
@@ -198,10 +237,23 @@ function (cfg, mode, expected, text) {
         function resolveGoodsId(buyer) {
             var live = goodsFromRows(record && record.messageList);
             if (live) return live;
+            if (interventionRow(record?.lastMessage)) {
+                // The owned pending reader already looked up the same 100 rows.
+                // Use its result only for this exact account, question and notice.
+                var ingress = window.__duoduo_pdd_native_ingress_v1__;
+                var held = ingress?.histories instanceof Map ? ingress.histories.get(buyer) : null;
+                var goods = held?.goodsContext, age = Date.now() - held?.checkedAt;
+                if (ingress?.disconnected !== true && ingress?.epoch === String(performance.timeOrigin) &&
+                    held?.verified === true && goods?.shop === result.identity.shop_id &&
+                    goods.operator === result.identity.operator_id && held.mid === decimalId(lm.msg_id) &&
+                    held.noticeId === decimalId(record.lastMessage.msg_id) && held.content === lm.content &&
+                    age >= 0 && age < 30000 && (goods.gid === "" || decimalId(goods.gid))) return goods.gid;
+            }
             try {
                 var c0 = window[GOODS_CACHE];
                 if (c0 && c0[buyer] && Date.now() - c0[buyer].ts < 30000) return c0[buyer].gid;
             } catch (_) {}
+            if (cfg.skip_remote_goods_history === true) return "";
             var gid = "";
             try {
                 var body = {client:'WEB', data:{cmd:'list', request_id:'g'+Date.now(),
@@ -239,20 +291,220 @@ function (cfg, mode, expected, text) {
             return from.role === 'mall_cs' && to.role === 'user' && str(to.uid) === conv &&
                 str(from.mall_id) === shop && (!('uid' in from) || str(from.uid) === shop);
         }
-        var hinted = false;
-        if (hintRow(lm) || warnCardRow(lm)) {
+        function panelAnswer() {
+            var sourceId = expected && decimalId(expected.pdd_panel_source);
+            if (mode !== "snapshot" || cfg.skip_remote_goods_history !== true || !sourceId || !lm) return null;
+            var rows = record && record.messageList;
+            if (!Array.isArray(rows) || rows.length < 2 || rows.length >= 1000) return null;
+            var question = rows[rows.length - 2], answer = rows[rows.length - 1];
+            var answerId = decimalId(answer?.msg_id);
+            if (decimalId(question?.msg_id) !== sourceId || !answerId || !newerId(answerId, sourceId) ||
+                    decimalId(lm.msg_id) !== answerId) return null;
+            var typed = row => row?.type === 0 && row.template_name == null && !blocksReply(row) &&
+                ["no_unreply_hint", "no_reply_hint", "is_system_hint", "is_system_hint_mall",
+                 "is_system_hint_user", "system_hint", "is_system_message", "is_system"].every(
+                    key => !Object.hasOwn(row, key) || row[key] === 0) &&
+                typeof row.content === "string" && row.content.trim() && scopedRow(row);
+            var sellerAnswer = row => typed(row) && row.from.role === "mall_cs" &&
+                typeof row.from.csid === "string" && !!identifier(row.from.csid) &&
+                row.is_aut === 0 && row.manual_reply === 1 && decimalId(row.pre_msg_id) === sourceId;
+            if (!typed(question) || !unmutedBuyerRow(question) || "context" in question || "mall_context" in question ||
+                    !sellerAnswer(answer) || !sellerAnswer(lm) ||
+                    answer.content !== lm.content || answer.from.csid !== lm.from.csid ||
+                    !routeOk() || str(window.global_mall_id) !== result.identity.shop_id ||
+                    str(window.uid) !== result.identity.operator_id || record.messageList !== rows ||
+                    record.lastMessage !== lm) return null;
+            // The two official IDs must identify exactly one exchange.
+            var ids = rows.map(row => decimalId(row?.msg_id));
+            if (ids.filter(id => id === sourceId).length !== 1 ||
+                    ids.filter(id => id === answerId).length !== 1) return null;
+            return {source_message_id: sourceId, outgoing_message_id: answerId};
+        }
+        var verifiedPanelAnswer = panelAnswer();
+        function buyerImageUrl(row) {
+            if (row?.type !== 1 || row.from?.role !== "user" || !scopedRow(row) || blocksReply(row) ||
+                    row.template_name != null || (row.is_aut !== undefined && row.is_aut !== 0) ||
+                    (row.manual_reply !== undefined && row.manual_reply !== 0) ||
+                    (row.no_unreply_hint !== undefined && row.no_unreply_hint !== 0)) return "";
+            var url = row.content;
+            if (typeof url !== "string" || !url || url.length > 8192 || /[\x00-\x20\x7f\\]/.test(url)) return "";
+            try {
+                var parsed = new URL(url);
+                return parsed.protocol === "https:" && parsed.hostname === "chat-img.pddugc.com" &&
+                    !parsed.username && !parsed.password && !parsed.port && !url.includes("#") ? url : "";
+            } catch (_) { return ""; }
+        }
+        function incompleteSellerEcho(row) {
+            var from = row && row.from, to = row && row.to;
+            return row?.type === 0 && row.is_aut === 0 && !blocksReply(row) &&
+                from?.role === "mall_cs" && !("uid" in from) && !("mall_id" in from) &&
+                typeof from.csid === "string" && !!identifier(from.csid) &&
+                to?.role === "user" && str(to.uid) === conv;
+        }
+        function serviceTodoRow(row) {
+            return row?.type === 31 && row.template_name === 'service_todo_system_hint';
+        }
+        function unmutedBuyerRow(row) {
+            return row.from.role === 'user' && row.is_aut === 0 && !blocksReply(row) &&
+                (row.manual_reply === undefined || row.manual_reply === 0);
+        }
+        function linkedServiceTodoBuyer(tip, rows) {
+            var tipId = decimalId(tip.msg_id);
+            if (!tipId || !scopedRow(tip) || !unmutedBuyerRow(tip) || tip.no_unreply_hint !== 1 ||
+                    !Array.isArray(rows) || rows.length < 4 || rows.length > 1000) return null;
+            var byId = new Map();
+            for (var row of rows) {
+                var id = decimalId(row?.msg_id);
+                if (!id || byId.has(id) || newerId(id, tipId) || !scopedRow(row)) return null;
+                byId.set(id, row);
+            }
+            // The store array's iteration order can vary. Match the newest
+            // four IDs and require every link, including the held tip.
+            var ids = Array.from(byId.keys()).sort((a, b) => newerId(a, b) ? -1 : 1).slice(0, 4);
+            var [head, prior, robot, question] = ids.map(id => byId.get(id));
+            var chain = [head, prior, robot, question];
+            if (ids[0] !== tipId || head.content !== tip.content || decimalId(tip.pre_msg_id) !== ids[1] ||
+                    !serviceTodoRow(head) || !serviceTodoRow(prior) || robot.type !== 31 ||
+                    robot.template_name !== 'merchant_robot_system_hint_to_merchant_alone_text' ||
+                    !chain.every(unmutedBuyerRow) ||
+                    chain.slice(0, 3).some((row, index) =>
+                        row.no_unreply_hint !== 1 || decimalId(row.pre_msg_id) !== ids[index + 1])) return null;
+            var hintFields = ["is_system_hint", "is_system_hint_mall", "is_system_hint_user", "system_hint",
+                "no_unreply_hint", "no_reply_hint", "is_system_message", "is_system"];
+            return question.type === 0 && typeof question.content === "string" && question.content.trim() &&
+                !("context" in question) && !("mall_context" in question) &&
+                !hintFields.some(key => Object.hasOwn(question, key) && question[key] !== 0) ? question : null;
+        }
+
+        function repeatAnswerRow(row) {
+            return row?.type === 31 && row.template_name === "mall_robot_same_answer";
+        }
+        function merchantGuideRow(row) {
+            return row?.type === 31 && row.template_name === "guide_merchant_tips";
+        }
+        function merchantReminderRow(row) {
+            return row?.type === 31 && row.template_name === "remind_customer_service_mall";
+        }
+        function interventionRow(row) {
+            return (row?.type === 64 && row.template_name === "mall_no_reply_no_silence_v2") ||
+                repeatAnswerRow(row) || merchantGuideRow(row) || merchantReminderRow(row);
+        }
+        function exactNoticeContent(row) {
+            if (merchantGuideRow(row) || merchantReminderRow(row)) {
+                var parts = row.info?.mall_item_content;
+                if (row.info?.version !== 1 || !Array.isArray(parts) || parts[0]?.type !== "text") return false;
+                if (merchantReminderRow(row)) return parts.length === 1 && typeof row.content === "string" &&
+                    row.content.trimEnd() === "消费者催促您，请尽快回复！";
+                return parts.length === 2 && parts[1]?.type === "menu_item" &&
+                    row.content === "您好像还没有配置消费者问到的常见问题回答，为了提升您的接待效率、减少顾客流失，建议您尽快完善此配置 立即配置";
+            }
+            return row.content === (repeatAnswerRow(row) ? "机器人反复出现相同的答案内容，请人工检查并跟进" :
+                "识别到您未解决消费者的问题，平台已介入为消费者提供售后方案");
+        }
+
+        function interventionBuyer(tip, rows) {
+            if (!decimalId(record?.unReplyTs) || !Array.isArray(rows) || rows.length < 2 || rows.length >= 1000)
+                return null;
+            var [question, loaded] = rows.slice(-2);
+            var ids = rows.map(row => decimalId(row?.msg_id));
+            if (ids.some((id, index) => !id || (index > 0 && !newerId(id, ids[index - 1])))) return null;
+            var sourceId = decimalId(question.msg_id);
+            var repeat = repeatAnswerRow(tip);
+            var prior = rows.at(-3);
+            if (repeat && (cfg.pdd_repeat_answer_review !== true || !scopedRow(prior) || prior.type !== 0 ||
+                    prior.from.role !== "mall_cs" || prior.template_name !== "mall_robot_text_msg" ||
+                    blocksReply(prior) || typeof prior.content !== "string" || !prior.content.trim() ||
+                    prior.content.length > 2000)) return null;
+            var sameBuyer = row => scopedRow(row) && row.from.role === "user" && !blocksReply(row) &&
+                (row.is_aut === 0 || ((repeat || merchantReminderRow(tip)) && row.is_aut === undefined)) &&
+                (row.manual_reply === undefined || row.manual_reply === 0);
+            var exactNotice = row => interventionRow(row) && row.template_name === tip.template_name &&
+                decimalId(row.msg_id) === ids[ids.length - 1] && decimalId(row.pre_msg_id) === sourceId &&
+                exactNoticeContent(row) &&
+                row.no_unreply_hint === 1 && sameBuyer(row);
+            if (!exactNotice(loaded) || !exactNotice(tip) || !sameBuyer(question))
+                return null;
+            return question.type === 0 && question.template_name == null && typeof question.content === "string" &&
+                question.content.trim() && !("context" in question) && !("mall_context" in question) &&
+                ["is_system_hint", "is_system_hint_mall", "is_system_hint_user", "system_hint",
+                 "no_unreply_hint", "no_reply_hint", "is_system_message", "is_system"].every(
+                    key => !Object.hasOwn(question, key) || question[key] === 0) ? question : null;
+        }
+
+        function linkedAfterSalesBuyer(tip, rows) {
+            if (tip?.type !== 8 || tip.template_name !== "no_aftersales_hosting_warning_card" ||
+                    !Array.isArray(rows) || rows.length < 4 || rows.length >= 1000) return null;
+
+            // Only this observed contiguous platform sequence is transparent.
+            // Earlier entries cannot move past this question or repeat an ID.
+            var [question, warning, mediation, hosting] = rows.slice(-4);
+            var ids = rows.map(row => decimalId(row?.msg_id));
+            if (new Set(ids).size !== ids.length ||
+                    ids.some((id, index) => !id || (index > 0 && !newerId(id, ids[index - 1])))) return null;
+            var unmuted = row => scopedRow(row) && row.from.role === "user" && !blocksReply(row) &&
+                (row.is_aut === undefined || row.is_aut === 0) &&
+                (row.manual_reply === undefined || row.manual_reply === 0);
+            if (![question, warning, mediation, hosting, tip].every(unmuted) ||
+                    hosting.type !== 8 || hosting.template_name !== tip.template_name ||
+                    decimalId(tip.msg_id) !== decimalId(hosting.msg_id) || tip.content !== hosting.content ||
+                    decimalId(tip.pre_msg_id) !== decimalId(hosting.pre_msg_id) ||
+                    warning.type !== 8 || warning.template_name !== "dispute_warning" ||
+                    mediation.type !== 64 || mediation.template_name !== "aftersale_mediate_process_chat_v2" ||
+                    mediation.no_unreply_hint !== 1 ||
+                    [tip, hosting, warning].some(row => (row.no_unreply_hint ?? 0) !== 0) ||
+                    decimalId(hosting.pre_msg_id) !== decimalId(mediation.msg_id) ||
+                    decimalId(mediation.pre_msg_id) !== decimalId(warning.msg_id) ||
+                    decimalId(warning.pre_msg_id) !== decimalId(question.msg_id)) return null;
+            return question.type === 0 && question.template_name == null &&
+                typeof question.content === "string" && question.content.trim() &&
+                !("context" in question) && !("mall_context" in question) &&
+                ["is_system_hint", "is_system_hint_mall", "is_system_hint_user", "system_hint",
+                 "no_unreply_hint", "no_reply_hint", "is_system_message", "is_system"].every(
+                    key => !Object.hasOwn(question, key) || question[key] === 0) ? question : null;
+        }
+
+        var afterSalesBuyer = linkedAfterSalesBuyer(lm, record?.messageList);
+        var hinted = false, opaqueHistory = new Set();
+        if (interventionRow(lm)) {
+            lm = interventionBuyer(lm, record.messageList);
+        } else if (serviceTodoRow(lm)) {
+            lm = linkedServiceTodoBuyer(lm, record.messageList);
+        } else if (afterSalesBuyer) {
+            lm = afterSalesBuyer;
+        } else if (hintRow(lm) || warnCardRow(lm)) {
             hinted = true;
             var loadedTail = record.messageList, nativeId = decimalId(lm.msg_id), business = null, businessId = null;
-            var tailFound = false, validTail = !!nativeId && scopedRow(lm) && Array.isArray(loadedTail) &&
+            var linkedSourceId = sourceHint(lm) ? decimalId(lm.pre_msg_id) : null;
+            var linkedTipMatches = false;
+            var blockedId = null, tailFound = false, validTail = !!nativeId && scopedRow(lm) && Array.isArray(loadedTail) &&
                 loadedTail.length > 0 && loadedTail.length <= 1000, tailIds = new Set();
             if (validTail) for (var n = 0; n < loadedTail.length; n++) {
                 var row = loadedTail[n], rowId = decimalId(row && row.msg_id);
-                if (!rowId || tailIds.has(rowId) || newerId(rowId, nativeId) || !scopedRow(row)) { validTail = false; break; }
+                if (!rowId || tailIds.has(rowId) || newerId(rowId, nativeId)) { validTail = false; break; }
                 tailIds.add(rowId);
-                if (rowId === nativeId) { if (!hintRow(row) && !warnCardRow(row)) { validTail = false; break; } tailFound = true; }
+                if (!scopedRow(row)) {
+                    // The selected Vue record can retain old seller echoes
+                    // with only csid. Keep their IDs, never their contents.
+                    if (!linkedSourceId || !newerId(linkedSourceId, rowId) || !incompleteSellerEcho(row)) {
+                        validTail = false;
+                        break;
+                    }
+                    opaqueHistory.add(rowId);
+                    continue;
+                }
+                if (rowId === nativeId) {
+                    if (!hintRow(row) && !warnCardRow(row)) { validTail = false; break; }
+                    tailFound = true;
+                    linkedTipMatches = !!linkedSourceId && sourceHint(row) && decimalId(row.pre_msg_id) === linkedSourceId;
+                }
+                if (blocksReply(row) && (!blockedId || newerId(rowId, blockedId))) blockedId = rowId;
                 if (!hintRow(row) && !warnCardRow(row) && (!businessId || newerId(rowId, businessId))) { business = row; businessId = rowId; }
             }
-            lm = validTail && tailFound ? business : null;
+            var linkedBuyer = businessId === linkedSourceId && business?.type === 0 && business.from?.role === "user" &&
+                (business.is_aut === 0 || business.is_aut === undefined) &&
+                (business.manual_reply === 0 || business.manual_reply === undefined);
+            lm = validTail && tailFound && !blocksReply(lm) && (!opaqueHistory.size || (linkedTipMatches && linkedBuyer)) &&
+                !(blockedId && businessId && (blockedId === businessId || newerId(blockedId, businessId))) ? business : null;
         }
         var messageId = lm ? identifier(lm.msg_id) : "";
         var fromUid = lm ? identifier(lm.from && lm.from.uid) : "";
@@ -261,14 +513,36 @@ function (cfg, mode, expected, text) {
         var textRaw = lm ? (str(lm.content) || str(lm.text)) : "";
         var msgType = lm ? Number(lm.type) : NaN;
 
+        // A corroborating proof for the official panel, without a UI action
+        // or a history request. Real selection is still verified before send.
+        if (sourceCardReview) {
+            return !!(record && lm && (opaqueHistory.size || afterSalesBuyer) && scopedRow(lm) && isBuyer && msgType === 0 &&
+                textRaw.trim() && decimalId(expected.message_id) === messageId &&
+                routeOk() && str(window.global_mall_id) === expected.shop_id &&
+                str(window.uid) === expected.operator_id && String(performance.timeOrigin) === expected.document_epoch);
+        }
+
         // 预警卡尾会话（hinted）：卡下方业务行是买家的 type=8 售后诉求
         // （content 即买家文本），与 type=0 文本同样可回复。仅 hinted 场景
         // 放行 type=8——裸 type=8 尾维持既有语义，不扩大可回复面。
-        if (conv && record && lm && isBuyer &&
+        var imageUrl = conv && record && lm === record.lastMessage && isBuyer && decimalId(messageId) ? buyerImageUrl(lm) : "";
+        if (imageUrl) {
+            var imageHistory = record.messageList, imageTail = imageHistory?.[imageHistory.length - 1];
+            if (!Array.isArray(imageHistory) || imageHistory.length > 1000 || decimalId(imageTail?.msg_id) !== messageId ||
+                    buyerImageUrl(imageTail) !== imageUrl ||
+                    imageHistory.filter(row => decimalId(row?.msg_id) === messageId).length !== 1) imageUrl = "";
+        }
+        if (imageTailReview) {
+            return !!(imageUrl && decimalId(expected.message_id) === messageId &&
+                routeOk() && str(window.global_mall_id) === expected.shop_id &&
+                str(window.uid) === expected.operator_id && String(performance.timeOrigin) === expected.document_epoch);
+        }
+        if (imageUrl) {
+            result.messages.push({message_id: messageId, id_kind: "platform", direction: "inbound",
+                conversation_id: conv, text: "[图片]", kind: "image", image_url: imageUrl});
+        } else if (conv && record && lm && isBuyer && !blocksReply(lm) &&
                 (msgType === 0 || (hinted && msgType === 8 && !warnCardRow(lm))) &&
                 messageId && textRaw) {
-            result.identity.customer_id = conv;
-            result.identity.conversation_id = conv;
             result.messages.push({
                 message_id: messageId, id_kind: "platform", direction: "inbound",
                 conversation_id: conv, text: textRaw, kind: textRaw ? "text" : "unverified"
@@ -279,14 +553,18 @@ function (cfg, mode, expected, text) {
             problem(result, "CONVERSATION_STORE_UNAVAILABLE");
         } else if (!lm) {
             problem(result, "CONVERSATION_LAST_MESSAGE_UNAVAILABLE");
+            if (cfg.skip_remote_goods_history === true && record.lastMessage == null &&
+                    Array.isArray(record.messageList) && record.messageList.length === 0) {
+                problem(result, "CONVERSATION_NATIVE_HISTORY_EMPTY");
+            }
         } else {
             // Latest is an outbound/system message: baseline only, not replyable.
             problem(result, "LATEST_MESSAGE_NOT_UNREPLIED_BUYER_TEXT");
         }
 
-        // Goods context for the selected conversation; used by the reply
-        // engine to answer fabric/size/color questions from local knowledge.
-        result.goods_id = conv ? resolveGoodsId(conv) : "";
+        // Product enrichment belongs to the reply snapshot. The send guard
+        // must finish using the current page state without a history request.
+        result.goods_id = mode === "snapshot" && result.messages.length ? resolveGoodsId(conv) : "";
 
         result.latest_message = result.messages.length ? result.messages[result.messages.length - 1] : null;
         result.latest_inbound = result.latest_message;
@@ -297,9 +575,10 @@ function (cfg, mode, expected, text) {
         (function () {
             var rows = record && record.messageList;
             if (!conv || !Array.isArray(rows)) return;
-            // shop is a local of scopedRow; read the verified id here.
             var shopId = result.identity.shop_id;
-            var out = [], seen = {}, hi, row, rid, txt, role;
+            if (!shopId) return;
+            var out = [], seen = new Set();
+            var hi, row, rid, txt, buyer, customer, seller;
             for (hi = rows.length - 1; hi >= 0 && out.length < 12; hi--) {
                 row = rows[hi];
                 // Live pages mix in system and card turns (type 31 service
@@ -307,20 +586,20 @@ function (cfg, mode, expected, text) {
                 // (type 0) may become context, the same standard the current
                 // message has to meet, so a system notice is never presented
                 // to the model as something the buyer said.
-                if (!row || Number(row.type) !== 0) continue;
+                if (!row || (row.type !== 0 && row.type !== '0') || row.template_name === 'user_goods_card') continue;
                 rid = identifier(row.msg_id);
+                if (opaqueHistory.has(rid)) continue;
                 txt = str(row.content) || str(row.text);
-                if (!rid || rid === messageId || seen[rid] || !txt.trim()) continue;
-                // Scope by the uids that are always present: mall_id is
-                // optional on live rows, so relying on it drops history, and
-                // the buyer uid must match or another conversation leaks in.
-                if (row.from && row.from.role === 'user' && str(row.from.uid) === conv
-                        && str(row.to && row.to.uid) === shopId) role = 'inbound';
-                else if (row.from && row.from.role === 'mall_cs'
-                        && str(row.to && row.to.uid) === conv) role = 'outbound';
-                else continue;
-                seen[rid] = true;
-                out.push({message_id: rid, direction: role, conversation_id: conv,
+                if (!rid || rid === messageId || seen.has(rid) || !txt.trim()) continue;
+                buyer = row.from?.role === 'user';
+                customer = buyer ? row.from : row.to;
+                seller = buyer ? row.to : row.from;
+                if (customer?.role !== 'user' || str(customer.uid) !== conv || seller?.role !== 'mall_cs' ||
+                        (str(seller.uid) !== shopId && str(seller.mall_id) !== shopId) ||
+                        ('uid' in seller && str(seller.uid) !== shopId) ||
+                        ('mall_id' in seller && str(seller.mall_id) !== shopId)) continue;
+                seen.add(rid);
+                out.push({message_id: rid, direction: buyer ? 'inbound' : 'outbound', conversation_id: conv,
                           text: txt.slice(0, 2000), kind: "text"});
             }
             out.reverse();
@@ -341,8 +620,7 @@ function (cfg, mode, expected, text) {
         if (!result.send_enabled) problem(result, "SEND_CONTROL_UNVERIFIED");
 
         result.at_latest = !!(result.latest_message && result.messages.length === 1
-            && result.latest_message.direction === "inbound"
-            && result.latest_message.kind === "text");
+            && result.latest_message.direction === "inbound");
 
         result.baseline = {
             document_epoch: String(performance.timeOrigin),
@@ -352,6 +630,9 @@ function (cfg, mode, expected, text) {
             latest_inbound_text: result.latest_inbound ? result.latest_inbound.text : "",
             latest_inbound_kind: result.latest_inbound ? result.latest_inbound.kind : ""
         };
+        if (imageUrl) result.baseline.latest_inbound_image_url = imageUrl;
+        if (lm && repeatAnswerRow(record.lastMessage))
+            result.baseline.repeat_answer_notice_id = decimalId(record.lastMessage.msg_id);
 
         // The shared store scheduler establishes its registration-cut baseline
         // from this exact conversation's loaded native IDs, not DOM rows.
@@ -404,25 +685,27 @@ function (cfg, mode, expected, text) {
 
         result.replyable = !!(result.diagnostics.length === 0 && result.account_identity_verified
             && result.at_latest && result.composer_empty && result.send_enabled
-            && result.latest_message && result.latest_message.kind === "text"
             && str(result.latest_message.text).trim().length > 0);
 
         result.shop_id = result.identity.shop_id;
         result.operator_id = result.identity.operator_id;
         result.customer_id = result.identity.customer_id;
         result.conversation_id = result.identity.conversation_id;
+        if (verifiedPanelAnswer) result.pdd_panel_answer = verifiedPanelAnswer;
         return result;
     }
 
-    if (mode === "snapshot") return readSnapshot();
+    if (mode === "snapshot" || mode === "verify_source_card_history" || mode === "verify_buyer_image_tail") return readSnapshot();
 
     // Prepare a single-use native key transaction. Synthetic DOM clicks are
     // ignored by the merchant page; only its normal native input path sends.
-    var blocked = function (code, before) {
-        return {status: "BLOCKED", submitted: false, confirmed: false,
+    var blocked = function (code, before, detail) {
+        var result = {status: "BLOCKED", submitted: false, confirmed: false,
                 dispatch_nonce: expected && expected.dispatch_lease ? expected.dispatch_lease.nonce : "",
                 side_effect_started: false,
                 diagnostics: [code], before: before || null};
+        if (detail) result.preflight_detail = detail;
+        return result;
     };
     var lease = expected && expected.dispatch_lease;
     if (mode !== "send" || profile.verified !== true || profile.read_only === true || profile.allow_send !== true
@@ -454,19 +737,40 @@ function (cfg, mode, expected, text) {
             return JSON.stringify(left[key]) === JSON.stringify(right[key]);
         });
     };
-    var sameContext = function (current, ownedDraft) {
-        if (!expected || !expected.identity) return false;
-        var keys = ["shop_id", "operator_id", "customer_id", "conversation_id"], i;
-        for (i = 0; i < keys.length; i++) {
-            if (current.identity[keys[i]] !== expected.identity[keys[i]]) return false;
+    var contextIssue = function (current, ownedDraft) {
+        if (!expected || !expected.identity || current.account_identity_verified !== true ||
+                current.identity.shop_id !== expected.identity.shop_id ||
+                current.identity.operator_id !== expected.identity.operator_id) return "PDD_SEND_ACCOUNT_CHANGED";
+        if (current.identity.customer_id !== expected.identity.customer_id ||
+                current.identity.conversation_id !== expected.identity.conversation_id)
+            return "PDD_SEND_CONVERSATION_CHANGED";
+        var live = current.baseline, held = expected.baseline;
+        if (!live || !held || live.document_epoch !== held.document_epoch)
+            return "PDD_SEND_DOCUMENT_CHANGED";
+        if (current.at_latest !== true || live.latest_message_id !== held.latest_message_id ||
+                live.latest_inbound_id !== held.latest_inbound_id ||
+                live.latest_inbound_text !== held.latest_inbound_text ||
+                live.latest_inbound_kind !== held.latest_inbound_kind ||
+                live.latest_inbound_image_url !== held.latest_inbound_image_url) return "PDD_SEND_TAIL_CHANGED";
+        if (held.repeat_answer_notice_id) {
+            const previous = expected.history?.at(-1), currentPrevious = current.history?.at(-1);
+            if (previous?.direction !== "outbound" || currentPrevious?.direction !== "outbound" ||
+                previous.message_id !== currentPrevious.message_id || previous.text !== currentPrevious.text)
+                return "PDD_SEND_HISTORY_CHANGED";
         }
-        return sameBaseline(current.baseline, expected.baseline)
-            && current.at_latest === true && (current.composer_empty === true || ownedDraft === true)
-            && current.send_enabled === true && current.account_identity_verified === true
-            && current.attachments_present === false
-            && current.diagnostics.every(function(code){ return ownedDraft === true && code === "MANUAL_INPUT_PRESENT"; });
+        if (!sameBaseline(live, held)) return "PDD_SEND_HISTORY_CHANGED";
+        if (current.attachments_present !== false ||
+                (current.composer_empty !== true && ownedDraft !== true)) return "PDD_SEND_DRAFT_OR_ATTACHMENT";
+        if (current.send_enabled !== true) return "PDD_SEND_CONTROL_UNAVAILABLE";
+        if (!current.diagnostics.every(function(code) {
+                return ownedDraft === true && code === "MANUAL_INPUT_PRESENT";
+            })) return "PDD_SEND_SNAPSHOT_UNVERIFIED";
+        return "";
     };
-    if (!before.replyable || !sameContext(before)) return blocked("SEND_PREFLIGHT_CHANGED", before);
+    var beforeIssue = contextIssue(before);
+    if (!before.replyable || beforeIssue)
+        return blocked("SEND_PREFLIGHT_CHANGED", before, beforeIssue || "PDD_SEND_SNAPSHOT_UNVERIFIED");
+    var sameContext = function (current, ownedDraft) { return !contextIssue(current, ownedDraft); };
 
     var ta = document.querySelector("textarea#replyTextarea");
     if (!ta) return blocked("COMPOSER_UNAVAILABLE", before);

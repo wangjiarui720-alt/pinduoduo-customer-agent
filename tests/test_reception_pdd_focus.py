@@ -24,10 +24,16 @@ HARNESS = r"""
 const fs=require('fs'),p=JSON.parse(fs.readFileSync(0,'utf8'));
 let reads=0,clicks=0,scrolls=0,clickedConv=null;const dispatched=[];const dispatched2=[];
 const commits=[],storeActions=[],fetches=[];
-Date.now=()=>100000;
+let now=100000, releaseLateOpen;
+Date.now=()=>now;
 const cfg={enabled:p.enabled!==false,platform:'pinduoduo',shop_id:'shop-fixture',operator_id:'operator-fixture',
  buyer_id:'convB',conversation_id:'convB',document_epoch:'document-fixture',
  nonce:'a'.repeat(32),issued_ms:100000,expires_ms:105000};
+if(p.case==='openDespiteRow')cfg.pdd_reopen_from=p.reopenFrom||['convC','convC'];
+if(p.case==='openSelectedEmpty'){
+ cfg.pdd_reopen_from=['convB','convB'];
+ cfg.pdd_reopen_anchor='123';
+}
 globalThis.location={protocol:'https:',hostname:'mms.pinduoduo.com',port:'',pathname:'/chat-merchant/index.html'};
 globalThis.window={};
 
@@ -42,11 +48,13 @@ const items=[];
 function setItems(list){items.length=0;for(const x of list)items.push(x);}
 setItems([chatItem('convB','0','reply')]);
 if(p.case==='noTarget'||p.case==='openDispatch'||p.case==='openCooldown'||
-   p.case==='openLimit'||p.case==='openNoStore')setItems([chatItem('convC','0','reply')]);
+   p.case==='openLimit'||p.case==='openCapacity'||p.case==='openNoStore')
+ setItems([chatItem('convC','0','reply')]);
 if(p.case==='noItems'||p.case==='openEmptyList')setItems([]);
 if(p.case==='multiTarget')setItems([chatItem('convC','0','reply'),chatItem('convB','1','unTimeout')]);
 if(p.case==='hiddenFirst')setItems([chatItem('convB','0','reply',false),chatItem('convB','1','unTimeout',true)]);
-if(p.case==='allHidden')setItems([chatItem('convB','0','reply',false)]);
+if(p.case==='allHidden'||p.case==='openHidden')setItems([chatItem('convB','0','reply',false)]);
+if(p.case==='openAmbiguous')setItems([]);
 globalThis.MouseEvent=function(type,opts){this.type=type;this.bubbles=!!(opts&&opts.bubbles);};
 globalThis.document={querySelectorAll(sel){
  if(sel!=='.chat-item-box')return {length:0,item(){return null;}};
@@ -66,6 +74,13 @@ if(String(p.case).indexOf('open')===0){
  globalThis.AbortController=class{constructor(){this.signal={aborted:false};}abort(){this.signal.aborted=true;}};
  globalThis.fetch=function(url,init){
   fetches.push({url,body:init?init.body:null});
+  if(p.case==='openCapacity'&&fetches.length===1){
+   const requestId=JSON.parse(init.body).data.request_id;
+   return new Promise(resolve=>{releaseLateOpen=()=>resolve({status:200,json(){
+     return Promise.resolve({success:true,result:{response:'list',result:'ok',
+       request_id:requestId,messages:[ROW]}});
+   }});});
+  }
   let payload=null;
   if(p.fetchPayload==='ok')payload={success:true,result:{response:'list',result:'ok',request_id:100000,
     messages:p.rows?JSON.parse(p.rows):[ROW]}};
@@ -81,14 +96,27 @@ function base(){
   baseline:{document_epoch:cfg.document_epoch},render_pending:false,composer_empty:true,attachments_present:false};
 }
 function reader(){reads++;const v=base();
- const offTarget=new Set(['wrongCustomer','wrongConversation','noSelection','draft','attachment',
+ const offTarget=new Set(['wrongCustomer','wrongConversation','visibleFull','noSelection','draft','attachment',
   'pending','badEpoch','noTarget','noItems','multiTarget','clickThrow','hiddenFirst','allHidden',
-  'openDispatch','openCooldown','openLimit','openNoStore','openEmptyList']);
- if(offTarget.has(p.case)){v.identity.customer_id='convC';v.identity.conversation_id='convC';}
+  'openDispatch','openCooldown','openLimit','openCapacity','openNoStore','openEmptyList','openHidden']);
+ if(offTarget.has(p.case)||p.case==='openDespiteRow'){
+  v.identity.customer_id='convC';v.identity.conversation_id='convC';
+ }
+ if(reads>1&&p.duringFetch==='draft')v.composer_empty=false;
+ if(reads>1&&p.duringFetch==='switch'){
+  v.identity.customer_id='convD';v.identity.conversation_id='convD';
+ }
+ if(reads>1&&p.duringFetch==='document')v.baseline.document_epoch='new-epoch';
  if(p.case==='wrongShop')v.identity.shop_id='shop-C';
  if(p.case==='account')v.account_identity_verified=false;
  if(p.case==='noSelection'){v.identity.customer_id='';v.identity.conversation_id='';v.diagnostics=['SELECTED_CONVERSATION_UNVERIFIED'];}
+ if(p.case==='openAmbiguous'){v.identity.customer_id='';v.identity.conversation_id='';}
  if(p.case==='draft')v.composer_empty=false;
+ if(p.case==='openSelectedEmpty'){
+  v.latest_message=null;v.latest_inbound=null;v.replyable=false;
+  if(reads===1||p.duringFetch!=='loaded')
+   v.diagnostics=['CONVERSATION_LAST_MESSAGE_UNAVAILABLE','CONVERSATION_NATIVE_HISTORY_EMPTY'];
+ }
  if(p.case==='attachment')v.attachments_present=true;
  if(p.case==='pending')v.render_pending=true;
  if(p.case==='badEpoch')v.baseline.document_epoch='other-epoch';
@@ -100,16 +128,43 @@ if(p.case==='badNonce')cfg.nonce='not-a-valid-nonce';
 // → fail-closed」的旧契约环境。
 if(String(p.case).indexOf('open')!==0){globalThis.fetch=undefined;globalThis.AbortController=undefined;}
 const fn=eval(p.source),first=fn(cfg,reader);
+function openAtCurrentTime(buyer, sequence){
+ return fn({...cfg,buyer_id:buyer,conversation_id:buyer,
+  nonce:sequence.toString(16).padStart(32,'0'),issued_ms:now,expires_ms:now+5000},reader);
+}
 let replay=null;
 if(p.replay){location.pathname='/login/common';cfg.enabled=false;replay=fn(cfg,reader);}
 (async()=>{
  for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
- let second=null;
+ let second=null, capacity=null, windowResults=null;
  // 冷却/窗口上限用例：第二次调用在微任务排空（首次 fetch 已落定、
  // dispatched 标志已写入）之后执行，模拟 Python 侧延迟重试。
- if(p.case==='openCooldown'||p.case==='openLimit')second=fn(cfg,reader);
+ if(p.case==='openCooldown')second=fn(cfg,reader);
+ if(p.case==='openLimit'){
+  windowResults=[];
+  for(let i=1;i<=3;i++){
+   now+=3100;
+   windowResults.push(openAtCurrentTime('convB',i).reason);
+  }
+ }
+ if(p.case==='openCapacity'){
+  for(let i=1;i<64;i++)openAtCurrentTime('queued'+i,i);
+  const full=openAtCurrentTime('new-buyer',64);
+  now+=30001;
+  const recovered=openAtCurrentTime('new-buyer',65);
+  capacity={full:full.reason,recovered:recovered.reason};
+  // Clock rollback makes the original wall-clock lease appear live again.
+  // Its late async history response must still never switch the conversation.
+  now=100000;
+  releaseLateOpen();
+ }
+ if(p.case==='visibleFull'){
+  for(let i=1;i<2048;i++)openAtCurrentTime('convB',i);
+  const full=openAtCurrentTime('convB',2048);
+  capacity={full:full.reason};
+ }
  for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
- process.stdout.write(JSON.stringify({first,replay,second,reads,clicks,scrolls,clickedConv,dispatched,
+ process.stdout.write(JSON.stringify({first,replay,second,capacity,windowResults,reads,clicks,scrolls,clickedConv,dispatched,
   commits,storeActions,fetches}));
 })();
 """
@@ -142,6 +197,12 @@ class PinduoduoFocusTests(unittest.TestCase):
         self.assertEqual(result["replay"]["status"], "FOCUS_UNVERIFIED")
         self.assertIs(result["replay"]["invoked"], True)
         self.assertEqual(result["replay"]["reason"], "FOCUS_ALREADY_INVOKED")
+
+    def test_full_selection_table_does_not_click_a_new_visible_conversation(self):
+        result = self.run_case(case="visibleFull")
+        self.assertEqual(result["capacity"]["full"], "FOCUS_NONCE_UNVERIFIED")
+        self.assertEqual(result["clicks"], 2048)
+        self.assertEqual(result["scrolls"], 2048)
 
     def test_wrong_customer_selected_clicks_target_row_and_invokes(self):
         result = self.run_case(case="wrongCustomer")
@@ -232,11 +293,21 @@ class PinduoduoFocusTests(unittest.TestCase):
         self.assertIn("mousedown", result["dispatched"])
         self.assertIn("mouseup", result["dispatched"])
 
-    def test_all_hidden_rows_fall_back_to_first_match(self):
+    def test_all_hidden_rows_do_not_click_when_native_open_is_unavailable(self):
         result = self.run_case(case="allHidden")
-        self.assertEqual(result["first"]["status"], "FOCUS_INVOKED")
-        self.assertEqual(result["clicks"], 1)
-        self.assertEqual(result["clickedConv"], "convB")
+        self.assertEqual(result["first"]["status"], "BLOCKED")
+        self.assertEqual(result["clicks"], 0)
+
+    def test_hidden_target_uses_native_open_with_exact_existing_selection(self):
+        result = self.run_case(case="openHidden", fetchPayload="ok")
+        self.assertEqual(result["first"]["reason"], "FOCUS_OPEN_DISPATCHED")
+        self.assertEqual(result["clicks"], 0)
+        self.assertEqual(len(result["storeActions"]), 1)
+
+    def test_unverified_selection_never_starts_native_open_on_an_active_composer(self):
+        result = self.run_case(case="openAmbiguous", fetchPayload="ok")
+        self.assertEqual(result["first"]["reason"], "FOCUS_CURRENT_PAGE_UNVERIFIED")
+        self.assertEqual(result["fetches"], [])
 
     def test_click_throw_is_fail_closed(self):
         result = self.run_case(case="clickThrow")
@@ -298,6 +369,77 @@ class PinduoduoFocusTests(unittest.TestCase):
         for fetch in result["fetches"]:
             self.assertNotIn("send", fetch["url"])
 
+    def test_retry_bypasses_row_and_still_needs_selection_proof(self):
+        result = self.run_case(case="openDespiteRow", fetchPayload="ok")
+        self.assertEqual(result["first"]["reason"], "FOCUS_OPEN_DISPATCHED")
+        self.assertEqual(result["clicks"], 0)
+        self.assertEqual(len(result["storeActions"]), 1)
+
+    def test_selected_empty_history_recovers_the_exact_buyer_tail(self):
+        anchor = {"msg_id": "123", "type": 0, "content": "synthetic",
+                  "from": {"role": "user", "uid": "convB"},
+                  "to": {"role": "mall_cs", "uid": "shop-fixture"}}
+        old = {**anchor, "msg_id": "122"}
+        result = self.run_case(case="openSelectedEmpty", fetchPayload="ok", rows=json.dumps([anchor, old]))
+        self.assertEqual(result["first"]["reason"], "FOCUS_OPEN_DISPATCHED")
+        self.assertFalse(result["first"]["invoked"])
+        self.assertEqual(result["clicks"], 0)
+        self.assertEqual(len(result["fetches"]), 1)
+        self.assertEqual(len(result["commits"]), 1)
+        self.assertEqual(len(result["storeActions"]), 1)
+        self.assertEqual(result["commits"][0][1]["messageList"], [old, anchor])
+        self.assertEqual(result["commits"][0][1]["lastMessage"], anchor)
+
+    def test_selected_empty_history_accepts_only_the_source_card_linked_to_the_buyer(self):
+        anchor = {"msg_id": "123", "type": 0, "content": "synthetic",
+                  "from": {"role": "user", "uid": "convB"},
+                  "to": {"role": "mall_cs", "uid": "shop-fixture"}}
+        card = {**anchor, "msg_id": "124", "pre_msg_id": "123", "type": 41, "template_name": "user_source",
+                "no_unreply_hint": 1, "is_aut": 0}
+        restored = self.run_case(case="openSelectedEmpty", fetchPayload="ok", rows=json.dumps([card, anchor]))
+        self.assertFalse(restored["first"]["invoked"])
+        self.assertEqual(restored["commits"][0][1]["messageList"], [anchor, card])
+        self.assertEqual(restored["commits"][0][1]["lastMessage"], card)
+        self.assertEqual(len(restored["storeActions"]), 1)
+        for change in ({"pre_msg_id": "122"}, {"template_name": "other"}, {"conv_silent": True},
+                       {"manual_reply": 1}, {"is_aut": 1}, {"to": {"role": "mall_cs", "uid": "other"}}):
+            with self.subTest(change=change):
+                denied = self.run_case(case="openSelectedEmpty", fetchPayload="ok",
+                                       rows=json.dumps([{**card, **change}, anchor]))
+                self.assertEqual(denied["commits"], [])
+                self.assertEqual(denied["storeActions"], [])
+
+    def test_selected_empty_history_ignores_late_or_unrelated_results(self):
+        for change in ("loaded", "draft", "document", "switch"):
+            with self.subTest(change=change):
+                result = self.run_case("openSelectedEmpty", fetchPayload="ok", duringFetch=change)
+                self.assertEqual(result["first"]["reason"], "FOCUS_OPEN_DISPATCHED")
+                self.assertEqual(result["commits"], [])
+                self.assertEqual(result["storeActions"], [])
+        anchor = {"msg_id": "123", "type": 0, "content": "synthetic",
+                  "from": {"role": "user", "uid": "convB"},
+                  "to": {"role": "mall_cs", "uid": "shop-fixture"}}
+        for rows in ([{**anchor, "msg_id": "124"}],
+                     [{**anchor, "from": {"role": "user", "uid": "other-conv"}}],
+                     [anchor, {**anchor, "msg_id": "125"}]):
+            result = self.run_case("openSelectedEmpty", fetchPayload="ok", rows=json.dumps(rows))
+            self.assertEqual(result["first"]["reason"], "FOCUS_OPEN_DISPATCHED")
+            self.assertEqual(result["commits"], [])
+
+    def test_retry_expires_if_selection_changed_before_dispatch(self):
+        result = self.run_case(case="openDespiteRow", fetchPayload="ok", reopenFrom=["convD", "convD"])
+        self.assertEqual(result["first"]["reason"], "FOCUS_CURRENT_PAGE_UNVERIFIED")
+        self.assertEqual(result["clicks"], 0)
+        self.assertEqual(result["fetches"], [])
+
+    def test_async_open_does_not_apply_on_a_new_draft_selection_or_document(self):
+        for changed in ("draft", "switch", "document"):
+            with self.subTest(changed=changed):
+                result = self.run_case(case="openDispatch", fetchPayload="ok", duringFetch=changed)
+                self.assertEqual(result["first"]["reason"], "FOCUS_OPEN_DISPATCHED")
+                self.assertEqual(result["commits"], [])
+                self.assertEqual(result["storeActions"], [])
+
     def test_open_action_cooldown_reuses_first_dispatch_within_window(self):
         """3s 冷却内第二次调用不重复拉取，沿用首次已派发结果。"""
         result = self.run_case(case="openCooldown", fetchPayload="ok")
@@ -317,9 +459,18 @@ class PinduoduoFocusTests(unittest.TestCase):
         """30s 窗口内第 4 次尝试直接 fail-closed（前 3 次冷却后均失败）。"""
         result = self.run_case(case="openLimit", fetchPayload="bad")
         self.assertEqual(result["first"]["reason"], "FOCUS_OPEN_DISPATCHED")
-        self.assertEqual(result["second"]["reason"], "FOCUS_CURRENT_PAGE_UNVERIFIED")
-        # 冷却 3s 内：仅 1 次真实拉取；第二次调用被冷却/窗口上限拒绝。
-        self.assertEqual(len(result["fetches"]), 1)
+        self.assertEqual(result["windowResults"], ["FOCUS_OPEN_DISPATCHED", "FOCUS_OPEN_DISPATCHED",
+                                                   "FOCUS_CURRENT_PAGE_UNVERIFIED"])
+        self.assertEqual(len(result["fetches"]), 3)
+
+    def test_open_capacity_recovers_in_same_document_after_retry_window(self):
+        result = self.run_case(case="openCapacity", fetchPayload="bad")
+        self.assertEqual(result["capacity"]["recovered"], "FOCUS_OPEN_DISPATCHED")
+        self.assertEqual(result["capacity"]["full"], "FOCUS_CURRENT_PAGE_UNVERIFIED")
+        self.assertEqual(len(result["fetches"]), 65)
+        self.assertEqual(result["commits"], [])
+        self.assertEqual(result["storeActions"], [])
+        self.assertEqual(result["clicks"], 0)
 
     def test_open_action_without_store_is_fail_closed(self):
         """页面无 Vue store（root.__vue__ 缺失）：fetch 已发出但未提交。"""

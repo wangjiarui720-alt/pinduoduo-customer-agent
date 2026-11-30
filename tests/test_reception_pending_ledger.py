@@ -79,6 +79,43 @@ class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(job)
         self.assertEqual(core.status_for(pending), "GENERATING")
 
+    def _reserve_previous_pending(self, snapshot):
+        key, owner, reservation = _message_key(snapshot), "a" * 32, "b" * 32
+        ledger = self.core._ledger
+        self.assertTrue(ledger.claim_owned(key, owner))
+        self.assertTrue(ledger.transition_owned(key, owner, "PREPARED", expected=("GENERATING",)))
+        self.assertEqual(ledger.reserve_owned_store(key, owner, reservation, "douyin", "shop-a"), "RESERVED")
+        return key, owner, reservation
+
+    def test_verified_not_sent_retries_only_with_the_current_buyer_tail(self):
+        pending = self.snapshot(pending_reply_authorized=True)
+        key, owner, reservation = self._reserve_previous_pending(pending)
+        ledger = self.core._ledger
+        self.assertTrue(ledger.complete_owned_store(key, owner, reservation, "douyin", "shop-a", "CANCELLED"))
+        self.establish()
+        self.assertIsNone(self.core.observe(replace(pending, is_unreplied=False)))
+        self.assertEqual(self.core.status_for(pending), "CANCELLED")
+        job = self.core.observe(pending)
+        self.assertIsNotNone(job)
+        self.assertEqual(job.message_key, key)
+        self.assertIsNone(self.core.observe(pending))
+        self.assertEqual(self.core.status_for(pending), "GENERATING")
+
+    def test_expired_unknown_delivery_goes_to_review_without_generation(self):
+        pending = self.snapshot(pending_reply_authorized=True)
+        key, _, _ = self._reserve_previous_pending(pending)
+        ledger = self.core._ledger
+        with ledger._connect() as connection:
+            connection.execute("UPDATE reception_messages SET updated_at=1 WHERE message_key=?", (key,))
+        self.assertEqual(ledger.settle_stale_unverified(1), 1)
+        self.establish()
+        self.assertIsNone(self.core.observe(pending))
+        outcome = self.core.last_outcomes[pending.session_id]
+        self.assertEqual((outcome.status, outcome.reason), ("DRAFT_REVIEW", "delivery_unverified_no_retry"))
+        self.assertEqual(self.core.status_for(pending), "CANCELLED")
+        self.assertIsNone(ledger.dispatch_evidence(key))
+        self.engine.assert_not_called()
+
     def test_ordinary_live_route_cannot_promote_a_baseline(self):
         self.establish()
         self.assertIsNone(self.core.observe(self.snapshot()))

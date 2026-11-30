@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from core.reception_reply_obligation import SUPPORTED_PLATFORMS
@@ -19,14 +21,39 @@ _lock = threading.Lock()
 _PHASES = frozenset({"READY", "PARTIAL", "SOURCE_MANAGED", "WAIT", "OFF", "READING",
                     "READ_TIMEOUT", "UNVERIFIED", "UNSUPPORTED"})
 _COVERAGES = frozenset({"LOADED_CACHE", "PANEL_FIRST_PAGE", "PARTIAL_SAMPLE"})
+_MAX_SNAPSHOT_AGE_SECONDS = 90.0
+_CLOCK_SKEW_SECONDS = 5.0
 
 
 def _count(value):
     return value if type(value) is int and 0 <= value <= 1000000000 else None
 
 
+def _snapshot_freshness(raw, at):
+    value = raw.get("updated_at_utc")
+    if type(value) is not str:
+        return "unverified", None, None
+    try:
+        updated = datetime.fromisoformat(value)
+        if updated.utcoffset() is None:
+            return "unverified", None, None
+        stamp = updated.timestamp()
+        if not math.isfinite(stamp) or not 0 < stamp < 253402300800:
+            return "unverified", None, None
+    except (ValueError, OverflowError, OSError):
+        return "unverified", None, None
+    age = at - stamp
+    if age < -_CLOCK_SKEW_SECONDS:
+        return "clock_unverified", stamp, None
+    return ("fresh" if age <= _MAX_SNAPSHOT_AGE_SECONDS else "stale"), stamp, round(max(0, age), 3)
+
+
 def sweep_once(fleet_path=DEFAULT_FLEET, out_path=DEFAULT_OUT, now=None):
-    """Append counts from the existing status snapshot only."""
+    """Record current counts only from a fresh snapshot, otherwise record an unknown.
+
+    Snapshot freshness attests the reporter's recent update, not transport or
+    model-worker health. This observer never changes a reception or send state.
+    """
     path = Path(fleet_path)
     if not path.exists():
         return 0
@@ -34,7 +61,11 @@ def sweep_once(fleet_path=DEFAULT_FLEET, out_path=DEFAULT_OUT, now=None):
     stores = raw.get("stores") if type(raw) is dict else None
     if type(stores) is not list or raw.get("host_state") != "running":
         return 0
-    at = round(time.time() if now is None else now, 3)
+    observed_at = time.time() if now is None else now
+    if type(observed_at) not in (int, float) or not math.isfinite(observed_at) or observed_at < 0:
+        raise ValueError("watchdog_clock_unverified")
+    snapshot_state, snapshot_at, snapshot_age = _snapshot_freshness(raw, observed_at)
+    at = round(observed_at, 3)
     rows = []
     for store in stores:
         if type(store) is not dict:
@@ -60,6 +91,9 @@ def sweep_once(fleet_path=DEFAULT_FLEET, out_path=DEFAULT_OUT, now=None):
                        and all(_count(obligations.get(key)) is not None for key in keys) else None)
         alerts = _count(pending.get("watchdog_sample_count"))
         stuck = _count(pending.get("stuck_sample_count"))
+        if snapshot_state != "fresh":
+            phase = "UNVERIFIED"
+            coverage = candidate_count = queued = active = obligations = alerts = stuck = None
         if not (candidate_count or queued or active or alerts or stuck or
                 (obligations and any(obligations.values())) or phase in {
                     "PARTIAL", "READ_TIMEOUT", "UNVERIFIED", "UNSUPPORTED", "UNREPORTED"}):
@@ -67,7 +101,9 @@ def sweep_once(fleet_path=DEFAULT_FLEET, out_path=DEFAULT_OUT, now=None):
         rows.append({"ts": at, "alias": alias, "platform": platform, "phase": phase,
                      "coverage": coverage, "candidates": candidate_count, "queued": queued,
                      "dispatch_active": active, "watchdog_sample_count": alerts,
-                     "stuck_sample_count": stuck, "obligations": obligations})
+                     "stuck_sample_count": stuck, "obligations": obligations,
+                     "snapshot_state": snapshot_state, "snapshot_at": snapshot_at,
+                     "snapshot_age_seconds": snapshot_age})
     if not rows:
         return 0
     out = Path(out_path)
