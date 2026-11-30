@@ -961,12 +961,13 @@ class _Ledger:
                 " LEFT JOIN reception_unsent_origin_v1 o ON o.message_key=m.message_key AND o.status=m.status"
                 " WHERE m.message_key=?", (key,),
             ).fetchone()
+            settled_unverified = bool(row is not None and row[0] == "CANCELLED" and connection.execute(
+                "SELECT 1 FROM reception_settlement_audit_v1 WHERE message_key=? AND status_before='SENT_UNVERIFIED'",
+                (key,),
+            ).fetchone())
             if row is not None and include_unsettled and (
                     row[0] in {"GENERATING", "PREPARED", "SENT_UNVERIFIED"}
-                    or row[0] == "CANCELLED" and connection.execute(
-                        "SELECT 1 FROM reception_settlement_audit_v1 WHERE message_key=? AND status_before='SENT_UNVERIFIED'",
-                        (key,),
-                    ).fetchone()):
+                    or settled_unverified):
                 return "unsettled"
         if row is None:
             return None
@@ -974,7 +975,11 @@ class _Ledger:
             return "platform_confirmed"
         if row[0] == "ANSWER_PRESENT":
             return "answer_present"
-        if row == ("CANCELLED", "OWNED_NOT_SENT"):
+        # OWNED_NOT_SENT=核实未发送；OWNED_PRE_SEND=发送前取消（从未发出）；
+        # CANCELLED 且结算审计 status_before=SENT_UNVERIFIED=发送后从未确认
+        # 被 TTL 结算。三者都意味着买家未收到本系统的回复，应让义务重开重试，
+        # 否则 delivery_unverified 义务永久卡在 needs_human（真机 6 条实锤）。
+        if row[0] == "CANCELLED" and (row[1] in ("OWNED_NOT_SENT", "OWNED_PRE_SEND") or settled_unverified):
             return "verified_not_sent"
         return None
 

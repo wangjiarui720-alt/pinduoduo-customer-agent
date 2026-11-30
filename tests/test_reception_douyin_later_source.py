@@ -45,7 +45,7 @@ class DouyinLaterSourceTests(unittest.TestCase):
         self.assertTrue(self.fixture.ledger.buyer_delivery_held("douyin", self.source.shop_id, "",
             self.source.conversation_id, source_message_id="121"))
         self.assertEqual(self.fixture.store.list_unresolved()[0].message_key, self.old_key)
-        self.assertIsNone(self.fixture.ledger.dispatch_evidence(self.old_key))
+        self.assertEqual(self.fixture.ledger.dispatch_evidence(self.old_key), "verified_not_sent")
 
     def reserve(self, source_id, *, bound_id=None):
         key = _message_key(replace(self.source, message_id=source_id))
@@ -61,7 +61,7 @@ class DouyinLaterSourceTests(unittest.TestCase):
         self.assertEqual(self.reserve("110", bound_id="121"), "BUYER_BLOCKED")
         self.assertEqual(self.reserve("121"), "RESERVED")
         self.assertEqual(self.fixture.ledger.status(self.old_key), "CANCELLED")
-        self.assertIsNone(self.fixture.ledger.dispatch_evidence(self.old_key))
+        self.assertEqual(self.fixture.ledger.dispatch_evidence(self.old_key), "verified_not_sent")
         self.assertEqual(len(self.fixture.store.list_unresolved()), 1)
 
     def test_unverified_source_values_cannot_authorize_a_reservation(self):
@@ -121,7 +121,7 @@ class DouyinLaterSourceTests(unittest.TestCase):
         self.assertEqual(dispatch.observe_pending(candidate).status, "QUEUED")
         self.assertEqual(dispatch.next_target(scope, 1).event.message.message_id, "121")
         self.assertTrue(self.held("100"))
-        self.assertIsNone(self.fixture.ledger.dispatch_evidence(self.old_key))
+        self.assertEqual(self.fixture.ledger.dispatch_evidence(self.old_key), "verified_not_sent")
 
 
 if __name__ == "__main__":
