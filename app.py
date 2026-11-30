@@ -135,7 +135,11 @@ def main(*, store_runtime_factory=None):
 
     # 创建主窗口
     logger = _get_logger("App")
-    logger.info("应用程序启动...")
+    try:
+        from core.version import APP_VERSION
+        logger.info("应用版本 {} 启动...", APP_VERSION)
+    except Exception:
+        logger.info("应用程序启动...")
 
     t0 = time.perf_counter()
     t_import = time.perf_counter()
