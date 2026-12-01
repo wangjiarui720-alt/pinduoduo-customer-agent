@@ -2235,7 +2235,7 @@ class NativeReceptionUI(QFrame):
                         "account_probe_timeout platform={} stage={} streak={}", session["platform"], stage, streak)
                 except Exception:
                     pass
-                if streak >= 2:
+                if streak >= 1:
                     if self.fleet is not None:
                         self.fleet.capture_page_resume(sid, identity_timeout=True)
                     self._probe_identity_unverified(sid)

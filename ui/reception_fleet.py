@@ -1135,7 +1135,7 @@ class ReceptionFleetCoordinator(QObject):
             # 冷却内不重复（避免重载风暴）。
             if identity_timeout is True:
                 last = self._identity_reloads.get(sid)
-                if last is None or self.clock() - last >= _STARTUP_RELOAD_COOLDOWN:
+                if last is None or self.clock() - last >= 300.0:
                     browser = getattr(self.host, "browsers", {}).get(sid)
                     if browser is not None:
                         self._identity_reloads[sid] = self.clock()
