@@ -442,6 +442,8 @@ class ReceptionFleetCoordinator(QObject):
         self._startup_reloads = {}
         # 运行时停顿自愈：每店「停顿首次发现时间 + 上次 reload 时间」。
         self._runtime_stalls = {}
+        # 身份探针超时（渲染进程停顿、runJavaScript 不回包）的页面重载冷却。
+        self._identity_reloads = {}
         self._explicit_pause = _read_explicit_pause(getattr(host, "registry", None))
         self._receipt_resume_permits = {}
         self._pending_receipt_resumes = {}
@@ -1128,6 +1130,19 @@ class ReceptionFleetCoordinator(QObject):
                                           identity_refreshed=False)
             self._cancel_intent(sid, "PAGE_RELOADING", phase="PREPARING")
             self.fleet.pause_runtime([sid])
+            # 身份探针超时=渲染进程停顿（runJavaScript 不回包、但不崩）。仅等待
+            # 其自行恢复会反复停顿并积压待回复，必须有界地重载页面重建 renderer；
+            # 冷却内不重复（避免重载风暴）。
+            if identity_timeout is True:
+                last = self._identity_reloads.get(sid)
+                if last is None or self.clock() - last >= _STARTUP_RELOAD_COOLDOWN:
+                    browser = getattr(self.host, "browsers", {}).get(sid)
+                    if browser is not None:
+                        self._identity_reloads[sid] = self.clock()
+                        try:
+                            browser.reload()
+                        except Exception:
+                            pass
             return sid in self._page_resumes
         except Exception:
             return False
