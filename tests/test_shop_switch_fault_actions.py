@@ -159,7 +159,7 @@ class FaultedShopActionsTests(unittest.TestCase):
                                 store_metadata=Mock(return_value={"phase": "OFF", "enabled": False, "ready": False}))
         with patch.object(self.ui, "fleet", fleet), patch.object(self.ui, "_set_auto_enabled"):
             self.ui.pause_native_auto()
-            fleet.pause.assert_called_once_with()
+            fleet.pause.assert_called_once_with(explicit=False)
         self.browser_a.login = Mock()
         self.browser_a.open_workbench = Mock()
         self.browser_a.run_page_script = Mock()

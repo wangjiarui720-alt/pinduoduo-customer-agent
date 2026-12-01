@@ -24,7 +24,7 @@ class ShopCardStrategyStatusTests(unittest.TestCase):
                 (False, False, False, '结果待核验')):
             with self.subTest(verified=verified, ai=ai, duty=duty, reception=reception):
                 card = _ShopCard(QIcon(), '模拟店铺', verified, '', duty,
-                                 ai_enabled=ai, reception_state=reception, auto_supported=True)
+                                 auto_reply_enabled=ai, reception_state=reception, auto_supported=True)
                 try:
                     tag = card.findChild(QLabel, 'receptionCardStrategyState')
                     self.assertEqual(tag.text(), '策略待核验')

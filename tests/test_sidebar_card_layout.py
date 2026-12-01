@@ -44,7 +44,7 @@ class SidebarCardLayoutTest(unittest.TestCase):
       identity=next(x for x in card.findChildren(mod._ShopElidedLabel) if x.full_text.startswith('账号不匹配'))
       self.assertTrue(identity.text().startswith('账号不匹配'), (identity.text(),identity.width()))
       self.assertIn(name,[x.full_text for x in card.findChildren(mod._ShopElidedLabel)])
-      self.assertFalse(card.toggle.isEnabled());self.assertEqual(card.toggle.accessibleName(),'AI 生成偏好已开启')
+      self.assertFalse(card.toggle.isEnabled());self.assertEqual(card.toggle.accessibleName(),'本店自动接待已关闭')
       self.assertLessEqual(card.height(),80)
       for child in (button,strategy,identity):
        pos=child.mapTo(card,QPoint());self.assertGreaterEqual(pos.y(),0);self.assertLessEqual(pos.y()+child.height(),80)

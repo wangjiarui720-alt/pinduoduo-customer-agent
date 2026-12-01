@@ -28,6 +28,7 @@ class ReceptionVisibleEntryTests(unittest.TestCase):
         self.ui.ensure_session_browser(self.fx.b['session_id'])
         self.ui.show()
         self.app.processEvents()
+        self.ui.reception_status_summary.show()
         self.ui.fleet = SimpleNamespace(set_enabled=Mock())
         self.ui._restore_auto_controls = Mock()
         self.ui._cancel_pilot_once = Mock()
@@ -226,6 +227,7 @@ class ReceptionVisibleEntryRuntimeStatusTests(unittest.TestCase):
         self.ui.resize(1100, 650)
         self.ui.show()
         self.app.processEvents()
+        self.ui.reception_status_summary.show()
 
     def test_actual_restore_keeps_uncertain_and_pilot_restrictions(self):
         ui = self.ui

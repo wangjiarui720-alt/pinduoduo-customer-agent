@@ -30,6 +30,8 @@ class ReceptionStatusCompactTests(unittest.TestCase):
         self.ui.show()
         self.ui.open_session(self.fx.b['session_id'])
         self.app.processEvents()
+        # 面板在运行时已整体隐藏；此处显式显示以便测试其内部布局/滚动逻辑
+        self.ui.reception_status_summary.show()
 
     def _settle(self):
         QTest.qWait(40)

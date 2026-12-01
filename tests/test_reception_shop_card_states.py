@@ -16,28 +16,39 @@ class ShopCardStateTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_ai_preference_and_reception_state_are_independent(self):
-        for ai_enabled, auto_enabled, state in (
-            (True, False, "接待已暂停"),
-            (False, True, "值班中"),
-            (True, True, "结果待核验"),
-            (False, False, "自动回复未开"),
+    def test_auto_reception_toggle_and_reception_state_are_independent(self):
+        for auto_enabled, state in (
+            (False, "接待已暂停"),
+            (True, "值班中"),
+            (True, "结果待核验"),
+            (False, "自动回复未开"),
         ):
-            with self.subTest(ai=ai_enabled, auto=auto_enabled, state=state):
+            with self.subTest(auto=auto_enabled, state=state):
                 card = _ShopCard(QIcon(), "测试店铺", True, "", state == "值班中",
-                                 ai_enabled=ai_enabled, auto_reply_enabled=auto_enabled,
+                                 auto_reply_enabled=auto_enabled,
                                  reception_state=state)
-                self.assertEqual(card.toggle.isChecked(), ai_enabled)
+                # 卡片开关现在显示本店自动接待状态；未提供回调时开关禁用（仅供展示）
+                self.assertEqual(card.toggle.isChecked(), auto_enabled)
                 self.assertFalse(card.toggle.isEnabled())
-                self.assertEqual(card.toggle.accessibleName(), "AI 生成偏好已开启" if ai_enabled else "AI 生成偏好已关闭")
-                self.assertIn("并不代表自动接待正在运行", card.toggle.toolTip())
+                self.assertEqual(card.toggle.accessibleName(), "本店自动接待已开启" if auto_enabled else "本店自动接待已关闭")
+                self.assertIn("本店自动接待开关", card.toggle.toolTip())
                 button = card.findChild(QPushButton, "receptionCardState")
                 self.assertEqual(button.text(), state)
                 requested = QSignalSpy(card.manage_requested)
                 QTest.mouseClick(button, Qt.MouseButton.LeftButton)
                 self.assertEqual(len(requested), 1)
-                self.assertEqual(card.toggle.isChecked(), ai_enabled)
+                self.assertEqual(card.toggle.isChecked(), auto_enabled)
                 card.close()
+
+    def test_auto_reply_toggle_callback_is_wired(self):
+        toggled = []
+        card = _ShopCard(QIcon(), "测试店铺", True, "", True,
+                         auto_reply_enabled=False,
+                         on_auto_reply_toggled=lambda checked: toggled.append(checked))
+        self.assertTrue(card.toggle.isEnabled())
+        card.toggle.click()
+        self.assertEqual(toggled, [True])
+        card.close()
 
     def test_login_required_tooltip_preserves_platform_text_literally(self):
         card = _ShopCard(QIcon(), '测试店铺', False, '<b>平台提示</b> &amp;', False,

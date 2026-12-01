@@ -2920,7 +2920,9 @@ class NativeReceptionUI(QFrame):
             return
         sid = self.current_session_id
         epoch = getattr(self, "_shop_card_menu_epoch", None)
-        self.reception_status_summary.setVisible(bool(sid))
+        # 「接待状态·待回复」面板已整体隐藏（见 __init__ 的 hide()）：
+        # 本店自动接待开关已并入店铺卡片顶行的 AI 开关，此处只同步状态
+        # 文本，不再控制面板可见性。
         if (pending_serial != self._pending_status_sync_serial or sid != self.current_session_id
                 or epoch != getattr(self, "_shop_card_menu_epoch", None)):
             return
@@ -3555,6 +3557,26 @@ class NativeReceptionUI(QFrame):
             self._set_auto_enabled(sid, False)
             self.auto_states[sid] = "本店自动回复未启动，请检查配置后重试"
         self._restore_auto_controls()
+        self.refresh_sessions()
+
+    def _toggle_shop_auto_reply(self, sid, enabled):
+        """店铺卡片上的「本店自动接待」开关：直接启停该店接待。"""
+        if self._disposed or not sid or sid in self._deleting_sessions:
+            return
+        if self.fleet is not None:
+            setter = getattr(self.fleet, "set_enabled", None)
+            if callable(setter):
+                setter(sid, bool(enabled))
+            elif enabled:
+                self.fleet.start([sid])
+            else:
+                self.fleet.pause([sid])
+        else:
+            try:
+                self.registry.set_reply_policy(sid, auto_reply_enabled=bool(enabled))
+                self._set_auto_enabled(sid, bool(enabled))
+            except Exception:
+                self._set_auto_enabled(sid, False)
         self.refresh_sessions()
 
     def _ai_generation_toggled(self, enabled):
@@ -6686,6 +6708,8 @@ class NativeReceptionUI(QFrame):
                         status_display_text=compact_status,
                         observing=observing,
                         ai_enabled=ai_value,
+                        auto_reply_enabled=session.get("auto_reply_enabled") is True,
+                        on_auto_reply_toggled=lambda checked, sid=session["session_id"]: self._toggle_shop_auto_reply(sid, checked),
                         reception_state=reception_state,
                         auto_supported=auto_supported,
                         avatar_pixmap=avatar_pixmap,
@@ -11655,7 +11679,7 @@ class _ShopCard(QWidget):
             event.accept()
             return
         super().mousePressEvent(event)
-    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None, status_display_text=None, backlog=0, pending_in_platform=False, fallback_mode=None):
+    def __init__(self, icon, name, verified, status_text, duty, parent=None, *, observing=False, ai_enabled=False, reception_state=None, avatar_url=None, auto_reply_enabled=False, login_required=False, avatar_pixmap=None, auto_supported=True, identity_status=None, status_display_text=None, backlog=0, pending_in_platform=False, fallback_mode=None, on_auto_reply_toggled=None):
         super().__init__(parent)
         root = QHBoxLayout(self)
         root.setContentsMargins(12, 5, 8, 5)
@@ -11678,15 +11702,17 @@ class _ShopCard(QWidget):
         row1.addWidget(name_lbl, 1)
         # AI toggle（标准开关样式：绿色/灰色背景 + 白色圆形滑块）
         self.toggle = ToggleSwitch()
-        self.toggle.setChecked(ai_enabled is True)
-        self.toggle.setProperty("aiPreferenceUnknown", type(ai_enabled) is not bool)
-        # This card has no enable/disable action: do not offer an inert switch.
-        # Reception is controlled in store management or by the pilot button.
-        self.toggle.setEnabled(False)
-        self.toggle.setAccessibleName("AI 生成偏好已开启" if ai_enabled is True else
-                                      "AI 生成偏好已关闭" if ai_enabled is False else "AI 生成偏好待核验")
-        self.toggle.setToolTip("显示 AI 生成偏好，并不代表自动接待正在运行；请在店铺管理中修改"
-                               if type(ai_enabled) is bool else "AI 生成偏好待核验；请在店铺管理中核对")
+        self.toggle.setChecked(auto_reply_enabled is True)
+        self.toggle.setProperty("aiPreferenceUnknown", type(auto_reply_enabled) is not bool)
+        # 本店自动接待开关：直接在此启停该店自动接待（原「接待状态·待回复」
+        # 面板里的「本店自动接待」已并入此开关，面板整体隐藏）。
+        self.toggle.setEnabled(on_auto_reply_toggled is not None)
+        self.toggle.setAccessibleName("本店自动接待已开启" if auto_reply_enabled is True else
+                                      "本店自动接待已关闭" if auto_reply_enabled is False else "本店自动接待待核验")
+        self.toggle.setToolTip("本店自动接待开关：开启后自动接收并回复本店买家咨询"
+                               if type(auto_reply_enabled) is bool else "本店自动接待待核验")
+        if on_auto_reply_toggled is not None:
+            self.toggle.toggled.connect(on_auto_reply_toggled)
         row1.addWidget(self.toggle, 0)
         col.addLayout(row1)
         # 第二行：状态

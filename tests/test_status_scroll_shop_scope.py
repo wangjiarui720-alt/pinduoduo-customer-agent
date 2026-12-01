@@ -5,6 +5,11 @@ from tests.test_workspace_selection_revalidation import WorkspaceSelectionRevali
 
 
 class StatusScrollShopScopeTests(WorkspaceSelectionRevalidationTests):
+    def setUp(self):
+        super().setUp()
+        self.ui.reception_status_summary.show()
+        self.app.processEvents()
+
     def test_identical_long_status_resets_real_scroll_position_for_new_shop(self):
         ui = self.ui
         first = self.fx.fx.a['session_id']

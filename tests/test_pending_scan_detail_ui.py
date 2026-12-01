@@ -116,6 +116,7 @@ class PendingStatusUiTests(unittest.TestCase):
         self.ui.show()
         self.ui.open_session(self.fx.b['session_id'])
         self.app.processEvents()
+        self.ui.reception_status_summary.show()
 
     def refresh(self, store, *, fleet=None, source=None):
         ui = self.ui

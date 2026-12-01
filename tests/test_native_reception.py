@@ -349,7 +349,8 @@ class NativeReceptionTests(unittest.TestCase):
         self.assertAlmostEqual(self.ui.shops_panel.width(), 280, delta=2)
         self.assertGreater(self.ui.shop_list.height(), 150)
         self.assertTrue(self.ui.reception_status_summary.isAncestorOf(self.ui.auto_reply_button))
-        self.assertTrue(self.ui.auto_reply_button.isVisible())
+        # 面板已整体隐藏，本店自动接待按钮不再可见（开关已并入店铺卡片）
+        self.assertFalse(self.ui.auto_reply_button.isVisible())
         for control in (self.ui.ai_generation_button,
                         self.ui.ai_button, self.ui.auto_review_button,
                         self.ui.auto_status_label,
@@ -359,7 +360,8 @@ class NativeReceptionTests(unittest.TestCase):
             self.assertTrue(self.ui._shop_tools_action.defaultWidget().isAncestorOf(control))
         self.assertTrue(self.ui.workspace_header.isAncestorOf(self.ui.page_zoom))
         self.assertTrue(self.ui.page_zoom.isVisible())
-        self.assertLess(self.ui.shop_list.y(), self.ui.reception_status_summary.y())
+        # 面板已整体隐藏，不再参与侧栏纵向布局
+        self.assertFalse(self.ui.reception_status_summary.isVisible())
         self.ui.auto_status_label.setText("完整的接待状态，用于核对当前处理结果。" * 10)
         self.app.processEvents()
         self.assertEqual(self.ui.auto_status_label.toolTip(), self.ui.auto_status_label.text())
