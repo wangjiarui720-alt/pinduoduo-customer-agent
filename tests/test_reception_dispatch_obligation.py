@@ -172,6 +172,22 @@ class DispatchObligationTests(unittest.TestCase):
         self.flow.reconcile_obligations(lambda key: None)
         self.assertEqual(self.ledger.get(key).status, "needs_human")
 
+    def test_verified_not_sent_needs_human_is_auto_reopened(self):
+        """核实未发送(verified_not_sent)但预算耗尽的 needs_human 也自动重开。"""
+        now = time.time()
+        signal = OfficialPendingSignal("pinduoduo", self.scope.shop_id, "conv-vns",
+            "official_unreply_panel", now - 4000, "msg-vns")
+        key = self.ledger.upsert_signal(signal)
+        # 直接构造「核实未发送 + 预算耗尽」的 needs_human（无在途发送 dispatch_key=''）
+        with self.ledger._connect() as conn:
+            conn.execute("UPDATE reply_obligations_v1 SET status='needs_human',"
+                " last_result='verified_not_sent', attempts=6, last_attempt_at=?, dispatch_key=''"
+                " WHERE obligation_key=?", (now - 4000, key))
+        self.assertEqual(self.ledger.get(key).status, "needs_human")
+        self.assertEqual(self.ledger.get(key).last_result, "verified_not_sent")
+        self.flow.reconcile_obligations(lambda key: None)
+        self.assertEqual(self.ledger.get(key).status, "open")
+
     def test_douyin_waits_for_prior_buyer_receipt_before_focus_and_then_requeues(self):
         held = Mock(return_value=True)
         self.flow.bind_buyer_delivery_hold_lookup(held)

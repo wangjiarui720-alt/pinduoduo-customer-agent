@@ -702,7 +702,7 @@ class ReplyObligationLedger:
         with self.lock, self._connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM reply_obligations_v1 WHERE status='needs_human'"
-                " AND dispatch_key='' AND last_result='failed'"
+                " AND dispatch_key='' AND last_result IN ('failed','verified_not_sent')"
                 " AND last_attempt_at IS NOT NULL AND last_attempt_at<=?"
                 " AND obligation_key>? ORDER BY obligation_key LIMIT ?",
                 (cutoff, after, max(1, min(int(limit), 64))),
@@ -720,7 +720,7 @@ class ReplyObligationLedger:
             cursor = connection.execute(
                 "UPDATE reply_obligations_v1 SET status='open', retry_after=NULL,"
                 " last_result=? WHERE obligation_key=? AND status='needs_human'"
-                " AND dispatch_key='' AND last_result='failed'",
+                " AND dispatch_key='' AND last_result IN ('failed','verified_not_sent')",
                 (_short_text(reason, 96), obligation_key),
             )
             return cursor.rowcount == 1
