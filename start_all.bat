@@ -3,14 +3,15 @@ setlocal enabledelayedexpansion
 set "ROOT=%~dp0"
 cd /d "%ROOT%"
 
-rem === Doubao Customer Agent - start script ===
+rem === Vutide Agent - start script ===
 rem 1) Enable Titan business registration for ALL current/future shops
 rem 2) Detect an already running app instance to avoid duplicates
-rem 3) Launch pythonw.exe app.py (no console window; logs -> logs\app.log)
+rem 3) Launch pythonw.exe app.py (no console; logs -> logs\app.log)
 
 set "PDD_TITAN_REGISTER_SHOPS=*"
-rem 向日葵/OrayIdd 虚拟显示适配器下 WebEngine 渲染进程会崩（render_dead exit=5），
-rem 强制软件渲染（--disable-gpu）；本地物理控制台需要 GPU 时改回 1。
+rem Force software rendering (--disable-gpu): WebEngine renderer crashes
+rem (render_dead exit=5) under Sunlogin/OrayIdd virtual display. Set to 1
+rem only on a physical local console that needs GPU.
 set "VUTIDE_WEBENGINE_GPU=0"
 rem JEV (TypeSafe System One) is enabled only when the key is supplied by the
 rem user/system environment. Never store the credential in this script.
