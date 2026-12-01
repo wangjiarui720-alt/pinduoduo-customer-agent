@@ -725,7 +725,10 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.assertEqual(ledger.get(signal.obligation_key).status, "open")
         self.assertEqual(ledger.recent_attempts(signal.obligation_key)[0]["detail"], "duplicate_message")
 
-        for offset in range(5):
+        # 连续 failed >= _NEEDS_HUMAN_AFTER_FAILURES(=6) 才自动转 needs_human，
+        # review_reason_counts 只统计 needs_human 义务——需 mark 满 6 次。
+        from core.reception_reply_obligation import _NEEDS_HUMAN_AFTER_FAILURES
+        for offset in range(_NEEDS_HUMAN_AFTER_FAILURES):
             self.assertTrue(ledger.mark_attempt(signal.obligation_key, result="failed", channel="store_dispatch",
                 detail="duplicate_message", now=time.time() + offset, message_key=message.message_id))
         self.assertEqual(ledger.review_reason_counts([signal.store_key]),
@@ -1041,7 +1044,9 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.assertNotIn(sid, self.controller._store_tickets)
         self.assertFalse(self.controller.has_unverified_dispatch(sid))
         self.assertFalse(self.controller.is_enabled(sid))
-        self.assertIsNone(ledger.dispatch_evidence(attempt.message_key))
+        # 2026-11-26（661ca34）：TTL 结算（status_before=SENT_UNVERIFIED）的
+        # CANCELLED 属于「发送后从未确认」，dispatch_evidence 返回 verified_not_sent。
+        self.assertEqual(ledger.dispatch_evidence(attempt.message_key), "verified_not_sent")
         self.assertEqual(self.scheduler.arm(self.scope, 1).status, "BASELINE_PENDING")
         self.assertEqual(len(self.fixture.transport.sends), 1)
 

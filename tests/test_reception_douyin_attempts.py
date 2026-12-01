@@ -355,7 +355,10 @@ class DouyinAttemptStoreTests(unittest.TestCase):
         attempt = fresh_store.list_unresolved()[0]
         self.assertTrue(fresh_store.is_buyer_isolated(attempt))
         self.assertFalse(ledger.store_guarded("douyin", source.shop_id))
-        self.assertIsNone(ledger.dispatch_evidence(attempt.message_key))
+        # 2026-11-26（661ca34）：TTL 结算（status_before=SENT_UNVERIFIED）的
+        # CANCELLED 消息属于「发送后从未确认」，dispatch_evidence 返回
+        # verified_not_sent 让义务重开重试，与 buyer 隔离判定互不影响。
+        self.assertEqual(ledger.dispatch_evidence(attempt.message_key), "verified_not_sent")
         self.assertTrue(ledger.buyer_delivery_held("douyin", source.shop_id, source.customer_uid, "other-thread"))
         self.assertFalse(ledger.buyer_delivery_held("douyin", "another-shop", source.customer_uid, "other-thread"))
 

@@ -75,7 +75,10 @@ class StoreUnverifiedGuardTests(unittest.TestCase):
             db.execute("UPDATE reception_messages SET updated_at=1 WHERE message_key=?", (key,))
         self.assertEqual(self.ledger.settle_stale_unverified(1), 1)
         fresh = _Ledger(self.path)
-        self.assertIsNone(fresh.dispatch_evidence(key))
+        # 2026-11-26（661ca34）：TTL 结算（status_before=SENT_UNVERIFIED）的
+        # CANCELLED 属于「发送后从未确认」，dispatch_evidence 返回
+        # verified_not_sent 让义务重开重试；include_unsettled 仍返回 unsettled。
+        self.assertEqual(fresh.dispatch_evidence(key), "verified_not_sent")
         self.assertEqual(fresh.dispatch_evidence(key, include_unsettled=True), "unsettled")
         self.assertFalse(fresh.claim_owned(key, "d" * 32, pending=True, cancelled_target=True))
         self.assertTrue(fresh.claim_owned("e" * 64, "f" * 32))

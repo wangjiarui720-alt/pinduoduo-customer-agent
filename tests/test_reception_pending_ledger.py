@@ -87,19 +87,24 @@ class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ledger.reserve_owned_store(key, owner, reservation, "douyin", "shop-a"), "RESERVED")
         return key, owner, reservation
 
-    def test_verified_not_sent_retries_only_with_the_current_buyer_tail(self):
+    def test_verified_not_sent_retries_for_official_pending_regardless_of_buyer_tail(self):
+        # 官方待回复候选（pending_reply_authorized=True）的 CANCELLED+OWNED_NOT_SENT
+        # 消息应复活重试，即使买家消息不是字面尾（is_unreplied=False——商家自动
+        # 回复/平台系统卡跟在买家消息之后）。平台「待回复」信号权威（dispatch
+        # focus 校验 already_replied+official 放行、production latest_inbound==anchor
+        # 兜底「买家仍是最新入站消息」），故只要求 pending 权威信号 + 账本
+        # OWNED_NOT_SENT 证明，不再要求 is_unreplied。真机「服务态度预警·长时间
+        # 未回复」系统卡尾候选因此复活，不再永久 duplicate_message 锁死。
         pending = self.snapshot(pending_reply_authorized=True)
         key, owner, reservation = self._reserve_previous_pending(pending)
         ledger = self.core._ledger
         self.assertTrue(ledger.complete_owned_store(key, owner, reservation, "douyin", "shop-a", "CANCELLED"))
         self.establish()
-        self.assertIsNone(self.core.observe(replace(pending, is_unreplied=False)))
-        self.assertEqual(self.core.status_for(pending), "CANCELLED")
-        job = self.core.observe(pending)
+        job = self.core.observe(replace(pending, is_unreplied=False))
         self.assertIsNotNone(job)
         self.assertEqual(job.message_key, key)
-        self.assertIsNone(self.core.observe(pending))
         self.assertEqual(self.core.status_for(pending), "GENERATING")
+        self.assertIsNone(self.core.observe(replace(pending, is_unreplied=False)))
 
     def test_expired_unknown_delivery_goes_to_review_without_generation(self):
         pending = self.snapshot(pending_reply_authorized=True)
@@ -113,7 +118,12 @@ class PendingLedgerTests(unittest.IsolatedAsyncioTestCase):
         outcome = self.core.last_outcomes[pending.session_id]
         self.assertEqual((outcome.status, outcome.reason), ("DRAFT_REVIEW", "delivery_unverified_no_retry"))
         self.assertEqual(self.core.status_for(pending), "CANCELLED")
-        self.assertIsNone(ledger.dispatch_evidence(key))
+        # 2026-11-26（661ca34）：TTL 结算（status_before=SENT_UNVERIFIED）的
+        # CANCELLED 消息属于「发送后从未确认」，dispatch_evidence 返回
+        # verified_not_sent 让义务重开重试（否则 delivery_unverified 永久卡
+        # needs_human）。「无新代」由上方 observe→DRAFT_REVIEW 保障，这里
+        # 只需确认义务层证据口径正确。
+        self.assertEqual(ledger.dispatch_evidence(key), "verified_not_sent")
         self.engine.assert_not_called()
 
     def test_ordinary_live_route_cannot_promote_a_baseline(self):

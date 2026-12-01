@@ -1766,9 +1766,16 @@ class ReceptionAutoReply:
             # a platform-unknown result is never treated as CANCELLED.
             cancelled_target = (not pending and snapshot.platform == "pinduoduo"
                                 and snapshot.route_mode == "target" and snapshot.target_proof is True)
-            # Official pending can include an automated outbound tail. A resend
-            # requires the current buyer tail as well as the exact NOT_SENT proof.
-            retry_verified_not_sent = (pending and snapshot.is_unreplied is True and snapshot.kind != "card")
+            # Official pending（平台「待回复」信号）是权威信号：平台的红点/
+            # 倒计时已证明买家仍在等待，即使买家消息之后跟着商家自动回复或
+            # 平台系统卡（is_unreplied=False——production _snapshot 已用
+            # latest_inbound==anchor 校验「买家仍是最新入站消息」，字面尾可
+            # 为商家/平台侧消息）。dispatch 的 focus 校验（already_replied+
+            # official）同样豁免 is_unreplied。此处只要求 pending 权威信号 +
+            # 账本 OWNED_NOT_SENT/OWNED_PRE_SEND 证明；非官方实时候选
+            # （pending=False）不受影响，仍保持原「买家消息是字面尾」拦截，
+            # 避免对已回复消息重复发送。
+            retry_verified_not_sent = (pending and snapshot.kind != "card")
             claimed = self._ledger.claim_owned(key, job_id, pending=pending, cancelled_target=cancelled_target,
                                                fresh_only=pilot is not None, revive_unreplied=revive_unreplied,
                                                retry_verified_not_sent=retry_verified_not_sent)
