@@ -417,7 +417,7 @@ class _Ledger:
                                    and isinstance(row[1], (int, float))
                                    and time.time() - row[1] <= _PENDING_CANCELLED_MAX_AGE_SECONDS)
                 verified_cancelled = (pending and retry_verified_not_sent is True
-                                      and origin == 'OWNED_NOT_SENT')
+                                      and origin in ('OWNED_NOT_SENT', 'OWNED_PRE_SEND'))
                 if cancelled_target or fresh_cancelled or verified_cancelled:
                     allowed.add('CANCELLED')
                 if row[0] not in allowed:

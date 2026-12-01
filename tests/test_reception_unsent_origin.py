@@ -119,6 +119,24 @@ class UnsentOriginTests(unittest.TestCase):
                     db.execute("INSERT INTO reception_unsent_origin_v1 VALUES (?,?,?)", (self.key, status, origin))
                 self.assertFalse(self.first.claim_owned(self.key, self.owner, pending=True, cancelled_target=True))
                 self.assertFalse(self.first.claim_pending(self.key))
+
+    def test_owned_pre_send_cancelled_revives_only_when_buyer_still_unreplied(self):
+        """OWNED_PRE_SEND（发送前取消、从未发出）在买家仍待回复时可复活重试，
+        否则保持关闭防重复打扰。"""
+        self.old_row("CANCELLED")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO reception_unsent_origin_v1 VALUES (?,?,?)",
+                       (self.key, "CANCELLED", "OWNED_PRE_SEND"))
+        self.assertTrue(self.first.claim_owned(self.key, "c" * 32, pending=True,
+                                               retry_verified_not_sent=True))
+        self.assertEqual(self.first.status(self.key), "GENERATING")
+        # 无 retry_verified_not_sent 时不复活
+        self.old_row("CANCELLED")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO reception_unsent_origin_v1 VALUES (?,?,?)",
+                       (self.key, "CANCELLED", "OWNED_PRE_SEND"))
+        self.assertFalse(self.first.claim_owned(self.key, "d" * 32, pending=True))
+
     def test_consumed_local_budget_blocks_origin_and_generic_updates(self):
         self.assertTrue(self.first.claim_owned(self.key, self.owner))
         self.assertTrue(self.first.cleanup_owned_before_send(self.key, self.owner, expected=("GENERATING",), pending_retry=True))
