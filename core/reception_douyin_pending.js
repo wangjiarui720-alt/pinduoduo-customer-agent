@@ -2,7 +2,7 @@
 (function(cfg,readAccount){
 "use strict";
 const out={schema_version:1,platform:'douyin',source:'official_pending_reply_snapshot',readonly:true,
- can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],card_replies:[],agent_tails:[],human_replies:[],next_cursor:0,scanned_count:0,total_count:0,
+ can_send:false,status:'UNVERIFIED',account_verified:false,document_matches:false,candidates:[],waiting_candidates:[],diagnostics:[],system_cards:[],watchdog:[],stuck:[],card_replies:[],agent_tails:[],human_replies:[],next_cursor:0,scanned_count:0,total_count:0,
  closed_conversations:[],
  skipped:{inactive:0,conversation_unverified:0,latest_unverified:0,not_buyer:0,system_tail_unverified:0,unsupported_type:0,message_unverified:0,history_unverified:0,history_limit:0,message_ambiguous:0}};
 const L={ops:300000,cacheEntries:1000000,messages:16384,pageMessages:8192,perGroup:4096,candidates:32,symbols:8};
@@ -11,7 +11,7 @@ const observeClosed=extended&&cfg.observeClosed===true;
 const expose=()=>{if(observeClosed)return out;
  const {closed_conversations,...earlier}=out;
  if(extended)return earlier;
- const {total_count,skipped,system_cards,watchdog,stuck,card_replies,agent_tails,human_replies,...legacy}=earlier;
+ const {total_count,skipped,system_cards,watchdog,stuck,card_replies,agent_tails,human_replies,waiting_candidates,...legacy}=earlier;
  legacy.diagnostics=out.diagnostics.filter(code=>['PENDING_ACCOUNT_UNVERIFIED','PENDING_CACHE_NOT_READY',
   'PENDING_LATEST_UNVERIFIED','PENDING_BATCH_LIMIT','PENDING_BUDGET_EXCEEDED','PENDING_STATE_CHANGED'].includes(code));return legacy;};
 const HAS=Map.prototype.has,GET=Map.prototype.get,ENTRIES=Map.prototype.entries,
@@ -134,6 +134,19 @@ const knownNotice=m=>{
 };
 const nativeMap=value=>{try{has(value,null);return value;}catch(e){if(e===HALT)throw e;}
  const b=own(value,'data_');try{has(b,null);return b;}catch(e){if(e===HALT)throw e;}};
+// 飞鸽 MobX6 computed 字段经 .get() 读取：unClosedConversations / top2WaitingConversations
+// 是「待回复/未关闭」会话列表的权威来源，与 conversationMap（当前 tab 已加载会话）互补。
+// 字段缺失 / 非 computed（旧页面或 MobX5 harness）时返回 undefined，不抛异常。
+const computedArray=(model,key)=>{const a=admin(model);if(!a||!has(a,key))return;
+ const entry=get(a,key);if(!entry||typeof entry.get!=='function')return;
+ try{const v=entry.get();return Array.isArray(v)?v:undefined;}catch(e){return;}};
+// 与 sessionSignal 同构，但直接读会话 model（computed 列表元素即 storedValue，非 MST 节点）。
+const modelSignal=model=>{
+ if(field(model,'closed')===true||field(model,'chattingWithOther')===true)return false;
+ const unread=field(model,'unreadCount');
+ if(typeof unread==='number'&&Number.isFinite(unread)&&unread>0)return true;
+ const cd=field(model,'countdownTime');
+ return typeof cd==='number'&&Number.isFinite(cd)&&cd>0&&cd<Date.now();};
 // Views read actual ObjectNodes, including lazy current children, never snapshots.
 const entity=entry=>{const n=node(entry),s=desc(n,'storedValue'),c=desc(n,'_childNodes');
  return {entry,n,s,c,model:s&&object(s.value)?s.value:undefined};};
@@ -259,7 +272,8 @@ const buyerAnchor=(last,conv)=>{
  return m;};
 const refs=()=>{const ctx=path(window,['__monaGlobalStore','data','initContextData']),root=path(ctx,['Store','instance']),info=field(root,'conversationsInfo');
  const groupModel=field(info,'messagesByConversationId');
- return {root,info,im:own(ctx,'im'),conversations:nativeMap(field(info,'conversationMap')),groups:nativeMap(groupModel),groupModel};};
+ return {root,info,im:own(ctx,'im'),conversations:nativeMap(field(info,'conversationMap')),groups:nativeMap(groupModel),groupModel,
+  unclosed:computedArray(info,'unClosedConversations'),waiting:computedArray(info,'top2WaitingConversations')};};
 const same=(a,b)=>['root','info','conversations','groups','groupModel'].every(k=>a[k]===b[k]);
 const initialized=r=>field(r.info,'isInitPulling')===false&&field(r.info,'isPullingConversations')===false;
 const historyReader=im=>{
@@ -467,6 +481,75 @@ try{
   if(!check())throw BAD;
   out.candidates.push({shop_id:cfg.shopId,buyer_id:buyer,conversation_id:conv,message_id:server});checks.push(check);
  }
+ // 2026-12-04 「待回复」列表枚举（无侵入读 store，照着 OneDesk 的全量队列）：
+ // conversationMap 只装当前 tab 已加载会话，飞鸽左侧「待回复」筛选下的会话经
+ // computed 字段 unClosedConversations / top2WaitingConversations 暴露（MobX6
+ // .get()）。这些会话若不在 conversationMap 里，也必须产出候选——否则积压
+ // 会话永不进队列（真机铁证：conversationMap size=1、待回复 5 全部漏扫）。
+ // 候选走独立 waiting_candidates 通道，不扰动 conversationMap 的分页/coverage。
+ if(extended&&(r.unclosed||r.waiting)){
+  const waitSeen=new Set();const waitLists=[['waiting',r.waiting],['unclosed',r.unclosed]];
+  for(let li=0;li<waitLists.length;li++){
+   const list=waitLists[li][1];if(!Array.isArray(list))continue;
+   const cap=Math.min(list.length,8);
+   for(let wi=0;wi<cap;wi++){
+    const model=list[wi];if(!object(model))continue;
+    const conv=field(model,'id'),buyer=field(model,'buyerId');
+    if(!id(conv)||!id(buyer)||waitSeen.has(conv))continue;
+    waitSeen.add(conv);
+    if(get(r.conversations,conv)!==undefined)continue; // 已在 conversationMap，主循环已处理
+    if(field(model,'closed')===true||field(model,'chattingWithOther')===true)continue;
+    const ge=get(r.groups,conv),group=stored(ge);
+    if(!group){
+     if(historyEnabled&&modelSignal(model)&&ge===undefined){
+      history.push({conv,stillMissing:()=>get(r.conversations,conv)===undefined&&
+       field(model,'id')===conv&&field(model,'closed')===false&&field(model,'chattingWithOther')===false&&
+       modelSignal(model)&&get(r.groups,conv)===ge&&stored(ge)===undefined});
+     }
+     warn('PENDING_HISTORY_UNVERIFIED');continue;
+    }
+    const messages=nativeMap(field(group,'map'));
+    const last=businessLatest(model,group,conv);
+    if(!last){warn('PENDING_LATEST_UNVERIFIED');continue;}
+    const anchor=modelSignal(model)?buyerAnchor(last,conv):null;
+    const message=anchor||last.model,server=field(message,'serverId'),client=field(message,'id'),
+     conversationId=field(message,'conversationId'),content=field(message,'content'),ext=field(message,'ext');
+    if(own(ext,'sender_role')==='2')continue;
+    if(own(ext,'sender_role')==='4'){systemCard(ext,content);warn('PENDING_SYSTEM_TAIL_UNVERIFIED');continue;}
+    if(own(ext,'sender_role')!=='1'){watch(conv,message);warn('PENDING_MESSAGE_ROLE_UNVERIFIED');continue;}
+    if(field(message,'type')!==1000){watch(conv,message);warn('PENDING_UNSUPPORTED_TYPE');continue;}
+    if(content==='【卡片消息】'&&!cardHasGoodsPayload(ext)){watch(conv,message);warn('PENDING_UNSUPPORTED_TYPE');continue;}
+    let reason='';
+    if(!id(server)||!id(client))reason='PENDING_MESSAGE_ID_UNVERIFIED';
+    else if(conversationId!==conv)reason='PENDING_MESSAGE_SCOPE_UNVERIFIED';
+    else if(field(message,'isFakeMessage')!==false)reason='PENDING_MESSAGE_STATE_UNVERIFIED';
+    else if(!buyerMatches(message,ext,buyer))reason='PENDING_MESSAGE_SENDER_UNVERIFIED';
+    else if(typeof content!=='string'||!content.trim()||content.length>8000)reason='PENDING_MESSAGE_BODY_UNVERIFIED';
+    else if(own(ext,'shop_id')!==cfg.shopId)reason='PENDING_MESSAGE_SCOPE_UNVERIFIED';
+    if(reason){warn(reason);continue;}
+    const security=desc(ext,'security_conversation_id'),biz=desc(ext,'security_biz_conversation_id'),
+     securityRaw=rawDesc(ext,'security_conversation_id'),bizRaw=rawDesc(ext,'security_biz_conversation_id');
+    if((securityRaw&&(!security||security.value!==conv))||(bizRaw&&(!biz||biz.value!==conv))||
+     (!security&&!biz&&conversationId!==conv)){watch(conv,message);warn('PENDING_MESSAGE_SCOPE_UNVERIFIED');continue;}
+    // 稳定性核验：computed 列表引用不变 + group/messages 不变 + 消息身份不变。
+    // 稳定性核验：group/messages/会话/消息身份不变。computed 列表（unclosed/
+    // waiting）是易变数组，不作引用相等校验（有消息到达即重算、引用会变），
+    // 只校验该会话仍 open + 尾消息仍为同一买家消息（内容级）。
+    const check=()=>{
+     return get(r.groups,conv)===ge&&stored(ge)===group&&nativeMap(field(group,'map'))===messages&&
+      field(model,'id')===conv&&field(model,'buyerId')===buyer&&field(model,'closed')===false&&
+      field(model,'chattingWithOther')===false&&last.stable()&&
+      field(message,'serverId')===server&&field(message,'id')===client&&field(message,'conversationId')===conv&&
+      field(message,'content')===content&&field(message,'type')===1000&&field(message,'isFakeMessage')===false&&
+      field(message,'ext')===ext&&own(ext,'sender_role')==='1'&&own(ext,'shop_id')===cfg.shopId&&
+      (security?own(ext,'security_conversation_id')===conv:rawDesc(ext,'security_conversation_id')===undefined)&&
+      (biz?own(ext,'security_biz_conversation_id')===conv:rawDesc(ext,'security_biz_conversation_id')===undefined);};
+    if(!check())throw BAD;
+    out.waiting_candidates.push({shop_id:cfg.shopId,buyer_id:buyer,conversation_id:conv,message_id:server});
+    checks.push(check);
+   }
+  }
+ }
  const scannedEnd=start+out.scanned_count;
  if((scannedEnd===count&&!next(iterator).done)||size(r.conversations)!==count||(r.groups?size(r.groups):0)!==nGroups||!same(r,refs())||!initialized(r)||!account()||
   !same(r,refs())||size(r.conversations)!==count||!initialized(r)||!route()||String(performance.timeOrigin)!==cfg.documentEpoch||checks.some(check=>!check()))throw BAD;
@@ -483,7 +566,7 @@ try{
   }catch(_){}
  }
  out.next_cursor=scannedEnd<count?scannedEnd:0;out.status='READ';return expose();
- }catch(e){out.candidates=[];out.closed_conversations=[];out.next_cursor=0;out.scanned_count=0;out.total_count=0;
+ }catch(e){out.candidates=[];out.waiting_candidates=[];out.closed_conversations=[];out.next_cursor=0;out.scanned_count=0;out.total_count=0;
  for(const key of Object.keys(out.skipped))out.skipped[key]=0;
  out.status='UNVERIFIED';warn(e===HALT?'PENDING_BUDGET_EXCEEDED':'PENDING_STATE_CHANGED');return expose();}
 })

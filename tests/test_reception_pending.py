@@ -24,7 +24,8 @@ def result(*ids):
         "next_cursor": 0, "scanned_count": len(ids), "total_count": len(ids),
         "skipped": dict.fromkeys(PENDING_SKIP_COUNTS, 0),
         "candidates": [{"shop_id": "shop-one", "buyer_id": "buyer-" + mid,
-            "conversation_id": "conv-" + mid, "message_id": mid} for mid in ids]}
+            "conversation_id": "conv-" + mid, "message_id": mid} for mid in ids],
+        "waiting_candidates": []}
 
 
 class FakeRuntime:
@@ -230,6 +231,40 @@ class PendingScannerTests(unittest.TestCase):
         self.runtime.now += 20.0
         self.read()(with_card())
         self.assertEqual(len([c for c in self.runtime.accepted if c.kind == "card"]), 3)
+
+    def scan_tail(self, field, message):
+        data = result()
+        data.update(scanned_count=1, total_count=1)
+        data[field] = [{"buyer_id": "buyer-one", "conversation_id": "conv-one", "message_id": message}]
+        self.read()(data)
+        self.runtime.now += 20.0
+
+    def test_new_buyer_message_under_a_card_gets_its_own_deadline(self):
+        self.scanner._card_job_ttl = 60.0
+        self.scan_tail("card_replies", "old-question")
+        self.runtime.now += 60.0
+        self.scan_tail("card_replies", "old-question")
+        self.assertEqual(self.scanner.metadata(scope().session_id)["card_jobs_closed"], 1)
+        self.scan_tail("card_replies", "new-question")
+        self.assertEqual([c.message.message_id for c in self.runtime.accepted], ["old-question", "new-question"])
+
+    def test_agent_tail_wait_restarts_for_a_new_buyer_message_in_the_same_chat(self):
+        self.scanner._agent_tail_threshold = 3
+        for source in ("old-question", "old-question", "new-question", "new-question"):
+            self.scan_tail("agent_tails", source)
+        self.assertEqual(self.runtime.accepted, [])
+        self.scan_tail("agent_tails", "new-question")
+        self.assertEqual([c.message.message_id for c in self.runtime.accepted], ["new-question"])
+
+    def test_card_deadline_does_not_cross_a_rebound_shop_in_the_same_session(self):
+        self.scanner._card_job_ttl = 60.0
+        self.scan_tail("card_replies", "platform-message")
+        self.runtime.now += 60.0
+        self.scan_tail("card_replies", "platform-message")
+        self.runtime.context = (
+            replace(scope(), shop_id="second-shop", operator_id="second-operator"), 2, object(), self.runtime.page)
+        self.scan_tail("card_replies", "platform-message")
+        self.assertEqual([c.scope.shop_id for c in self.runtime.accepted], ["shop-one", "second-shop"])
 
     def test_system_card_descriptors_pass_through_and_malformed_rejects(self):
         sid = scope().session_id
@@ -805,7 +840,7 @@ class PendingScannerTests(unittest.TestCase):
         scan_with_tail()
         scan_with_tail()
         self.assertEqual(self.runtime.accepted, [])
-        self.assertEqual(self.scanner._agent_tail_counts[(scope().session_id, "conv-tail")], 2)
+        self.assertEqual(self.scanner._agent_tail_counts[scope().session_id][StoreMessageRef(**tail)], 2)
         # 第 3 轮：达阈值，提交为收尾语。
         scan_with_tail()
         self.assertEqual(len(self.runtime.accepted), 1)
@@ -831,7 +866,7 @@ class PendingScannerTests(unittest.TestCase):
         # 会话退出 agent_tails（agent_tails=[]），计数清空。
         self.read()(result())
         self.runtime.now += 15
-        self.assertNotIn("conv-tail", self.scanner._agent_tail_counts)
+        self.assertNotIn(StoreMessageRef(**tail), self.scanner._agent_tail_counts[scope().session_id])
         # 重新成为客服尾：从 1 重新计数，仍不达阈值。
         scan_with_tail()  # 计数=1
         scan_with_tail()  # 计数=2

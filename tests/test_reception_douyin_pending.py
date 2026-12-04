@@ -292,6 +292,26 @@ if(mode==='freightRole1')Object.assign(freightExt,{sender_role:'1',shop_id:'shop
   messages.set('notice',wrap(notice));rows.push(notice);}
  computed.value_=rows.at(-1);values.get(group).set('sortedMessages',{value_:rows,dependenciesState_:0,isComputing_:false});
 }
+if(mode==='waiting'){
+ // 2026-12-04 待回复列表外的会话（照着 OneDesk 全量队列）：unClosedConversations
+ // 是 computed（.get()），返回一个不在 conversationMap 里的开放会话；其消息组
+ // 已在 messagesByConversationId。扫描器必须经 waiting_candidates 通道产出候选。
+ const wConv=model({id:'conv-wait',buyerId:'buyer-wait',closed:false,chattingWithOther:false,isPullingHistoryMessage:false});
+ const wMsg=model({id:'client-wait',serverId:'message-wait',conversationId:'conv-wait',sender:'buyer-wait',
+  content:'WAITING_TEXT',type:1000,isFakeMessage:false,ext:{sender_role:'1',shop_id:'shop-one',security_conversation_id:'conv-wait',security_biz_conversation_id:'conv-wait'}});
+ values.get(wConv).set('lastMessage',{value_:wMsg,dependenciesState_:0,isComputing_:false});
+ groups.set('conv-wait',wrap(model({map:new Map([['cache-wait',wrap(wMsg)]])})));
+ const wList=[wConv];values.get(info).set('unClosedConversations',{get:()=>wList});
+}
+if(mode==='waitingClosed'){
+ // 同上，但待回复列表外的会话已关闭（平台禁止发送）→ 不得产出候选。
+ const wConv=model({id:'conv-wait',buyerId:'buyer-wait',closed:true,chattingWithOther:false,isPullingHistoryMessage:false});
+ const wMsg=model({id:'client-wait',serverId:'message-wait',conversationId:'conv-wait',sender:'buyer-wait',
+  content:'WAITING_TEXT',type:1000,isFakeMessage:false,ext:{sender_role:'1',shop_id:'shop-one',security_conversation_id:'conv-wait',security_biz_conversation_id:'conv-wait'}});
+ values.get(wConv).set('lastMessage',{value_:wMsg,dependenciesState_:0,isComputing_:false});
+ groups.set('conv-wait',wrap(model({map:new Map([['cache-wait',wrap(wMsg)]])})));
+ const wList=[wConv];values.get(info).set('unClosedConversations',{get:()=>wList});
+}
 const account=()=>{accountCalls++;if(mode==='rootChange'&&accountCalls===2)window.__monaGlobalStore.data.initContextData.Store.instance=model({conversationsInfo:info});
  if(mode==='lazyHistoryChangedOwner'&&accountCalls===2)window.__monaGlobalStore.data.initContextData.im={};
  if(mode==='bodyChange'&&accountCalls===2)store(message,'content','CHANGED_PRIVATE_TEXT');
@@ -339,6 +359,16 @@ class PendingReaderTests(unittest.TestCase):
                 self.assertEqual(initial["candidates"], [])
                 self.assertIn("PENDING_HISTORY_REQUESTED", initial["diagnostics"])
                 self.assertEqual([row["message_id"] for row in loaded["candidates"]], ["message-one"])
+
+    def test_waiting_list_conversation_outside_conversation_map_emits_candidate(self):
+        raw = self.read("waiting")
+        self.assertEqual(raw["waiting_candidates"],
+                         [{"shop_id": "shop-one", "buyer_id": "buyer-wait",
+                           "conversation_id": "conv-wait", "message_id": "message-wait"}])
+
+    def test_waiting_list_closed_conversation_is_skipped(self):
+        raw = self.read("waitingClosed")
+        self.assertEqual(raw["waiting_candidates"], [])
 
     def test_message_verification_reports_only_constant_codes_to_the_new_reader(self):
         for mode, reason in (

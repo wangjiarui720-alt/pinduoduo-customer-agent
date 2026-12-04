@@ -22,7 +22,8 @@ from ui.store_trace import store_trace
 SOURCE = Path(__file__).resolve().parents[1] / "core/reception_douyin_pending.js"
 _TARGET_SOURCE = SOURCE.with_name("reception_douyin_target.js")
 _RESULT = frozenset({"schema_version", "platform", "source", "readonly", "can_send", "status",
-                     "account_verified", "document_matches", "candidates", "diagnostics", "system_cards",
+                     "account_verified", "document_matches", "candidates", "waiting_candidates",
+                     "diagnostics", "system_cards",
                      "watchdog", "stuck", "card_replies", "agent_tails", "human_replies",
                      "next_cursor", "scanned_count", "total_count", "skipped"})
 _RESULT_WITH_CLOSURES = _RESULT | {"closed_conversations"}
@@ -307,14 +308,10 @@ class PendingReplyScanner:
         self._scan_progress = {}
         self._read_versions = {}
         self._disposed, self._next_tick = False, 0.0
-        # 主动收尾：客服尾连续扫描轮次计数（会话级）。达到阈值才补发收尾语，
-        # 避免客服刚回复就立即补发。默认 120 轮 × 15s ≈ 30 分钟。
+        # Each shop tracks consecutive observations of the same buyer message.
+        # A new question in an existing chat starts a new wait.
         self._agent_tail_counts = {}
-        # 2026-11-14 队列结案：系统卡尾收尾候选（kind='card'）在派发不活跃
-        # 的店铺上会永久挂队（调度器只在派发轮询时过期条目，不轮询就永远
-        # 占位，且每次扫描重新入队——观测实况 queued=1 挂 2.8 小时）。同一
-        # 会话的卡尾超过 TTL 仍未被消费，即定性为无需收尾，停止重复提交；
-        # 可见性由 watchdog 行保持，派发恢复后新扫描自然重新入队。
+        # Repeated scans of an old card keep its deadline on that source.
         self._card_job_seen = {}
         # First observation of each reminder for the same bound store. A
         # different page in the loaded cache does not resolve that reminder.
@@ -338,6 +335,11 @@ class PendingReplyScanner:
     @staticmethod
     def _scan_owner(scope):
         return scope.platform, scope.shop_id, scope.operator_id
+
+    def _forget_store_observations(self, sid):
+        self._agent_tail_counts.pop(sid, None)
+        self._card_job_seen.pop(sid, None)
+        self._watchdog_seen.pop(sid, None)
 
     @staticmethod
     def _diag_ms(value):
@@ -403,7 +405,7 @@ class PendingReplyScanner:
             if sid not in self.runtime._runs:
                 self._scan_progress.pop(sid, None)
                 self._cursor_contexts.pop(sid, None)
-                self._watchdog_seen.pop(sid, None)
+                self._forget_store_observations(sid)
         for sid, run in tuple(self.runtime._runs.items()):
             if not run.enabled:
                 self._read_versions[sid] = self._read_versions.get(sid, 0) + 1
@@ -449,7 +451,7 @@ class PendingReplyScanner:
                 progress = self._scan_progress.get(sid)
                 if progress is None or progress[0] != owner:
                     progress = self._scan_progress[sid] = (owner, 0, 0)
-                    self._watchdog_seen.pop(sid, None)
+                    self._forget_store_observations(sid)
                 self._cursors[sid] = progress[1]
                 self._cursor_contexts[sid] = context
                 self._next.pop(sid, None)
@@ -567,9 +569,7 @@ class PendingReplyScanner:
             return
         self._pending.pop(sid, None)
         context = pending["context"]
-        if not self._still_current(sid, pending):
-            if self._response_owns_cursor(sid, pending):
-                self._state(sid, "UNVERIFIED", candidate_count=0, diagnostics=["PENDING_RESULT_UNVERIFIED"])
+        if not self._still_current(sid, pending, invalid_phase="UNVERIFIED"):
             return
         scope, generation, run_token, page = context
         if (type(raw) is not dict or set(raw) - {"verified_sender_history"} not in (_RESULT, _RESULT_WITH_CLOSURES)
@@ -580,6 +580,7 @@ class PendingReplyScanner:
                 or raw["account_verified"] is not True or raw["document_matches"] is not True
                 or not _page_span_ok(raw, pending["cursor"])
                 or type(raw["candidates"]) is not list or len(raw["candidates"]) > raw["scanned_count"]
+                or type(raw["waiting_candidates"]) is not list or len(raw["waiting_candidates"]) > 8
                 or type(raw["skipped"]) is not dict or set(raw["skipped"]) != PENDING_SKIP_COUNTS
                 or any(type(value) is not int or not 0 <= value <= 32 for value in raw["skipped"].values())
                 or sum(raw["skipped"].values()) + len(raw["candidates"]) > raw["scanned_count"]
@@ -612,7 +613,9 @@ class PendingReplyScanner:
             return
         closed = raw.get("closed_conversations")
         reconcile = getattr(self.runtime.scheduler, "reconcile_closed_douyin", None)
-        if closed and callable(reconcile) and self._still_current(sid, pending):
+        if closed and callable(reconcile):
+            if not self._still_current(sid, pending):
+                return
             count = reconcile(scope, generation, closed, observed_before=pending["observed_before"])
             if type(count) is int and count > 0:
                 logger.info("pending_platform_conversation_closed count={}", count)
@@ -631,7 +634,9 @@ class PendingReplyScanner:
             except Exception:
                 pass
         refs, seen = [], set()
-        for row in raw["candidates"]:
+        # 2026-12-04 待回复列表候选（waiting_candidates）与 conversationMap 候选合并，
+        # 按 message_id 去重——waiting 候选指向「待回复」筛选里 conversationMap 之外的会话。
+        for row in list(raw["candidates"]) + list(raw.get("waiting_candidates", [])):
             if (type(row) is not dict or set(row) != _REF or row["shop_id"] != scope.shop_id
                     or any(not _identifier(value) for value in row.values())
                     or row["message_id"] in seen):
@@ -652,35 +657,26 @@ class PendingReplyScanner:
         # signoff_text，JS 层文本判断不再产出该会话，计数随之在下一次扫描被
         # 清空，形成闭环（每个会话只补发一次）。submit_pending 的 DUPLICATE
         # 去重兜底并发下的重复提交。
-        tail_seen = {(sid, row["conversation_id"]): row for row in raw["agent_tails"]}
-        for key in tail_seen:
-            self._agent_tail_counts[key] = self._agent_tail_counts.get(key, 0) + 1
-        for key in list(self._agent_tail_counts):
-            if key[0] == sid and key not in tail_seen:
-                self._agent_tail_counts.pop(key)
-        for key, row in tail_seen.items():
-            if self._agent_tail_counts[key] >= self._agent_tail_threshold:
-                jobs.append((StoreMessageRef(row["buyer_id"], row["conversation_id"], row["message_id"]), "card"))
+        tails = {row["conversation_id"]: StoreMessageRef(**row) for row in raw["agent_tails"]}
+        previous_counts = self._agent_tail_counts.get(sid, {})
+        counts = {ref: previous_counts.get(ref, 0) + 1 for ref in tails.values()}
+        self._agent_tail_counts[sid] = counts
+        jobs.extend((ref, "card") for ref, count in counts.items() if count >= self._agent_tail_threshold)
         state = self.metadata(sid)
         queued, blocked, closed, submitted = 0, 0, 0, 0
         blocked_reasons = {}
         # 2026-11-14 队列结案：卡尾会话超过 TTL 仍未消费（派发不活跃）则
         # 跳过提交并计入 card_jobs_closed；会话消失时清理追踪表。
         now = self.clock()
-        card_convs = {(sid, ref.conversation_id) for ref, kind in jobs if kind == "card"}
-        for key in list(self._card_job_seen):
-            if key[0] == sid and key not in card_convs:
-                self._card_job_seen.pop(key)
-        for key in card_convs:
-            self._card_job_seen.setdefault(key, now)
+        previous_first_seen = self._card_job_seen.get(sid, {})
+        first_seen = {ref: previous_first_seen.get(ref, now) for ref, kind in jobs if kind == "card"}
+        self._card_job_seen[sid] = first_seen
         for ref, kind in jobs:
-            if kind == "card" and now - self._card_job_seen[(sid, ref.conversation_id)] > self._card_job_ttl:
+            if kind == "card" and now - first_seen[ref] > self._card_job_ttl:
                 closed += 1
                 continue
             # An earlier admission can synchronously pause/change this run.
             if not self._still_current(sid, pending):
-                if self._response_owns_cursor(sid, pending):
-                    self._state(sid, "OFF", candidate_count=0)
                 return
             # The page may have captured the snapshot at any point after the
             # read was requested.  Treat its oldest possible time as evidence;
@@ -714,12 +710,8 @@ class PendingReplyScanner:
                     reason = "OTHER"
                 blocked_reasons[reason] = blocked_reasons.get(reason, 0) + 1
             if not self._still_current(sid, pending):
-                if self._response_owns_cursor(sid, pending):
-                    self._state(sid, "OFF", candidate_count=0)
                 return
         if not self._still_current(sid, pending):
-            if self._response_owns_cursor(sid, pending):
-                self._state(sid, "OFF", candidate_count=0)
             return
         capacity_deferred = "PENDING_QUEUE_BUSY" in blocked_reasons
         if not capacity_deferred:
@@ -766,24 +758,31 @@ class PendingReplyScanner:
         return (not self._disposed and self._pending.get(sid) is None
                 and self._read_versions.get(sid) == pending["version"])
 
-    def _still_current(self, sid, pending):
+    def _still_current(self, sid, pending, *, invalid_phase="OFF"):
         if self._disposed:
             return False
-        # Read time before the current context: even an injected clock may
-        # re-enter the lifecycle and change the active session.
-        elapsed = self.clock() - pending["started"]
+        started = pending["started"]
+        before = self.clock()
         try:
             current = self.runtime.pending_context(sid)
         except Exception:
-            # A callback whose account/scope cannot be read is not evidence
-            # that its snapshot is current; let the caller mark it unknown.
+            current = None
+        # Resolving the current page can re-enter Qt and consume the remaining
+        # read budget. A successor always owns its own status and cursor.
+        after = self.clock()
+        if not self._response_owns_cursor(sid, pending):
             return False
-        # A callback can start and even finish another read synchronously.
-        # In either case, this older snapshot no longer owns the cursor.
-        return (not self._disposed and current == pending["context"]
-                and self._cursor_contexts.get(sid) == pending["context"]
-                and self._response_owns_cursor(sid, pending)
-                and 0 <= elapsed < self.read_timeout)
+        if current == pending["context"] and self._cursor_contexts.get(sid) == current:
+            if started <= before <= after < started + self.read_timeout:
+                return True
+            if after >= started + self.read_timeout:
+                self._state(sid, "READ_TIMEOUT", candidate_count=0)
+                return False
+        if invalid_phase == "UNVERIFIED":
+            self._state(sid, invalid_phase, candidate_count=0, diagnostics=["PENDING_RESULT_UNVERIFIED"])
+        else:
+            self._state(sid, invalid_phase, candidate_count=0)
+        return False
 
     def dispose(self):
         self._disposed = True
@@ -792,4 +791,6 @@ class PendingReplyScanner:
         self._cursor_contexts.clear()
         self._scan_progress.clear()
         self._watchdog_seen.clear()
+        self._agent_tail_counts.clear()
+        self._card_job_seen.clear()
         self._next.clear()

@@ -304,6 +304,30 @@ class FleetStartupRetryTests(unittest.TestCase):
         h.adapter.states["a"].update(enabled=False, ready=False, phase="PAUSED", reason="SOURCE_NOT_READY")
         h.source["a"]["startup_retry"]["cache_rejected_before_baseline"] = True
 
+    def test_recovering_poll_timeout_reloads_only_clean_background_douyin(self):
+        from ui.reception_fleet import ReceptionFleetCoordinator
+
+        for variant in ("safe", "selected", "cleanup_pending", "unverified", "other_platform", "other_failure"):
+            with self.subTest(variant=variant):
+                sid, token, intent = "a", object(), {"recovering": True}
+                source = {
+                    "cleanup_done": True, "cleanup_confirmed": variant != "cleanup_pending",
+                    "receive_result_unverified": variant == "unverified",
+                    "last_source_failure": {
+                        "action": "poll",
+                        "check": "native_source_callback_timeout" if variant != "other_failure" else "other",
+                    },
+                }
+                host = NS(current_session_id=sid if variant == "selected" else None,
+                          registry={sid: {"platform": "pinduoduo" if variant == "other_platform" else "douyin"}})
+                controller = NS(host=host, _pending={sid: token}, _pending_current=Mock(return_value=True),
+                                _stop_pending=Mock(), _source_metadata=Mock(return_value=source),
+                                _recheck_intent=Mock(return_value=True), _maybe_reload_stuck_startup=Mock(),
+                                _retry_later=Mock())
+                ReceptionFleetCoordinator._expire_pending_admission(controller, sid, token, intent)
+                self.assertEqual(controller._maybe_reload_stuck_startup.call_count, int(variant == "safe"))
+                controller._retry_later.assert_called_once_with(sid, intent)
+
     def test_current_unacknowledged_start_retries_with_cleanup_and_new_baseline(self):
         h = self.harness()
         waiting = h.c.tick()["stores"]["a"]
@@ -464,11 +488,62 @@ class RuntimeStallReloadTests(unittest.TestCase):
 
     def test_native_callback_timeout_stall_reloads(self):
         h, browser = self._running()
+        h.source["a"]["poll_callback_timed_out"] = True
         h.source["a"]["last_source_failure"] = {"action": "poll",
             "check": "native_source_callback_timeout", "diagnostics": []}
         h.c._tick_runtime_stalls()  # now=0，first=0，未达 120s
         browser.reload.assert_not_called()
         h.now = 200.0
+        h.c._tick_runtime_stalls()
+        browser.reload.assert_called_once_with()
+
+    def test_focus_read_stall_reloads_even_with_dispatch_pending(self):
+        h, browser = self._running()
+        # 聚焦 READ 阶段停顿无发送副作用，即便 dispatch_pending=True 也应重载。
+        h.c.fleet.metadata = lambda session_ids=None: {
+            "phase": "RUNNING", "total": 1, "ready": 1, "requested": 1,
+            "stores": {"a": {"platform": "douyin", "enabled": True, "requested": True,
+                              "ready": True, "phase": "RUNNING", "dispatch_pending": True,
+                              "stop_unverified": False, "can_send": False}}}
+        h.host.store_focus = NS(metadata=lambda sid: {"phase": "READ",
+            "last_read_result": "PENDING", "last_failure": {"reason": "DEADLINE_EXPIRED"}})
+        h.c._tick_runtime_stalls()  # now=0，first=0，未达 120s
+        browser.reload.assert_not_called()
+        h.now = 200.0
+        h.c._tick_runtime_stalls()
+        browser.reload.assert_called_once_with()
+
+    def test_focus_recovered_does_not_reload(self):
+        h, browser = self._running()
+        h.host.store_focus = NS(metadata=lambda sid: {"phase": "IDLE",
+            "last_read_result": "NORMALIZED", "last_failure": None})
+        for h.now in (0.0, 200.0, 720.0):
+            h.c._tick_runtime_stalls()
+        browser.reload.assert_not_called()
+
+    def test_recovered_listener_keeps_last_failure_without_reloading(self):
+        for action in ("preflight", "start", "poll"):
+            with self.subTest(action=action):
+                h, browser = self._running()
+                h.source["a"].update(phase="ACTIVE", last_source_failure={
+                    "action": action, "check": "native_source_callback_timeout", "diagnostics": []})
+                for h.now in (0.0, 120.0, 720.0):
+                    h.c._tick_runtime_stalls()
+                browser.reload.assert_not_called()
+
+    def test_verified_poll_ends_stall_before_next_timeout(self):
+        h, browser = self._running()
+        h.source["a"].update(poll_callback_timed_out=True, last_source_failure={
+            "action": "poll", "check": "native_source_callback_timeout", "diagnostics": []})
+        h.c._tick_runtime_stalls()
+        h.now = 119.0
+        del h.source["a"]["poll_callback_timed_out"]
+        h.c._tick_runtime_stalls()
+        h.now = 120.0
+        h.source["a"]["poll_callback_timed_out"] = True
+        h.c._tick_runtime_stalls()
+        browser.reload.assert_not_called()
+        h.now = 240.0
         h.c._tick_runtime_stalls()
         browser.reload.assert_called_once_with()
 
