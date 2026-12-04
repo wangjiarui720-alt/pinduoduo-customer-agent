@@ -252,6 +252,30 @@ def main(*, store_runtime_factory=None):
     except Exception as e:
         logger.warning(f"超时未回复巡查启动失败: {e}")
 
+    # 优雅退出监听：restart.bat 写入 runtime/graceful_shutdown.request 后，
+    # 主循环检测到即 app.quit()，走 aboutToQuit 优雅关闭。避免 taskkill //F
+    # 强杀损坏显卡导致 render_dead（历史教训：应用不响应 WM_CLOSE，唯一干净
+    # 重启原本只能重启电脑）。
+    import os as _os
+    from pathlib import Path as _Path
+    _shutdown_marker = _Path(__file__).resolve().parent / "runtime" / "graceful_shutdown.request"
+
+    def _poll_graceful_shutdown():
+        try:
+            if _shutdown_marker.exists():
+                _shutdown_marker.unlink()
+                logger.info("shutdown_graceful_requested_by_marker")
+                app.quit()
+        except Exception:
+            pass
+
+    from PyQt6.QtCore import QTimer as _QTimer
+    _shutdown_timer = _QTimer(app)
+    _shutdown_timer.timeout.connect(_poll_graceful_shutdown)
+    _shutdown_timer.start(2000)
+    _shutdown_timer.setObjectName("graceful_shutdown_watcher")
+    window._shutdown_timer = _shutdown_timer  # 持有引用，防被垃圾回收
+
     exit_code = app.exec()
     from threading import current_thread, enumerate as active_threads
     owner = current_thread()
