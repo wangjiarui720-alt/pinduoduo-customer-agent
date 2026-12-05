@@ -752,9 +752,20 @@ class ReceptionReplyEngine:
                                   f"默认快递：{_policy['carrier']}")
             except Exception:
                 shipping_facts = ""
+        # 商品属性（config.product_attributes）只在买家问到尺码/材质/配件时注入：
+        # 衣长/胸围/起球/弹力/加绒/缩水等此前无事实来源，只能诚实回「详情页未
+        # 标注」。商家填一次本店统一属性，这里按问法命中字段注入（fail-closed）。
+        product_facts = ""
+        try:
+            from config import get_config as _get_config
+            from core.product_attributes import product_attribute_facts
+            product_facts = product_attribute_facts(
+                query_text or "", _get_config("product_attributes", {}))
+        except Exception:
+            product_facts = ""
         shop_facts = sanitize_formatted_knowledge("\n".join(text for text in (
             str(shop_settings.get("knowledge_context") or ""), service_facts,
-            shipping_facts, goods_fact) if text))[:MAX_CONTEXT_CHARS]
+            shipping_facts, product_facts, goods_fact) if text))[:MAX_CONTEXT_CHARS]
         facts = "\n".join(text for text in (knowledge_context, local_knowledge, policy_context, shop_facts) if text)
         raw_candidate = direct_reply.strip()
         text = sanitize_final_reply(raw_candidate) if raw_candidate else ""
