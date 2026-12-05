@@ -1626,6 +1626,152 @@ class ReceptionAutoReply:
         except sqlite3.Error:
             pass
 
+    def recheck_retryable_fallbacks(self, *, now=None, engine=None):
+        """二次复核：对到期的技术故障兜底单例重跑引擎重新理解（one-shot）。
+
+        技术故障类兜底（llm_unavailable / identity_unverified /
+        knowledge_unavailable）发送兜底文案时打了 retry_after 标记。环境恢复
+        后本方法对到期单例重跑引擎：重新理解成功（引擎给出可自动发送的真实
+        答复且不同于兜底文案）则返回该答复供上层发送；无论成败都一次性清除
+        retry_after 标记（one-shot），不再反复重试。
+
+        返回 [{case_key, platform, shop_id, operator_id, buyer_id,
+               conversation_id, source_id, source_kind, question, goods_id,
+               fallback, fallback_id, reunderstood, text, reason}, ...]，
+        每项对应一个到期单例；reunderstood=False 表示重理解未成功（该单例
+        保留在人工复核队列，retry_after 已清除）。
+        """
+        if self._chat_bridge is None:
+            return []
+        followups = getattr(self._chat_bridge, "followups", None)
+        if followups is None:
+            return []
+        clock = now if now is not None else self.clock()
+        try:
+            cases = followups.retryable(clock)
+        except Exception:
+            return []
+        if not cases:
+            return []
+        engine = engine if engine is not None else self.reply_engine
+        if engine is None:
+            return []
+
+        async def _reunderstand(case):
+            snapshot = ReceptionSnapshot(
+                platform=case["platform"], session_id=f"{case['platform']}:{case['shop_id']}",
+                shop_id=case["shop_id"], operator_id=case["operator_id"],
+                customer_uid=case["buyer_id"], conversation_id=case["conversation_id"],
+                message_id=case["source_id"], source_text=case["question"],
+                page_epoch="", observed_at=clock, identity_verified=True,
+                direction="incoming", is_latest=True, is_unreplied=False,
+                page_ready=True, observation_complete=True,
+                goods_id=case["goods_id"] or "", source_kind=case["source_kind"] or "text",
+                auto_reply_enabled=True, ai_enabled=True)
+            job = AutoReplyJob(job_id="recheck:" + case["case_key"], snapshot=snapshot,
+                               created_at=clock, generation=0, message_key=case["case_key"])
+            result = engine(job)
+            if inspect.isawaitable(result):
+                result = await result
+            reunderstood, text, reason = False, "", ""
+            if isinstance(result, Mapping):
+                candidate = result.get("text", "")
+                reason = result.get("reason") if isinstance(result.get("reason"), str) else ""
+                may_auto_send = result.get("may_auto_send") is True
+                fallback = case.get("fallback", "") or ""
+                if (may_auto_send and isinstance(candidate, str) and candidate.strip()
+                        and candidate.strip() != fallback.strip()):
+                    reunderstood, text = True, candidate.strip()
+            return {"case_key": case["case_key"], "platform": case["platform"],
+                    "shop_id": case["shop_id"], "operator_id": case["operator_id"],
+                    "buyer_id": case["buyer_id"], "conversation_id": case["conversation_id"],
+                    "source_id": case["source_id"], "source_kind": case["source_kind"],
+                    "question": case["question"], "goods_id": case["goods_id"],
+                    "fallback": case["fallback"], "fallback_id": case["fallback_id"],
+                    "reunderstood": reunderstood, "text": text, "reason": reason}
+
+        async def _recheck_all():
+            return [await _reunderstand(case) for case in cases]
+
+        try:
+            results = asyncio.run(_recheck_all())
+        except Exception:
+            results = [{"case_key": case["case_key"], "platform": case["platform"],
+                        "shop_id": case["shop_id"], "operator_id": case["operator_id"],
+                        "buyer_id": case["buyer_id"], "conversation_id": case["conversation_id"],
+                        "source_id": case["source_id"], "source_kind": case["source_kind"],
+                        "question": case["question"], "goods_id": case["goods_id"],
+                        "fallback": case["fallback"], "fallback_id": case["fallback_id"],
+                        "reunderstood": False, "text": "", "reason": "recheck_error"}
+                       for case in cases]
+        # One-shot: clear the marker whether or not re-understanding succeeded.
+        for case in cases:
+            try:
+                followups.mark_retried(case["case_key"])
+            except Exception:
+                pass
+        # 存下重理解答案，供 auto_send_recheck 自动补发（仍留人工面板兜底）。
+        for result in results:
+            if result.get("reunderstood"):
+                try:
+                    followups.store_recheck_text(result["case_key"], result["text"])
+                except Exception:
+                    pass
+        return results
+
+    def auto_send_recheck(self, *, now=None, sender=None):
+        """二次复核自动补发：对 recheck_ready 单例在仍无人处理时发送。
+
+        ``sender(case, text)`` 由接入层注入，返回 ``SendAdapterResult`` 或
+        含 ``status`` / ``outgoing_message_id`` 的 Mapping；只有 ``status=='SENT'``
+        且带非空 ``outgoing_message_id`` 才标记处理（mark_recheck_sent）。
+        发送前逐条重查 ``handled IS NULL``，并发窗口内已被人工回复的跳过，
+        避免重复打扰买家。发送失败/未确认的保留在人工复核面板。
+
+        返回 [{case_key, sent, detail}, ...]，不携带文案原文（隐私纪律）。
+        """
+        if sender is None:
+            return []
+        followups = getattr(self._chat_bridge, "followups", None)
+        if followups is None:
+            return []
+        clock = now if now is not None else self.clock()
+        try:
+            cases = followups.recheck_ready()
+        except Exception:
+            return []
+        results = []
+        for case in cases:
+            text = (case.get("recheck_text") or "").strip()
+            if not text:
+                continue
+            try:
+                current = followups.get(case["case_key"])
+            except Exception:
+                current = None
+            if current is None or current.get("handled") is not None:
+                results.append({"case_key": case["case_key"], "sent": False, "detail": "already_handled"})
+                continue
+            try:
+                outcome = sender(case, text)
+            except Exception as exc:
+                results.append({"case_key": case["case_key"], "sent": False,
+                                "detail": "send_error:" + type(exc).__name__})
+                continue
+            status = outcome.get("status") if isinstance(outcome, Mapping) else getattr(outcome, "status", None)
+            outgoing_id = outcome.get("outgoing_message_id") if isinstance(outcome, Mapping) else getattr(outcome, "outgoing_message_id", "")
+            if status == "SENT" and isinstance(outgoing_id, str) and outgoing_id.strip():
+                try:
+                    marked = followups.mark_recheck_sent(case["case_key"], outgoing_id, text)
+                except Exception:
+                    marked = False
+                results.append({"case_key": case["case_key"], "sent": bool(marked),
+                                "detail": "sent" if marked else "mark_failed"})
+            else:
+                results.append({"case_key": case["case_key"], "sent": False,
+                                "detail": "status:" + (str(status) if status is not None else "none")})
+        return results
+
     def enable_douyin_pilot(self, sid, shop_id, operator_id, authority):
         """Opt in to a process-local, bound trial; never persist this choice.
 
@@ -2069,14 +2215,43 @@ class ReceptionAutoReply:
         except Exception:
             return None
 
+    @staticmethod
+    def _after_sales_scenario(snapshot):
+        """售后场景：售后咨询卡 或 买家明确退款/售后诉求文字。"""
+        if snapshot.kind == "official_unreply_panel_consultation_review":
+            return True
+        text = snapshot.source_text or ""
+        try:
+            from core.platform_event_comfort import AFTER_SALES_REQUEST_KEYWORDS
+            return any(keyword in text for keyword in AFTER_SALES_REQUEST_KEYWORDS)
+        except Exception:
+            return False
+
     def _platform_event_comfort_text(self, job):
         """平台事件安抚（原生链路）：命中安全事件白名单返回中性话术，否则 None。"""
         snapshot = job.snapshot
         if snapshot.repeat_answer_notice_id or snapshot.kind == "card" or snapshot.direction != "incoming":
             return None
+        # 售后咨询卡（consultation_review）：卡片类事件无文本关键词可匹配，
+        # dispatch 以 kind 标记传入，这里直接发售后安抚使会话转「已回复」，
+        # 人工复核仍由义务账本（complete 侧 needs_human）保留。
+        if snapshot.kind == "official_unreply_panel_consultation_review":
+            try:
+                from core.platform_event_comfort import comfort_for_category
+                return comfort_for_category("after_sales_consultation", snapshot.shop_id, snapshot.customer_uid)
+            except Exception:
+                return None
         text = snapshot.source_text or ""
         if not text.strip():
             return None
+        # 买家明确退款/售后诉求：发售后安抚（而非 AI 引导「请点申请售后」），
+        # 让会话在平台侧直接转「已回复」，避免超时。
+        try:
+            from core.platform_event_comfort import (AFTER_SALES_REQUEST_KEYWORDS, comfort_for_category)
+            if any(keyword in text for keyword in AFTER_SALES_REQUEST_KEYWORDS):
+                return comfort_for_category("after_sales_consultation", snapshot.shop_id, snapshot.customer_uid)
+        except Exception:
+            pass
         try:
             from core.platform_event_comfort import comfort_if_platform_event
             return comfort_if_platform_event(text, snapshot.shop_id, snapshot.customer_uid)
@@ -2132,6 +2307,11 @@ class ReceptionAutoReply:
                 if comfort:
                     result = {"text": comfort, "jev_available": True,
                               "may_auto_send": True, "reason": "ready"}
+                    # 售后场景（咨询卡 / 买家退款诉求文字）：安抚发送后仍需
+                    # 人工复核（售后结果），打 followup 标记让复核走 finish()
+                    # 沉淀学习库。
+                    if self._after_sales_scenario(job.snapshot):
+                        result["followup_reason"] = "after_sales_consultation"
                 else:
                     result = await self._await(self.reply_engine(job))
                 if not isinstance(result, Mapping):
@@ -2141,7 +2321,8 @@ class ReceptionAutoReply:
                 # JEV 仅作建议：发送放行由 engine 综合硬门禁决定，不再要求 JEV 本身可用
                 allowed = result.get("may_auto_send") is True
                 supplied_reason = result.get("reason")
-                if result.get("followup_reason") in ("buyer_video", "opaque_media", "image_no_text", "answer_unclear"):
+                if result.get("followup_reason") in ("buyer_video", "opaque_media", "image_no_text", "answer_unclear",
+                                                     "after_sales_consultation"):
                     followup_reason = result["followup_reason"]
                 reason = supplied_reason if isinstance(supplied_reason, str) and supplied_reason in _ENGINE_REASONS else "ready" if allowed else "jev_rejected" if available else "jev_unavailable"
                 # 高风险词（投诉/差评/维权等）按"先回复再复核"处理：候选已经

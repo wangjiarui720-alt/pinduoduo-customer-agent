@@ -37,6 +37,12 @@ class FollowupTests(unittest.TestCase):
         return SimpleNamespace(job=SimpleNamespace(snapshot=snap, message_key=key),
             candidate_text="请您补充文字说明。", followup_reason="answer_unclear")
 
+    def _handled(self, key):
+        with self.sessions() as db:
+            row = db.connection().exec_driver_sql(
+                "SELECT handled FROM reception_followup_v1 WHERE case_key=?", (key,)).first()
+            return row[0] if row is not None else None
+
     def test_retryable_marker_query_and_clear(self):
         res = self.reservation("retry-key")
         self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
@@ -50,6 +56,217 @@ class FollowupTests(unittest.TestCase):
         res = self.reservation("plain-key")
         self.assertTrue(self.db.record(res, "SENT"))
         self.assertEqual(self.db.retryable(999999.0), [])
+
+    def _recheck_flow(self, engine):
+        return ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
+                                  reply_engine=engine, chat_record_bridge=self.bridge)
+
+    def test_recheck_reunderstands_due_fallback_and_clears_marker(self):
+        res = self.reservation("recheck-ok")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        flow = self._recheck_flow(lambda _: {"text": "本款是涤纶面料。", "may_auto_send": True,
+                                             "reason": "ready"})
+        results = flow.recheck_retryable_fallbacks(now=1000.0)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["reunderstood"])
+        self.assertEqual(results[0]["text"], "本款是涤纶面料。")
+        self.assertEqual(results[0]["buyer_id"], "buyer-1")
+        self.assertEqual(results[0]["source_id"], "message-1")
+        self.assertEqual(self.db.retryable(1000.0), [])
+
+    def test_recheck_clears_marker_when_reunderstanding_fails(self):
+        res = self.reservation("recheck-fail")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        flow = self._recheck_flow(lambda _: {"text": "", "may_auto_send": False,
+                                             "reason": "llm_unavailable"})
+        results = flow.recheck_retryable_fallbacks(now=1000.0)
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0]["reunderstood"])
+        self.assertEqual(results[0]["reason"], "llm_unavailable")
+        self.assertEqual(self.db.retryable(1000.0), [])
+
+    def test_recheck_ignores_cases_not_yet_due(self):
+        res = self.reservation("recheck-later")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=2000.0))
+        flow = self._recheck_flow(lambda _: {"text": "本款是涤纶面料。", "may_auto_send": True,
+                                             "reason": "ready"})
+        self.assertEqual(flow.recheck_retryable_fallbacks(now=1000.0), [])
+        self.assertEqual([c["case_key"] for c in self.db.retryable(2000.0)], ["recheck-later"])
+
+    def test_recheck_does_not_reunderstand_same_fallback_text(self):
+        res = self.reservation("recheck-same")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        # The engine echoes the exact fallback; that is not a real re-understand.
+        flow = self._recheck_flow(lambda _: {"text": "请您补充文字说明。", "may_auto_send": True,
+                                             "reason": "ready"})
+        results = flow.recheck_retryable_fallbacks(now=1000.0)
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0]["reunderstood"])
+        self.assertEqual(self.db.retryable(1000.0), [])
+
+    def test_recheck_handles_async_engine(self):
+        res = self.reservation("recheck-async")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+
+        async def engine(_):
+            return {"text": "付款后48小时内发出。", "may_auto_send": True, "reason": "ready"}
+        flow = self._recheck_flow(engine)
+        results = flow.recheck_retryable_fallbacks(now=1000.0)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["reunderstood"])
+        self.assertEqual(results[0]["text"], "付款后48小时内发出。")
+
+    def _sender(self, status="SENT", outgoing="out-1"):
+        def send(case, text):
+            return {"status": status, "outgoing_message_id": outgoing}
+        return send
+
+    def test_store_recheck_text_then_recheck_ready(self):
+        res = self.reservation("recheck-store")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        self.assertTrue(self.db.store_recheck_text("recheck-store", "本款是涤纶面料。"))
+        ready = self.db.recheck_ready()
+        self.assertEqual([c["case_key"] for c in ready], ["recheck-store"])
+        self.assertEqual(ready[0]["recheck_text"], "本款是涤纶面料。")
+
+    def test_store_recheck_text_only_first_time(self):
+        res = self.reservation("recheck-once")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        self.assertTrue(self.db.store_recheck_text("recheck-once", "第一稿"))
+        self.assertFalse(self.db.store_recheck_text("recheck-once", "第二稿"))
+        self.assertEqual(self.db.recheck_ready()[0]["recheck_text"], "第一稿")
+
+    def test_mark_recheck_sent_marks_handled(self):
+        res = self.reservation("recheck-mark")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        self.assertTrue(self.db.store_recheck_text("recheck-mark", "本款是涤纶面料。"))
+        self.assertTrue(self.db.mark_recheck_sent("recheck-mark", "out-1", "本款是涤纶面料。"))
+        self.assertEqual(self.db.recheck_ready(), [])
+        self.assertIsNotNone(self._handled("recheck-mark"))
+
+    def test_recheck_stores_reunderstood_text(self):
+        res = self.reservation("recheck-stores")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        flow = self._recheck_flow(lambda _: {"text": "本款是涤纶面料。", "may_auto_send": True,
+                                             "reason": "ready"})
+        self.assertTrue(flow.recheck_retryable_fallbacks(now=1000.0)[0]["reunderstood"])
+        self.assertEqual([c["case_key"] for c in self.db.recheck_ready()], ["recheck-stores"])
+
+    def test_auto_send_recheck_sends_and_marks(self):
+        res = self.reservation("recheck-autosend")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        flow = self._recheck_flow(lambda _: {"text": "本款是涤纶面料。", "may_auto_send": True,
+                                             "reason": "ready"})
+        flow.recheck_retryable_fallbacks(now=1000.0)
+        results = flow.auto_send_recheck(sender=self._sender("SENT", "out-1"))
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["sent"])
+        self.assertIsNotNone(self._handled("recheck-autosend"))
+        self.assertEqual(self.db.recheck_ready(), [])
+
+    def test_auto_send_recheck_skips_when_sender_not_sent(self):
+        res = self.reservation("recheck-nosend")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        flow = self._recheck_flow(lambda _: {"text": "本款是涤纶面料。", "may_auto_send": True,
+                                             "reason": "ready"})
+        flow.recheck_retryable_fallbacks(now=1000.0)
+        results = flow.auto_send_recheck(sender=self._sender("NOT_SENT", ""))
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0]["sent"])
+        self.assertIsNone(self.db.get("recheck-nosend")["handled"])
+        self.assertEqual(len(self.db.recheck_ready()), 1)
+
+    def test_auto_send_recheck_skips_handled_case(self):
+        res = self.reservation("recheck-handled")
+        self.assertTrue(self.db.record(res, "SENT", retry_after=1000.0))
+        self.assertTrue(self.db.store_recheck_text("recheck-handled", "本款是涤纶面料。"))
+        self.assertTrue(self.db.mark_recheck_sent("recheck-handled", "out-0", "本款是涤纶面料。"))
+        flow = self._recheck_flow(lambda _: {"text": "", "may_auto_send": False, "reason": "x"})
+        self.assertEqual(flow.auto_send_recheck(sender=self._sender("SENT", "out-1")), [])
+
+    def test_auto_send_recheck_requires_sender(self):
+        flow = self._recheck_flow(lambda _: {"text": "", "may_auto_send": False, "reason": "x"})
+        self.assertEqual(flow.auto_send_recheck(), [])
+
+    def test_schema_migration_adds_retry_after_to_legacy_table(self):
+        # 运行中的旧实例是缺 retry_after 列的旧表；_ensure 必须 ALTER 补列，
+        # 否则 record(retry_after=…) 与 retryable() 会静默失败。
+        legacy = """CREATE TABLE reception_followup_v1 (
+            case_key TEXT PRIMARY KEY, platform TEXT NOT NULL, shop_id TEXT NOT NULL,
+            operator_id TEXT NOT NULL, buyer_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+            source_id TEXT NOT NULL, source_kind TEXT NOT NULL, question TEXT NOT NULL, goods_id TEXT NOT NULL,
+            reason TEXT NOT NULL, fallback TEXT NOT NULL, delivery TEXT NOT NULL,
+            fallback_id TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
+            human_id TEXT NOT NULL DEFAULT '', human_text TEXT NOT NULL DEFAULT '',
+            learned_question TEXT NOT NULL DEFAULT '', handled REAL)"""
+        with self.sessions() as db:
+            db.connection().exec_driver_sql(legacy)
+            db.commit()
+        store = ReceptionFollowups(self.sessions)
+        res = self.reservation("legacy-key")
+        self.assertTrue(store.record(res, "SENT", retry_after=1000.0))
+        self.assertEqual([c["case_key"] for c in store.retryable(1000.0)], ["legacy-key"])
+        self.assertTrue(store.mark_retried("legacy-key"))
+        self.assertEqual(store.retryable(1000.0), [])
+
+    def test_consultation_review_comfort_records_learnable_followup(self):
+        # 售后咨询卡：安抚发送后打 followup 标记，人工复核走 finish() 沉淀学习库。
+        snap = snapshot(kind="official_unreply_panel_consultation_review", platform="pinduoduo",
+                        source_text="快点退款吧", message_id="cons-key")
+        flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
+            reply_engine=lambda _: {"text": "忽略", "may_auto_send": True, "reason": "ready"},
+            chat_record_bridge=self.bridge)
+        comfort_text = "亲，您的售后申请我们已收到，正在加急核实处理，会尽快给您答复，请您放心～"
+        with patch("core.reception_auto_reply.ReceptionAutoReply._platform_event_comfort_text",
+                   return_value=comfort_text):
+            flow.set_enabled(snap.session_id, True)
+            flow.observe(replace(snap, message_id="initial"))
+            job = flow.observe(snap)
+            prep = asyncio.run(flow.prepare(job))
+        self.assertEqual(prep.followup_reason, "after_sales_consultation")
+        self.assertEqual(prep.candidate_text, comfort_text)
+        pending = self.db.pending()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["reason"], "after_sales_consultation")
+        case = self.db.get(pending[0]["case_key"])
+        self.assertEqual(case["question"], "快点退款吧")
+
+    def test_after_sales_request_text_records_learnable_followup(self):
+        # 买家发「我要退款」文字诉求：走售后安抚 + followup（人工复核落学习库）。
+        snap = snapshot(platform="pinduoduo", source_text="我要退款", message_id="refund-key")
+        flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
+            reply_engine=lambda _: {"text": "忽略", "may_auto_send": True, "reason": "ready"},
+            chat_record_bridge=self.bridge)
+        comfort_text = "亲，您的售后申请我们已收到，正在加急核实处理，会尽快给您答复，请您放心～"
+        with patch("core.reception_auto_reply.ReceptionAutoReply._platform_event_comfort_text",
+                   return_value=comfort_text):
+            flow.set_enabled(snap.session_id, True)
+            flow.observe(replace(snap, message_id="initial"))
+            job = flow.observe(snap)
+            prep = asyncio.run(flow.prepare(job))
+        self.assertEqual(prep.followup_reason, "after_sales_consultation")
+        self.assertEqual(prep.candidate_text, comfort_text)
+        self.assertEqual(self.db.pending()[0]["reason"], "after_sales_consultation")
+
+    def test_plain_inquiry_text_does_not_mark_after_sales_followup(self):
+        # 「有运费险吗」是咨询不是诉求：不打 after_sales 标记。
+        snap = snapshot(platform="pinduoduo", source_text="有运费险吗", message_id="inquiry-key")
+        flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
+            reply_engine=lambda _: {"text": "有", "may_auto_send": True, "reason": "ready"},
+            chat_record_bridge=self.bridge)
+        with patch("core.reception_auto_reply.ReceptionAutoReply._platform_event_comfort_text",
+                   return_value=None):
+            flow.set_enabled(snap.session_id, True)
+            flow.observe(replace(snap, message_id="initial"))
+            job = flow.observe(snap)
+            prep = asyncio.run(flow.prepare(job))
+        self.assertNotEqual(prep.followup_reason, "after_sales_consultation")
+
+    def test_recheck_returns_empty_without_chat_bridge(self):
+        flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
+                                  reply_engine=lambda _: {"text": "x", "may_auto_send": True,
+                                                          "reason": "ready"})
+        self.assertEqual(flow.recheck_retryable_fallbacks(now=1000.0), [])
 
     def test_scoped_send_through_business_database_restart_and_manual_learning(self):
         flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,

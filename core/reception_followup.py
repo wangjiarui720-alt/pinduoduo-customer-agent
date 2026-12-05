@@ -14,11 +14,13 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS reception_followup_v1 (
     fallback_id TEXT NOT NULL DEFAULT '', created REAL NOT NULL,
     human_id TEXT NOT NULL DEFAULT '', human_text TEXT NOT NULL DEFAULT '',
     learned_question TEXT NOT NULL DEFAULT '', handled REAL,
-    retry_after REAL NOT NULL DEFAULT 0
+    retry_after REAL NOT NULL DEFAULT 0,
+    recheck_text TEXT NOT NULL DEFAULT ''
 )"""
 REASON_LABELS = {"buyer_video": "买家发来视频，需要人工查看", "image_no_text": "图片未识别出文字",
                  "opaque_media": "买家发来需要人工查看的附件",
-                 "answer_unclear": "咨询内容需要人工核实", "generation_unavailable": "AI 未能生成有效答复"}
+                 "answer_unclear": "咨询内容需要人工核实", "generation_unavailable": "AI 未能生成有效答复",
+                 "after_sales_consultation": "售后咨询需人工核实"}
 _DELIVERY = {"PENDING", "SENT", "SENT_UNVERIFIED", "ANSWER_PRESENT", "CANCELLED"}
 _SCOPE = ("platform", "shop_id", "operator_id", "buyer_id", "conversation_id", "source_id")
 
@@ -36,11 +38,24 @@ class ReceptionFollowups:
         self.sessions = session_factory
         self._ready = False
 
+    @staticmethod
+    def _ensure_column(connection, table, column, ddl):
+        # CREATE TABLE IF NOT EXISTS 不会给已存在的旧表补列；运行中的实例
+        # 是旧 schema（缺 retry_after），必须显式 ALTER 迁移，否则 record/
+        # retryable 对缺失列会静默失败，二次复核永远不生效。
+        names = {row[1] for row in connection.exec_driver_sql(f"PRAGMA table_info({table})")}
+        if column not in names:
+            connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+
     def _ensure(self):
         if not self._ready and self.sessions is not None:
             with self.sessions() as db:
                 connection = db.connection()
                 connection.exec_driver_sql(_SCHEMA)
+                self._ensure_column(connection, "reception_followup_v1", "retry_after",
+                                    "retry_after REAL NOT NULL DEFAULT 0")
+                self._ensure_column(connection, "reception_followup_v1", "recheck_text",
+                                    "recheck_text TEXT NOT NULL DEFAULT ''")
                 connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS reception_followup_pending ON reception_followup_v1 (handled,platform,shop_id,operator_id,created)")
                 connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS reception_followup_human ON reception_followup_v1 (platform,shop_id,conversation_id,human_id) WHERE human_id != ''")
                 db.commit()
@@ -105,6 +120,41 @@ class ReceptionFollowups:
             else:
                 changed = connection.exec_driver_sql(
                     "UPDATE reception_followup_v1 SET retry_after=0 WHERE case_key=? AND handled IS NULL", (key,))
+            db.commit()
+            return changed.rowcount > 0
+
+    def store_recheck_text(self, key, text):
+        """二次复核重理解成功后的答案暂存；仅未处理且首次写入才生效。"""
+        if self.sessions is None or not isinstance(text, str) or not 0 < len(text.strip()) <= 8000:
+            return False
+        self._ensure()
+        with self.sessions() as db:
+            changed = db.connection().exec_driver_sql(
+                "UPDATE reception_followup_v1 SET recheck_text=? WHERE case_key=? AND handled IS NULL AND recheck_text=''",
+                (text.strip(), key))
+            db.commit()
+            return changed.rowcount > 0
+
+    def recheck_ready(self):
+        """重理解答案已就绪、等待自动补发的单例（仍未人工处理）。"""
+        if self.sessions is None:
+            return []
+        self._ensure()
+        with self.sessions() as db:
+            rows = [dict(row) for row in db.connection().exec_driver_sql(
+                "SELECT * FROM reception_followup_v1 WHERE handled IS NULL AND recheck_text!='' "
+                "AND delivery IN ('SENT','ANSWER_PRESENT') ORDER BY created,case_key").mappings()]
+        return rows
+
+    def mark_recheck_sent(self, key, outgoing_id, text):
+        """自动补发成功后标记处理（AI 回复，不入学习库）。"""
+        if self.sessions is None or not _identifier(outgoing_id) or not isinstance(text, str) or not text.strip():
+            return False
+        self._ensure()
+        with self.sessions() as db:
+            changed = db.connection().exec_driver_sql(
+                "UPDATE reception_followup_v1 SET human_id=?,human_text=?,handled=? WHERE case_key=? AND handled IS NULL",
+                (outgoing_id, text.strip(), time.time(), key))
             db.commit()
             return changed.rowcount > 0
 

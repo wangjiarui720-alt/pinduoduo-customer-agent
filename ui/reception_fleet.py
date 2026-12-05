@@ -2397,6 +2397,36 @@ class ReceptionFleetCoordinator(QObject):
             pass  # A failed owned-page creation is retried with the startup cooldown.
         return True
 
+    def _recheck_sender(self, case, text):
+        """二次复核自动补发的发送器：需新鲜「仍待回复」证明才发送（fail-closed）。
+
+        定时器上下文没有实时页面快照，无法安全构造 reserve_send 依赖的
+        expected_snapshot（买家目标/基线 epoch 需实时 observe 读取）。这里先按
+        (platform, shop_id) 定位到 RUNNING 店；实际页面发送须复用控制器完整
+        observe→prepare→reserve_send→send 链路（新鲜快照守卫），定时器内无法
+        安全完成，故保守返回 NOT_SENT——单例留在人工复核面板，绝不重复打扰
+        买家。接入完整发送链路后替换此处即可。
+        """
+        platform = case.get("platform")
+        shop_id = str(case.get("shop_id"))
+        sid = None
+        for target in tuple(self._targets):
+            try:
+                binding = self._binding(target)
+            except Exception:
+                continue
+            if binding is not None and binding[1] == platform and binding[2] == shop_id:
+                sid = target
+                break
+        if sid is None:
+            return {"status": "NOT_SENT", "outgoing_message_id": ""}
+        entry = self.fleet._entries.get(sid)
+        if entry is None or getattr(entry, "ready", False) is not True:
+            return {"status": "NOT_SENT", "outgoing_message_id": ""}
+        # 实际发送走控制器完整 observe 链路（新鲜快照 + expected_snapshot），
+        # 定时器内无法安全构造；保守跳过，保留人工复核兜底。
+        return {"status": "NOT_SENT", "outgoing_message_id": ""}
+
     def _tick_restore(self):
         # Aged unverified sends must not depend on the affected store happening
         # to re-run an admission: a preflight that keeps failing upstream never
@@ -2410,6 +2440,42 @@ class ReceptionFleetCoordinator(QObject):
                 self._settles_at = now
                 try:
                     core.settle_stale_sends()
+                except Exception:
+                    pass
+                # 二次复核：环境恢复后对「技术故障类兜底」单例重跑引擎重新理解。
+                # 重理解答案只进日志、单例仍留在人工复核面板（HumanFollowup）
+                # 由人工确认补发——定时器触发没有实时页面快照，无法走 reserve_send
+                # 的新鲜度/防重发守卫，自动裸发会重复打扰买家。
+                try:
+                    recheck = getattr(core, "recheck_retryable_fallbacks", None)
+                    if callable(recheck):
+                        from utils.logger_loguru import get_logger
+                        for result in recheck(now=now):
+                            if result.get("reunderstood"):
+                                get_logger(__name__).info(
+                                    "recheck_fallback reunderstood case_key={} platform={} shop_id={} text={}",
+                                    result["case_key"], result["platform"], result["shop_id"],
+                                    (result.get("text") or "")[:120])
+                            else:
+                                get_logger(__name__).info(
+                                    "recheck_fallback failed case_key={} platform={} shop_id={} reason={}",
+                                    result["case_key"], result["platform"], result["shop_id"], result.get("reason"))
+                except Exception:
+                    pass
+                # 自动补发：对 recheck_ready 单例走带守卫的发送器（新鲜快照复核
+                # 在正常 observe 链路内完成，见 _recheck_sender）。
+                try:
+                    auto_send = getattr(core, "auto_send_recheck", None)
+                    if callable(auto_send):
+                        from utils.logger_loguru import get_logger
+                        for item in auto_send(sender=self._recheck_sender):
+                            if item.get("sent"):
+                                get_logger(__name__).info(
+                                    "recheck_auto_send sent case_key={}", item["case_key"])
+                            else:
+                                get_logger(__name__).info(
+                                    "recheck_auto_send skipped case_key={} detail={}",
+                                    item["case_key"], item.get("detail"))
                 except Exception:
                     pass
         # 2026-11-14 漏回复死锁修复：一次停不干净的停用把 core entry 封在
