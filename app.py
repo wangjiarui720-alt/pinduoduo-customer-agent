@@ -107,8 +107,10 @@ def main(*, store_runtime_factory=None):
         # env overrides win in both directions.
         remote = os.environ.get("SESSIONNAME", "Console").strip().upper().startswith("RDP")
         gpu_choice = os.environ.get("VUTIDE_WEBENGINE_GPU", "").strip().lower()
+        gpu_enabled = gpu_choice in ("1", "true", "yes") or (
+            not remote and gpu_choice not in ("0", "false", "no"))
         flags = []
-        if gpu_choice in ("0", "false", "no") or (remote and gpu_choice not in ("1", "true", "yes")):
+        if not gpu_enabled:
             flags.append("--disable-gpu")
         # 每个店页都承载接收与 SDK，但它们几乎总在后台标签里。Chromium 对
         # 隐藏页的定时器节流（5 分钟后降到每分钟一次）会让页内聚焦/发送
@@ -119,12 +121,18 @@ def main(*, store_runtime_factory=None):
                   "--disable-renderer-backgrounding"]
         flag_key = "QTWEBENGINE_CHROMIUM_FLAGS"
         existing_flags = os.environ.get(flag_key, "")
+        # GPU 渲染启用时，剔除环境变量里遗留的 --disable-gpu（如历史预设/
+        # 继承），否则软件渲染标志仍在、GPU 不生效。
+        if gpu_enabled and "--disable-gpu" in existing_flags.split():
+            existing_flags = " ".join(f for f in existing_flags.split() if f != "--disable-gpu")
         # Startup already configured logging and the scoped DevTools origin.
         # Merge these switches before Qt starts the first WebEngine process.
         enabled_flags = set(existing_flags.split())
         missing_flags = [flag for flag in flags if flag not in enabled_flags]
         if missing_flags:
             os.environ[flag_key] = " ".join([existing_flags, *missing_flags]).strip()
+        else:
+            os.environ[flag_key] = existing_flags
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("观潮客服助手 · Vutide")

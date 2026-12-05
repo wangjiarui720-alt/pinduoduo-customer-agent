@@ -3,16 +3,18 @@ setlocal enabledelayedexpansion
 set "ROOT=%~dp0"
 cd /d "%ROOT%"
 
-rem === Vutide Agent - start script ===
+rem === Doubao Customer Agent - start script ===
 rem 1) Enable Titan business registration for ALL current/future shops
 rem 2) Detect an already running app instance to avoid duplicates
-rem 3) Launch pythonw.exe app.py (no console; logs -> logs\app.log)
+rem 3) Launch pythonw.exe app.py (no console window; logs -> logs\app.log)
 
 set "PDD_TITAN_REGISTER_SHOPS=*"
-rem Force software rendering (--disable-gpu): WebEngine renderer crashes
-rem (render_dead exit=5) under Sunlogin/OrayIdd virtual display. Set to 1
-rem only on a physical local console that needs GPU.
+rem Force software rendering (--disable-gpu): this host's GPU cannot run
+rem WebEngine hardware rendering (renderer crashes even after reboot).
 set "VUTIDE_WEBENGINE_GPU=0"
+rem Bypass the (possibly stopped) local proxy for DeepSeek: the API is
+rem directly reachable, so route it outside HTTPS_PROXY.
+set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com"
 rem JEV (TypeSafe System One) is enabled only when the key is supplied by the
 rem user/system environment. Never store the credential in this script.
 if defined TYPESAFE_API_KEY (
