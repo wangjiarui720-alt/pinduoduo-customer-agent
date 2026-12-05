@@ -2397,35 +2397,17 @@ class ReceptionFleetCoordinator(QObject):
             pass  # A failed owned-page creation is retried with the startup cooldown.
         return True
 
-    def _recheck_sender(self, case, text):
-        """二次复核自动补发的发送器：需新鲜「仍待回复」证明才发送（fail-closed）。
-
-        定时器上下文没有实时页面快照，无法安全构造 reserve_send 依赖的
-        expected_snapshot（买家目标/基线 epoch 需实时 observe 读取）。这里先按
-        (platform, shop_id) 定位到 RUNNING 店；实际页面发送须复用控制器完整
-        observe→prepare→reserve_send→send 链路（新鲜快照守卫），定时器内无法
-        安全完成，故保守返回 NOT_SENT——单例留在人工复核面板，绝不重复打扰
-        买家。接入完整发送链路后替换此处即可。
-        """
-        platform = case.get("platform")
-        shop_id = str(case.get("shop_id"))
-        sid = None
+    def _sid_for_case(self, platform, shop_id):
+        """按 (platform, shop_id) 定位到 fleet 的 sid；未定位到返回 None。"""
+        shop_id = str(shop_id)
         for target in tuple(self._targets):
             try:
                 binding = self._binding(target)
             except Exception:
                 continue
             if binding is not None and binding[1] == platform and binding[2] == shop_id:
-                sid = target
-                break
-        if sid is None:
-            return {"status": "NOT_SENT", "outgoing_message_id": ""}
-        entry = self.fleet._entries.get(sid)
-        if entry is None or getattr(entry, "ready", False) is not True:
-            return {"status": "NOT_SENT", "outgoing_message_id": ""}
-        # 实际发送走控制器完整 observe 链路（新鲜快照 + expected_snapshot），
-        # 定时器内无法安全构造；保守跳过，保留人工复核兜底。
-        return {"status": "NOT_SENT", "outgoing_message_id": ""}
+                return target
+        return None
 
     def _tick_restore(self):
         # Aged unverified sends must not depend on the affected store happening
@@ -2462,20 +2444,30 @@ class ReceptionFleetCoordinator(QObject):
                                     result["case_key"], result["platform"], result["shop_id"], result.get("reason"))
                 except Exception:
                     pass
-                # 自动补发：对 recheck_ready 单例走带守卫的发送器（新鲜快照复核
-                # 在正常 observe 链路内完成，见 _recheck_sender）。
+                # 自动补发：对 recheck_ready 单例，先定位 RUNNING 店，再交控制器
+                # recheck_reply 做「新鲜快照核验仍待回复 → transport.send → 回调
+                # mark_recheck_sent」。核验不过则安全跳过、留人工面板兜底。
                 try:
-                    auto_send = getattr(core, "auto_send_recheck", None)
-                    if callable(auto_send):
+                    cases = getattr(core, "recheck_ready_cases", lambda: [])()
+                    controller = self.host.auto_controller
+                    if cases and hasattr(controller, "recheck_reply"):
                         from utils.logger_loguru import get_logger
-                        for item in auto_send(sender=self._recheck_sender):
-                            if item.get("sent"):
-                                get_logger(__name__).info(
-                                    "recheck_auto_send sent case_key={}", item["case_key"])
-                            else:
-                                get_logger(__name__).info(
-                                    "recheck_auto_send skipped case_key={} detail={}",
-                                    item["case_key"], item.get("detail"))
+                        for case in cases:
+                            sid = self._sid_for_case(case.get("platform"), case.get("shop_id"))
+                            if sid is None:
+                                continue
+                            entry = self.fleet._entries.get(sid)
+                            if entry is None or getattr(entry, "ready", False) is not True:
+                                continue
+                            text = (case.get("recheck_text") or "").strip()
+                            if text:
+                                try:
+                                    controller.recheck_reply(sid, case, text)
+                                    get_logger(__name__).info(
+                                        "recheck_auto_send queued case_key={} platform={} shop_id={}",
+                                        case["case_key"], case.get("platform"), case.get("shop_id"))
+                                except Exception:
+                                    pass
                 except Exception:
                     pass
         # 2026-11-14 漏回复死锁修复：一次停不干净的停用把 core entry 封在

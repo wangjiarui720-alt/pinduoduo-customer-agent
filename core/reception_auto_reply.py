@@ -1772,6 +1772,16 @@ class ReceptionAutoReply:
                                 "detail": "status:" + (str(status) if status is not None else "none")})
         return results
 
+    def recheck_ready_cases(self):
+        """返回 recheck_ready 单例（重理解答案已就绪、等待自动补发）。"""
+        followups = getattr(self._chat_bridge, "followups", None)
+        if followups is None:
+            return []
+        try:
+            return followups.recheck_ready()
+        except Exception:
+            return []
+
     def enable_douyin_pilot(self, sid, shop_id, operator_id, authority):
         """Opt in to a process-local, bound trial; never persist this choice.
 

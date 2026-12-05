@@ -1203,6 +1203,65 @@ class NativeAutoReplyController(QObject):
         except Exception:
             return False
 
+    def recheck_reply(self, sid, case, text):
+        """二次复核自动补发：新鲜快照复核「仍待回复」后走 transport.send（异步）。
+
+        定时器触发：先 transport.snapshot 读一次页面，回调里核对买家身份一致
+        且最新入站消息仍是原兜底对应的那条（无新买家消息），才以该新鲜快照为
+        expected 走 transport.send；发送成功回调里 mark_recheck_sent。任何一步
+        核验不过则安全跳过，单例留在人工复核面板（fail-closed）。返回是否已
+        发起只读核验（非发送结果）。
+        """
+        if sid is None or sid not in self._armed or sid in self._pending:
+            return False
+        browser = self.host.browsers.get(sid)
+        if browser is None:
+            return False
+        page = self._page(browser)
+        if page is None:
+            return False
+        try:
+            session = self._session(sid)
+            profile = self._profile(session)
+        except (ValueError, OSError):
+            return False
+
+        def on_sent(case, text):
+            def cb(raw):
+                from core.reception_dom import normalize_send_result
+                result = normalize_send_result(raw)
+                if result.get("status") == "SENT" and result.get("outgoing_message_id"):
+                    try:
+                        bridge = getattr(self.core, "_chat_bridge", None)
+                        followups = getattr(bridge, "followups", None)
+                        if followups is not None:
+                            followups.mark_recheck_sent(case["case_key"],
+                                                       result["outgoing_message_id"], text)
+                    except Exception:
+                        pass
+            return cb
+
+        def on_read(raw):
+            try:
+                data, snapshot = self._snapshot(sid, raw)
+            except Exception:
+                return
+            # 仍待回复：同一买家 + 最新入站消息仍是原兜底对应的那一条（无新
+            # 买家消息）。handled IS NULL 已由 recheck_ready 兜底（无人工回复）。
+            if (str(snapshot.customer_uid) != str(case.get("buyer_id"))
+                    or str(snapshot.message_id) != str(case.get("source_id"))):
+                return
+            try:
+                self.transport.send(page, session, profile, data, text, on_sent(case, text))
+            except Exception:
+                pass
+
+        try:
+            self.transport.snapshot(page, session, profile, on_read)
+            return True
+        except Exception:
+            return False
+
     def _request(self, sid, kind, payload=None, *, read_retried=False):
         if self._disposed or sid not in self._armed or sid in self._pending:
             return False
