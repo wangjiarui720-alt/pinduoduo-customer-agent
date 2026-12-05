@@ -513,6 +513,19 @@ class RuntimeStallReloadTests(unittest.TestCase):
         h.c._tick_runtime_stalls()
         browser.reload.assert_called_once_with()
 
+    def test_focus_read_stall_reloads_at_short_threshold(self):
+        # 聚焦读取停顿用更短阈值（30s），保证 180 秒窗口内能重载恢复。
+        h, browser = self._running()
+        h.host.store_focus = NS(metadata=lambda sid: {"phase": "READ",
+            "last_read_result": "PENDING", "last_failure": {"reason": "DEADLINE_EXPIRED"}})
+        h.c._tick_runtime_stalls()  # now=0, first=0
+        h.now = 25.0
+        h.c._tick_runtime_stalls()  # 25s < 30s 阈值，不重载
+        browser.reload.assert_not_called()
+        h.now = 40.0
+        h.c._tick_runtime_stalls()  # 40s >= 30s 阈值，重载
+        browser.reload.assert_called_once_with()
+
     def test_focus_recovered_does_not_reload(self):
         h, browser = self._running()
         h.host.store_focus = NS(metadata=lambda sid: {"phase": "IDLE",

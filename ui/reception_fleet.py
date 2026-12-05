@@ -34,6 +34,10 @@ _STARTUP_CACHE_STALL_SECONDS = 90.0
 # 运行时停顿自愈：RUNNING 店页面崩溃(error)/收包轮询停顿持续超过该时长后，
 # 先页内 reload 重新物化 renderer；冷却复用 _STARTUP_RELOAD_COOLDOWN。
 _RUNTIME_STALL_RELOAD_AFTER = 120.0
+# 聚焦读取停顿（SDK target reader 回调不返回）更紧急：它卡住的是「买家消息
+# 已入队但发送不出来」，直接影响 3 分钟回复率。用更短的阈值尽早 reload 恢复，
+# 保证 180 秒窗口内能完成重载+重试。
+_FOCUS_STALL_RELOAD_AFTER = 30.0
 _STARTUP_MERCHANT_WAIT_SECONDS = 15.0
 _LAUNCH_FAST_GAP_SECONDS = 10.0
 _LAUNCH_NORMAL_GAP_SECONDS = 25.0
@@ -1558,7 +1562,9 @@ class ReceptionFleetCoordinator(QObject):
                 continue
             if entry["first"] is None:
                 entry["first"] = self.clock()
-            if self.clock() - entry["first"] < _RUNTIME_STALL_RELOAD_AFTER:
+            reload_after = (_FOCUS_STALL_RELOAD_AFTER if cause == "FOCUS_READ_STALLED"
+                            else _RUNTIME_STALL_RELOAD_AFTER)
+            if self.clock() - entry["first"] < reload_after:
                 continue
             if entry["at"] is not None and self.clock() - entry["at"] < _STARTUP_RELOAD_COOLDOWN:
                 continue
