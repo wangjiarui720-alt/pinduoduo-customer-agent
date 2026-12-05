@@ -46,6 +46,11 @@ _ENGINE_REASONS = {"ready", "empty_source", "invalid_context", "llm_unavailable"
 # 只有真正的技术性失败（llm_unavailable / empty_candidate 等）才兜底先回复。
 _NO_FALLBACK_REASONS = {"human_handoff", "auto_reply_disabled", "ai_disabled", "strategy_unavailable",
                         "policy_rejected", "unverified_action_claim", "repeat_answer_unavailable"}
+# 技术性失败导致的兜底（身份未核验/知识库挂/LLM 连接失败）才有「二次复核」
+# 重试价值：环境恢复后可能能正常回答。DeepSeek「不理解」（empty_candidate）
+# 属于问题本身难，重试无意义，直接交人工。
+_RETRYABLE_FALLBACK_REASONS = {"llm_unavailable", "identity_unverified", "knowledge_unavailable"}
+_FALLBACK_RETRY_DELAY_SECONDS = 60.0
 # pending ticket 复活 CANCELLED 的行龄上限：调度器的 pending 证据是实时
 # 证明，只对近期作废的决定有追溯力（事件过期/调度作废都发生在当次扫描
 # 附近）；超过窗口的 CANCELLED 视为来源不明，与 ownerless legacy 行同等
@@ -132,6 +137,8 @@ class PreparedReply:
     risk_review: bool = False
     note: str = ""
     compensation: object = None
+    followup_reason: str = ""
+    retry_after: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -144,6 +151,8 @@ class SendReservation:
     risk_review: bool = False
     note: str = ""
     compensation: object = None
+    followup_reason: str = ""
+    retry_after: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -617,6 +626,52 @@ class _Ledger:
                                        source_message_id=source_message_id)
         return bool(buyers and (not _target_id(buyer_id) or not _target_id(conversation_id) or buyer_id in buyers))
 
+    def verified_later_buyer_source(self, scope, message, previous, new_dispatch_key):
+        """Read one consistent snapshot of the original unresolved send and the new source's boundary."""
+        platform = scope.platform
+        source = message.message_id
+        expected = (platform, scope.shop_id, scope.operator_id, message.buyer_id,
+                    message.conversation_id, previous.message_key)
+        if (platform not in {"pinduoduo", "douyin"} or source == previous.message_key
+                or not all(_target_id(value) for value in (*expected, source))):
+            return False
+        with self.lock, self._connect() as connection:
+            connection.execute("BEGIN")
+            store = _store_key(platform, scope.shop_id)
+            if connection.execute("SELECT 1 FROM reception_store_unverified_v1 WHERE store_key=?", (store,)).fetchone():
+                return False
+            new_state = connection.execute("SELECT status FROM reception_messages WHERE message_key=?",
+                                           (new_dispatch_key,)).fetchone()
+            if new_state and new_state[0] != "BASELINE":
+                return False
+            if platform == "pinduoduo":
+                if message.buyer_id != message.conversation_id:
+                    return False
+                contexts = connection.execute(
+                    "SELECT r.context_json FROM reception_pdd_delivery_holds_v1 h JOIN reception_receipts_v1 r "
+                    "ON r.message_key=h.message_key AND r.reservation_id=h.reservation_id "
+                    "WHERE h.message_key=? AND h.store_key=? AND r.state='SUBMITTED'",
+                    (previous.dispatch_key, store)).fetchall()
+                held = self._pdd_buyer_delivery_held
+                owner = store
+            else:
+                from core.reception_douyin_attempts import _AGED_ROWS
+                contexts = [(row[2],) for row in connection.execute(
+                    _AGED_ROWS + " AND a.message_key=? LIMIT 65", (previous.dispatch_key,))]
+                held = self._douyin_buyer_delivery_held
+                owner = scope.shop_id
+            if not contexts or len(contexts) > 64:
+                return False
+            fields = ("platform", "shop_id", "operator_id", "customer_id", "conversation_id", "source_message_id")
+            for raw, in contexts:
+                data = json.loads(raw)
+                if not isinstance(data, dict) or tuple(data.get(k) for k in fields) != expected:
+                    return False
+            # The native guard validates each receipt. For PDD it needs a later
+            # completed exchange. For Douyin it checks the entire recorded send baseline.
+            target = (connection, owner, message.buyer_id, message.conversation_id)
+            return held(*target, source_message_id=previous.message_key) and not held(*target, source_message_id=source)
+
     def buyer_delivery_held(self, platform, shop_id, buyer_id, conversation_id, *, source_message_id=None):
         if platform == "pinduoduo":
             return self.pdd_buyer_delivery_held(shop_id, buyer_id, conversation_id, source_message_id=source_message_id)
@@ -696,6 +751,10 @@ class _Ledger:
                 from core.reception_douyin_attempts import persist_douyin_confirmation
 
                 persist_douyin_confirmation(connection, key, reservation_id, shop_id, douyin_outgoing_id)
+            elif platform == "douyin" and status == "CANCELLED":
+                from core.reception_douyin_attempts import persist_douyin_not_sent
+
+                persist_douyin_not_sent(connection, key, reservation_id, shop_id)
             if status != "SENT_UNVERIFIED":
                 deleted = connection.execute("DELETE FROM reception_store_unverified_v1 WHERE store_key=? AND message_key=? AND owner=? AND reservation_id=?", (store_key, key, owner, reservation_id))
                 if deleted.rowcount != 1:
@@ -948,14 +1007,34 @@ class _Ledger:
                                                         "SENT_UNVERIFIED"))
             return changed
 
+    def followup_outcomes(self, keys):
+        """Receipt recovery can settle a send after its original window closed."""
+        keys = tuple(dict.fromkeys(keys))
+        results = {}
+        with self.lock, self._connect() as connection:
+            for start in range(0, len(keys), 250):
+                batch = keys[start:start + 250]
+                slots = ",".join("?" for _ in batch)
+                results.update(connection.execute(f"SELECT message_key,status FROM reception_messages WHERE message_key IN ({slots}) "
+                    "AND status IN ('SENT','ANSWER_PRESENT','CANCELLED','SENT_UNVERIFIED')", batch))
+        return results
+
     def status(self, key):
         with self.lock, self._connect() as connection:
             row = connection.execute("SELECT status FROM reception_messages WHERE message_key=?", (key,)).fetchone()
             return row[0] if row else None
 
     def dispatch_evidence(self, key, *, include_unsettled=False):
-        """Only explicit settlement for this durable message key is evidence."""
+        """Read the existing ledger settlement, including its legacy timeout value."""
+        return self._dispatch_evidence(key, include_unsettled, require_native_receipt=False)
+
+    def obligation_dispatch_evidence(self, key, *, include_unsettled=False):
+        """Reconcile a live obligation only with the captured Douyin attempt's result."""
+        return self._dispatch_evidence(key, include_unsettled, require_native_receipt=True)
+
+    def _dispatch_evidence(self, key, include_unsettled, *, require_native_receipt):
         with self.lock, self._connect() as connection:
+            connection.execute("BEGIN")
             row = connection.execute(
                 "SELECT m.status, o.origin FROM reception_messages m"
                 " LEFT JOIN reception_unsent_origin_v1 o ON o.message_key=m.message_key AND o.status=m.status"
@@ -969,16 +1048,21 @@ class _Ledger:
                     row[0] in {"GENERATING", "PREPARED", "SENT_UNVERIFIED"}
                     or settled_unverified):
                 return "unsettled"
+            if (require_native_receipt and settled_unverified and connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='douyin_attempt_evidence_v1'"
+            ).fetchone() and connection.execute(
+                    "SELECT 1 FROM douyin_attempt_evidence_v1 WHERE message_key=? LIMIT 1", (key,)
+            ).fetchone()):
+                # Expiry released the shop. The captured Douyin send still lacks a result.
+                return "unsettled"
         if row is None:
             return None
         if row[0] == "SENT":
             return "platform_confirmed"
         if row[0] == "ANSWER_PRESENT":
             return "answer_present"
-        # OWNED_NOT_SENT=核实未发送；OWNED_PRE_SEND=发送前取消（从未发出）；
-        # CANCELLED 且结算审计 status_before=SENT_UNVERIFIED=发送后从未确认
-        # 被 TTL 结算。三者都意味着买家未收到本系统的回复，应让义务重开重试，
-        # 否则 delivery_unverified 义务永久卡在 needs_human（真机 6 条实锤）。
+        # Legacy consumers use this value to reopen work after the shop guard expires.
+        # A retained Douyin receipt has its own outcome for live reconciliation above.
         if row[0] == "CANCELLED" and (row[1] in ("OWNED_NOT_SENT", "OWNED_PRE_SEND") or settled_unverified):
             return "verified_not_sent"
         return None
@@ -1260,6 +1344,11 @@ class ReceptionAutoReply:
         让买家消息沉默超时，先回一句确认，回复质量与人工提醒后续再优化。
         """
         try:
+            from core.reply_quality_check import claims_unperformed_action
+            from core.shop_fallback_config import clarification_text
+            configured = clarification_text(snapshot.session_id)
+            if configured and not claims_unperformed_action(configured):
+                return configured
             from core.reception_reply_timing import fallback_text
             timing = self.timing_loader(snapshot.platform, snapshot.shop_id)
             text = fallback_text(timing)
@@ -1387,6 +1476,9 @@ class ReceptionAutoReply:
                     image_reference_from_snapshot(snapshot)
                 except ValueError:
                     return "image_reference_unverified"
+            elif snapshot.source_kind == "video":
+                if snapshot.platform != "pinduoduo" or snapshot.source_text != "[视频]" or snapshot.image_url:
+                    return "media_reference_unverified"
             elif snapshot.source_kind != "text" or snapshot.image_url:
                 if not official_pending or snapshot.image_url:
                     return "image_reference_unverified"
@@ -2024,7 +2116,7 @@ class ReceptionAutoReply:
         text, available, allowed, reason, summary = "", False, False, "jev_unavailable", ""
         supplied_reason = None
         send_then_review = False
-        review_note, comp_result = "", None
+        review_note, comp_result, followup_reason = "", None, ""
         status = "DRAFT_REVIEW"
         try:
             if job.snapshot.repeat_answer_notice_id and self.reply_engine is None:
@@ -2049,6 +2141,8 @@ class ReceptionAutoReply:
                 # JEV 仅作建议：发送放行由 engine 综合硬门禁决定，不再要求 JEV 本身可用
                 allowed = result.get("may_auto_send") is True
                 supplied_reason = result.get("reason")
+                if result.get("followup_reason") in ("buyer_video", "opaque_media", "image_no_text", "answer_unclear"):
+                    followup_reason = result["followup_reason"]
                 reason = supplied_reason if isinstance(supplied_reason, str) and supplied_reason in _ENGINE_REASONS else "ready" if allowed else "jev_rejected" if available else "jev_unavailable"
                 # 高风险词（投诉/差评/维权等）按"先回复再复核"处理：候选已经
                 # 通过身份、知识、动作声明等硬门禁，不再沉默拦截，照常发送并
@@ -2115,9 +2209,15 @@ class ReceptionAutoReply:
             stale = self._freshness_reason(job, self._job_latest(job))
             if stale:
                 status, allowed, reason = "CANCELLED", False, stale
+            if reason == "fallback" and status == "PREPARED":
+                followup_reason = "generation_unavailable"
+            retry_after = 0.0
+            if (reason == "fallback" and status == "PREPARED"
+                    and supplied_reason in _RETRYABLE_FALLBACK_REASONS):
+                retry_after = self.clock() + _FALLBACK_RETRY_DELAY_SECONDS
             prepared = PreparedReply(job, text, status, available, allowed, reason, summary,
-                                    risk_review=send_then_review, note=review_note,
-                                    compensation=comp_result)
+                                    risk_review=send_then_review, note=review_note, followup_reason=followup_reason,
+                                    retry_after=retry_after, compensation=comp_result)
             if not self._advance_job(job, status, expected=("GENERATING",),
                                      release=status in {"ERROR", "CANCELLED", "SKIPPED", "DRAFT_REVIEW"}):
                 # Best-effort cleanup is conditional on the same generation;
@@ -2133,6 +2233,8 @@ class ReceptionAutoReply:
                     self._outcome(job.snapshot.session_id, status, reason, job)
             else:
                 self._prepared[job.job_id] = prepared
+                if prepared.followup_reason and prepared.status == "PREPARED" and self._chat_bridge is not None:
+                    self._record_fallback_followup(prepared, "PENDING")
             return prepared
 
     def reserve_send(self, prepared, current_snapshot):
@@ -2199,8 +2301,12 @@ class ReceptionAutoReply:
             reservation = SendReservation(reservation_id, job, prepared.candidate_text, self.clock(), job.created_at + self.max_job_age,
                                           risk_review=getattr(prepared, "risk_review", False),
                                           note=getattr(prepared, "note", ""),
-                                          compensation=getattr(prepared, "compensation", None))
+                                          compensation=getattr(prepared, "compensation", None),
+                                          followup_reason=prepared.followup_reason,
+                                          retry_after=getattr(prepared, "retry_after", 0.0))
             self._reservations[reservation.reservation_id] = reservation
+            if reservation.followup_reason and self._chat_bridge is not None:
+                self._record_fallback_followup(reservation, "PENDING")
             if pilot_entry is not None and self._bounded_pilot_permits.get(session_id) is pilot_entry[3]:
                 self._bounded_pilot_reservations.add(reservation.reservation_id)
             self._prepared.pop(job.job_id, None)
@@ -2311,8 +2417,8 @@ class ReceptionAutoReply:
                     # 统一入库（P-003）：只有平台确认送达才记 assistant，
                     # SENT_UNVERIFIED 不记，避免重复行。
                     try:
-                        bridge.record_reply(job.snapshot, reservation.candidate_text,
-                                            message_key=job.message_key)
+                        record = bridge.record_fallback_reply if reservation.followup_reason else bridge.record_reply
+                        record(job.snapshot, reservation.candidate_text, message_key=job.message_key)
                     except Exception:
                         pass
                     # 人工回复采集判别（2026-11-14）：占位 AI 回复自身的
@@ -2349,7 +2455,16 @@ class ReceptionAutoReply:
                 # 承诺过赔付的会话即使没命中风险词，也必须进复核入口。
                 if getattr(reservation, "risk_review", False) or comp is not None:
                     self._record_risk_review(job, status, reservation)
+            if reservation.followup_reason and self._chat_bridge is not None:
+                self._record_fallback_followup(reservation, status, result.outgoing_message_id if confirmed and advanced else "")
             return self._outcome(job.snapshot.session_id, status, reason, job, reservation.candidate_text)
+
+    def _record_fallback_followup(self, reservation, status, outgoing_id=""):
+        try:
+            self._chat_bridge.followups.record(reservation, status, outgoing_id,
+                                               retry_after=getattr(reservation, "retry_after", 0.0))
+        except Exception as exc:
+            get_logger("ReceptionFollowup").warning("人工提醒写入失败 {}", type(exc).__name__)
 
     def _confirm_compensation_promise(self, job):
         """Mark the session's promised payout as buyer-confirmed after send."""
