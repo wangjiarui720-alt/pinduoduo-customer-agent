@@ -241,18 +241,31 @@ class ReceptionEmptyPage(QScrollArea):
         layout.setContentsMargins(16, 20, 16, 20); layout.setSpacing(8)
         layout.addStretch(1)
         self.diagram = _ReceptionDiagram(); layout.addWidget(self.diagram, 3)
-        title = QLabel("请选择或添加一个店铺")
+        # OneDesk 空态实测规格（sessionlistcontrol.baml / mainwindow.baml）：
+        # 标题「暂无店铺」15 号字，副文案 12 号字，按钮 124×34。
+        title = QLabel("暂无店铺")
         title.setObjectName("reception-title"); title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setStyleSheet("font-size: 20px; font-weight: 600; color: #19365B;")
+        title.setStyleSheet("font-size: 15px; font-weight: 600; color: #19365B;")
         layout.addWidget(title)
-        note = QLabel("左侧添加店铺并完成扫码登录后，Vutide Agent 会在这里加载客服工作台。登录失效后需要重新登录。")
+        note = QLabel("先添加一个平台店铺，扫码登录后即可开始聚合接待和 AI 回复。登录失效后需要重新登录。")
         note.setAlignment(Qt.AlignmentFlag.AlignCenter); note.setWordWrap(True)
-        note.setStyleSheet("color:#647C9B;")
+        note.setStyleSheet("color:#647C9B;font-size:12px;")
         layout.addWidget(note)
-        self.add_button = _AddShopButton("添加店铺 / 扫码登录")
+        # OneDesk 主窗口引导步骤（mainwindow.baml），放在空态工作区而非窄侧栏。
+        guide = QLabel("01 添加店铺\n"
+                       "注册登录 → 添加店铺 → 右键基础设置 → AI 与兜底 → 商品导入学习 → 检查店铺开关与策略 → 查看质检与算力\n"
+                       "1 添加店铺并完成平台登录\n"
+                       "2. 在平台页面完成扫码或账号登录，按要求处理安全验证。")
+        guide.setObjectName("receptionGuide")
+        guide.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        guide.setWordWrap(True)
+        guide.setStyleSheet("color:#647C9B;font-size:12px;")
+        layout.addWidget(guide)
+        self.add_button = _AddShopButton("添加店铺")
         self.add_button.setObjectName("receptionEmptyAddShop")
-        self.add_button.setMinimumHeight(32)
-        self.add_button.setMaximumWidth(240)
+        self.add_button.setAccessibleName("添加店铺 / 扫码登录")
+        self.add_button.setToolTip("添加店铺并完成平台扫码登录")
+        self.add_button.setFixedSize(124, 34)
         self.add_button.setStyleSheet(
             "QPushButton { background:#FFFFFF; color:#4265F5; border:1px solid #4265F5;"
             " border-radius:6px; padding:4px 16px; }"

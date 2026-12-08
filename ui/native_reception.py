@@ -9746,7 +9746,8 @@ class NativeReceptionUI(QFrame):
         subtitle = QLabel("选择平台类型", panel)
         subtitle.setObjectName("addShopSidebarSubtitle")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle.setStyleSheet("font-size:15px;font-weight:500;color:#66758A;")
+        # OneDesk「选择平台类型」面板标题为 16 号字。
+        subtitle.setStyleSheet("font-size:16px;font-weight:500;color:#66758A;")
         layout.addWidget(subtitle)
         self.add_shop_sidebar_note = QLineEdit(panel)
         self.add_shop_sidebar_note.setAccessibleName("新店铺备注，可留空")
@@ -9809,7 +9810,7 @@ class NativeReceptionUI(QFrame):
         # Match the reference chooser's visible order without inventing platforms
         # or changing the registered names and supported capabilities.
         reference_order = ("douyin", "pinduoduo", "kuaishou", "weixin_store",
-                           "taobao", "tmall", "xiaohongshu")
+                           "taobao", "tmall", "xiaohongshu", "jd")
         keys = [key for key in reference_order if key in definitions]
         keys.extend(key for key in definitions if key not in keys)
         for key in keys:
@@ -9831,7 +9832,8 @@ class NativeReceptionUI(QFrame):
                                      + ("，功能待开发，暂不可添加" if pending else
                                         "，接入能力待核验" if automatic is None else ""))
             button.setIcon(self._shop_icon(key))
-            button.setIconSize(QSize(32, 32))
+            # OneDesk 平台入口图标为 28×28。
+            button.setIconSize(QSize(28, 28))
             button.setFixedHeight(64)
             if pending:
                 button.setEnabled(False)

@@ -472,6 +472,32 @@ class AddShopSidebarTests(unittest.TestCase):
                       if box.itemAt(i).widget() is not None]
             self.assertEqual(labels, ["淘宝", "小红书", "额外 B", "额外 A"])
 
+    def test_onedesk_platform_entries_and_icon_size(self):
+        definitions = {
+            "jd": {"name": "京东"},
+            "douyin": {"name": "抖音"},
+            "pinduoduo": {"name": "拼多多"},
+            "kuaishou": {"name": "快手"},
+            "weixin_store": {"name": "视频号"},
+            "taobao": {"name": "淘宝"},
+            "tmall": {"name": "天猫"},
+            "xiaohongshu": {"name": "小红书"},
+        }
+        with patch.object(self.registry, "platforms", return_value=definitions), \
+             patch.object(self.ui, "_add_shop_sidebar_select"):
+            self.assertTrue(self.ui._show_add_shop_sidebar())
+            box = self.ui.add_shop_sidebar_platforms
+            buttons = [box.itemAt(i).widget().findChild(QPushButton)
+                       for i in range(box.count())
+                       if box.itemAt(i).widget() is not None]
+            # OneDesk 的 8 个入口顺序：京东为最后一项且禁用。
+            self.assertEqual([button.text() for button in buttons], [
+                "抖音飞鸽", "拼多多", "快手", "视频号", "淘宝", "天猫", "小红书", "京东",
+            ])
+            self.assertFalse(buttons[-1].isEnabled())
+            self.assertTrue(all(button.iconSize().width() == 28
+                                and button.iconSize().height() == 28 for button in buttons))
+
     def test_long_platform_names_remain_reachable_and_identity_is_preserved(self):
         prefix = "相同平台名称" * 9
         names = (prefix + "甲", prefix + "乙")
