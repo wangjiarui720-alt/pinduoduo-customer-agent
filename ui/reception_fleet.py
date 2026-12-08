@@ -1747,6 +1747,10 @@ class ReceptionFleetCoordinator(QObject):
             stores[sid] = snap
             if snap["busy"]:
                 self._page_pool.mark_activity(sid, now)
+            elif snap["running"]:
+                # 第一次看到 RUNNING 的店：记一个起点，给足 park_idle 宽限，
+                # 避免刚准入就被判「闲置 since 0」立刻挂起。
+                self._page_pool.ensure_known(sid, now)
 
         to_park, to_wake = self._page_pool.decide(now, stores)
         for sid in to_wake:

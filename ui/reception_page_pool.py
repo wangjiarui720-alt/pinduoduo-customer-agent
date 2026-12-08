@@ -1,6 +1,6 @@
 """Page pool policy: bound resident Chromium render processes.
 
-普通客户机器（无独显 / 低显存）跑 9 家店时，每个 ``QWebEngineProfile`` 各占
+普通客户机器（无独显 / 低显存）跑 11 家店时，每个 ``QWebEngineProfile`` 各占
 一个 Chromium 渲染进程，显存/内存吃满后渲染进程崩溃（render_dead）。页面池
 把「登录态」和「渲染壳」拆开：每店保留 ``QWebEngineProfile``（登录持久），
 只保留少量 ``QWebEngineView`` 渲染壳，闲置的店挂起（销毁 view）、有消息/义务
@@ -9,11 +9,11 @@
 本模块只放纯策略（不 import Qt，也不 import fleet），便于单测。真正的挂起/
 恢复编排在 ``reception_fleet`` 里，通过本策略的 ``decide`` 拿到该挂起/唤醒的店。
 
-安全约束（挂起前必须满足）：
-- 店必须是 RUNNING 且已闲置足够久（``park_idle``），否则不碰。
-- 正在收发/有义务/在途的店（``busy``）永不挂起。
-- 挂起前必须先干净停掉来源（store_source 的 stop 确认），否则 ``_owned`` 返回
-  None 会被 store_source 当作 SCOPE_CHANGED 打「接收未验证」标、锁店数分钟。
+策略要点（防抖、防抖振）：
+- 只在店「闲置够久」才挂起；busy 的店永不挂起。
+- 唤醒分两种：有义务（必须回，无视并发上限）与定期探活（尊重 max_active）。
+- 探活是短窗口：醒来后 ``probe_window`` 内没发现活动就重新挂起，不会一直占着
+  渲染进程；忙起来就转成常驻（``mark_activity`` 清掉探活窗口）。
 """
 from __future__ import annotations
 
@@ -35,82 +35,93 @@ class PagePoolConfig:
         env = os.environ if env is None else env
         enabled = env.get("VUTIDE_PAGE_POOL", "0").strip().lower() not in {"0", "false", "no", "off", ""}
         max_active = _as_int(env.get("VUTIDE_PAGE_POOL_MAX_ACTIVE"), 3, minimum=1, maximum=16)
-        park_idle = _as_float(env.get("VUTIDE_PAGE_POOL_PARK_IDLE"), 90.0, minimum=5.0)
-        probe_interval = _as_float(env.get("VUTIDE_PAGE_POOL_PROBE"), 90.0, minimum=10.0)
-        probe_window = _as_float(env.get("VUTIDE_PAGE_POOL_PROBE_WINDOW"), 25.0, minimum=5.0)
+        park_idle = _as_float(env.get("VUTIDE_PAGE_POOL_PARK_IDLE"), 300.0, minimum=10.0)
+        probe_interval = _as_float(env.get("VUTIDE_PAGE_POOL_PROBE"), 300.0, minimum=10.0)
+        probe_window = _as_float(env.get("VUTIDE_PAGE_POOL_PROBE_WINDOW"), 30.0, minimum=5.0)
         return cls(enabled, max_active, park_idle, probe_interval, probe_window)
 
 
 class PagePoolPolicy:
-    """Decide which stores to park (suspend) and which to wake (resume).
-
-    ``decide`` is pure: it reads the per-store snapshots and its own bookkeeping
-    and returns two sets. The caller executes the actual suspend/resume and then
-    reports the outcome via :meth:`note_parked` / :meth:`note_woken`.
-    """
+    """Decide which stores to park (suspend) and which to wake (resume)."""
 
     def __init__(self, config: PagePoolConfig):
         self.config = config
-        self._last_activity = {}   # sid -> clock (last busy/activity timestamp)
+        self._last_activity = {}   # sid -> clock (last busy/first-seen timestamp)
         self._parked = set()       # sid (view suspended)
         self._wake_due = {}        # sid -> clock (parked stores: next probe)
+        self._probe_until = {}     # sid -> clock (woken store's probe window end)
 
     # -- lifecycle bookkeeping (called by the orchestrator) -------------------
     def mark_activity(self, sid, now):
+        """A store became busy: it is active, leave probe mode, keep it loaded."""
         self._last_activity[sid] = now
+        self._probe_until.pop(sid, None)
+
+    def ensure_known(self, sid, now):
+        """First observation of a running store: start its park_idle grace clock."""
+        if sid not in self._last_activity and sid not in self._parked:
+            self._last_activity[sid] = now
 
     def note_parked(self, sid, now):
         self._parked.add(sid)
         self._wake_due[sid] = now + self.config.probe_interval
         self._last_activity.pop(sid, None)
+        self._probe_until.pop(sid, None)
 
     def note_woken(self, sid, now):
         self._parked.discard(sid)
         self._wake_due.pop(sid, None)
         self._last_activity[sid] = now
+        self._probe_until[sid] = now + self.config.probe_window
 
     def forget(self, sid):
         self._parked.discard(sid)
         self._wake_due.pop(sid, None)
         self._last_activity.pop(sid, None)
+        self._probe_until.pop(sid, None)
 
     def parked(self, sid):
         return sid in self._parked
 
     # -- decision -------------------------------------------------------------
     def decide(self, now, stores):
-        """``stores``: {sid: snapshot} where snapshot is a dict with keys
-        ``loaded`` (view present), ``running`` (source active+ready),
-        ``busy`` (in-flight work — never park), ``obligation_due`` (has an
-        unreplied message — wake trigger). Returns ``(to_park, to_wake)``.
+        """``stores``: {sid: {loaded, running, busy, obligation_due}}.
+
+        Returns ``(to_park, to_wake)``. ``max_active`` bounds only the number of
+        probe wakes per pass (never forces parking of a busy store).
         """
         if not self.config.enabled:
             return set(), set()
 
-        to_wake = set()
+        to_wake, to_park = set(), set()
+        loaded_count = sum(1 for s in stores.values() if s.get("loaded"))
+
+        # Wake parked stores: obligations always, probe-due within the cap.
         for sid in list(self._wake_due):
             snap = stores.get(sid)
             if snap is None:
                 continue
-            if snap.get("obligation_due") or now >= self._wake_due[sid]:
+            if snap.get("obligation_due"):
                 to_wake.add(sid)
+                loaded_count += 1
+            elif now >= self._wake_due[sid] and loaded_count < self.config.max_active:
+                to_wake.add(sid)
+                loaded_count += 1
 
-        loaded = [sid for sid, s in stores.items() if s.get("loaded")]
-        parkable = [sid for sid in loaded
-                    if stores[sid].get("running") and not stores[sid].get("busy")
-                    and sid not in to_wake]
-        # Park the longest-idle first: oldest _last_activity (missing -> 0).
-        parkable.sort(key=lambda sid: self._last_activity.get(sid, 0.0))
-
-        # After waking, loaded count grows by parked stores not yet loaded.
-        loaded_set = set(loaded)
-        projected = len(loaded) + len(to_wake - loaded_set)
-        to_park = set()
-        for sid in parkable:
-            idle = now - self._last_activity.get(sid, now)
-            if idle >= self.config.park_idle or projected > self.config.max_active:
-                to_park.add(sid)
-                projected -= 1
+        # Park loaded, non-busy stores.
+        for sid, snap in stores.items():
+            if not snap.get("loaded") or sid in to_wake:
+                continue
+            if snap.get("busy") or not snap.get("running"):
+                continue
+            if sid in self._probe_until:
+                # Probe window elapsed with no activity: re-park quickly.
+                if now >= self._probe_until[sid]:
+                    to_park.add(sid)
+            else:
+                idle = now - self._last_activity.get(sid, 0.0)
+                if idle >= self.config.park_idle:
+                    to_park.add(sid)
         return to_park, to_wake
 
 

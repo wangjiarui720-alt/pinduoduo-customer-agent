@@ -1,4 +1,4 @@
-"""Page pool policy: idle parking, obligation wake, probe wake, active cap."""
+"""Page pool policy: idle parking, obligation wake, capped probe wake, probe window."""
 import unittest
 from ui.reception_page_pool import PagePoolConfig, PagePoolPolicy
 
@@ -45,7 +45,7 @@ class PagePoolConfigTests(unittest.TestCase):
             "VUTIDE_PAGE_POOL_PARK_IDLE": "nan",
         })
         self.assertEqual(cfg.max_active, 3)
-        self.assertEqual(cfg.park_idle, 90.0)
+        self.assertEqual(cfg.park_idle, 300.0)
 
 
 class PagePoolPolicyTests(unittest.TestCase):
@@ -63,10 +63,17 @@ class PagePoolPolicyTests(unittest.TestCase):
 
     def test_idle_store_parks_after_threshold(self):
         policy = PagePoolPolicy(_config(park_idle=10.0))
-        policy.mark_activity("a", 0.0)
+        policy.ensure_known("a", 0.0)
         stores = {"a": _snap()}
         self.assertEqual(policy.decide(5.0, stores), (set(), set()))
         self.assertEqual(policy.decide(11.0, stores), ({"a"}, set()))
+
+    def test_ensure_known_grants_grace_period(self):
+        # A running store seen at t=100 parks only after park_idle from t=100.
+        policy = PagePoolPolicy(_config(park_idle=10.0))
+        policy.ensure_known("a", 100.0)
+        stores = {"a": _snap()}
+        self.assertEqual(policy.decide(105.0, stores), (set(), set()))
 
     def test_not_running_store_not_parked(self):
         policy = PagePoolPolicy(_config(park_idle=1.0))
@@ -93,26 +100,41 @@ class PagePoolPolicyTests(unittest.TestCase):
         _, to_wake = policy.decide(91.0, stores)
         self.assertIn("a", to_wake)
 
-    def test_max_active_cap_parks_longest_idle_first(self):
-        policy = PagePoolPolicy(_config(max_active=1, park_idle=1000.0))
-        policy.mark_activity("a", 0.0)  # oldest
-        policy.mark_activity("b", 50.0)  # newest
-        stores = {"a": _snap(), "b": _snap()}
-        to_park, _ = policy.decide(60.0, stores)
-        # Over the cap of 1: park the longest-idle store.
-        self.assertIn("a", to_park)
-        self.assertNotIn("b", to_park)
+    def test_probe_wake_respects_max_active(self):
+        policy = PagePoolPolicy(_config(max_active=1, probe_interval=10.0))
+        policy.note_parked("a", 0.0)
+        policy.note_parked("b", 0.0)
+        stores = {"a": _snap(loaded=False), "b": _snap(loaded=False)}
+        _, to_wake = policy.decide(11.0, stores)
+        self.assertEqual(len(to_wake), 1)
 
-    def test_wake_then_mark_activity_tracks_idle_again(self):
-        policy = PagePoolPolicy(_config(park_idle=10.0))
+    def test_obligation_wake_ignores_max_active(self):
+        policy = PagePoolPolicy(_config(max_active=1))
+        policy.note_parked("a", 0.0)
+        policy.note_parked("b", 0.0)
+        stores = {"a": _snap(loaded=False, obligation_due=True),
+                  "b": _snap(loaded=False, obligation_due=True)}
+        _, to_wake = policy.decide(1.0, stores)
+        self.assertEqual(to_wake, {"a", "b"})
+
+    def test_probe_window_repark_after_elapse(self):
+        policy = PagePoolPolicy(_config(probe_window=10.0, probe_interval=90.0))
         policy.note_parked("a", 0.0)
         stores = {"a": _snap(loaded=False)}
         _, to_wake = policy.decide(100.0, stores)
         self.assertIn("a", to_wake)
-        policy.note_woken("a", 100.0)
-        stores = {"a": _snap(loaded=True, busy=False)}
+        policy.note_woken("a", 100.0)  # probe window ends at 110
+        stores = {"a": _snap(loaded=True, running=True, busy=False)}
         self.assertEqual(policy.decide(105.0, stores), (set(), set()))
         self.assertEqual(policy.decide(111.0, stores), ({"a"}, set()))
+
+    def test_mark_activity_clears_probe_window(self):
+        policy = PagePoolPolicy(_config(probe_window=10.0, park_idle=300.0))
+        policy.note_woken("a", 0.0)  # probe_until = 10
+        policy.mark_activity("a", 5.0)  # becomes busy -> clears probe window
+        stores = {"a": _snap(loaded=True, running=True, busy=False)}
+        # No probe window left; idle (20-5=15) < park_idle(300) -> not parked.
+        self.assertEqual(policy.decide(20.0, stores), (set(), set()))
 
     def test_forget_removes_bookkeeping(self):
         policy = PagePoolPolicy(_config())
