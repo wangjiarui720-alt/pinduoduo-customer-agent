@@ -8578,6 +8578,10 @@ class NativeReceptionUI(QFrame):
             if not verified():
                 raise ValueError("pending_alert_changed")
             self.ensure_session_browser(session_id)
+            # 页面池：操作员切到已挂起的店时，恢复渲染壳并让 fleet 重新准入。
+            wake_parked = getattr(getattr(self, "fleet", None), "wake_parked_store", None)
+            if callable(wake_parked):
+                wake_parked(session_id)
             if not verified():
                 raise ValueError("pending_alert_changed")
             _marks["ensure"] = time.perf_counter() - _t0

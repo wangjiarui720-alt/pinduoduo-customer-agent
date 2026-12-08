@@ -13,6 +13,7 @@ from core.reception_fleet import FLEET_REASONS, ReceptionFleet
 from core.reception_routes import chat_handoff_url, reception_page_kind
 from ui.reception_auto_reply import store_enable_guard_reason
 from ui.reception_login_state import has_confirmed_login_expiry
+from ui.reception_page_pool import PagePoolConfig, PagePoolPolicy
 
 # 2026-11-14 强制接管：这些原因确实需要用户配合（扫码登录/账号不符/停止
 # 待核验/同店冲突等），取消接管意图挂起等人工；其余预检拒绝一律视为瞬时
@@ -471,6 +472,14 @@ class ReceptionFleetCoordinator(QObject):
         self._receipt_resume_permits = {}
         self._pending_receipt_resumes = {}
         self._page_resumes = {}
+        # 页面池（对标 OneDesk：普通客户机器上把常驻渲染进程压到 2~3 个）。
+        # 纯策略对象 + 编排状态。挂起分两段：先干净停来源（_stopping），确认
+        # 后再销毁 view（_parked），避免 store_source 把「view 没了」误判成
+        # SCOPE_CHANGED 而打「接收未验证」标锁店。
+        self._page_pool = PagePoolPolicy(PagePoolConfig.from_env())
+        self._parked = set()           # view 已挂起、来源已停、等待唤醒
+        self._stopping = {}            # sid -> 停来源开始时间（等待确认）
+        self._page_pool_tick_at = 0.0  # 编排节流：每 2s 跑一次
         from ui.reception_sdk_health import SdkInitializationRecovery
         self._sdk_initialization_recovery = SdkInitializationRecovery(self)
         self._ever_enabled = set()
@@ -560,6 +569,10 @@ class ReceptionFleetCoordinator(QObject):
             self._individually_enabled.clear()
             self._stop_launch_admission()
         for sid in ids:
+            # 页面池：用户显式开启一个已挂起的店时先唤醒（重建 view），再走
+            # 正常准入。否则 _prepare_admission 的 _parked 守卫会把它拦下。
+            if sid in self._parked or sid in self._stopping:
+                self._wake_store(sid)
             self._launch_waiting.pop(sid, None)
             self._receipt_resume_permits.pop(sid, None)
             self._pending_receipt_resumes.pop(sid, None)
@@ -669,6 +682,10 @@ class ReceptionFleetCoordinator(QObject):
     def _prepare_admission(self, sid, adapter, intent, *, already_prepared=False, retry=False):
         """Prepare one attempt; only its current token may enqueue the live probe."""
         if sid in self._pending_tokens or sid in self._explicit_pause:
+            return
+        # 页面池：挂起中/已挂起的店不得被自愈扫描重新准入（否则唤醒前就被
+        # 拉起，挂起立即失效）。唤醒路径会先把 sid 从 _parked/_stopping 移除。
+        if sid in self._parked or sid in self._stopping:
             return
         token = object()
         self._pending_tokens[sid] = token
@@ -1580,6 +1597,164 @@ class ReceptionFleetCoordinator(QObject):
             except Exception:
                 pass
 
+    # -- page pool ------------------------------------------------------------
+    def _page_pool_active(self, sid):
+        """A store the pool must not touch: parked, stopping, or user-paused."""
+        return sid in self._parked or sid in self._stopping or sid in self._explicit_pause
+
+    def _page_pool_snapshot(self, sid, obligation_backlog):
+        browser = self.host.browsers.get(sid)
+        loaded = (browser is not None and getattr(browser, "_disposed", False) is False
+                  and getattr(browser, "view", None) is not None)
+        try:
+            state = self.fleet.metadata([sid])["stores"][sid]
+        except Exception:
+            state = {}
+        source = self._source_metadata(sid)
+        running = (state.get("enabled") is True and state.get("ready") is True
+                   and source.get("ready") is True)
+        busy = (state.get("dispatch_pending") is True
+                or state.get("stop_unverified") is True
+                or state.get("unverified_dispatch") is True
+                or source.get("receive_result_unverified") is True
+                or source.get("poll_callback_timed_out") is True
+                or source.get("last_source_failure") is not None
+                or source.get("phase") in {"STARTING", "BLOCKED"}
+                or sid in getattr(self.host.store_source, "_pending", ())
+                or sid in getattr(self.host.store_source, "_blocked", ()))
+        obligation_due = bool(obligation_backlog.get(sid))
+        return {"loaded": loaded, "running": running, "busy": busy or obligation_due,
+                "obligation_due": obligation_due}
+
+    def _page_pool_backlog(self, sids):
+        """One shared SQLite query: {sid: True if it has open/in_flight obligations}."""
+        try:
+            from core.reception_reply_obligation import (SUPPORTED_PLATFORMS,
+                                                         obligation_store_key, shared_obligation_ledger)
+            keys, by_key = [], {}
+            for sid in sids:
+                record = self.host.registry.get(sid) or {}
+                if (record.get("identity_verified") is not True or not record.get("shop_id")
+                        or record.get("platform") not in SUPPORTED_PLATFORMS):
+                    continue
+                key = obligation_store_key(record["platform"], record["shop_id"])
+                keys.append(key)
+                by_key[key] = sid
+            if not keys:
+                return {}
+            counts = shared_obligation_ledger().backlog_counts(keys)
+            result = {}
+            for key, sid in by_key.items():
+                row = counts.get(key) or {}
+                result[sid] = (row.get("open", 0) or 0) + (row.get("in_flight", 0) or 0) > 0
+            return result
+        except Exception:
+            return {}
+
+    def _page_pool_stopped(self, sid):
+        """True once the source cleanly confirmed its stop after _begin_park."""
+        source = self._source_metadata(sid)
+        if source.get("phase") == "STOPPED":
+            return True
+        if (source.get("cleanup_confirmed") is True and source.get("ready") is not True
+                and sid not in getattr(self.host.store_source, "_pending", ())
+                and sid not in getattr(self.host.store_source, "_blocked", ())):
+            return True
+        return False
+
+    def _begin_park(self, sid):
+        """Stop the source cleanly first; suspend the view only once confirmed.
+
+        ``pause(explicit=False)`` is the tested fault-pause path: it stops the
+        source without rewriting the saved reply preference and schedules a
+        30s self-heal re-admission — which the _stopping guard suppresses until
+        the view is actually suspended and the store is parked.
+        """
+        if sid in self._parked or sid in self._stopping:
+            return
+        self._stopping[sid] = self.clock()
+        try:
+            self.pause([sid], explicit=False)
+        except Exception:
+            # Pause failed; drop the pending stop so we don't wedge the store.
+            self._stopping.pop(sid, None)
+
+    def _finish_park(self, sid):
+        browser = self.host.browsers.get(sid)
+        if browser is not None and callable(getattr(browser, "suspend", None)):
+            try:
+                browser.suspend()
+            except Exception:
+                pass
+        self._stopping.pop(sid, None)
+        self._parked.add(sid)
+        self._page_pool.note_parked(sid, self.clock())
+
+    def _wake_store(self, sid):
+        browser = self.host.browsers.get(sid)
+        if browser is not None and callable(getattr(browser, "resume", None)):
+            try:
+                browser.resume()
+            except Exception:
+                pass
+        self._parked.discard(sid)
+        self._stopping.pop(sid, None)
+        self._page_pool.note_woken(sid, self.clock())
+
+    def wake_parked_store(self, sid):
+        """公开入口：操作员切到已挂起的店时恢复渲染壳并触发重新准入。
+
+        非挂起店是 no-op。唤醒后靠既有自愈扫描重新准入（同一 fault 恢复路径）。
+        """
+        if sid in self._parked or sid in self._stopping:
+            self._wake_store(sid)
+            self._restore_at[sid] = self.clock()
+
+    def _tick_page_pool(self):
+        if not self._page_pool.config.enabled or self._disposed or self.host._disposed:
+            return
+        now = self.clock()
+        if now - self._page_pool_tick_at < 2.0:
+            return
+        self._page_pool_tick_at = now
+
+        # Advance the two-phase park: stop-confirmed -> suspend the view.
+        for sid in list(self._stopping):
+            if sid in getattr(self.host, "_deleting_sessions", ()):
+                self._stopping.pop(sid, None)
+                self._page_pool.forget(sid)
+                continue
+            if self._page_pool_stopped(sid):
+                self._finish_park(sid)
+            elif now - self._stopping[sid] >= 60.0:
+                # Stop never confirmed: give up cleanly and keep the view loaded.
+                self._stopping.pop(sid, None)
+                self._page_pool.forget(sid)
+
+        # Build snapshots for the stores the pool is allowed to manage. 当前
+        # 正在被操作员查看的店绝不挂起（否则会把用户眼前的页面清空）。
+        selected_sid = getattr(self.host, "current_session_id", None)
+        candidate_sids = [sid for sid in tuple(self._targets)
+                          if sid in self.host.browsers and not self._page_pool_active(sid)
+                          and sid != selected_sid
+                          and sid not in getattr(self.host, "_deleting_sessions", ())]
+        if not candidate_sids:
+            return
+        backlog = self._page_pool_backlog(candidate_sids)
+        stores = {}
+        for sid in candidate_sids:
+            snap = self._page_pool_snapshot(sid, backlog)
+            stores[sid] = snap
+            if snap["busy"]:
+                self._page_pool.mark_activity(sid, now)
+
+        to_park, to_wake = self._page_pool.decide(now, stores)
+        for sid in to_wake:
+            # 自愈扫描会重新准入（同一 fault 恢复路径），见 wake_parked_store。
+            self.wake_parked_store(sid)
+        for sid in to_park:
+            self._begin_park(sid)
+
     def _tick_page_resumes(self):
         for sid, permit in tuple(self._page_resumes.items()):
             def current():
@@ -2131,6 +2306,7 @@ class ReceptionFleetCoordinator(QObject):
             self._receipt_confirmed(sid, payload)
         self._tick_page_resumes()
         self._tick_runtime_stalls()
+        self._tick_page_pool()
         self._tick_restore()
         for sid, started in tuple(self._pending.items()):
             token = self._pending_tokens.get(sid)
@@ -2545,6 +2721,7 @@ class ReceptionFleetCoordinator(QObject):
                     or self._pdd_intents.get(sid, {}).get("desired") is True
                     or sid in self._explicit_pause or sid not in self._ever_enabled
                     or sid in self._pilot_only
+                    or sid in self._parked or sid in self._stopping
                     or os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") == "1"):
                 continue
             if self.clock() < self._restore_at.get(sid, 0.0):
@@ -2916,6 +3093,8 @@ class ReceptionFleetCoordinator(QObject):
         self._page_resumes.clear()
         self._explicit_pause.clear()
         self._ever_enabled.clear()
+        self._parked.clear()
+        self._stopping.clear()
         self.fleet.dispose()
         return self.pdd.dispose() is True
 

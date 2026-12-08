@@ -401,16 +401,22 @@ class PlatformBrowser(QWidget):
         return _resolve_entry(self.session)
 
     def open(self):
+        if self.view is None:
+            return
         if self.view.url().isEmpty():
             self.view.load(QUrl(self._initial_url or _resolve_entry(self.session)))
 
     def login(self):
+        if self.view is None:
+            return
         self._handoff.reset()
         self.view.load(QUrl(_resolve_login(self.session)))
 
     def open_workbench(self):
         # Opening chat may first redirect to login. Keep one automatic
         # post-login handoff available, bounded to this explicit user action.
+        if self.view is None:
+            return
         self._handoff.reset()
         entry = _resolve_entry(self.session)
         if entry:
@@ -845,10 +851,11 @@ class PlatformBrowser(QWidget):
         self._observe_main_location(page.url().toString())
 
     def reload(self):
-        self.view.reload()
+        if self.view is not None:
+            self.view.reload()
 
     def selected_text(self):
-        return self.view.selectedText()
+        return self.view.selectedText() if self.view is not None else ""
 
     def _forget_popup(self, dialog):
         if dialog in self._popups:
@@ -889,8 +896,9 @@ class PlatformBrowser(QWidget):
         for dialog in list(self._popups):
             if not sip.isdeleted(dialog):
                 sip.delete(dialog)
-        self.view.stop()
-        # Deterministic order matters at last-window exit: deferred deletion
-        # may otherwise stop before Chromium has flushed the persistent profile.
-        sip.delete(self.view)  # owns the main page; popup pages are gone above
+        if self.view is not None:
+            self.view.stop()
+            # Deterministic order matters at last-window exit: deferred deletion
+            # may otherwise stop before Chromium has flushed the persistent profile.
+            sip.delete(self.view)  # owns the main page; popup pages are gone above
         sip.delete(self.profile)
