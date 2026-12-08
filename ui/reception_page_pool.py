@@ -21,7 +21,7 @@ import os
 
 
 class PagePoolConfig:
-    """Env-driven knobs. Default disabled until verified on real hardware."""
+    """Env-driven knobs. Default enabled; explicit opt-out for rollback."""
 
     def __init__(self, enabled, max_active, park_idle, probe_interval, probe_window):
         self.enabled = enabled
@@ -33,7 +33,10 @@ class PagePoolConfig:
     @classmethod
     def from_env(cls, env=None):
         env = os.environ if env is None else env
-        enabled = env.get("VUTIDE_PAGE_POOL", "0").strip().lower() not in {"0", "false", "no", "off", ""}
+        # 默认开启：按 OneDesk WebViewPool 的池化思路，限制常驻渲染壳数量，
+        # 低配机器（无独显/低显存）跑多店不再每店常驻一个渲染进程。显式设
+        # 0/false/no/off/空 仍可关闭（真机验证或回退用）。
+        enabled = env.get("VUTIDE_PAGE_POOL", "1").strip().lower() not in {"0", "false", "no", "off", ""}
         max_active = _as_int(env.get("VUTIDE_PAGE_POOL_MAX_ACTIVE"), 3, minimum=1, maximum=16)
         park_idle = _as_float(env.get("VUTIDE_PAGE_POOL_PARK_IDLE"), 300.0, minimum=10.0)
         probe_interval = _as_float(env.get("VUTIDE_PAGE_POOL_PROBE"), 300.0, minimum=10.0)

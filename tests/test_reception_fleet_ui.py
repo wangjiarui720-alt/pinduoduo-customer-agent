@@ -296,10 +296,11 @@ class PureCoordinatorHarness:
         self._receipt_resume_permits = {}
         self._pending_receipt_resumes = {}
         self._page_resumes = {}
-        # 页面池编排状态（mirror 生产构造）。默认 disabled，测试里不自作主张
-        # 挂起/唤醒，除非测试显式开启。
+        # 页面池编排状态（mirror 生产构造）。harness 未镜像 host.browsers 等
+        # 编排所需属性，这里显式禁用页面池避免意外挂起/唤醒；生产默认开启，
+        # 编排行为由独立 harness 覆盖，不在本套件里随生产默认值浮动。
         from ui.reception_page_pool import PagePoolConfig, PagePoolPolicy
-        self._page_pool = PagePoolPolicy(PagePoolConfig.from_env())
+        self._page_pool = PagePoolPolicy(PagePoolConfig.from_env(env={"VUTIDE_PAGE_POOL": "0"}))
         self._parked = set()
         self._stopping = {}
         self._page_pool_tick_at = 0.0

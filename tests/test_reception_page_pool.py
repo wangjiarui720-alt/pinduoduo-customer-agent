@@ -17,9 +17,9 @@ def _snap(**overrides):
 
 
 class PagePoolConfigTests(unittest.TestCase):
-    def test_disabled_by_default(self):
+    def test_enabled_by_default(self):
         cfg = PagePoolConfig.from_env(env={})
-        self.assertFalse(cfg.enabled)
+        self.assertTrue(cfg.enabled)
 
     def test_enabled_variants(self):
         for value in ("1", "on", "true", "yes"):
