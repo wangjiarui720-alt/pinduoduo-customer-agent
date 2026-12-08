@@ -119,6 +119,14 @@ def main(*, store_runtime_factory=None):
         flags += ["--disable-background-timer-throttling",
                   "--disable-backgrounding-occluded-windows",
                   "--disable-renderer-backgrounding"]
+        # 共享渲染进程（对标 OneDesk GetSharedEnvironmentAsync 的效果）：
+        # 同一 site 的页面共享一个渲染进程。5 家拼多多店都访问
+        # mms.pinduoduo.com、4 家抖音店都访问 im.jinritemai.com，默认
+        # Process-per-Site-Instance 下每店一个渲染进程（9 个），改为
+        # --process-per-site 后同平台共享（约 2 个），显存占用大幅下降。
+        # cookie 仍在 browser 进程按 profile 隔离，不受渲染进程共享影响。
+        if os.environ.get("VUTIDE_PROCESS_PER_SITE", "1").strip().lower() not in {"0", "false", "no", "off"}:
+            flags.append("--process-per-site")
         flag_key = "QTWEBENGINE_CHROMIUM_FLAGS"
         existing_flags = os.environ.get(flag_key, "")
         # GPU 渲染启用时，剔除环境变量里遗留的 --disable-gpu（如历史预设/
