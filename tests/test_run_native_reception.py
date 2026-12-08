@@ -143,6 +143,10 @@ class NativeReceptionHostLockTests(unittest.TestCase):
                 try:
                     self.assertFalse(first._host_lock_failed)
                     self.assertTrue(second._host_lock_failed)
+                    status_path = path.with_name("reception_fleet_status.json")
+                    self.assertEqual(first.status_reporter.path, status_path)
+                    self.assertIsNone(second.status_reporter)
+                    self.assertEqual(json.loads(status_path.read_text("utf-8"))["host_state"], "running")
                     second.open_session(session["session_id"])
                     blocked_factory.assert_not_called()
                     self.assertIn("另一个窗口", second.status.text())
@@ -150,9 +154,11 @@ class NativeReceptionHostLockTests(unittest.TestCase):
                     third = NativeReceptionUI(import_legacy=False)
                     try:
                         self.assertFalse(third._host_lock_failed)
+                        self.assertEqual(third.status_reporter.path, status_path)
                     finally:
                         third.close()
                         third.deleteLater()
+                    self.assertEqual(json.loads(status_path.read_text("utf-8"))["host_state"], "stopped")
                 finally:
                     first.close()
                     second.close()

@@ -30,9 +30,20 @@ PROFILE = {
 }
 
 
+FIXTURE_NOW_MS = 1_800_000_000_000
+
+
+def setUpModule():
+    # Each browser subprocess represents a new, independent test document.
+    # Give the lease issuer and these synthetic renderers the same clock.
+    clock = unittest.enterModuleContext(patch("core.reception_dom.time"))
+    clock.time.return_value = FIXTURE_NOW_MS / 1000
+
+
 HARNESS = r"""
 const fs = require('fs');
 const p = JSON.parse(fs.readFileSync(0, 'utf8'));
+if (Number.isSafeInteger(p.fixtureNowMs)) Date.now = () => p.fixtureNowMs;
 class Element {
   constructor(tag='DIV', attrs={}, text='') { this.tagName=tag;this.attrs=attrs;this.textContent=text;
     this.isConnected=true;this.disabled=false;this.readOnly=false;this.hidden=false;this.children={}; }
@@ -284,7 +295,8 @@ process.stdout.write(JSON.stringify({result,clicks,composer:composer.value,
 @unittest.skipUnless(shutil.which("node"), "Node is needed to execute the synthetic DOM contract")
 class ReceptionDomTests(unittest.TestCase):
     def run_script(self, script, **options):
-        proc = subprocess.run([shutil.which("node"), "-e", HARNESS], input=json.dumps({"script": script, **options}),
+        proc = subprocess.run([shutil.which("node"), "-e", HARNESS],
+            input=json.dumps({"script": script, "fixtureNowMs": FIXTURE_NOW_MS, **options}),
             text=True, encoding="utf-8", capture_output=True, timeout=10, check=True)
         return json.loads(proc.stdout)
 
@@ -466,6 +478,15 @@ class ReceptionDomTests(unittest.TestCase):
         result = self.run_script(current, inputMutation="expireLease")
         self.assertEqual(result["clicks"], 0)
         self.assertEqual(result["composer"], "")
+
+    def test_lease_is_valid_only_between_issue_and_exclusive_expiry(self):
+        script = build_send_script("pinduoduo", self.snapshot(), "AI draft", PROFILE)
+        for elapsed, clicks in ((-1, 0), (0, 1), (4999, 1), (5000, 0)):
+            with self.subTest(elapsed=elapsed):
+                out = self.run_script(script, fixtureNowMs=FIXTURE_NOW_MS + elapsed)
+                self.assertEqual(out["clicks"], clicks)
+                if not clicks:
+                    self.assertIn("SEND_DISPATCH_LEASE_EXPIRED", out["result"]["diagnostics"])
 
     def test_same_queued_command_is_single_use_in_its_document(self):
         script = build_send_script("pinduoduo", self.snapshot(), "AI draft", PROFILE)

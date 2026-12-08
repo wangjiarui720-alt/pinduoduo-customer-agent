@@ -65,9 +65,10 @@ class OwnedNativeStoreSourceTests(unittest.TestCase):
             patcher = patch.object(source_module, name, set())
             patcher.start()
             self.addCleanup(patcher.stop)
-        at_patcher = patch.object(source_module, "_PROCESS_RECEIVE_UNVERIFIED_AT", {})
-        at_patcher.start()
-        self.addCleanup(at_patcher.stop)
+        for name in ("_PROCESS_RECEIVE_UNVERIFIED_AT", "_PDD_PENDING_POLL_STOPS"):
+            patcher = patch.object(source_module, name, {})
+            patcher.start()
+            self.addCleanup(patcher.stop)
         attempts_patcher = patch.object(source_module, "_PROCESS_RECEIVE_UNVERIFIED_ATTEMPTS", {})
         attempts_patcher.start()
         self.addCleanup(attempts_patcher.stop)

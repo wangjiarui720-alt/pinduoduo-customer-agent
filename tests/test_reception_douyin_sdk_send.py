@@ -115,6 +115,7 @@ if(!weakOnly.includes(p.case)){
   sendImage(a,b,c,d,e,f){throw Error('companion must never execute');}
  }
  owner=Object.create(NativeService.prototype);
+ if(p.facadeStatus)owner.initialStatus=p.facadeStatus;
  if(p.initialization){
   owner.pigeonIM={initResult:p.initialization.result,_initPromise:null,_initOrFallbackLock:false,
    _coreIM:{ctx:{initResult:p.initialization.result}},...p.initialization.fields};
@@ -255,6 +256,45 @@ class DouyinSdkSendTests(unittest.TestCase):
                     self.assert_blocked(out)
                     self.assertEqual(out['first']['diagnostics'], ['SDK_INITIALIZATION_PENDING'])
                     self.assertFalse(out['nonceStatePresent'])
+                    self.assertEqual(out['first']['dispatch_nonce'], '0123456789abcdef0123456789abcdef')
+                    if mode == 'send':
+                        expected = synthetic_snapshot()
+                        self.assertEqual(out['first']['before_sdk_call'], {
+                            **expected['identity'], 'document_epoch': expected['baseline']['document_epoch'],
+                            'source_message_id': expected['latest_inbound']['message_id']})
+                    else:
+                        self.assertNotIn('before_sdk_call', out['first'])
+
+    def test_pending_initialization_does_not_certify_an_unreadable_nonce_store(self):
+        for case in ('nonceAccessor', 'nonceFieldsAccessor'):
+            with self.subTest(case=case):
+                out = self.run_sender(case, initialization={'result': 0, 'fields': {
+                    '_coreIM': {'ctx': {'initResult': 1}}, '_initPromise': {}, '_initOrFallbackLock': True}})
+                self.assert_blocked(out)
+                self.assertNotIn('before_sdk_call', out['first'])
+
+    def test_fresh_attempt_can_send_once_after_initialization_finishes(self):
+        out = self.run_sender(initialization={'result': 0, 'fields': {
+            '_coreIM': {'ctx': {'initResult': 1}}, '_initPromise': {}, '_initOrFallbackLock': True}},
+            replay=True, replayNewNonce=True, replayInitialization={'initResult': 3})
+        self.assertIn('before_sdk_call', out['first'])
+        self.assertEqual(out['second']['diagnostics'], ['SDK_SEND_DISPATCHED'])
+        self.assertEqual((out['checks'], out['sends']), (1, 1))
+
+    def test_verified_facade_is_not_sendable_before_it_resolves_initialized(self):
+        # The live facade reports "ready" while a new core is being created.
+        # A missing core or an unlocked retry does not mean the facade can send.
+        for core, result in ((None, 0), ({'ctx': {'initResult': 1}}, 5)):
+            for mode in ('preflight', 'send'):
+                with self.subTest(mode=mode, core=core, result=result):
+                    out = self.run_sender(mode=mode, facadeStatus='ready',
+                        initialization={'result': result, 'fields': {'_coreIM': core, '_initOrFallbackLock': False}})
+                    self.assert_blocked(out)
+                    self.assertEqual(out['first']['diagnostics'], ['SDK_INITIALIZATION_PENDING'])
+                    self.assertFalse(out['nonceStatePresent'])
+        ready = self.run_sender(facadeStatus='succeed', initialization={'result': 3})
+        self.assertEqual(ready['first']['diagnostics'], ['SDK_SEND_DISPATCHED'])
+        self.assertEqual(ready['sends'], 1)
 
     def test_active_initialization_probe_does_not_claim_send_readiness(self):
         out = self.run_sender(mode='probe', initialization={'result': 5, 'fields': {

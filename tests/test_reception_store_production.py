@@ -1047,6 +1047,11 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         # 2026-11-26（661ca34）：TTL 结算（status_before=SENT_UNVERIFIED）的
         # CANCELLED 属于「发送后从未确认」，dispatch_evidence 返回 verified_not_sent。
         self.assertEqual(ledger.dispatch_evidence(attempt.message_key), "verified_not_sent")
+        self.assertEqual(self.scheduler._dispatch_evidence_lookup(attempt.message_key), "unsettled")
+        self.controller._obligation_recheck_at = 0
+        with patch.object(self.scheduler, "reconcile_obligations") as reconcile:
+            self.controller.tick()
+        self.assertEqual(reconcile.call_args.args[0](attempt.message_key), "unsettled")
         self.assertEqual(self.scheduler.arm(self.scope, 1).status, "BASELINE_PENDING")
         self.assertEqual(len(self.fixture.transport.sends), 1)
 
@@ -1080,6 +1085,22 @@ class ReceptionStoreProductionTests(unittest.TestCase):
             operator_id=scope.operator_id, customer_id=event.message.buyer_id,
             conversation_id=event.message.conversation_id, source_message_id=event.message.message_id)
         return scope, ticket, payload
+
+    def test_workbench_receives_only_the_receipt_for_its_released_ticket(self):
+        scope, ticket, payload = self.pdd_unknown_ticket()
+        sid = self.fixture.sid
+        kinds = []
+        self.controller.status_changed.connect(lambda actual, kind, _: kinds.append((actual, kind)))
+        foreign = dict(payload, source_message_id="different", reservation_id="other")
+        self.controller._receipt_recovered(sid, foreign)
+        self.assertNotIn((sid, "STORE_RECEIPT_CONFIRMED"), kinds)
+        self.assertIs(self.controller._store_tickets[sid], ticket)
+        self.controller._receipt_recovered(sid, payload)
+        self.controller._receipt_recovered(sid, payload)
+        self.assertEqual(kinds.count((sid, "STORE_RECEIPT_CONFIRMED")), 1)
+        self.assertFalse(self.scheduler.metadata(scope)["in_flight"])
+        self.assertNotIn((sid, "SENT"), kinds)
+        self.assertEqual(self.fixture.transport.sends, [])
 
     def test_matching_late_receipt_releases_unknown_ticket_before_fleet_signal_without_arming(self):
         scope, ticket, payload = self.pdd_unknown_ticket()
@@ -1175,7 +1196,10 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         self.assertEqual(self.scheduler.metadata(scope)["status"], "READY")
 
     def test_real_receipt_signal_does_not_release_other_unknown_reservation(self):
+        observed = []
+        self.controller.status_changed.connect(lambda _, kind, text: observed.append(kind))
         scope, ticket, snapshot = self._pdd_receipt_arrives_before_callback(other_unknown=True)
+        self.assertNotIn("STORE_RECEIPT_CONFIRMED", observed)
         self.assertEqual(self.fixture.core.status_for(snapshot), "ANSWER_PRESENT")
         self.assertTrue(self.controller.has_unverified_dispatch(self.fixture.sid))
         self.assertIs(self.controller._store_tickets[self.fixture.sid], ticket)

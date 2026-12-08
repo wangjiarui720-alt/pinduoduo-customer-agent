@@ -188,7 +188,9 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.start_pilot()
         card = self.shop_card(self.sid)
         self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '实时试运行')
-        self.assertTrue(card.toggle.isChecked())
+        # The card now represents the persisted auto-reception preference,
+        # independently of AI generation and the nonpersistent pilot.
+        self.assertFalse(card.toggle.isChecked())
         self.assertFalse(card.toggle.isEnabled())
         self.assertFalse(self.fixture.registry.get(self.sid)['auto_reply_enabled'])
         card.toggle.click()  # A disabled display cannot alter reception.
@@ -199,22 +201,22 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
             self.ui.fleet.tick()
         card = self.shop_card(self.sid)
         self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '接待已暂停')
-        self.assertTrue(card.toggle.isChecked())  # AI generation preference remains enabled
+        self.assertFalse(card.toggle.isChecked())  # Auto reception remains off after the pilot.
         self.assertTrue(self.fixture.registry.get(self.sid)['ai_enabled'])
-        self.assertFalse(card.toggle.isEnabled())
+        self.assertTrue(card.toggle.isEnabled())  # Normal reception is available again.
         self.assertFalse(self.fixture.registry.get(self.sid)['auto_reply_enabled'])
         self.assertEqual(self.fixture.transport.sends, [])
 
     def test_pilot_card_distinguishes_preparing_paused_and_unverified(self):
         self.start_pilot()
         states = [
-            ({'phase': 'PREPARING', 'enabled': False, 'ready': False}, '试运行准备中', True),
-            ({'phase': 'PAUSED', 'enabled': False, 'ready': False}, '接待已暂停', True),
-            ({'phase': 'BLOCKED', 'enabled': False, 'ready': False}, '试运行未启动', True),
+            ({'phase': 'PREPARING', 'enabled': False, 'ready': False}, '试运行准备中', False),
+            ({'phase': 'PAUSED', 'enabled': False, 'ready': False}, '接待已暂停', False),
+            ({'phase': 'BLOCKED', 'enabled': False, 'ready': False}, '试运行未启动', False),
             ({'phase': 'STOP_UNVERIFIED', 'enabled': False, 'ready': False,
-              'stop_unverified': True}, '结果待核验', True),
+              'stop_unverified': True}, '结果待核验', False),
             ({'phase': 'RUNNING', 'enabled': True, 'ready': True,
-              'dispatch_pending': True}, '等待平台回执', True),
+              'dispatch_pending': True}, '等待平台回执', False),
         ]
         for state, expected, checked in states:
             with self.subTest(phase=state['phase']), patch.object(self.ui.fleet, 'store_metadata', return_value=state):
@@ -237,12 +239,27 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         card = self.shop_card(other_id, filter_index=2)
         self.assertNotEqual(card.findChild(QPushButton, 'receptionCardState').text(), '实时试运行')
         self.assertFalse(card.toggle.isEnabled())
-        self.assertTrue(card.toggle.isChecked())  # this other store's AI preference is independently enabled
+        self.assertFalse(card.toggle.isChecked())  # Its auto reception remains off; AI is separate.
         self.assertTrue(self.fixture.registry.get(other_id)['ai_enabled'])
         card.toggle.click()
         self.assertFalse(self.fixture.registry.get(other_id)['auto_reply_enabled'])
         self.assertFalse(self.fixture.core.pilot_active(other_id))
         self.assertTrue(self.fixture.core.pilot_active(self.sid))
+        self.assertEqual(self.fixture.transport.sends, [])
+
+    def test_stale_card_callback_cannot_promote_pilot_to_persistent_reception(self):
+        self.start_pilot()
+        self.ui._toggle_shop_auto_reply(self.sid, True)
+        self.assertFalse(self.fixture.registry.get(self.sid)["auto_reply_enabled"])
+        self.assertTrue(self.fixture.core.pilot_active(self.sid))
+        self.assertTrue(self.runtime.metadata(self.sid)["ready"])
+        self.assertEqual(self.fixture.transport.sends, [])
+
+    def test_stale_card_callback_rechecks_live_identity_before_starting(self):
+        with patch.object(self.ui, "_session_flags", return_value={"verified": False}):
+            self.ui._toggle_shop_auto_reply(self.sid, True)
+        self.assertFalse(self.fixture.registry.get(self.sid)["auto_reply_enabled"])
+        self.assertFalse(self.fixture.core.pilot_active(self.sid))
         self.assertEqual(self.fixture.transport.sends, [])
 
     def test_real_focus_uses_current_pilot_without_persisting_auto_preference(self):

@@ -22,7 +22,7 @@ import time
 import uuid
 
 from core.reception_auto_reply import _store_key
-from core.reception_media import observed_image_url
+from core.reception_media import observed_image_url, pdd_video_row
 
 
 _UNRESOLVED = ("RESERVED", "SUBMITTED")
@@ -159,6 +159,8 @@ def _validate_context(context):
             or context.reservation_id is not None and (_id(context.reservation_id) != context.reservation_id)
             or not _text(context.source_text, 20000) or not _text(context.candidate_text, 8000)
             or not (context.source_kind == "text" and context.source_image_url == ""
+                    or context.platform == "pinduoduo" and context.source_kind == "video"
+                    and context.source_text == "[视频]" and context.source_image_url == ""
                     or observed_image_url(context.platform, context.source_kind, context.source_text, context.source_image_url))
             or type(context.baseline_message_ids) is not tuple or not 1 <= len(context.baseline_message_ids) <= 4096
             or any(_id(value) != value or value is None for value in context.baseline_message_ids)
@@ -261,6 +263,14 @@ class PddReceiptStore:
             connection.execute("""CREATE TABLE IF NOT EXISTS reception_pdd_hold_boundaries_v1 (
                 message_key TEXT PRIMARY KEY, reservation_id TEXT NOT NULL, later_source_id TEXT NOT NULL,
                 later_outgoing_id TEXT NOT NULL, checked_at REAL NOT NULL)""")
+            # Keep the exact cancelled generation readable by its original ID.
+            # Existing ledger joins continue to see a single current receipt per message.
+            connection.execute("""CREATE TABLE IF NOT EXISTS reception_pdd_not_sent_receipts_v1 (
+                receipt_id TEXT PRIMARY KEY, reservation_id TEXT NOT NULL UNIQUE, message_key TEXT NOT NULL,
+                platform TEXT NOT NULL, shop_id TEXT NOT NULL, context_json TEXT NOT NULL, created_at REAL NOT NULL,
+                recorded_at REAL NOT NULL, evidence_digest TEXT)""")
+            connection.execute("""CREATE INDEX IF NOT EXISTS pdd_not_sent_message_v1
+                ON reception_pdd_not_sent_receipts_v1(message_key)""")
 
     @contextmanager
     def _connection(self):
@@ -286,7 +296,74 @@ class PddReceiptStore:
     def get(self, receipt_id):
         with self._lock, self._connection() as connection:
             row = connection.execute("SELECT * FROM reception_receipts_v1 WHERE receipt_id=?", (receipt_id,)).fetchone()
-            return _restore(row) if row else None
+            return _restore(row) if row else self._recorded_cancellation(connection, receipt_id)
+
+    @staticmethod
+    def _recorded_cancellation(connection, receipt_id):
+        row = connection.execute("""SELECT *, 'CANCELLED' AS state, NULL AS submitted_at,
+            NULL AS confirmed_at, NULL AS outgoing_message_id FROM reception_pdd_not_sent_receipts_v1
+            WHERE receipt_id=?""", (receipt_id,)).fetchone()
+        return _restore(row) if row is not None else None
+
+    def record_owned_not_sent(self, receipt_id, reservation_id, *, evidence_digest=None):
+        """Record a positively verified, pre-effect adapter result for this reservation.
+
+        A legacy receipt already marked CANCELLED requires independently matched
+        original adapter evidence. A message-level cancellation alone is never imported.
+        """
+        if (not reservation_id or (evidence_digest is not None and
+                (type(evidence_digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", evidence_digest)))):
+            raise ReceiptConflict("receipt_not_sent_evidence_invalid")
+        with self._lock, self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = self._recorded_cancellation(connection, receipt_id)
+            if prior is not None and prior.context.reservation_id == reservation_id:
+                return prior
+            row = connection.execute("SELECT * FROM reception_receipts_v1 WHERE receipt_id=?", (receipt_id,)).fetchone()
+            if (row is None or row["reservation_id"] != reservation_id or
+                    row["state"] != ("RESERVED" if evidence_digest is None else "CANCELLED") or
+                    any(row[k] is not None for k in ("renderer_attempt_id", "submitted_at", "confirmed_at", "outgoing_message_id"))):
+                raise ReceiptConflict("receipt_not_sent_generation_mismatch")
+            record = _restore(row)
+            key = record.context.message_key
+            settled = connection.execute("""SELECT 1 FROM reception_messages m
+                JOIN reception_unsent_origin_v1 u ON u.message_key=m.message_key AND u.status=m.status
+                WHERE m.message_key=? AND m.status='CANCELLED' AND u.origin='OWNED_NOT_SENT'
+                AND NOT EXISTS (SELECT 1 FROM reception_unverified_guards_v1 WHERE message_key=m.message_key OR reservation_id=?)
+                AND NOT EXISTS (SELECT 1 FROM reception_message_owners_v1 WHERE message_key=m.message_key)
+                AND NOT EXISTS (SELECT 1 FROM reception_settlement_audit_v1 WHERE message_key=m.message_key)
+                AND NOT EXISTS (SELECT 1 FROM reception_reminder_recheck_v1 WHERE message_key=m.message_key)""",
+                (key, reservation_id)).fetchone()
+            if settled is None:
+                raise ReceiptConflict("receipt_not_sent_ledger_mismatch")
+            connection.execute("""INSERT INTO reception_pdd_not_sent_receipts_v1
+                (receipt_id,reservation_id,message_key,platform,shop_id,context_json,created_at,recorded_at,evidence_digest)
+                SELECT receipt_id,reservation_id,message_key,platform,shop_id,context_json,created_at,?,?
+                FROM reception_receipts_v1 WHERE receipt_id=?""", (self._now(), evidence_digest, receipt_id))
+            connection.execute("UPDATE reception_receipts_v1 SET state='CANCELLED' WHERE receipt_id=?", (receipt_id,))
+            return replace(record, state="CANCELLED")
+
+    def _retire_for_retry(self, connection, row, context):
+        old = _restore(row)
+        recorded = self._recorded_cancellation(connection, old.receipt_id)
+        identity = ("platform", "shop_id", "operator_id", "customer_id", "conversation_id", "source_message_id",
+                    "source_kind", "source_text", "source_image_url")
+        if (old.state != "CANCELLED" or old != recorded or row["renderer_attempt_id"] is not None
+                or context.reservation_id == old.context.reservation_id or context.created_at < old.context.created_at
+                or any(getattr(context, k) != getattr(old.context, k) for k in identity)):
+            raise ReceiptConflict("receipt_context_conflict")
+        # The live store fence must belong to this new generation, not to the
+        # cancelled generation or another buyer. Share the transaction with the swap.
+        guard = connection.execute("""SELECT 1 FROM reception_store_unverified_v1 g
+            JOIN reception_message_owners_v1 o ON o.message_key=g.message_key AND o.owner=g.owner
+            WHERE g.store_key=? AND g.message_key=? AND g.reservation_id=?
+            AND NOT EXISTS (SELECT 1 FROM reception_pdd_delivery_holds_v1 WHERE message_key=g.message_key)
+            AND NOT EXISTS (SELECT 1 FROM reception_settlement_audit_v1 WHERE message_key=g.message_key)
+            AND NOT EXISTS (SELECT 1 FROM reception_reminder_recheck_v1 WHERE message_key=g.message_key)""",
+            (_store_key(context.platform, context.shop_id), context.message_key, context.reservation_id)).fetchone()
+        if guard is None:
+            raise ReceiptConflict("receipt_retry_guard_mismatch")
+        connection.execute("DELETE FROM reception_receipts_v1 WHERE receipt_id=?", (old.receipt_id,))
 
     def save_before_send(self, context):
         context = _validate_context(context)
@@ -300,7 +377,19 @@ class PddReceiptStore:
             connection.execute("BEGIN IMMEDIATE")
             if self._ledger_status(connection, context.message_key) != "SENT_UNVERIFIED":
                 raise ReceiptConflict("receipt_ledger_not_unverified")
+            if context.reservation_id is not None and connection.execute(
+                    "SELECT 1 FROM reception_pdd_not_sent_receipts_v1 WHERE reservation_id=?",
+                    (context.reservation_id,)).fetchone():
+                raise ReceiptConflict("receipt_reservation_retired")
+            if renderer_attempt_id is not None and connection.execute(
+                    "SELECT 1 FROM reception_pdd_not_sent_receipts_v1 WHERE message_key=?",
+                    (context.message_key,)).fetchone():
+                # An imported renderer attempt has no Python reservation ID.
+                raise ReceiptConflict("receipt_renderer_generation_ambiguous")
             old = connection.execute("SELECT * FROM reception_receipts_v1 WHERE message_key=?", (context.message_key,)).fetchone()
+            if old is not None and old["state"] == "CANCELLED" and renderer_attempt_id is None:
+                self._retire_for_retry(connection, old, context)
+                old = None
             if old is not None:
                 held = _restore(old)
                 if renderer_attempt_id is None:
@@ -367,7 +456,7 @@ class PddReceiptStore:
         if any(_id(value) != value or value is None for value in ids):
             raise ValueError("receipt_baseline_invalid")
         source_kind = baseline.get("latest_inbound_kind")
-        if source_kind not in ("text", "image"):
+        if source_kind not in ("text", "image", "video"):
             raise ValueError("receipt_source_text_required")
         key = receipt_message_key(platform="pinduoduo", shop_id=target.get("shop_id"),
             customer_id=target.get("customer_id"), conversation_id=target.get("conversation_id"),
@@ -388,6 +477,9 @@ class PddReceiptStore:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute("SELECT * FROM reception_receipts_v1 WHERE receipt_id=?", (receipt_id,)).fetchone()
             if row is None:
+                retired = self._recorded_cancellation(connection, receipt_id)
+                if retired is not None:
+                    return retired
                 raise ValueError("receipt_not_found")
             state = self._ledger_status(connection, row["message_key"])
             if row["state"] in _UNRESOLVED and state in {"SENT", "ANSWER_PRESENT", "CANCELLED"}:
@@ -512,7 +604,8 @@ class PddReceiptStore:
                         record.context.source_message_id) != (ticket.shop_id, ticket.operator_id, ticket.customer_id,
                                                                ticket.source_message_id):
                     return ReceiptResult("REJECTED", "RECEIPT_CONTEXT_CHANGED")
-                proof = _history_proof(record.context, envelope["raw"], ticket.request_id)
+                submission = (record.submitted_at, now) if record.state == "SUBMITTED" else None
+                proof = _history_proof(record.context, envelope["raw"], ticket.request_id, submission_window=submission)
                 # These failures already prove the exact incoming source. A
                 # matching but unlinked answer still leaves this buyer unverified.
                 if proof.status != "CONFIRMED" and proof.reason not in _OUTBOUND_UNPROVEN:
@@ -623,6 +716,110 @@ def _payment_safety_notice(row, context):
             and _history_shop_to_buyer(row, context))
 
 
+def _plain_buyer_message(row):
+    hint_fields = ("is_system_hint", "is_system_hint_mall", "is_system_hint_user", "system_hint",
+                   "no_unreply_hint", "no_reply_hint", "is_system_message", "is_system")
+    return (type(row.get("is_aut")) is int and row["is_aut"] == 0 and row.get("template_name") is None
+            and row.get("manual_reply", 0) == 0 and row.get("conv_silent", False) is False
+            and "context" not in row and "mall_context" not in row and not any(row.get(key, 0) != 0 for key in hint_fields))
+
+
+def _merchant_reply_prompt(row):
+    info = row.get("info")
+    if type(info) is not dict or type(info.get("version")) is not int or info["version"] != 1:
+        return False
+    body, parts = row.get("content"), info.get("mall_item_content")
+    if type(body) is not str or type(parts) is not list or any(type(item) is not dict for item in parts):
+        return False
+    kinds = [item.get("type") for item in parts]
+    if row.get("template_name") == "mall_robot_same_answer":
+        return (kinds == ["text"] and body == "机器人反复出现相同的答案内容，请人工检查并跟进"
+                and info.get("mall_content") == body)
+    if row.get("template_name") == "remind_customer_service_mall":
+        return kinds == ["text"] and body.rstrip() == "消费者催促您，请尽快回复！"
+    return (row.get("template_name") == "guide_merchant_tips" and kinds == ["text", "menu_item"]
+            and body == "您好像还没有配置消费者问到的常见问题回答，为了提升您的接待效率、减少顾客流失，建议您尽快完善此配置 立即配置")
+
+
+def _prior_robot_answer(context, rows, source_index, source_at):
+    if source_index + 1 >= len(rows):
+        return False
+    prior = rows[source_index + 1]
+    expected = _id(rows[source_index].get("pre_msg_id"))
+    if prior.get("type") == 74 and prior.get("template_name") == "merchant_robot_open_guide_hint":
+        guide, guide_id, guide_at = prior, _id(prior.get("msg_id")), _stamp(prior.get("ts"))
+        info, body = guide.get("info"), guide.get("content")
+        if (source_index + 2 >= len(rows) or guide_id is None or guide_id != expected
+                or guide_id not in context.baseline_message_ids or sum(_id(r.get("msg_id")) == guide_id for r in rows) != 1
+                or guide_at is None or guide_at > source_at or not _history_shop_to_buyer(guide, context)
+                or type(guide.get("type")) is not int or type(guide.get("no_unreply_hint")) is not int or guide["no_unreply_hint"] != 1
+                or type(guide.get("is_aut")) is not int or guide["is_aut"] != 0 or "manual_reply" in guide
+                or guide.get("conv_silent", False) is not False or type(info) is not dict
+                or type(info.get("content")) is not list or not info["content"]
+                or type(body) is not str or "机器人" not in body or "接待" not in body):
+            return False
+        prior, expected, source_at = rows[source_index + 2], _id(guide.get("pre_msg_id")), guide_at
+    prior_id, prior_at = _id(prior.get("msg_id")), _stamp(prior.get("ts"))
+    return (prior_id is not None and prior_id == expected and prior_id in context.baseline_message_ids
+            and sum(_id(row.get("msg_id")) == prior_id for row in rows) == 1
+            and prior_at is not None and prior_at <= source_at and _history_shop_to_buyer(prior, context)
+            and type(prior.get("type")) is int and prior["type"] == 0
+            and prior.get("template_name") == "mall_robot_text_msg" and prior.get("conv_silent", False) is False
+            and type(prior.get("is_aut")) is int and prior["is_aut"] == 0
+            and type(prior.get("manual_reply")) is int and prior["manual_reply"] == 1
+            and _text(prior.get("content"), 8000) and prior["content"].strip() != context.candidate_text.strip())
+
+
+def _shipping_delay_notice(row, context):
+    buyer_text = "已催促商家尽快发货，请您耐心等待"
+    merchant_text = "订单已发货延误，消费者催促尽快发货，请您尽快发出，若库存不足，建议您申请缺货。"
+    info = row.get("info")
+    if type(info) is not dict or type(info.get("version")) is not int or info["version"] != 0:
+        return False
+
+    def one_text(items, text):
+        return (type(items) is list and len(items) == 1 and type(items[0]) is dict
+                and items[0].get("type") == "text" and items[0].get("text") == text)
+
+    flags = ("is_system_hint", "is_system_hint_mall", "is_system_hint_user", "system_hint",
+             "no_reply_hint", "is_system_message", "is_system")
+    return (row.get("content") == buyer_text and info.get("mall_content") == merchant_text
+            and one_text(info.get("item_content"), buyer_text) and one_text(info.get("mall_item_content"), merchant_text)
+            and all(type(row.get(key, 0)) is int and row.get(key, 0) == 0 for key in flags)
+            and type(row.get("is_aut")) is int and row["is_aut"] == 0 and _history_shop_to_buyer(row, context))
+
+
+def _service_ticket_notice(ticket):
+    notice = "消费者反馈的订单问题，已为您创建为工单，请您及时跟进处理"
+    info = ticket.get("info")
+    if type(info) is not dict:
+        return False
+    parts = info.get("mall_item_content")
+    return (ticket.get("content") == notice and type(info.get("version")) is int and info["version"] == 1
+            and info.get("mall_content") == notice and type(parts) is list and len(parts) == 2
+            and all(type(part) is dict for part in parts)
+            and [part.get("type") for part in parts] == ["text", "menu_item"]
+            and "manual_reply" not in ticket and type(ticket.get("is_aut")) is int and ticket["is_aut"] == 0)
+
+
+def _hosted_work_order_notices(warning, ticket):
+    card = warning.get("info")
+    return (_service_ticket_notice(ticket) and type(card) is dict
+            and warning.get("content") == "请尽快解决售后问题，避免平台介入退款"
+            and type(card.get("title")) is str and type(card.get("goods_info")) is dict
+            and type(card.get("text_list")) is list and type(card.get("mbtn_list")) is list
+            and "no_unreply_hint" not in warning and "manual_reply" not in warning
+            and type(warning.get("is_aut")) is int and warning["is_aut"] == 0)
+
+
+def _robot_handoff_notice(row):
+    info, body = row.get("info"), row.get("content")
+    return (type(info) is dict and type(info.get("version")) is int and info["version"] == 0
+            and type(body) is str and "机器人" in body and "人工" in body and info.get("mall_content") == body
+            and type(info.get("mall_complaint_ts")) is int and "manual_reply" not in row
+            and type(row.get("is_aut")) is int and row["is_aut"] == 0)
+
+
 def _history_notice_link(context, rows, sent_index, source_index, sent_at, source_at):
     """Verify an observed chain of adjacent non-reply platform notices."""
     if source_index - sent_index not in (2, 3, 4) or source_at is None or sent_at is None:
@@ -637,18 +834,83 @@ def _history_notice_link(context, rows, sent_index, source_index, sent_at, sourc
         (8, "dispute_warning"),
     )
     hosting_warning = kinds == ((8, "aftersales_hosting_warning_card"),)
-    payment_safety = None
-    if hosting_warning:
+    non_hosted_warning = kinds == ((8, "no_aftersales_hosting_warning_card"),)
+    service_warning = kinds == ((8, "service_todo_warning"),)
+    hosted_work_order = kinds == ((8, "aftersales_hosting_warning_card"), (31, "service_todo_system_hint"))
+    transfer_tickets = (len(hints) >= 2 and kinds[-1] == (31, "merchant_robot_system_hint_to_merchant_alone_text")
+                        and all(kind == (31, "service_todo_system_hint") for kind in kinds[:-1]))
+    merchant_notice = None
+    if hosting_warning or non_hosted_warning or service_warning:
         hint = hints[0]
         info = hint.get("info")
-        # The caller has selected either an exact candidate or an aged,
-        # verified merchant answer. The notice links that answer to the source.
-        if (context.source_kind != "text"
-                or type(info) is not dict or not {"goods_info", "mbtn_list", "text_list", "title"} <= info.keys()
+        fields = {"goods_info", "text_list", "title"}
+        if (context.source_kind != "text" or type(info) is not dict or not fields <= info.keys()
                 or "manual_reply" in hint or "no_unreply_hint" in hint or "is_aut" not in hint):
             return False
+        if hosting_warning and "mbtn_list" not in info:
+            return False
+        if service_warning:
+            source = rows[source_index]
+            if (info.keys() != fields | {"mbtn_list"} or type(info["goods_info"]) is not dict
+                    or type(info["title"]) is not str or type(info["text_list"]) is not list
+                    or type(info["mbtn_list"]) is not list or source.get("template_name") is not None
+                    or rows[sent_index].get("content") != context.candidate_text
+                    or rows[sent_index].get("conv_silent", False) is not False):
+                return False
+        # A standalone non-hosted warning was observed with a visible, exact
+        # draft and no action buttons. A different answer is still unverified.
+        if non_hosted_warning and (info.keys() != fields or type(info["goods_info"]) is not dict
+                or type(info["text_list"]) is not list or type(info["title"]) is not str
+                or rows[sent_index].get("content") != context.candidate_text
+                or rows[sent_index].get("conv_silent", False) is not False):
+            return False
+    elif hosted_work_order or transfer_tickets:
+        sent = rows[sent_index]
+        if (context.source_kind != "text" or not _plain_buyer_message(rows[source_index])
+                or sent.get("content") != context.candidate_text or sent.get("conv_silent", False) is not False):
+            return False
+        if hosted_work_order and not _hosted_work_order_notices(*hints):
+            return False
+        if transfer_tickets and not (_robot_handoff_notice(hints[-1]) and all(_service_ticket_notice(h) for h in hints[:-1])):
+            return False
+    elif kinds in (((31, "guide_merchant_tips"),), ((31, "guide_merchant_tips"), (41, "user_source")),
+                   ((31, "remind_customer_service_mall"),), ((31, "remind_customer_service_mall"), (41, "user_source")),
+                   ((31, "mall_robot_same_answer"),)):
+        prompt, source = hints[0], rows[source_index]
+        if (context.source_kind != "text" or not _plain_buyer_message(source)
+                or rows[sent_index].get("content") != context.candidate_text or rows[sent_index].get("conv_silent", False) is not False
+                or type(prompt.get("is_aut")) is not int or prompt["is_aut"] != 0 or not _merchant_reply_prompt(prompt)):
+            return False
+        # The extra goods-entry card was verified before dispatch. Require its
+        # explicit origin flag as well as the scope, baseline and links below.
+        if len(hints) == 2 and type(hints[1].get("is_aut")) is not int:
+            return False
+        if prompt.get("template_name") == "mall_robot_same_answer" and not _prior_robot_answer(context, rows, source_index, source_at):
+            return False
+    elif kinds in (((31, "delay_ship_3_d_urge_mall_b_c"),),
+                   ((31, "delay_ship_3_d_urge_mall_b_c"), (31, "service_todo_system_hint"),
+                    (31, "merchant_robot_system_hint_to_merchant_alone_text"))):
+        prompt = hints[0]
+        if (context.source_kind != "text" or not _plain_buyer_message(rows[source_index])
+                or rows[sent_index].get("content") != context.candidate_text
+                or rows[sent_index].get("conv_silent", False) is not False or not _shipping_delay_notice(prompt, context)):
+            return False
+        if len(hints) == 3 and not (_service_ticket_notice(hints[1]) and _robot_handoff_notice(hints[2])):
+            return False
+        merchant_notice = prompt
     elif kinds == ((41, "user_source"), (31, None)) and _payment_safety_notice(hints[-1], context):
-        payment_safety = hints[-1]
+        merchant_notice = hints[-1]
+    elif kinds in (((51, "mall_goods_recommend"),), ((51, "mall_goods_recommend"), (41, "user_source"))):
+        info = hints[0].get("info")
+        source = rows[source_index]
+        if (context.source_kind != "text" or source.get("template_name") is not None
+                or (len(hints) == 1 and not _plain_buyer_message(source))
+                or rows[sent_index].get("content") != context.candidate_text
+                or rows[sent_index].get("conv_silent", False) is not False
+                or type(info) is not dict or type(info.get("title")) is not str
+                or type(info.get("goods_list")) is not list or type(info.get("params")) is not dict
+                or type(info.get("valid_time")) not in (int, float)):
+            return False
     elif not mediation_chain and kinds not in (
         ((41, "user_source"),),
         ((31, "merchant_robot_system_hint_to_merchant_alone_text"),),
@@ -661,14 +923,15 @@ def _history_notice_link(context, rows, sent_index, source_index, sent_at, sourc
         hint_id, hint_at = _id(hint.get("msg_id")), _stamp(hint.get("ts"))
         manual_reply, is_aut = hint.get("manual_reply", 0), hint.get("is_aut", 0)
         reminder = hint.get("no_unreply_hint", 0)
-        expected_reminder = 0 if hosting_warning or (mediation_chain and index != 1) else 1
+        warning_row = hosting_warning or non_hosted_warning or service_warning or (hosted_work_order and index == 0)
+        expected_reminder = 0 if warning_row or (mediation_chain and index != 1) else 1
         if (hint_id is None or hint_id not in context.baseline_message_ids
                 or sum(_id(row.get("msg_id")) == hint_id for row in rows) != 1
                 or _id(previous.get("pre_msg_id")) != hint_id
                 or type(reminder) is not int or reminder != expected_reminder
                 or type(manual_reply) is not int or manual_reply != 0
                 or type(is_aut) is not int or is_aut != 0 or hint.get("conv_silent", False) is not False
-                or hint is not payment_safety and not _history_buyer_to_shop(hint, context)
+                or hint is not merchant_notice and not _history_buyer_to_shop(hint, context)
                 or hint_at is None or not source_at <= hint_at <= previous_at):
             return False
         previous, previous_at = hint, hint_at
@@ -683,7 +946,77 @@ def _linked_answer(context, rows, sent_index, source_index):
             or (sent_at is not None and source_at is not None and sent_at < source_at)):
         return False
     direct = source_index == sent_index + 1 and _id(sent.get("pre_msg_id")) == context.source_message_id
+    if context.source_kind == "video":
+        return direct
     return direct or _history_notice_link(context, rows, sent_index, source_index, sent_at, source_at)
+
+
+def _same_second_following_photo(context, rows, sent_index, source_index, window):
+    """Use the platform's parent links when it returns an answer before its same-second child."""
+    if context.source_kind != "image" or window is None or sent_index < 1 or source_index != sent_index + 2:
+        return False
+    follow, sent, photo, source = rows[sent_index - 1:source_index + 1]
+    if (type(photo.get("type")) is not int or photo["type"] != 1
+            or not observed_image_url("pinduoduo", "image", "[图片]", photo.get("content"))
+            or type(follow.get("type")) is not int or follow["type"] != 0 or not _text(follow.get("content"), 20000)
+            or sent.get("template_name") is not None or sent.get("conv_silent", False) is not False
+            or not all(_history_buyer_to_shop(row, context) and _plain_buyer_message(row)
+                       for row in (source, photo, follow))):
+        return False
+    second = _stamp(sent.get("ts"))
+    source_at, follow_at = _wall_timestamp(source.get("ts")), _wall_timestamp(follow.get("ts"))
+    submitted, observed = window
+    if (second is None or second >= 10**12 or _stamp(photo.get("ts")) != second
+            or source_at is None or follow_at is None or not _time(submitted) or not _time(observed)
+            or not source_at <= context.created_at <= submitted or not second <= submitted < second + 1
+            or not second + 1 <= follow_at <= observed):
+        return False
+    # The platform order is source -> answer -> new image -> later question.
+    # Every ID and each outgoing edge must occur once in this official history.
+    chain = [source, sent, photo, follow]
+    chain_ids = [_id(row.get("msg_id")) for row in chain]
+    all_ids = [_id(row.get("msg_id")) for row in rows]
+    parents = [_id(row.get("pre_msg_id")) for row in rows]
+    return (len(set(chain_ids)) == len(chain) and
+            all(mid and mid.isascii() and mid.isdecimal() and all_ids.count(mid) == 1 for mid in chain_ids)
+            and chain_ids[0] in context.baseline_message_ids
+            and not any(mid in context.baseline_message_ids for mid in chain_ids[1:])
+            and _id(source.get("pre_msg_id")) not in chain_ids
+            and all(_id(child.get("pre_msg_id")) == parent and parents.count(parent) == 1
+                    for child, parent in zip(chain[1:], chain_ids)))
+
+
+def _photos_during_submission(context, rows, sent_index, source_index, window):
+    """Match the original text when buyer photos arrived between reservation and submission."""
+    if window is None or context.source_kind != "text" or source_index <= sent_index + 1:
+        return False
+    submitted, observed = window
+    sent, source = rows[sent_index], rows[source_index]
+    sent_at, source_at = _wall_timestamp(sent.get("ts")), _wall_timestamp(source.get("ts"))
+    if (not _plain_buyer_message(source) or sent.get("template_name") is not None
+            or sent.get("conv_silent", False) is not False or not _time(submitted)
+            or source_at is None or sent_at is None
+            or not source_at <= context.created_at <= submitted <= sent_at <= observed):
+        return False
+
+    previous_id = context.source_message_id
+    previous_time = context.created_at
+    ids = [_id(row.get("msg_id")) for row in rows]
+    for photo in reversed(rows[sent_index + 1:source_index]):
+        mid, stamp = _id(photo.get("msg_id")), _stamp(photo.get("ts"))
+        if (mid is None or ids.count(mid) != 1 or mid in context.baseline_message_ids
+                or _id(photo.get("pre_msg_id")) != previous_id or stamp is None
+                or type(photo.get("type")) is not int or photo["type"] != 1
+                or not _history_buyer_to_shop(photo, context) or not _plain_buyer_message(photo)
+                or not observed_image_url("pinduoduo", "image", "[图片]", photo.get("content"))):
+            return False
+        at = _wall_timestamp(stamp)
+        # A seconds-only platform timestamp must fall wholly inside the send window.
+        resolution = 0.001 if stamp >= 10**12 else 1
+        if at < previous_time or at + resolution > submitted:
+            return False
+        previous_id, previous_time = mid, at
+    return _id(sent.get("pre_msg_id")) == previous_id
 
 
 def _wall_timestamp(value):
@@ -710,6 +1043,56 @@ def _is_closed_exchange(context, answer, later_source, submitted, now):
             and all(_id(row.get("msg_id")) not in context.baseline_message_ids for row in (answer, later_source)))
 
 
+def _buyer_after_submitted_card(record, rows, source_index, now):
+    """Recognize a new buyer turn after a matching merchant reply without settling the old card."""
+    if source_index < 4 or record.context.source_kind != "text":
+        return None
+    context = record.context
+    follow, answer, notice, question, card = rows[source_index - 4:source_index + 1]
+    if (card.get("template_name") != "user_goods_card" or card.get("type") != 0
+            or card.get("content") != context.source_text or not _history_buyer_to_shop(card, context)
+            or type(card.get("manual_reply")) is not int or card["manual_reply"] != 1):
+        return None
+    for row in (card, notice, answer):
+        if type(row.get("is_aut")) is not int or row["is_aut"] != 0 or row.get("conv_silent", False) is not False:
+            return None
+    for row in (question, follow):
+        if (type(row.get("type")) is not int or row["type"] != 0 or not _text(row.get("content"), 20000)
+                or not _plain_buyer_message(row) or type(row.get("manual_reply", 0)) is not int
+                or not _history_buyer_to_shop(row, context)):
+            return None
+    if (notice.get("template_name") != "user_source" or notice.get("type") != 41
+            or type(notice.get("no_unreply_hint")) is not int or notice["no_unreply_hint"] != 1
+            or type(notice.get("manual_reply", 0)) is not int or notice.get("manual_reply", 0) != 0
+            or not _history_buyer_to_shop(notice, context)):
+        return None
+    matching = [row for row in rows if type(row.get("type")) is int and row["type"] == 0
+                and row.get("content") == context.candidate_text and _history_shop_to_buyer(row, context)]
+    if (len(matching) != 1 or matching[0] is not answer or answer.get("template_name") is not None
+            or type(answer.get("manual_reply")) is not int or answer["manual_reply"] != 1
+            or _id(answer["from"].get("csid")) is None):
+        return None
+    previous = context.source_message_id
+    for row in (question, notice, answer, follow):
+        current = _id(row.get("msg_id"))
+        if current in context.baseline_message_ids or _id(row.get("pre_msg_id")) != previous:
+            return None
+        previous = current
+
+    stamps = [_stamp(row.get("ts")) for row in (card, question, notice, answer, follow)]
+    if any(stamp is None for stamp in stamps):
+        return None
+    card_at, question_at, notice_at, answer_at, follow_at = map(_wall_timestamp, stamps)
+    # Times in seconds describe a whole second. The notice must precede submission
+    # and the next buyer message must follow the merchant reply even at that precision.
+    notice_end = notice_at + (0.001 if stamps[2] >= 10**12 else 1)
+    answer_end = answer_at + (0.001 if stamps[3] >= 10**12 else 1)
+    if not (card_at <= context.created_at <= question_at <= notice_at <= answer_at
+            and notice_end <= record.submitted_at < answer_end <= follow_at <= now):
+        return None
+    return _id(question["msg_id"]), _id(answer["msg_id"])
+
+
 def _newer_exchange(record, rows, now):
     """A closed later exchange can constrain a hold without settling its old send."""
     context = record.context
@@ -725,7 +1108,27 @@ def _newer_exchange(record, rows, now):
     for answer, later_source in zip(rows[:source_index - 1], rows[1:source_index]):
         if _is_closed_exchange(context, answer, later_source, record.submitted_at, now):
             return _id(later_source["msg_id"]), _id(answer["msg_id"])
-    return None
+    # A buyer can send again while the original draft is being submitted.
+    # Recognize the closed intervening exchange only to admit later questions.
+    if context.source_kind == "text" and source_index >= 3:
+        follow, answer, intervening, source = rows[source_index - 3:source_index + 1]
+        received_at = _wall_timestamp(intervening.get("ts"))
+        answered_at = _wall_timestamp(answer.get("ts"))
+        follow_at = _wall_timestamp(follow.get("ts"))
+        if (received_at is not None and answered_at is not None and follow_at is not None
+                and original_at <= context.created_at < received_at < record.submitted_at <= answered_at < follow_at <= now
+                and _history_buyer_to_shop(source, context) and source.get("content") == context.source_text
+                and _plain_buyer_message(source) and _plain_buyer_message(follow)
+                and _history_buyer_to_shop(follow, context)
+                and _id(follow.get("msg_id")) not in context.baseline_message_ids
+                and _id(intervening.get("pre_msg_id")) == context.source_message_id
+                and _id(follow.get("pre_msg_id")) == _id(answer.get("msg_id"))
+                and answer.get("content") == context.candidate_text
+                and sum(row.get("content") == context.candidate_text
+                        and _history_shop_to_buyer(row, context) for row in rows) == 1
+                and _is_closed_exchange(context, answer, intervening, context.created_at, now)):
+            return _id(intervening["msg_id"]), _id(answer["msg_id"])
+    return _buyer_after_submitted_card(record, rows, source_index, now)
 
 
 def _alternate_answer(context, rows, indices, source_index, window):
@@ -747,7 +1150,7 @@ def _alternate_answer(context, rows, indices, source_index, window):
     return None
 
 
-def _history_proof(context, raw, request_id, *, alternate_window=None):
+def _history_proof(context, raw, request_id, *, alternate_window=None, submission_window=None):
     reject = lambda reason: ReceiptResult("REJECTED", reason)
     if type(raw) is not dict or raw.get("success") is not True or type(raw.get("result")) is not dict:
         return reject("RECEIPT_HISTORY_ENVELOPE_INVALID")
@@ -768,8 +1171,9 @@ def _history_proof(context, raw, request_id, *, alternate_window=None):
     image_source = context.source_kind == "image"
     source_type = 1 if image_source else 0
     source_body = context.source_image_url if image_source else context.source_text
-    if (not _history_buyer_to_shop(source, context) or type(source.get("type")) is not int
-            or source["type"] != source_type or source.get("content") != source_body):
+    body_matches = (pdd_video_row(source) if context.source_kind == "video" else
+                    type(source.get("type")) is int and source["type"] == source_type and source.get("content") == source_body)
+    if not _history_buyer_to_shop(source, context) or not body_matches:
         return reject("RECEIPT_SOURCE_SCOPE_OR_BODY_MISMATCH")
     source_index = rows.index(source)
     candidates, alternatives = [], []
@@ -816,9 +1220,10 @@ def _history_proof(context, raw, request_id, *, alternate_window=None):
     mid = _id(rows[sent_index]["msg_id"])
     if sum(_id(row.get("msg_id")) == mid for row in rows) != 1:
         return reject("RECEIPT_OUTBOUND_ID_AMBIGUOUS")
-    # A direct predecessor or a verified chain of platform notices must
-    # connect the outbound to the exact question. Time alone is insufficient.
-    if not _linked_answer(context, rows, sent_index, source_index):
+    # Match the exact buyer turn through its platform predecessor links.
+    if not (_linked_answer(context, rows, sent_index, source_index)
+            or _photos_during_submission(context, rows, sent_index, source_index, submission_window)
+            or _same_second_following_photo(context, rows, sent_index, source_index, submission_window)):
         return alternate or reject("RECEIPT_OUTBOUND_ORDER_UNVERIFIED")
     # The browser click has no bound send ACK. An identical manual answer is
     # enough to stop duplicate replies, but must never count as our own send.

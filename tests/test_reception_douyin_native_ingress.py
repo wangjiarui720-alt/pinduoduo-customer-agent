@@ -33,9 +33,14 @@ const models=backing([]),groups=backing([[conv,scalar(mst({map:models}))]]),conv
 const conversations=backing([[conv,scalar(conversation)]]);
 const info=mst({isInitPulling:false,isPullingConversations:false,conversationMap:conversations,messagesByConversationId:groups});
 const root=mst({conversationsInfo:info});
-function model(id,over={}){const o=mst({serverId:id,conversationId:conv,content:'PRIVATE_BODY',type:1000,isFakeMessage:false,ext:ext(),...over});
- const key='LOCAL_KEY_'+held.length;Map.prototype.set.call(models.data_,key,scalar(o));held.push(o);return o;}
-model('OFFICIAL_MESSAGE_OLD');
+function model(id,over={},lazy=false){const o=mst({serverId:id,conversationId:conv,content:'PRIVATE_BODY',type:1000,isFakeMessage:false,ext:ext(),...over});
+ const key='LOCAL_KEY_'+held.length;
+ Map.prototype.set.call(models.data_,key,scalar(o));
+ if(lazy){const node=Map.prototype.get.call(models.data_,key).value_;
+  node._childNodes=Object.fromEntries(Object.getOwnPropertyNames(o).map(k=>[k,leaf(o,k)]));
+  node.storedValue=undefined;}
+ held.push(o);return o;}
+model('OFFICIAL_MESSAGE_OLD',{},p.initialLazy===true);
 const stream={closed:false,isStopped:false,observers:[]};
 const streamProto={
  _subscribe(x){if(this.closed)throw Error('closed');return this.hasError?x.error(this.thrownError):this.isStopped?x.complete():(this.observers.push(x),{});},
@@ -76,6 +81,7 @@ if(p.case==='invalidOldId')leaf(held[0],'serverId').storedValue=' unknown ';
 if(p.case==='rootGetter')Object.defineProperty(window,'__monaGlobalStore',{get:forbidden});
 const run=eval(p.source),results=[];
 for(const a of (p.steps||[{action:'preflight'}])){
+ if(a.kind==='legacyStart'){eval(p.legacySource)('start',{...cfg,...a.cfg},account);continue;}
  if(a.kind==='clock'){now=a.value;continue;}
  if(a.kind==='account'){accountOk=a.value;continue;}
  if(a.kind==='epoch'){performance.timeOrigin+=1;continue;}
@@ -101,7 +107,7 @@ for(const a of (p.steps||[{action:'preflight'}])){
   const over={...a.fields};if(a.ext)over.ext={...ext(),...a.ext};
   if(a.omitExt){over.ext=over.ext||ext();for(const k of a.omitExt)delete over.ext[k];}
   if(a.extAccessor){over.ext=over.ext||ext();Object.defineProperty(over.ext,a.extAccessor,{get:forbidden});}
-  const m=model(a.id||'OFFICIAL_MESSAGE_NEW',over);
+  const m=model(a.id||'OFFICIAL_MESSAGE_NEW',over,a.lazy===true);
   if(a.accessor)Object.defineProperty(leaf(m,a.accessor),'storedValue',{get:forbidden});continue;}
  if(a.kind==='buyer'){leaf(conversation,'buyerId').storedValue=a.value;continue;}
  const c={...cfg,...a.cfg};results.push(run(a.action,c,account));
@@ -601,6 +607,60 @@ class DouyinNativeIngressTests(unittest.TestCase):
                              {"kind": "model"}, {"action": "poll"}])
         self.assertEqual(out["results"][-1]["status"], "ERROR")
         self.assertEqual(out["results"][-1]["events"], [])
+
+    def test_current_lazy_message_joins_once_in_sequence_and_replays_the_same_poll(self):
+        out = self.run_case([
+            {"action": "start", "cfg": {"pollId": 0}},
+            {"kind": "callback", "id": "FIRST"}, {"kind": "callback", "id": "SECOND"},
+            {"kind": "model", "id": "SECOND"}, {"kind": "model", "id": "FIRST", "lazy": True},
+            {"kind": "clock", "value": 6000}, {"action": "poll", "cfg": {"pollId": 1}},
+            {"action": "poll", "cfg": {"pollId": 1}}, {"kind": "callback", "id": "FIRST"},
+            {"action": "poll", "cfg": {"pollId": 2}}, {"action": "stop"},
+        ])
+        _, received, replay, idle, stop = out["results"]
+        self.assertEqual([(e["message_id"], e["seq"]) for e in received["events"]],
+                         [("FIRST", 1), ("SECOND", 2)])
+        self.assertEqual(received["diagnostics"], [])
+        self.assertEqual(received, replay)
+        self.assertEqual(idle["events"], [])
+        self.assertEqual(stop["exported_count"], 2)
+
+    def test_preloaded_lazy_id_is_excluded_even_after_materialization(self):
+        for case in (None, "coldEmpty"):
+            with self.subTest(case=case):
+                steps = [{"action": "start"}]
+                if case:
+                    steps.extend([{"kind": "hydrate"}, {"action": "poll"}])
+                steps.extend([{"kind": "model", "id": "OFFICIAL_MESSAGE_OLD"},
+                              {"kind": "callback", "id": "OFFICIAL_MESSAGE_OLD"}, {"action": "poll"}])
+                out = self.run_case(steps, initialLazy=True, case=case)
+                baseline, replay = out["results"][-2:]
+                self.assertEqual(baseline["loaded_id_count"], 1)
+                self.assertEqual((replay["status"], replay["events"], replay["pending_count"]),
+                                 ("ACTIVE", [], 0))
+
+    def test_lazy_message_cannot_hide_a_duplicate_or_substitute_a_different_buyer_message(self):
+        first = [{"action": "start"}, {"kind": "callback"}]
+        for extra in (
+                [{"kind": "model"}, {"kind": "model", "lazy": True}],
+                [{"kind": "model", "lazy": True}, {"kind": "model", "lazy": True}],
+                [{"kind": "model", "lazy": True, "fields": {"isFakeMessage": True}}],
+                [{"kind": "model", "lazy": True, "fields": {"content": "DIFFERENT"}}],
+                [{"kind": "model", "lazy": True, "fields": {"conversationId": "OTHER"}}],
+                [{"kind": "model", "lazy": True, "ext": {"shop_id": "OTHER"}}],
+                [{"kind": "model", "lazy": True, "ext": {"sender_role": "2"}}],
+                [{"kind": "model", "lazy": True, "accessor": "content"}]):
+            with self.subTest(extra=extra):
+                result = self.run_case(first + extra + [{"action": "poll"}])["results"][-1]
+                self.assertEqual((result["status"], result["events"]), ("ERROR", []))
+
+    def test_old_listener_without_lazy_history_baseline_cannot_admit_lazy_replay(self):
+        old = (Path(__file__).parent / "fixtures/reception_douyin_start_v0.js").read_text(encoding="utf-8")
+        out = self.run_case([{"kind": "legacyStart"}, {"kind": "callback", "id": "OFFICIAL_MESSAGE_OLD"},
+                             {"kind": "clock", "value": 6000}, {"action": "poll"}],
+                            initialLazy=True, legacySource=old)
+        self.assertEqual(out["results"][0]["events"], [])
+        self.assertIn("INGRESS_JOIN_EXPIRED", out["results"][0]["diagnostics"])
 
     def test_delayed_poll_joins_an_already_hydrated_message_once(self):
         for poll_at in (5000, 5001, 29000):

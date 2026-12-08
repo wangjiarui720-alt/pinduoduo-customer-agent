@@ -396,6 +396,44 @@ class ReceptionReplyEngineTests(unittest.IsolatedAsyncioTestCase):
             identity_verified=True, **flags,
         ))
 
+    async def test_opaque_media_uses_configured_followup_without_inventing_contents(self):
+        from unittest.mock import patch
+        for platform, kind, text in (("pinduoduo", "video", "[视频]"), ("douyin", "unverified", "[语音]")):
+            job = self._job(source_kind=kind, direction="incoming", session_id="s1")
+            job.snapshot.platform, job.snapshot.source_text = platform, text
+            with patch("core.shop_fallback_config.clarification_text", return_value="请补充您想咨询的问题。"):
+                result = await self.engine(job)
+            self.assertTrue(result["may_auto_send"]); self.assertEqual(result["text"], "请补充您想咨询的问题。")
+            self.assertIn(result["followup_reason"], {"buyer_video", "opaque_media"})
+        self.client.chat.assert_not_awaited()
+        self.engine.scope_checker = lambda _: SimpleNamespace(allowed=False)
+        self.assertEqual((await self.engine(job))["reason"], "policy_rejected")
+        job.snapshot.auto_reply_enabled = False
+        self.assertEqual((await self.engine(job))["reason"], "auto_reply_disabled")
+
+    async def test_answer_unclear_keeps_ai_candidate_instead_of_stock_fallback(self):
+        # 基础问题的 AI 回答含「未标注 + 帮您核实」措辞（客观缺数据下的诚实回答），
+        # 会被判 answer_unclear，但应保留该非空回答发送，而非替换成固定兜底。
+        self.client.chat = AsyncMock(return_value=SimpleNamespace(
+            content="本款衣长详情页未标注，我帮您核实具体数值。"))
+        job = self._job(session_id="s1")
+        result = await self.engine(job)
+        self.assertTrue(result["may_auto_send"])
+        self.assertEqual(result["followup_reason"], "answer_unclear")
+        self.assertIn("帮您核实", result["text"])
+        self.assertNotIn("收到您的咨询", result["text"])
+
+    async def test_answer_unclear_with_shop_clarification_still_prefers_shop_text(self):
+        # 店铺配置了澄清文案时仍优先使用店铺文案，覆盖 AI 的含糊候选。
+        self.client.chat = AsyncMock(return_value=SimpleNamespace(
+            content="本款衣长详情页未标注，我帮您核实具体数值。"))
+        job = self._job(session_id="s1")
+        with patch("core.shop_fallback_config.clarification_text", return_value="请稍等，我为您查询。"):
+            result = await self.engine(job)
+        self.assertTrue(result["may_auto_send"])
+        self.assertEqual(result["followup_reason"], "answer_unclear")
+        self.assertEqual(result["text"], "请稍等，我为您查询。")
+
     async def test_repeated_robot_answer_uses_history_and_regenerates_before_send(self):
         job = self._job()
         job.snapshot.platform = "pinduoduo"

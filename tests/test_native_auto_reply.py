@@ -601,6 +601,21 @@ class NativeAutoReplyTests(unittest.TestCase):
         self.assertNotIn("通用兜底候选", self.drafts[0][3])
         self.assertEqual(self.transport.sends, [])
 
+    def test_configured_fallback_keeps_action_checks_when_reply_engine_cannot_load(self):
+        shop = Mock(session_id=self.a["session_id"], platform="pinduoduo", shop_id=self.a["shop_id"])
+        valid_text = "请说一下您需要的尺码，我帮您核对。"
+        with patch.dict("sys.modules", {"core.reception_reply_engine": None}), \
+                patch.object(self.core, "timing_loader", return_value={}):
+            for wording in (valid_text, "已经帮您转接人工客服。", "已退款。"):
+                with self.subTest(wording=wording), \
+                        patch("core.shop_fallback_config.clarification_text", return_value=wording):
+                    candidate = self.core._fallback_reply(shop)
+                    self.assertTrue(candidate)
+                    if wording == valid_text:
+                        self.assertEqual(candidate, wording)
+                    else:
+                        self.assertNotEqual(candidate, wording)
+
     def test_fallback_draft_discloses_its_source_before_send(self):
         self.engine.return_value = {
             "text": "", "jev_available": False, "may_auto_send": False, "reason": "llm_unavailable",

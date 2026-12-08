@@ -7,6 +7,7 @@ an unverified adapter until the host supplies an evidence-backed profile.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -199,6 +200,20 @@ def _sdk_local_rejection(script):
     return {**result, 'side_effect_started': False, 'verified_not_sent': True}
 
 
+def _douyin_initialization_not_sent(raw, nonce, expected):
+    if (set(raw) != {"status", "submitted", "confirmed", "diagnostics", "dispatch_nonce", "before_sdk_call"}
+            or raw["status"] != "BLOCKED" or raw["submitted"] is not False or raw["confirmed"] is not False
+            or raw["diagnostics"] != ["SDK_INITIALIZATION_PENDING"] or raw["dispatch_nonce"] != nonce):
+        return False
+    try:
+        scope = {key: expected["identity"][key] for key in ("shop_id", "operator_id", "customer_id", "conversation_id")}
+        scope["document_epoch"] = expected["baseline"]["document_epoch"]
+        scope["source_message_id"] = expected["latest_inbound"]["message_id"]
+    except (KeyError, TypeError):
+        return False
+    return all(type(value) is str and value for value in scope.values()) and raw["before_sdk_call"] == scope
+
+
 class OwnedPageTransport:
     """Callback transport; it never discovers another browser or platform page."""
 
@@ -314,8 +329,12 @@ class OwnedPageTransport:
             stage = "DONE"
             if type(raw) is dict:
                 raw = dict(raw)
-                # Once queued, renderer rejection cannot prove no side effect.
                 raw.pop("verified_not_sent", None)
+                # The owned script issues this scoped receipt only before touching
+                # the SDK. Generic rejections and already consumed nonces stay unknown.
+                if (before_dispatch is not None and
+                        _douyin_initialization_not_sent(raw, nonce, expected) and permitted()):
+                    raw.update(verified_not_sent=True, side_effect_started=False)
             callback(raw)
 
         def preflight_received(raw, attempt):
@@ -330,10 +349,12 @@ class OwnedPageTransport:
                     or raw.get("diagnostics") != ["SDK_SEND_PREFLIGHT_READY"]):
                 status, code = _safe_send_diagnostic(raw)
                 context = _safe_sdk_context_trace(raw, status, code)
-                if (code == "SDK_SEND_CONTEXT_CHANGED" and status == "BLOCKED"
-                        and raw.get("submitted") is False and raw.get("confirmed") is False
-                        and raw.get("dispatch_nonce") == nonce and probes < 3
-                        and context == {"context_stage": "BEFORE_DISCOVERY", "context_detail": "TARGET_HISTORY_LOADING"}):
+                waiting_on_native_read = (
+                    code == "SDK_SEND_CONTEXT_CHANGED" and context == {
+                        "context_stage": "BEFORE_DISCOVERY", "context_detail": "TARGET_HISTORY_LOADING"}
+                    or code == "SDK_INITIALIZATION_PENDING" and raw.get("diagnostics") == [code])
+                if (waiting_on_native_read and status == "BLOCKED" and raw.get("submitted") is False
+                        and raw.get("confirmed") is False and raw.get("dispatch_nonce") == nonce and probes < 3):
                     stage = "WAIT_HISTORY"
                     remaining = max(0.0, deadline - self.clock())
                     # Try a brief refresh first. A slow history load may use
@@ -1344,10 +1365,15 @@ class NativeAutoReplyController(QObject):
             if read_retried:
                 pending["read_retried"] = True
             self._pending[sid] = pending
+            attempt_ref = None
             def callback(raw):
                 if kind == 'send':
                     status, code = _safe_send_diagnostic(raw)
+                    bound = ({"attempt_ref": attempt_ref,
+                              "host_stage": "READ_ONLY" if payload["sdk_preflight_only"] else "DISPATCH_AUTHORIZED"}
+                             if attempt_ref is not None else {})
                     self._trace('send_transport_result', sid=sid[:8], status=status, code=code,
+                                **bound,
                                 **_safe_sdk_context_trace(raw, status, code),
                                 **_safe_pdd_native_cancel_trace(raw, status, code))
                 if not self._disposed:
@@ -1370,6 +1396,8 @@ class NativeAutoReplyController(QObject):
                     # Until the real send script is queued, cancellation can
                     # prove no send, even if the read-only probe returns later.
                     payload["sdk_preflight_only"] = True
+                    if payload.get("douyin_attempt_captured") is True:
+                        attempt_ref = hashlib.sha256(payload["reservation"].reservation_id.encode("utf-8")).hexdigest()
                     def before_dispatch():
                         if not self._send_authorized(sid, pending, session, token):
                             return False
@@ -1575,7 +1603,7 @@ class NativeAutoReplyController(QObject):
             page_epoch=f"{self._epochs.get(sid, 0)}:{data.get('baseline', {}).get('document_epoch', '')}",
             observed_at=self.clock(), identity_verified=verified,
             direction="incoming" if incoming.get("direction") == "inbound" else "",
-            is_latest=at_latest, is_unreplied=at_tail and incoming.get("kind") in {"text", "image"},
+            is_latest=at_latest, is_unreplied=at_tail and incoming.get("kind") in {"text", "image", "video"},
             page_ready=self.host.page_states.get(sid, ("", ""))[0] == "ready",
             observation_complete=not data["diagnostics"],
             baseline_complete=data.get("render_pending", False) is False,
@@ -1974,13 +2002,12 @@ class NativeAutoReplyController(QObject):
         outcome = self.core.complete_send(reservation, result, douyin_attempt_captured=douyin_attempt_captured)
         if outcome.status in {"SENT", "CANCELLED"} and douyin_attempt_captured:
             self._douyin_recovery_permits.pop(sid, None)
-            if outcome.status == "CANCELLED" and self._douyin_attempt_store is not None:
-                try:
-                    self._douyin_attempt_store.mark_not_sent(reservation)
-                except Exception:
-                    pass  # Retain RESERVED; an uncertain or failed write cannot permit a retry.
         if self._receipt_recovery is not None:
             try:
+                if (state.get("receipt_id") and result.status == "NOT_SENT" and result.side_effect_started is False
+                        and outcome.status == "CANCELLED"
+                        and getattr(outcome, "reason", None) == "adapter_cancelled_before_side_effect"):
+                    state["not_sent_reservation_id"] = reservation.reservation_id
                 self._receipt_recovery.finish_attempt(state)
             except Exception:
                 pass  # Never downgrade a platform-confirmed ledger result.

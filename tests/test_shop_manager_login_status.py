@@ -79,6 +79,20 @@ class ShopManagerLoginStatusTests(unittest.TestCase):
         self.ui.refresh_sessions()
         self.assertEqual(self.displayed()[0], "账号不匹配")
 
+    def test_expired_feige_session_identifies_the_store_to_reauthenticate(self):
+        session = self.registry.create("douyin", "过期示例店")
+        sid = session["session_id"]
+        self.host.open_session(sid)
+        self.host.account_states[sid] = "unverified"
+        self.host._session_flags.side_effect = lambda store: (
+            {"verified": False, "login_expired": True} if store["session_id"] == sid else {"verified": True})
+        self.ui.refresh_sessions()
+        row = next(i for i in range(self.ui.table.rowCount()) if self.ui._row_is_current(i, sid))
+        box = self.ui.table.cellWidget(row, 6)
+        self.assertEqual(box.findChildren(QLabel)[-1].text(), "登录过期")
+        self.assertIn("重新登录", box.accessibleName())
+        self.host.fleet.set_enabled.assert_not_called()
+
     def test_login_header_and_compact_account_explain_scope(self):
         header = self.ui.table.horizontalHeaderItem(6)
         self.assertEqual(header.text(), '在线状态')

@@ -77,3 +77,29 @@ def fallback_mode(root: str, sid: str, global_enabled: bool | None) -> str | Non
     if global_enabled is True:
         return "global"
     return None
+
+
+def clarification_text(sid: str, *, root=None, read_config=None, now=None) -> str:
+    """Configured wording when a buyer's question cannot be answered."""
+    from datetime import datetime, time as wall_time
+    if root is None:
+        root = Path(__file__).resolve().parents[1]
+    entry = get_fallback(root, sid)
+    if entry and entry["enabled"] and entry["text"].strip():
+        return entry["text"].strip()[:MAX_TEXT_CHARS]
+    if read_config is None:
+        from config import get_config as read_config
+    policy = read_config("global_fallback", {})
+    if not isinstance(policy, dict) or policy.get("enabled") is not True:
+        return ""
+    value = policy.get("content")
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    try:
+        start = wall_time.fromisoformat(policy.get("start", "00:00:00"))
+        end = wall_time.fromisoformat(policy.get("end", "23:59:59"))
+        current = (now or datetime.now()).time().replace(microsecond=0)
+        active = start <= current <= end if start <= end else current >= start or current <= end
+    except (ValueError, TypeError):
+        return ""
+    return value.strip()[:MAX_TEXT_CHARS] if active else ""

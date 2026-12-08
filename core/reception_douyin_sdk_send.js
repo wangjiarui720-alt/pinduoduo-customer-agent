@@ -37,8 +37,13 @@ function (cfg, mode, payload, candidate, readSnapshot) {
         if(result.kind==="data"&&result.value===5&&coreResult.kind==="data"&&coreResult.value===5&&
             task.kind==="data"&&task.value===null&&
             lock.kind==="data"&&lock.value===false)return "SDK_HISTORY_INITIALIZATION_FAILED";
-        // The observed native _sendMsg awaits initialized before dispatch.
-        // Do not reserve a new call while that exact SDK is still starting.
+        // The facade resolves initialized on success and then sets initialStatus
+        // to "succeed". During core creation or fallback its lock can be open
+        // while the facade is still "ready" and sendText would wait indefinitely.
+        const facadeStatus=descriptor(owner,"initialStatus");
+        if(facadeStatus.kind==="data"&&facadeStatus.value==="ready"&&
+            result.kind==="data"&&[0,5].includes(result.value))return "SDK_INITIALIZATION_PENDING";
+        // Earlier facades may only expose the underlying initialization task.
         return result.kind==="data"&&[0,5].includes(result.value)&&
             coreResult.kind==="data"&&coreResult.value===1&&task.kind==="data"&&object(task.value)&&
             lock.kind==="data"&&lock.value===true?"SDK_INITIALIZATION_PENDING":"";
@@ -165,6 +170,27 @@ function (cfg, mode, payload, candidate, readSnapshot) {
     const contextBlock=(stage,detail)=>detail?{
         ...blocked("SDK_SEND_CONTEXT_CHANGED"),context_stage:stage,context_detail:detail
     }:null;
+    // Emit this binding only on the owned path before discovery, nonce reservation
+    // and both platform calls. A consumed or unreadable nonce cannot be certified.
+    const initializingResult=(issue,live)=>{
+        const result=blocked(issue);
+        if(issue!=="SDK_INITIALIZATION_PENDING")return result;
+        result.dispatch_nonce=payload.nonce;
+        if(mode==="preflight")return result;
+        const state=descriptor(window,key);
+        if(state.kind!=="missing"){
+            if(state.kind!=="data")return result;
+            const version=descriptor(state.value,"version"),entries=descriptor(state.value,"records");
+            const retired=descriptor(state.value,"retired_through_ms");
+            if(version.value!==1||entries.kind!=="data"||(retired.kind!=="missing"&&
+                (retired.kind!=="data"||!Number.isSafeInteger(retired.value)||retired.value<0||retired.value>=cfg.issued_ms)))return result;
+            try{if(Map.prototype.has.call(entries.value,payload.nonce))return result;}catch(_){return result;}
+        }
+        const {shop_id,operator_id,customer_id,conversation_id}=live.identity;
+        result.before_sdk_call={shop_id,operator_id,customer_id,conversation_id,
+            document_epoch:live.baseline.document_epoch,source_message_id:live.latest_inbound.message_id};
+        return result;
+    };
     if(mode==="preflight"){
         if(!leaseOK())return blocked("SDK_SEND_LEASE_EXPIRED");
         const live=snapshot(),expected=payload.expected,target=profile.sdk_target;
@@ -178,16 +204,16 @@ function (cfg, mode, payload, candidate, readSnapshot) {
             expected.baseline.document_epoch===target.document_epoch&&expected.latest_inbound.message_id===target.source_message_id)
             return {...contextBlock("BEFORE_DISCOVERY","TARGET_HISTORY_LOADING"),dispatch_nonce:payload.nonce};
         if(change)return contextBlock("BEFORE_DISCOVERY",change);
-        const initIssue=initializationIssue();if(initIssue)return blocked(initIssue);
+        const initIssue=initializationIssue();if(initIssue)return initializingResult(initIssue,live);
         return {...response("READY","SDK_SEND_PREFLIGHT_READY"),dispatch_nonce:payload.nonce};
     }
     if(mode==="send") {
         if(!leaseOK())return blocked("SDK_SEND_LEASE_EXPIRED");
         if(typeof candidate!=="string"||!candidate.trim()||candidate.length>800||candidate.includes("\u0000"))
             return blocked("SDK_SEND_TEXT_INVALID");
-        const context=contextBlock("BEFORE_DISCOVERY",snapshotChange(snapshot(),payload.expected));
+        const live=snapshot(),context=contextBlock("BEFORE_DISCOVERY",snapshotChange(live,payload.expected));
         if(context)return context;
-        const initIssue=initializationIssue();if(initIssue)return blocked(initIssue);
+        const initIssue=initializationIssue();if(initIssue)return initializingResult(initIssue,live);
     }
     const LIMIT={objects:600,members:5000,entries:300,keys:160,depth:3,prototype:4,candidates:8};
     const scan={objects:0,data_members:0,map_entries:0,accessors_rejected:0,budget_exhausted:false};

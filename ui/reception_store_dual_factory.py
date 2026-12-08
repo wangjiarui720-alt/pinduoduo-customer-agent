@@ -67,7 +67,9 @@ def create_dual_store_reception_bundle(host, config, *, node_executable, preload
             scanner_bridge = default_bridge()
         except Exception:
             scanner_bridge = None
-        runtime.pending_scanner = PendingReplyScanner(runtime, chat_bridge=scanner_bridge)
+        # Nine-store restores produced valid Feige page reads after 21–28s.
+        # This budget is only for reading the pending list.
+        runtime.pending_scanner = PendingReplyScanner(runtime, read_timeout=30.0, chat_bridge=scanner_bridge)
         return SimpleNamespace(controller=controller, source=composite, focus=focus, runtime=runtime,
                                decoder=decoder, fleet_factory=create_reception_fleet)
     except Exception:

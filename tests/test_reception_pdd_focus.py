@@ -409,6 +409,79 @@ class PinduoduoFocusTests(unittest.TestCase):
                 self.assertEqual(denied["commits"], [])
                 self.assertEqual(denied["storeActions"], [])
 
+    def test_selected_empty_history_with_faq_guide_opens_only_the_exact_buyer_question(self):
+        question = {"msg_id": "123", "type": 0, "content": "想问尺码", "is_aut": 0,
+                    "from": {"role": "user", "uid": "convB"}, "to": {"role": "mall_cs", "uid": "shop-fixture"}}
+        guide = dict(question, msg_id="124", type=31, template_name="guide_merchant_tips", pre_msg_id="123",
+                     no_unreply_hint=1, content="您好像还没有配置消费者问到的常见问题回答，为了提升您的接待效率、减少顾客流失，建议您尽快完善此配置 立即配置",
+                     info={"version": 1, "mall_item_content": [{"type": "text"}, {"type": "menu_item"}]})
+        for variant, rows in (
+            ("exact", [guide, question, dict(question, msg_id="120")]),
+            ("extra_buyer", [dict(question, msg_id="125"), guide, question]),
+            ("altered", [dict(guide, content="其他提示"), question]),
+            ("broken", [dict(guide, pre_msg_id="120"), question]),
+            ("muted", [dict(guide, conv_silent=True), question]),
+            ("manual", [dict(guide, manual_reply=1), question]),
+            ("other_buyer", [dict(guide, **{"from": {"role": "user", "uid": "other"}}), question]),
+            ("rich_source", [guide, dict(question, context={})]),
+        ):
+            with self.subTest(variant=variant):
+                result = self.run_case(case="openSelectedEmpty", fetchPayload="ok", rows=json.dumps(rows))
+                self.assertEqual(len(result["storeActions"]), int(variant == "exact"))
+                self.assertEqual(len(result["commits"]), int(variant == "exact"))
+                if variant == "exact":
+                    self.assertEqual(result["commits"][0][1]["messageList"], list(reversed(rows)))
+
+    def test_cold_shipping_reminder_opens_only_its_direct_unanswered_buyer(self):
+        from tests.test_reception_pinduoduo_native_ingress import shipping_delay_notice
+        question = {"msg_id": "123", "type": 0, "content": "什么时候发货", "is_aut": 0,
+                    "from": {"role": "user", "uid": "convB"}, "to": {"role": "mall_cs", "uid": "shop-fixture"}}
+        notice = shipping_delay_notice(question, "124")
+        for case, rows in (("exact", [notice, question]), ("wrong_link", [dict(notice, pre_msg_id="122"), question]),
+                           ("other_buyer", [{**notice, "to": {"role": "user", "uid": "other"}}, question]),
+                           ("different_text", [dict(notice, content="普通人工回复"), question]),
+                           ("order_action", [dict(notice, manual_reply=1), question]),
+                           ("muted", [dict(notice, conv_silent=True), question]),
+                           ("wrong_body", [dict(notice, info={}), question]),
+                           ("newer_buyer", [dict(question, msg_id="125"), notice, question])):
+            with self.subTest(case=case):
+                result = self.run_case(case="openSelectedEmpty", fetchPayload="ok", rows=json.dumps(rows))
+                self.assertEqual(len(result["commits"]), int(case == "exact"))
+                self.assertEqual(len(result["storeActions"]), int(case == "exact"))
+
+    def test_cold_target_recommendation_directly_linked_to_the_question(self):
+        question = {"msg_id": "123", "type": 0, "content": "选哪个尺码", "is_aut": 0,
+                    "from": {"role": "user", "uid": "convB"}, "to": {"role": "mall_cs", "uid": "shop-fixture"}}
+        card = dict(question, msg_id="124", type=51, template_name="mall_goods_recommend", pre_msg_id="123",
+                    no_unreply_hint=1, info={"title": "推荐", "goods_list": [], "params": {}, "valid_time": 60})
+        for case, rows in (("exact", [card, question]), ("changed", [dict(card, pre_msg_id="120"), question]),
+                           ("newer", [dict(question, msg_id="125"), card, question]),
+                           ("muted", [card, dict(question, conv_silent=True)])):
+            with self.subTest(case=case):
+                result = self.run_case(case="openSelectedEmpty", fetchPayload="ok", rows=json.dumps(rows))
+                self.assertEqual(len(result["commits"]), int(case == "exact"))
+                self.assertEqual(len(result["storeActions"]), int(case == "exact"))
+
+    def test_selected_empty_history_can_restore_original_question_under_recommendation(self):
+        question = {"msg_id": "123", "type": 0, "content": "尺码怎么选", "is_aut": 0,
+                    "from": {"role": "user", "uid": "convB"}, "to": {"role": "mall_cs", "uid": "shop-fixture"}}
+        entry = dict(question, msg_id="124", type=41, template_name="user_source", pre_msg_id="123", no_unreply_hint=1)
+        card = dict(entry, msg_id="125", type=51, template_name="mall_goods_recommend", pre_msg_id="124",
+                    info={"title": "推荐", "goods_list": [], "params": {}, "valid_time": 60})
+        for variant, rows in (
+            ("exact", [card, entry, question]),
+            ("newer_buyer", [dict(question, msg_id="126"), card, entry, question]),
+            ("broken", [dict(card, pre_msg_id="120"), entry, question]),
+            ("muted", [card, dict(entry, conv_silent=True), question]),
+            ("shape", [dict(card, info={}), entry, question]),
+        ):
+            with self.subTest(variant=variant):
+                result = self.run_case(case="openSelectedEmpty", fetchPayload="ok", rows=json.dumps(rows))
+                self.assertEqual(len(result["commits"]), int(variant == "exact"))
+                self.assertEqual(len(result["storeActions"]), int(variant == "exact"))
+                if variant == "exact":
+                    self.assertEqual(result["commits"][0][1]["messageList"], [question, entry, card])
+
     def test_selected_empty_history_ignores_late_or_unrelated_results(self):
         for change in ("loaded", "draft", "document", "switch"):
             with self.subTest(change=change):

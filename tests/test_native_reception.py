@@ -981,13 +981,13 @@ class NativeReceptionTests(unittest.TestCase):
         popup.reposition()
         base = popup.frameGeometry().topLeft()
         # 模拟标题行按下 + 移动 + 松开（QMouseEvent 携带全局坐标）。窗口
-        # 左上角跟随到 全局光标 - 抓取偏移(20,10)：即 base+(-140,-70)。
+        # 左上角跟随到 全局光标 - 抓取偏移(20,10)：即 base+(-140,70)。
         press = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(20, 10),
                             QPointF(base.x() + 20, base.y() + 10),
                             Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
                             Qt.KeyboardModifier.NoModifier)
         self.assertTrue(popup.eventFilter(popup._drag_header, press))
-        moved = base + QPoint(-140, -70)
+        moved = base + QPoint(-140, 70)
         move = QMouseEvent(QEvent.Type.MouseMove, QPointF(20, 10),
                            QPointF(moved.x() + 20, moved.y() + 10),
                            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,

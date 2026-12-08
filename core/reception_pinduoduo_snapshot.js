@@ -17,6 +17,7 @@ function (cfg, mode, expected, text) {
     "use strict";
     var profile = cfg.profile || {};
     var PLATFORM = "pinduoduo";
+    const buyerVideo = /*pdd_buyer_video*/(()=>false);
 
     var identifier = function (value) {
         if (typeof value === "number" && Number.isFinite(value)) value = String(value);
@@ -97,8 +98,8 @@ function (cfg, mode, expected, text) {
         // Inactive tabs can retain a second row marked active. Use the visible
         // selection and require one matching official conversation record.
         var sourceCardReview = mode === "verify_source_card_history";
-        var imageTailReview = mode === "verify_buyer_image_tail", conv;
-        if (sourceCardReview || imageTailReview) {
+        var imageTailReview = mode === "verify_buyer_image_tail", videoTailReview = mode === "verify_buyer_video_tail", conv;
+        if (sourceCardReview || imageTailReview || videoTailReview) {
             if (!expected || !result.account_identity_verified ||
                     expected.shop_id !== result.identity.shop_id || expected.operator_id !== result.identity.operator_id ||
                     expected.document_epoch !== String(performance.timeOrigin) ||
@@ -234,20 +235,24 @@ function (cfg, mode, expected, text) {
             }
             return "";
         }
+        function currentInterventionHistory(buyer, question, notice) {
+            var ingress = window.__duoduo_pdd_native_ingress_v1__;
+            var held = ingress?.histories instanceof Map ? ingress.histories.get(buyer) : null;
+            var goods = held?.goodsContext, age = Date.now() - held?.checkedAt;
+            return ingress?.disconnected !== true && ingress?.epoch === String(performance.timeOrigin) &&
+                held?.verified === true && goods?.shop === result.identity.shop_id &&
+                goods.operator === result.identity.operator_id && held.mid === decimalId(question?.msg_id) &&
+                held.noticeId === decimalId(notice?.msg_id) && held.content === question?.content &&
+                age >= 0 && age < 30000 ? held : null;
+        }
         function resolveGoodsId(buyer) {
             var live = goodsFromRows(record && record.messageList);
             if (live) return live;
             if (interventionRow(record?.lastMessage)) {
                 // The owned pending reader already looked up the same 100 rows.
                 // Use its result only for this exact account, question and notice.
-                var ingress = window.__duoduo_pdd_native_ingress_v1__;
-                var held = ingress?.histories instanceof Map ? ingress.histories.get(buyer) : null;
-                var goods = held?.goodsContext, age = Date.now() - held?.checkedAt;
-                if (ingress?.disconnected !== true && ingress?.epoch === String(performance.timeOrigin) &&
-                    held?.verified === true && goods?.shop === result.identity.shop_id &&
-                    goods.operator === result.identity.operator_id && held.mid === decimalId(lm.msg_id) &&
-                    held.noticeId === decimalId(record.lastMessage.msg_id) && held.content === lm.content &&
-                    age >= 0 && age < 30000 && (goods.gid === "" || decimalId(goods.gid))) return goods.gid;
+                var goods = currentInterventionHistory(buyer, lm, record.lastMessage)?.goodsContext;
+                if (goods && (goods.gid === "" || decimalId(goods.gid))) return goods.gid;
             }
             try {
                 var c0 = window[GOODS_CACHE];
@@ -290,6 +295,59 @@ function (cfg, mode, expected, text) {
                 (!('uid' in to) || str(to.uid) === shop) && (!('mall_id' in to) || str(to.mall_id) === shop);
             return from.role === 'mall_cs' && to.role === 'user' && str(to.uid) === conv &&
                 str(from.mall_id) === shop && (!('uid' in from) || str(from.uid) === shop);
+        }
+        // The automatic-send snapshot only projects unanswered inbound messages.
+        // Staff confirmation also needs the current merchant's outgoing rows.
+        if (mode === "staff_followup") {
+            const rows = record?.messageList, field = document.querySelector("textarea#replyTextarea");
+            const epoch = String(performance.timeOrigin);
+            result.baseline = {document_epoch:epoch, message_ids:[], latest_inbound_id:""};
+            if (!record || !Array.isArray(rows) || rows.length > 4096 || !field) {
+                problem(result,"FOLLOWUP_CONVERSATION_NOT_READY"); return result;
+            }
+            // Official outgoing rows can name the employee instead of repeating window.uid.
+            // Establish the username only from the signed-in account for this mall.
+            const me = state.userInfo;
+            const operatorName = me && identifier(me.id) === result.identity.operator_id &&
+                identifier(me.mall_id) === result.identity.shop_id &&
+                (me.mall?.mall_id == null || identifier(me.mall.mall_id) === result.identity.shop_id) &&
+                (me.cs_id == null || (identifier(window.cs_id) && identifier(me.cs_id) === identifier(window.cs_id))) &&
+                typeof me.username === "string" ? identifier(me.username) : "";
+            result.staff_operator_name = operatorName || "";
+            result.staff_outbound_candidates = [];
+            const seen = new Set();
+            let lastBuyer = "";
+            for (const row of rows) {
+                const mid = decimalId(row?.msg_id);
+                if (!mid) continue;
+                const fullScope = scopedRow(row);
+                const mine = row.from?.role === "mall_cs" && row.to?.role === "user" && str(row.to.uid) === conv &&
+                    (str(row.from.csid) === result.identity.operator_id || (operatorName && row.from.csid === operatorName));
+                const staffText = mine && row.type === 0 && typeof row.content === "string" &&
+                    row.content.length > 0 && row.content.length <= 8000 && row.manual_reply === 1 && row.is_aut === 0 && !row.template_name;
+                // Optimistic merchant echoes can omit both mall fields. Keep the id in the
+                // baseline, but require the independent official history before accepting it.
+                const sparse = staffText && !fullScope && [row.from.uid, row.from.mall_id].every(
+                    value => value == null || str(value) === result.identity.shop_id);
+                if (!fullScope && !sparse) continue;
+                if (seen.has(mid)) { problem(result,"DUPLICATE_MESSAGE_ID"); return result; }
+                seen.add(mid);
+                if (row.from.role === "user" && !row.template_name && !blocksReply(row) && (!lastBuyer || newerId(mid,lastBuyer))) lastBuyer = mid;
+                if (row.from.role === "user" && row.type === 0 && typeof row.content === "string" && !row.template_name
+                        && !row.is_aut && !blocksReply(row) && row.content.trim() && row.content.length <= 2000)
+                    result.messages.push({message_id:mid,id_kind:"platform",direction:"inbound",kind:"text",conversation_id:conv,
+                        text:row.content,reply_to:decimalId(row.pre_msg_id) || ""});
+                if (sparse) {
+                    result.staff_outbound_candidates.push({message_id:mid,text:row.content});
+                } else if (staffText) {
+                    result.messages.push({message_id:mid,id_kind:"platform",direction:"outbound",kind:"text",
+                        conversation_id:conv,text:row.content});
+                }
+            }
+            result.composer_empty = !str(field.value).trim();
+            result.baseline.message_ids = Array.from(seen);
+            result.baseline.latest_inbound_id = lastBuyer;
+            return result;
         }
         function panelAnswer() {
             var sourceId = expected && decimalId(expected.pdd_panel_source);
@@ -345,33 +403,41 @@ function (cfg, mode, expected, text) {
             return row?.type === 31 && row.template_name === 'service_todo_system_hint';
         }
         function unmutedBuyerRow(row) {
-            return row.from.role === 'user' && row.is_aut === 0 && !blocksReply(row) &&
+            return row.from.role === 'user' && (row.is_aut === 0 || row.is_aut === undefined) && !blocksReply(row) &&
                 (row.manual_reply === undefined || row.manual_reply === 0);
         }
         function linkedServiceTodoBuyer(tip, rows) {
             var tipId = decimalId(tip.msg_id);
             if (!tipId || !scopedRow(tip) || !unmutedBuyerRow(tip) || tip.no_unreply_hint !== 1 ||
-                    !Array.isArray(rows) || rows.length < 4 || rows.length > 1000) return null;
+                    !Array.isArray(rows) || rows.length < 3 || rows.length > 1000) return null;
             var byId = new Map();
             for (var row of rows) {
                 var id = decimalId(row?.msg_id);
                 if (!id || byId.has(id) || newerId(id, tipId) || !scopedRow(row)) return null;
                 byId.set(id, row);
             }
-            // The store array's iteration order can vary. Match the newest
-            // four IDs and require every link, including the held tip.
-            var ids = Array.from(byId.keys()).sort((a, b) => newerId(a, b) ? -1 : 1).slice(0, 4);
-            var [head, prior, robot, question] = ids.map(id => byId.get(id));
-            var chain = [head, prior, robot, question];
+            // Find the entire uninterrupted chain, independent of Vue's array order.
+            var ids = Array.from(byId.keys()).sort((a, b) => newerId(a, b) ? -1 : 1);
+            var robotIndex = ids.findIndex(id => !serviceTodoRow(byId.get(id)));
+            if (robotIndex < 1 || robotIndex + 1 >= ids.length) return null;
+            var chain = ids.slice(0, robotIndex + 2).map(id => byId.get(id));
+            var head = chain[0], robot = chain[robotIndex], question = chain[robotIndex + 1];
+            // A live list projection can omit automation flags. In that case the
+            // official history must independently identify this complete chain.
+            if (tip.is_aut === undefined || chain.some(row => row.is_aut === undefined)) {
+                var evidence = currentPanelQuestion(tip), notices = evidence?.proof.noticeIds;
+                if (!decimalId(record?.unReplyTs) || !evidence || evidence.ref.buyer !== conv ||
+                        evidence.ref.serviceTodo !== true || evidence.source !== ids[robotIndex + 1] ||
+                        evidence.question.content !== question.content || !Array.isArray(notices) ||
+                        notices.length !== robotIndex + 1 || notices.some((id, i) => id !== ids[i])) return null;
+            }
             if (ids[0] !== tipId || head.content !== tip.content || decimalId(tip.pre_msg_id) !== ids[1] ||
-                    !serviceTodoRow(head) || !serviceTodoRow(prior) || robot.type !== 31 ||
-                    robot.template_name !== 'merchant_robot_system_hint_to_merchant_alone_text' ||
-                    !chain.every(unmutedBuyerRow) ||
-                    chain.slice(0, 3).some((row, index) =>
+                    robot.type !== 31 || robot.template_name !== 'merchant_robot_system_hint_to_merchant_alone_text' ||
+                    !chain.every(unmutedBuyerRow) || chain.slice(0, -1).some((row, index) =>
                         row.no_unreply_hint !== 1 || decimalId(row.pre_msg_id) !== ids[index + 1])) return null;
             var hintFields = ["is_system_hint", "is_system_hint_mall", "is_system_hint_user", "system_hint",
                 "no_unreply_hint", "no_reply_hint", "is_system_message", "is_system"];
-            return question.type === 0 && typeof question.content === "string" && question.content.trim() &&
+            return question.type === 0 && question.template_name == null && typeof question.content === "string" && question.content.trim() &&
                 !("context" in question) && !("mall_context" in question) &&
                 !hintFields.some(key => Object.hasOwn(question, key) && question[key] !== 0) ? question : null;
         }
@@ -402,24 +468,170 @@ function (cfg, mode, expected, text) {
                 "识别到您未解决消费者的问题，平台已介入为消费者提供售后方案");
         }
 
-        function interventionBuyer(tip, rows) {
+        function productRecommendation(row) {
+            return row?.type === 51 && row.template_name === "mall_goods_recommend" && row.no_unreply_hint === 1 &&
+                typeof row.info?.title === "string" && Number.isFinite(row.info.valid_time) &&
+                row.info.params !== null && typeof row.info.params === "object" && !Array.isArray(row.info.params) &&
+                Array.isArray(row.info.goods_list);
+        }
+        function currentPanelQuestion(tip, hydratedShipping = false) {
+            var ingress = window.__duoduo_pdd_native_ingress_v1__, now = Date.now();
+            var ref = ingress?.panelCandidates instanceof Map ? ingress.panelCandidates.get(conv) : null;
+            var held = ingress?.panelHistories instanceof Map ? ingress.panelHistories.get(conv) : null;
+            var proof = held?.coveredQuestion, question = proof?.question, source = decimalId(question?.msg_id);
+            var historyLifetime = 120000;
+            // A fully loaded shipping handoff has an independent native wait timer. Its caller
+            // checks every local ID, link and sender against the same official history below.
+            var panelLifetime = hydratedShipping && proof?.noticeIds?.length === 3 ? historyLifetime : 26000;
+            if (!source || !ref || ingress.disconnected !== false || ingress.epoch !== String(performance.timeOrigin) ||
+                    !Number.isSafeInteger(ingress.panelCheckedAt) || now < ingress.panelCheckedAt ||
+                    now - ingress.panelCheckedAt > panelLifetime || !Number.isSafeInteger(held.checkedAt) ||
+                    now < held.checkedAt || now - held.checkedAt > historyLifetime || held.verified !== true || held.silent ||
+                    proof.shop !== result.identity.shop_id || proof.operator !== result.identity.operator_id ||
+                    ref.mid !== decimalId(tip.msg_id) || held.mid !== ref.mid || ref.content !== tip.content ||
+                    held.anchor !== source || !scopedRow(question)) return null;
+            return {ref, proof, question, source};
+        }
+        function pendingCoveredBuyer(tip, rows) {
+            var guide = merchantGuideRow(tip);
+            var shipping = tip?.type === 31 && tip.template_name === "delay_ship_3_d_urge_mall_b_c";
+            if ((!guide && !shipping && !productRecommendation(tip)) || !Array.isArray(rows) || !rows.length || rows.length >= 1000) return null;
+            var hydratedShipping = shipping && !!decimalId(record?.unReplyTs) && rows.length >= 4 &&
+                tip.is_aut === 0 && rows.slice(-4).every(row => row?.is_aut === 0);
+            var evidence = currentPanelQuestion(tip, hydratedShipping);
+            if (!evidence) return null;
+            var {ref, proof, question, source} = evidence;
+            var entryId = guide ? decimalId(proof.guideSourceId) : "";
+            var shippingIds = shipping ? proof.noticeIds : undefined;
+            if (shippingIds !== undefined && (!Array.isArray(shippingIds) || shippingIds.length !== 3 ||
+                    ref.buyer !== conv || shippingIds[0] !== ref.mid || shippingIds[1] !== ref.noticeSource ||
+                    shippingIds.some(id => !decimalId(id)) || !newerId(shippingIds[0], shippingIds[1]) ||
+                    !newerId(shippingIds[1], shippingIds[2]) || !newerId(shippingIds[2], source))) return null;
+            var predecessor = shippingIds ? shippingIds[1] : entryId || source;
+            if (((guide || shipping) ? ref.noticeSource : ref.recommendationSource) !== predecessor ||
+                    (entryId && !newerId(entryId, source))) return null;
+            var ids = rows.map(row => decimalId(row?.msg_id));
+            if (ids.some((id, i) => !id || (i > 0 && !newerId(id, ids[i - 1]))) || ids.at(-1) !== ref.mid) return null;
+            // For a merchant-facing shipping notice both displayed texts must agree with the official proof.
+            var shippingCopy = row => {
+                var info = row?.info, merchant = proof.shippingMerchantText;
+                var oneText = (items, text) => Array.isArray(items) && items.length === 1 && items[0]?.type === "text" && items[0].text === text;
+                return row?.type === 31 && row.template_name === tip.template_name && typeof merchant === "string" &&
+                    info?.version === 0 && info.mall_content === merchant && oneText(info.mall_item_content, merchant) &&
+                    oneText(info.item_content, ref.content) &&
+                    ["is_system_hint","is_system_hint_mall","is_system_hint_user","system_hint","no_reply_hint",
+                     "is_system_message","is_system"].every(k => !(k in row) || row[k] === 0);
+            };
+            var exact = row => (shipping ? shippingCopy(row) : guide ? merchantGuideRow(row) && exactNoticeContent(row) : productRecommendation(row)) &&
+                row.content === ref.content &&
+                decimalId(row.msg_id) === ref.mid && decimalId(row.pre_msg_id) === predecessor &&
+                row.no_unreply_hint === 1 && scopedRow(row) && row.from.role === (shipping ? "mall_cs" : "user") &&
+                (row.is_aut === 0 || (!shipping && (!guide || entryId) && row.is_aut === undefined)) &&
+                (row.manual_reply === undefined || row.manual_reply === 0) && !blocksReply(row);
+            if (!exact(tip) || !exact(rows.at(-1))) return null;
+            // The native list may show only a suffix of the chain verified in official history.
+            if (shippingIds) {
+                var templates = ["service_todo_system_hint", "merchant_robot_system_hint_to_merchant_alone_text"];
+                for (var offset = 1; offset <= 2 && offset < rows.length; offset++) {
+                    var notice = rows.at(-1 - offset), next = offset === 1 ? shippingIds[2] : source;
+                    if (ids.at(-1 - offset) !== shippingIds[offset] || decimalId(notice.pre_msg_id) !== next ||
+                            notice.type !== 31 || notice.template_name !== templates[offset - 1] ||
+                            notice.no_unreply_hint !== 1 || !scopedRow(notice) || !unmutedBuyerRow(notice)) return null;
+                }
+            }
+            if (entryId && rows.length >= 2) {
+                var entry = rows.at(-2);
+                if (ids.at(-2) !== entryId || decimalId(entry.pre_msg_id) !== source ||
+                        !sourceHint(entry) || !scopedRow(entry) || blocksReply(entry) ||
+                        (entry.manual_reply !== undefined && entry.manual_reply !== 0)) return null;
+            }
+            var index = shippingIds ? -4 : entryId ? -3 : -2, local = rows.at(index);
+            var target = rows.length < -index ? question : ids.at(index) === source && scopedRow(local) && local.from.role === "user" && local.type === 0 &&
+                local.template_name == null && local.content === question.content && (local.is_aut === 0 || ((!guide || entryId) && local.is_aut === undefined)) &&
+                (local.manual_reply === undefined || local.manual_reply === 0) && !blocksReply(local) &&
+                !("context" in local) && !("mall_context" in local) &&
+                ["is_system_hint","is_system_hint_mall","is_system_hint_user","system_hint","no_unreply_hint",
+                 "no_reply_hint","is_system_message","is_system"].every(k => !(k in local) || local[k] === 0) ? local : null;
+            if (target && shippingIds) verifiedShippingChain = {source, notices: shippingIds};
+            return target;
+        }
+        // A counted buyer may be all that Vue has loaded before focus. The official
+        // history still binds the customer's reminder to this exact question.
+        function pendingReminderBuyer(projected, rows, evidence) {
+            var noticeId = decimalId(evidence?.proof?.reminderNoticeId);
+            if (!noticeId || !newerId(noticeId, evidence.source) || !decimalId(record?.unReplyTs) ||
+                    !Array.isArray(rows) || !rows.length || rows.length >= 1000) return null;
+            var matches = row => scopedRow(row) && unmutedBuyerRow(row) && row.type === 0 &&
+                row.template_name == null && decimalId(row.msg_id) === evidence.source &&
+                row.content === evidence.question.content && !("context" in row) && !("mall_context" in row) &&
+                ["is_system_hint", "is_system_hint_mall", "is_system_hint_user", "system_hint",
+                 "no_unreply_hint", "no_reply_hint", "is_system_message", "is_system"].every(
+                    key => !Object.hasOwn(row, key) || row[key] === 0);
+            if (!matches(projected)) return null;
+            var entryId = decimalId(evidence.proof.reminderSourceId);
+            if (Object.hasOwn(evidence.proof, "reminderSourceId") &&
+                    (!entryId || !newerId(entryId, evidence.source) || !newerId(noticeId, entryId))) return null;
+            var tail = rows.at(-1);
+            if (decimalId(tail?.msg_id) === noticeId) {
+                var buyer = merchantReminderRow(tail) ? interventionBuyer(tail, rows, null, entryId) : null;
+                return matches(buyer) ? buyer : null;
+            }
+            if (!rows.every((row, i) => scopedRow(row) && decimalId(row.msg_id) &&
+                    (i === 0 || newerId(decimalId(row.msg_id), decimalId(rows[i - 1].msg_id))))) return null;
+            if (entryId && decimalId(tail.msg_id) === entryId && matches(rows.at(-2)) &&
+                    reminderEntryMatches(tail, evidence.source, entryId)) return rows.at(-2);
+            return matches(tail) ? tail : null;
+        }
+        function reminderEntryMatches(entry, sourceId, officialEntryId) {
+            return sourceHint(entry) && scopedRow(entry) && unmutedBuyerRow(entry) &&
+                (entry.is_aut === 0 || (entry.is_aut === undefined && decimalId(entry.msg_id) === officialEntryId)) &&
+                decimalId(entry.pre_msg_id) === sourceId;
+        }
+        function interventionBuyer(tip, rows, expectedRepeat, expectedEntryId) {
             if (!decimalId(record?.unReplyTs) || !Array.isArray(rows) || rows.length < 2 || rows.length >= 1000)
                 return null;
             var [question, loaded] = rows.slice(-2);
             var ids = rows.map(row => decimalId(row?.msg_id));
             if (ids.some((id, index) => !id || (index > 0 && !newerId(id, ids[index - 1])))) return null;
+            var entry = merchantReminderRow(tip) && sourceHint(question) ? question : null;
+            if (entry) question = rows.at(-3);
+            if (!question) return null;
             var sourceId = decimalId(question.msg_id);
+            var entryId = entry ? decimalId(entry.msg_id) : null;
+            if (entry && entry.is_aut === undefined && expectedEntryId === undefined) {
+                // Vue drops is_aut on projected rows. Bind the missing flag to the same three official IDs.
+                var evidence = currentPanelQuestion(question);
+                if (evidence?.proof?.reminderNoticeId === decimalId(tip.msg_id)) {
+                    expectedEntryId = decimalId(evidence.proof.reminderSourceId);
+                } else {
+                    expectedEntryId = currentInterventionHistory(conv, question, tip)?.reminderSourceId;
+                }
+            }
+            if ((entry && !reminderEntryMatches(entry, sourceId, expectedEntryId)) ||
+                    (expectedEntryId !== undefined && expectedEntryId !== entryId)) return null;
             var repeat = repeatAnswerRow(tip);
             var prior = rows.at(-3);
+            if (repeat && prior?.type === 74 && prior.template_name === "merchant_robot_open_guide_hint") {
+                var guide = prior, robot = rows.at(-4);
+                if (!scopedRow(guide) || guide.from.role !== "mall_cs" || guide.no_unreply_hint !== 1 ||
+                        guide.manual_reply !== undefined || blocksReply(guide) || (guide.is_aut !== 0 && guide.is_aut !== undefined) ||
+                        !Array.isArray(guide.info?.content) || !guide.info.content.length || typeof guide.content !== "string" ||
+                        !guide.content.includes("机器人") || !guide.content.includes("接待") ||
+                        decimalId(question.pre_msg_id) !== decimalId(guide.msg_id) || !decimalId(robot?.msg_id) ||
+                        decimalId(guide.pre_msg_id) !== decimalId(robot.msg_id)) return null;
+                prior = robot;
+            }
             if (repeat && (cfg.pdd_repeat_answer_review !== true || !scopedRow(prior) || prior.type !== 0 ||
                     prior.from.role !== "mall_cs" || prior.template_name !== "mall_robot_text_msg" ||
                     blocksReply(prior) || typeof prior.content !== "string" || !prior.content.trim() ||
                     prior.content.length > 2000)) return null;
+            if (expectedRepeat && (decimalId(prior?.msg_id) !== expectedRepeat.priorRobotId ||
+                    prior?.content !== expectedRepeat.priorRobotText)) return null;
             var sameBuyer = row => scopedRow(row) && row.from.role === "user" && !blocksReply(row) &&
                 (row.is_aut === 0 || ((repeat || merchantReminderRow(tip)) && row.is_aut === undefined)) &&
                 (row.manual_reply === undefined || row.manual_reply === 0);
             var exactNotice = row => interventionRow(row) && row.template_name === tip.template_name &&
-                decimalId(row.msg_id) === ids[ids.length - 1] && decimalId(row.pre_msg_id) === sourceId &&
+                decimalId(row.msg_id) === ids[ids.length - 1] && decimalId(row.pre_msg_id) === (entryId || sourceId) &&
                 exactNoticeContent(row) &&
                 row.no_unreply_hint === 1 && sameBuyer(row);
             if (!exactNotice(loaded) || !exactNotice(tip) || !sameBuyer(question))
@@ -432,29 +644,42 @@ function (cfg, mode, expected, text) {
         }
 
         function linkedAfterSalesBuyer(tip, rows) {
-            if (tip?.type !== 8 || tip.template_name !== "no_aftersales_hosting_warning_card" ||
-                    !Array.isArray(rows) || rows.length < 4 || rows.length >= 1000) return null;
+            if (tip?.type !== 8) return null;
+            var hosted = tip.template_name === "aftersales_hosting_warning_card";
+            if ((!hosted && tip.template_name !== "no_aftersales_hosting_warning_card") ||
+                    !Array.isArray(rows) || rows.length < (hosted ? 3 : 4) || rows.length >= 1000) return null;
 
-            // Only this observed contiguous platform sequence is transparent.
-            // Earlier entries cannot move past this question or repeat an ID.
-            var [question, warning, mediation, hosting] = rows.slice(-4);
+            // The page appends merchant-facing notices to the buyer's message.
+            // Recheck the complete tail and its predecessor links on every read.
+            var chain = rows.slice(hosted ? -3 : -4), question = chain[0], hosting = chain.at(-1);
             var ids = rows.map(row => decimalId(row?.msg_id));
-            if (new Set(ids).size !== ids.length ||
-                    ids.some((id, index) => !id || (index > 0 && !newerId(id, ids[index - 1])))) return null;
+            if (ids.some((id, i) => !id || (i > 0 && !newerId(id, ids[i - 1])))) return null;
             var unmuted = row => scopedRow(row) && row.from.role === "user" && !blocksReply(row) &&
                 (row.is_aut === undefined || row.is_aut === 0) &&
                 (row.manual_reply === undefined || row.manual_reply === 0);
-            if (![question, warning, mediation, hosting, tip].every(unmuted) ||
-                    hosting.type !== 8 || hosting.template_name !== tip.template_name ||
-                    decimalId(tip.msg_id) !== decimalId(hosting.msg_id) || tip.content !== hosting.content ||
+            if (![...chain, tip].every(unmuted) || hosting.type !== 8 || hosting.template_name !== tip.template_name ||
+                    decimalId(tip.msg_id) !== ids.at(-1) || tip.content !== hosting.content ||
                     decimalId(tip.pre_msg_id) !== decimalId(hosting.pre_msg_id) ||
-                    warning.type !== 8 || warning.template_name !== "dispute_warning" ||
-                    mediation.type !== 64 || mediation.template_name !== "aftersale_mediate_process_chat_v2" ||
-                    mediation.no_unreply_hint !== 1 ||
-                    [tip, hosting, warning].some(row => (row.no_unreply_hint ?? 0) !== 0) ||
-                    decimalId(hosting.pre_msg_id) !== decimalId(mediation.msg_id) ||
-                    decimalId(mediation.pre_msg_id) !== decimalId(warning.msg_id) ||
-                    decimalId(warning.pre_msg_id) !== decimalId(question.msg_id)) return null;
+                    [tip, hosting].some(row => (row.no_unreply_hint ?? 0) !== 0) ||
+                    chain.slice(1).some((row, i) => decimalId(row.pre_msg_id) !== decimalId(chain[i].msg_id))) return null;
+
+            if (hosted) {
+                var todo = chain[1], info = todo.info, parts = info?.mall_item_content, card = hosting.info;
+                if (!decimalId(record?.unReplyTs) || ![...chain, tip].every(row => row.is_aut === 0) ||
+                        !serviceTodoRow(todo) || todo.no_unreply_hint !== 1 ||
+                        todo.content !== "消费者反馈的订单问题，已为您创建为工单，请您及时跟进处理" ||
+                        info?.version !== 1 || info.mall_content !== todo.content || !Array.isArray(parts) ||
+                        parts.length !== 2 || parts[0]?.type !== "text" || parts[1]?.type !== "menu_item" ||
+                        hosting.content !== "请尽快解决售后问题，避免平台介入退款" ||
+                        typeof card?.title !== "string" || !card.goods_info || typeof card.goods_info !== "object" ||
+                        Array.isArray(card.goods_info) || !Array.isArray(card.text_list) || !Array.isArray(card.mbtn_list)) return null;
+            } else {
+                var [, warning, mediation] = chain;
+                if (warning.type !== 8 || warning.template_name !== "dispute_warning" ||
+                        (warning.no_unreply_hint ?? 0) !== 0 || mediation.type !== 64 ||
+                        mediation.template_name !== "aftersale_mediate_process_chat_v2" ||
+                        mediation.no_unreply_hint !== 1) return null;
+            }
             return question.type === 0 && question.template_name == null &&
                 typeof question.content === "string" && question.content.trim() &&
                 !("context" in question) && !("mall_context" in question) &&
@@ -463,14 +688,52 @@ function (cfg, mode, expected, text) {
                     key => !Object.hasOwn(question, key) || question[key] === 0) ? question : null;
         }
 
-        var afterSalesBuyer = linkedAfterSalesBuyer(lm, record?.messageList);
+        function recommendationBuyer(tip, rows) {
+            if (tip?.type !== 51 || tip.template_name !== "mall_goods_recommend" ||
+                    !decimalId(record?.unReplyTs) || !Array.isArray(rows) || rows.length < 3 || rows.length >= 1000)
+                return null;
+            var [question, entry, loaded] = rows.slice(-3);
+            var ids = rows.map(row => decimalId(row?.msg_id));
+            if (ids.some((id, index) => !id || (index > 0 && !newerId(id, ids[index - 1])))) return null;
+            var activeBuyer = row => scopedRow(row) && row.from.role === "user" && !blocksReply(row) &&
+                (row.is_aut === undefined || row.is_aut === 0) && (row.manual_reply === undefined || row.manual_reply === 0);
+            var matchesTip = row => productRecommendation(row) && decimalId(row.msg_id) === ids.at(-1) &&
+                decimalId(row.pre_msg_id) === ids.at(-2) && row.content === tip.content;
+            if (![tip, loaded, entry, question].every(activeBuyer) || !matchesTip(tip) || !matchesTip(loaded) ||
+                    !sourceHint(entry) || decimalId(entry.pre_msg_id) !== ids.at(-3)) return null;
+            return question.type === 0 && question.template_name == null && typeof question.content === "string" &&
+                question.content.trim() && !("context" in question) && !("mall_context" in question) &&
+                ["is_system_hint", "is_system_hint_mall", "is_system_hint_user", "system_hint",
+                 "no_unreply_hint", "no_reply_hint", "is_system_message", "is_system"].every(
+                    key => !Object.hasOwn(question, key) || question[key] === 0) ? question : null;
+        }
+
+        // Once official history identified a repeat-answer reminder, an older
+        // buyer-only list projection must not downgrade it to an ordinary text.
+        var expectedRepeat = null;
+        if (lm?.type === 0) {
+            var sourceId = decimalId(lm.msg_id), state = window.__duoduo_pdd_native_ingress_v1__;
+            var cached = state?.panelHistories instanceof Map ? state.panelHistories.get(conv) : null;
+            if (sourceId && cached?.mid === sourceId && cached.coveredQuestion?.reminderNoticeId) {
+                lm = pendingReminderBuyer(lm, record?.messageList, currentPanelQuestion(lm));
+            } else if (sourceId && cached?.mid === sourceId && cached.coveredQuestion?.repeatNoticeId) {
+                var evidence = currentPanelQuestion(lm), loadedTip = record?.messageList?.at(-1);
+                expectedRepeat = evidence?.proof;
+                lm = evidence && repeatAnswerRow(loadedTip) && decimalId(loadedTip.msg_id) === evidence.proof.repeatNoticeId
+                    && decimalId(loadedTip.pre_msg_id) === sourceId ? loadedTip : null;
+            }
+        }
+        var repeatNoticeId = repeatAnswerRow(lm) ? decimalId(lm.msg_id) : null;
+        var verifiedShippingChain = null;
+        var linkedBuyerText = pendingCoveredBuyer(lm, record?.messageList) ||
+            linkedAfterSalesBuyer(lm, record?.messageList) || recommendationBuyer(lm, record?.messageList);
         var hinted = false, opaqueHistory = new Set();
         if (interventionRow(lm)) {
-            lm = interventionBuyer(lm, record.messageList);
+            lm = linkedBuyerText || interventionBuyer(lm, record.messageList, expectedRepeat);
         } else if (serviceTodoRow(lm)) {
             lm = linkedServiceTodoBuyer(lm, record.messageList);
-        } else if (afterSalesBuyer) {
-            lm = afterSalesBuyer;
+        } else if (linkedBuyerText) {
+            lm = linkedBuyerText;
         } else if (hintRow(lm) || warnCardRow(lm)) {
             hinted = true;
             var loadedTail = record.messageList, nativeId = decimalId(lm.msg_id), business = null, businessId = null;
@@ -516,7 +779,7 @@ function (cfg, mode, expected, text) {
         // A corroborating proof for the official panel, without a UI action
         // or a history request. Real selection is still verified before send.
         if (sourceCardReview) {
-            return !!(record && lm && (opaqueHistory.size || afterSalesBuyer) && scopedRow(lm) && isBuyer && msgType === 0 &&
+            return !!(record && lm && (opaqueHistory.size || linkedBuyerText) && scopedRow(lm) && isBuyer && msgType === 0 &&
                 textRaw.trim() && decimalId(expected.message_id) === messageId &&
                 routeOk() && str(window.global_mall_id) === expected.shop_id &&
                 str(window.uid) === expected.operator_id && String(performance.timeOrigin) === expected.document_epoch);
@@ -537,7 +800,21 @@ function (cfg, mode, expected, text) {
                 routeOk() && str(window.global_mall_id) === expected.shop_id &&
                 str(window.uid) === expected.operator_id && String(performance.timeOrigin) === expected.document_epoch);
         }
-        if (imageUrl) {
+        var video = false;
+        if (conv && record && lm === record.lastMessage && isBuyer && decimalId(messageId) &&
+                buyerVideo(lm) && scopedRow(lm) && !blocksReply(lm)) {
+            const rows = record.messageList, tail = Array.isArray(rows) ? rows.at(-1) : null;
+            video = !!(tail && rows.length <= 1000 && decimalId(tail.msg_id) === messageId &&
+                buyerVideo(tail) && scopedRow(tail) && !blocksReply(tail) && tail.content === lm.content &&
+                rows.filter(row => decimalId(row?.msg_id) === messageId).length === 1);
+        }
+        if (videoTailReview) return video && decimalId(expected.message_id) === messageId && routeOk() &&
+            str(window.global_mall_id) === expected.shop_id && str(window.uid) === expected.operator_id &&
+            String(performance.timeOrigin) === expected.document_epoch;
+        if (video) {
+            result.messages.push({message_id: messageId, id_kind: "platform", direction: "inbound",
+                conversation_id: conv, text: "[视频]", kind: "video"});
+        } else if (imageUrl) {
             result.messages.push({message_id: messageId, id_kind: "platform", direction: "inbound",
                 conversation_id: conv, text: "[图片]", kind: "image", image_url: imageUrl});
         } else if (conv && record && lm && isBuyer && !blocksReply(lm) &&
@@ -631,8 +908,7 @@ function (cfg, mode, expected, text) {
             latest_inbound_kind: result.latest_inbound ? result.latest_inbound.kind : ""
         };
         if (imageUrl) result.baseline.latest_inbound_image_url = imageUrl;
-        if (lm && repeatAnswerRow(record.lastMessage))
-            result.baseline.repeat_answer_notice_id = decimalId(record.lastMessage.msg_id);
+        if (lm && repeatNoticeId) result.baseline.repeat_answer_notice_id = repeatNoticeId;
 
         // The shared store scheduler establishes its registration-cut baseline
         // from this exact conversation's loaded native IDs, not DOM rows.
@@ -676,6 +952,11 @@ function (cfg, mode, expected, text) {
                 if (nativeId !== messageId && !seenIds.has(nativeId)) { seenIds.add(nativeId); modelIds.push(nativeId); }
             }
             if (modelValid) {
+                if (verifiedShippingChain?.source === messageId) {
+                    for (const noticeId of verifiedShippingChain.notices) {
+                        if (!seenIds.has(noticeId)) modelIds.push(noticeId);
+                    }
+                }
                 modelIds.push(messageId);
                 result.baseline.model_message_ids = modelIds;
                 result.baseline.model_count = modelIds.length;
@@ -695,7 +976,7 @@ function (cfg, mode, expected, text) {
         return result;
     }
 
-    if (mode === "snapshot" || mode === "verify_source_card_history" || mode === "verify_buyer_image_tail") return readSnapshot();
+    if (mode === "snapshot" || mode === "staff_followup" || mode === "verify_source_card_history" || mode === "verify_buyer_image_tail" || mode === "verify_buyer_video_tail") return readSnapshot();
 
     // Prepare a single-use native key transaction. Synthetic DOM clicks are
     // ignored by the merchant page; only its normal native input path sends.
@@ -781,19 +1062,37 @@ function (cfg, mode, expected, text) {
     if (attempts.size >= 4096) return blocked("SEND_ATTEMPT_LIMIT", before);
     attempts.set(lease.nonce, "preparing");
     var setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+    // Sending needs a fresh platform history. Releasing our own unsent text
+    // only needs the original textarea, document, account and customer.
+    var ownsDraft = true;
+    function noticeEdit(event) {
+        if (event.isTrusted === true || ta.value !== text) ownsDraft = false;
+    }
+    function stopTrackingDraft() { ta.removeEventListener?.("input", noticeEdit, true); }
+    function releaseOwnedDraft(current) {
+        stopTrackingDraft();
+        if (!ownsDraft || ta.value !== text || document.querySelector("textarea#replyTextarea") !== ta ||
+                String(performance.timeOrigin) !== before.baseline.document_epoch ||
+                current.account_identity_verified !== true ||
+                !Object.keys(before.identity).every(function (key) { return current.identity[key] === before.identity[key]; })) return;
+        ownsDraft = false;
+        setter.call(ta, "");
+        ta.dispatchEvent(new Event("input", {bubbles:true}));
+    }
+    ta.addEventListener?.("input", noticeEdit, true);
     setter.call(ta, text);
     ta.dispatchEvent(new Event("input", {bubbles: true}));
 
     var after = readSnapshot();
-    if (!leaseCurrent() || !sameContext(after, true) || str(ta.value) !== text) {
-        if (str(ta.value) === text && Object.keys(before.identity).every(function(k){return after.identity[k]===before.identity[k];})) {
-            setter.call(ta, "");
-            ta.dispatchEvent(new Event("input", {bubbles: true}));
-        }
+    if (!leaseCurrent() || !ownsDraft || !sameContext(after, true) || ta.value !== text) {
+        releaseOwnedDraft(after);
         return blocked("SEND_CONTEXT_CHANGED_AFTER_INPUT", before);
     }
     var btn = findSendButton();
-    if (!btn || btn.disabled) return blocked("SEND_CONTROL_UNVERIFIED", before);
+    if (!btn || btn.disabled) {
+        releaseOwnedDraft(after);
+        return blocked("SEND_CONTROL_UNVERIFIED", before);
+    }
     var attempt = {status:"prepared", identity:JSON.parse(JSON.stringify(before.identity)),
         baseline:JSON.parse(JSON.stringify(before.baseline)), text:text, input_method:"owned_qt_enter_v1"};
     attempts.set(lease.nonce, attempt);
@@ -803,10 +1102,7 @@ function (cfg, mode, expected, text) {
         attempt.status = "blocked";
         attempt.reason = reason;
         detach();
-        var current = readSnapshot();
-        if (str(ta.value) === text && sameContext(current, true)) {
-            setter.call(ta, ""); ta.dispatchEvent(new Event("input", {bubbles:true}));
-        }
+        releaseOwnedDraft(readSnapshot());
     };
     var guard = function (event) {
         if (event.key !== "Enter") return;
@@ -816,10 +1112,11 @@ function (cfg, mode, expected, text) {
         if (attempt.status !== "prepared" || event.isTrusted !== true
                 || event.target !== ta || document.activeElement !== ta
                 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey
-                || !leaseCurrent() || !sameContext(current, true) || str(ta.value) !== text) {
+                || !leaseCurrent() || !ownsDraft || !sameContext(current, true) || ta.value !== text) {
             event.preventDefault(); event.stopImmediatePropagation();
             attempt.cancel("SEND_NATIVE_CONTEXT_CHANGED"); return;
         }
+        stopTrackingDraft();
         attempt.status = "submitted";
         attempt.submitted_at = Date.now();
         detach();

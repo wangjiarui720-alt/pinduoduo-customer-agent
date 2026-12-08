@@ -154,6 +154,48 @@ class DouyinPreSendProofTests(unittest.TestCase):
                     if case == 'revocation':
                         self.assertEqual(results[0]['diagnostics'], ['authorization_revoked'])
 
+    def test_only_bound_initialization_preflight_waits_without_reserving(self):
+        from unittest.mock import Mock
+        page, results, timers = Page(), [], []
+        reserve = Mock(return_value=True)
+        pending = {'status': 'BLOCKED', 'submitted': False, 'confirmed': False,
+                   'dispatch_nonce': NONCE, 'diagnostics': ['SDK_INITIALIZATION_PENDING']}
+        with patch('ui.reception_auto_reply.QTimer.singleShot', side_effect=lambda ms, cb: timers.append(cb)), \
+             patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script', return_value='probe'), \
+             patch('ui.reception_auto_reply.build_send_script', return_value='send'):
+            OwnedPageTransport(clock=lambda: 0)._send_douyin_sdk(page, {'platform': 'douyin'},
+                {}, {}, 'answer', results.append, lambda: True, NONCE, reserve)
+            page.calls[0][1](pending)
+            self.assertEqual(results, [])
+            reserve.assert_not_called()
+            timers[1]()
+            page.calls[-1][1](dict(READY))
+            self.assertEqual([script for script, _ in page.calls], ['probe', 'probe', 'send'])
+            reserve.assert_called_once_with()
+
+    def test_partial_initialization_receipt_never_clears_delivery_protection(self):
+        from tests.test_reception_douyin_sdk_send import synthetic_snapshot
+        expected = synthetic_snapshot()
+        proof = {**expected['identity'], 'document_epoch': expected['baseline']['document_epoch'],
+                 'source_message_id': expected['latest_inbound']['message_id']}
+        raw = {'status': 'BLOCKED', 'submitted': False, 'confirmed': False, 'dispatch_nonce': NONCE,
+               'diagnostics': ['SDK_INITIALIZATION_PENDING'], 'before_sdk_call': proof, 'verified_not_sent': True}
+        invalid = [{'dispatch_nonce': 'f' * 32}, {'submitted': True}, {'confirmed': True},
+                   {'diagnostics': ['SDK_SEND_UNCERTAIN']}, {'side_effect_started': True},
+                   {'sdk_outcome': 'pending'}, {'before_sdk_call': {}},
+                   *({'before_sdk_call': {**proof, key: 'other'}} for key in proof)]
+        for change in invalid:
+            with self.subTest(change=change):
+                page, results = Page(), []
+                with patch('ui.reception_auto_reply.QTimer.singleShot'), \
+                     patch('ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script', return_value='probe'), \
+                     patch('ui.reception_auto_reply.build_send_script', return_value='send'):
+                    OwnedPageTransport(clock=lambda: 0)._send_douyin_sdk(page, {'platform': 'douyin'},
+                        {}, expected, 'answer', results.append, lambda: True, NONCE, lambda: True)
+                    page.calls[0][1](dict(READY))
+                    page.calls[-1][1](dict(raw, **change))
+                self.assertNotIn('verified_not_sent', results[0])
+
     def test_valid_preflight_never_queues_more_than_once(self):
         page, results = self.send()
         self.approve_preflight(page)

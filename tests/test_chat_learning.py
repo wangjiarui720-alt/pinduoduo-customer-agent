@@ -127,6 +127,19 @@ class HarvestTests(LearningHarness):
         pairs = harvest_pairs(self.session_factory)
         self.assertEqual(sorted(p["platform"] for p in pairs), ["douyin", "pinduoduo"])
 
+    def test_unlinked_question_and_answer_must_share_shop_platform_and_buyer(self):
+        for index, (shop, uid, platform) in enumerate((
+                ("second", "buyer-1", "pinduoduo"),
+                ("854014318", "buyer-2", "pinduoduo"),
+                ("854014318", "buyer-1", "douyin"))):
+            with self.subTest(scope=index):
+                with self.session_factory() as session:
+                    session.query(ChatRecord).delete()
+                    session.commit()
+                self.seed(messages=(("customer", "这件衣服用的什么面料？"),))
+                self.seed(shop=shop, uid=uid, platform=platform, messages=(("assistant", "本款是纯棉面料。"),))
+                self.assertEqual(harvest_pairs(self.session_factory), [])
+
     def test_mark_learned_only_touches_assistant_rows(self):
         self.seed()
         pairs = harvest_pairs(self.session_factory)

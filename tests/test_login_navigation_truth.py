@@ -56,6 +56,63 @@ class LoginNavigationTruthTests(unittest.TestCase):
         self.assertNotIn("已退出", text)
         self.assertIn("不代表已退出", self.ui.logout_button.toolTip())
 
+    def test_relogin_keeps_duty_and_retires_identity_before_stopping_runtime(self):
+        self.fleet.keeps_reception_on_login = Mock(return_value=True)
+        old_probe = self.ui._identity_pending[self.sid] = object()
+        self.ui.account_states[self.sid] = "verified"
+        def observe_stop(_ids, *, explicit):
+            self.assertFalse(explicit)
+            self.assertNotEqual(self.ui.account_states.get(self.sid), "verified")
+            self.assertIsNot(self.ui._identity_pending.get(self.sid), old_probe)
+        self.fleet.pause.side_effect = observe_stop
+        self.assertEqual(self._navigate_result(), "REQUESTED")
+        self.assertIs(self.registry.get(self.sid)["auto_reply_enabled"], True)
+        self.fleet.pause.assert_called_once_with([self.sid], explicit=False)
+        self.login.authorize.assert_called_once_with(self.sid)
+        self.page.login.assert_called_once_with()
+        self.assertNotIn(self.sid, self.ui._identity_pending)
+        self.assertIn("已保留", self.ui.status.text())
+
+    def test_explicit_pause_and_login_still_turns_only_this_shop_off(self):
+        self.fleet.keeps_reception_on_login = Mock(return_value=True)
+        self._invoke()
+        self.assertIs(self.registry.get(self.sid)["auto_reply_enabled"], False)
+        self.assertIs(self.registry.get(self.b["session_id"])["auto_reply_enabled"], True)
+        self.fleet.pause.assert_called_once_with([self.sid])
+        self.page.login.assert_called_once_with()
+
+    def test_manager_relogin_on_duty_shop_preserves_its_saved_preference(self):
+        from ui.reception_shop_manager import ReceptionShopManagerUI
+
+        self.fleet.keeps_reception_on_login = Mock(return_value=True)
+        self.fleet.metadata = lambda: {"ready": 0, "preparing": 0, "total": 2}
+        self.fleet.store_metadata = lambda _sid: {"desired": True}
+        with patch.object(self.ui, "fleet", self.fleet), \
+             patch.object(self.ui, "shop_login", self.login), \
+             patch.object(self.ui, "_set_auto_enabled"):
+            manager = ReceptionShopManagerUI(self.ui)
+            self.addCleanup(manager.deleteLater)
+            self.addCleanup(manager.close)
+            activated = Mock()
+            manager.activate_reception.connect(activated)
+            self.assertTrue(manager.select_current_shop(self.sid))
+            manager.login_selected()
+            self.page.login.assert_called_once_with()
+            activated.assert_called_once_with()
+        self.fleet.pause.assert_called_once_with([self.sid], explicit=False)
+        self.assertIs(self.registry.get(self.sid)["auto_reply_enabled"], True)
+
+    def test_changed_shop_while_reading_relogin_preference_aborts_before_pause(self):
+        def switch(_sid):
+            self.ui.current_session_id = self.b["session_id"]
+            return True
+        self.fleet.keeps_reception_on_login = switch
+        self.assertEqual(self._navigate_result(), "NOT_REQUESTED")
+        self.fleet.pause.assert_not_called()
+        self.login.authorize.assert_not_called()
+        self.page.login.assert_not_called()
+        self.assertIs(self.registry.get(self.sid)["auto_reply_enabled"], True)
+
     def test_no_browser_does_not_claim_a_request_or_pause(self):
         with patch.object(self.ui, "browsers", {}):
             self._invoke()

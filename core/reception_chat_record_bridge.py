@@ -52,6 +52,8 @@ class ReceptionChatRecordBridge:
     def __init__(self, session_factory=None, enabled_platforms=("pinduoduo", "douyin")):
         self.session_factory = session_factory
         self.enabled_platforms = tuple(enabled_platforms)
+        from core.reception_followup import ReceptionFollowups
+        self.followups = ReceptionFollowups(session_factory)
 
     # ---------- 入口 ----------
 
@@ -91,6 +93,12 @@ class ReceptionChatRecordBridge:
                             customer_uid=getattr(snapshot, "customer_uid", "") or "",
                             content=content, platform=platform)
 
+    def record_fallback_reply(self, snapshot, text, message_key):
+        # Keep the delivered draft in history, outside the automatic training set.
+        return self._record(message_key=message_key, role="assistant", shop_key=snapshot.shop_id,
+            shop_name=snapshot.shop_name, customer_uid=snapshot.customer_uid, content=text,
+            platform=snapshot.platform, exclude_from_learning=True)
+
     def record_sent_id(self, message_key: str, outgoing_message_id: str,
                        platform: str = "") -> bool:
         """AI 回复平台确认送达时，占位 (outgoing_id, 'assistant_out')。
@@ -112,6 +120,8 @@ class ReceptionChatRecordBridge:
                     "INSERT OR IGNORE INTO reception_ingest_v1 "
                     "(message_key, role, platform) VALUES (?, 'assistant_out', ?)",
                     (key, platform or ""))
+                connection.exec_driver_sql("INSERT OR IGNORE INTO reception_ingest_v1 (message_key, role, platform) VALUES (?, 'native_ai_out', ?)",
+                                           (key, platform or ""))
                 session.commit()
             return True
         except Exception as exc:
@@ -142,6 +152,9 @@ class ReceptionChatRecordBridge:
                 connection.exec_driver_sql(_INGEST_TABLE_SQL)
                 _ensure_platform_columns(connection)
                 session.flush()
+                from core.reception_followup import reserved_staff_capture
+                if reserved_staff_capture(connection, platform, shop_key, customer_uid, server, content):
+                    return False
                 # AI 发送占位在前：占位已存在说明是本系统发的，跳过。
                 connection.exec_driver_sql(
                     "INSERT OR IGNORE INTO reception_ingest_v1 "
@@ -172,6 +185,10 @@ class ReceptionChatRecordBridge:
                     is_learned=False,
                 )
                 session.add(record)
+                session.flush()
+                connection.exec_driver_sql(
+                    "UPDATE reception_ingest_v1 SET chat_record_id=? WHERE message_key=? AND role='assistant' AND platform=?",
+                    (record.id, server, platform or ""))
                 session.commit()
             return True
         except Exception as exc:
@@ -182,20 +199,20 @@ class ReceptionChatRecordBridge:
 
     def _record(self, *, message_key: str, role: str, shop_key: str,
                 shop_name: str, customer_uid: str, content: str,
-                platform: str = "") -> bool:
+                platform: str = "", exclude_from_learning: bool = False) -> bool:
         if not (message_key and shop_key and content):
             return False
         try:
             return self._record_locked(message_key=message_key, role=role, shop_key=shop_key,
                                        shop_name=shop_name, customer_uid=customer_uid,
-                                       content=content, platform=platform)
+                                       content=content, platform=platform, exclude_from_learning=exclude_from_learning)
         except Exception as exc:
             logger.warning(f"统一入库跳过（{type(exc).__name__}）: {exc}")
             return False
 
     def _record_locked(self, *, message_key: str, role: str, shop_key: str,
                        shop_name: str, customer_uid: str, content: str,
-                       platform: str = "") -> bool:
+                       platform: str = "", exclude_from_learning: bool = False) -> bool:
         from database.models import Base, ChatRecord
 
         with self.session_factory() as session:
@@ -221,7 +238,7 @@ class ReceptionChatRecordBridge:
                 role=role,
                 content=content,
                 platform=platform,
-                is_learned=False,
+                is_learned=exclude_from_learning,
             )
             session.add(record)
             session.flush()

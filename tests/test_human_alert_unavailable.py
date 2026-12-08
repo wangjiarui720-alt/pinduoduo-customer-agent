@@ -46,6 +46,7 @@ class HumanAlertUnavailableTests(unittest.TestCase):
         self.flags=patch.object(self.ui, '_session_flags', return_value={'all':True,'duty':False,'verified':False,
                      'pending':True,'observing':False,'login_required':False,'_status_read_failed':False})
         self.flags.start(); self.ui.show(); self.ui.refresh_sessions(); self.app.processEvents()
+        self.ui._human_popup._toggle_rows()  # 默认收起，测试里展开
     def tearDown(self):
         self.flags.stop(); self.ui.store_runtime=None
         self.ui.close(); self.ui.deleteLater(); self.app.processEvents(); self.folder.cleanup()
@@ -56,6 +57,38 @@ class HumanAlertUnavailableTests(unittest.TestCase):
     def click_item(self, item):
         view=self.ui._human_popup._scroll; view.scrollToItem(item); self.app.processEvents()
         QTest.mouseClick(view.viewport(),Qt.MouseButton.LeftButton,pos=view.visualItemRect(item).center())
+
+    def test_unresolved_fallback_remains_clickable_after_platform_scan_clears(self):
+        sid = self.b
+        self.registry.bind_verified_identity(sid, {"success":True, "platform":"pinduoduo", "shop_id":"10", "user_id":"20"})
+        self.ui.account_states[sid] = "verified"
+        self.rows[self.a] = self.rows[sid] = []
+        case = dict(case_key="case-1", platform="pinduoduo", shop_id="10", operator_id="20", buyer_id="30",
+                    conversation_id="30", source_id="40", reason="buyer_video", delivery="SENT", created=1)
+        store = Mock()
+        store.pending.return_value = [case]
+        store.get.return_value = case
+        with patch.object(NativeReceptionUI, "_fallback_followups", return_value=store):
+            self.ui._refresh_human_intervention()
+            popup = self.ui._human_popup
+            self.assertIn("待人工跟进 1 条", popup._badge.text())
+            index, row = next((i, r) for i, r in enumerate(popup._rows) if r.get("_case_key") == "case-1")
+            self.assertIn("兜底已送达",popup._model.index(index,0).data())
+            self.assertTrue(self.ui._human_intervention_row_current(row))
+            jump = Mock()
+            popup._on_jump = jump
+            popup._activate_item(popup._model.index(index,0))
+            self.assertEqual(jump.call_args.args, (sid,))
+            self.assertEqual(jump.call_args.kwargs["conversation_id"], "30")
+            self.assertEqual(jump.call_args.kwargs["case_key"], "case-1")
+            self.assertTrue(jump.call_args.kwargs["guard"]())
+            store.get.return_value = dict(case, operator_id="different")
+            self.assertFalse(self.ui._human_intervention_row_current(row))
+            store.get.return_value = None
+            store.pending.return_value = []
+            self.ui._refresh_human_intervention()
+            self.assertFalse(self.ui._human_intervention_row_current(row))
+            self.assertFalse(any(r.get("_case_key") for r in popup._rows))
 
     def test_persistent_reviews_stay_visible_without_current_scan_and_recheck_navigation(self):
         for sid, platform in ((self.a, 'douyin'), (self.b, 'pinduoduo')):
@@ -90,9 +123,9 @@ class HumanAlertUnavailableTests(unittest.TestCase):
         self.assertEqual({row['sid']: row['_review_count'] for row in popup._review_stores},
                          {self.a: 3, self.b: 2})
         self.app.processEvents()
-        self.assertLess(popup._badge.geometry().bottom(), popup._review_badge.geometry().top())
+        self.assertFalse(popup._subtitle.isVisible())  # 「待人工跟进/人工复核」文字已去掉
         popup._toggle_rows()
-        self.assertTrue(popup._review_badge.isVisible())
+        self.assertFalse(popup._review_badge.isVisible())
         self.assertFalse(popup._scroll.isVisible())
         popup._toggle_rows()
         popup._on_jump = Mock()
@@ -491,6 +524,7 @@ class HumanAlertUnavailableTests(unittest.TestCase):
         # Use an independent real view while the parent reception page refreshes
         # its own popup, so that the fixture's 40 rows remain the tested data.
         popup=_HumanInterventionPopup(self.ui)
+        popup._toggle_rows()  # 默认收起，展开以便测滚动区
         rows=[{'sid':'s','shop':'假店','headline':'假提醒','wait':0} for _ in range(40)]
         self.ui._refresh_pending=True; self.ui._refresh_timer.start(0)
         popup.set_rows(rows); self.app.processEvents(); popup.reposition(); self.app.processEvents()

@@ -61,14 +61,19 @@ class PollFailStopSourceTests(unittest.TestCase):
         retry = f.page.calls[-1]
         self.assertEqual((retry[0], retry[1]["pollId"]), ("poll", 1))
         self.assertIsNot(retry[2], first[2])
+        failure = f.source.metadata(f.sid)["last_source_failure"]
+        self.assertTrue(f.source.metadata(f.sid).get("poll_callback_timed_out"))
         first[2](raw)
         self.assertEqual(f.events, [])
+        self.assertTrue(f.source.metadata(f.sid).get("poll_callback_timed_out"))
         f.source.event.connect(lambda *_: f.source.tick())
         call_count = len(f.page.calls)
         retry[2](raw)
         self.assertEqual(len(f.events), 1)
         self.assertEqual(len(f.page.calls), call_count)
         self.assertFalse(f.source.metadata(f.sid).get("receive_result_unverified", False))
+        self.assertFalse(f.source.metadata(f.sid).get("poll_callback_timed_out"))
+        self.assertEqual(f.source.metadata(f.sid)["last_source_failure"], failure)
         f.source.tick()
         self.assertEqual(f.page.calls[-1][1]["pollId"], 2)
 
@@ -338,13 +343,73 @@ class PollFailStopSourceTests(unittest.TestCase):
         self.assertTrue(fresh.metadata(f.sid)['receive_result_unverified'])
         self.assertFalse(fresh.start(f.sid, object()))
 
-    def test_pdd_lost_poll_is_not_retried_as_normal(self):
+    def stop_after_pdd_poll_timeout(self):
         f = self.create_fixture(pdd=True)
-        f.source.tick(); self.assertEqual(f.page.calls[-1][0], 'poll')
-        f.now += f.source.timeout + 1; f.source.tick()
+        f.source.tick()
+        poll = f.page.calls[-1]
+        self.assertEqual(poll[0], 'poll')
+        f.now = f.source._pending[f.sid].deadline + 0.01
+        f.source.tick()
+        self.assertEqual([c[0] for c in f.page.calls], ['preflight', 'start', 'poll', 'stop'])
+        self.assertFalse(f.source.start(f.sid, object()))
+        return f, poll
+
+    def test_pdd_lost_poll_is_not_retried_as_normal(self):
+        f, _ = self.stop_after_pdd_poll_timeout()
+        f.respond('stop')  # Unsubscribe without an inspection cannot account for the missing batch.
         self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
         self.assertEqual(f.source.metadata(f.sid)['phase'], 'BLOCKED')
-        self.assertEqual(f.page.calls[-1][0], 'stop')
+        self.assertFalse(f.source.start(f.sid, object()))
+
+    def test_pdd_poll_timeout_readmits_only_after_proof_and_fresh_baseline(self):
+        f, old_poll = self.stop_after_pdd_poll_timeout()
+        old_owner = old_poll[1]['ownerToken']
+        failure = f.source.metadata(f.sid)['last_source_failure']
+        # The PDD renderer reports the original start acknowledgement on start only.
+        f.respond('stop', start_acknowledged=False, loaded_id_exclusion_verified=False,
+                  stop_inspection='owned-pdd-idle-stop-v1')
+        self.assertFalse(f.source.metadata(f.sid).get('receive_result_unverified', False))
+        f.source.tick()
+        f.respond('preflight')
+        self.assertTrue(f.source.start(f.sid, object()))
+        self.assertNotEqual(f.page.calls[-1][1]['ownerToken'], old_owner)
+        f.respond('start')
+        self.assertFalse(f.source.metadata(f.sid).get('poll_callback_timed_out'))
+        f.source.tick()
+        old_poll[2](f.result(old_poll, last_sequence=11, events=[f.event_row('late')]))
+        self.assertEqual(f.events, [])
+        f.respond('poll', last_sequence=11, events=[f.event_row('fresh')])
+        self.assertEqual(len(f.events), 1)
+        self.assertEqual(f.events[0][2].message.message_id, 'fresh')
+        self.assertFalse(f.source.metadata(f.sid).get('poll_callback_timed_out'))
+        self.assertEqual(f.source.metadata(f.sid)['last_source_failure'], failure)
+
+    def test_pdd_handoff_proof_does_not_erase_independent_receive_warning(self):
+        f, _ = self.stop_after_pdd_poll_timeout()
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        f.source._mark_receive_unverified(f.sid, f.source._contexts[f.sid])
+        f.respond('stop', stop_inspection='owned-pdd-idle-stop-v1')
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+        self.assertFalse(f.source.start(f.sid, object()))
+
+    def test_pdd_poll_timeout_keeps_guard_for_missing_export_or_busy_page(self):
+        for defect in ({'last_sequence': 11}, {'registration_cut': 9},
+                       {'pending_count': 1}, {'stop_inspection': 'pdd-stop-history-pending-v1'},
+                       {'stop_inspection': 'owned-pdd-panel-read-cancelled-stop-v1'},
+                       {'document_epoch': '987654.9'}):
+            with self.subTest(defect=defect):
+                f, _ = self.stop_after_pdd_poll_timeout()
+                proof = {'stop_inspection': 'owned-pdd-idle-stop-v1', **defect}
+                f.respond('stop', **proof)
+                self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
+                self.assertFalse(f.source.start(f.sid, object()))
+                self.assertEqual(f.events, [])
+
+    def test_pdd_poll_timeout_without_stop_callback_stays_blocked(self):
+        f, _ = self.stop_after_pdd_poll_timeout()
+        f.now = f.source._pending[f.sid].deadline + 0.01
+        f.source.tick()
+        self.assertTrue(f.source.metadata(f.sid)['receive_result_unverified'])
         self.assertFalse(f.source.start(f.sid, object()))
 
     def test_unexpired_douyin_poll_still_delivers(self):

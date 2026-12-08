@@ -1416,7 +1416,9 @@ class ReceptionShopManagerUI(QFrame):
             desired = status.get("desired", status.get("enabled")) is True
             preference = self._row_reception_text(sid, status)
         account_status = self._account_status(session)
-        if account == "verified" and account_status != "已登录":
+        if account_status == "登录过期":
+            verification = "请在店铺工具中重新登录"
+        elif account == "verified" and account_status != "已登录":
             verification = "历史状态：当前账号已核验（页面待核验）"
         elif (session.get("platform") == "pinduoduo" and account_status == "已登录"
                 and (account != "verified" or state != "ready" or route != "chat_url")):
@@ -1517,6 +1519,8 @@ class ReceptionShopManagerUI(QFrame):
             flags = flags_fn(session) if callable(flags_fn) else None
             if isinstance(flags, dict) and flags.get("verified") is True:
                 return "已登录"
+            if isinstance(flags, dict) and flags.get("verified") is False and flags.get("login_expired") is True:
+                return "登录过期"
             if callable(flags_fn) and (not isinstance(flags, dict) or flags.get("verified") is not False):
                 return "待核验"
             if not callable(flags_fn):
@@ -2409,7 +2413,7 @@ class ReceptionShopManagerUI(QFrame):
             return
         # Login evidence is independent of the auto-reception running switch.
         account_status = self.table.item(row, 6).text().rsplit(" · ", 1)[-1]
-        if account_status not in {"已登录", "未登录", "待核验", "账号不匹配"}:
+        if account_status not in {"已登录", "未登录", "登录过期", "待核验", "账号不匹配"}:
             account_status = "待核验"
         is_online = account_status == "已登录"
         status_box = QWidget()
@@ -2417,7 +2421,7 @@ class ReceptionShopManagerUI(QFrame):
         status_layout.setContentsMargins(8, 0, 8, 0)
         status_layout.setSpacing(6)
         dot = QLabel("●")
-        dot_color = "#52C41A" if is_online else "#D58A27" if account_status in {"待核验", "账号不匹配"} else "#BFBFBF"
+        dot_color = "#52C41A" if is_online else "#D58A27" if account_status in {"登录过期", "待核验", "账号不匹配"} else "#BFBFBF"
         dot.setStyleSheet(f"color: {dot_color}; font-size: 12px;")
         status_text = QLabel(account_status)
         details = self.table.item(row, 6).text()

@@ -76,6 +76,20 @@ class ReceiptNativeIntegrationTests(unittest.TestCase):
         self.assertEqual(f.core.status_for(self.source), "SENT_UNVERIFIED")
         self.assertTrue(f.controller.has_unverified_dispatch(self.sid))
 
+    def test_bound_native_no_input_result_is_persisted_for_only_its_reservation(self):
+        self.queue_first_send(owned=True)
+        f = self.fixture
+        f.transport.respond(self.sid, {"status": "BLOCKED", "submitted": False,
+            "verified_not_sent": True, "side_effect_started": False,
+            "diagnostics": ["SEND_NATIVE_CANCELLED"]}, "send")
+        self.assertEqual(f.core.status_for(self.source), "CANCELLED")
+        self.assertEqual(self.store.get(self.record.receipt_id).state, "CANCELLED")
+        with self.store._connection() as db:
+            proof = db.execute("SELECT receipt_id,reservation_id,evidence_digest "
+                               "FROM reception_pdd_not_sent_receipts_v1").fetchone()
+        self.assertEqual(tuple(proof), (self.record.receipt_id, self.record.context.reservation_id, None))
+        self.assertEqual(len(f.transport.sends), 1)
+
     def recover(self, *, source_only=False):
         self.recovery.tick()
         context = self.record.context

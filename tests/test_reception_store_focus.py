@@ -118,6 +118,40 @@ class StoreFocusAdapterTests(unittest.TestCase):
         self.assertFalse(failure.can_send)
         self.assert_no_reply_work()
 
+    def test_official_pending_sdk_read_survives_a_slow_owned_page(self):
+        from tests.test_reception_douyin_sdk_send import PROFILE
+        from core.reception_store_dispatch import StorePendingCandidate
+
+        self.controller.profiles[self.sid] = dict(PROFILE)
+        self.controller._store_sdk_target_mode = True
+        scheduler = self.case.scheduler
+        candidate = StorePendingCandidate(self.scope, 1, self.case.ref("pending-a", "A"), self.f.now,
+            account_verified=True, message_identity_verified=True, association_verified=True,
+            direction_verified=True, generation_verified=True, latest_incoming_verified=True,
+            pending_reply_verified=True, observation_complete=True)
+        self.assertEqual(scheduler.observe_pending(candidate).status, "QUEUED")
+        self.enable()
+        self.assertTrue(scheduler.douyin_pending_reader_enabled(self.scope, 1))
+        self.assertFalse(scheduler.douyin_pending_reader_enabled(self.scope, 2))
+        self.assertFalse(scheduler.douyin_pending_reader_enabled(replace(self.scope, shop_id="other"), 1))
+        request = scheduler.next_target(self.scope, 1)
+        with patch("ui.reception_store_focus.hold_owned_page_active") as hold:
+            self.assertTrue(self.adapter.focus(request, self.proofs.append))
+            self.f.now += 16.047
+            self.adapter.tick()
+            self.assertEqual(self.proofs, [])
+            hold.return_value.assert_not_called()
+            self.assertTrue(scheduler.owns_focus_request(request))
+            self.assertEqual(len(self.page.commands), 1)
+            self.f.now = request.expires_at
+            self.adapter.tick()
+            self.assertEqual(len(self.proofs), 1)
+            self.assertIsInstance(self.proofs[0], StoreFocusFailure)
+            hold.return_value.assert_called_once_with()
+            self.page.respond({})
+            self.assertEqual(len(self.proofs), 1)
+        self.assert_no_reply_work()
+
     def test_sdk_target_read_keeps_its_owned_page_active_until_deadline(self):
         from tests.test_reception_douyin_sdk_send import PROFILE
 

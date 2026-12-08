@@ -3,6 +3,7 @@ import ast
 import copy
 from pathlib import Path
 import sys
+import tempfile
 from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
@@ -43,6 +44,35 @@ class IntegratedReceptionEntryTests(unittest.TestCase):
         debugging.assert_called_once_with(23456, environment)
         resource_check.assert_called_once_with(node)
 
+    def test_embedded_node_fallback_and_existing_source_and_packaged_preferences(self):
+        resource_check = Mock()
+        modules = {
+            "scripts.run_native_reception": module("scripts.run_native_reception", configure_environment=Mock()),
+            "core.reception_debugging": module("core.reception_debugging", configure_owned_debugging=Mock()),
+            "core.reception_binary_resources": module("core.reception_binary_resources", prepare_binary_worker_command=resource_check),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            driver = root / "playwright" / "driver" / ("node.exe" if entry.os.name == "nt" else "node")
+            driver.parent.mkdir(parents=True)
+            driver.touch()
+            on_path = str(Path(sys.executable).resolve())
+            for packaged, discovered, expected in (
+                (False, None, str(driver.resolve())),
+                (False, on_path, on_path),
+                (True, on_path, str(driver.resolve())),
+            ):
+                with self.subTest(packaged=packaged, discovered=bool(discovered)), \
+                        patch.dict(sys.modules, modules), patch.object(entry, "PROJECT_ROOT", root), \
+                        patch("sysconfig.get_path", return_value=folder), \
+                        patch.object(entry.sys, "frozen", packaged, create=True), \
+                        patch.object(entry.shutil, "which", return_value=discovered), \
+                        patch.object(entry.socket, "socket") as listener:
+                    listener.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 23456)
+                    self.assertEqual(entry.prepare_runtime()[0], expected)
+                    resource_check.assert_called_once_with(expected)
+                resource_check.reset_mock()
+
     def test_missing_runtime_never_configures_or_opens_workbench(self):
         configure, resource_check, debugging = Mock(), Mock(), Mock()
         modules = {
@@ -50,7 +80,8 @@ class IntegratedReceptionEntryTests(unittest.TestCase):
             "core.reception_debugging": module("core.reception_debugging", configure_owned_debugging=debugging),
             "core.reception_binary_resources": module("core.reception_binary_resources", prepare_binary_worker_command=resource_check),
         }
-        with patch.dict(sys.modules, modules), patch.object(entry.shutil, "which", return_value=None), \
+        with tempfile.TemporaryDirectory() as empty, patch("sysconfig.get_path", return_value=empty), \
+                patch.dict(sys.modules, modules), patch.object(entry.shutil, "which", return_value=None), \
                 patch.object(entry.socket, "socket") as socket:
             with self.assertRaisesRegex(RuntimeError, "^integrated_reception_node_unavailable$"):
                 entry.prepare_runtime()

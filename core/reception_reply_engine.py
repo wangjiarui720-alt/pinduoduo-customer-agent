@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from Agent.CustomerAgent.custom.jev_gate import JevGate
 from Agent.CustomerAgent.custom.jev_client import JevClient
 from core.customer_query import mask_buyer_identifiers
+from core.reply_quality_check import claims_unperformed_action as _claims_unperformed_action
 from Agent.CustomerAgent.custom.knowledge_action_router import (
     sanitize_final_reply, sanitize_formatted_knowledge,
 )
@@ -34,26 +35,6 @@ except (TypeError, ValueError):
 MAX_SOURCE_CHARS = 12_000
 MAX_CONTEXT_CHARS = 6_000
 MAX_CANDIDATE_CHARS = 2_000
-_ACTION_CLAIMS = ("已转人工", "已转接", "已经转接", "已退款", "已经退款", "已赔付",
-                  "已为您修改", "已帮您修改", "已安排补发", "已发送商品卡", "已处理退款")
-# A completed handoff can be phrased many ways ("已为您转人工", "已经帮您转接客服").
-# This chain cannot perform a platform transfer, so every completed-form
-# variation has to be caught, not only the shortest one.
-_HANDOFF_CLAIM_RE = re.compile(
-    r"已(?:经)?(?:为|帮|替|给)?\s*(?:您|你)?\s*转(?:接|给|到|交|交由)?\s*(?:了)?\s*"
-    r"(?:人工|客服|人工客服|专人|专员)")
-
-
-def _claims_unperformed_action(*candidates):
-    """True when a candidate states an action this chain cannot perform."""
-    for text in candidates:
-        if not isinstance(text, str) or not text:
-            continue
-        if any(claim in text for claim in _ACTION_CLAIMS):
-            return True
-        if _HANDOFF_CLAIM_RE.search(text):
-            return True
-    return False
 
 
 def _official_id_present(value):
@@ -127,6 +108,8 @@ def _read_local_knowledge(platform, shop_id, goods_id, query, *, session_factory
         session_factory = db_manager.Session
 
     with session_factory() as session:
+        from core.reception_followup import learned_context
+        staff_cases = learned_context(session, platform, shop_id, goods_id, query) if shared is None else ""
         statement = select(Shop.id, Shop.shop_id, Channel.channel_name).join(Channel)
         if shared is None:
             statement = statement.where(Shop.shop_id == str(shop_id), Channel.channel_name == platform)
@@ -138,7 +121,7 @@ def _read_local_knowledge(platform, shop_id, goods_id, query, *, session_factory
         if len(shops) != 1:
             if shared is not None:
                 raise ValueError("shared_knowledge_source_changed")
-            return ""
+            return sanitize_formatted_knowledge(mask_buyer_identifiers(staff_cases))[:MAX_CONTEXT_CHARS]
         internal_id, source_shop, source_platform = shops[0]
         same_shop = source_shop == str(shop_id) and source_platform == platform
         # Platform goods IDs do not share a namespace. Selecting a source shop
@@ -324,7 +307,7 @@ def _read_local_knowledge(platform, shop_id, goods_id, query, *, session_factory
     # 买家。渲染前统一掩掉长数字单号（写入侧已在入库时掩码，这里兜住
     # 存量脏数据）。
     def _joined():
-        return mask_buyer_identifiers("\n\n".join(parts))
+        return mask_buyer_identifiers("\n\n".join(filter(None, (*parts, staff_cases))))
 
     # Preserve the existing learned-human-reply feature without importing its
     # queue/resolve actions or retaining records across shops or customers.
@@ -651,7 +634,43 @@ class ReceptionReplyEngine:
             strategy_handoff=strategy_handoff,
             matched_rule=matched_rule,
         )
+        unsupported = (getattr(snapshot, "source_kind", "") == "video"
+                       and platform == "pinduoduo" and snapshot.source_text == "[视频]")
+        opaque = (platform == "douyin" and getattr(snapshot, "direction", "") == "incoming"
+                  and getattr(snapshot, "source_kind", "") in {"unverified", "text"}
+                  and snapshot.source_text in {"[图片]", "[视频]", "[语音]", "[文件]"})
+        if unsupported or opaque:
+            if not options["ai_enabled"]:
+                return _result(reason="ai_disabled")
+            from core.shop_fallback_config import clarification_text
+            options["direct_reply"] = (clarification_text(options["session_id"]) or
+                                       "请您用文字说明一下想咨询的问题，我帮您确认。")
+            options["strategy_reference"] = ""
         result = await self.prepare(**options)
+        if not review and result["reason"] == "ready":
+            if unsupported:
+                result["followup_reason"] = "buyer_video"
+            elif opaque:
+                result["followup_reason"] = "opaque_media"
+            elif image_no_text:
+                result["followup_reason"] = "image_no_text"
+            elif not options["direct_reply"] and not strategy_reference:
+                from core.manual_review import detect_vague_reply
+                if detect_vague_reply(snapshot.source_text, result["text"])[0]:
+                    result["followup_reason"] = "answer_unclear"
+            if result.get("followup_reason") in {"image_no_text", "answer_unclear"}:
+                from core.shop_fallback_config import clarification_text
+                fixed = clarification_text(options["session_id"])
+                if fixed and not _claims_unperformed_action(fixed):
+                    result["text"] = fixed
+                elif result["followup_reason"] == "answer_unclear":
+                    # 保留 AI 已生成且通过动作声明检查的非空回答，不再用固定兜底
+                    # 覆盖：「衣长是多少」「起球吗」「什么时候发货」等基础问题，
+                    # AI 的诚实回答（如「详情页未标注，帮您核实」）比「收到您的
+                    # 咨询…」更贴近问题本身，且该单例仍进入 followup 人工复核。
+                    candidate = (result.get("text") or "").strip()
+                    if not candidate:
+                        result["text"] = "收到您的咨询。您可以补充一下具体情况，方便客服进一步核实。"
         if review:
             # Generating a second candidate has no platform side effect. No fixed
             # fallback is eligible when the platform flagged an earlier answer.

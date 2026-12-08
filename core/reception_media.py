@@ -8,6 +8,7 @@ browser, change a reply ledger, call an LLM, or send a customer message.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import http.client
 import io
@@ -34,6 +35,39 @@ _HEX = re.compile(r"[a-f0-9]{64}\Z")
 DOUYIN_IMAGE_HOSTS = frozenset({"p3-pigeon-sign.ecombdimg.com", "p6-pigeon-sign.ecombdimg.com", "p9-pigeon-sign.ecombdimg.com"})
 PDD_IMAGE_HOSTS = frozenset({"chat-img.pddugc.com"})
 _IMAGE_HOSTS = {"douyin": DOUYIN_IMAGE_HOSTS, "pinduoduo": PDD_IMAGE_HOSTS}
+
+
+@lru_cache(maxsize=1)
+def _pdd_video_javascript():
+    return Path(__file__).with_name("reception_pdd_buyer_video.js").read_text(encoding="utf-8").strip()
+
+
+def bind_pdd_video_reader(source):
+    marker = "/*pdd_buyer_video*/(()=>false)"
+    return source.replace(marker, _pdd_video_javascript()) if marker in source else source
+
+
+def pdd_video_row(row):
+    """Identify the platform's buyer video shape without opening the media URL."""
+    if not isinstance(row, dict) or type(row.get("type")) is not int or row["type"] != 14:
+        return False
+    info, sender, url = row.get("info"), row.get("from"), row.get("content")
+    if not isinstance(info, dict) or not isinstance(sender, dict) or sender.get("role") != "user":
+        return False
+    duration, preview = info.get("duration"), info.get("preview")
+    if (row.get("template_name") is not None or any(k in row and (type(row[k]) is not int or row[k] != 0) for k in
+            ("is_aut", "manual_reply", "no_unreply_hint")) or ("conv_silent" in row and row["conv_silent"] is not False)
+            or type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0
+            or not isinstance(preview, dict) or not isinstance(preview.get("url"), str) or not preview["url"]
+            or not isinstance(url, str) or len(url) > 8192 or re.search(r"[\x00-\x20\x7f\\]", url)):
+        return False
+    try:
+        parsed = urlsplit(url)
+        return (parsed.scheme == "https" and re.fullmatch(r"video\d*\.yangkeduo\.com", parsed.hostname or "") is not None
+                and parsed.username is None and parsed.password is None and parsed.port in (None, 443)
+                and not parsed.fragment and parsed.path.lower().endswith(".mp4"))
+    except ValueError:
+        return False
 
 
 def observed_douyin_image_url(platform, kind, text, url):

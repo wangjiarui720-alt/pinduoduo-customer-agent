@@ -58,6 +58,18 @@ class JoinExpiryIntegration(unittest.TestCase):
         self.assertEqual(self.f.events, [])
         self.assertTrue(self.f.source.metadata(self.f.sid)['receive_result_unverified'])
 
+    def test_background_message_reaches_the_qt_receiver_once_without_pausing_the_shop(self):
+        result = self.actual_js([{'action': 'start'}, {'kind': 'callback'},
+            {'kind': 'model', 'lazy': True}, {'kind': 'clock', 'value': 6000},
+            {'action': 'poll'}, {'kind': 'callback'}, {'action': 'poll'}])
+        self.handoff(result[1])
+        self.handoff(result[2])
+        self.assertEqual(len(self.f.events), 1)
+        self.assertEqual(self.f.events[0][-1].message.message_id, 'OFFICIAL_MESSAGE_NEW')
+        state = self.f.source.metadata(self.f.sid)
+        self.assertEqual(state['phase'], 'ACTIVE')
+        self.assertFalse(state.get('receive_result_unverified', False))
+
     def test_unexpired_pending_then_join_remains_live_and_delivers(self):
         result = self.actual_js([{'action':'start'}, {'kind':'callback'}, {'action':'poll'},
             {'kind':'model'}, {'action':'poll'}])

@@ -32,13 +32,19 @@ from core.reception_receipts import ReceiptRecord
 from core.reception_store_dispatch import (StoreDispatchTicket, PENDING_REPLY_CONTRACT,
     PENDING_REPLY_BASELINE_KIND, event_delivery_contract, SDK_DELIVERY_CONTRACT,
     CDP_DELIVERY_CONTRACT, CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT,
-    SKIPPED_DUPLICATE, WAITING_BUYER_RECEIPT, _can_wait_for_buyer_receipt, _pdd_official_panel)
+    SKIPPED_DUPLICATE, WAITING_BUYER_RECEIPT, _can_wait_for_buyer_receipt, _pdd_official_panel,
+    PDD_CONSULTATION_REVIEW_KIND)
 from ui.reception_auto_reply import OwnedPageTransport, effective_session
 from ui.reception_production import ProductionNativeAutoReplyController
 
 
 _PILOT_DELIVERY_CONTRACTS = frozenset({SDK_DELIVERY_CONTRACT, CDP_DELIVERY_CONTRACT,
                                       CDP_BINARY_DELIVERY_CONTRACT, CDP_DUAL_DELIVERY_CONTRACT})
+
+
+def _obligation_evidence_reader(ledger):
+    reader = getattr(ledger, "obligation_dispatch_evidence", None)
+    return reader if callable(reader) else getattr(ledger, "dispatch_evidence", None)
 
 
 class _DouyinPilotAuthority:
@@ -143,7 +149,7 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
             self.transport._sdk_preflight_read_timeout = 30.0
         ledger = getattr(self.core, "_ledger", None)
         bind_evidence = getattr(scheduler, "bind_dispatch_evidence_lookup", None)
-        evidence_for = getattr(ledger, "dispatch_evidence", None)
+        evidence_for = _obligation_evidence_reader(ledger)
         if callable(bind_evidence) and callable(evidence_for):
             bind_evidence(evidence_for)
         bind_status = getattr(scheduler, "bind_dispatch_status_lookup", None)
@@ -154,6 +160,10 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         unsent_for = getattr(ledger, "verified_not_sent_douyin_source", None)
         if callable(bind_unsent) and callable(unsent_for):
             bind_unsent(unsent_for)
+        bind_later = getattr(scheduler, "bind_later_source_lookup", None)
+        later_source = getattr(ledger, "verified_later_buyer_source", None)
+        if callable(bind_later) and callable(later_source):
+            bind_later(later_source)
         bind_hold = getattr(scheduler, "bind_buyer_delivery_hold_lookup", None)
         hold_for = getattr(ledger, "buyer_delivery_held", None)
         if callable(bind_hold) and callable(hold_for):
@@ -380,7 +390,7 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         document_ok = snapshot.page_epoch == scope.document_epoch
         composer_ok = (data.get("composer_empty") is True and data.get("attachments_present") is False
                        and snapshot.manual is False and not snapshot.draft_text)
-        kind_ok = not event.verified_buyer_image_tail or snapshot.source_kind == "image"
+        kind_ok = not event.verified_media_kind or snapshot.source_kind == event.verified_media_kind
         if not (same_account and same_buyer and identity_ok and frame_ok and document_ok and composer_ok and kind_ok):
             self._trace("store_target_snapshot_rejected", same_account=same_account, same_buyer=same_buyer,
                         identity_ok=identity_ok, frame_ok=frame_ok, document_ok=document_ok,
@@ -394,8 +404,9 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         pending = event_delivery_contract(event) == PENDING_REPLY_CONTRACT
         if (ticket.baseline_kind == PENDING_REPLY_BASELINE_KIND) != (pending or panel):
             raise ValueError("store_pending_ticket_unverified")
-        kind = "" if panel else event.kind
-        if kind not in {"", "card"}:
+        kind = (PDD_CONSULTATION_REVIEW_KIND if event.kind == PDD_CONSULTATION_REVIEW_KIND
+                else "" if panel else event.kind)
+        if kind not in {"", "card", PDD_CONSULTATION_REVIEW_KIND}:
             raise ValueError("store_target_kind_unverified")
         if kind == "card" or pending:
             # 注入收尾标记：normalize_snapshot 检测到 card_reply 才对系统卡尾放行
@@ -660,7 +671,7 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         now = self.clock()
         if now >= self._obligation_recheck_at:
             self._obligation_recheck_at = now + 10.0
-            evidence_for = getattr(getattr(self.core, "_ledger", None), "dispatch_evidence", None)
+            evidence_for = _obligation_evidence_reader(getattr(self.core, "_ledger", None))
             reconcile = getattr(self.scheduler, "reconcile_obligations", None)
             if callable(reconcile) and callable(evidence_for):
                 reconcile(evidence_for)
@@ -883,6 +894,10 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
         # The recovery controller has already removed only this reservation's
         # unknown marker. Other unknown/in-flight work must continue to block.
         self._retire_store(sid, "ANSWER_PRESENT", pause=False)
+        if not self._disposed and sid not in self._store_tickets and not self.has_unverified_dispatch(sid):
+            # A generic late receipt might belong to another buyer. Publish this
+            # display update only after this exact ticket has left the scheduler.
+            self._status(sid, "STORE_RECEIPT_CONFIRMED", "平台历史已确认原问题已有答复")
 
     def _store_status(self, sid, kind, _text):
         # 2026-11-19 微信店 CONTROLLER_PAUSED 根因观测：记录 core 引擎转发
@@ -938,7 +953,7 @@ class StoreProductionNativeAutoReplyController(ProductionNativeAutoReplyControll
                 if _official_pending_event(event):
                     try:
                         dispatch_key = self.scheduler._dispatch_key(ticket)
-                        evidence = self.core._ledger.dispatch_evidence(dispatch_key)
+                        evidence = _obligation_evidence_reader(self.core._ledger)(dispatch_key)
                         duplicate_unresolved = (evidence is None and kind == "SKIPPED"
                             and getattr(outcome, "status", None) == "SKIPPED"
                             and self.core._ledger.status(dispatch_key) == "CANCELLED")

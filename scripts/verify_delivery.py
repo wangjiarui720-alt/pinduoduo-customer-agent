@@ -122,8 +122,11 @@ def check_database() -> None:
                 "SELECT COUNT(*) FROM customer_service_knowledge WHERE enabled = 1").fetchone()[0]
             pending = conn.execute(
                 "SELECT COUNT(*) FROM manual_review_records WHERE status = 'pending'").fetchone()[0]
-            record("PASS", "数据库", f"{path.name} | 店铺 {shops} | "
-                                     f"启用案例 {cases} | 人工待办 {pending}")
+            followups = (conn.execute(
+                "SELECT COUNT(*) FROM reception_followup_v1 WHERE handled IS NULL").fetchone()[0]
+                if "reception_followup_v1" in tables else 0)
+            record("PASS", "数据库", f"{path.name} | 旧版店铺记录 {shops} | "
+                                     f"启用案例 {cases} | 待人工复核 {pending} | 待人工跟进 {followups}")
             record("PASS" if products else "WARN", "商品知识",
                    "按店: " + (", ".join(f"shop{k}={v}" for k, v in sorted(products.items()))
                                 if products else "尚无商品知识（可用 scripts/extract_product_knowledge.py 预热）"))

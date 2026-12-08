@@ -77,6 +77,8 @@ _CONTRACT = "owned_store_sdk_delivery_v3"
 # process. It is deliberately not presented as persisted across restart.
 _PROCESS_RECEIVE_UNVERIFIED_SESSIONS = set()
 _PROCESS_RECEIVE_UNVERIFIED_SHOPS = set()
+# Original PDD listener -> (session, shop) while its interrupted poll awaits STOP proof.
+_PDD_PENDING_POLL_STOPS: dict[str, tuple[str, str]] = {}
 # First-mark wall-clock timestamps keyed by session id: the receive guard is
 # process-lifetime by design, but a plain page navigation (loadStarted bumps
 # the identity epoch) marks healthy shops for the rest of the process. After
@@ -96,15 +98,17 @@ _EVENT_KEYS = {"shop_id", "buyer_id", "conversation_id", "message_id", "seq"}
 _PDD_EVENT_KEYS = _EVENT_KEYS | {"official_pending"}
 _PDD_SOURCE_CARD_RECOVERY = "source_card_recovery"
 _PDD_IMAGE_TAIL_RECOVERY = "image_tail_recovery"
+_PDD_VIDEO_TAIL_RECOVERY = "video_tail_recovery"
 _PDD_ORDER_CONFIRMATION_REVIEW = "order_confirmation_review"
 _PDD_SILENT_RECOMMENDATION_REVIEW = "silent_recommendation_review"
 _PDD_PENDING_KINDS = {"0": "", "1": "official_unreply_panel",
     _PDD_SOURCE_CARD_RECOVERY: "official_unreply_panel",
     _PDD_IMAGE_TAIL_RECOVERY: "official_unreply_panel",
+    _PDD_VIDEO_TAIL_RECOVERY: "official_unreply_panel",
     "consultation_review": PDD_CONSULTATION_REVIEW_KIND,
     _PDD_ORDER_CONFIRMATION_REVIEW: PDD_ORDER_CONFIRMATION_REVIEW_KIND,
     _PDD_SILENT_RECOMMENDATION_REVIEW: PDD_SILENT_RECOMMENDATION_REVIEW_KIND}
-_PDD_SAME_CONVERSATION_KINDS = (_PDD_IMAGE_TAIL_RECOVERY, _PDD_ORDER_CONFIRMATION_REVIEW,
+_PDD_SAME_CONVERSATION_KINDS = (_PDD_IMAGE_TAIL_RECOVERY, _PDD_VIDEO_TAIL_RECOVERY, _PDD_ORDER_CONFIRMATION_REVIEW,
                                _PDD_SILENT_RECOMMENDATION_REVIEW)
 # 面板轮询观测字段：仅 pinduoduo 的 poll 透出（数字/字符串，能过投影类型
 # 白名单）。projected_header 与 expected_header 必须同步包含，否则
@@ -225,9 +229,12 @@ def build_source_script(action, shop_id, operator_id, owner_token, document_epoc
         account_script = build_account_identity_script(platform)
     reader = reader_source if reader_source is not None else _READER_FILES[platform].read_text("utf-8")
     review_reader = ""
+    if platform == "pinduoduo":
+        from core.reception_media import bind_pdd_video_reader
+        reader = bind_pdd_video_reader(reader)
     if platform == "pinduoduo" and action == "poll":
         snapshot = _READER_FILES[platform].with_name("reception_pinduoduo_snapshot.js").read_text("utf-8")
-        review_reader = (",function(target,mode){return (" + snapshot + ")"
+        review_reader = (",function(target,mode){return (" + bind_pdd_video_reader(snapshot) + ")"
                          "({schema_version:1,profile:{read_only:true}},mode,target,'');}")
     cfg = json.dumps({"shopId": shop_id, "operatorId": operator_id, "ownerToken": owner_token,
         "documentEpoch": document_epoch, "durationMs": duration_ms,
@@ -301,6 +308,7 @@ class _Run:
     last_sequence: int = 0
     delivered: dict = field(default_factory=dict)
     last_account_poll: tuple[float, float] | None = None
+    poll_callback_timed_out: bool = False
     last_account_start: tuple[float, float] | None = None
     handed_off_through: int | None = None
     retired_through: int = 0
@@ -918,14 +926,19 @@ class OwnedNativeStoreSource:
                     or time.time() - marked_at <= ttl):
                 return True
             self._lift_receive_unverified(sid, "TTL_EXPIRED")
-        if not self._receive_unverified_shops:
+        pending_stops = _PDD_PENDING_POLL_STOPS.values()
+        if any(owner_sid == sid for owner_sid, _ in pending_stops):
+            return True
+        if not self._receive_unverified_shops and not pending_stops:
             return False
         try:
             record = self.host.registry.get(sid)
             if (type(record) is not dict or type(record.get("platform")) is not str
                     or not _identifier(record.get("shop_id"))):
                 return True
-            return (record.get("platform"), record.get("shop_id")) in self._receive_unverified_shops
+            platform, shop = record["platform"], record["shop_id"]
+            return ((platform, shop) in self._receive_unverified_shops or
+                    (platform == "pinduoduo" and any(owner_shop == shop for _, owner_shop in pending_stops)))
         except Exception:
             # With an active warning, an unreadable binding must not provide a
             # route around the same-process guard.
@@ -937,6 +950,7 @@ class OwnedNativeStoreSource:
         first = sid not in self._receive_unverified_sessions
         self._receive_unverified_sessions.add(sid)
         self._receive_unverified_shops.add((ctx.owned[7], ctx.owned[4]))
+        _PDD_PENDING_POLL_STOPS.pop(ctx.owner_token, None)
         if first:
             marked_at = time.time()
             _PROCESS_RECEIVE_UNVERIFIED_AT[sid] = marked_at
@@ -990,11 +1004,14 @@ class OwnedNativeStoreSource:
             action, check, diagnostics = failure
             result["last_source_failure"] = {"action": action, "check": check, "diagnostics": list(diagnostics)}
         ctx = self._contexts.get(sid)
-        if (result["phase"] == "ACTIVE" and ctx is not None and ctx.owned[7] == "pinduoduo"
-                and ctx.run is not None and not ctx.run.retired and ctx.panel_sample is not None):
-            received, count = ctx.panel_sample
-            if 0 <= self.clock() - received <= self.timeout:
-                result["panel_candidate_sample_count"] = count
+        run = ctx.run if ctx is not None else None
+        if isinstance(run, _Run) and not run.retired:
+            if run.poll_callback_timed_out:
+                result["poll_callback_timed_out"] = True
+            if result["phase"] == "ACTIVE" and ctx.owned[7] == "pinduoduo" and ctx.panel_sample is not None:
+                received, count = ctx.panel_sample
+                if 0 <= self.clock() - received <= self.timeout:
+                    result["panel_candidate_sample_count"] = count
         return result
 
     def has_fresh_account_poll(self, sid, since):
@@ -1459,6 +1476,8 @@ class OwnedNativeStoreSource:
         if not self._request_current_after_drop(sid, request):
             return
         ctx = request.context
+        if action == "poll" and request.submitted and expired and ctx.run is not None:
+            ctx.run.poll_callback_timed_out = True
         if (action == "poll" and request.poll_id is not None and request.submitted and expired
                 and self._valid(sid, ctx)):
             if (not self._request_current_after_drop(sid, request)
@@ -1473,6 +1492,18 @@ class OwnedNativeStoreSource:
             ctx.poll_retries = 1
             self._trace(sid, "NUMBERED_POLL_RETRY")
             self._request(sid, ctx, "poll")
+            return
+        if (action == "poll" and ctx.owned[7] == "pinduoduo" and request.submitted and expired
+                and ctx.run is not None and ctx.run.acknowledged and self._valid(sid, ctx)):
+            if not self._request_current_after_drop(sid, request):
+                return
+            # This poll may already have dequeued messages. Stop the original
+            # listener once and compare its final export position with the
+            # messages Qt handed off before allowing a fresh baseline.
+            ctx.run.interrupted_poll = True
+            _PDD_PENDING_POLL_STOPS[ctx.owner_token] = (sid, ctx.run.scope.shop_id)
+            self._trace(sid, "PDD_POLL_TIMEOUT_AWAITING_STOP")
+            self._retire(sid, ctx, "REQUEST_FAILED")
             return
         if (request.action in ("start", "poll")
                 and request.context.owned[7] in ("douyin", "pinduoduo")):
@@ -1748,6 +1779,7 @@ class OwnedNativeStoreSource:
                         if not self._request_current_after_drop(sid, request):
                             return
                     else:
+                        _PDD_PENDING_POLL_STOPS.pop(ctx.owner_token, None)
                         self._trace(sid, "STOP_POLL_HANDOFF_VERIFIED")
                         if data["cleanup_reason"] == "expired":
                             try:
@@ -1976,7 +2008,8 @@ class OwnedNativeStoreSource:
                     pending_reply_verified=False,
                     kind=_PDD_PENDING_KINDS[pending_kind],
                     verified_source_card_history=pending_kind == _PDD_SOURCE_CARD_RECOVERY,
-                    verified_buyer_image_tail=pending_kind == _PDD_IMAGE_TAIL_RECOVERY)
+                    verified_buyer_image_tail=pending_kind == _PDD_IMAGE_TAIL_RECOVERY,
+                    verified_buyer_video_tail=pending_kind == _PDD_VIDEO_TAIL_RECOVERY)
                 self.event.emit(sid, run.token, event)
                 run.handed_off_events += 1
                 if run.handed_off_through is not None and sequence == run.handed_off_through + 1:
@@ -1985,6 +2018,7 @@ class OwnedNativeStoreSource:
                 if ctx.run is run and request.submitted_at is not None:
                     if request.action == "poll":
                         run.last_account_poll = (request.submitted_at, self.clock())
+                        run.poll_callback_timed_out = False
                         if request.poll_id is not None:
                             run.next_poll_id = request.poll_id + 1
                     elif platform == "douyin":
@@ -2308,6 +2342,9 @@ class OwnedNativeStoreSource:
         return True
 
     def _cleanup_done(self, sid, ctx, confirmed):
+        if ctx.owner_token in _PDD_PENDING_POLL_STOPS:
+            # Cleanup without the original poll's exact handoff is still uncertain.
+            self._mark_receive_unverified(sid, ctx)
         ctx.cleanup_done, ctx.cleanup_confirmed = True, confirmed is True
         ctx.cleanup_finished_at = self.clock()
         # An unconfirmed stop leaves the old subscription ambiguous. Re-arming

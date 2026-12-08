@@ -19,6 +19,7 @@ class AnchorTests(unittest.TestCase):
         self.popup = _HumanInterventionPopup(self.window)
         self.rows = [{'sid':'fake', 'shop':'fake', 'headline':'fake', 'wait':0}]
         self.popup.set_rows(self.rows)
+        self.popup._toggle_rows()  # 默认收起，测试里展开
         self.app.processEvents()
 
     def tearDown(self):

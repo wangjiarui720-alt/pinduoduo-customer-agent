@@ -120,6 +120,7 @@ _NEEDS_HUMAN_AFTER_FAILURES = 6
 _FOCUS_RECOVERY_PENDING = "focus_recovery_pending"
 PDD_SOURCE_CARD_RECOVERY_PENDING = "pdd_source_card_recovery_pending"
 PDD_IMAGE_TAIL_RECOVERY_PENDING = "pdd_image_tail_recovery_pending"
+PDD_VIDEO_TAIL_RECOVERY_PENDING = "pdd_video_tail_recovery_pending"
 _FOCUS_ONLY_FAILURES = frozenset({"focus_deadline_failed", "focus_deadline_retry_exhausted"})
 
 
@@ -171,6 +172,11 @@ class OfficialPendingSignal:
     @property
     def obligation_key(self) -> str:
         raw = json_canonical((self.platform, self.shop_id, self.conversation_key))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @property
+    def source_key(self) -> str:
+        raw = json_canonical(("pending_source", self.platform, self.shop_id, self.conversation_key, self.message_key))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @property
@@ -278,14 +284,49 @@ class ReplyObligationLedger:
     # ------------------------------------------------------------------
     # 信号入账
 
+    @staticmethod
+    def _tracking_key(connection, signal):
+        if signal.message_key and connection.execute(
+                "SELECT 1 FROM reply_obligations_v1 WHERE obligation_key=?", (signal.source_key,)
+        ).fetchone():
+            return signal.source_key
+        return signal.obligation_key
+
+    def tracking_key(self, signal: OfficialPendingSignal) -> str:
+        with self._connect() as connection:
+            return self._tracking_key(connection, signal)
+
+    def open_later_source(self, previous, signal: OfficialPendingSignal):
+        """Keep the earlier dispatch and audit intact when its sender has proved a separate later turn."""
+        checked = signal.validated()
+        if (not checked.message_key or checked.message_key == previous.message_key
+                or previous.obligation_key != checked.obligation_key or not previous.dispatch_key
+                or previous.status not in {"in_flight", "needs_human"}):
+            return None
+        with self.lock, self._connect() as connection:
+            inserted = connection.execute(
+                "INSERT OR IGNORE INTO reply_obligations_v1 "
+                "(obligation_key,platform,store_key,conversation_key,signal_type,status,message_key,"
+                "evidence,first_seen_at,last_signal_at) "
+                "SELECT ?,platform,store_key,conversation_key,?,'open',?,?,?,? FROM reply_obligations_v1 "
+                "WHERE obligation_key=? AND platform=? AND store_key=? AND conversation_key=? "
+                "AND message_key=? AND dispatch_key=? AND status IN ('in_flight','needs_human') "
+                "AND attempts=? AND last_attempt_at=? AND last_signal_at<=?",
+                (checked.source_key, checked.signal_type, checked.message_key, _short_text(checked.evidence),
+                 checked.observed_at, checked.observed_at, previous.obligation_key, checked.platform,
+                 checked.store_key, checked.conversation_key, previous.message_key, previous.dispatch_key,
+                 previous.attempts, previous.last_attempt_at, checked.observed_at))
+            return checked.source_key if inserted.rowcount == 1 else None
+
     def upsert_signal(self, signal: OfficialPendingSignal, now=None) -> str:
         """Only a newer, different message can reset a live obligation's budget."""
         checked = signal.validated()
         at = _finite_time(now)
         if at is None:
             at = checked.observed_at
-        key = checked.obligation_key
         with self.lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            key = self._tracking_key(connection, checked)
             connection.execute(
                 "INSERT INTO reply_obligations_v1"
                 " (obligation_key, platform, store_key, conversation_key,"
@@ -510,7 +551,8 @@ class ReplyObligationLedger:
             delay = (self.retry_delay(previous_attempts + 1) if retry_after is None
                      else max(0.0, float(retry_after)))
             recovery_ended = row[3] in (
-                _FOCUS_RECOVERY_PENDING, PDD_SOURCE_CARD_RECOVERY_PENDING, PDD_IMAGE_TAIL_RECOVERY_PENDING
+                _FOCUS_RECOVERY_PENDING, PDD_SOURCE_CARD_RECOVERY_PENDING, PDD_IMAGE_TAIL_RECOVERY_PENDING,
+                PDD_VIDEO_TAIL_RECOVERY_PENDING
             ) and not dispatched
             failures_exhausted = (result == "failed"
                 and self._failed_streak(connection, obligation_key, previous_attempts) + 1 >= _NEEDS_HUMAN_AFTER_FAILURES)
@@ -555,7 +597,8 @@ class ReplyObligationLedger:
             ).fetchall())
 
     def reopen_focus_failure(self, signal: OfficialPendingSignal, *, verified_sender_history=False,
-                             verified_source_card_history=False, verified_buyer_image_tail=False) -> bool:
+                             verified_source_card_history=False, verified_buyer_image_tail=False,
+                             verified_buyer_video_tail=False) -> bool:
         """Allow one fresh focus attempt after exclusively pre-handoff timeouts."""
         checked = signal.validated()
         if (not checked.message_key or (checked.platform, checked.signal_type) not in {
@@ -565,16 +608,16 @@ class ReplyObligationLedger:
         details = (_FOCUS_ONLY_FAILURES | {"focus_retry_exhausted"} if checked.platform == "pinduoduo"
                    else _FOCUS_ONLY_FAILURES)
         attempt_count, recovery_state = _NEEDS_HUMAN_AFTER_FAILURES, _FOCUS_RECOVERY_PENDING
-        if verified_source_card_history is True or verified_buyer_image_tail is True:
-            if (checked.platform != "pinduoduo" or verified_sender_history
-                    or (verified_source_card_history and verified_buyer_image_tail)):
+        proofs = (verified_source_card_history, verified_buyer_image_tail, verified_buyer_video_tail)
+        if any(proofs):
+            if checked.platform != "pinduoduo" or verified_sender_history or sum(flag is True for flag in proofs) != 1:
                 return False
             # The seventh attempt was the original one-shot focus recovery.
             # The newly supported tail must be proved before one more attempt.
             attempt_count += 1
             details = _FOCUS_ONLY_FAILURES
-            recovery_state = (PDD_IMAGE_TAIL_RECOVERY_PENDING if verified_buyer_image_tail
-                              else PDD_SOURCE_CARD_RECOVERY_PENDING)
+            recovery_state = (PDD_VIDEO_TAIL_RECOVERY_PENDING if verified_buyer_video_tail else
+                              PDD_IMAGE_TAIL_RECOVERY_PENDING if verified_buyer_image_tail else PDD_SOURCE_CARD_RECOVERY_PENDING)
         if verified_sender_history is True:
             if checked.platform != "douyin":
                 return False
@@ -693,8 +736,9 @@ class ReplyObligationLedger:
             return cursor.rowcount == 1
 
     def stale_needs_human(self, now, cooldown, *, after="", limit=64):
-        """可自动重开的 needs_human：连续失败(failed)且无在途发送(dispatch_key='')，
-        距上次尝试超过冷却期。人工复核/面板卡复核(reason 非 failed)不在此列。"""
+        """可自动重开的 needs_human：连续失败(failed/verified_not_sent)或发送未确认
+        (delivery_unverified)且无在途发送(dispatch_key='')，距上次尝试超过冷却期。
+        人工复核/面板卡复核(reason 非上述)不在此列。"""
         at = _finite_time(now)
         if at is None:
             return []
@@ -702,7 +746,7 @@ class ReplyObligationLedger:
         with self.lock, self._connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM reply_obligations_v1 WHERE status='needs_human'"
-                " AND dispatch_key='' AND last_result IN ('failed','verified_not_sent')"
+                " AND dispatch_key='' AND last_result IN ('failed','verified_not_sent','delivery_unverified')"
                 " AND last_attempt_at IS NOT NULL AND last_attempt_at<=?"
                 " AND obligation_key>? ORDER BY obligation_key LIMIT ?",
                 (cutoff, after, max(1, min(int(limit), 64))),
@@ -711,8 +755,8 @@ class ReplyObligationLedger:
 
     def reopen(self, obligation_key: str, *, now, reason="auto_reopen") -> bool:
         """自动恢复：needs_human → open，清空 retry_after，保留 attempts。
-        仅对「连续失败(failed)且无在途发送」生效，绝不重开带 dispatch_key 的
-        发送确认，避免重复打扰买家。"""
+        仅对「连续失败(failed/verified_not_sent)或发送未确认(delivery_unverified)且无
+        在途发送」生效，绝不重开带 dispatch_key 的发送确认，避免重复打扰买家。"""
         at = _finite_time(now)
         if at is None:
             return False
@@ -720,7 +764,7 @@ class ReplyObligationLedger:
             cursor = connection.execute(
                 "UPDATE reply_obligations_v1 SET status='open', retry_after=NULL,"
                 " last_result=? WHERE obligation_key=? AND status='needs_human'"
-                " AND dispatch_key='' AND last_result IN ('failed','verified_not_sent')",
+                " AND dispatch_key='' AND last_result IN ('failed','verified_not_sent','delivery_unverified')",
                 (_short_text(reason, 96), obligation_key),
             )
             return cursor.rowcount == 1
@@ -730,6 +774,8 @@ class ReplyObligationLedger:
         at = _finite_time(now)
         if at is None:
             raise ValueError("obligation_retire_time_invalid")
+        if reason == "stale_session_unread":
+            raise ValueError("obligation_retire_requires_platform_evidence")
         with self.lock, self._connect() as connection:
             cursor = connection.execute(
                 "UPDATE reply_obligations_v1 SET"
@@ -738,6 +784,56 @@ class ReplyObligationLedger:
                 (OBLIGATION_STATUS_RETIRED, _short_text(reason, 96), obligation_key),
             )
             return cursor.rowcount == 1
+
+    def stale_session_unread(self, now, ttl, *, after="", limit=64):
+        """Read aged signals for diagnosis; absence and age never prove closure."""
+        at = _finite_time(now)
+        if at is None:
+            return []
+        cutoff = at - max(0.0, float(ttl))
+        with self.lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM reply_obligations_v1 WHERE platform='douyin'"
+                " AND signal_type='session_unread' AND status IN ('open','needs_human')"
+                " AND dispatch_key='' AND last_signal_at IS NOT NULL AND last_signal_at<?"
+                " AND (last_attempt_at IS NULL OR last_attempt_at<?)"
+                " AND obligation_key>? ORDER BY obligation_key LIMIT ?",
+                (cutoff, cutoff, after, max(1, min(int(limit), 64))),
+            ).fetchall()
+        return [self._record(row) for row in rows]
+
+    def recover_age_retirements(self, *, now, limit=8):
+        """Expose incorrectly age-retired obligations, without authorizing a send.
+
+        The previous rule overwrote the original review reason. Preserve that
+        uncertainty as needs_human rather than guessing it was safe to reopen.
+        Exact source IDs, attempt counts and all existing attempts are retained.
+        """
+        at = _finite_time(now)
+        if at is None:
+            return 0
+        with self.lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT obligation_key FROM reply_obligations_v1"
+                " WHERE platform='douyin' AND signal_type='session_unread'"
+                " AND status='retired' AND last_result='stale_session_unread' AND dispatch_key=''"
+                " AND last_signal_at<=? ORDER BY obligation_key LIMIT ?",
+                (at, max(1, min(int(limit), 64))),
+            ).fetchall()
+            for (key,) in rows:
+                connection.execute(
+                    "UPDATE reply_obligations_v1 SET status='needs_human',"
+                    " last_result='age_retirement_unverified', retry_after=NULL"
+                    " WHERE obligation_key=? AND status='retired'"
+                    " AND last_result='stale_session_unread' AND dispatch_key=''", (key,),
+                )
+                connection.execute(
+                    "INSERT INTO reply_attempts_v1 (obligation_key,at,channel,result,detail)"
+                    " VALUES (?,?,'ledger_recovery','review_required','age_retirement_unverified')",
+                    (key, at),
+                )
+            return len(rows)
 
     @staticmethod
     def _has_pre_dispatch_attempts(connection, key, attempts, last_attempt_at):

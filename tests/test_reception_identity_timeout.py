@@ -69,6 +69,109 @@ class IdentityTimeoutTests(unittest.TestCase):
         self.host.fleet.identity_probe_verified.assert_not_called()
         self.assertEqual(self.host.account_states['a'], 'verified')
 
+    def test_pdd_next_successful_probe_clears_single_timeout_without_stopping_reception(self):
+        self.record['platform'] = 'pinduoduo'
+        self.probe()
+        self.now += 8
+        self.expirations[-1]()
+        self.assertEqual(self.host._identity_fail_streak['a'], 1)
+        self.host.fleet.capture_page_resume.assert_not_called()
+        self.host.fleet.identity_probe_verified.assert_not_called()
+        self.probe()
+        self.callbacks[-1]({})
+        self.assertNotIn('a', self.host._identity_fail_streak)
+        self.assertEqual(self.host.account_states['a'], 'verified')
+        self.host.fleet.identity_probe_verified.assert_called_once_with('a')
+
+    def test_first_timeout_after_binding_change_invalidates_even_without_prior_failures(self):
+        self.probe()
+        self.record = dict(self.record, user_id='other-user')
+        self.now += 8
+        self.expirations[-1]()
+        self.assertEqual(self.host.account_states['a'], 'unverified')
+        self.host.fleet.identity_probe_verified.assert_not_called()
+
+    def test_late_observation_of_another_operator_invalidates_existing_identity(self):
+        with patch('core.reception_dom.normalize_account_identity',
+                   return_value={'verified': True, 'shop_id': 'shop-one', 'user_id': 'other-user'}):
+            self.probe()
+            self.now += 9
+            self.callbacks[-1]({})
+        self.assertEqual(self.host.account_states['a'], 'unverified')
+        self.host.fleet.identity_probe_verified.assert_not_called()
+
+    def test_platform_logout_invalidates_on_first_read(self):
+        with patch('core.reception_dom.normalize_account_identity', return_value={'verified': False}):
+            self.probe()
+            self.callbacks[-1]({'account_state': {'login_expired': True}})
+        self.assertEqual(self.host.account_states['a'], 'unverified')
+        self.host.fleet.identity_probe_verified.assert_not_called()
+
+    def test_bound_login_expiry_shows_on_chat_route_and_clears_after_login(self):
+        self.normalizer.stop()
+        self.record['session_id'] = 'a'
+        self.host.auto_controller = self.host.store_runtime = None
+        self.host.account_states['a'] = 'unverified'
+        self.host._schedule_refresh = Mock()
+        flags = lambda: NativeReceptionUI._session_flags(self.host, self.record)
+        source = {'kind': 'window_mobx_mst', 'global_key': '__monaGlobalStore',
+                  'path': ['data', 'initContextData', 'Store', 'instance'], 'evidence': 'test fixture'}
+        payload = {'schema_version': 1, 'platform': 'douyin', 'account_identity_verified': False,
+                   'identity': {'shop_id': 'shop-one', 'operator_id': 'user-one'},
+                   'identity_sources': {'shop_id': dict(source, mobx_fields=['shopInfo', 'id']),
+                                        'operator_id': dict(source, mobx_fields=['selfInfo', 'id'])},
+                   'account_state': {'login_expired': True, 'network_error': False},
+                   'account_diagnostics': ['ACCOUNT_LOGIN_EXPIRED']}
+        self.assertFalse(flags()['login_required'])
+        self.probe()
+        self.callbacks[-1](payload)
+        self.assertTrue(flags()['login_required'])
+        self.assertFalse(flags()['verified'])
+        self.host._schedule_refresh.assert_called_once()
+        self.host.fleet.identity_probe_verified.assert_not_called()
+
+        self.record['user_id'] = 'new-operator'
+        self.assertFalse(flags()['login_required'])
+        self.record['user_id'] = 'user-one'
+        old_page, self.page = self.page, NS()
+        self.assertFalse(flags()['login_required'])
+        self.page = old_page
+        self.host._identity_epochs['a'] += 1
+        self.assertFalse(flags()['login_required'])
+
+        self.probe()
+        self.callbacks[-1](payload)
+        self.assertTrue(flags()['login_required'])
+        self.probe()
+        self.callbacks[-1]({**payload, 'account_identity_verified': True, 'account_diagnostics': [],
+                            'account_state': {'login_expired': False, 'network_error': False}})
+        self.assertTrue(flags()['verified'])
+        self.assertFalse(flags()['login_required'])
+        self.host.account_states['a'] = 'unverified'
+        self.assertFalse(flags()['login_required'])
+
+    def test_inconclusive_probe_cannot_approve_reception_or_shop_label(self):
+        self.host.shop_labels = Mock()
+        self.host._label_authorizations = {}
+        with patch('core.reception_dom.normalize_account_identity', return_value={'verified': False}):
+            self.probe()
+            self.callbacks[-1]({})
+        self.assertEqual(self.host.account_states['a'], 'verified')
+        self.host.fleet.identity_probe_verified.assert_not_called()
+        self.host.shop_labels.authorize.assert_not_called()
+        self.host.shop_labels.probe.assert_not_called()
+
+    def test_reentrant_account_invalidation_does_not_authorize_shop_label(self):
+        self.host.shop_labels = Mock()
+        self.host._label_authorizations = {}
+        self.host.fleet.identity_probe_verified.side_effect = (
+            lambda sid: self.host.account_states.update({sid: 'unverified'}))
+        self.probe()
+        self.callbacks[-1]({})
+        self.host.fleet.identity_probe_verified.assert_called_once_with('a')
+        self.host.shop_labels.authorize.assert_not_called()
+        self.host.shop_labels.probe.assert_not_called()
+
     def test_deadline_can_use_a_fresh_poll_from_the_same_active_listener(self):
         self.host._identity_fail_streak['a'] = 1
         self.host.store_source = NS(has_fresh_account_poll=Mock(return_value=True))

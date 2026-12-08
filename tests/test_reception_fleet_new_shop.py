@@ -1,8 +1,11 @@
 """New verified shops reuse ordinary admission; no browser, socket or send."""
+import json
 import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import MethodType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.test_reception_fleet_ui import PureCoordinatorHarness, coordinator_record
 from ui.reception_fleet import ReceptionFleetCoordinator
@@ -25,6 +28,96 @@ class NewShopAdmissionTests(unittest.TestCase):
         c.host.page_states["new"] = ("ready", "")
         return row
 
+
+    def persistent_fixture(self, rows, path):
+        c = PureCoordinatorHarness(rows, path)
+        c.host.account_states = {sid: "verified" for sid in rows}
+        c.host.page_states = {sid: ("ready", "") for sid in rows}
+        return c
+
+    def test_last_store_paused_individually_still_follows_new_verified_shops_after_restart(self):
+        for platform in ("douyin", "pinduoduo"):
+            for delayed in (False, True):
+                with self.subTest(platform=platform, before_launch=delayed), TemporaryDirectory() as base:
+                    path = Path(base) / "embedded_sessions.json"
+                    rows = {"old": coordinator_record("old")}
+                    c = self.persistent_fixture(rows, path)
+                    if not delayed:
+                        c.start_on_launch()
+                    c.set_enabled("old", False)
+                    relaunch = self.persistent_fixture(rows, path)
+                    relaunch.start_on_launch()
+                    self.add_shop(relaunch, platform)
+                    relaunch.identity_probe_verified("new")
+                    relaunch.identity_probe_verified("new")
+                    self.assertEqual(relaunch.adapter.prepares, ["new"])
+                    self.assertEqual(relaunch.adapter.enables, [("new", True)])
+                    self.assertFalse(rows["old"]["auto_reply_enabled"])
+
+    def test_global_pause_restores_only_individually_enabled_shop_across_restarts(self):
+        with TemporaryDirectory() as base:
+            path = Path(base) / "embedded_sessions.json"
+            rows = {"old": coordinator_record("old")}
+            c = self.persistent_fixture(rows, path)
+            c.start_on_launch()
+            c.pause(persist=True)
+            self.add_shop(c, "pinduoduo")
+            c.identity_probe_verified("new")
+            c.set_enabled("old", True)
+            self.assertNotIn("new", c.adapter.prepares)
+
+            relaunch = self.persistent_fixture(rows, path)
+            relaunch.start_on_launch()
+            self.assertEqual(relaunch.adapter.prepares, ["old"])
+            rows["later"] = dict(rows["new"], session_id="later", shop_id="later-shop")
+            relaunch.host.account_states["later"] = "verified"
+            relaunch.host.page_states["later"] = ("ready", "")
+            relaunch.identity_probe_verified("later")
+            self.assertEqual(relaunch.adapter.prepares, ["old"])
+            relaunch.set_enabled("new", True)
+            relaunch.set_enabled("old", False)
+
+            third = self.persistent_fixture(rows, path)
+            third.start_on_launch()
+            self.assertEqual(third.adapter.prepares, ["new"])
+            third.start()
+            fourth = self.persistent_fixture(rows, path)
+            fourth.start_on_launch()
+            self.assertEqual(set(fourth.adapter.prepares), {"old", "new", "later"})
+
+    def test_global_start_and_pause_on_empty_registry_apply_to_first_future_shop(self):
+        with TemporaryDirectory() as base:
+            path = Path(base) / "embedded_sessions.json"
+            rows = {}
+            c = self.persistent_fixture(rows, path)
+            c.start_on_launch()
+            c.pause(persist=True)
+            relaunch = self.persistent_fixture(rows, path)
+            relaunch.start_on_launch()
+            self.add_shop(relaunch)
+            relaunch.identity_probe_verified("new")
+            self.assertEqual(relaunch.adapter.prepares, [])
+            rows.clear()
+            relaunch.start()
+            third = self.persistent_fixture(rows, path)
+            third.start_on_launch()
+            self.add_shop(third)
+            third.identity_probe_verified("new")
+            self.assertEqual(third.adapter.prepares, ["new"])
+
+    def test_legacy_paused_ids_preserve_previous_launch_behavior(self):
+        for paused, starts in ((["old", "other"], []), (["old"], ["other", "new"])):
+            with self.subTest(paused=paused), TemporaryDirectory() as base:
+                path = Path(base) / "embedded_sessions.json"
+                (Path(base) / "reception_explicit_pause.json").write_text(
+                    json.dumps(paused), encoding="utf-8")
+                rows = {"old": coordinator_record("old"), "other": coordinator_record("other", "other-shop")}
+                c = self.persistent_fixture(rows, path)
+                c.start_on_launch()
+                self.add_shop(c)
+                c.identity_probe_verified("new")
+                self.assertEqual(c.adapter.prepares, starts)
+
     def test_verified_new_shop_joins_existing_all_store_reception_once(self):
         for platform in ("douyin", "pinduoduo"):
             with self.subTest(platform=platform):
@@ -38,6 +131,39 @@ class NewShopAdmissionTests(unittest.TestCase):
                 self.assertTrue(c.store_metadata("old")["ready"])
                 self.assertTrue(c.store_metadata("new")["ready"])
 
+    def test_checking_new_shop_before_login_does_not_consume_its_automatic_start(self):
+        for platform in ("douyin", "pinduoduo"):
+            for finish_check in (False, True):
+                with self.subTest(platform=platform, finish_check=finish_check):
+                    c = self.fixture()
+                    row = self.add_shop(c, platform)
+                    row["identity_verified"] = False
+                    c.host.account_states["new"] = "unknown"
+                    c.preflight(["new"])
+                    if finish_check:
+                        c.tick()
+                    self.assertIn("new", c.metadata()["stores"])
+                    self.assertNotIn(("new", True), c.adapter.enables)
+                    c.identity_probe_verified("new")
+                    self.assertNotIn(("new", True), c.adapter.enables)
+                    row["identity_verified"] = True
+                    c.host.account_states["new"] = "verified"
+                    c.identity_probe_verified("new")
+                    c.identity_probe_verified("new")
+                    self.assertEqual(c.adapter.enables.count(("new", True)), 1)
+                    self.assertTrue(c.store_metadata("new")["ready"])
+
+    def test_checking_new_shop_while_all_paused_stays_read_only_after_login(self):
+        c = self.fixture()
+        c.pause(persist=True)
+        self.add_shop(c)
+        c.preflight(["new"])
+        c.tick()
+        c.identity_probe_verified("new")
+        self.assertNotIn(("new", True), c.adapter.enables)
+        c.set_enabled("new", True)
+        self.assertEqual(c.adapter.enables.count(("new", True)), 1)
+
     def test_adding_a_shop_without_all_store_mode_does_not_start_it(self):
         c = self.fixture(launch=False)
         c.start(("old",))
@@ -45,6 +171,69 @@ class NewShopAdmissionTests(unittest.TestCase):
         c.identity_probe_verified("new")
         self.assertNotIn("new", c._targets)
         self.assertNotIn("new", c.adapter.prepares)
+
+    def test_only_ordinary_opted_in_shops_keep_duty_during_relogin(self):
+        c = self.fixture()
+        row = self.add_shop(c)
+        row["identity_verified"] = False  # A first QR login has no earlier proof.
+        self.assertTrue(c.keeps_reception_on_login("new"))
+        self.assertFalse(c.keeps_reception_on_login("absent"))
+        for key in ("auto_reply_enabled", "ai_enabled"):
+            with self.subTest(key=key):
+                row[key] = False
+                self.assertFalse(c.keeps_reception_on_login("new"))
+                row[key] = True
+        with patch.dict(os.environ, {"VUTIDE_DOUYIN_PILOT_ONLY": "1"}):
+            self.assertFalse(c.keeps_reception_on_login("new"))
+        c._explicit_pause.add("new")
+        self.assertFalse(c.keeps_reception_on_login("new"))
+
+    def test_relogin_resumes_only_after_matching_shop_operator_and_source(self):
+        from ui.native_reception import NativeReceptionUI
+
+        for platform in ("douyin", "pinduoduo"):
+            with self.subTest(platform=platform):
+                c = self.fixture()
+                row = self.add_shop(c, platform)
+                c.identity_probe_verified("new")
+                self.assertTrue(c.store_metadata("new")["ready"])
+                page = SimpleNamespace(login=Mock())
+                host = c.host
+                host.fleet, host.current_session_id, host.browsers = c, "new", {"new": page}
+                host.pages = SimpleNamespace(currentWidget=lambda: page)
+                host.status, host._identity_pending, host._deleting_sessions = Mock(), {}, set()
+                host._shop_context_blocked = lambda: False
+                host._set_auto_enabled = c.adapter.set_enabled
+                host.shop_login = SimpleNamespace(authorize=lambda _sid: True)
+                c.adapter.stop_runtime = lambda sid: c.adapter.set_enabled(sid, False)
+                self.assertEqual(NativeReceptionUI._navigate_platform(host, "login"), "REQUESTED")
+                page.login.assert_called_once_with()
+                self.assertTrue(row["auto_reply_enabled"])
+                self.assertNotIn("new", c._explicit_pause)
+                self.assertFalse(c.store_metadata("new")["ready"])
+
+                inspect = c.adapter.inspect
+                for field in ("shop_id", "user_id"):
+                    def wrong_account(sid, field=field):
+                        view = inspect(sid)
+                        return {**view, field: "wrong"} if sid == "new" else view
+                    with patch.object(c.adapter, "inspect", side_effect=wrong_account):
+                        c.now += 121
+                        c.tick()
+                        self.assertFalse(c.store_metadata("new")["ready"])
+                c.adapter.ready_by_sid["new"] = False
+                c.host.account_states["new"] = "verified"
+                c.identity_probe_verified("new")
+                c.now += 121
+                c.tick()
+                self.assertFalse(c.store_metadata("new")["ready"])
+                self.assertEqual(c.adapter.enables.count(("new", True)), 1)
+                c.adapter.ready_by_sid["new"] = True
+                c.tick()
+                c.tick()
+                self.assertTrue(c.store_metadata("new")["ready"])
+                self.assertEqual(c.adapter.enables.count(("new", True)), 2)
+                self.assertTrue(c.store_metadata("old")["ready"])
 
     def test_global_pause_prevents_following_new_shops_until_explicit_all_start(self):
         c = self.fixture()

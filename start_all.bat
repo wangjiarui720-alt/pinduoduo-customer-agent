@@ -17,6 +17,8 @@ rem directly reachable, so route it outside HTTPS_PROXY.
 set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com"
 rem JEV (TypeSafe System One) is enabled only when the key is supplied by the
 rem user/system environment. Never store the credential in this script.
+rem 自建 TypeSafe 接口地址（非公网 api.typesafe.ai）。
+set "PDD_JEV_API_BASE=https://43.143.48.9/typesafe"
 if defined TYPESAFE_API_KEY (
     set "PDD_JEV_ENABLED=1"
 ) else (

@@ -113,6 +113,10 @@ class ChatRecordService:
                     .limit(limit)
                 )
                 records = list(session.scalars(stmt))
+                from core.reception_followup import linked_training_pairs
+                confirmed = linked_training_pairs(session, [r.id for r in records if r.role == "assistant"])
+            # A source already linked to a staff answer is accounted for with that answer.
+            source_ids = {original for _, original in confirmed.values()}
             pairs: List[Dict[str, str]] = []
             processed: List[int] = []
             # 平台事件文本（系统通知被记成 customer）不参与配对：它不是买家
@@ -121,6 +125,8 @@ class ChatRecordService:
             # 这里透明移除事件记录（标记已处理），让前后真实消息相邻配对。
             scan: List[ChatRecord] = []
             for rec in records:
+                if rec.id in source_ids:
+                    continue
                 if rec.role == "customer" and self._is_system_push_message(rec.content):
                     processed.append(rec.id)
                     continue
@@ -130,39 +136,42 @@ class ChatRecordService:
             while i < len(records):
                 current = records[i]
                 nxt = records[i + 1] if i + 1 < len(records) else None
-                if (nxt is not None and current.role == "customer"
-                        and nxt.role == "assistant"
-                        and current.customer_uid == nxt.customer_uid):
-                    question = current.content.strip()
-                    answer = nxt.content.strip()
-                    # 问句侧：卡片/JSON/通知/表情不是提问；纯确认（好的/哦哦）
-                    # 作标题会命中任何同类查询。答案侧：太短回复、内部措辞
-                    # 泄漏、万金油反问不值得学（问句管像不像问题，答案管值
-                    # 不值得学）。任一不达标整对出窗，保持扫描窗口前进。
-                    if (self._is_goods_card_message(question)
-                            or self._is_system_push_message(question)
-                            or self._is_goods_card_message(answer)
-                            or not is_learnable_question(question)
-                            or is_pure_acknowledgement(question)
-                            or is_context_bound_question(question)
-                            or not is_learnable_answer(answer)
-                            or not is_topic_matched(question, answer)):
-                        processed.extend((current.id, nxt.id))
-                        i += 2
-                        continue
-                    cleaned = extract_customer_question(question).strip()
-                    pairs.append({
-                        "shop_key": str(current.shop_key),
-                        "shop_name": current.shop_name or "",
-                        "customer_uid": str(current.customer_uid or ""),
-                        "question": cleaned or question,
-                        "answer": answer,
-                        "record_ids": [current.id, nxt.id],
-                    })
+                if current.id in confirmed:
+                    question, source_id = confirmed[current.id]
+                    answer_record = current
+                    i += 1
+                elif (nxt is not None and current.role == "customer" and nxt.role == "assistant"
+                      and nxt.id not in confirmed and current.platform == nxt.platform
+                      and current.customer_uid == nxt.customer_uid):
+                    question, source_id = current.content.strip(), current.id
+                    answer_record = nxt
                     i += 2
                 else:
                     processed.append(current.id)
                     i += 1
+                    continue
+
+                answer = answer_record.content.strip()
+                record_ids = [source_id, answer_record.id]
+                if (self._is_goods_card_message(question)
+                        or self._is_system_push_message(question)
+                        or self._is_goods_card_message(answer)
+                        or not is_learnable_question(question)
+                        or is_pure_acknowledgement(question)
+                        or is_context_bound_question(question)
+                        or not is_learnable_answer(answer)
+                        or not is_topic_matched(question, answer)):
+                    processed.extend(record_ids)
+                    continue
+                cleaned = extract_customer_question(question).strip()
+                pairs.append({
+                    "shop_key": str(current.shop_key),
+                    "shop_name": current.shop_name or "",
+                    "customer_uid": str(current.customer_uid or ""),
+                    "question": cleaned or question,
+                    "answer": answer,
+                    "record_ids": record_ids,
+                })
             return pairs, processed
         except Exception as e:
             logger.error(f"生成可学习问答失败: {e}")

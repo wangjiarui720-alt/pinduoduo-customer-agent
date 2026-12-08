@@ -142,6 +142,10 @@ class PddReceiptRecovery(QObject):
         if source_kind == "image" and (baseline.get("latest_inbound_kind") != source_kind
                 or baseline.get("latest_inbound_image_url") != source_image_url):
             raise ValueError("receipt_capture_image_changed")
+        if source_kind == "video" and (baseline.get("latest_inbound_kind") != "video"
+                or baseline.get("latest_inbound_text") != "[视频]" or source.source_text != "[视频]"
+                or baseline.get("latest_inbound_id") != source.message_id or source_image_url):
+            raise ValueError("receipt_capture_video_changed")
         ids = tuple(dict.fromkeys((*baseline.get("message_ids", ()), *baseline.get("model_message_ids", ()))))
         context = PddReceiptContext(message_key=reservation.job.message_key,
             reservation_id=reservation.reservation_id, platform="pinduoduo",
@@ -170,7 +174,11 @@ class PddReceiptRecovery(QObject):
     def finish_attempt(self, state):
         self._assert_ui()
         if state.get("receipt_id"):
-            record = self.store.settle_from_ledger(state["receipt_id"])
+            reservation_id = state.get("not_sent_reservation_id")
+            if reservation_id and reservation_id == state["reservation"].reservation_id:
+                record = self.store.record_owned_not_sent(state["receipt_id"], reservation_id)
+            else:
+                record = self.store.settle_from_ledger(state["receipt_id"])
             if record.state in {"SETTLED_SENT", "SETTLED_ANSWER_PRESENT", "CANCELLED", "CONFIRMED"}:
                 self._resume_permits.pop(record.receipt_id, None)
             return record

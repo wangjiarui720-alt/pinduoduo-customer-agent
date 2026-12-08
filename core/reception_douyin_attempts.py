@@ -129,6 +129,36 @@ def persist_douyin_confirmation(connection, key, reservation_id, shop_id, outgoi
         raise sqlite3.IntegrityError('douyin_confirmation_write_failed')
 
 
+def persist_douyin_not_sent(connection, key, reservation_id, shop_id):
+    """Close a captured attempt inside the owning ledger's verified cancellation."""
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                              "AND name='douyin_attempt_evidence_v1'").fetchone():
+        return False
+    rows = connection.execute("""SELECT message_key,reservation_id,context_json,created_at,
+            state,outgoing_message_id,sdk_outgoing_message_id FROM douyin_attempt_evidence_v1
+        WHERE reservation_id=? OR (message_key=? AND state='RESERVED') LIMIT 2""",
+        (reservation_id, key)).fetchall()
+    if not rows:
+        return False  # Other transports and older clients do not always capture an attempt.
+    if len(rows) != 1 or rows[0][:2] != (key, reservation_id):
+        raise sqlite3.IntegrityError('douyin_cancellation_scope_conflict')
+    row = rows[0]
+    try:
+        attempt = _restore(row[:4])
+    except ValueError:
+        raise sqlite3.IntegrityError('douyin_cancellation_context_invalid') from None
+    if (attempt.context['shop_id'] != shop_id or row[4] not in ('RESERVED', 'NOT_SENT')
+            or row[5:] != (None, None)):
+        raise sqlite3.IntegrityError('douyin_cancellation_receipt_conflict')
+    if row[4] == 'RESERVED':
+        changed = connection.execute("UPDATE douyin_attempt_evidence_v1 SET state='NOT_SENT' "
+                                     "WHERE reservation_id=? AND message_key=? AND state='RESERVED'",
+                                     (reservation_id, key))
+        if changed.rowcount != 1:
+            raise sqlite3.IntegrityError('douyin_cancellation_write_failed')
+    return True
+
+
 class DouyinAttemptStore:
     """Persist a verified pre-send context in the existing reception ledger."""
 
@@ -337,12 +367,13 @@ class DouyinAttemptStore:
             raise ValueError('douyin_reservation_required')
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT status FROM reception_messages WHERE message_key=?',
-                             (reservation.job.message_key,)).fetchone()
-            if row is None or row[0] != 'CANCELLED':
+            key = reservation.job.message_key
+            row = db.execute("""SELECT 1 FROM reception_messages m JOIN reception_unsent_origin_v1 u
+                ON u.message_key=m.message_key AND u.status=m.status
+                WHERE m.message_key=? AND m.status='CANCELLED' AND u.origin='OWNED_NOT_SENT'
+                  AND NOT EXISTS (SELECT 1 FROM reception_settlement_audit_v1 s
+                      WHERE s.message_key=m.message_key AND s.settled_at=m.updated_at)""", (key,)).fetchone()
+            if not row:
                 raise ValueError('douyin_attempt_not_proven_unsent')
-            changed = db.execute('''UPDATE douyin_attempt_evidence_v1 SET state='NOT_SENT'
-                WHERE reservation_id=? AND message_key=? AND state='RESERVED' ''',
-                (reservation.reservation_id, reservation.job.message_key))
-            if changed.rowcount != 1:
+            if not persist_douyin_not_sent(db, key, reservation.reservation_id, reservation.job.snapshot.shop_id):
                 raise ValueError('douyin_attempt_not_found')

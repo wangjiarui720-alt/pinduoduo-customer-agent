@@ -59,6 +59,7 @@ class DualFactoryTests(unittest.TestCase):
         self.assertIs(self.ui.store_runtime.source, composite)
         self.assertIs(source.controller, self.ui.auto_controller)
         self.assertIs(self.ui.store_runtime.scheduler, self.ui.auto_controller.scheduler)
+        self.assertEqual(self.ui.store_runtime.pending_scanner.read_timeout, 30.0)
         self.assertFalse(self.ui.store_runtime.metadata(self.sid)["enabled"])
         self.assertFalse(self.ui.auto_controller.is_enabled(self.sid))
         self.assertFalse(source.preload_transport)

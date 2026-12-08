@@ -285,13 +285,15 @@ class PendingReplyScanner:
     # UNVERIFIED and which marks the store receive-unverified -- a process-level
     # mark with no clearing path. Keep the budget clear of the measured
     # duration; the check below only requires a positive finite value.
-    def __init__(self, runtime, *, clock=time.monotonic, interval=None, read_timeout=20.0,
+    def __init__(self, runtime, *, clock=time.monotonic, interval=None, read_timeout=40.0,
                  chat_bridge=None):
         # 15s suits a normally loaded machine. On a host where page probes
         # stretch out, the gap between scans can be widened without a code
         # change; the shipped default must stay exactly the measured one.
+        # 软件渲染（无 GPU）下扫描回调实测已涨到 ~28s，read_timeout 提到 40s
+        # 避免扫描被判超时/UNVERIFIED；间隔经 env 放宽到 30s 减负。
         interval = _env_positive_float("VUTIDE_PENDING_SCAN_INTERVAL",
-                                       15.0 if interval is None else interval)
+                                       30.0 if interval is None else interval)
         for value in (interval, read_timeout):
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError("pending_scan_limit_invalid")

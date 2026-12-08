@@ -86,6 +86,8 @@ def harvest_pairs(session_factory=None, *, limit: int = 200,
     try:
         with session_factory() as session:
             rows = _load_rows(session, limit * 4)
+            from core.reception_followup import linked_training_pairs, reusable_staff_pair
+            confirmed = linked_training_pairs(session, [row.id for row in rows if row.role == "assistant"])
     except Exception as exc:
         logger.warning(f"学习收割读取失败（返回空）: {type(exc).__name__}: {exc}")
         return []
@@ -97,11 +99,22 @@ def harvest_pairs(session_factory=None, *, limit: int = 200,
             pending_customer = row
             continue
         # row.role == "assistant"：与最近的买家消息配对。
-        if pending_customer is None:
-            continue
-        customer_row = pending_customer
-        pending_customer = None
-        question = (customer_row.content or "").strip()
+        if row.id in confirmed:
+            question, customer_id = confirmed[row.id]
+            if pending_customer is not None and pending_customer.id == customer_id:
+                pending_customer = None
+            if not reusable_staff_pair(question, content):
+                continue
+        else:
+            if pending_customer is None:
+                continue
+            customer_row = pending_customer
+            pending_customer = None
+            if ((customer_row.shop_key, customer_row.platform, customer_row.customer_uid)
+                    != (row.shop_key, row.platform, row.customer_uid)):
+                continue
+            customer_id = customer_row.id
+            question = (customer_row.content or "").strip()
         answer = content
         if len(question) < min_question_len or len(answer) < min_answer_len:
             continue
@@ -115,7 +128,7 @@ def harvest_pairs(session_factory=None, *, limit: int = 200,
             "customer_uid": row.customer_uid or "",
             "question": question,
             "answer": answer,
-            "customer_record_id": customer_row.id,
+            "customer_record_id": customer_id,
             "assistant_record_id": row.id,
         }
         existing = index_by_question.get(key)

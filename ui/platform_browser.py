@@ -135,6 +135,11 @@ class PlatformBrowser(QWidget):
         self.profile.setCachePath(session["cache_dir"])
         self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
         self.profile.setHttpAcceptLanguage("zh-CN,zh;q=0.9,en;q=0.8")
+        # 默认 QtWebEngine UA 会被部分平台登录页识别为「不支持的浏览器」，
+        # 导致扫码二维码的 JS 不执行、二维码一直加载不出来。改用 Chrome UA。
+        self.profile.setHttpUserAgent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
         self.profile.downloadRequested.connect(self._download)
         owner = self
 
@@ -173,10 +178,28 @@ class PlatformBrowser(QWidget):
                     QDesktopServices.openUrl(url)
                 return False
 
+        self._PageClass = PlatformPage
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._suspended_url = None
+        self._setup_view()
+
+    def _setup_view(self):
+        """创建 view/page（渲染壳），保留 self.profile（登录态）。resume 时复用。"""
+        from PyQt6.QtWebEngineWidgets import QWebEngineView
         self.view = QWebEngineView(self)
-        self._page = PlatformPage(self.profile, self.view)
+        self._page = self._PageClass(self.profile, self.view)
         self.view.setPage(self._page)
-        self.view.settings().setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
+        # 商业交付：普通机器（含无独显/低显存）也要跑得动。把内嵌网页的渲染
+        # 开销压到最低——图片/插件/canvas 加速等都不是自动回复所需，禁用以
+        # 减轻 CPU（软件渲染下尤其明显）。文本 DOM 仍完整可读。
+        settings = self.view.settings()
+        settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, False)
         # 拦截网页通知，不让 Chromium 弹出通知窗口出现在任务栏
         try:
             self._page.setNotificationPresenter(lambda notification: notification.close())
@@ -188,9 +211,7 @@ class PlatformBrowser(QWidget):
         self.view.urlChanged.connect(self._url_changed)
         self.view.renderProcessTerminated.connect(self._render_process_terminated)
         self.view.titleChanged.connect(self.page_title)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.view)
+        self._layout.addWidget(self.view)
         self._zoom_mode, self._zoom_factor = None, 1.0
         self._zoom_min_css_width, self._zoom_location = None, None
         self._zoom_generation, self._zoom_request = 0, 0
@@ -199,6 +220,29 @@ class PlatformBrowser(QWidget):
         self._zoom_timer.timeout.connect(self._refresh_page_zoom)
         self.view.installEventFilter(self)
         self._watch_page_zoom(self._page)
+
+    def suspend(self):
+        """释放渲染进程：销毁 view/page，保留 profile（登录态）。"""
+        if self._disposed or self.view is None:
+            return
+        try:
+            self._suspended_url = self.view.url().toString() or self._initial_url
+        except Exception:
+            self._suspended_url = self._initial_url
+        self.view.setPage(None)
+        self._layout.removeWidget(self.view)
+        self.view.deleteLater()
+        self._page = None
+        self.view = None
+
+    def resume(self):
+        """重建 view/page，用保留的 profile 加载 URL。"""
+        if self._disposed or self.view is not None:
+            return
+        self._setup_view()
+        target = self._suspended_url or self._initial_url
+        if target:
+            self.view.load(QUrl(target))
 
     def page_zoom_mode(self):
         return self._zoom_mode

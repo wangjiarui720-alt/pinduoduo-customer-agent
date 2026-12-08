@@ -7,6 +7,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
+started = time.monotonic()
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 os.environ['QT_QPA_PLATFORM'] = 'windows' if os.name == 'nt' else 'offscreen'
@@ -38,6 +39,7 @@ page = QWebEnginePage(profile, view)
 view.setPage(page)
 view.resize(800, 600)
 view.show()
+browser_ready_at = time.monotonic()
 
 
 def spin(predicate):
@@ -95,7 +97,9 @@ try:
     report = {'qt_object_request_id_type': type(values[0]['request_id']).__name__,
         'production_recovery_phase': recovery.phase, 'reason': recovery.reason,
         'ledger': fixture.status(record.context), 'network_allowed': False, 'send_count': 0,
-        'browser_reads': reads.call_count}
+        'browser_reads': reads.call_count,
+        'browser_start_seconds': browser_ready_at - started,
+        'receipt_check_seconds': time.monotonic() - browser_ready_at}
     print(json.dumps(report))
     assert len(results) == (0 if changed_account else 1), report
     assert fixture.status(record.context) == ('SENT_UNVERIFIED' if changed_account else 'ANSWER_PRESENT'), report

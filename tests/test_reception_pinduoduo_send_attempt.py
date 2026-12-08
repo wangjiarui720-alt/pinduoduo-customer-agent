@@ -28,10 +28,13 @@ global.Event = class { constructor(type) { this.type=type; } };
 global.HTMLTextAreaElement = class {
   get value() { return this._value || ''; }
   set value(value) { this._value=value; }
+  addEventListener(name, fn) { if(name==='input') this.onInput=fn; }
+  removeEventListener(name, fn) { if(name==='input' && this.onInput===fn) this.onInput=null; }
   focus() { document.activeElement=this; }
   dispatchEvent() {
     inputs++;
     if(inputs!==1) return;
+    if(scenario==='disable-after-fill') send.disabled=true;
     if(scenario==='human-input') this.value='human replacement';
     if(scenario==='switch-account') window.uid='different-operator';
     if(scenario==='switch-buyer') selectedId='different-3-unRead';
@@ -67,6 +70,11 @@ const reply=scenario==='invalid-text'?'x'.repeat(801):'AI reply';
 const before=fn(config,'snapshot');
 const prepared=p.generated?eval(p.generated):fn(config,'send',expected,reply);
 if(prepared.status==='PREPARED_NATIVE_INPUT'){
+  if(scenario==='operator-retyped' || scenario==='operator-adopted') {
+    ta.value='human edit'; ta.onInput?.({isTrusted:true});
+    ta.value=reply; ta.onInput?.({isTrusted:true});
+    if(scenario==='operator-retyped') chatList[0].lastMessage.msg_id='m2';
+  }
   if(scenario==='late-buyer') selectedId='different-3-unRead';
   if(scenario==='late-account') window.uid='different-operator';
   if(scenario==='late-message') chatList[0].lastMessage.msg_id='m2';
@@ -141,6 +149,22 @@ class PddSendAttemptTests(unittest.TestCase):
                 self.assertEqual(out["clicks"], 0)
                 self.assertEqual(out["composer"], "")
                 self.assertEqual(out["inputs"], 2)
+
+    def test_cancelled_native_prepare_releases_its_own_draft_after_tail_or_control_change(self):
+        for scenario in ("late-message", "disable-after-fill"):
+            with self.subTest(scenario=scenario):
+                out = self.run_page(scenario)
+                self.assertEqual(out["first"]["status"], "BLOCKED")
+                self.assertEqual(out["clicks"], 0)
+                self.assertEqual(out["composer"], "")
+
+    def test_operator_retyping_identical_text_owns_the_draft_after_cancel(self):
+        for scenario in ("operator-retyped", "operator-adopted"):
+            with self.subTest(scenario=scenario):
+                out = self.run_page(scenario)
+                self.assertEqual(out["first"]["status"], "BLOCKED")
+                self.assertEqual(out["clicks"], 0)
+                self.assertEqual(out["composer"], "AI reply")
 
     def test_preexisting_human_draft_is_untouched(self):
         out = self.run_page("manual-draft")

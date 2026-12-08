@@ -4,6 +4,7 @@
  */
 (function(expected,text,readAccount){
     'use strict';
+    const buyerVideo=/*pdd_buyer_video*/(()=>false);
     // 2026-11-19 每个卡点出口带原因码（PDD_OFFICIAL_HISTORY_PENDING:<reason>），
     // host 侧 confirm_outbound 原样透传——此前 pending 被吞成
     // CONFIRMATION_CONTEXT_CHANGED，发送后 45 秒核验失败无从定位。
@@ -78,16 +79,17 @@
             if(outgoing.length!==1||incoming.length!==1){state.last_reason='REPLY_NOT_IN_WINDOW:'+outgoing.length;return;}
             const sent=outgoing[0],source=incoming[0],server=id(sent.msg_id);
             const image=expected.baseline.latest_inbound_kind==='image';
+            const video=expected.baseline.latest_inbound_kind==='video';
             const sourceBody=image?expected.baseline.latest_inbound_image_url:expected.baseline.latest_inbound_text;
             if(rows.filter(r=>id(r?.msg_id)===server).length!==1){state.last_reason='SERVER_ID_DUP';return;}
             if(sent.type!==0||sent.content!==text||sent.from?.role!=='mall_cs'||id(sent.from.mall_id)!==shop||
                 id(sent.from.uid)!==shop||!validId(id(sent.from.csid))||sent.to?.role!=='user'||id(sent.to.uid)!==conv||
-                sent.manual_reply!==1||sent.is_aut!==0||source.type!==(image?1:0)||source.from?.role!=='user'||id(source.from.uid)!==conv||
-                source.content!==sourceBody||source.to?.role!=='mall_cs'||
+                sent.manual_reply!==1||sent.is_aut!==0||(video?!buyerVideo(source):source.type!==(image?1:0))||source.from?.role!=='user'||id(source.from.uid)!==conv||
+                (video?sourceBody!=='[视频]':source.content!==sourceBody)||source.to?.role!=='mall_cs'||
                 (id(source.to.mall_id)!==shop&&id(source.to.uid)!==shop)||rows.indexOf(sent)>=rows.indexOf(source))
                 {state.last_reason='RECORD_MISMATCH';return;}
             // Independent history must establish a reply newer than the inbound.
-            if(id(sent.pre_msg_id)!==sourceId&&(image||!(timestamp(sent.ts)>timestamp(source.ts)))){state.last_reason='ORDER_MISMATCH';return;}
+            if(id(sent.pre_msg_id)!==sourceId&&(image||video||!(timestamp(sent.ts)>timestamp(source.ts)))){state.last_reason='ORDER_MISMATCH';return;}
             const snapshot=JSON.parse(JSON.stringify(expected));
             snapshot.messages=[{...expected.latest_inbound},{message_id:server,id_kind:'platform',direction:'outbound',
                 conversation_id:conv,text,kind:'text'}];

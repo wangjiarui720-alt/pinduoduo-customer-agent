@@ -71,6 +71,16 @@
     const info=own(row,'info'), items=own(info,'mall_item_content');
     proof.payment_notice=[own(info,'version'),Array.isArray(items)&&items.some(item=>own(item,'type')==='menu_item')];
    }
+   if(own(row,'type')===31&&own(row,'template_name')==='delay_ship_3_d_urge_mall_b_c'){
+    const info=own(row,'info'),parts=key=>{const list=own(info,key);
+     return Array.isArray(list)?list.map(item=>[own(item,'type'),own(item,'text')]):null;};
+    proof.shipping_notice=[own(info,'version'),own(info,'mall_content'),parts('item_content'),parts('mall_item_content')];
+   }
+   if(([0,1].includes(own(row,'type'))&&own(own(row,'from'),'role')==='user')||proof.shipping_notice){
+    proof.source_flags=selectFields(row,['is_system_hint','is_system_hint_mall','is_system_hint_user',
+     'system_hint','no_reply_hint','is_system_message','is_system']);
+    proof.context_present=[Object.hasOwn(row,'context'),Object.hasOwn(row,'mall_context')];
+   }
    for(const side of ['from','to']){
     if(object(proof[side])&&!Array.isArray(proof[side])){
      proof[side]=selectFields(proof[side],['role','uid','mall_id','csid']);

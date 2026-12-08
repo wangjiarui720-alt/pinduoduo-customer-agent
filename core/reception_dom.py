@@ -339,7 +339,7 @@ def validate_profile(profile: Any) -> tuple[dict | None, list[str]]:
 def _script(platform: str, profile: dict | None, mode: str, expected=None, text="", *, focus_only=False) -> str:
     selected = DEFAULT_PROFILES.get(platform) if profile is None else profile
     verified, diagnostics = validate_profile(selected)
-    if mode not in {"snapshot", "account_identity"} and verified and verified.get("read_only") is True:
+    if mode not in {"snapshot", "account_identity", "staff_followup"} and verified and verified.get("read_only") is True:
         verified, diagnostics = None, ["READ_ONLY_PROFILE_CANNOT_SEND"]
     if platform not in PLATFORM_ROUTES:
         verified, diagnostics = None, ["PLATFORM_UNSUPPORTED"]
@@ -364,7 +364,11 @@ def _script(platform: str, profile: dict | None, mode: str, expected=None, text=
     source = (_SOURCE.with_name(readers[verified["reader"]]) if verified and verified.get("reader") in readers else _SOURCE)
     if mode == "snapshot" and platform == "douyin" and verified and "sdk_target" in verified:
         return "(" + _target_reader_source() + ")(" + json.dumps(config, ensure_ascii=True, allow_nan=False) + ',"snapshot")'
-    return "(" + source.read_text(encoding="utf-8") + ")(" + arguments + ")"
+    script = source.read_text(encoding="utf-8")
+    if platform == "pinduoduo":
+        from core.reception_media import bind_pdd_video_reader
+        script = bind_pdd_video_reader(script)
+    return "(" + script + ")(" + arguments + ")"
 
 
 def sdk_target_profile(profile, scope, message, controller_epoch):
@@ -391,6 +395,22 @@ def _target_reader_source():
 def build_snapshot_script(platform: str, profile: dict | None = None) -> str:
     """Read only the held page's current native conversation; never select one."""
     return _script(platform, profile, "snapshot")
+
+
+def build_staff_followup_watch(target, reader):
+    """Bind the operator gesture to the read-only platform evidence for the current page."""
+    arguments = [json.dumps(target, ensure_ascii=True), "function(){return " + reader + ";}"]
+    if target["platform"] == "pinduoduo":
+        for filename in ("reception_pdd_receipt_reconcile.js", "reception_pdd_staff_history.js"):
+            arguments.append("(" + _SOURCE.with_name(filename).read_text(encoding="utf-8").strip() + ")")
+    watcher = _SOURCE.with_name("reception_followup_watch.js").read_text(encoding="utf-8")
+    return "(" + watcher + ")(" + ",".join(arguments) + ")"
+
+
+def build_staff_followup_snapshot(platform, profile):
+    if platform == "pinduoduo":
+        return _script(platform, profile, "staff_followup", focus_only=True)
+    return build_focus_snapshot_script(platform, profile)
 
 
 def build_focus_snapshot_script(platform: str, profile: dict | None = None, *, pdd_panel_source=None) -> str:
@@ -448,7 +468,8 @@ def build_pdd_confirmation_script(expected_snapshot: dict, text: str, profile: d
     if (not selected or selected.get("reader") != "pdd_native_delivery" or not expected["replyable"]
             or not isinstance(text, str) or not text.strip() or len(text) > 800):
         return _blocked_script("PDD_CONFIRMATION_CONTEXT_INVALID")
-    source = _SOURCE.with_name("reception_pinduoduo_confirmation.js").read_text("utf-8")
+    from core.reception_media import bind_pdd_video_reader
+    source = bind_pdd_video_reader(_SOURCE.with_name("reception_pinduoduo_confirmation.js").read_text("utf-8"))
     return "(" + source + ")(" + json.dumps(expected, ensure_ascii=True, allow_nan=False) + "," + json.dumps(text, ensure_ascii=True) + ",()=>" + build_account_identity_script("pinduoduo", selected) + ")"
 
 
@@ -591,6 +612,9 @@ def normalize_snapshot(raw: Any, platform: str) -> dict:
         seen.add(message_id)
         if not isinstance(message.get("text"), str) or len(message.get("text", "")) > 20000:
             errors.append("MESSAGE_TEXT_INVALID")
+        if message.get("kind") == "video" and (platform != "pinduoduo" or message.get("text") != "[视频]"
+                or message.get("direction") != "inbound" or message.get("image_url")):
+            errors.append("MESSAGE_VIDEO_SOURCE_UNVERIFIED")
         if message.get("kind") == "image":
             from core.reception_media import observed_image_url
             if (message.get("direction") != "inbound" or not observed_image_url(
@@ -661,7 +685,7 @@ def normalize_snapshot(raw: Any, platform: str) -> dict:
         data["replyable"] = bool(not data["diagnostics"] and data.get("replyable") is True
             and data.get("at_latest") is True and data.get("composer_empty") is True
             and data.get("send_enabled") is True and latest and inbound == latest
-            and latest.get("kind") in {"text", "image"} and _text(latest.get("text"), 20000))
+            and latest.get("kind") in {"text", "image", "video"} and _text(latest.get("text"), 20000))
     return data
 
 

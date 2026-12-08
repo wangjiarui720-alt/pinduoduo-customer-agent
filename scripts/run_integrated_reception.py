@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import socket
 import sys
+import sysconfig
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -23,12 +24,15 @@ def prepare_runtime():
     from core.reception_debugging import configure_owned_debugging
     from core.reception_binary_resources import prepare_binary_worker_command
 
-    node = None
-    if getattr(sys, "frozen", False):
-        driver = PROJECT_ROOT / "playwright" / "driver" / ("node.exe" if os.name == "nt" else "node")
-        if driver.is_file():
-            node = driver
-    node = node or shutil.which("node")
+    packaged = getattr(sys, "frozen", False)
+    runtime_root = PROJECT_ROOT if packaged else Path(sysconfig.get_path("purelib"))
+    executable = "node.exe" if os.name == "nt" else "node"
+    driver = runtime_root / "playwright" / "driver" / executable
+    bundled_node = driver if driver.is_file() else None
+    if packaged:
+        node = bundled_node or shutil.which("node")
+    else:
+        node = shutil.which("node") or bundled_node
     if node is None:
         raise RuntimeError("integrated_reception_node_unavailable")
     node = str(Path(node).resolve(strict=True))

@@ -20,7 +20,8 @@ from core.reception_store_dispatch import (StoreCohort, StoreDispatchScheduler,
     PDD_ORDER_CONFIRMATION_REVIEW_KIND, PDD_ORDER_CONFIRMATION_REVIEW_REASON,
     PDD_SILENT_RECOMMENDATION_REVIEW_KIND, PDD_SILENT_RECOMMENDATION_REVIEW_REASON, WAITING_BUYER_RECEIPT)
 from core.reception_reply_obligation import (
-    OBLIGATION_STATUS_COMPLETED, OBLIGATION_STATUS_OPEN,
+    OBLIGATION_STATUS_COMPLETED, OBLIGATION_STATUS_IN_FLIGHT,
+    OBLIGATION_STATUS_NEEDS_HUMAN, OBLIGATION_STATUS_OPEN, OBLIGATION_STATUS_RETIRED,
     OfficialPendingSignal, ReplyObligationLedger, obligation_store_key)
 
 
@@ -187,6 +188,107 @@ class DispatchObligationTests(unittest.TestCase):
         self.assertEqual(self.ledger.get(key).last_result, "verified_not_sent")
         self.flow.reconcile_obligations(lambda key: None)
         self.assertEqual(self.ledger.get(key).status, "open")
+
+    def test_stale_session_unread_without_platform_proof_remains_open(self):
+        """Age alone does not establish closure or successful reply."""
+        now = time.time()
+        signal = OfficialPendingSignal("douyin", self.scope.shop_id, "conv-gone",
+            "session_unread", now - self.flow.session_unread_retire_ttl - 3600, "msg-gone")
+        key = self.ledger.upsert_signal(signal)
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+        self.flow.reconcile_obligations(lambda key: None)
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+        self.assertEqual(self.ledger.get(key).last_result, "")
+
+    def test_age_only_retire_reason_is_rejected(self):
+        now = time.time()
+        key = self.ledger.upsert_signal(OfficialPendingSignal("douyin", self.scope.shop_id,
+            "old-still-pending", "session_unread", now - 90000, "buyer-source"))
+        with self.assertRaisesRegex(ValueError, "requires_platform_evidence"):
+            self.ledger.retire(key, reason="stale_session_unread", now=now)
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+
+    def test_legacy_age_retirement_is_restored_as_review_once_without_send_permission(self):
+        now = time.time()
+        signal = OfficialPendingSignal("douyin", self.scope.shop_id, "old-review",
+            "session_unread", now - 90000, "original-source")
+        key = self.ledger.upsert_signal(signal)
+        self.ledger.mark_attempt(key, channel="store_dispatch", result="failed",
+            detail="focus_deadline_failed", now=now - 88000, message_key=signal.message_key)
+        with self.ledger._connect() as connection:
+            connection.execute("UPDATE reply_obligations_v1 SET status='retired',"
+                " last_result='stale_session_unread' WHERE obligation_key=?", (key,))
+        before = self.ledger.get(key)
+        original_attempts = self.ledger.recent_attempts(key)
+        self.flow.reconcile_obligations(lambda key: None)
+        restored = self.ledger.get(key)
+        self.assertEqual((restored.status, restored.last_result),
+            (OBLIGATION_STATUS_NEEDS_HUMAN, "age_retirement_unverified"))
+        for field in ("message_key", "attempts", "last_attempt_at", "last_signal_at", "dispatch_key"):
+            self.assertEqual(getattr(restored, field), getattr(before, field))
+        attempts = self.ledger.recent_attempts(key)
+        self.assertEqual(attempts[1:], original_attempts)
+        self.assertEqual(attempts[0]["channel"], "ledger_recovery")
+        self.assertEqual(attempts[0]["result"], "review_required")
+        self.flow.reconcile_obligations(lambda key: None)
+        self.assertEqual(self.ledger.recent_attempts(key), attempts)
+        self.assertEqual(self.ledger.due(now=now, open_only=True), [])
+        self.adapter.production_controller.accept_verified_target.assert_not_called()
+
+    def test_age_recovery_leaves_other_evidence_platforms_and_unknown_sends_untouched(self):
+        now = time.time()
+        for index, variant in enumerate(("closed", "other_platform", "dispatch", "fresh_future")):
+            with self.subTest(variant=variant):
+                platform = "pinduoduo" if variant == "other_platform" else "douyin"
+                signal_type = "official_unreply_panel" if platform == "pinduoduo" else "session_unread"
+                at = now + 60 if variant == "fresh_future" else now - 90000
+                key = self.ledger.upsert_signal(OfficialPendingSignal(platform, self.scope.shop_id,
+                    "exclude-" + str(index), signal_type, at, "source-" + str(index)))
+                reason = "platform_conversation_closed" if variant == "closed" else "stale_session_unread"
+                dispatch = "d" * 64 if variant == "dispatch" else ""
+                with self.ledger._connect() as connection:
+                    connection.execute("UPDATE reply_obligations_v1 SET status='retired',"
+                        " last_result=?,dispatch_key=? WHERE obligation_key=?", (reason, dispatch, key))
+                before = self.ledger.get(key)
+                self.assertEqual(self.ledger.recover_age_retirements(now=now), 0)
+                self.assertEqual(self.ledger.get(key), before)
+                self.assertEqual(self.ledger.recent_attempts(key), [])
+
+    def test_aged_manual_review_does_not_disappear(self):
+        now = time.time()
+        signal = OfficialPendingSignal("douyin", self.scope.shop_id, "aged-manual",
+            "session_unread", now - 90000, "source-manual")
+        key = self.ledger.upsert_signal(signal)
+        self.ledger.needs_human(key, reason="manual_review", now=now)
+        self.flow.reconcile_obligations(lambda key: None)
+        row = self.ledger.get(key)
+        self.assertEqual((row.status, row.last_result), (OBLIGATION_STATUS_NEEDS_HUMAN, "manual_review"))
+
+    def test_fresh_session_unread_obligation_is_not_retired(self):
+        """刚收到信号的 session_unread 不退役（仍在平台待回复窗口内）。"""
+        now = time.time()
+        signal = OfficialPendingSignal("douyin", self.scope.shop_id, "conv-fresh",
+            "session_unread", now - 10, "msg-fresh")
+        key = self.ledger.upsert_signal(signal)
+        self.flow.reconcile_obligations(lambda key: None)
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
+
+    def test_inflight_session_unread_is_not_retired(self):
+        """带 dispatch_key 的待确认发送不退役（防误杀在途发送）。"""
+        now = time.time()
+        signal = OfficialPendingSignal("douyin", self.scope.shop_id, "conv-inflight",
+            "session_unread", now - self.flow.session_unread_retire_ttl - 3600, "msg-inflight")
+        key = self.ledger.upsert_signal(signal)
+        dispatch_key = "d" * 64
+        self.assertTrue(self.ledger.mark_attempt(key, result="sent_unverified",
+            channel="store_dispatch", now=signal.observed_at + 10,
+            message_key=signal.message_key, dispatch_key=dispatch_key))
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_IN_FLIGHT)
+        self.flow.reconcile_obligations(lambda key: None)
+        # 停滞 in_flight 会被升级为 needs_human（delivery_unverified），但绝不退役：
+        # dispatch_key 仍在，待确认发送受保护，stale_session_unread 跳过它。
+        self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_NEEDS_HUMAN)
+        self.assertEqual(self.ledger.get(key).dispatch_key, dispatch_key)
 
     def test_douyin_waits_for_prior_buyer_receipt_before_focus_and_then_requeues(self):
         held = Mock(return_value=True)
@@ -384,6 +486,131 @@ class DispatchObligationTests(unittest.TestCase):
         self.assertEqual(self.flow.observe(fresh).status, "QUEUED")
         self.assertEqual(self.flow.next_target(panel.scope, 1).event.message, fresh.message)
         self.assertEqual(fixture.status(context), "SENT_UNVERIFIED")
+
+    def test_separate_pdd_pending_after_a_proved_exchange_keeps_the_old_dispatch(self):
+        from tests.test_reception_receipts import ReceiptStoreTests
+        fixture = ReceiptStoreTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        with patch.object(fixture, "context", return_value=fixture.context(source="900")):
+            deliveries, receipt = fixture.submitted_with_guard()
+        ctx = receipt.context
+        self.scope = replace(self.scope, operator_id=ctx.operator_id)
+        panel = self.pdd_panel(shop=ctx.shop_id, buyer=ctx.customer_id)
+        old = OfficialPendingSignal("pinduoduo", ctx.shop_id, ctx.conversation_id, "official_unreply_panel",
+                                    time.time() - 2000, ctx.source_message_id)
+        old_key = self.ledger.upsert_signal(old)
+        self.ledger.mark_attempt(old_key, result="sent_unverified", dispatch_key=ctx.message_key,
+                                 message_key=ctx.source_message_id, now=old.observed_at)
+        self.flow.bind_buyer_delivery_hold_lookup(deliveries.buyer_delivery_held)
+        self.flow.bind_dispatch_status_lookup(deliveries.status)
+        self.flow.bind_later_source_lookup(deliveries.verified_later_buyer_source)
+        fresh = replace(panel, message=replace(panel.message, message_id="903"))
+        self.assertEqual(self.flow.observe(fresh).reason, "OBLIGATION_AWAITING_CONFIRMATION")
+        answer, source = fixture.rows(ctx, "902")
+        start = int(receipt.submitted_at)
+        source["ts"] = start - 1
+        later = {**source, "msg_id": "901", "content": "later question", "ts": start + 10, "is_aut": 0}
+        answer.update(content="later merchant answer", ts=start + 11, pre_msg_id="901")
+        fixture.now += 181
+        self.assertEqual(fixture.reconcile_idle(receipt, [source]).status, "ISOLATED")
+        self.assertEqual(fixture.reconcile_idle(receipt, [answer, later, source]).status, "BOUNDED")
+        self.now += 1
+        fresh = replace(fresh, observed_at=self.now, registration_sequence=2)
+        self.assertEqual(self.flow.observe(fresh).status, "QUEUED")
+        request = self.flow.next_target(panel.scope, 1)
+        self.assertEqual(request.event.message.message_id, "903")
+        self.assertEqual(self.ledger.get(old_key).dispatch_key, ctx.message_key)
+        self.assertEqual(self.ledger.get(old_key).attempts, 1)
+        new_key = self.flow._obligation_target(request.event)[1]
+        self.assertNotEqual(new_key, old_key)
+        self.assertEqual(self.ledger.get(new_key).message_key, "903")
+        reopened = ReplyObligationLedger(self.ledger.path)
+        self.assertEqual(reopened.upsert_signal(old), old_key)
+        self.assertEqual(reopened.upsert_signal(replace(old, message_key="903", observed_at=time.time())), new_key)
+        self.assertEqual(reopened.get(old_key).status, "in_flight")
+        self.flow.reconcile_obligations(lambda key: "answer_present" if key == ctx.message_key else None)
+        self.assertEqual(reopened.get(old_key).status, "completed")
+        self.assertEqual(reopened.get(new_key).status, "open")
+        ticket = self.flow.focus_complete(request, self.proof(request))
+        self.assertEqual(self.flow.handoff(ticket, self.adapter).status, "DELEGATED")
+        self.assertTrue(self.flow.reserve_obligation(ticket, self.flow._dispatch_key(ticket)))
+        self.assertFalse(self.flow.reserve_obligation(ticket, self.flow._dispatch_key(ticket)))
+        self.assertEqual(reopened.get(new_key).attempts, 1)
+        self.assertEqual(self.flow.complete(ticket, "COMPLETED").status, "READY")
+        self.assertEqual(reopened.get(new_key).status, "completed")
+        settled = reopened.get(old_key)
+        self.assertEqual((settled.status, settled.message_key, settled.attempts), ("completed", "900", 1))
+        self.assertEqual(fixture.status(ctx), "SENT_UNVERIFIED")
+
+    def test_douyin_later_source_requires_same_identity_and_a_strictly_later_server_id(self):
+        from contextlib import closing
+        from tests.test_reception_douyin_attempts import DouyinAttemptStoreTests
+
+        fx = DouyinAttemptStoreTests()
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        source = replace(fx.snapshot, message_id="100")
+        old_key = _message_key(source)
+        raw = fx.raw
+        raw["messages"][0]["message_id"] = "100"
+        raw["baseline"].update(message_ids=["100"], model_message_ids=["100"], latest_inbound_id="100",
+                               latest_message_id="100", tail_server_id="100")
+        reservation = replace(fx.reservation, job=replace(fx.reservation.job, snapshot=source, message_key=old_key))
+        with closing(sqlite3.connect(fx.path)) as db, db:
+            db.execute("UPDATE reception_messages SET message_key=? WHERE message_key=?",
+                       (old_key, fx.reservation.job.message_key))
+        fx.store.capture(reservation, raw)
+        self.scope = replace(self.scope, shop_id=source.shop_id, operator_id=source.operator_id)
+        self.ready(self.flow)
+        signal = OfficialPendingSignal("douyin", source.shop_id, source.conversation_id, "session_unread",
+                                       time.time()-2000, source.message_id)
+        key = self.ledger.upsert_signal(signal)
+        self.ledger.mark_attempt(key, result="sent_unverified", dispatch_key=old_key,
+                                 message_key="100", now=signal.observed_at)
+        self.flow.bind_buyer_delivery_hold_lookup(fx.ledger.buyer_delivery_held)
+        self.flow.bind_later_source_lookup(fx.ledger.verified_later_buyer_source)
+        fresh = replace(self.pending_card(kind=""), message=StoreMessageRef(source.customer_uid, source.conversation_id, "103"))
+        self.assertEqual(self.flow.observe_pending(fresh).reason, "OBLIGATION_AWAITING_CONFIRMATION")
+        self.assertEqual(fx.ledger.settle_stale_unverified(1), 1)
+        self.flow.reconcile_obligations(fx.ledger.obligation_dispatch_evidence)
+        original = self.ledger.get(key)
+        self.assertEqual(original.status, "needs_human")
+        new_dispatch = _message_key(replace(source, message_id="103"))
+        proof = fx.ledger.verified_later_buyer_source
+        self.assertFalse(proof(replace(self.scope, operator_id="wrong"), fresh.message, original, new_dispatch))
+        self.assertFalse(proof(self.scope, replace(fresh.message, buyer_id="wrong"), original, new_dispatch))
+        self.assertFalse(proof(self.scope, replace(fresh.message, conversation_id="wrong"), original, new_dispatch))
+        for value in ("99", "100", "not-a-server-id"):
+            self.assertFalse(proof(self.scope, replace(fresh.message, message_id=value), original, new_dispatch))
+        self.now += 1
+        with closing(sqlite3.connect(fx.path)) as db, db:
+            db.execute("INSERT INTO reception_messages VALUES (?,?,?)", (new_dispatch, "BASELINE", 1000.))
+        self.assertEqual(self.flow.observe_pending(replace(fresh, observed_at=self.now)).status, "QUEUED")
+        request = self.flow.next_target(self.scope, 1)
+        self.assertEqual(request.event.message.message_id, "103")
+        self.assertEqual(self.ledger.get(key), original)
+        self.assertEqual(fx.ledger.status(old_key), "CANCELLED")
+        with closing(sqlite3.connect(fx.path)) as db, db:
+            db.execute("UPDATE reception_messages SET status='SENT' WHERE message_key=?", (new_dispatch,))
+        self.assertFalse(proof(self.scope, fresh.message, original, new_dispatch))
+
+    def test_unsettled_receipt_becomes_reviewable_and_late_evidence_still_completes_it(self):
+        now = time.time()
+        sig = OfficialPendingSignal("douyin", self.scope.shop_id, "conv-aged", "session_unread",
+                                    now - 2000, "100")
+        key = self.ledger.upsert_signal(sig)
+        original = "a" * 64
+        self.ledger.mark_attempt(key, result="sent_unverified", dispatch_key=original,
+                                 message_key=sig.message_key, now=now-899)
+        self.flow.reconcile_obligations(lambda key: "unsettled")
+        self.assertEqual(self.ledger.get(key).status, "in_flight")
+        with patch("core.reception_store_dispatch.time.time", return_value=now+1):
+            self.flow.reconcile_obligations(lambda key: "unsettled")
+        row = self.ledger.get(key)
+        self.assertEqual((row.status, row.dispatch_key, row.attempts), ("needs_human", original, 1))
+        self.flow.reconcile_obligations(lambda key: "platform_confirmed" if key == original else None)
+        self.assertEqual(self.ledger.get(key).status, "completed")
 
     def test_closed_douyin_evidence_only_retires_older_open_exact_store_obligations(self):
         def put(shop, conversation, at):
@@ -816,7 +1043,9 @@ class DispatchObligationTests(unittest.TestCase):
 
         notice = replace(event, message=StoreMessageRef("buyer-D", "buyer-D", "notice"),
                          registration_sequence=5, kind=PDD_CONSULTATION_REVIEW_KIND)
-        self.assertEqual(self.flow.observe(notice).reason, PDD_CONSULTATION_REVIEW_REASON)
+        # 售后咨询卡走正常链（先安抚发送），不再 observe 时直接转 needs_human。
+        outcome = self.flow.observe(notice)
+        self.assertEqual((outcome.status, outcome.reason), ("QUEUED", "VERIFIED_REALTIME_INBOUND"))
 
     def test_consultation_review_disables_only_the_warning_and_new_text_can_enter(self):
         scope = replace(self.scope, platform="pinduoduo", shop_id="test-pdd",
@@ -833,19 +1062,18 @@ class DispatchObligationTests(unittest.TestCase):
             protocol_buyer_verified=True, loaded_id_exclusion_verified=True, kind=PDD_CONSULTATION_REVIEW_KIND)
         self.assertEqual(self.flow.observe(replace(review, scope=self.scope)).status, "REJECTED")
         result = self.flow.observe(review)
-        self.assertEqual((result.status, result.reason, result.queued), ("SKIPPED", PDD_CONSULTATION_REVIEW_REASON, 0))
-        self.assertIsNone(self.flow.next_target(scope, 1))
-        row, = self.ledger.by_status("needs_human")
-        self.assertEqual((row.message_key, row.last_result, row.attempts, row.dispatch_key),
-                         ("warning-a", PDD_CONSULTATION_REVIEW_REASON, 0, ""))
+        # 售后咨询卡走正常链（先安抚发送），不再 observe 时直接转 needs_human。
+        self.assertEqual((result.status, result.reason, result.queued),
+                         ("QUEUED", "VERIFIED_REALTIME_INBOUND", 1))
+        self.assertEqual(self.flow.next_target(scope, 1).event.message.message_id, "warning-a")
+        self.assertEqual(self.ledger.by_status("needs_human"), [])
         shop_key = obligation_store_key(scope.platform, scope.shop_id)
         other_key = obligation_store_key(scope.platform, "other-shop")
-        self.assertEqual(self.flow.pending_review_counts((shop_key, other_key)), {shop_key: 1, other_key: 0})
-        self.assertEqual(self.flow.observe(replace(review, registration_sequence=2)).reason, "OBLIGATION_NEEDS_HUMAN")
+        self.assertEqual(self.flow.pending_review_counts((shop_key, other_key)), {shop_key: 0, other_key: 0})
+        # 新买家文本可以进入并 supersede 咨询卡。
         answerable = replace(review, kind="official_unreply_panel", registration_sequence=3,
                              message=StoreMessageRef("buyer-A", "buyer-A", "new-buyer-question"))
         self.assertEqual(self.flow.observe(answerable).status, "QUEUED")
-        self.assertEqual(self.ledger.counts(), {"open": 1})
         self.assertEqual(self.flow.pending_review_counts((shop_key,)), {shop_key: 0})
         self.assertEqual(self.flow.next_target(scope, 1).event.message.message_id, "new-buyer-question")
 

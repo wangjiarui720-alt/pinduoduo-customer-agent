@@ -113,6 +113,7 @@ class CrossShopNoticeCard(CardWidget):
 class NetworkDiagnosticsCard(CardWidget):
     """手动检测服务响应、JEV 决策和店铺状态快照。"""
 
+    _worker_result = pyqtSignal(str)
     _result_ready = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -133,7 +134,7 @@ class NetworkDiagnosticsCard(CardWidget):
         self._result_label.setTextFormat(Qt.TextFormat.PlainText)
         self._result_label.setWordWrap(True)
         layout.addWidget(self._result_label)
-        self._result_ready.connect(self._apply_results)
+        self._worker_result.connect(self._apply_results, Qt.ConnectionType.QueuedConnection)
 
     def refresh(self):
         if not self._probe_btn.isEnabled():
@@ -148,7 +149,7 @@ class NetworkDiagnosticsCard(CardWidget):
     def _run_detection(self):
         result = self._read_results()
         try:
-            self._result_ready.emit(result)
+            self._worker_result.emit(result)
         except RuntimeError:
             # The window may have closed before the background check finished.
             pass
@@ -204,6 +205,7 @@ class NetworkDiagnosticsCard(CardWidget):
     def _apply_results(self, text):
         self._result_label.setText(text)
         self._probe_btn.setEnabled(True)
+        self._result_ready.emit(text)
 
 
 class CacheManageCard(CardWidget):

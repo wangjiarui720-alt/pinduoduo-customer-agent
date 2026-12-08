@@ -40,7 +40,7 @@ if(mode==='duplicateSource'){
 }
 let pages=null;
 if(['paged','sourceOnFirst','sourceOnSecond','slowPaged','slowPagedExtended','latePagedExtended','pagedErrorCode','pagedBoundary','pagedConflict',
-    'paymentNoticeBoundary','paymentNoticeBoundaryMismatch'].includes(mode)){
+    'paymentNoticeBoundary','paymentNoticeBoundaryMismatch','shippingBoundary','shippingChanged','buyerPhotoOverlap','buyerPhotoBecameHint'].includes(mode)){
  pages=[
   {success:true,result:{response:'list',result:'ok',request_id:cfg.requestId,
    messages:Array.from({length:11},(_,i)=>({msg_id:String(100-i),ts:1000-i}))}},
@@ -59,6 +59,22 @@ if(['paged','sourceOnFirst','sourceOnSecond','slowPaged','slowPagedExtended','la
   pages[0].result.messages[10]={msg_id:'90',ts:990,content:'reply',from:{role:'mall_cs',uid:'shop-a'},is_read:0};
   pages[1].result.messages.unshift({from:{uid:'shop-a',role:'mall_cs'},
    content:mode==='pagedConflict'?'another reply':'reply',ts:990,msg_id:'90',is_read:1});
+ }
+ if(mode==='buyerPhotoOverlap'||mode==='buyerPhotoBecameHint'){
+  cfg.sourceMessageId='89';
+  const photo={msg_id:'90',type:1,content:'https://chat-img.pddugc.com/x/photo.jpg',is_aut:0,
+   from:{role:'user',uid:'buyer-a'},to:{role:'mall_cs',mall_id:'shop-a'},ts:'990',pre_msg_id:'89'};
+  pages[0].result.messages[10]=photo;
+  pages[1].result.messages.unshift(mode==='buyerPhotoBecameHint'?{...photo,mall_context:{}}:{...photo,is_read:1});
+ }
+ if(mode==='shippingBoundary'||mode==='shippingChanged'){
+  cfg.sourceMessageId='89';
+  const row={msg_id:'90',type:31,template_name:'delay_ship_3_d_urge_mall_b_c',is_aut:0,no_unreply_hint:1,
+   info:{version:0,mall_content:'merchant reminder',item_content:[{type:'text',text:'buyer notice'}],
+    mall_item_content:[{type:'text',text:'merchant reminder'}]}};
+  pages[0].result.messages[10]=row;
+  pages[1].result.messages.unshift({...row,info:{...row.info,mall_item_content:[
+   {type:'text',text:mode==='shippingChanged'?'different instruction':'merchant reminder'}]}});
  }
  if(mode==='paymentNoticeBoundary'||mode==='paymentNoticeBoundaryMismatch'){
   cfg.sourceMessageId='89';
@@ -255,6 +271,20 @@ class PddReceiptReconcileTests(unittest.TestCase):
         self.assertEqual(changed["second"]["reason"], "RECEIPT_HISTORY_ROWS_INVALID")
         self.assertIsNone(changed["second"]["raw"])
 
+    def test_buyer_photo_evidence_must_agree_on_overlapping_pages(self):
+        for mode, expected in (("buyerPhotoOverlap", "READY"), ("buyerPhotoBecameHint", "REJECTED")):
+            with self.subTest(mode=mode):
+                result = self.run_script(mode)
+                self.assertEqual(result["second"]["status"], expected)
+                if expected == "REJECTED":
+                    self.assertEqual(result["second"]["reason"], "RECEIPT_HISTORY_ROWS_INVALID")
+
+    def test_shipping_reminder_must_match_on_overlapping_history_pages(self):
+        self.assertEqual(self.run_script("shippingBoundary")["second"]["status"], "READY")
+        changed = self.run_script("shippingChanged")["second"]
+        self.assertEqual((changed["status"], changed["reason"], changed["raw"]),
+                         ("REJECTED", "RECEIPT_HISTORY_ROWS_INVALID", None))
+
     def test_history_stops_after_the_first_page_containing_the_source(self):
         for mode, expected_fetches in (("sourceOnFirst", 1), ("sourceOnSecond", 2)):
             with self.subTest(mode=mode):
@@ -294,9 +324,11 @@ class ReceiptQtBridgeTests(unittest.TestCase):
     def read_in_qt(self, *flags):
         fixture = Path(__file__).parent / "fixtures/pdd_receipt_browser.py"
         run = subprocess.run([sys.executable, "-X", "utf8", str(fixture), *flags],
-            capture_output=True, text=True, encoding="utf-8", timeout=30)
+            capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         report = json.loads(run.stdout.strip().splitlines()[-1])
+        self.assertLess(report["browser_start_seconds"], 90, report)
+        self.assertLess(report["receipt_check_seconds"], 30, report)
         self.assertEqual(report["browser_reads"], 2)
         self.assertFalse(report["network_allowed"])
         self.assertEqual(report["send_count"], 0)

@@ -61,6 +61,16 @@ class ShopCardStateTests(unittest.TestCase):
         self.assertIn('重新扫码登录', document.toPlainText())
         card.close()
 
+    def test_expired_chat_route_shows_login_action_with_unresolved_receipt(self):
+        card = _ShopCard(QIcon(), '测试店铺', False, '等待平台回执', False,
+                         login_required=True, identity_status='登录过期')
+        self.addCleanup(card.close)
+        label = next(x for x in card.findChildren(_ShopElidedLabel) if '等待平台回执' in x.full_text)
+        self.assertTrue(label.full_text.startswith('登录过期'))
+        self.assertEqual(label.display_text, '登录过期 · 请重新登录')
+        self.assertIn('重新扫码登录', label.toolTip())
+        self.assertNotIn('已跳到平台登录页', label.toolTip())
+
 
 if __name__ == "__main__":
     unittest.main()

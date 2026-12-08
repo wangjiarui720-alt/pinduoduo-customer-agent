@@ -178,6 +178,11 @@ _AMBIGUOUS_SHORT_RE = re.compile(
 )
 
 
+def is_test_only_note(value: str) -> bool:
+    """An explicit operator label excludes a test conversation from shop knowledge."""
+    return isinstance(value, str) and value.strip() == "仅测试"
+
+
 def is_learnable_question(value: str) -> bool:
     """判断聊天记录里的一条买家消息能否作为问答对学进案例库。
 
@@ -186,7 +191,7 @@ def is_learnable_question(value: str) -> bool:
     相似度误命中、回复时还可能复述坏文案。这是入库前的最后一道门禁。
     """
     text = str(value or "").strip()
-    if not text:
+    if not text or is_test_only_note(text):
         return False
     if is_card_only_context(text):
         return False

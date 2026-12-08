@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from core.reception_fleet import ReceptionFleet
 from ui.reception_fleet import (DouyinFleetAdapter, FleetRegistryView,
-                                ReceptionFleetCoordinator, _read_explicit_pause)
+                                ReceptionFleetCoordinator, _read_explicit_pause, _read_reception_switches)
 
 
 class FakeRegistry:
@@ -282,9 +282,15 @@ class PureCoordinatorHarness:
         self._pending, self._targets, self._blocked = {}, set(), {}
         self._launch_waiting = {}
         self._launch_timer = None
+        self._preflight_only = set()
         self._restore_at = {}
         self._startup_reloads = {}
-        self._explicit_pause = _read_explicit_pause(self.registry)
+        # The harness bypasses QObject construction but runs the real stall
+        # recovery tick. Keep the same state container as that constructor.
+        self._runtime_stalls = {}
+        self._follow_new_sessions = None
+        self._explicit_pause, self._saved_follow_new, self._individually_enabled = (
+            _read_reception_switches(self.registry))
         # This harness bypasses the QObject constructor; mirror its two
         # receipt lifecycle containers without replacing any production check.
         self._receipt_resume_permits = {}

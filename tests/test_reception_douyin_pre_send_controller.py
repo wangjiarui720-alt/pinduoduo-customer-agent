@@ -1,4 +1,5 @@
 """Exercise the actual Qt controller across the owned transport callback."""
+import hashlib
 import json
 import unittest
 from types import SimpleNamespace
@@ -45,6 +46,8 @@ class ControllerProofTests(unittest.TestCase):
         self.assertEqual(self.page.calls, ['synthetic-preflight', 'synthetic-sdk'])
         if replace_page:
             f.host.browsers[f.sid].view.owned_page = object()
+        if callable(result):
+            result = result(raw)
         self.page.respond('synthetic-sdk', result or {'status': 'BLOCKED', 'submitted': False, 'confirmed': False,
             'dispatch_nonce': nonce, 'side_effect_started': False, 'diagnostics': ['SDK_SEND_CONTEXT_CHANGED']})
         return f.core.status_for(f.core._latest[f.sid])
@@ -53,9 +56,69 @@ class ControllerProofTests(unittest.TestCase):
         self.assertEqual(self.dispatch(NONCE), 'SENT_UNVERIFIED')
         self.assertTrue(self.fx.controller.has_unverified_dispatch(self.fx.sid))
 
+    @staticmethod
+    def initialization_race(raw):
+        return {'status': 'BLOCKED', 'submitted': False, 'confirmed': False,
+                'diagnostics': ['SDK_INITIALIZATION_PENDING'], 'dispatch_nonce': NONCE,
+                'before_sdk_call': {**raw['identity'], 'document_epoch': raw['baseline']['document_epoch'],
+                                    'source_message_id': raw['latest_inbound']['message_id']}}
+
+    def test_initialization_race_certifies_only_this_unsent_reservation(self):
+        from core.reception_douyin_attempts import DouyinAttemptStore
+        f = self.fx
+        store = f.controller._douyin_attempt_store = DouyinAttemptStore(f.core._ledger.path)
+        self.assertEqual(self.dispatch(NONCE, result=self.initialization_race), 'CANCELLED')
+        self.assertFalse(f.controller.has_unverified_dispatch(f.sid))
+        self.assertEqual(store.list_unresolved(), ())
+        source = f.core._latest[f.sid]
+        self.assertTrue(f.core._ledger.verified_not_sent_douyin_source(
+            source.shop_id, source.operator_id, source.conversation_id, source.message_id))
+        from core.reception_auto_reply import _message_key
+        retry_key = _message_key(source)
+        self.assertTrue(f.core._ledger.claim_owned(retry_key, '1' * 32, pending=True, retry_verified_not_sent=True))
+        self.assertFalse(f.core._ledger.claim_owned(retry_key, '2' * 32, pending=True, retry_verified_not_sent=True))
+
+    def test_initialization_receipt_from_replaced_page_remains_unknown(self):
+        self.assertEqual(self.dispatch(NONCE, replace_page=True, result=self.initialization_race), 'SENT_UNVERIFIED')
+
     def test_foreign_nonce_remains_unknown(self):
         self.assertEqual(self.dispatch('f' * 32), 'SENT_UNVERIFIED')
         self.assertTrue(self.fx.controller.has_unverified_dispatch(self.fx.sid))
+
+    def test_captured_model_change_trace_identifies_the_reservation_and_dispatch_stage(self):
+        f = self.fx
+        store = f.controller._douyin_attempt_store = Mock()
+        rejection = {'status': 'BLOCKED', 'submitted': False, 'confirmed': False,
+                     'diagnostics': ['SDK_SEND_CONTEXT_CHANGED'],
+                     'context_stage': 'BEFORE_DISCOVERY', 'context_detail': 'MODEL_CHANGED'}
+        with patch.object(f.controller, '_trace') as trace:
+            self.assertEqual(self.dispatch(NONCE, result=rejection), 'SENT_UNVERIFIED')
+        reservation = store.capture.call_args.args[0]
+        digest = hashlib.sha256(reservation.reservation_id.encode('utf-8')).hexdigest()
+        trace.assert_any_call('send_transport_result', sid=f.sid[:8], status='BLOCKED',
+            code='SDK_SEND_CONTEXT_CHANGED', context_stage='BEFORE_DISCOVERY', context_detail='MODEL_CHANGED',
+            attempt_ref=digest, host_stage='DISPATCH_AUTHORIZED')
+        self.assertNotIn(reservation.reservation_id, repr(trace.call_args_list))
+
+    def test_captured_read_only_model_change_records_the_same_binding_without_sending(self):
+        f = self.fx
+        store = f.controller._douyin_attempt_store = Mock()
+        f.arm_baseline()
+        raw = f.generate(0)
+        with patch.object(f.controller, '_trace') as trace, patch(
+                'ui.reception_auto_reply.reception_dom.build_sdk_send_preflight_script',
+                return_value='synthetic-preflight'):
+            f.transport.respond(f.sid, raw)
+            self.page.respond('synthetic-preflight', {'status': 'BLOCKED', 'submitted': False,
+                'confirmed': False, 'diagnostics': ['SDK_SEND_CONTEXT_CHANGED'],
+                'context_stage': 'BEFORE_DISCOVERY', 'context_detail': 'MODEL_CHANGED'})
+        self.assertEqual(self.page.calls, ['synthetic-preflight'])
+        self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'CANCELLED')
+        reservation = store.capture.call_args.args[0]
+        digest = hashlib.sha256(reservation.reservation_id.encode('utf-8')).hexdigest()
+        trace.assert_any_call('send_transport_result', sid=f.sid[:8], status='BLOCKED',
+            code='SDK_SEND_CONTEXT_CHANGED', context_stage='BEFORE_DISCOVERY', context_detail='MODEL_CHANGED',
+            attempt_ref=digest, host_stage='READ_ONLY')
 
     def test_same_nonce_from_replaced_page_cannot_clear_unknown(self):
         self.assertEqual(self.dispatch(NONCE, replace_page=True), 'SENT_UNVERIFIED')

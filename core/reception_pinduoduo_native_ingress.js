@@ -34,6 +34,7 @@
     // 的真实买家消息（非 31/64 系统通知），应纳入回复；系统通知仍由
     // hint 字段与 from.role 双重排除。
     const isBuyerTextType=t=>t===0||t===8;
+    const buyerVideo=/*pdd_buyer_video*/(()=>false);
     const MAX_EVENTS_PER_POLL=16;
     const HISTORY_LIMIT=11,HISTORY_TIMEOUT_MS=1500,HISTORY_FRESH_MS=3000,HISTORY_RETRY_MS=2000;
     // A live intervention notice needed 13.6s for its first official history batch.
@@ -52,15 +53,16 @@
     const PANEL_REEMIT_MS=120000;
     // 官方 history 复核走 /plateau/chat/list（比 unreply 面板快，但真机
     // 06:4x 仍有 resp-catch AbortError：1.5s 对 panel 路径偏短）。panel
-    // 单独放宽到 4s；实时送达路径的 HISTORY_TIMEOUT_MS 保持不变。
+    // 面板历史首次读取允许 4s，实时历史首次读取仍为 1.5s。
     const PANEL_HISTORY_TIMEOUT_MS=4000;
     // 官方待回复面板接口（unreply_conversations）比单会话 list 慢得多，需
     // 独立更长超时；用 1.5s 的 HISTORY_TIMEOUT_MS 会导致接口刚发起就被
     // abort（实测 03:09 店铺恢复后 candidates 恒 0、diag 全是 AbortError）。
     const PANEL_TIMEOUT_MS=6000;
     // A deadline on an owned read earns one longer attempt at the normal
-    // cadence. Fast requests, realtime reads and explicit aborts keep their budgets.
-    const PANEL_TIMEOUT_RETRY_MS=10000,PANEL_HISTORY_TIMEOUT_RETRY_MS=7000;
+    // cadence. Explicit stops, failed HTTP results and new buyers keep their normal budgets.
+    // The official list took 22.4 s with a genuine waiting buyer. It has its own single-flight request.
+    const PANEL_TIMEOUT_RETRY_MS=30000,HISTORY_TIMEOUT_RETRY_MS=7000;
     const w=window,d=w.document||{};
     const own=(o,k)=>{if(!o||(typeof o!=="object"&&typeof o!=="function"))return undefined;
         const desc=Object.getOwnPropertyDescriptor(o,k);return desc&&"value"in desc?desc.value:undefined;};
@@ -233,8 +235,28 @@
         row.content==='为保障您的购物权益和资金安全，请联系商家客服使用小额打款或小额收款。请勿在其他平台与商家进行资金往来！';
     const hintRow=row=>sourceHint(row)||riskHint(row)||robotHint(row)||confirmHint(row)||paymentSafetyHint(row);
     const blocksReply=row=>row&&row.conv_silent!==undefined&&row.conv_silent!==false;
+    const shippingDelayNotice=row=>{
+        const info=row?.info, buyerText="已催促商家尽快发货，请您耐心等待";
+        const merchantText="订单已发货延误，消费者催促尽快发货，请您尽快发出，若库存不足，建议您申请缺货。";
+        const oneText=(items,text)=>Array.isArray(items)&&items.length===1&&items[0]?.type==="text"&&items[0].text===text;
+        return row?.type===31&&row.template_name==="delay_ship_3_d_urge_mall_b_c"&&row.from?.role==="mall_cs"&&row.to?.role==="user"&&
+            row.no_unreply_hint===1&&row.is_aut===0&&(row.manual_reply===undefined||row.manual_reply===0)&&
+            (row.conv_silent===undefined||row.conv_silent===false)&&row.content===buyerText&&info?.version===0&&
+            info.mall_content===merchantText&&oneText(info.item_content,buyerText)&&oneText(info.mall_item_content,merchantText)&&
+            ["is_system_hint","is_system_hint_mall","is_system_hint_user","system_hint","no_reply_hint","is_system_message","is_system"]
+                .every(key=>!(key in row)||row[key]===0);
+    };
+    const goodsRecommendation=row=>row?.type===51&&row.template_name==='mall_goods_recommend'&&
+        row.no_unreply_hint===1&&!blocksReply(row)&&(row.manual_reply===undefined||row.manual_reply===0)&&
+        (row.is_aut===undefined||row.is_aut===0)&&row.from?.role==='user'&&row.to?.role==='mall_cs'&&
+        typeof row.info?.title==='string'&&Number.isFinite(row.info.valid_time)&&
+        row.info.params!==null&&typeof row.info.params==='object'&&!Array.isArray(row.info.params)&&
+        Array.isArray(row.info.goods_list);
     const manualOrderConfirmation=row=>row?.type===64&&row.template_name==="mall_order_confirm_new"&&
         row.manual_reply===1&&row.is_aut===0&&row.from?.role==="user"&&row.to?.role==="mall_cs";
+    // Vue may omit is_aut when it projects a manual address-change task into the chat list.
+    const addressChangeRow=row=>row?.type===64&&row.template_name==="mall_order_confirm_new"&&
+        row.content==="[买家申请修改为新地址]";
     const serviceTodoRow=row=>row?.type===31&&row.template_name==='service_todo_system_hint';
     const serviceTodoNotice=row=>serviceTodoRow(row)&&row.no_unreply_hint===1&&row.is_aut===0&&
         (row.manual_reply===undefined||row.manual_reply===0)&&!blocksReply(row)&&
@@ -258,24 +280,51 @@
     const priorRobotAnswer=(row,buyer)=>scopedHistoryRow(row,buyer)&&row.from.role==="mall_cs"&&
         row.type===0&&row.template_name==="mall_robot_text_msg"&&!blocksReply(row)&&
         typeof row.content==="string"&&!!row.content.trim()&&row.content.length<=2000;
-    const interventionLink=(notice,question,buyer)=>{
+    const repeatPrior=(adjacent,older,question,buyer)=>{
+        if(priorRobotAnswer(adjacent,buyer))return adjacent;
+        const guide=adjacent,gid=decimalId(guide?.msg_id),rid=decimalId(older?.msg_id),qid=decimalId(question?.msg_id);
+        if(!gid||!rid||!qid||!newerId(qid,gid)||!newerId(gid,rid)||decimalId(question.pre_msg_id)!==gid||
+            decimalId(guide.pre_msg_id)!==rid||!priorRobotAnswer(older,buyer)||!scopedHistoryRow(guide,buyer)||
+            guide.from.role!=='mall_cs'||guide.type!==74||guide.template_name!=='merchant_robot_open_guide_hint'||
+            guide.no_unreply_hint!==1||guide.manual_reply!==undefined||blocksReply(guide)||
+            (guide.is_aut!==0&&guide.is_aut!==undefined)||!Array.isArray(guide.info?.content)||
+            !guide.info.content.length||typeof guide.content!=='string'||!guide.content.includes('机器人')||
+            !guide.content.includes('接待'))return null;
+        return older;
+    };
+    const interventionLink=(notice,question,buyer,entry=null,projected=false)=>{
         const mid=decimalId(question?.msg_id), tipId=decimalId(notice?.msg_id);
+        const predecessor=entry?decimalId(entry.msg_id):mid;
+        if(entry&&(!(merchantGuideRow(notice)||merchantReminderRow(notice))||!sourceHint(entry)||!scopedHistoryRow(entry,buyer)||
+            (entry.is_aut!==0&&!(projected&&merchantReminderRow(notice)&&entry.is_aut===undefined))||
+            (entry.manual_reply!==undefined&&entry.manual_reply!==0)||blocksReply(entry)||
+            !mid||!tipId||!predecessor||!newerId(predecessor,mid)||!newerId(tipId,predecessor)||
+            decimalId(entry.pre_msg_id)!==mid))return false;
         return !!(mid&&tipId&&newerId(tipId,mid)&&interventionRow(notice)&&notice.no_unreply_hint===1&&
             exactNoticeContent(notice)&&
-            decimalId(notice.pre_msg_id)===mid&&[notice,question].every(row=>
+            decimalId(notice.pre_msg_id)===predecessor&&[notice,question].every(row=>
                 localBuyerRow(row,buyer)&&(repeatAnswerRow(notice)||merchantReminderRow(notice)||row.is_aut===0)&&!blocksReply(row))&&
             question.type===TEXT_MESSAGE_TYPE&&question.template_name==null&&
             typeof question.content==="string"&&question.content.trim()&&!has(question,"context")&&
             !has(question,"mall_context")&&!historyHintFields.some(key=>has(question,key)&&question[key]!==0));
     };
+    const linkedInterventionBuyer=(notice,previous,older,buyer,projected=false)=>{
+        // The merchant's reminder may point to the goods-entry card immediately after the buyer's text.
+        const entry=merchantReminderRow(notice)&&sourceHint(previous)?previous:null;
+        const question=entry?older:previous;
+        return interventionLink(notice,question,buyer,entry,projected)?question:null;
+    };
     const interventionQuestion=(record,buyer)=>{
         if(!decimalId(record?.unReplyTs))return null;
         const rows=verifiedPageRows(record,buyer);
         if(!rows||rows.length<2)return null;
-        const [question,tip]=rows.slice(-2),native=record.lastMessage;
-        if(repeatAnswerRow(native)&&!priorRobotAnswer(rows.at(-3),buyer))return null;
-        return tip.template_name===native.template_name&&decimalId(tip.msg_id)===decimalId(native.msg_id)&&interventionLink(native,question,buyer)&&
-            interventionLink(tip,question,buyer)?question:null;
+        const tip=rows.at(-1),native=record.lastMessage;
+        if(tip.template_name!==native.template_name||decimalId(tip.msg_id)!==decimalId(native.msg_id))return null;
+        const previous=rows.at(-2),older=rows.at(-3);
+        const question=linkedInterventionBuyer(native,previous,older,buyer,true);
+        if(!question||linkedInterventionBuyer(tip,previous,older,buyer,true)!==question)return null;
+        if(repeatAnswerRow(native)&&!repeatPrior(rows.at(-3),rows.at(-4),question,buyer))return null;
+        return question;
     };
     const businessTail=(record,buyer)=>{
         const last=record&&record.lastMessage;
@@ -375,13 +424,25 @@
             (typeof message.content==="string"?message.content:message.text)===content;
         if(!current()){dlog('currentfail');return false;}
         let held=st.histories.get(info.conv);
-        if(held&&held.message===message&&held.mid===mid&&held.content===content&&(held.noticeId??null)===noticeId){
+        const sameSource=held&&held.message===message&&held.mid===mid&&held.content===content&&
+            (held.noticeId??null)===noticeId;
+        if(sameSource){
             if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=HISTORY_FRESH_MS){dlog('verified-true');return true;}
             if(held.busy||now<held.nextAt){dlog('held-wait busy='+held.busy+' verified='+held.verified);return false;}
         }else if(held&&held.busy){dlog('held-mismatch-busy');return false;}
-        if(st.historyReads>=MAX_HISTORY_READS||typeof w.fetch!=="function"||typeof w.AbortController!=="function"){dlog('iolimit');return false;}
+        // If the official panel has been waiting and has no read in flight,
+        // leave it one slot. Visible conversations retain the other readers.
+        const panelNeedsSlot=st.panelHistoryWaiting===true&&st.historyReads===MAX_HISTORY_READS-1&&
+            !Array.from(st.panelHistories.values()).some(entry=>entry.busy);
+        if(st.historyReads>=MAX_HISTORY_READS||panelNeedsSlot||typeof w.fetch!=="function"||
+            typeof w.AbortController!=="function"){dlog('iolimit');return false;}
         if(noticeId&&Array.from(st.histories.values()).some(other=>other.busy&&other.noticeId))return false;
-        const timeout=noticeId?INTERVENTION_HISTORY_TIMEOUT_MS:HISTORY_TIMEOUT_MS;
+        const extendedRealtime=Boolean(!noticeId&&sameSource&&held.retryDeadline);
+        // Reserve the other reader slots for fresh arrivals while one slow buyer retries.
+        if(extendedRealtime&&Array.from(st.histories.values()).some(other=>other.busy&&other.extendedRealtime))return false;
+        let timeout=HISTORY_TIMEOUT_MS;
+        if(noticeId)timeout=INTERVENTION_HISTORY_TIMEOUT_MS;
+        else if(extendedRealtime)timeout=HISTORY_TIMEOUT_RETRY_MS;
         const readLimit=noticeId?INTERVENTION_GOODS_LIMIT:HISTORY_LIMIT;
         if(!held&&st.histories.size>=MAX_HISTORY_CACHE){
             for(const [key,value] of st.histories){if(!value.busy){st.histories.delete(key);break;}}
@@ -389,10 +450,11 @@
         }
         const controller=new w.AbortController(),requestId=Math.max(now,st.historyRequestId+1);
         st.historyRequestId=requestId;
-        held={message,mid,content,noticeId,busy:true,verified:false,checkedAt:0,nextAt:now+HISTORY_RETRY_MS};
+        held={message,mid,content,noticeId,extendedRealtime,busy:true,verified:false,checkedAt:0,nextAt:now+HISTORY_RETRY_MS};
         st.histories.set(info.conv,held);st.historyReads+=1;st.historyControllers.add(controller);
-        dlog('fetch-start');
-        const timer=w.setTimeout(()=>controller.abort(),timeout);
+        dlog(extendedRealtime?'fetch-retry-deadline':'fetch-start');
+        let deadlineReached=false;
+        const timer=w.setTimeout(()=>{deadlineReached=true;controller.abort();},timeout);
         try{
             // Same logged-in page/account, first server batch, no unread-time
             // mutation, no credentials exported and no send endpoint involved.
@@ -402,26 +464,30 @@
             .then(async response=>{
                 if(response.status!==200||controller.signal.aborted||!current()){dlog('resp-currentfail status='+response.status);return;}
                 const raw=await response.json(),finished=Date.now();
+                if(Number.isSafeInteger(finished)&&finished-now>timeout)deadlineReached=true;
                 if(controller.signal.aborted||!current()||st.histories.get(info.conv)!==held||
-                    !Number.isSafeInteger(finished)||finished<now||finished-now>timeout){dlog('resp-currentfail2');return;}
+                    !Number.isSafeInteger(finished)||finished<now||deadlineReached){dlog('resp-currentfail2');return;}
                 // A platform intervention only points to the buyer question. Prove the
                 // same adjacent pair against fresh history before treating it as pending.
                 let transparentIds;
                 if(noticeId){
                     const rows=historyPayload(raw,requestId)?.messages;
                     if(!Array.isArray(rows)||rows.length<2||rows.length>readLimit||
-                        decimalId(rows[0]?.msg_id)!==noticeId||decimalId(rows[1]?.msg_id)!==mid||
-                        !interventionLink(rows[0],rows[1],info.conv)||
+                        decimalId(rows[0]?.msg_id)!==noticeId||rows[0].template_name!==nativeTail.template_name||
                         rows.some((row,i)=>!decimalId(row?.msg_id)||(i>0&&!newerId(decimalId(rows[i-1].msg_id),decimalId(row.msg_id)))))return;
-                    if(rows[0].template_name!==nativeTail.template_name)return;
+                    const question=linkedInterventionBuyer(rows[0],rows[1],rows[2],info.conv);
+                    if(!question||decimalId(question.msg_id)!==mid||
+                        decimalId(rows[0].pre_msg_id)!==decimalId(nativeTail.pre_msg_id))return;
                     // These native rows may omit is_aut. The official pair must identify both as non-automatic.
                     if((repeatAnswerRow(nativeTail)||merchantReminderRow(nativeTail))&&
-                        (rows[0].is_aut!==0||rows[1].is_aut!==0))return;
+                        (rows[0].is_aut!==0||question.is_aut!==0))return;
                     if(repeatAnswerRow(nativeTail)){
-                        const prior=record.messageList.at(-3);
-                        if(!priorRobotAnswer(rows[2],info.conv)||
-                            decimalId(rows[2].msg_id)!==decimalId(prior?.msg_id)||rows[2].content!==prior.content)return;
+                        const local=record.messageList,prior=repeatPrior(local.at(-3),local.at(-4),local.at(-2),info.conv);
+                        const official=repeatPrior(rows[2],rows[3],rows[1],info.conv);
+                        if(!prior||!official||decimalId(official.msg_id)!==decimalId(prior.msg_id)||official.content!==prior.content||
+                            (official!==rows[2]&&(rows[2].is_aut!==0||decimalId(rows[2].msg_id)!==decimalId(local.at(-3)?.msg_id))))return;
                     }
+                    if(merchantReminderRow(rows[0])&&question!==rows[1])held.reminderSourceId=decimalId(rows[1].msg_id);
                     transparentIds=new Set([noticeId]);
                 }
                 held.verified=historyTailMatches(raw,requestId,info.conv,mid,content,transparentIds,readLimit)&&
@@ -430,10 +496,27 @@
                     held.goodsContext={gid:interventionGoods(raw.result.messages,info.conv),
                         shop:str(cfg.shopId),operator:str(cfg.operatorId)};
                 }
+                // 方案1：面板行新鲜时把原始 messages 缓存到 window 槽位，供 focus
+                // 列表外打开兜底（focus 时面板行可能已消失、HTTP 返回空）。
+                if(held.verified){
+                    try{
+                        const cachedRows=historyPayload(raw,requestId)?.messages;
+                        if(Array.isArray(cachedRows)&&cachedRows.length>=1){
+                            held.messages=cachedRows;
+                            let cache=w.__duoduo_panel_cache__;
+                            if(!cache){cache={};try{Object.defineProperty(w,'__duoduo_panel_cache__',
+                                {value:cache,enumerable:false,configurable:true,writable:false});}catch(_){w.__duoduo_panel_cache__=cache;}}
+                            cache[info.conv]={messages:cachedRows,at:finished};
+                        }
+                    }catch(_){}
+                }
                 held.checkedAt=finished;held.nextAt=finished+(held.verified?HISTORY_FRESH_MS:HISTORY_RETRY_MS);
                 dlog('resp-verified='+held.verified);
             }).catch(e=>{dlog('resp-catch '+String(e).slice(0,30));}).finally(()=>{
-                if(noticeId&&!held.verified)held.nextAt=Date.now()+HISTORY_RETRY_MS;
+                if(!noticeId&&deadlineReached&&st.histories.get(info.conv)===held&&current()){
+                    held.retryDeadline=!extendedRealtime;
+                    held.nextAt=Date.now()+HISTORY_RETRY_MS;
+                }else if(noticeId&&!held.verified)held.nextAt=Date.now()+HISTORY_RETRY_MS;
                 w.clearTimeout(timer);held.busy=false;st.historyReads=Math.max(0,st.historyReads-1);st.historyControllers.delete(controller);
             });
         }catch(_){w.clearTimeout(timer);held.busy=false;st.historyReads=Math.max(0,st.historyReads-1);st.historyControllers.delete(controller);}
@@ -452,25 +535,33 @@
     const panelRowValid=(row)=>{
         if(!row||typeof row!=="object")return null;
         const serviceTodo=serviceTodoNotice(row);
+        const addressReview=cfg.orderConfirmationReview===true&&addressChangeRow(row)&&!blocksReply(row)&&
+            (row.manual_reply===undefined||row.manual_reply===1)&&(row.is_aut===undefined||row.is_aut===0)&&
+            (row.info?.key===undefined||row.info.key===row.template_name);
+        const recommendationSource=goodsRecommendation(row)&&row.is_aut===0?decimalId(row.pre_msg_id):null;
+        const shipping=shippingDelayNotice(row);
+        const guide=merchantGuideRow(row)&&exactNoticeContent(row)&&row.no_unreply_hint===1&&row.is_aut===0&&
+            (row.manual_reply===undefined||row.manual_reply===0)&&!blocksReply(row);
+        const noticeSource=shipping||guide?decimalId(row.pre_msg_id):null;
         // type=0 带 context/mall_context 是卡片/富消息（非纯文本），排除。
         // type=8 是买家售后诉求，其 context/mall_context 是售后上下文
         // （订单/售后单等附加数据），content 才是买家文本诉求——应回复。
         if(row.type===TEXT_MESSAGE_TYPE&&(has(row,"context")||has(row,"mall_context")))return null;
         for(let i=0;i<historyHintFields.length;i++){
             const flag=historyHintFields[i];
-            if(has(row,flag)&&row[flag]!==0&&!(serviceTodo&&flag==='no_unreply_hint'))return null;
+            if(has(row,flag)&&row[flag]!==0&&!((serviceTodo||recommendationSource||noticeSource)&&flag==='no_unreply_hint'))return null;
         }
         const from=row.from,to=row.to,info=row.user_info;
         if(!from||!to||!info||typeof from!=="object"||typeof to!=="object"||typeof info!=="object")return null;
-        if(from.role!=="user"||to.role!=="mall_cs")return null;
-        const buyer=decimalId(from.uid),mid=decimalId(row.msg_id),shop=str(cfg&&cfg.shopId);
-        if(!buyer||!mid||decimalId(info.uid)!==buyer)return null;
-        if(decimalId(to.uid)!==shop)return null;
-        if(has(to,"mall_id")&&decimalId(to.mall_id)!==shop)return null;
-        const content=row.content,unreply=row.last_unreply_time;
-        if((!isBuyerTextType(row.type)&&!serviceTodo)||typeof content!=="string"||!content.trim()||
+        const buyer=decimalId(shipping?to.uid:from.uid),seller=shipping?from:to;
+        const mid=decimalId(row.msg_id),shop=str(cfg&&cfg.shopId);
+        if(!buyer||!mid||decimalId(info.uid)!==buyer||decimalId(seller.uid)!==shop||
+            (!shipping&&from.role!=="user")||!scopedHistoryRow(row,buyer))return null;
+        const content=row.content,unreply=row.last_unreply_time,video=buyerVideo(row)&&!blocksReply(row);
+        if((!isBuyerTextType(row.type)&&!video&&!serviceTodo&&!addressReview&&!recommendationSource&&!noticeSource)||typeof content!=="string"||!content.trim()||
             content.length>20000||!Number.isInteger(unreply)||unreply<=0)return null;
-        return{buyer:buyer,mid:mid,content:content.trim(),serviceTodo};
+        const serviceWarning=row.type===8&&row.template_name==='service_todo_warning';
+        return{buyer:buyer,mid:mid,content:content.trim(),video,serviceTodo,serviceWarning,addressReview,recommendationSource,noticeSource,guide};
     };
     const panelCandidates=(raw)=>{
         if(!raw||typeof raw!=="object"||raw.success!==true)return null;
@@ -594,47 +685,157 @@
         }
         return best;
     };
-    // This official pair is an after-sales task, with no new buyer text.
-    // Keep its official warning ID so review is durable and deduplicated.
+    // The warning can cover either a buyer question or an after-sales action.
+    // Only its immediate, independently verified text predecessor is replyable.
+    const serviceWarningBuyer=(raw,requestId,ref)=>{
+        const rows=historyPayload(raw,requestId)?.messages;
+        if(!Array.isArray(rows)||rows.length<2)return "";
+        const [warning,question]=rows,info=warning?.info,anchor=decimalId(question?.msg_id);
+        if(warning?.type!==8||warning.template_name!=='service_todo_warning'||warning.is_aut!==0||
+            warning.from?.role!=='user'||decimalId(warning.msg_id)!==ref.mid||typeof warning.content!=='string'||
+            warning.content.trim()!==ref.content||
+            has(warning,'manual_reply')||has(warning,'no_unreply_hint')||blocksReply(warning)||
+            !info||Object.keys(info).length!==4||typeof info.title!=='string'||!Array.isArray(info.text_list)||
+            !Array.isArray(info.mbtn_list)||!info.goods_info||typeof info.goods_info!=='object'||Array.isArray(info.goods_info)||
+            !anchor||decimalId(warning.pre_msg_id)!==anchor||!newerId(ref.mid,anchor)||
+            question.type!==0||question.template_name!=null||question.is_aut!==0||
+            typeof question.content!=='string'||!question.content.trim()||
+            (question.manual_reply!==undefined&&question.manual_reply!==0))return "";
+        return historyTailMatches(raw,requestId,ref.buyer,anchor,question.content,new Set([ref.mid]))&&
+            !historySilentAfter(raw,requestId,ref.buyer,anchor)?anchor:"";
+    };
+    const panelQuestionProof=(question,buyer)=>({shop:str(cfg.shopId),operator:str(cfg.operatorId),question:{
+        msg_id:decimalId(question.msg_id),type:0,content:question.content,is_aut:0,
+        from:{role:'user',uid:buyer},to:{role:'mall_cs',uid:str(cfg.shopId)}}});
+    // The official pending list may retain this timer after Vue drops its local copy.
+    const panelNoticeQuestion=(raw,requestId,ref)=>{
+        const rows=historyPayload(raw,requestId)?.messages,notice=rows?.[0],covered=rows?.[1];
+        const entry=merchantGuideRow(notice)&&sourceHint(covered)?covered:null;
+        const question=entry?rows[2]:covered, source=decimalId(question?.msg_id);
+        if(!Array.isArray(rows)||!source||decimalId(notice?.msg_id)!==ref.mid||notice.content!==ref.content||
+            decimalId(covered.msg_id)!==ref.noticeSource||decimalId(notice.pre_msg_id)!==ref.noticeSource||
+            !newerId(ref.mid,ref.noticeSource))return null;
+        if(shippingDelayNotice(notice)){
+            if(serviceTodoNotice(covered))return panelServiceTodoQuestion(raw,requestId,ref);
+            if(question.type!==0||question.is_aut!==0||question.template_name!=null||blocksReply(question)||
+                (question.manual_reply!==undefined&&question.manual_reply!==0)||typeof question.content!=="string"||
+                !question.content.trim()||rows.slice(2).some(row=>!decimalId(row?.msg_id)||!newerId(source,decimalId(row.msg_id))))return null;
+        }else if(!merchantGuideRow(notice)||!interventionLink(notice,question,ref.buyer,entry))return null;
+        if(!historyTailMatches(raw,requestId,ref.buyer,source,question.content,new Set([ref.mid]))||
+            historySilentAfter(raw,requestId,ref.buyer,source))return null;
+        const proof=panelQuestionProof(question,ref.buyer);
+        if(entry)proof.guideSourceId=ref.noticeSource;
+        if(shippingDelayNotice(notice))proof.shippingMerchantText=notice.info.mall_content;
+        return proof;
+    };
+    // A recommendation points either to the question or to its linked goods-entry card.
+    const recommendationQuestion=(raw,requestId,ref)=>{
+        const rows=historyPayload(raw,requestId)?.messages;
+        if(!Array.isArray(rows)||rows.length<2||rows.length>HISTORY_LIMIT)return null;
+        const [head,covered]=rows,entry=sourceHint(covered)?covered:null;
+        const index=entry?2:1,question=rows[index],anchor=decimalId(question?.msg_id);
+        if(!goodsRecommendation(head)||decimalId(head.msg_id)!==ref.mid||
+            typeof head.content!=='string'||head.content.trim()!==ref.content||
+            decimalId(head.pre_msg_id)!==ref.recommendationSource||decimalId(covered?.msg_id)!==ref.recommendationSource||
+            !anchor||!newerId(ref.mid,ref.recommendationSource)||
+            (entry&&(decimalId(entry.pre_msg_id)!==anchor||!newerId(ref.recommendationSource,anchor)))||
+            rows.slice(0,index+1).some(row=>row.is_aut!==0||(row.manual_reply!==undefined&&row.manual_reply!==0))||
+            question.type!==0||question.template_name!=null||typeof question.content!=='string'||!question.content.trim()||
+            rows.slice(index+1).some(row=>!decimalId(row?.msg_id)||!newerId(anchor,decimalId(row.msg_id))))return null;
+        return historyTailMatches(raw,requestId,ref.buyer,anchor,question.content,new Set([ref.mid]))&&
+            !historySilentAfter(raw,requestId,ref.buyer,anchor)?question:null;
+    };
+    // The platform may add a hosting reminder above a pending after-sales application.
+    // Keep the newest warning ID for review so repeated panel scans coalesce.
     const panelConsultationReview=(raw,requestId,buyer,mid)=>{
         const rows=historyPayload(raw,requestId)?.messages;
         if(!Array.isArray(rows)||rows.length<2)return false;
-        const [warning,card]=rows;
-        const cardId=decimalId(card?.msg_id);
-        return decimalId(warning?.msg_id)===mid&&warning.type===8&&warning.template_name==='service_todo_warning'&&
-            card?.type===64&&card.template_name==='apply_for_consultation_card_new'&&
-            cardId!==null&&decimalId(warning.pre_msg_id)===cardId&&newerId(mid,cardId)&&
-            [warning,card].every(row=>scopedHistoryRow(row,buyer)&&row.from.role==='user'&&row.is_aut===0&&
+        const head=rows[0],hosted=head?.type===8&&head.template_name==='aftersales_hosting_warning_card';
+        const chain=rows.slice(0,hosted?3:2),warning=hosted?chain[1]:head,card=chain.at(-1);
+        const warningId=decimalId(warning?.msg_id),cardId=decimalId(card?.msg_id);
+        if(decimalId(head?.msg_id)!==mid||!warningId||!cardId||
+            warning.type!==8||warning.template_name!=='service_todo_warning'||
+            card.type!==64||card.template_name!=='apply_for_consultation_card_new'||
+            decimalId(warning.pre_msg_id)!==cardId||!newerId(warningId,cardId))return false;
+        if(hosted&&(decimalId(head.pre_msg_id)!==warningId||!newerId(mid,warningId)||
+            chain.some(row=>blocksReply(row)||historyHintFields.some(key=>has(row,key)&&row[key]!==0))||
+            rows.slice(3).some(row=>[mid,warningId,cardId].includes(decimalId(row?.msg_id)))))return false;
+        if(!(chain.every(row=>scopedHistoryRow(row,buyer)&&row.from.role==='user'&&row.is_aut===0&&
                 (row.manual_reply===undefined||row.manual_reply===0))&&
             !!card.biz_context&&Object.hasOwn(card.biz_context,'order_sn')&&Object.hasOwn(card.biz_context,'after_sales_id')&&
-            !!card.info?.data?.apply_info;
+            !!card.info?.data?.apply_info))return "";
+        // 锚点改取咨询卡之前的买家诉求文本（如「快点退款吧」）而非系统卡：
+        // 聚焦/安抚都针对买家文本；售后复核仍由 kind=consultation_review 在
+        // dispatch 侧保留（发送安抚后转人工弹窗）。无买家诉求时退回预警卡尾
+        // 本身——此时无买家文本可聚焦，走 focus 失败退避最终转人工。
+        const anchor=panelAnchorOf(raw,requestId,buyer,mid);
+        return anchor||mid;
     };
     // This panel row is a service task, not the text to answer. Match the
     // exact current notification chain before treating its buyer text as due.
-    const panelServiceTodoAnchor=(raw,requestId,ref)=>{
+    const panelServiceTodoQuestion=(raw,requestId,ref)=>{
         const rows=historyPayload(raw,requestId)?.messages;
-        if(!Array.isArray(rows)||rows.length<4||rows.length>HISTORY_LIMIT)return "";
-        const [top,prior,robot,question]=rows;
-        if(!serviceTodoNotice(top)||!serviceTodoNotice(prior)||!robotHint(robot)||
-            robot.template_name!=='merchant_robot_system_hint_to_merchant_alone_text'||robot.is_aut!==0||
-            question?.type!==0||question.is_aut!==0||!(question.manual_reply===undefined||question.manual_reply===0)||
+        if(!Array.isArray(rows)||rows.length<3||rows.length>HISTORY_LIMIT)return null;
+        // The platform can append another ticket reminder to the same robot handoff.
+        const shipping=shippingDelayNotice(rows[0]);
+        const firstTicket=shipping?1:0;
+        const ticketCount=rows.slice(firstTicket).findIndex(row=>!serviceTodoNotice(row));
+        const robotIndex=firstTicket+ticketCount;
+        if(ticketCount<1||robotIndex+1>=rows.length||
+            (shipping&&(ticketCount!==1||decimalId(rows[1]?.msg_id)!==ref.noticeSource)))return null;
+        const top=rows[0],robot=rows[robotIndex],question=rows[robotIndex+1];
+        if(!robotHint(robot)||robot.template_name!=='merchant_robot_system_hint_to_merchant_alone_text'||robot.is_aut!==0||
+            question?.type!==0||question.template_name!=null||blocksReply(question)||question.is_aut!==0||
+            !(question.manual_reply===undefined||question.manual_reply===0)||
             typeof question.content!=="string"||!question.content.trim()||
-            typeof top.content!=="string"||top.content.trim()!==ref.content)return "";
-        const chain=[top,prior,robot,question], ids=chain.map(row=>decimalId(row.msg_id)), anchor=ids[3];
+            typeof top.content!=="string"||top.content.trim()!==ref.content)return null;
+        const chain=rows.slice(0,robotIndex+2),ids=chain.map(row=>decimalId(row.msg_id)),anchor=ids.at(-1);
         if(ids[0]!==ref.mid||ids.some(id=>id===null)||
             chain.slice(0,-1).some((row,i)=>decimalId(row.pre_msg_id)!==ids[i+1]||!newerId(ids[i],ids[i+1]))||
-            rows.slice(4).some(row=>{const id=decimalId(row?.msg_id);return !id||!newerId(anchor,id);}))return "";
-        return historyTailMatches(raw,requestId,ref.buyer,anchor,question.content,new Set(ids.slice(0,2)))&&
-            !historySilentAfter(raw,requestId,ref.buyer,anchor)?anchor:"";
+            rows.slice(chain.length).some(row=>{const id=decimalId(row?.msg_id);return !id||!newerId(anchor,id);}))return null;
+        if(!historyTailMatches(raw,requestId,ref.buyer,anchor,question.content,new Set(ids.slice(0,robotIndex)))||
+            historySilentAfter(raw,requestId,ref.buyer,anchor))return null;
+        const proof={...panelQuestionProof(question,ref.buyer),noticeIds:ids.slice(0,-1)};
+        if(shipping)proof.shippingMerchantText=top.info.mall_content;
+        return proof;
+    };
+    // A background conversation may have only the original buyer in Vue's
+    // list. Verify its unopened thread in the merchant's official history.
+    const panelPromptedQuestion=(raw,requestId,ref)=>{
+        const rows=historyPayload(raw,requestId)?.messages;
+        if(!Array.isArray(rows)||rows.length<2||rows.length>HISTORY_LIMIT)return null;
+        const [notice,covered,adjacent,older]=rows,nid=decimalId(notice?.msg_id);
+        const reminder=merchantReminderRow(notice);
+        const question=linkedInterventionBuyer(notice,covered,adjacent,ref.buyer),source=decimalId(question?.msg_id);
+        if((!reminder&&!repeatAnswerRow(notice))||!nid||!question||source!==ref.mid||question.content!==ref.content||
+            notice.is_aut!==0||question.is_aut!==0||
+            rows.some((row,i)=>!decimalId(row?.msg_id)||(i>0&&!newerId(decimalId(rows[i-1].msg_id),decimalId(row.msg_id))))||
+            !historyTailMatches(raw,requestId,ref.buyer,source,ref.content,new Set([nid]))||
+            historySilentAfter(raw,requestId,ref.buyer,source))return null;
+        const proof=panelQuestionProof(question,ref.buyer);
+        if(reminder){
+            proof.reminderNoticeId=nid;
+            if(question!==covered)proof.reminderSourceId=decimalId(covered.msg_id);
+            return proof;
+        }
+        const prior=repeatPrior(adjacent,older,question,ref.buyer),previous=decimalId(prior?.msg_id);
+        if(!previous||prior.is_aut!==0||prior.manual_reply!==1||adjacent.is_aut!==0||
+            decimalId(question.pre_msg_id)!==decimalId(adjacent.msg_id))return null;
+        return {...proof,repeatNoticeId:nid,priorRobotId:previous,priorRobotText:prior.content};
     };
     const panelOrderConfirmationAnchor=(raw,requestId,ref)=>{
         const rows=historyPayload(raw,requestId)?.messages;
-        if(!Array.isArray(rows)||rows.length<2||rows.length>HISTORY_LIMIT)return "";
-        const [tip,card]=rows;
+        if(!Array.isArray(rows)||!rows.length||rows.length>HISTORY_LIMIT)return "";
+        const tip=rows[0],card=ref.addressReview?tip:rows[1];
         const cardId=decimalId(card?.msg_id);
-        if(!serviceTodoNotice(tip)||decimalId(tip.msg_id)!==ref.mid||
-            typeof tip.content!=="string"||tip.content.trim()!==ref.content||
-            !cardId||decimalId(tip.pre_msg_id)!==cardId||!manualOrderConfirmation(card)||blocksReply(card))return "";
+        if(!cardId||!manualOrderConfirmation(card)||blocksReply(card))return "";
+        if(ref.addressReview){
+            // An isolated platform task needs no predecessor. Its official ID and form do.
+            if(cardId!==ref.mid||!addressChangeRow(card)||card.content!==ref.content||
+                card.info?.key!==card.template_name||!card.info.data||typeof card.info.data!=="object"||
+                Array.isArray(card.info.data))return "";
+        }else if(!serviceTodoNotice(tip)||decimalId(tip.msg_id)!==ref.mid||
+            typeof tip.content!=="string"||tip.content.trim()!==ref.content||decimalId(tip.pre_msg_id)!==cardId)return "";
         // The latest linked platform task requires a human. Keep the card ID
         // for review and verify the entire returned tail belongs to this buyer.
         let previous=null;
@@ -645,29 +846,65 @@
         }
         return cardId;
     };
+    // Only used after historyTailMatches verified all rows, their unique IDs,
+    // the shop, buyer and exact question. A restriction belongs to the notice.
+    const panelSilentNotice=(raw,requestId,ref)=>{
+        const rows=historyPayload(raw,requestId)?.messages;
+        if(!Array.isArray(rows)||rows.length<2)return null;
+        const chain=rows.slice(0,sourceHint(rows[1])?3:2),notice=chain[0],question=chain.at(-1);
+        const noticeId=decimalId(notice.msg_id);
+        if(!noticeId||!robotHint(notice)||notice.template_name!=='merchant_robot_system_hint_action_button_behind'||
+            notice.conv_silent!==true||decimalId(question.msg_id)!==ref.mid||question.type!==0||
+            question.template_name!=null||question.content!==ref.content)return null;
+        for(const [i,row] of chain.entries()){
+            if(row.is_aut!==0||(row.manual_reply!==undefined&&row.manual_reply!==0))return null;
+            if(i===0)continue;
+            const id=decimalId(row.msg_id),parent=chain[i-1];
+            if(!id||blocksReply(row)||decimalId(parent.pre_msg_id)!==id||!newerId(decimalId(parent.msg_id),id))return null;
+        }
+        return noticeId;
+    };
     const panelVerifyTail=(st,ref)=>{
         const now=Date.now();
         const dlog=m=>{try{if(st&&st.diag){st.diag.push({t:now,m:m});while(st.diag.length>80)st.diag.shift();}}catch(_){}};
         if(!ref||!decimalId(ref.mid)||!ref.content||!Number.isSafeInteger(now)||now<=0){dlog('panel-basefail');return false;}
         const current=()=>state()===st&&owned(st)&&!st.disconnected&&routeOk()&&epoch()===st.epoch&&account().ok;
         if(!current()){dlog('panel-currentfail');return false;}
+        if(ref.noticeSource&&ref.content==="已催促商家尽快发货，请您耐心等待"){
+            const local=storeConversation(ref.buyer)?.lastMessage,id=decimalId(local?.msg_id);
+            if(id&&(newerId(id,ref.mid)||(id===ref.mid&&(!shippingDelayNotice(local)||
+                !scopedHistoryRow(local,ref.buyer)||decimalId(local.pre_msg_id)!==ref.noticeSource))))return false;
+        }
+        if(ref.addressReview){
+            const local=storeConversation(ref.buyer)?.lastMessage,id=decimalId(local?.msg_id);
+            if(id&&(newerId(id,ref.mid)||(id===ref.mid&&(!addressChangeRow(local)||blocksReply(local)))))return false;
+        }
         ensureHistoryState(st);
         let held=st.panelHistories.get(ref.buyer),timeout=PANEL_HISTORY_TIMEOUT_MS;
-        if(held&&held.silent&&held.mid===ref.mid){dlog('panel-silent-skip');return false;}
-        if(held&&held.mid===ref.mid&&held.content===ref.content&&Boolean(held.serviceTodo)===Boolean(ref.serviceTodo)){
-            if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=HISTORY_FRESH_MS){dlog('panel-verified-true');return true;}
+        if(held&&held.mid===ref.mid&&held.content===ref.content&&Boolean(held.video)===Boolean(ref.video)&&Boolean(held.serviceTodo)===Boolean(ref.serviceTodo)&&
+            Boolean(held.serviceWarning)===Boolean(ref.serviceWarning)&&held.addressReview===ref.addressReview&&held.recommendationSource===ref.recommendationSource&&held.noticeSource===ref.noticeSource){
+            if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=HISTORY_FRESH_MS){
+                if(held.silent){dlog('panel-silent-skip');return cfg.silentRecommendationReview===true&&!!held.silentNotice;}
+                dlog('panel-verified-true');return true;
+            }
             if(held.busy||now<held.nextAt){dlog('panel-held-wait');return false;}
-            if(held.retryDeadline===true)timeout=PANEL_HISTORY_TIMEOUT_RETRY_MS;
+            if(held.retryDeadline===true)timeout=(ref.serviceTodo||ref.noticeSource)?INTERVENTION_HISTORY_TIMEOUT_MS:HISTORY_TIMEOUT_RETRY_MS;
         }else if(held&&held.busy){dlog('panel-held-mismatch-busy');return false;}
-        if(st.historyReads>=MAX_HISTORY_READS||typeof w.fetch!=="function"||typeof w.AbortController!=="function"){dlog('panel-iolimit');return false;}
+        if(st.historyReads>=MAX_HISTORY_READS){
+            st.panelHistoryWaiting=true;dlog('panel-iolimit');return false;
+        }
+        if(typeof w.fetch!=="function"||typeof w.AbortController!=="function"){dlog('panel-iolimit');return false;}
         if(!held&&st.panelHistories.size>=PANEL_MAX_CACHE){
             for(const [key,value] of st.panelHistories){if(!value.busy){st.panelHistories.delete(key);break;}}
             if(st.panelHistories.size>=PANEL_MAX_CACHE){dlog('panel-cachefull');return false;}
         }
+        // Retry covered questions with one longer history read while other conversations keep their readers.
+        const extendedRead=timeout===INTERVENTION_HISTORY_TIMEOUT_MS;
+        if(extendedRead&&Array.from(st.panelHistories.values()).some(other=>other.busy&&(other.extendedRead||other.slowWorkOrder)))return false;
         const controller=new w.AbortController(),requestId=Math.max(now,st.historyRequestId+1);
         st.historyRequestId=requestId;
-        held={mid:ref.mid,content:ref.content,serviceTodo:ref.serviceTodo,
-            busy:true,verified:false,checkedAt:0,nextAt:now+HISTORY_RETRY_MS};
+        held={requestId,mid:ref.mid,content:ref.content,video:ref.video,serviceTodo:ref.serviceTodo,serviceWarning:ref.serviceWarning,addressReview:ref.addressReview,recommendationSource:ref.recommendationSource,noticeSource:ref.noticeSource,
+            extendedRead,busy:true,verified:false,checkedAt:0,nextAt:now+HISTORY_RETRY_MS};
         st.panelHistories.set(ref.buyer,held);st.historyReads+=1;st.historyControllers.add(controller);
         dlog('panel-fetch-start');
         let deadlineReached=false;
@@ -680,16 +917,41 @@
                 if(response.status!==200||controller.signal.aborted||!current()){dlog('panel-resp-currentfail');return;}
                 const raw=await response.json(),finished=Date.now();
                 if(controller.signal.aborted||!current()||st.panelHistories.get(ref.buyer)!==held||
-                    !Number.isSafeInteger(finished)||finished<now||finished-now>timeout){dlog('panel-resp-currentfail2');return;}
-                if(ref.serviceTodo){
+                    !Number.isSafeInteger(finished)||finished<now){dlog('panel-resp-currentfail2');return;}
+                // A busy renderer can resolve the fetch before running its overdue abort timer.
+                if(finished-now>timeout){deadlineReached=true;return;}
+                if(ref.video){
+                    const rows=historyPayload(raw,requestId)?.messages,head=rows?.[0];
+                    const ids=Array.isArray(rows)?rows.map(row=>decimalId(row?.msg_id)):[];
+                    held.verified=!!(head&&rows.length<=HISTORY_LIMIT&&buyerVideo(head)&&!blocksReply(head)&&
+                        scopedHistoryRow(head,ref.buyer)&&head.content===ref.content&&ids[0]===ref.mid&&
+                        new Set(ids).size===ids.length&&ids.every((id,i)=>id&&(i===0||newerId(ids[i-1],id))));
+                }else if(ref.noticeSource){
+                    held.coveredQuestion=panelNoticeQuestion(raw,requestId,ref);
+                    held.anchor=held.coveredQuestion?.question.msg_id;
+                    held.verified=Boolean(held.anchor);
+                }else if(ref.recommendationSource){
+                    const question=recommendationQuestion(raw,requestId,ref);
+                    held.anchor=decimalId(question?.msg_id);
+                    if(held.anchor&&held.anchor===ref.recommendationSource)
+                        held.coveredQuestion=panelQuestionProof(question,ref.buyer);
+                    held.verified=Boolean(held.anchor);
+                }else if(ref.serviceTodo||ref.addressReview){
                     held.orderConfirmationAnchor=cfg.orderConfirmationReview===true?
                         panelOrderConfirmationAnchor(raw,requestId,ref):"";
-                    held.anchor=held.orderConfirmationAnchor||panelServiceTodoAnchor(raw,requestId,ref);
+                    if(!held.orderConfirmationAnchor&&ref.serviceTodo)
+                        held.coveredQuestion=panelServiceTodoQuestion(raw,requestId,ref);
+                    held.anchor=held.orderConfirmationAnchor||held.coveredQuestion?.question.msg_id||"";
                     held.verified=Boolean(held.anchor);
                 }else{
                     held.verified=historyTailMatches(raw,requestId,ref.buyer,ref.mid,ref.content);
+                    if(!held.verified&&!ref.serviceWarning){
+                        held.coveredQuestion=panelPromptedQuestion(raw,requestId,ref);
+                        held.verified=Boolean(held.coveredQuestion);
+                    }
                     if(held.verified){
-                        held.anchor=panelAnchorOf(raw,requestId,ref.buyer,ref.mid);
+                        held.anchor=held.coveredQuestion?.question.msg_id||(ref.serviceWarning?serviceWarningBuyer(raw,requestId,ref):
+                            panelAnchorOf(raw,requestId,ref.buyer,ref.mid));
                         held.consultationReview=cfg.consultationReview===true&&
                             panelConsultationReview(raw,requestId,ref.buyer,ref.mid);
                         if(panelWarnText(ref.content)&&held.anchor)
@@ -699,6 +961,7 @@
                 held.checkedAt=finished;
                 if(held.verified&&historySilentAfter(raw,requestId,ref.buyer,ref.mid)){
                     held.silent=true;dlog('panel-silent');
+                    if(cfg.silentRecommendationReview===true)held.silentNotice=panelSilentNotice(raw,requestId,ref);
                 }
                 held.nextAt=finished+(held.silent?PANEL_HISTORY_TIMEOUT_MS*8:
                     (held.verified?HISTORY_FRESH_MS:HISTORY_RETRY_MS));
@@ -733,17 +996,21 @@
         const held=st.panelHistories.get(ref.buyer);
         // 预警卡尾：锚点改取卡下方最后买家消息（生产层权威语义）；普通
         // 买家文本尾（type 0|8 诉求）锚点=尾本身，行为不变。
-        let mid=ref.mid,pendingKind='1';
-        if(cfg.orderConfirmationReview===true&&held?.orderConfirmationAnchor){
+        let mid=ref.mid,pendingKind=ref.video?'video_tail_recovery':'1';
+        if(held?.silent){
+            if(cfg.silentRecommendationReview!==true||!held.silentNotice)return false;
+            mid=held.silentNotice;pendingKind='silent_recommendation_review';
+        }else if(cfg.orderConfirmationReview===true&&held?.orderConfirmationAnchor){
             mid=held.orderConfirmationAnchor;pendingKind='order_confirmation_review';
-        }else if(cfg.consultationReview===true&&held?.consultationReview===true){
-            pendingKind='consultation_review';
-        }else if((ref.serviceTodo||panelWarnText(ref.content))&&held?.anchor){
+        }else if(cfg.consultationReview===true&&held?.consultationReview){
+            mid=held.consultationReview;pendingKind='consultation_review';
+        }else if((ref.serviceTodo||ref.serviceWarning||ref.recommendationSource||ref.noticeSource||panelWarnText(ref.content))&&held?.anchor){
             mid=held.anchor;
         }
         const event={shop_id:str(cfg&&cfg.shopId),buyer_id:ref.buyer,conversation_id:ref.buyer,
             message_id:mid,official_pending:pendingKind};
-        st.pending.push({event:event,order:++st.seq,panel:true,tail:ref.mid,content:ref.content,serviceTodo:ref.serviceTodo});
+        st.pending.push({event:event,order:++st.seq,panel:true,tail:ref.mid,content:ref.content,video:ref.video,
+            serviceTodo:ref.serviceTodo,serviceWarning:ref.serviceWarning,addressReview:ref.addressReview,recommendationSource:ref.recommendationSource,noticeSource:ref.noticeSource});
         st.panelKnown[ref.buyer]=ref.mid;st.emitted[ref.buyer]=ref.mid;st.panelEmittedAt[ref.buyer]=now;return true;};
     const scanPanel=st=>{try{
         const now=Date.now();
@@ -751,7 +1018,8 @@
         if(!Number.isSafeInteger(now)||st.panelBusy||now<st.panelLast+PANEL_POLL_MS)return;
         const current=()=>state()===st&&owned(st)&&!st.disconnected&&routeOk()&&epoch()===st.epoch&&account().ok;
         if(!current()){dlog('panel-scan-currentfail');return;}
-        if(st.historyReads>=MAX_HISTORY_READS)return; // never starve tail verification
+        // The panel list has its own single-flight request. Busy conversation
+        // histories must not prevent discovery of other waiting buyers.
         const timeout=st.panelRetryDeadline===true?PANEL_TIMEOUT_RETRY_MS:PANEL_TIMEOUT_MS;
         st.panelRetryDeadline=false;
         const controller=new w.AbortController();
@@ -783,7 +1051,9 @@
             .then(async response=>{
                 if(response.status!==200||controller.signal.aborted||!current()){dlog('panel-scan-status='+response.status);return;}
                 const raw=await response.json(),finished=Date.now();
-                if(controller.signal.aborted||!current()||!Number.isSafeInteger(finished)||finished<now||finished-now>timeout){dlog('panel-scan-currentfail2');return;}
+                if(controller.signal.aborted||!current()||!Number.isSafeInteger(finished)||finished<now){dlog('panel-scan-currentfail2');return;}
+                // A busy renderer can deliver the response before it runs the overdue abort timer.
+                if(finished-now>timeout){deadlineReached=true;dlog('panel-scan-deadline');return;}
                 st.diag=[]; // 只保留本轮诊断，避免历史残留掩盖当前过滤原因
                 const refs=panelCandidates(raw);
                 if(refs===null)return;
@@ -830,6 +1100,14 @@
     // 文本尾仍走原通道（officialTailReady 校验），不能理解的（图片/卡尾）
     // 直接投递由 Python 侧兜底回复。商家人工文本回复尾不投（已回复）。
     const pagePendingTail=(record,conv,mid)=>{const native=record?.lastMessage;
+        // Defer this pair to the official history reader; queuing the card ID
+        // here would reclaim the same obligation from the original question.
+        if(goodsRecommendation(native)&&Array.isArray(record.messageList)){
+            const entry=record.messageList.at(-2),previous=decimalId(native.pre_msg_id);
+            if(previous&&decimalId(entry?.msg_id)===previous&&(sourceHint(entry)||
+                (localBuyerRow(entry,conv)&&entry.type===0&&entry.template_name==null&&typeof entry.content==="string"&&
+                 entry.content.trim()&&!has(entry,"context")&&!has(entry,"mall_context"))))return false;
+        }
         // 仅收窄形态：native 尾是非文本业务消息（图片 type=1 等，type∉
         // {0,8}，非 hint 卡）且买家发送 → pageEmit 必投（official_pending
         // ='1'，页面级官方信号）。hint 卡尾/incomplete 形状（from 缺失）/
@@ -838,7 +1116,7 @@
         // A countdown cannot authorize a reply to a manual order task. The
         // linked official panel/history path still decides review admission.
         return Boolean(native&&str(native.msg_id||"")===mid&&!hintRow(native)&&!serviceTodoRow(native)&&
-            !manualOrderConfirmation(native)&&!interventionRow(native)&&
+            !manualOrderConfirmation(native)&&!addressChangeRow(native)&&!interventionRow(native)&&
             !isBuyerTextType(native.type)&&native.from&&str(native.from.uid)===conv);};
     const pageCountdown=record=>Boolean(record?.unReplyTs&&record.unReplyTs!=="0");
     const verifiedPageRows=(record,buyer)=>{
@@ -1072,7 +1350,15 @@
         scanPanel(st);
         const panelFresh=Number.isSafeInteger(st.panelCheckedAt)&&Date.now()>=st.panelCheckedAt
             &&Date.now()-st.panelCheckedAt<=PANEL_POLL_MS+PANEL_TIMEOUT_MS;
-        if(panelFresh)for(const ref of st.panelCandidates.values())panelEmit(st,ref);
+        st.panelHistoryWaiting=false;
+        if(panelFresh){
+            // Give every waiting buyer a history read before retrying the same failures.
+            // Equal ages keep the platform's order, including after a panel refresh.
+            const lastRead=ref=>st.panelHistories.get(ref.buyer)?.requestId||0;
+            const refs=Array.from(st.panelCandidates.values());
+            refs.sort((left,right)=>lastRead(left)-lastRead(right));
+            for(const ref of refs)panelEmit(st,ref);
+        }
         const events=[],sequencedAtExport=Number.isSafeInteger(st.exportedSequence);let dropped=0, reviewChecks=0;
         while(st.pending.length&&events.length<MAX_EVENTS_PER_POLL){const item=st.pending.shift();
             if(item.order>st.cut){
@@ -1088,33 +1374,39 @@
                 const panelRef=item.panel?st.panelCandidates.get(conv):null;
                 const pageRecord=item.page?storeConversation(conv):null;
                 const ready=item.panel?panelFresh&&panelRef?.mid===tail&&panelRef.content===item.content&&
-                    Boolean(panelRef.serviceTodo)===Boolean(item.serviceTodo)&&panelVerifyTail(st,panelRef)&&
-                    (!item.serviceTodo||st.panelHistories.get(conv)?.anchor===mid):
+                    Boolean(panelRef.video)===Boolean(item.video)&&Boolean(panelRef.serviceTodo)===Boolean(item.serviceTodo)&&
+                    Boolean(panelRef.serviceWarning)===Boolean(item.serviceWarning)&&panelRef.addressReview===item.addressReview&&
+                    panelRef.recommendationSource===item.recommendationSource&&panelRef.noticeSource===item.noticeSource&&panelVerifyTail(st,panelRef)&&
+                    (!(item.serviceTodo||item.recommendationSource||item.noticeSource||(item.serviceWarning&&tail!==mid))||st.panelHistories.get(conv)?.anchor===mid):
                     item.page?pagePendingTail(pageRecord,conv,mid)&&(visiblePending.has(conv)||pageCountdown(pageRecord)):
                         (!item.noticeId||decimalId(storeConversation(conv)?.lastMessage?.msg_id)===item.noticeId)&&
                         officialTailReady(st,{conv,vuexPending:item.vuexPending},mid);
                 const pendingKind=item.event.official_pending,held=st.panelHistories.get(conv);
                 const stillReview=pendingKind==='order_confirmation_review'?
                     cfg.orderConfirmationReview===true&&held?.orderConfirmationAnchor===mid:
-                    pendingKind!=='consultation_review'||(cfg.consultationReview===true&&held?.consultationReview===true);
+                    pendingKind!=='consultation_review'||(cfg.consultationReview===true&&held?.consultationReview===mid);
+                const silentReviewMatches=!item.panel||(held?.silent===true?
+                    cfg.silentRecommendationReview===true&&pendingKind==='silent_recommendation_review'&&held.silentNotice===mid:
+                    pendingKind!=='silent_recommendation_review');
                 // Enqueue order is local. Only a candidate that passes the
                 // final read proof consumes an exported sequence number.
-                if(ready&&stillReview){
+                if(ready&&stillReview&&silentReviewMatches){
                     const exported=Object.assign({},item.event,{seq:sequencedAtExport?++st.exportedSequence:item.order});
                     if(item.page&&cfg.silentRecommendationReview===true&&silentRecommendationTail(pageRecord,conv,mid))
                         exported.official_pending='silent_recommendation_review';
                     else if(item.page&&cfg.consultationReview===true&&pageConsultationTask(pageRecord,conv,mid))
                         exported.official_pending='consultation_review';
                     const imageTail=item.page&&pageRecord?.lastMessage?.type===1;
-                    if((item.panel||imageTail)&&exported.official_pending==='1'&&
+                    const videoTail=item.page&&buyerVideo(pageRecord?.lastMessage);
+                    if((item.panel||imageTail||videoTail)&&exported.official_pending==='1'&&
                         typeof verifyPendingTail==='function'&&reviewChecks<MAX_HISTORY_READS){
                         reviewChecks++;
                         try{
-                            const mode=imageTail?'verify_buyer_image_tail':'verify_source_card_history';
+                            const mode=imageTail?'verify_buyer_image_tail':videoTail?'verify_buyer_video_tail':'verify_source_card_history';
                             if(verifyPendingTail({shop_id:cfg.shopId,operator_id:cfg.operatorId,
                                 buyer_id:exported.buyer_id,conversation_id:conv,message_id:mid,
                                 document_epoch:cfg.documentEpoch},mode)===true)
-                                exported.official_pending=imageTail?'image_tail_recovery':'source_card_recovery';
+                                exported.official_pending=imageTail?'image_tail_recovery':videoTail?'video_tail_recovery':'source_card_recovery';
                         }catch(_){}
                     }
                     events.push(exported);

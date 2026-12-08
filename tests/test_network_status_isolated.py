@@ -32,7 +32,7 @@ quota = types.ModuleType('core.quota_client'); quota.quota_client = lambda: None
 diagnostics = types.ModuleType('core.network_diagnostics'); diagnostics.check_jev_api = lambda: {}; sys.modules['core.network_diagnostics'] = diagnostics
 spec = importlib.util.spec_from_file_location('candidate', root / 'ui' / 'onedesk_settings_cards.py')
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-from PyQt6.QtCore import QCoreApplication, QEvent
+from PyQt6.QtCore import QCoreApplication, QEvent, Qt
 from PyQt6.QtTest import QSignalSpy
 from PyQt6.QtWidgets import QApplication
 app = QApplication([])
@@ -100,6 +100,13 @@ class NetworkTests(unittest.TestCase):
         began = threading.Event()
         finish = threading.Event()
         workers = []
+        gui_thread = threading.get_ident()
+        completions = []
+        def completed(text):
+            on_gui = threading.get_ident() == gui_thread
+            completions.append((on_gui, on_gui and self.card._probe_btn.isEnabled(),
+                                on_gui and self.card._result_label.text() == text))
+        self.card._result_ready.connect(completed, Qt.ConnectionType.DirectConnection)
         mod.quota_client = lambda: types.SimpleNamespace(check_quota_response=lambda: False)
         def check():
             workers.append(threading.get_ident())
@@ -124,6 +131,7 @@ class NetworkTests(unittest.TestCase):
         self.assertIn('决策请求被拒绝（HTTP 403）', self.card._result_label.text())
         self.assertIn('假店', self.card._result_label.text())
         self.assertTrue(self.card._probe_btn.isEnabled())
+        self.assertEqual(completions, [(True, True, True)])
 if __name__ == '__main__': unittest.main(verbosity=2)
 '''
 class NetworkDiagnosticsIsolatedTests(unittest.TestCase):

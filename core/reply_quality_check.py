@@ -16,6 +16,28 @@
 """
 import re
 
+_ACTION_CLAIMS = ("已转人工", "已转接", "已经转接", "已退款", "已经退款", "已赔付",
+                  "已为您修改", "已帮您修改", "已安排补发", "已发送商品卡", "已处理退款")
+# A completed handoff can be phrased many ways ("已为您转人工", "已经帮您转接客服").
+# This chain cannot perform a platform transfer, so every completed-form
+# variation has to be caught, not only the shortest one.
+_HANDOFF_CLAIM_RE = re.compile(
+    r"已(?:经)?(?:为|帮|替|给)?\s*(?:您|你)?\s*转(?:接|给|到|交|交由)?\s*(?:了)?\s*"
+    r"(?:人工|客服|人工客服|专人|专员)")
+
+
+def claims_unperformed_action(*candidates):
+    """True when a candidate states an action this chain cannot perform."""
+    for text in candidates:
+        if not isinstance(text, str) or not text:
+            continue
+        if any(claim in text for claim in _ACTION_CLAIMS):
+            return True
+        if _HANDOFF_CLAIM_RE.search(text):
+            return True
+    return False
+
+
 # 广告法极限词（第九条绝对化用语；按词干匹配，容忍变体）
 _AD_LAW_TERMS = (
     "最好", "最佳", "最优", "最强", "最先进", "最便宜", "最低价", "最高级",

@@ -36,6 +36,7 @@ DEFAULT_COMFORT_TEXTS = {
     "dispute_warning": "亲，给您带来不便非常抱歉，我们会尽快核实并积极与您沟通处理，请您放心～",
     "after_sales_urge": "亲，您的售后问题我们已收到，正在加急核实处理，会尽快给您答复，请您放心～",
     "after_sales_sorted": "亲，您的售后问题我们正在按流程加急处理，有结果第一时间同步您，请您放心～",
+    "after_sales_consultation": "亲，您的售后申请我们已收到，正在加急核实处理，会尽快给您答复，请您放心～",
 }
 
 # 明确不回的平台接管/操作类通知（优先级最高，词表见 core/platform_notice.py）。
@@ -50,6 +51,15 @@ EVENT_KEYWORDS = (
     ("dispute_warning", "纠纷预警"),
     ("after_sales_urge", "避免平台介入退款"),
     ("after_sales_sorted", "平台已帮您梳理售后"),
+)
+
+# 买家明确表达的退款/退货/售后诉求（区别于「退款成功了吗」「有运费险吗」等
+# 咨询）。命中即发售后安抚，避免买家催退款时 AI 只回「请点申请售后」导致
+# 会话在平台侧仍计「待回复」超时。
+AFTER_SALES_REQUEST_KEYWORDS = (
+    "我要退款", "快点退款", "退款吧", "给我退款", "退钱", "退款给我",
+    "我要退货", "申请售后", "我要售后", "给我退", "退货退款",
+    "退运费", "怎么还不退款", "为什么不退款", "怎么不退款", "退款",
 )
 
 _lock = threading.Lock()
@@ -181,3 +191,21 @@ def comfort_if_platform_event(text, shop_id, buyer_uid):
     record_comfort(shop_id, buyer_uid, category)
     reply = comfort_text(category)
     return reply or None
+
+
+def comfort_for_category(category, shop_id, buyer_uid):
+    """按事件类别直接安抚（带频控），供无文本关键词的卡片类事件使用。
+
+    售后咨询卡（apply_for_consultation_card_new）没有可匹配关键词的文本
+    诉求，dispatch 侧以 kind 标记传入；这里按类别发中性安抚，使会话在
+    平台侧转为「已回复」，同时仍保留人工复核（由 dispatch/义务账本负责）。
+    """
+    if category not in DEFAULT_COMFORT_TEXTS:
+        return None
+    if not _valid_buyer_uid(shop_id, buyer_uid):
+        return None
+    if already_comforted_today(shop_id, buyer_uid, category):
+        return None
+    record_event_observation(shop_id, buyer_uid, category, "sent")
+    record_comfort(shop_id, buyer_uid, category)
+    return comfort_text(category) or None

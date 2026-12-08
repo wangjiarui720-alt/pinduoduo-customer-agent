@@ -38,6 +38,32 @@
         for(let i=0;i<symbols.length;i++)if(/mobx/i.test(Symbol.prototype.toString.call(symbols[i]))){key=symbols[i];count++;}
         if(count!==1)return;const a=path(o,[key,"values_"]);try{has(a,null);return a;}catch(e){if(e===HALT)throw e;}};
     const mval=(o,k)=>{const a=admin(o);return a&&has(a,k)?unwrap(get(a,k)):undefined;};
+    // MobX-State-Tree keeps unopened messages as current child nodes until the
+    // UI materializes their model. Read the same fields from either representation.
+    // Initial snapshots and accessors are never a source of inbound identity.
+    const messageView=(entry,allowChildren)=>{
+        const node=val(entry,"value_"),stored=own(node,"storedValue");
+        if(stored.kind!=="data")return null;
+        if(object(stored.value))return {model:stored.value,children:null};
+        if(!allowChildren||stored.value!==undefined)return null;
+        const children=val(node,"_childNodes");
+        if(!children||typeof children!=="object")return null;
+        const proto=Object.getPrototypeOf(children);
+        return proto===null||proto===Object.prototype?{model:null,children}:null;
+    };
+    const messageField=(view,key)=>{
+        if(!view)return undefined;
+        if(view.model)return mval(view.model,key);
+        const child=own(view.children,key),value=child.kind==="data"?own(child.value,"storedValue"):null;
+        if(!value||value.kind!=="data")throw BAD;
+        return value.value;
+    };
+    // Poll scripts may be updated while the old subscription is still active.
+    // Only a listener that excluded preloaded child-node IDs may accept them.
+    const includedChildNodes=s=>{
+        const d=Object.getOwnPropertyDescriptor(s,"messageNodeBaseline");
+        return !!d&&d.value===true&&d.writable===false&&d.configurable===false;
+    };
     const nativeMap=o=>{try{has(o,null);return o;}catch(e){if(e===HALT)throw e;}
         const a=val(o,"data_");try{has(a,null);return a;}catch(e){if(e===HALT)throw e;}};
     const size=m=>{step();const n=SIZE.call(m);if(!Number.isSafeInteger(n)||n<0||n>1000000)throw BAD;return n;};
@@ -153,7 +179,7 @@
                 // The first loaded batch can contain history. Exclude those IDs
                 // before accepting SDK events; official pending scans can still
                 // act on independently verified outstanding conversations.
-                const loaded=baseline(current);
+                const loaded=baseline(current,includedChildNodes(s));
                 for(const mid of loaded){if(!s.known.has(mid)&&s.known.size>=L.known)throw HALT;s.known.add(mid);}
                 s.loaded_id_count=loaded.size;s.refs=current;s.hydratingGroups=null;s.cache_busy=false;
             }
@@ -166,13 +192,15 @@
     const renewLease=s=>{const at=clock();if(at===null||at>=s.expires_at){
         close(s,at===null?"ERROR":"EXPIRED",at===null?"invalid_state":"expired",at===null?"INGRESS_CLOCK_UNVERIFIED":null);return false;}
         s.expires_at=at+cfg.durationMs;armTimer(s);return true;};
-    const baseline=r=>{const ids=new Set();if(locallyEmpty(r))return ids;
+    const baseline=(r,allowChildren=true)=>{const ids=new Set();if(locallyEmpty(r))return ids;
         const gn=size(r.groups);if(gn>L.groups)throw HALT;const gi=ENTRIES.call(r.groups);let total=0;
         for(let g=0;g<gn;g++){const item=next(gi);if(item.done)throw BAD;const key=item.value[0],group=unwrap(item.value[1]);
             if(!id(key))throw BAD;const map=nativeMap(mval(group,"map"));if(!map)throw BAD;const count=size(map);
             if(total+count>L.messages)throw HALT;total+=count;const mi=ENTRIES.call(map);
-            for(let m=0;m<count;m++){const item=next(mi);if(item.done)throw BAD;const model=unwrap(item.value[1]);
-                const server=mval(model,"serverId"),conv=mval(model,"conversationId");
+            for(let m=0;m<count;m++){const item=next(mi);if(item.done)throw BAD;
+                const view=messageView(item.value[1],allowChildren);
+                if(allowChildren&&!view)throw BAD;
+                const server=messageField(view,"serverId"),conv=messageField(view,"conversationId");
                 if(id(server)){if(conv!==key)throw BAD;ids.add(server);}}
             if(size(map)!==count)throw BAD;}
         if(size(r.groups)!==gn)throw BAD;return ids;};
@@ -206,16 +234,25 @@
     const join=(s,p)=>{const r=s.refs,entry=get(r.conversations,p.conv),conversation=unwrap(entry),group=unwrap(get(r.groups,p.conv)),
         cv=mval(conversation,"id"),buyer=mval(conversation,"buyerId"),service=mval(conversation,"serviceEntityId"),map=nativeMap(mval(group,"map"));
         if(cv!==p.conv||!id(buyer)||service!==cfg.shopId||!map)return null;const count=size(map);if(count>L.groupMessages)throw HALT;
-        const iterator=ENTRIES.call(map);let matched=null,n=0;
-        for(let i=0;i<count;i++){const x=next(iterator);if(x.done)throw BAD;const model=unwrap(x.value[1]);if(mval(model,"serverId")!==p.id)continue;
-            n++;const ext=mval(model,"ext");if(mval(model,"conversationId")!==p.conv||mval(model,"content")!==p.text||
-                mval(model,"type")!==1000||mval(model,"isFakeMessage")!==false||val(ext,"shop_id")!==cfg.shopId||
-                val(ext,"sender_role")!=="1"||conversationOf(ext)!==p.conv)throw BAD;
-            matched=model;}
-        if(n>1)throw BAD;if(!matched)return null;
-        if(size(map)!==count||get(r.conversations,p.conv)!==entry||unwrap(get(r.groups,p.conv))!==group||
+        const allowChildren=includedChildNodes(s),iterator=ENTRIES.call(map);
+        let matched=null;
+        for(let i=0;i<count;i++){
+            const item=next(iterator);if(item.done)throw BAD;
+            const [key,row]=item.value,view=messageView(row,allowChildren);
+            if(allowChildren&&!view)throw BAD;
+            if(messageField(view,"serverId")!==p.id)continue;
+            if(matched)throw BAD;
+            matched={key,row,view};
+        }
+        if(!matched)return null;
+        const view=messageView(get(map,matched.key),allowChildren),ext=messageField(view,"ext");
+        if(!view||view.model!==matched.view.model||view.children!==matched.view.children||
+            get(map,matched.key)!==matched.row||nativeMap(mval(group,"map"))!==map||size(map)!==count||
+            get(r.conversations,p.conv)!==entry||unwrap(entry)!==conversation||unwrap(get(r.groups,p.conv))!==group||
             mval(conversation,"id")!==cv||mval(conversation,"buyerId")!==buyer||mval(conversation,"serviceEntityId")!==service||
-            mval(matched,"serverId")!==p.id||mval(matched,"conversationId")!==p.conv||mval(matched,"content")!==p.text)throw BAD;
+            messageField(view,"serverId")!==p.id||messageField(view,"conversationId")!==p.conv||
+            messageField(view,"content")!==p.text||messageField(view,"type")!==1000||messageField(view,"isFakeMessage")!==false||
+            val(ext,"shop_id")!==cfg.shopId||val(ext,"sender_role")!=="1"||conversationOf(ext)!==p.conv)throw BAD;
         return {shop_id:cfg.shopId,buyer_id:buyer,conversation_id:p.conv,message_id:p.id,seq:p.seq};};
     let state;
     try{
@@ -308,6 +345,7 @@
             pending:[],events:[],discarded:0,retiring:false,known:new Set(loaded),retiredTokens,diagnostics:[],startup_ambiguous:false,cleanup_reason:"none",timer:null,expires_at:at+cfg.durationMs,
             diagnostic_counters:{invalid_server:0,invalid_conversation:0,shop_mismatch:0,role_mismatch:0,type_mismatch:0,invalid_content:0,known:0,accepted:0},
             account_verified:true,source_verified:true,document_matches:true};
+        Object.defineProperty(state,"messageNodeBaseline",{value:true});
         Object.defineProperty(state,"start_inspection",{value:"owned-start-inspection-v2",writable:false,configurable:false,enumerable:false});
         Object.defineProperty(state,"stop_inspection",{value:"owned-stop-inspection-v2",writable:false,configurable:false,enumerable:false});
         Object.defineProperty(window,SLOT,{value:state,writable:false,enumerable:false,configurable:true});

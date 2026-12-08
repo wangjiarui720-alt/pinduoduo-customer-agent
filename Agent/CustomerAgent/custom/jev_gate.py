@@ -81,6 +81,8 @@ class JevGate:
     def __init__(self, client: Optional[JevClient] = None):
         self.client = client or JevClient()
         self.enabled = self.client.enabled and bool(self.client.api_key)
+        # 熔断：HTTP/网络错误后冷却期内直接降级，避免反复打失效 API（如 403）。
+        self._last_http_error_at = None
 
     @staticmethod
     def _questions() -> Dict[str, Dict[str, Any]]:
@@ -124,16 +126,16 @@ class JevGate:
     @staticmethod
     def _build_state(
         *, source_text: str, candidate_reply: str = "", policy: str = "", shop_name: str = ""
-    ) -> Dict[str, Any]:
-        state: Dict[str, Any] = {
-            "message": str(source_text or "")[:2000],
-            "candidate_reply": str(candidate_reply or "")[:2000],
-        }
-        if policy:
-            state["policy"] = policy
+    ) -> str:
+        # 自建 TypeSafe 的 state 是单个文本字段（原文），不是对象。
+        parts = [f"客户消息：{str(source_text or '')[:2000]}"]
+        if candidate_reply:
+            parts.append(f"候选回复：{str(candidate_reply)[:2000]}")
         if shop_name:
-            state["shop"] = shop_name
-        return state
+            parts.append(f"店铺：{shop_name}")
+        if policy:
+            parts.append(f"策略：{policy}")
+        return "\n".join(parts)
 
     async def evaluate(
         self,
@@ -150,6 +152,13 @@ class JevGate:
         if not self.enabled:
             return JevVerdict(available=False, error="disabled")
 
+        # 熔断：最近一次 HTTP/网络错误在冷却期内，直接降级为不可用，避免反复
+        # 打失效的 API（如 403 的 key 过期）。
+        import time as _time
+        last_error = self._last_http_error_at
+        if last_error is not None and _time.monotonic() - last_error < 300.0:
+            return JevVerdict(available=False, error="circuit_open")
+
         try:
             answers = await self.client.decide(
                 state=self._build_state(
@@ -163,6 +172,7 @@ class JevGate:
         except Exception as exc:
             logger.warning("JEV 评估失败({}), 保守降级为不可用: {}",
                            type(exc).__name__, exc)
+            self._last_http_error_at = _time.monotonic()  # 触发熔断冷却
             return JevVerdict(available=False, error=f"{type(exc).__name__}")
 
         intent = answers.get("intent")

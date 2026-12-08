@@ -205,16 +205,18 @@ if(p.last!==undefined&&p.last!==null)chatList[0].lastMessage=p.last;
 if(p.dropNativeTail)delete chatList[0].lastMessage;
 app.__vue__={$store:{state:{chatList}}};
 if(p.historyProof)window.__duoduo_pdd_native_ingress_v1__={epoch:'1234567',histories:new Map([['conv',p.historyProof]])};
+if(p.panel)window.__duoduo_pdd_native_ingress_v1__={...p.panel.state,
+  panelCandidates:new Map([['conv',p.panel.ref]]),panelHistories:new Map([['conv',p.panel.held]])};
 const result=eval(p.script);
 process.stdout.write(JSON.stringify({result, clicks:global.__clicks, composer:ta.value, historyReads}));
 """
 
     def run_harness(self, script, loaded=None, last=None, *, composer="", other_active=None, drop_native_tail=False,
-                    now_ms=None, countdown=None, history_proof=None):
+                    now_ms=None, countdown=None, history_proof=None, panel=None):
         proc = subprocess.run([shutil.which("node"), "-e", self.HARNESS],
             input=json.dumps({"script": script, "loaded": loaded, "last": last,
                               "composer": composer, "otherActive": other_active,
-                              "dropNativeTail": drop_native_tail, "nowMs": now_ms, "countdown": countdown, "historyProof": history_proof}), text=True, encoding="utf-8",
+                              "dropNativeTail": drop_native_tail, "nowMs": now_ms, "countdown": countdown, "historyProof": history_proof, "panel": panel}), text=True, encoding="utf-8",
             capture_output=True, timeout=10, check=True)
         return json.loads(proc.stdout)
 
@@ -490,6 +492,192 @@ process.stdout.write(JSON.stringify({result, clicks:global.__clicks, composer:ta
                 if not eligible:
                     self.assertEqual(got["composer"], draft)
 
+    def test_faq_guide_over_goods_entry_requires_matching_official_and_local_rows(self):
+        now = 1700000000000
+        customer, shop = {"role": "user", "uid": "conv"}, {"role": "mall_cs", "uid": "shop-actual-1"}
+        question = {"msg_id": "100", "type": 0, "from": customer, "to": shop, "content": "synthetic question"}
+        entry = dict(question, msg_id="101", pre_msg_id="100", type=41, no_unreply_hint=1,
+                     template_name="user_source", content="商品详情来源")
+        tip = dict(question, msg_id="103", pre_msg_id="101", type=31, no_unreply_hint=1,
+                   template_name="guide_merchant_tips", info={"version": 1, "mall_item_content": [
+                       {"type": "text"}, {"type": "menu_item"}]},
+                   content="您好像还没有配置消费者问到的常见问题回答，为了提升您的接待效率、减少顾客流失，建议您尽快完善此配置 立即配置")
+        ref = {"buyer": "conv", "mid": "103", "content": tip["content"], "noticeSource": "101"}
+        proof = {"shop": "shop-actual-1", "operator": "operator-actual-1", "question": dict(question, is_aut=0),
+                 "guideSourceId": "101"}
+        state = {"epoch": "1234567", "disconnected": False, "panelCheckedAt": now}
+        full = [question, entry, tip]
+        cases = [
+            ("full", full, proof, state, True), ("thin", [tip], proof, state, True),
+            ("entry only", [entry, tip], proof, state, True),
+            ("wrong card link", [question, dict(entry, pre_msg_id="99"), tip], proof, state, False),
+            ("wrong shop", [question, dict(entry, to={**shop, "uid": "other"}), tip], proof, state, False),
+            ("muted card", [question, dict(entry, conv_silent=True), tip], proof, state, False),
+            ("human", [question, dict(entry, manual_reply=1), tip], proof, state, False),
+            ("question changed", [dict(question, content="another question"), entry, tip], proof, state, False),
+            ("wrong proof", full, {**proof, "guideSourceId": "102"}, state, False),
+            ("stale panel", full, proof, {**state, "panelCheckedAt": now - 26001}, False),
+        ]
+        for name, rows, covered, panel_state, eligible in cases:
+            with self.subTest(name=name):
+                held = dict(ref, verified=True, checkedAt=now, anchor="100", coveredQuestion=covered)
+                panel = {"state": panel_state, "ref": ref, "held": held}
+                focus = self.run_harness(build_focus_snapshot_script("pinduoduo"), rows, tip, countdown="0",
+                                         panel=panel, now_ms=now)["result"]
+                self.assertEqual(focus["replyable"], eligible)
+                if eligible:
+                    self.assertEqual(focus["latest_inbound"]["message_id"], "100")
+                    with patch("core.reception_dom.time.time", return_value=now / 1000):
+                        send = build_send_script("pinduoduo", focus, "synthetic answer")
+                    self.assertEqual(self.run_harness(send, rows, tip, countdown="0", panel=panel,
+                                                      now_ms=now)["result"]["status"], "PREPARED_NATIVE_INPUT")
+
+    def test_shipping_ticket_handoff_requires_fresh_matching_history_up_to_send(self):
+        from tests.test_reception_pinduoduo_native_ingress import shipping_handoff_rows
+        now = 1700000000000
+        buyer, shop = {"role": "user", "uid": "conv"}, {"role": "mall_cs", "uid": "shop-actual-1"}
+        original = {"msg_id": "100", "type": 0, "is_aut": 0, "from": buyer, "to": shop, "content": "什么时候发货"}
+        ship, ticket, robot, _ = shipping_handoff_rows(original, "101", "102", "103")
+        ref = {"buyer": "conv", "mid": "103", "content": ship["content"], "noticeSource": "102"}
+        proof = {"shop": shop["uid"], "operator": "operator-actual-1", "question": original,
+                 "shippingMerchantText": ship["info"]["mall_content"], "noticeIds": ["103", "102", "101"]}
+        visible = [{k: v for k, v in row.items() if k != "is_aut"} for row in (original, robot, ticket)] + [ship]
+        for case in ("full", "tip_only", "partial", "wrong_link", "wrong_shop", "different_text",
+                     "wrong_order", "late_reply", "stale", "manual", "draft", "foreign_proof",
+                     "slow_full", "slow_missing_wait", "slow_partial", "slow_broken_link",
+                     "slow_duplicate", "slow_human", "history_expired", "panel_expired"):
+            with self.subTest(case=case):
+                rows = list(visible)
+                current, draft = ship, ""
+                checked, history_checked, wait, covered = now, now, "1000", dict(proof)
+                if case.startswith("slow_") or case in {"history_expired", "panel_expired"}:
+                    rows = [original, robot, ticket, ship]
+                    checked, history_checked = now - 33000, now - 77000
+                    if case == "slow_missing_wait": wait = "0"
+                    elif case == "slow_partial": rows = [ticket, ship]
+                    elif case == "slow_broken_link": rows[2] = dict(ticket, pre_msg_id="99")
+                    elif case == "slow_duplicate": rows.insert(1, robot)
+                    elif case == "slow_human": rows[1] = dict(robot, manual_reply=1)
+                    elif case == "history_expired": history_checked = now - 120001
+                    elif case == "panel_expired": checked = now - 120001
+                if case == "tip_only": rows = [ship]
+                elif case == "partial": rows = [visible[2], ship]
+                elif case == "wrong_link": rows[2] = dict(ticket, pre_msg_id="99")
+                elif case == "wrong_shop": rows[1] = dict(robot, to={**shop, "uid": "other"})
+                elif case == "different_text": rows[0] = dict(original, content="不同的问题")
+                elif case == "wrong_order": covered["noticeIds"] = ["103", "101", "102"]
+                elif case == "late_reply":
+                    current = dict(original, msg_id="104", **{"from": shop, "to": buyer})
+                    rows.append(current)
+                elif case == "stale": checked = now - 26001
+                elif case == "manual": rows[2] = dict(ticket, manual_reply=1)
+                elif case == "draft": draft = "客服正在输入"
+                elif case == "foreign_proof": covered["shop"] = "other"
+                panel = {"state": {"epoch": "1234567", "disconnected": False, "panelCheckedAt": checked},
+                         "ref": ref, "held": dict(ref, verified=True, checkedAt=history_checked, anchor="100", coveredQuestion=covered)}
+                focus = self.run_harness(build_focus_snapshot_script("pinduoduo"), rows, current,
+                                         countdown=wait, composer=draft, panel=panel, now_ms=now)["result"]
+                eligible = case in {"full", "tip_only", "partial", "slow_full"}
+                self.assertEqual(focus["replyable"], eligible, focus["diagnostics"])
+                if eligible:
+                    self.assertEqual(focus["latest_inbound"]["message_id"], "100")
+                    self.assertEqual(set(focus["baseline"]["model_message_ids"]), {"100", "101", "102", "103"})
+                    with patch("core.reception_dom.time.time", return_value=now / 1000):
+                        send = build_send_script("pinduoduo", focus, "我帮您查看物流进度")
+                    prepared = self.run_harness(send, rows, current, countdown=wait, panel=panel, now_ms=now)
+                    self.assertEqual(prepared["result"]["status"], "PREPARED_NATIVE_INPUT")
+                    self.assertEqual(prepared["clicks"], 0)
+
+    def test_pending_reminder_rechecks_both_the_thin_and_hydrated_buyer_list(self):
+        now = 100000000
+        question = {"msg_id": "100", "type": 0, "is_aut": 0, "content": "关于衣服的咨询",
+                    "from": {"role": "user", "uid": "conv"},
+                    "to": {"role": "mall_cs", "uid": "shop-actual-1"}}
+        tip = dict(question, msg_id="103", pre_msg_id="100", type=31, no_unreply_hint=1,
+                   template_name="remind_customer_service_mall", content="消费者催促您，请尽快回复！",
+                   info={"version": 1, "mall_item_content": [{"type": "text"}]})
+        ref = {"buyer": "conv", "mid": "100", "content": question["content"]}
+        proof = {"shop": "shop-actual-1", "operator": "operator-actual-1", "question": question,
+                 "reminderNoticeId": "103"}
+        state = {"epoch": "1234567", "disconnected": False, "panelCheckedAt": now}
+        seller = dict(question, msg_id="104", **{"from": question["to"], "to": question["from"]})
+        for name, rows, countdown, history, stamp, expected in (
+                ("thin", [question], "500", proof, now, True),
+                ("hydrated", [question, tip], "500", proof, now, True),
+                ("timer cleared", [question], "0", proof, now, False),
+                ("merchant after buyer", [question, seller], "500", proof, now, False),
+                ("tip changed", [question, dict(tip, pre_msg_id="99")], "500", proof, now, False),
+                ("foreign operator", [question], "500", {**proof, "operator": "other"}, now, False),
+                ("changed buyer text", [dict(question, content="其他问题")], "500", proof, now, False),
+                ("stale panel", [question], "500", proof, now - 26001, False)):
+            with self.subTest(name=name):
+                held = dict(ref, checkedAt=now, verified=True, anchor="100", coveredQuestion=history)
+                panel = {"state": {**state, "panelCheckedAt": stamp}, "ref": ref, "held": held}
+                focus = self.run_harness(build_focus_snapshot_script("pinduoduo"), rows, question,
+                                         now_ms=now, countdown=countdown, panel=panel)
+                data = normalize_snapshot(focus["result"], "pinduoduo")
+                self.assertEqual(data["replyable"], expected)
+                if expected:
+                    self.assertEqual(data["latest_inbound"]["message_id"], "100")
+                    with patch("core.reception_dom.time.time", return_value=100000.0):
+                        send = build_send_script("pinduoduo", data, "synthetic answer")
+                    got = self.run_harness(send, rows, question, now_ms=now, countdown=countdown, panel=panel)
+                    self.assertEqual(got["result"]["status"], "PREPARED_NATIVE_INPUT")
+                    self.assertEqual(got["clicks"], 0)
+
+    def test_reminder_goods_entry_is_scoped_during_focus_and_native_preparation(self):
+        now = 100000000
+        question = {"msg_id": "100", "type": 0, "is_aut": 0, "content": "商品问题",
+                    "from": {"role": "user", "uid": "conv"}, "to": {"role": "mall_cs", "uid": "shop-actual-1"}}
+        entry = dict(question, msg_id="101", type=41, pre_msg_id="100",
+                     template_name="user_source", no_unreply_hint=1, content="来自商品详情页")
+        tip = dict(question, msg_id="103", type=31, pre_msg_id="101", no_unreply_hint=1,
+                   template_name="remind_customer_service_mall", content="消费者催促您，请尽快回复！",
+                   info={"version": 1, "mall_item_content": [{"type": "text"}]})
+        proof = {"shop": "shop-actual-1", "operator": "operator-actual-1", "question": question,
+                 "reminderNoticeId": "103", "reminderSourceId": "101"}
+        ref = {"buyer": "conv", "mid": "100", "content": question["content"]}
+        def panel(history):
+            return {"state": {"epoch": "1234567", "disconnected": False, "panelCheckedAt": now},
+                    "ref": ref, "held": dict(ref, checkedAt=now, verified=True, anchor="100", coveredQuestion=history)}
+
+        complete = [question, entry, tip]
+        projected = [{key: value for key, value in row.items() if key != "is_aut"} for row in complete]
+        native = {"mid": "100", "noticeId": "103", "reminderSourceId": "101", "content": question["content"],
+                  "checkedAt": now, "verified": True, "goodsContext": {"shop": "shop-actual-1", "operator": "operator-actual-1", "gid": ""}}
+        seller = dict(question, msg_id="104", **{"from": question["to"], "to": question["from"]})
+        for name, rows, projection, history, wait, allowed in (
+                ("thin", [question], question, proof, "500", True),
+                ("missing local flags with official panel proof", projected, projected[-1], proof, "500", True),
+                ("partly loaded missing flags", projected[:2], projected[0], proof, "500", True),
+                ("missing local flags with official live history", projected, projected[-1], "native", "500", True),
+                ("missing local flags without official proof", projected, projected[-1], None, "500", False),
+                ("missing local flags with different notice", projected, projected[-1], {**proof, "reminderNoticeId": "104"}, "500", False),
+                ("missing local flags with stale history", projected, projected[-1], "stale", "500", False),
+                ("entry loaded", [question, entry], question, proof, "500", True),
+                ("full", complete, question, proof, "500", True),
+                ("projected notice", complete, tip, None, "500", True),
+                ("newer seller", complete + [seller], question, proof, "500", False),
+                ("changed entry", complete, question, {**proof, "reminderSourceId": "102"}, "500", False),
+                ("no pending timer", complete, tip, None, "0", False),
+                ("broken chain", [question, dict(entry, pre_msg_id="99"), tip], tip, None, "500", False),
+                ("other store", [question, dict(entry, to={**entry["to"], "uid": "other"}), tip], tip, None, "500", False),
+                ("silent", [question, dict(entry, conv_silent=True), tip], tip, None, "500", False)):
+            with self.subTest(name=name):
+                kwargs = {"countdown": wait, "now_ms": now, "panel": panel(history) if isinstance(history, dict) else None}
+                if history in ("native", "stale"):
+                    kwargs["history_proof"] = native if history == "native" else {**native, "checkedAt": now - 30001}
+                focus = normalize_snapshot(self.run_harness(build_focus_snapshot_script("pinduoduo"),
+                                                            rows, projection, **kwargs)["result"], "pinduoduo")
+                self.assertEqual(focus["replyable"], allowed)
+                if allowed:
+                    self.assertEqual(focus["latest_inbound"]["message_id"], question["msg_id"])
+                    with patch("core.reception_dom.time.time", return_value=now / 1000):
+                        send = build_send_script("pinduoduo", focus, "收到，我帮您查看")
+                    prepared = self.run_harness(send, rows, projection, **kwargs)
+                    self.assertEqual(prepared["result"]["status"], "PREPARED_NATIVE_INPUT")
+                    self.assertEqual(prepared["clicks"], 0)
+
     def test_customer_reminder_focus_and_send_use_buyer_text_until_the_wait_ends(self):
         question = {"msg_id": "100", "type": 0, "content": "synthetic consultation",
                     "from": {"role": "user", "uid": "conv"}, "to": {"role": "mall_cs", "uid": "shop-actual-1"}}
@@ -585,6 +773,95 @@ process.stdout.write(JSON.stringify({result, clicks:global.__clicks, composer:ta
             self.assertEqual(got["result"]["status"], "BLOCKED")
             self.assertEqual(got["composer"], "")
 
+    def test_robot_setup_notice_preserves_the_real_prior_reply_at_send_time(self):
+        buyer = {"role": "user", "uid": "conv"}
+        shop = {"role": "mall_cs", "uid": "shop-actual-1", "mall_id": "shop-actual-1"}
+        prior = {"msg_id": "97", "type": 0, "from": shop, "to": buyer, "content": "旧机器人答复",
+                 "template_name": "mall_robot_text_msg", "is_aut": 0, "manual_reply": 1}
+        guide = dict(prior, msg_id="98", pre_msg_id="97", type=74, template_name="merchant_robot_open_guide_hint",
+                     content="机器人接待设置", no_unreply_hint=1, info={"content": [{"type": "text"}]})
+        guide.pop("manual_reply")
+        question = {"msg_id": "100", "pre_msg_id": "98", "type": 0, "content": "尺码怎么选", "from": buyer, "to": shop, "is_aut": 0}
+        tip = dict(question, msg_id="103", pre_msg_id="100", type=31, template_name="mall_robot_same_answer",
+                   no_unreply_hint=1, content="机器人反复出现相同的答案内容，请人工检查并跟进")
+        rows = [prior, guide, question, tip]
+        focus = build_focus_snapshot_script("pinduoduo")
+        data = normalize_snapshot(self.run_harness(focus, rows, tip, countdown="1000")["result"], "pinduoduo")
+        self.assertTrue(data["replyable"])
+        self.assertEqual(data["baseline"]["repeat_answer_notice_id"], "103")
+        self.assertEqual([(v["message_id"], v["text"]) for v in data["history"]], [("97", prior["content"])])
+        panel = {
+            "state": {"epoch": "1234567", "disconnected": False, "panelCheckedAt": 100000000},
+            "ref": {"buyer": "conv", "mid": "100", "content": question["content"]},
+            "held": {"mid": "100", "verified": True, "checkedAt": 100000000, "anchor": "100",
+                     "coveredQuestion": {"shop": "shop-actual-1", "operator": "operator-actual-1",
+                                         "question": question, "repeatNoticeId": "103", "priorRobotId": "97",
+                                         "priorRobotText": prior["content"]}}}
+        for loaded, ready in (([question], False), (rows, True), ([dict(prior, content="different"), guide, question, tip], False)):
+            with self.subTest(loaded=len(loaded)):
+                out = self.run_harness(focus, loaded, question, countdown="1000", now_ms=100000000, panel=panel)
+                actual = normalize_snapshot(out["result"], "pinduoduo")
+                self.assertEqual(actual["replyable"], ready)
+                if ready:
+                    self.assertEqual(actual["baseline"]["repeat_answer_notice_id"], "103")
+                    self.assertEqual(actual["history"][-1]["text"], prior["content"])
+        with patch("core.reception_dom.time.time", return_value=100000):
+            send = build_send_script("pinduoduo", data, "新的尺码答复")
+        self.assertEqual(self.run_harness(send, rows, tip, countdown="1000", now_ms=100000000)["result"]["status"],
+                         "PREPARED_NATIVE_INPUT")
+        for edit in ({"pre_msg_id": "different"}, {"no_unreply_hint": 0}, {"conv_silent": True},
+                     {"from": {**shop, "uid": "other"}}, {"info": {}}, {"template_name": "other"}):
+            with self.subTest(edit=edit):
+                result = self.run_harness(send, [prior, {**guide, **edit}, question, tip], tip,
+                                          countdown="1000", now_ms=100000000)
+                self.assertEqual(result["result"]["status"], "BLOCKED")
+
+    def test_work_order_then_hosting_warning_stays_bound_to_the_pending_buyer_text(self):
+        buyer = {"role": "user", "uid": "conv"}
+        seller = {"role": "mall_cs", "uid": "shop-actual-1", "mall_id": "shop-actual-1"}
+        question = {"msg_id": "100", "type": 0, "is_aut": 0, "content": "包裹里的尺码和订单不同",
+                    "from": buyer, "to": seller}
+        notice_text = "消费者反馈的订单问题，已为您创建为工单，请您及时跟进处理"
+        todo = dict(question, msg_id="101", pre_msg_id="100", type=31, no_unreply_hint=1,
+                    template_name="service_todo_system_hint", content=notice_text,
+                    info={"version": 1, "mall_content": notice_text,
+                          "mall_item_content": [{"type": "text", "text": "消费者反馈的订单问题，"},
+                                                {"type": "menu_item"}]})
+        alert = dict(question, msg_id="102", pre_msg_id="101", type=8,
+                     template_name="aftersales_hosting_warning_card",
+                     content="请尽快解决售后问题，避免平台介入退款",
+                     info={"title": "售后提醒", "goods_info": {}, "text_list": [], "mbtn_list": []})
+        rows = [question, todo, alert]
+        focus = build_focus_snapshot_script("pinduoduo", pdd_panel_source="100")
+        observed = self.run_harness(focus, rows, alert, countdown="500")
+        snap = normalize_snapshot(observed["result"], "pinduoduo")
+        self.assertTrue(snap["replyable"], snap["diagnostics"])
+        self.assertEqual((snap["latest_inbound"]["message_id"], snap["latest_inbound"]["text"]),
+                         ("100", question["content"]))
+        self.assertEqual((observed["clicks"], observed["historyReads"]), (0, 0))
+        with patch("core.reception_dom.time.time", return_value=100000.0):
+            send = build_send_script("pinduoduo", snap, "我帮您核对尺码")
+        answered = dict(question, msg_id="103", pre_msg_id="102",
+                        content="已跟进", **{"from": seller, "to": buyer})
+        for label, messages, tail, timer, draft, allowed in (
+                ("exact", rows, alert, "500", "", True),
+                ("answered", [*rows, answered], answered, "0", "", False),
+                ("buyer-spoke-again", [*rows, dict(question, msg_id="103")], dict(question, msg_id="103"), "500", "", False),
+                ("stale-tail", rows, dict(alert, pre_msg_id="100"), "500", "", False),
+                ("wrong-shop", [question, dict(todo, to={**seller, "uid": "other"}), alert], alert, "500", "", False),
+                ("missing-link", [question, dict(todo, pre_msg_id="99"), alert], alert, "500", "", False),
+                ("duplicate-id", [question, question, todo, alert], alert, "500", "", False),
+                ("unknown-notice", [question, dict(todo, template_name="unknown_ticket"), alert], alert, "500", "", False),
+                ("manual-only", [question, dict(todo, manual_reply=1), alert], alert, "500", "", False),
+                ("silent", [dict(question, conv_silent=True), todo, alert], alert, "500", "", False),
+                ("no-timer", rows, alert, "0", "", False),
+                ("operator-typing", rows, alert, "500", "人工草稿", False)):
+            with self.subTest(case=label):
+                out = self.run_harness(send, messages, tail, countdown=timer, composer=draft, now_ms=100000000)
+                self.assertEqual(out["result"]["status"] == "PREPARED_NATIVE_INPUT", allowed)
+                self.assertEqual((out["clicks"], out["composer"], out["historyReads"]),
+                                 (0, "我帮您核对尺码" if allowed else draft, 0))
+
     def test_linked_mediation_notices_recover_only_the_original_buyer_question(self):
         def linked_rows():
             question = dict(msg_id="100", type=0, content="商品与描述不符怎么办",
@@ -632,14 +909,23 @@ process.stdout.write(JSON.stringify({result, clicks:global.__clicks, composer:ta
         question = {"msg_id": "100", "type": 0, "content": "synthetic question", "is_aut": 0,
                     "from": {"uid": "conv", "role": "user"},
                     "to": {"uid": "shop-actual-1", "role": "mall_cs"}}
-        for variant in ("valid", "older_silent", "unlinked", "unseen_tip", "new_answer", "silent", "wrong_account"):
+        for variant in ("valid", "single_notice", "single_form", "single_answered", "older_silent", "unlinked", "unseen_tip", "new_answer", "silent", "wrong_account"):
             with self.subTest(variant=variant):
                 robot = dict(question, msg_id="101", type=31, no_unreply_hint=1, pre_msg_id="100",
                              template_name="merchant_robot_system_hint_to_merchant_alone_text")
                 second = dict(robot, msg_id="102", pre_msg_id="101", template_name="service_todo_system_hint")
                 tip = dict(second, msg_id="105", pre_msg_id="102")
                 rows = [question, robot, second, tip]
-                if variant == "older_silent":
+                if variant.startswith("single_"):
+                    tip = second
+                    rows = [question, robot, tip]
+                    if variant == "single_form":
+                        rows[0] = dict(question, type=64, template_name="apply_for_consultation_card_new")
+                    elif variant == "single_answered":
+                        tip = dict(question, msg_id="106", pre_msg_id=second["msg_id"],
+                                   **{"from": second["to"], "to": second["from"]})
+                        rows.append(tip)
+                elif variant == "older_silent":
                     rows.insert(0, dict(robot, msg_id="99", conv_silent=True,
                                         template_name="mall_robot_man_intervention_and_restart"))
                 elif variant == "unlinked":
@@ -656,11 +942,64 @@ process.stdout.write(JSON.stringify({result, clicks:global.__clicks, composer:ta
                     second["to"] = {"uid": "another-shop", "role": "mall_cs"}
                 result = self.run_harness(build_focus_snapshot_script("pinduoduo"), rows, tip)
                 data = normalize_snapshot(result["result"], "pinduoduo")
-                self.assertEqual(data["replyable"], variant in ("valid", "older_silent"))
+                self.assertEqual(data["replyable"], variant in ("valid", "single_notice", "older_silent"))
                 self.assertEqual(result["clicks"], 0)
                 if data["replyable"]:
                     self.assertEqual(data["latest_inbound"]["message_id"], "100")
-                    self.assertIn("105", data["baseline"]["model_message_ids"])
+                    self.assertIn(tip["msg_id"], data["baseline"]["model_message_ids"])
+
+    def test_service_todo_projection_requires_fresh_official_proof_for_missing_flags(self):
+        customer, shop = {"role": "user", "uid": "conv"}, {"role": "mall_cs", "uid": "shop-actual-1"}
+        question = {"msg_id": "100", "type": 0, "content": "synthetic follow-up", "from": customer, "to": shop}
+        robot = dict(question, msg_id="101", pre_msg_id="100", type=31, content="transfer", no_unreply_hint=1,
+                     template_name="merchant_robot_system_hint_to_merchant_alone_text")
+        tip = dict(robot, msg_id="102", pre_msg_id="101", content="service ticket", template_name="service_todo_system_hint")
+        now = 1700000000000
+        ref = {"buyer": "conv", "mid": "102", "content": tip["content"], "serviceTodo": True}
+        proof = {"shop": "shop-actual-1", "operator": "operator-actual-1", "question": dict(question, is_aut=0),
+                 "noticeIds": ["102", "101"]}
+        held = dict(ref, verified=True, checkedAt=now, anchor="100", coveredQuestion=proof)
+        script = build_focus_snapshot_script("pinduoduo")
+        cases = [
+            ("exact", {}, {}, {}, {}, {}),
+            ("stale panel", {"panelCheckedAt": now - 26001}, {}, {}, {}, {}),
+            ("stale history", {}, {}, {"checkedAt": now - 120001}, {}, {}),
+            ("unverified", {}, {}, {"verified": False}, {}, {}),
+            ("another page", {"epoch": "different"}, {}, {}, {}, {}),
+            ("another buyer", {}, {"buyer": "other"}, {}, {}, {}),
+            ("another agent", {}, {}, {}, {"operator": "different"}, {}),
+            ("another shop", {}, {}, {}, {"shop": "different"}, {}),
+            ("replaced handoff", {}, {}, {}, {"noticeIds": ["102", "99"]}, {}),
+            ("different question", {}, {}, {}, {"question": dict(question, is_aut=0, content="new question")}, {}),
+            ("positive automation", {}, {}, {}, {}, {"is_aut": 1}),
+            ("null automation", {}, {}, {}, {}, {"is_aut": None}),
+            ("actionable card", {}, {}, {}, {}, {"template_name": "user_goods_card"}),
+        ]
+        for name, state_edits, ref_edits, held_edits, proof_edits, local_edits in cases:
+            with self.subTest(name=name):
+                snapshot = {"epoch": "1234567", "disconnected": False, "panelCheckedAt": now, **state_edits}
+                local_held = {**held, "coveredQuestion": {**proof, **proof_edits}, **held_edits}
+                panel = {"state": snapshot, "ref": {**ref, **ref_edits}, "held": local_held}
+                rows = [{**question, **local_edits}, robot, tip]
+                out = self.run_harness(script, rows, tip, now_ms=now, countdown=now - 2000, panel=panel)
+                actual = normalize_snapshot(out["result"], "pinduoduo")
+                self.assertEqual(actual["replyable"], name == "exact")
+                self.assertEqual(out["clicks"], 0)
+                if actual["replyable"]:
+                    self.assertEqual(actual["latest_inbound"]["message_id"], "100")
+                    self.assertEqual(set(actual["baseline"]["model_message_ids"]), {"100", "101", "102"})
+                    with patch("core.reception_dom.time.time", return_value=now / 1000):
+                        send = build_send_script("pinduoduo", actual, "synthetic draft")
+                    ready = self.run_harness(send, rows, tip, now_ms=now, countdown=now - 2000, panel=panel)
+                    self.assertEqual(ready["result"]["status"], "PREPARED_NATIVE_INPUT")
+                    merchant = dict(question, msg_id="103", pre_msg_id="102", content="already answered",
+                                    **{"from": shop, "to": customer})
+                    newer_buyer = dict(question, msg_id="104", pre_msg_id="102", content="new question")
+                    for latest in (merchant, newer_buyer):
+                        stale = self.run_harness(send, rows + [latest], latest, now_ms=now,
+                                                 countdown=now - 2000, panel=panel)
+                        self.assertEqual(stale["result"]["status"], "BLOCKED")
+                        self.assertEqual((stale["clicks"], stale["composer"]), (0, ""))
 
     def test_loaded_native_ids_are_scoped_and_trigger_remains_last(self):
         history=[{"msg_id":"old", "from":{"uid":"conv"}}, {"msg_id":"m1", "from":{"uid":"conv"}}]

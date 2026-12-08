@@ -206,6 +206,7 @@
         return typeof text==="string"&&/^[1-9][0-9]{0,255}$/.test(text)?text:null;
     };
     const newerId=(a,b)=>a.length>b.length||a.length===b.length&&a>b;
+    const pddBuyerVideo=/*pdd_buyer_video*/(()=>false);
     const pddRoute=()=>route()&&location.hostname==="mms.pinduoduo.com";
     const pddAccountOk=s=>object(s)&&s.schema_version===1&&s.platform==="pinduoduo"&&
         s.adapter_verified===true&&s.account_identity_verified===true&&
@@ -234,6 +235,34 @@
         decimalId(row.pre_msg_id)===anchor&&row.no_unreply_hint===1&&replyChannelOpen(row)&&
         (row.is_aut===undefined||row.is_aut===0)&&(row.manual_reply===undefined||row.manual_reply===0)&&
         pddBuyerEndpoint(row.from)&&pddShopEndpoint(row.to);
+    const linkedFaqGuide=(row,anchor)=>{
+        const parts=row.info?.mall_item_content;
+        return row.type===31&&row.template_name==="guide_merchant_tips"&&decimalId(row.pre_msg_id)===anchor&&
+            row.no_unreply_hint===1&&row.is_aut===0&&(row.manual_reply===undefined||row.manual_reply===0)&&
+            replyChannelOpen(row)&&pddBuyerEndpoint(row.from)&&pddShopEndpoint(row.to)&&
+            row.content==="您好像还没有配置消费者问到的常见问题回答，为了提升您的接待效率、减少顾客流失，建议您尽快完善此配置 立即配置"&&row.info?.version===1&&
+            Array.isArray(parts)&&parts.length===2&&parts[0]?.type==="text"&&parts[1]?.type==="menu_item";
+    };
+    const shippingDelayNotice=row=>{
+        const info=row?.info, buyerText="已催促商家尽快发货，请您耐心等待";
+        const merchantText="订单已发货延误，消费者催促尽快发货，请您尽快发出，若库存不足，建议您申请缺货。";
+        const oneText=(items,text)=>Array.isArray(items)&&items.length===1&&items[0]?.type==="text"&&items[0].text===text;
+        return row?.type===31&&row.template_name==="delay_ship_3_d_urge_mall_b_c"&&row.from?.role==="mall_cs"&&row.to?.role==="user"&&
+            row.no_unreply_hint===1&&row.is_aut===0&&(row.manual_reply===undefined||row.manual_reply===0)&&
+            (row.conv_silent===undefined||row.conv_silent===false)&&row.content===buyerText&&info?.version===0&&
+            info.mall_content===merchantText&&oneText(info.item_content,buyerText)&&oneText(info.mall_item_content,merchantText)&&
+            ["is_system_hint","is_system_hint_mall","is_system_hint_user","system_hint","no_reply_hint","is_system_message","is_system"]
+                .every(key=>!(key in row)||row[key]===0);
+    };
+    const linkedProductRecommendation=(head,entry,anchor)=>{
+        const info=head?.info;
+        return !!((!entry||linkedPddSourceCard(entry,anchor))&&head.type===51&&head.template_name==="mall_goods_recommend"&&
+            head.no_unreply_hint===1&&head.is_aut===0&&(head.manual_reply===undefined||head.manual_reply===0)&&
+            replyChannelOpen(head)&&pddBuyerEndpoint(head.from)&&pddShopEndpoint(head.to)&&
+            decimalId(head.pre_msg_id)===(entry?decimalId(entry.msg_id):anchor)&&typeof info?.title==="string"&&
+            Number.isFinite(info.valid_time)&&info.params!==null&&typeof info.params==="object"&&
+            !Array.isArray(info.params)&&Array.isArray(info.goods_list));
+    };
     const openConversation=(before, anchor)=> {
         try {
             if(!pddRoute()||!lease()||!id(cfg.buyer_id)||!id(cfg.conversation_id))return false;
@@ -289,8 +318,31 @@
                 const data=own(raw,"result");
                 if(!object(data)||data.response!=="list"||data.result!=="ok"||
                     String(data.request_id)!==String(requestId))return;
-                const rows=data.messages;
-                if(!Array.isArray(rows)||rows.length<1||rows.length>OPEN_HISTORY_LIMIT)return;
+                let rows=data.messages;
+                // 方案1：HTTP 返回空时，用 ingress 缓存的原始历史（面板行新鲜时
+                // 拉到），避免面板行消失后 fetch 空导致聚焦超时。
+                if(!Array.isArray(rows)||rows.length<1){
+                    try{
+                        const cache=window.__duoduo_panel_cache__;
+                        const cached=cache&&cache[buyer];
+                        if(cached&&Array.isArray(cached.messages)&&cached.messages.length>=1&&
+                            Date.now()-cached.at<300000)rows=cached.messages;
+                    }catch(_){}
+                }
+                if(!Array.isArray(rows)||rows.length<1||rows.length>OPEN_HISTORY_LIMIT){
+                    // 方案2：WS 兜底（best-effort）：官方 latest_user_conversation
+                    // 触发 consumerOnMessage 写 chatList，读循环再验证。IMSDK 挂在
+                    // Vuex state（#app.__vue__.$store.state.IMSDK），不在 window。
+                    try{
+                        const root=document.querySelector("#app");
+                        const store=root&&root.__vue__&&root.__vue__.$store;
+                        const imsdk=store&&store.state&&store.state.IMSDK;
+                        if(imsdk&&typeof imsdk.sendCmdMsg==="function"){
+                            imsdk.sendCmdMsg({cmd:"latest_user_conversation",request_id:requestId,uid:buyer});
+                        }
+                    }catch(_){}
+                    return;
+                }
                 for(const row of rows)if(!decimalId(row&&row.msg_id))return;
                 let tail=null,tailId=null,anchorRow=null;
                 const historyIds=new Set();
@@ -307,10 +359,21 @@
                 }
                 if(anchor!==undefined) {
                     if(!anchorRow||!pddBuyerEndpoint(anchorRow.from)||!pddShopEndpoint(anchorRow.to)||
-                        anchorRow.type!==0||typeof anchorRow.content!=="string"||!anchorRow.content.trim()||
+                        (anchorRow.type!==0 && !(tailId===anchor && pddBuyerVideo(anchorRow)))||
+                        typeof anchorRow.content!=="string"||!anchorRow.content.trim()||
                         !replyChannelOpen(anchorRow))return;
-                    if(tailId!==anchor&&(!linkedPddSourceCard(tail,anchor)||
-                        rows.some(row=>row!==tail&&newerId(decimalId(row.msg_id),anchor))))return;
+                    if(tailId!==anchor){
+                        const newer=rows.filter(row=>newerId(decimalId(row.msg_id),anchor));
+                        const entry=newer.find(row=>row!==tail);
+                        if(!(newer.length===1&&linkedPddSourceCard(tail,anchor))&&
+                            !(((newer.length===1&&(linkedFaqGuide(tail,anchor)||(shippingDelayNotice(tail)&&
+                                pddShopEndpoint(tail.from)&&pddBuyerEndpoint(tail.to)&&decimalId(tail.pre_msg_id)===anchor)))||
+                                ((newer.length===1||newer.length===2)&&linkedProductRecommendation(tail,entry,anchor)))&&anchorRow.template_name==null&&
+                              anchorRow.is_aut===0&&(anchorRow.manual_reply===undefined||anchorRow.manual_reply===0)&&
+                              !("context" in anchorRow)&&!("mall_context" in anchorRow)&&
+                              ["is_system_hint","is_system_hint_mall","is_system_hint_user","system_hint","no_unreply_hint",
+                               "no_reply_hint","is_system_message","is_system"].every(k=>!(k in anchorRow)||anchorRow[k]===0)))return;
+                    }
                 }
                 const root=typeof document!=="undefined"&&document&&typeof document.querySelector==="function"?
                     document.querySelector("#app"):null;

@@ -30,8 +30,8 @@ from PyQt6.QtCore import QObject, QThread, QTimer
 
 from core.reception_dom import build_focus_snapshot_script, validate_profile, sdk_target_profile
 from core.reception_ingress import _identifier, _scope_reason
-from core.reception_store_dispatch import (PDD_NATIVE_DELIVERY_CONTRACT, StoreFocusAnswer, StoreFocusProof,
-    StoreFocusRequest, StoreFocusFailure, StoreInboundEvent, StoreMessageRef, event_delivery_contract)
+from core.reception_store_dispatch import (PDD_NATIVE_DELIVERY_CONTRACT, PENDING_REPLY_CONTRACT, StoreFocusAnswer, StoreFocusProof,
+    StoreDispatchScheduler, StoreFocusRequest, StoreFocusFailure, StoreInboundEvent, StoreMessageRef, event_delivery_contract)
 from ui.reception_auto_reply import NativeAutoReplyController, effective_session
 from ui.reception_native_input import hold_owned_page_active
 from ui.reception_store_production import StoreProductionNativeAutoReplyController
@@ -147,9 +147,31 @@ def build_focus_script(request, profile, controller_epoch, *, enabled=False, now
             if request.event.kind != "official_unreply_panel":
                 raise ValueError("pdd_reopen_anchor_unverified")
             config["pdd_reopen_anchor"] = message.message_id
-    reader = build_focus_snapshot_script(platform, verified)
-    return "(" + _SOURCE.read_text(encoding="utf-8") + ")(" + json.dumps(config,
+    return _selection_script(config, verified)
+
+
+def _selection_script(config, profile):
+    reader = build_focus_snapshot_script(config["platform"], profile)
+    from core.reception_media import bind_pdd_video_reader
+    selector = _SOURCE.read_text(encoding="utf-8")
+    if config["platform"] == "pinduoduo":
+        selector = bind_pdd_video_reader(selector)
+    return "(" + selector + ")(" + json.dumps(config,
         ensure_ascii=True, allow_nan=False) + ",function(){return " + reader + ";})"
+
+
+def build_review_selection(target, profile, document_epoch):
+    """Navigate an operator to an identified conversation without creating a dispatch ticket."""
+    verified, _ = validate_profile(profile)
+    platform = target.get("platform")
+    reader = {"douyin": "douyin_native_mst_v1", "pinduoduo": "pdd_native_delivery"}.get(platform)
+    ids = {name: target.get(name) for name in ("shop_id", "operator_id", "buyer_id", "conversation_id")}
+    if (not reader or not verified or verified.get("reader") != reader or not _identifier(document_epoch)
+            or not all(_identifier(value) for value in ids.values())):
+        raise ValueError("manual_navigation_scope_invalid")
+    now = int(time.time() * 1000)
+    return _selection_script(dict(ids, schema_version=1, platform=platform, enabled=True,
+        document_epoch=document_epoch, nonce=uuid.uuid4().hex, issued_ms=now, expires_ms=now + 5000), verified)
 
 
 @dataclass(repr=False)
@@ -203,11 +225,18 @@ class OwnedStoreFocusAdapter(QObject):
         self._enabled, self._pending, self._attempted = {}, {}, {}
         self._diagnostics = {}
         self._disposed = False
+        if isinstance(controller.scheduler, StoreDispatchScheduler):
+            controller.scheduler.douyin_pending_reader_enabled = self._native_reader_enabled
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self.tick)
         if autostart:
             self.timer.start()
+
+    def _native_reader_enabled(self, scope, generation):
+        stamp = self._enabled.get(scope.session_id)
+        return (not self._disposed and self.controller._store_sdk_target_mode is True
+                and stamp is not None and stamp[:2] == (scope, generation))
 
     def _assert_ui(self):
         if QThread.currentThread() != self.thread():
@@ -469,16 +498,13 @@ class OwnedStoreFocusAdapter(QObject):
             if (sid in self._pending or request.token in self._attempted
                     or len(self._attempted) >= _MAX_FOCUS_ATTEMPTS):
                 return False
-            # Both platforms need the full window: pinduoduo loads messages
-            # asynchronously after a row click, and douyin's SDK target read
-            # surfaces SDK_TARGET_MODEL_PENDING while the conversation list and
-            # history are still being pulled (isPullingConversations /
-            # isPullingHistoryMessage). A 5s window exhausts the retry loop
-            # before the pull settles. The scheduler's focus_timeout caps the
-            # effective deadline, so a 10s window never collides with the lease.
-            focus_window = 10.0
+            native_target = profile.get("store_sdk_target_mode") is True and request.event.scope.platform == "douyin"
+            deadline = min(request.expires_at, self.clock() + 10.0)
+            if native_target and event_delivery_contract(request.event) == PENDING_REPLY_CONTRACT:
+                # No row click or input lease is involved in this owned, read-only SDK lookup.
+                deadline = request.expires_at
             pending = _Pending(request, callback, held, copy.deepcopy(profile),
-                min(request.expires_at, self.clock() + focus_window), diagnostics=self._diagnostics.get(sid))
+                deadline, diagnostics=self._diagnostics.get(sid))
             lease_ms = min(5000, int((pending.deadline - self.clock()) * 1000))
             if lease_ms < 1:
                 # 2026-11-19 微信店 FOCUS_START_REJECTED 根因观测。
@@ -491,7 +517,6 @@ class OwnedStoreFocusAdapter(QObject):
                 except Exception:
                     pass
                 return False
-            native_target = profile.get("store_sdk_target_mode") is True and request.event.scope.platform == "douyin"
             pdd_page = request.event.scope.platform == "pinduoduo"
             script = None
             if not native_target and not pdd_page:
@@ -725,7 +750,9 @@ class OwnedStoreFocusAdapter(QObject):
                 # 会话选择脚本把会话点开，SDK 读随后指向已加载模型。一次性
                 # 降级（sdk_select_dispatched 防重复选择）；选择走既有
                 # _selected 校验链，成功后回到 _read。
-                if (pending.sdk_pending_reads >= 25 and not pending.sdk_select_dispatched
+                # 软件渲染下每次读常 >100ms，25 次会拖到 deadline 才降级、来不及
+                # 点开会话，故阈值降到 12（约 1.2~2.4s），在 deadline 前留出选择窗口。
+                if (pending.sdk_pending_reads >= 12 and not pending.sdk_select_dispatched
                         and self.clock() < pending.deadline):
                     pending.sdk_select_dispatched = True
                     try:
@@ -812,7 +839,7 @@ class OwnedStoreFocusAdapter(QObject):
                 return
             complete = (snapshot.identity_verified is True and snapshot.page_ready is True
                 and snapshot.observation_complete is True and snapshot.baseline_complete is True
-                and (not pending.request.event.verified_buyer_image_tail or snapshot.source_kind == "image"))
+                and (not pending.request.event.verified_media_kind or snapshot.source_kind == pending.request.event.verified_media_kind))
             # Rendering the action is asynchronous. Wait for a new read before
             # issuing proof. An unsettled target tail never triggers reopening.
             # The target and model tail can commit before the native scroll
@@ -945,6 +972,9 @@ class OwnedStoreFocusAdapter(QObject):
     def dispose(self):
         self._assert_ui()
         self._disposed = True
+        scheduler = self.controller.scheduler
+        if getattr(scheduler, "douyin_pending_reader_enabled", None) == self._native_reader_enabled:
+            scheduler.douyin_pending_reader_enabled = None
         self.timer.stop()
         pending, self._pending = self._pending, {}
         self._enabled.clear()

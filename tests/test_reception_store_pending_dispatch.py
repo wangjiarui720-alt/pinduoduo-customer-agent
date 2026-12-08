@@ -41,6 +41,31 @@ class PendingDispatchTests(unittest.TestCase):
         self.flow.handoff(ticket, self.fx.adapter)
         self.assertTrue(self.flow.owns_ticket(ticket))
 
+    def test_native_pending_read_uses_the_remaining_age_of_the_original_signal(self):
+        self.flow = self.fx.make_flow(max_event_age=24.0)
+        self.flow.douyin_pending_reader_enabled = lambda scope, generation: (scope, generation) == (self.fx.scope, 1)
+        self.ready()
+        candidate = self.candidate()
+        self.assertEqual(self.flow.observe_pending(candidate).status, "QUEUED")
+        self.fx.now += 3.0
+        request = self.flow.next_target(self.fx.scope, 1)
+        self.assertEqual(request.expires_at, candidate.observed_at + 24.0)
+        self.fx.now += 16.047
+        ticket = self.flow.focus_complete(request, self.proof(request))
+        self.assertIsNotNone(ticket)
+        self.assertEqual(self.flow.handoff(ticket, self.fx.adapter).status, "DELEGATED")
+
+    def test_slow_pending_read_still_requires_a_fresh_focus_proof(self):
+        self.flow = self.fx.make_flow(max_event_age=120.0)
+        self.flow.douyin_pending_reader_enabled = lambda scope, generation: (scope, generation) == (self.fx.scope, 1)
+        self.ready()
+        self.flow.observe_pending(self.candidate())
+        request = self.flow.next_target(self.fx.scope, 1)
+        proof = self.proof(request)
+        self.fx.now += 16.047
+        self.assertIsNone(self.flow.focus_complete(request, proof))
+        self.assertFalse(self.flow.owns_focus_request(request))
+
     def test_all_candidate_proofs_require_exact_true(self):
         for field in ("account_verified", "message_identity_verified", "association_verified", "direction_verified",
                       "generation_verified", "latest_incoming_verified", "pending_reply_verified", "observation_complete"):
@@ -76,6 +101,48 @@ class PendingDispatchTests(unittest.TestCase):
         self.assertEqual(self.flow.observe_pending(self.candidate()).reason, "PENDING_TARGET_BUSY")
         request = self.flow.next_target(self.fx.scope, 1)
         self.assertEqual(request.event.message.message_id, "live-new")
+
+    def test_new_official_scan_can_reclaim_realtime_source_after_same_anchor_focus_rejection(self):
+        from core.reception_store_dispatch import SDK_DELIVERY_CONTRACT
+
+        self.flow.arm(self.fx.scope, 1)
+        self.flow.install_baseline(self.fx.cut(delivery_contract=SDK_DELIVERY_CONTRACT))
+        event = self.fx.sdk_event("follow-up")
+        self.assertEqual(self.flow.observe(event).status, "QUEUED")
+        stale_scan = self.candidate("follow-up")
+        request = self.flow.next_target(self.fx.scope, 1)
+        self.fx.now += 1
+        self.assertIsNone(self.flow.focus_complete(request, self.proof(request, is_unreplied=False)))
+        self.assertEqual(self.fx.adapter.received, [])
+
+        for scan in (stale_scan, self.candidate("follow-up")):
+            self.assertNotEqual(self.flow.observe_pending(scan).status, "QUEUED")
+        self.fx.now += 1
+        self.assertEqual(self.flow.observe(replace(event, observed_at=self.fx.now,
+            registration_sequence=12)).status, "DUPLICATE")
+        current_scan = self.candidate("follow-up")
+        self.assertEqual(self.flow.observe_pending(current_scan).status, "QUEUED")
+        self.assertEqual(self.flow.observe_pending(current_scan).status, "DUPLICATE")
+
+        request = self.flow.next_target(self.fx.scope, 1)
+        ticket = self.flow.focus_complete(request, self.proof(request))
+        self.assertEqual(ticket.anchor_message, current_scan.message)
+        self.assertEqual(self.flow.handoff(ticket, self.fx.adapter).status, "DELEGATED")
+        self.flow.complete(ticket, "COMPLETED")
+        self.fx.now += 1
+        self.assertEqual(self.flow.observe_pending(self.candidate("follow-up")).status, "DUPLICATE")
+        self.assertEqual(len(self.fx.adapter.received), 1)
+
+    def test_realtime_focus_drift_does_not_revive_displaced_source(self):
+        self.fx.ready()
+        self.assertEqual(self.flow.observe(self.fx.event("earlier")).status, "QUEUED")
+        request = self.flow.next_target(self.fx.scope, 1)
+        self.assertIsNone(self.flow.focus_complete(request,
+            self.proof(request, message=self.fx.message("newer"), is_unreplied=False)))
+        self.fx.now += 1
+        self.assertEqual(self.flow.observe_pending(self.candidate("earlier")).status, "DUPLICATE")
+        self.assertEqual(self.flow.observe_pending(self.candidate("newer")).status, "QUEUED")
+        self.assertEqual(self.fx.adapter.received, [])
 
     def test_same_message_live_and_pending_are_deduplicated(self):
         self.fx.ready()

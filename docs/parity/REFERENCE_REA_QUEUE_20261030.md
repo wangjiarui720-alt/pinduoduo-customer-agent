@@ -1320,3 +1320,12 @@ vutide-lite 的桌面拼多多待回复来源原来固定查询第一页。现�
 - 四页均为 `document.visibilityState=visible`、`hidden=false`、1280×700；已检查的页面同时显示“在线”，没有匹配到固定的重新登录或网络异常提示。REA 假设 `hyp_47` 已标为 refuted：隐藏页面不足以解释本次等待。没有添加页面可见性补丁，没有调用平台初始化方法或虚构连接状态。
 - 四页的只读字段包含 `pigeonIM.initResult=5`，`_initOrFallbackLock` 有 true/false，枚举含义及锁的真实等待原因仍为 UNKNOWN。需要继续追踪平台初始化调用、底层 Promise 和当前页面实际使用的服务实例，不能仅凭数字或方法名称猜测失败原因。
 - 待办原始键和发送保护继续保存。先前的“开放任务为空”只是当时快照，不能套用于现在。JEV 服务仍有 403，沿用建议模式，DeepSeek/JEV 接口及凭据没有改动。安装验证包仍是先前版本，本轮三个修复仅在新源码客户端正式加载。
+
+
+## 2026-12-03 复核 2.5.7 拼多多消息入口与批内去重
+
+当前样本为 OneDesk AI.dll 2.5.7，SHA-256 为 `63379de996406b12e2ec920e380aa2cc6e5a75fd55ac01e9ff76f5fd86654864`。WebViewModel.Initialize（0x06001811）在 IL106 绑定消息处理委托，IL117 订阅 WebViewPool.ChatMessageReceived。回调 0x06001823 读取事件字段并调用委托。证据 `ev_cdab176c45d468c826114c57a8bf6c54a093071a4abb4d66128babf89505acbc`。
+
+PinduoduoHandler 的文本入口 0x06005b7f 和二进制入口 0x06005b80 均调用 0x06005b8e。后者给聊天消息写入 ShopAccountId、Platform、MessageId、ConversationId、PlatformMessageId 与 SenderType。二进制入口的 GroupBy 在收到这一批消息后才执行。键选择器 0x06005bbe 对非空 MessageId 直接返回该值；空值分支组合会话编号、消息类型和正文，0x06005bbf 对每组取第一项。证据 `ev_3cfde1998ef2ab518a1bcd1ce783edaf5caff37318ffb17230da2caaab4d9240`、`ev_777507a8ccb732cbaccd97d219f3e200666c717bbc9adc9c2075c2ca8f8a7239`。
+
+这次方法追踪只能确定同一批次内的选择行为。缺少平台原编号的消息是否最终可以发送、上游消息覆盖、跨批持久去重、等候平台历史的时限依然为 UNKNOWN。Vutide 已验证的正式发送继续关联原平台编号，完整链路的验证记录见 [拼多多实单核验](PDD_SERVICE_WARNING_BUYER_REPLY_20261203.md)。

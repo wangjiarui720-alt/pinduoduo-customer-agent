@@ -96,6 +96,8 @@ class DouyinAttemptStoreTests(unittest.TestCase):
             self.store.mark_not_sent(self.reservation)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE reception_messages SET status='CANCELLED'")
+            db.execute("INSERT INTO reception_unsent_origin_v1 VALUES (?, 'CANCELLED', 'OWNED_NOT_SENT')",
+                       (self.reservation.job.message_key,))
         self.store.mark_not_sent(self.reservation)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE reception_messages SET status='SENT_UNVERIFIED'")
@@ -116,6 +118,72 @@ class DouyinAttemptStoreTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE reception_messages SET status='SENT'")
         self.assertEqual(reopened.list_unresolved(), ())
+
+    def test_owned_cancellation_keeps_receipt_and_no_send_proof_in_one_transaction(self):
+        reservation = self.reservation
+        key, owner = reservation.job.message_key, reservation.job.job_id
+        shop = self.snapshot.shop_id
+        self.store.capture(reservation, self.raw)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('UPDATE reception_messages SET updated_at=? WHERE message_key=?', (time.time(), key))
+            db.execute('INSERT INTO reception_message_owners_v1 VALUES (?,?)', (key, owner))
+            db.execute('INSERT INTO reception_store_unverified_v1 VALUES (?,?,?,?)',
+                       (_store_key('douyin', shop), key, owner, reservation.reservation_id))
+            db.execute("""CREATE TRIGGER refuse_negative_receipt BEFORE UPDATE OF state
+                ON douyin_attempt_evidence_v1 WHEN NEW.state='NOT_SENT'
+                BEGIN SELECT RAISE(ABORT, 'receipt write failed'); END""")
+        args = (key, owner, reservation.reservation_id, 'douyin', shop, 'CANCELLED')
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.ledger.complete_owned_store(*args)
+        self.assertEqual(self.ledger.status(key), 'SENT_UNVERIFIED')
+        self.assertTrue(self.ledger.store_guarded('douyin', shop))
+        self.assertIsNone(self.ledger.unsent_origin(key))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('DROP TRIGGER refuse_negative_receipt')
+            db.execute("""CREATE TRIGGER ignore_negative_receipt BEFORE UPDATE OF state
+                ON douyin_attempt_evidence_v1 WHEN NEW.state='NOT_SENT'
+                BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.ledger.complete_owned_store(*args)
+        self.assertEqual(self.ledger.status(key), 'SENT_UNVERIFIED')
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('DROP TRIGGER ignore_negative_receipt')
+        self.assertTrue(self.ledger.complete_owned_store(*args))
+        self.assertEqual(self.ledger.unsent_origin(key), 'CANCELLED:OWNED_NOT_SENT')
+        self.assertFalse(self.ledger.store_guarded('douyin', shop))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute('SELECT state FROM douyin_attempt_evidence_v1').fetchone(), ('NOT_SENT',))
+        # Restart before a separate UI callback can acknowledge cancellation.
+        self.assertTrue(self.ledger.verified_not_sent_douyin_source(
+            shop, self.snapshot.operator_id, self.snapshot.conversation_id, self.snapshot.message_id))
+        self.store.mark_not_sent(reservation)
+
+    def test_aged_uncertain_attempt_cannot_be_retired_as_verified_not_sent(self):
+        self.store.capture(self.reservation, self.raw)
+        self.assertEqual(self.ledger.settle_stale_unverified(1), 1)
+        with self.assertRaises(ValueError):
+            self.store.mark_not_sent(self.reservation)
+        self.assertEqual(len(self.store.list_unresolved()), 1)
+        self.assertEqual(self.ledger.obligation_dispatch_evidence(self.reservation.job.message_key), 'unsettled')
+        self.assertEqual(self.ledger.dispatch_evidence(
+            self.reservation.job.message_key, include_unsettled=True), 'unsettled')
+
+    def test_no_send_callback_cannot_discard_a_bound_sdk_outbound(self):
+        reservation = self.reservation
+        key, owner = reservation.job.message_key, reservation.job.job_id
+        nonce, shop = '1' * 32, self.snapshot.shop_id
+        self.store.capture(reservation, self.raw, dispatch_nonce=nonce)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('INSERT INTO reception_message_owners_v1 VALUES (?,?)', (key, owner))
+            db.execute('INSERT INTO reception_store_unverified_v1 VALUES (?,?,?,?)',
+                       (_store_key('douyin', shop), key, owner, reservation.reservation_id))
+        self.assertTrue(self.store.remember_sdk_receipt(reservation, dispatch_nonce=nonce,
+            document_epoch=self.raw['baseline']['document_epoch'], outgoing_id='official-send-one'))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.ledger.complete_owned_store(key, owner, reservation.reservation_id, 'douyin', shop, 'CANCELLED')
+        self.assertEqual(self.ledger.status(key), 'SENT_UNVERIFIED')
+        self.assertIsNone(self.ledger.unsent_origin(key))
+        self.assertEqual(self.store.list_unresolved()[0].sdk_outgoing_message_id, 'official-send-one')
 
     def test_owned_confirmation_keeps_evidence_and_send_state_in_one_transaction(self):
         from ui.reception_auto_reply import NativeAutoReplyController
@@ -355,10 +423,9 @@ class DouyinAttemptStoreTests(unittest.TestCase):
         attempt = fresh_store.list_unresolved()[0]
         self.assertTrue(fresh_store.is_buyer_isolated(attempt))
         self.assertFalse(ledger.store_guarded("douyin", source.shop_id))
-        # 2026-11-26（661ca34）：TTL 结算（status_before=SENT_UNVERIFIED）的
-        # CANCELLED 消息属于「发送后从未确认」，dispatch_evidence 返回
-        # verified_not_sent 让义务重开重试，与 buyer 隔离判定互不影响。
         self.assertEqual(ledger.dispatch_evidence(attempt.message_key), "verified_not_sent")
+        # Live reconciliation also checks the outstanding native receipt.
+        self.assertEqual(ledger.obligation_dispatch_evidence(attempt.message_key), "unsettled")
         self.assertTrue(ledger.buyer_delivery_held("douyin", source.shop_id, source.customer_uid, "other-thread"))
         self.assertFalse(ledger.buyer_delivery_held("douyin", "another-shop", source.customer_uid, "other-thread"))
 
