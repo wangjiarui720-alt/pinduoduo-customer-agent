@@ -182,6 +182,7 @@ class PlatformBrowser(QWidget):
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._suspended_url = None
+        self._suspended = False
         self._setup_view()
 
     def _setup_view(self):
@@ -222,27 +223,46 @@ class PlatformBrowser(QWidget):
         self._watch_page_zoom(self._page)
 
     def suspend(self):
-        """释放渲染进程：销毁 view/page，保留 profile（登录态）。"""
+        """对标 OneDesk Hide：隐藏并丢弃渲染子进程（释放显存），保留 view 对象与 profile。
+
+        用 QtWebEngine Page Lifecycle 的 ``Discarded`` 状态关闭渲染子进程（CPU/内存/
+        显存几乎归零），退出时自动重载（history 保留）。比销毁 view 更轻：Python 侧
+        view/page 对象不销毁，唤醒无需重建 + 重新接线信号。
+        """
         if self._disposed or self.view is None:
             return
         try:
             self._suspended_url = self.view.url().toString() or self._initial_url
         except Exception:
             self._suspended_url = self._initial_url
-        self.view.setPage(None)
-        self._layout.removeWidget(self.view)
-        self.view.deleteLater()
-        self._page = None
-        self.view = None
+        from PyQt6.QtWebEngineCore import QWebEnginePage
+        # Page Lifecycle 要求不可见才能进入 Frozen/Discarded。
+        self.view.setVisible(False)
+        page = self.view.page()
+        if page is not None:
+            try:
+                page.setLifecycleState(QWebEnginePage.LifecycleState.Discarded)
+            except Exception:
+                pass
+        self._suspended = True
 
     def resume(self):
-        """重建 view/page，用保留的 profile 加载 URL。"""
-        if self._disposed or self.view is not None:
+        """对标 OneDesk Show：恢复 Active，页面自动重载（profile 登录态保留）。"""
+        if self._disposed or self.view is None:
             return
-        self._setup_view()
+        from PyQt6.QtWebEngineCore import QWebEnginePage
+        page = self.view.page()
+        if page is not None:
+            try:
+                page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
+            except Exception:
+                pass
+        self.view.setVisible(True)
+        # Discarded 退出会自动重载；若页面未自动恢复，兜底手动加载。
         target = self._suspended_url or self._initial_url
-        if target:
+        if target and page is not None and not (page.url().toString() or ""):
             self.view.load(QUrl(target))
+        self._suspended = False
 
     def page_zoom_mode(self):
         return self._zoom_mode

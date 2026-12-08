@@ -1605,7 +1605,8 @@ class ReceptionFleetCoordinator(QObject):
     def _page_pool_snapshot(self, sid, obligation_backlog):
         browser = self.host.browsers.get(sid)
         loaded = (browser is not None and getattr(browser, "_disposed", False) is False
-                  and getattr(browser, "view", None) is not None)
+                  and getattr(browser, "view", None) is not None
+                  and not getattr(browser, "_suspended", False))
         try:
             state = self.fleet.metadata([sid])["stores"][sid]
         except Exception:
