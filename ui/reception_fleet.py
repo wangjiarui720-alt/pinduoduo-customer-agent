@@ -190,6 +190,17 @@ class DouyinFleetAdapter:
         result["route"] = getattr(browser, "current_route_kind", None) if browser is not None else None
         result["page_state"] = page_state
         result["account_state"] = host.account_states.get(sid)
+        # 离散初始化/接收信号：core 据此把「未就绪」进一步分为 Initializing
+        # （浏览器/运行时尚未建立）、接收待核验（真实故障，立即停）与瞬时源抖动。
+        result["browser_ready"] = browser is not None and not getattr(browser, "_disposed", True)
+        result["store_runtime_ready"] = host.store_runtime is not None
+        source = getattr(host, "store_source", None)
+        try:
+            source_meta = getattr(source, "metadata", lambda _sid: {})(sid)
+            result["receive_result_unverified"] = bool(
+                isinstance(source_meta, dict) and source_meta.get("receive_result_unverified", False))
+        except Exception:
+            result["receive_result_unverified"] = False
         if (host._disposed or record.get("platform") != self.platform or browser is None
                 or getattr(browser, "_disposed", True) or host.account_states.get(sid) != "verified"
                 or page_state != "ready"

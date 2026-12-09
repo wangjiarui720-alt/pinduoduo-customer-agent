@@ -217,6 +217,27 @@ class ReceptionFleetTests(unittest.TestCase):
         self.assertEqual((state["stores"]["pdd-a"]["phase"],
                           state["stores"]["pdd-a"]["reason"]), ("PAUSED", "PAGE_LOAD_FAILED"))
 
+    def test_receive_result_unverified_pauses_immediately_without_debounce(self):
+        # 接收结果待核验是源侧真实故障（立即停），不经过 120s 防抖。
+        self.fleet.enable(self.records)
+        self.pdd.views["pdd-a"].update(ready=False, receive_result_unverified=True)
+        state = self.fleet.reconcile()
+        self.assertEqual((state["stores"]["pdd-a"]["phase"],
+                          state["stores"]["pdd-a"]["reason"]), ("PAUSED", "RECEIVE_RESULT_UNVERIFIED"))
+
+    def test_browser_not_ready_is_initializing_and_not_immediate_stop(self):
+        # 浏览器/运行时尚未建立是 Initializing：不立即停（不同于 LOGIN_REQUIRED），
+        # 也不落 120s 防抖（不同于 SOURCE_OR_PAGE_NOT_READY），保持当前相位等待。
+        self.fleet.enable(self.records)
+        self.douyin.views["douyin-a"].update(ready=False, browser_ready=False)
+        state = self.fleet.reconcile()
+        self.assertEqual(state["stores"]["douyin-a"]["phase"], "RUNNING")
+        self.assertEqual(state["stores"]["douyin-a"]["reason"], "BACKEND_READY")
+        # 超 120s 也不暂停（Initializing 不落防抖）。
+        self.now = 200.0
+        state = self.fleet.reconcile()
+        self.assertEqual(state["stores"]["douyin-a"]["phase"], "RUNNING")
+
     def test_registry_identity_rebind_pauses_old_runtime_before_new_identity_can_start(self):
         self.fleet.enable(["douyin-a", "pdd-a"])
         self.records["douyin-a"]["user_id"] = "new-operator"

@@ -39,7 +39,9 @@ FLEET_REASONS = frozenset({"NOT_ENABLED", "SESSION_UNVERIFIED", "IDENTITY_UNVERI
     "ACCOUNT_MISMATCH", "LOGIN_REQUIRED", "PAGE_LOAD_FAILED",
     "DELIVERY_UNVERIFIED", "BACKEND_NOT_ENABLED", "BACKEND_READY", "BACKEND_BASELINE_PENDING",
     "BACKEND_STATE_UNVERIFIED", "DUPLICATE_ACCOUNT", "SHOP_ALREADY_ACTIVE", "SESSION_LIMIT", "SHOP_LIMIT", "RECORD_LIMIT",
-    "EXPLICIT_ENABLE", "ENABLE_REVOKED", "BACKEND_ENABLE_FAILED", "EXPLICIT_PAUSE", "BACKEND_DELIVERY_PENDING"})
+    "EXPLICIT_ENABLE", "ENABLE_REVOKED", "BACKEND_ENABLE_FAILED", "EXPLICIT_PAUSE", "BACKEND_DELIVERY_PENDING",
+    # 离散监控状态：接收结果待核验（真实故障，立即停）；浏览器/运行时初始化中（不落防抖也不立即停）。
+    "RECEIVE_RESULT_UNVERIFIED", "INITIALIZING"})
 FLEET_PHASES = frozenset({"OFF", "PAUSED", "STOP_UNVERIFIED", "BLOCKED", "STARTING",
                          "RUNNING", "DISPOSED", "PARTIAL"})
 _INACTIVE_BACKEND_PHASES = frozenset({"OFF", "PAUSED", "ERROR", "STOPPED", "UNAVAILABLE",
@@ -172,9 +174,18 @@ class ReceptionFleet:
                 return adapter, identity, "LIVE_IDENTITY_UNVERIFIED"
             if view.get("ready") is not True:
                 # 分类未就绪原因（对齐 OneDesk 的离散监控状态）：
+                # 接收结果待核验 → RECEIVE_RESULT_UNVERIFIED（真实故障，立即停）；
+                # 浏览器/运行时尚未建立 → INITIALIZING（初始化宽限，不落防抖不立即停）；
                 # 登录页/账号未核验 → LOGIN_REQUIRED（AwaitingLogin，立即停）；
                 # 页面崩溃 → PAGE_LOAD_FAILED（Failed，立即停）；
                 # 页面在接待页但传输瞬时未就绪 → SOURCE_OR_PAGE_NOT_READY（防抖）。
+                if view.get("receive_result_unverified") is True:
+                    return adapter, identity, "RECEIVE_RESULT_UNVERIFIED"
+                # 仅当适配器显式声明未就绪（is False）才判 INITIALIZING；旧 fake
+                # adapter 未透出该字段（None）时回退到既有分类，保持向后兼容。
+                if (view.get("browser_ready") is False
+                        or view.get("store_runtime_ready") is False):
+                    return adapter, identity, "INITIALIZING"
                 if (view.get("route") == "login"
                         or view.get("account_state") not in (None, "verified")):
                     return adapter, identity, "LOGIN_REQUIRED"
@@ -248,6 +259,10 @@ class ReceptionFleet:
             # 分类 + 防抖：LOGIN_REQUIRED/PAGE_LOAD_FAILED/绑定变化是真实状态变化，立即停；
             # SOURCE_OR_PAGE_NOT_READY 是瞬时源抖动，给 _SOURCE_NOT_READY_GRACE 宽限，
             # 期间保持当前相位（继续 RUNNING），等源在 _tick_restore 里恢复；持续超时才暂停。
+            if reason == "INITIALIZING" and identity == entry.identity:
+                # 浏览器/运行时尚未建立：保持当前相位等待初始化，不落防抖也不立即停。
+                entry.not_ready_since = None
+                return
             if reason == "SOURCE_OR_PAGE_NOT_READY" and identity == entry.identity:
                 now = self._clock()
                 if entry.not_ready_since is None:
