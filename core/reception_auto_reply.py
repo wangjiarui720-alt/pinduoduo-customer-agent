@@ -1326,14 +1326,25 @@ class ReceptionAutoReply:
             from core.reception_reply_timing import fallback_due, fallback_text
             timing = self.timing_loader(snapshot.platform, snapshot.shop_id)
             text = fallback_text(timing)
-            if not text:
+            if text:
+                first_seen, used = self._ledger.timing_state(key)
+                if used or first_seen is None or not fallback_due(timing, first_seen, self.clock()):
+                    return ""
+                if not self._ledger.mark_fallback_used(key):
+                    return ""
+                return text
+            # 无单店超时兜底：回落全局 global_fallback（enabled + content + delay），
+            # 用 delay 作超时秒数（一条消息最多一次）。
+            from core.reception_settings import global_fallback
+            gf = global_fallback()
+            if not gf["enabled"] or not gf["content"]:
                 return ""
             first_seen, used = self._ledger.timing_state(key)
-            if used or first_seen is None or not fallback_due(timing, first_seen, self.clock()):
+            if used or first_seen is None or self.clock() - first_seen < gf["delay"]:
                 return ""
             if not self._ledger.mark_fallback_used(key):
                 return ""
-            return text
+            return gf["content"][:500]
         except sqlite3.Error:
             return ""
 

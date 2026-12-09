@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from core.reception_auto_reply import ReceptionAutoReply, ReceptionSnapshot
 from core.reception_reply_timing import (DEFAULT_TIMING, ReceptionReplyTimingError,
@@ -159,6 +159,20 @@ class TimeoutFallbackFlowTests(unittest.IsolatedAsyncioTestCase):
         job = self.flow.observe(self.incoming())
         self.assertIsNone(job.metadata)
         self.advance(4000)
+
+    def test_global_fallback_used_as_timeout_when_no_shop_timing(self):
+        # 无单店超时兜底：回落全局 global_fallback（delay 作超时、content 作文案）。
+        self.timing = validate_timing(timing())
+        key = "global-timeout-key"
+        self.flow._ledger.note_first_seen(key, self.now)
+        gf = {"enabled": True, "start": "00:00:00", "end": "23:59:59",
+              "delay": 30, "ai_fallback": True, "content": "全局兜底文案"}
+        with patch("core.reception_settings.global_fallback", return_value=gf):
+            self.advance(29)
+            self.assertEqual(self.flow._consume_fallback(self.incoming(), key), "")
+            self.advance(1)
+            self.assertEqual(self.flow._consume_fallback(self.incoming(), key), "全局兜底文案")
+            self.assertEqual(self.flow._consume_fallback(self.incoming(), key), "")
 
     def run_async(self, coroutine):
         import asyncio
