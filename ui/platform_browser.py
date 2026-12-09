@@ -197,7 +197,9 @@ class PlatformBrowser(QWidget):
         # 减轻 CPU（软件渲染下尤其明显）。文本 DOM 仍完整可读。
         settings = self.view.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, False)
+        # 图片必须加载：扫码登录的二维码、平台验证码、登录方式图标都是图片，
+        # AutoLoadImages=False 会把二维码也禁掉（表现为登录页二维码占位符损坏）。
+        settings.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, False)
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
         settings.setAttribute(QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, False)
