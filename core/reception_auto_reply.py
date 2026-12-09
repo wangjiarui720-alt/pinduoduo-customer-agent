@@ -1358,6 +1358,22 @@ class ReceptionAutoReply:
             pass
         return DEFAULT_FALLBACK_REPLY
 
+    def _apply_auto_reply_marker(self, text):
+        """自动回复标识（全局 auto_reply_marker）：对候选文本幂等前置。
+
+        覆盖 AI/规则/兜底/卡片收尾全部候选；空文本或未启用时原样返回。
+        """
+        if not isinstance(text, str) or not text.strip():
+            return text
+        try:
+            from core.reception_settings import auto_reply_marker
+            marker = auto_reply_marker()
+            if marker["enabled"] and marker["text"] and not text.startswith(marker["text"]):
+                return marker["text"] + text
+        except Exception:
+            pass
+        return text
+
     def _job_latest(self, job):
         if job.snapshot.route_mode == "target":
             return self._target_latest.get(_target_key(job.snapshot))
@@ -2419,6 +2435,8 @@ class ReceptionAutoReply:
             if (reason == "fallback" and status == "PREPARED"
                     and supplied_reason in _RETRYABLE_FALLBACK_REASONS):
                 retry_after = self.clock() + _FALLBACK_RETRY_DELAY_SECONDS
+            if status in {"PREPARED", "DRAFT_REVIEW"}:
+                text = self._apply_auto_reply_marker(text)
             prepared = PreparedReply(job, text, status, available, allowed, reason, summary,
                                     risk_review=send_then_review, note=review_note, followup_reason=followup_reason,
                                     retry_after=retry_after, compensation=comp_result)

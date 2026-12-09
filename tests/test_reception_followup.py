@@ -313,6 +313,33 @@ class FollowupTests(unittest.TestCase):
         self.assertIsNone(cat(source_text="已为您创建为工单", direction="outbound"))
         self.assertIsNone(cat(kind="card", source_text="纠纷预警"))
 
+    def test_auto_reply_marker_prefixes_candidate_text(self):
+        # 全局自动回复标识：AI/兜底候选文本前置标识（幂等）。
+        snap = snapshot(platform="pinduoduo", source_text="有运费险吗", message_id="marker-key")
+        flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
+            reply_engine=lambda _: {"text": "有运费险。", "may_auto_send": True, "reason": "ready"},
+            chat_record_bridge=self.bridge)
+        with patch("core.reception_settings.auto_reply_marker",
+                   return_value={"enabled": True, "text": "AI"}):
+            flow.set_enabled(snap.session_id, True)
+            flow.observe(replace(snap, message_id="initial"))
+            job = flow.observe(snap)
+            prep = asyncio.run(flow.prepare(job))
+        self.assertEqual(prep.candidate_text, "AI有运费险。")
+
+    def test_auto_reply_marker_disabled_keeps_text(self):
+        snap = snapshot(platform="pinduoduo", source_text="有运费险吗", message_id="marker-key-2")
+        flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
+            reply_engine=lambda _: {"text": "有运费险。", "may_auto_send": True, "reason": "ready"},
+            chat_record_bridge=self.bridge)
+        with patch("core.reception_settings.auto_reply_marker",
+                   return_value={"enabled": False, "text": "AI"}):
+            flow.set_enabled(snap.session_id, True)
+            flow.observe(replace(snap, message_id="initial"))
+            job = flow.observe(snap)
+            prep = asyncio.run(flow.prepare(job))
+        self.assertEqual(prep.candidate_text, "有运费险。")
+
     def test_recheck_returns_empty_without_chat_bridge(self):
         flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
                                   reply_engine=lambda _: {"text": "x", "may_auto_send": True,
