@@ -128,19 +128,19 @@ class ReceptionShopLifecycle:
         _no_reparse(destination)
         if not _inside(base, self.profile_root) or not _inside(destination, self.archive_root):
             raise ValueError("PROFILE_PATH_UNVERIFIED")
-        # QtWebEngine 释放 profile 的 SQLite 句柄是异步的：close_browser 里
-        # sip.delete(profile) 后，Chromium 的 History/Cookies 存储可能仍短暂
-        # 占用文件，Windows 下重命名目录会报 PermissionError(WinError 5)。
-        # 这里短窗口重试，避免删除在归档阶段被一次共享违例打断。
-        last_error = None
-        for attempt in range(30):
+        # QtWebEngine 释放 profile 的 SQLite 句柄是异步的，且 named profile
+        # 的 Chromium 存储在本进程生命周期内可能一直被占用，Windows 下重命名
+        # 目录会报 PermissionError(WinError 5)。先短窗口重试，仍失败则放弃
+        # 归档（best-effort）：profile 目录留原地，注册表移除继续，店铺照常
+        # 删除；遗留目录不会再有店铺引用，可在下次启动时清理。
+        for attempt in range(10):
             try:
                 os.replace(base, destination)
                 return destination
-            except OSError as exc:  # PermissionError / WinError 32 共享违例
-                last_error = exc
+            except OSError:  # PermissionError / WinError 32 共享违例
                 time.sleep(0.5)
-        raise last_error
+        _LOG.warning("shop_lifecycle_archive_skipped_locked sid=%s base=%s", sid, base)
+        return None
 
     def _restore_archive(self, base, archive):
         if archive is None:
