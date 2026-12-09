@@ -498,6 +498,37 @@ def _pilot_button_diagnostics(host, sid):
     return result
 
 
+_RECEPTION_STATES = frozenset({"INITIALIZING", "AWAITING_LOGIN", "LISTENING", "FAILED",
+                               "PAUSED", "OFF", "BLOCKED", "UNAVAILABLE"})
+
+
+def _reception_state(fleet):
+    """归一化单一离散接待状态（对齐 OneDesk MonitoringRestoreState）。
+
+    真相源只取 fleet 的离散 phase/reason；runtime/source 的即时抖动（源未就绪、
+    接收回执暂未确认）已被 fleet 的 120s 防抖归一到 SOURCE_OR_PAGE_NOT_READY
+    （→ Listening）或真实故障（→ Failed），不再让三套并列各自为政。
+    """
+    if not isinstance(fleet, dict):
+        return "UNAVAILABLE"
+    phase, reason = fleet.get("phase"), fleet.get("reason")
+    if phase == "RUNNING":
+        return "LISTENING"
+    if reason == "LOGIN_REQUIRED":
+        return "AWAITING_LOGIN"
+    if reason in {"PAGE_LOAD_FAILED", "RECEIVE_RESULT_UNVERIFIED"}:
+        return "FAILED"
+    if reason == "INITIALIZING" or phase in {"PREPARING", "STARTING"}:
+        return "INITIALIZING"
+    if reason == "EXPLICIT_PAUSE" or phase == "PAUSED":
+        return "PAUSED"
+    if phase == "OFF":
+        return "OFF"
+    if phase == "BLOCKED":
+        return "BLOCKED"
+    return "UNAVAILABLE"
+
+
 def reception_health_snapshot(host, *, host_state="running"):
     """Only read existing state. Never probe pages, prepare or enable a sender."""
     from core.reception_reply_obligation import (SUPPORTED_PLATFORMS, obligation_store_key,
@@ -553,6 +584,8 @@ def reception_health_snapshot(host, *, host_state="running"):
                 row["source"] = _read(host.store_source, "metadata", sid)
             if getattr(host, "store_focus", None) is not None:
                 row["focus"] = _read(host.store_focus, "metadata", sid)
+        # 单一真相源：fleet/runtime/source 三套并列之外，归一化出一个离散接待状态。
+        row["reception_state"] = _reception_state(row.get("fleet"))
         outcomes = getattr(host, "auto_outcomes", {}).get(sid)
         if type(outcomes) is tuple and len(outcomes) == 2:
             kind = outcomes[0]

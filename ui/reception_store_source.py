@@ -862,7 +862,10 @@ class OwnedNativeStoreSource:
 
     def _publish(self, sid, ctx, phase, reason):
         previous = self.states.get(sid, {})
-        self.states[sid] = {"phase": phase, "reason": reason, "ready": ctx.ready,
+        # receive_result_unverified 是一等离散故障信号：标记期间 ready 恒 False，
+        # 与 metadata() 的运行时覆盖一致，消除 states 与 metadata 的 ready 分歧。
+        ready = ctx.ready and not self._receive_result_unverified(sid)
+        self.states[sid] = {"phase": phase, "reason": reason, "ready": ready,
             "subscription_attempted": ctx.attempted,
             "subscription_acknowledged": bool(ctx.run and ctx.run.acknowledged),
             "cleanup_done": ctx.cleanup_done, "cleanup_confirmed": ctx.cleanup_confirmed,
@@ -979,6 +982,10 @@ class OwnedNativeStoreSource:
         # A reentrant stop can publish its cleanup before the callback sees
         # that it could not deliver the remainder of a consumed batch.
         if first and not self._disposed:
+            # 通知消费者；states 的 ready=False 由 _publish 的 mark 感知（ready =
+            # ctx.ready and not _receive_result_unverified）在下一次发布时反映，
+            # 不在打标处直接翻 phase/reason（避免与 _retire 的 STOPPING 发布互相
+            # 翻覆，触发多余的 capability_changed）。
             self.capability_changed.emit(sid)
 
     def metadata(self, sid):
@@ -2238,6 +2245,9 @@ class OwnedNativeStoreSource:
             self._trace(sid, "RUN_RETIRED", " cause=%s" % reason)
         ctx.ready = False
         ctx.retire_reason = reason
+        # 原子发布：ctx.ready=False 立即反映到 states（消除「states 仍 ready True 但
+        # ctx.ready 已 False」的抖动窗口），后续提前 return 的分支不再留下 stale ready。
+        self._publish(sid, ctx, "STOPPING" if ctx.attempted else "UNAVAILABLE", reason)
         if pending is not None and pending.action != "stop":
             if pending.action == "start" and ctx.owned[7] in ("douyin", "pinduoduo"):
                 get_logger(__name__).warning("[store_source] mark@pending_inflight sid={} action={}",

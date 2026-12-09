@@ -110,6 +110,24 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.assertEqual(data["selected_shop"], "shop-1")
         self.assertEqual(data["stores"][1]["alias"], "shop-2")
 
+    def test_reception_state_is_normalized_single_discrete_state(self):
+        from ui.reception_status_reporter import _reception_state
+        self.assertEqual(_reception_state({"phase": "RUNNING", "reason": "BACKEND_READY"}), "LISTENING")
+        self.assertEqual(_reception_state({"phase": "BLOCKED", "reason": "LOGIN_REQUIRED"}), "AWAITING_LOGIN")
+        self.assertEqual(_reception_state({"phase": "PAUSED", "reason": "PAGE_LOAD_FAILED"}), "FAILED")
+        self.assertEqual(_reception_state({"phase": "PAUSED", "reason": "RECEIVE_RESULT_UNVERIFIED"}), "FAILED")
+        self.assertEqual(_reception_state({"phase": "BLOCKED", "reason": "INITIALIZING"}), "INITIALIZING")
+        self.assertEqual(_reception_state({"phase": "PREPARING", "reason": "LOGIN_AND_SOURCE_CHECK"}), "INITIALIZING")
+        self.assertEqual(_reception_state({"phase": "PAUSED", "reason": "EXPLICIT_PAUSE"}), "PAUSED")
+        self.assertEqual(_reception_state({"phase": "OFF", "reason": "NOT_ENABLED"}), "OFF")
+        self.assertEqual(_reception_state(None), "UNAVAILABLE")
+
+    def test_snapshot_exports_normalized_reception_state(self):
+        self.fleet.store_metadata.return_value = {"phase": "RUNNING", "reason": "BACKEND_READY",
+            "enabled": True, "ready": True}
+        store = reception_health_snapshot(self.host)["stores"][0]
+        self.assertEqual(store["reception_state"], "LISTENING")
+
     def test_cached_decision_has_fixed_reason_scores_without_source_or_identifiers(self):
         from core.reception_auto_reply import ReplyOutcome
         self.host.auto_controller = NS(core=NS(last_outcomes={"private-session-one":
