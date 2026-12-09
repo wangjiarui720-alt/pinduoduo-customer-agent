@@ -324,7 +324,7 @@ def _reception_status_proof(state):
     if type(state) is not dict or type(state.get('phase')) is not str:
         return None
     if state['phase'] not in {'OFF', 'PAUSED', 'BLOCKED', 'RUNNING', 'PREPARING', 'STARTING',
-                              'RECONNECTING', 'STOP_UNVERIFIED', 'SEND_UNVERIFIED'}:
+                              'RECONNECTING', 'STOP_UNVERIFIED', 'SEND_UNVERIFIED', 'PARTIAL', 'DISPOSED'}:
         return None
     if type(state.get('enabled')) is not bool or type(state.get('ready')) is not bool:
         return None

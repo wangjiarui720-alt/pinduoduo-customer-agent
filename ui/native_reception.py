@@ -4201,6 +4201,8 @@ class NativeReceptionUI(QFrame):
                       # 看不到真实被拒原因）；RETRY_WAIT 是自动重试语义。
                       "ACCOUNT_MISMATCH": "当前登录账号与店铺绑定不符，请人工核对",
                       "LOGIN_REQUIRED": "平台登录已过期，请重新扫码登录",
+                      "RECEIVE_RESULT_UNVERIFIED": "存在接收结果待核验，自动接待暂停",
+                      "INITIALIZING": "正在初始化接待环境，请稍候",
                       "RECOVERY_RETRY_FAILED": "上次接入尝试失败 · 正在自动重试，无需人工操作",
                       "STARTUP_WAIT_RETRY": "消息源启动超时，等待单店重新接入",
                       "PREFLIGHT_REJECTED": "接入预检未通过 · 正在自动重试"}.get(reason, "需要核对账号和消息源")
