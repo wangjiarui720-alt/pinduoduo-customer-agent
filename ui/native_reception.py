@@ -3171,9 +3171,18 @@ class NativeReceptionUI(QFrame):
                 if store is not None:
                     pending_replies = store.get("pending_replies")
                     pending_supported = type(pending_replies) is dict and not pilot
+                    # 值班判定用 fleet 的离散状态（120s 防抖）而非 store_runtime 的
+                    # 即时 ready——消息源短暂抖动（_soft_pause）会让 store.ready 闪
+                    # False，把「运行中」闪成「启动中」；fleet.phase=="RUNNING" 在
+                    # 抖动期间保持不变（_refresh 防抖期内不更新 entry）。
+                    _fleet_running = (type(fleet_state) is dict and fleet_state.get("enabled") is True
+                                      and fleet_state.get("ready") is True
+                                      and fleet_state.get("phase") in {"RUNNING", "READY", "ACTIVE"})
+                    _running = _fleet_running if type(fleet_state) is dict else (
+                        store.get("enabled") is True and store.get("ready") is True)
                     text = (("本店接待运行中 · 待回复覆盖范围待核验，JVE 仅提供建议" if pending_supported else
                              "本店接待运行中 · 新投递消息自动处理，JVE 仅提供建议")
-                            if store.get("enabled") is True and store.get("ready") is True else "本店接待启动中 · 正在建立消息监听"
+                            if _running else "本店接待启动中 · 正在建立消息监听"
                             if store.get("enabled") is True else
                             ("本店自动接待未开启 · 开启后接收新咨询并核验待回复" if pending_supported else
                              "本店自动接待未开启 · 开启后接收新投递，已加载消息不回补"))
@@ -3183,7 +3192,7 @@ class NativeReceptionUI(QFrame):
                         text = "本店接待状态待核验 · 请检查平台待回复及本店接待状态"
                     if store.get("phase") == "PAUSED":
                         text = "本店自动接待已暂停 · 请核对登录、人工输入或发送状态后再开启"
-                    elif store.get("enabled") is True and store.get("ready") is True:
+                    elif _running:
                         kind, detail = last_kind, last_detail
                         if store.get("focus_pending") is True:
                             text = "本店接待运行中 · 正在核对客户会话"
@@ -3366,9 +3375,12 @@ class NativeReceptionUI(QFrame):
                            and fleet_state.get("recovery_phase") != "BLOCKED"
                            and fleet_state.get("in_flight") is not True
                            and fleet_state.get("dispatch_pending") is not True
-                           and type(source_state) is dict and source_state.get("ready") is True
-                           and source_state.get("phase") == "ACTIVE"
-                           and source_state.get("receive_result_unverified", False) is False)
+                           # 只用离散故障信号（receive_result_unverified），不再要求
+                           # source.ready==True 且 source.phase=="ACTIVE"——消息源短暂
+                           # 抖动会让这两个连续条件闪烁；源是否就绪已由 fleet 的
+                           # 120s 防抖归一到 fleet_state.phase=="RUNNING"。
+                           and (type(source_state) is not dict
+                                or source_state.get("receive_result_unverified", False) is False))
                 if (metadata_sid == self.current_session_id
                         and metadata_serial == getattr(self, "_visible_status_refresh_serial", None)):
                     diagnostic = (_pending_scan_detail(store)
@@ -4920,7 +4932,16 @@ class NativeReceptionUI(QFrame):
             try:
                 capability = self.auto_controller.capability(sid)
                 active = self.auto_controller.is_enabled(sid) is True
-                if self.store_runtime is not None:
+                # 用 fleet 的离散状态（120s 防抖）判断值班，而非 store_runtime 的
+                # 即时 ready——消息源短暂抖动（_soft_pause 置 ready=False）会让
+                # 「值班中」闪烁；仅在无 fleet 时回退到 runtime 即时态。
+                if self.fleet is not None:
+                    fleet_state = self.fleet.store_metadata(sid)
+                    if isinstance(fleet_state, dict):
+                        active = (fleet_state.get("enabled") is True and fleet_state.get("ready") is True
+                                  and fleet_state.get("reconnecting") is not True
+                                  and fleet_state.get("phase") != "RECONNECTING")
+                elif self.store_runtime is not None:
                     state = self.store_runtime.metadata(sid)
                     active = (state.get("enabled") is True and state.get("ready") is True
                               and state.get("reconnecting") is not True
