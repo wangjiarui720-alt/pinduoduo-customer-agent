@@ -54,3 +54,13 @@ def notify_new_buyer_message(platform: str, shop_id: str, message_key: str, *,
     except Exception as exc:
         logger.debug(f"提示音播放失败（忽略）: {type(exc).__name__}: {exc}")
         return False
+
+
+def play_preview_sound() -> bool:
+    """试听：只播放一次提示音，不写去重/静音逻辑（设置页「试听」按钮用）。"""
+    try:
+        import winsound
+        winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        return True
+    except Exception:
+        return False

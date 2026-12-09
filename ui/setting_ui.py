@@ -1106,6 +1106,32 @@ class SettingUI(QFrame):
         if show is not None:
             show(True)
 
+    def _contact_support(self):
+        """联系客服：复用主窗口的二维码 TeachingTip；无主窗口时降级为提示。"""
+        window = self.window()
+        show = getattr(window, "showQRCode", None)
+        if callable(show):
+            show()
+            return
+        from qfluentwidgets import InfoBar, InfoBarPosition
+        InfoBar.info("联系客服", "请联系客服开通。", orient=Qt.Orientation.Horizontal,
+                     isClosable=True, position=InfoBarPosition.TOP, duration=2500, parent=self)
+
+    def _preview_handoff_voice(self):
+        """试听：播放一次提示音预览（与转人工语音同一声源）。"""
+        try:
+            from core.reception_notifier import play_preview_sound
+            play_preview_sound()
+        except Exception:
+            pass
+
+    def _reopen_order_payment(self, _order_no):
+        """未支付订单重新打开支付二维码；当前支付通道未就绪，先提示。"""
+        from qfluentwidgets import InfoBar, InfoBarPosition
+        InfoBar.info("我的订单", "支付通道就绪后即可打开二维码；当前请先联系客服。",
+                     orient=Qt.Orientation.Horizontal, isClosable=True,
+                     position=InfoBarPosition.TOP, duration=2500, parent=self)
+
     def setupUI(self):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(16, 16, 16, 16)
@@ -1227,6 +1253,12 @@ class SettingUI(QFrame):
         self.global_fallback_card = GlobalFallbackCard()
         self.quota_purchase_card = QuotaPurchaseCard()
         self.my_orders_card = MyOrdersCard()
+        # 卡片动作接线（对齐 OneDesk：联系客服/试听/去支付均有响应）。
+        self.quota_purchase_card.contact_requested.connect(self._contact_support)
+        self.handoff_notify_card.try_voice_requested.connect(self._preview_handoff_voice)
+        self.my_orders_card.pay_requested.connect(self._reopen_order_payment)
+        # 自动回复标识「保存标识」：复用底部统一保存流程。
+        self.auto_reply_mark_card.save_requested.connect(self.onSaveConfig)
 
         # OneDesk 1:1（用户信息设置页）：用户信息卡 + 设置密码卡；会员
         # 账户卡（本项目会员体系）保留页尾。

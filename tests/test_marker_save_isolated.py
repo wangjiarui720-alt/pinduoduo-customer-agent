@@ -36,32 +36,21 @@ from PyQt6.QtWidgets import QApplication
 app = QApplication([])
 class MarkerSaveTests(unittest.TestCase):
     def setUp(self):
-        from qfluentwidgets import InfoBar
-        self.calls = []
-        InfoBar.warning = lambda *a, **k: self.calls.append(('warning', a))
-        InfoBar.success = lambda *a, **k: self.calls.append(('success', a))
         self.card = mod.AutoReplyMarkCard(); self.card.show(); app.processEvents()
+        self.emitted = []
+        self.card.save_requested.connect(lambda: self.emitted.append(True))
     def tearDown(self):
         self.card.close(); self.card.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()
-    def test_click_reports_not_saved_and_preserves_edits(self):
-        import builtins
+    def test_click_emits_save_requested_and_preserves_edits(self):
         self.card.marker_edit.setText('假标识'); self.card.enable_switch.setChecked(True)
         before = self.card.getConfig()
-        old_open = builtins.open; builtins.open = blocked
-        try:
-            self.card.save_btn.click(); self.card.save_btn.click()
-        finally:
-            builtins.open = old_open
+        self.card.save_btn.click(); self.card.save_btn.click()
+        self.assertEqual(self.emitted, [True, True])
         self.assertEqual(self.card.getConfig(), before)
-        self.assertEqual([call[0] for call in self.calls], ['warning', 'warning'])
-        title, detail = self.calls[0][1][:2]
-        self.assertIn('尚未保存', title); self.assertIn('保存并生效', detail)
-        self.assertIn('所有设置页面', detail)
-    def test_blank_marker_has_same_truthful_notice(self):
+    def test_blank_marker_emits_save_requested(self):
         self.card.marker_edit.clear(); self.card.save_btn.click()
-        self.assertEqual([call[0] for call in self.calls], ['warning'])
-        self.assertIn('尚未保存', self.calls[0][1][0])
+        self.assertEqual(self.emitted, [True])
 if __name__ == '__main__': unittest.main(verbosity=2)
 '''
 class MarkerSaveIsolatedTests(unittest.TestCase):

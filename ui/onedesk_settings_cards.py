@@ -412,6 +412,8 @@ class _SettingsMarkerCard(CardWidget):
 class AutoReplyMarkCard(_SettingsMarkerCard):
     """自动回复标识（AI设置分区，原程序内联）。"""
 
+    save_requested = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -433,10 +435,10 @@ class AutoReplyMarkCard(_SettingsMarkerCard):
         self.marker_edit.setMinimumWidth(0)
         self.marker_edit.setAccessibleName("自动回复标识内容")
         row.addWidget(self.marker_edit)
-        self.save_btn = PushButton("保存说明")
-        self.save_btn.setAccessibleName("查看自动回复标识如何保存")
-        self.save_btn.setToolTip("自动回复标识需要通过页面底部“保存并生效”统一保存。")
-        self.save_btn.clicked.connect(self._save)
+        self.save_btn = PushButton("保存标识")
+        self.save_btn.setAccessibleName("保存自动回复标识")
+        self.save_btn.setToolTip("保存自动回复标识，与页面底部“保存并生效”同一保存流程。")
+        self.save_btn.clicked.connect(self.save_requested.emit)
         row.addWidget(self.save_btn)
         layout.addLayout(row)
         note = CaptionLabel("保存后的设置是否被当前全店接待读取和用于标识尚未确认。")
@@ -448,12 +450,6 @@ class AutoReplyMarkCard(_SettingsMarkerCard):
         super().resizeEvent(event)
         if hasattr(self, "marker_edit"):
             self.marker_edit.updateGeometry()
-
-    def _save(self):
-        from qfluentwidgets import InfoBar, InfoBarPosition
-        InfoBar.warning("标识尚未保存", "请点击底部“保存并生效”，统一保存所有设置页面的修改。",
-                        orient=Qt.Orientation.Horizontal, isClosable=True,
-                        position=InfoBarPosition.TOP, duration=2000, parent=self)
 
     def getConfig(self):
         return {"auto_reply_marker": {
@@ -755,6 +751,8 @@ class KeywordHandoffCard(_SettingsSectionCard):
 class HandoffNotifyCard(_SettingsSectionCard):
     """转人工弹窗提示 / 语音提示 / 订单备注（AI设置分区）。"""
 
+    try_voice_requested = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -769,6 +767,7 @@ class HandoffNotifyCard(_SettingsSectionCard):
         row.setHorizontalSpacing(8)
         row.setVerticalSpacing(8)
         self.try_btn = PushButton("试听")
+        self.try_btn.clicked.connect(self.try_voice_requested.emit)
         row.addWidget(self.try_btn)
         self.voice_switch = SwitchButton()
         row.addWidget(self.voice_switch)
@@ -950,6 +949,9 @@ class GlobalFallbackCard(_SettingsSectionCard):
 class QuotaPurchaseCard(CardWidget):
     """AI算力购买（原程序 aipowerpackagescontrol + settingscontrol 内嵌）。"""
 
+    contact_requested = pyqtSignal()
+    pay_requested = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
@@ -1026,6 +1028,7 @@ class QuotaPurchaseCard(CardWidget):
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self._contact_btn = PushButton("联系客服")
+        self._contact_btn.clicked.connect(self.contact_requested.emit)
         self._pay_btn = PrimaryPushButton("立即支付")
         self._pay_btn.clicked.connect(self._on_pay)
         btn_row.addWidget(self._contact_btn)
@@ -1056,6 +1059,7 @@ class QuotaPurchaseCard(CardWidget):
             self._quota_label.setText("算力剩余：暂时不可读")
 
     def _on_pay(self):
+        self.pay_requested.emit()
         from qfluentwidgets import InfoBar, InfoBarPosition
         InfoBar.info("购买算力", "支付通道就绪后即可下单；当前请先联系客服开通。",
                      orient=Qt.Orientation.Horizontal, isClosable=True,
@@ -1064,6 +1068,8 @@ class QuotaPurchaseCard(CardWidget):
 
 class MyOrdersCard(CardWidget):
     """我的订单（原程序 myorderscontrol：8 列表格 + 筛选 + 刷新）。"""
+
+    pay_requested = pyqtSignal(str)
 
     _COLUMNS = ("订单号", "类型", "内容", "金额", "支付方式", "状态", "创建时间", "操作")
 
@@ -1090,8 +1096,19 @@ class MyOrdersCard(CardWidget):
             QHeaderView.ResizeMode.Stretch)
         self._table.verticalHeader().setVisible(False)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.cellClicked.connect(self._on_cell_clicked)
         layout.addWidget(self._table)
         self.refresh()
+
+    def _on_cell_clicked(self, row, column):
+        if column != 7:
+            return
+        action = self._table.item(row, 7)
+        if action is None or action.text() != "去支付":
+            return
+        order_item = self._table.item(row, 0)
+        order_no = order_item.text() if order_item is not None else ""
+        self.pay_requested.emit(order_no)
 
     def refresh(self):
         orders = quota_client().orders() or []
