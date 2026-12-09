@@ -9240,7 +9240,10 @@ class NativeReceptionUI(QFrame):
             if self.shop_labels is not None:
                 self.shop_labels.cancel(session_id)
             self._label_authorizations.pop(session_id, None)
-            if self.store_runtime is not None:
+            # 页面真崩（error）才立即停自动回复（离散 Failed）；loading 是瞬时
+            # 导航/重载，交给 fleet 的 120s 防抖决定，不再无条件 _set_auto_enabled(False)
+            # 触发 pause_runtime 绕过防抖。
+            if kind == "error" and self.store_runtime is not None:
                 self._set_auto_enabled(session_id, False)
             if self.cache_observer:
                 self.cache_observer.invalidate(session_id)

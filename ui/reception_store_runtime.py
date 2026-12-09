@@ -637,10 +637,17 @@ class StoreReceptionRuntime(QObject):
                 receive_unverified = metadata.get("receive_result_unverified", False)
                 if type(receive_unverified) is not bool:
                     raise ValueError("source_metadata_unverified")
-                reason = "RECEIVE_RESULT_UNVERIFIED" if receive_unverified else "SOURCE_NOT_READY"
             except Exception:
-                reason = "SOURCE_STATUS_UNVERIFIED"
-            self._pause(run, reason)
+                self._pause(run, "SOURCE_STATUS_UNVERIFIED")
+                return
+            if receive_unverified:
+                # 接收结果待核验是真实故障，立即停。
+                self._pause(run, "RECEIVE_RESULT_UNVERIFIED")
+            else:
+                # 源 _retire（scope 漂移/轮询超时等瞬时抖动）已在源侧停过；这里不再
+                # 立即 _pause 翻 enabled，只停发送相关动作并标记 source_started=False，
+                # 保留 enabled/phase，让 fleet 的 _inspect 读到「源未就绪」→ 120s 防抖。
+                self._soft_pause(run, "SOURCE_NOT_READY")
         elif self._recheck(run):
             self._publish(run)
 
@@ -838,6 +845,34 @@ class StoreReceptionRuntime(QObject):
                 if self._current(run):
                     self._pause(run, "FOCUS_START_FAILED")
             break
+
+    def _soft_pause(self, run, reason):
+        """源瞬时抖动（_retire 已停源）时：只停发送相关动作，保留 enabled/phase，
+        让 fleet 的 _inspect 读到「源未就绪」→ 120s 防抖决定是否真正暂停。
+
+        与 _pause 的区别：不翻转 run.enabled、不改 phase、不调 controller.set_enabled(False)
+        —— 那正是导致 fleet 立即 _stop 的连锁起点。源侧已在 _retire 里停过，无需重复 source.stop。
+        """
+        if not run.enabled:
+            return
+        run.source_started = False
+        run.reason = reason
+        store_trace("_pause_trace.log", "SOFT_PAUSE sid=%s reason=%s" % (run.sid[:8], reason))
+        self._pausing.add(run.sid)
+        pending, run.focus, run.expired_focus = run.focus, None, None
+        actions = [(self._focus_enabled, (run.sid, False)),
+                   (self.scheduler.pause, (run.scope, "EXPLICIT_PAUSE"))]
+        if pending is not None:
+            actions.insert(0, (self.focus_adapter.cancel, (pending,)))
+        try:
+            for action, args in actions:
+                try:
+                    action(*args)
+                except Exception:
+                    run.cleanup_ok = False
+            self._publish(run)
+        finally:
+            self._pausing.discard(run.sid)
 
     def _pause(self, run, reason):
         # Revoke lifecycle permission first. stop/cancel/disable can emit
