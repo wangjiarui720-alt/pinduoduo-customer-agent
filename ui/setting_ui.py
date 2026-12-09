@@ -1090,7 +1090,7 @@ class SettingUI(QFrame):
     # 类属性：createContentWidget（页头）早于 _create_section_navigation 使用。
     _SETTINGS_MENU_ICONS = (
         "user", "bell", "network", "settings", "ai",
-        "fallback", "power", "order")
+        "fallback", "power", "order", "settings")
 
     def __init__(self, parent=None):
         super().__init__(parent=parent)
@@ -1235,30 +1235,32 @@ class SettingUI(QFrame):
         self.password_change_card = PasswordChangeCard()
 
         # _section_pages = (导航名, 页头标题或None, 页头描述或"", 卡片元组)
+        # 前 8 分区与 OneDesk 1:1；第 9 分区「更多功能」承载 vutide 自有卡片。
         self._section_pages = (
             ("用户信息设置", None, "",
-             (self.user_profile_card, self.password_change_card,
-              self.membership_card)),
+             (self.user_profile_card, self.password_change_card)),
             ("消息提醒", "跨店铺消息提醒", "当前全店接待是否读取该提醒设置尚未确认",
-             (self.cross_shop_notice_card, self.night_mode_card)),
+             (self.cross_shop_notice_card,)),
             ("网络诊断", "网络诊断", "查看服务端响应及店铺状态快照，验证 JEV 决策接口",
-             (self.network_diagnostics_card,)),
+             (self.network_diagnostics_card, self.cache_manage_card)),
             ("通用设置", None, "",
-             (self.cache_manage_card, self.business_hours_card,
-              self.shipping_policy_card)),
+             (self.business_hours_card, self.shipping_policy_card)),
             ("AI设置", "AI设置", "设置回复时间、人机协作、自动回复标识和关键词转人工。",
              (self.auto_reply_mark_card, self.reply_time_card,
               self.human_coop_card, self.keyword_handoff_card,
-              self.handoff_notify_card, self.llm_config_card,
-              self.prompt_config_card, self.scene_prompt_config_card)),
+              self.handoff_notify_card)),
             ("全局兜底设置", "全局兜底回复设置",
              "保存全局兜底配置。当前店铺的超时兜底与生成失败兜底由接待流程另行处理。",
-             (self.global_fallback_card, self.llm_fallback_config_card)),
+             (self.global_fallback_card,)),
             ("AI算力购买", None, "",
              (self.quota_purchase_card,)),
             ("我的订单", "我的订单",
              "查看套餐购买和算力购买记录。未支付订单可再次打开支付二维码，支付后请联系客服确认。",
              (self.my_orders_card,)),
+            ("更多功能", None, "",
+             (self.membership_card, self.night_mode_card, self.llm_config_card,
+              self.prompt_config_card, self.scene_prompt_config_card,
+              self.llm_fallback_config_card)),
         )
 
         stack = QStackedWidget()
@@ -1347,11 +1349,12 @@ class SettingUI(QFrame):
             ("用户信息设置", self.user_profile_card),
             ("消息提醒", self.cross_shop_notice_card),
             ("网络诊断", self.network_diagnostics_card),
-            ("通用设置", self.cache_manage_card),
+            ("通用设置", self.business_hours_card),
             ("AI设置", self.auto_reply_mark_card),
             ("全局兜底设置", self.global_fallback_card),
             ("AI算力购买", self.quota_purchase_card),
             ("我的订单", self.my_orders_card),
+            ("更多功能", self.membership_card),
         )
         # 双源防御：_section_pages（页面）与 _settings_sections（导航）
         # 必须同名同序，失序会切错页/越界。
@@ -1466,9 +1469,12 @@ class SettingUI(QFrame):
 
     def focus_orders_section(self):
         """外部入口（AI配置·算力消耗明细）：跳转到"我的订单"页。"""
-        names = [name for name, _card in self._settings_sections]
-        if "我的订单" in names:
-            self._show_settings_section(names.index("我的订单"))
+        self._show_settings_section(self._section_index("我的订单"))
+
+    def _section_index(self, name):
+        """按分区名查索引（避免 onSaveConfig 里硬编码 stack index 错页）。"""
+        names = [section_name for section_name, _card in self._settings_sections]
+        return names.index(name) if name in names else 0
 
     def _focus_settings_field(self, index, field):
         """Reveal a field after the existing validation message is dismissed."""
@@ -1699,7 +1705,7 @@ class SettingUI(QFrame):
             return
         keyword_draft = self.keyword_handoff_card.add_edit
         if keyword_draft.text().strip():
-            self._focus_settings_field(4, keyword_draft)
+            self._focus_settings_field(self._section_index("AI设置"), keyword_draft)
             QMessageBox.warning(self, "关键词尚未添加", "请先添加输入框中的关键词，或清空输入框后再保存。")
             return
         write_requested = False
@@ -1712,7 +1718,7 @@ class SettingUI(QFrame):
             if not scene_card.validatePrompts():
                 QMessageBox.warning(self, "场景 Prompt 需要处理",
                                     "为避免覆盖原文件，请检查读取失败或文件变更提示后再保存。")
-                self._focus_settings_field(4, scene_card.retry_read_btn)
+                self._focus_settings_field(self._section_index("更多功能"), scene_card.retry_read_btn)
                 return
             llm_config = self.llm_config_card.getConfig()
             llm_config.update(self.llm_fallback_config_card.getConfig())
@@ -1723,19 +1729,19 @@ class SettingUI(QFrame):
 
             if not llm_config.get("api_key"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM API Key")
-                self._focus_settings_field(4, self.llm_config_card.api_key_edit)
+                self._focus_settings_field(self._section_index("更多功能"), self.llm_config_card.api_key_edit)
                 return
             if not llm_config.get("model_name"):
                 QMessageBox.warning(self, "配置错误", "请输入LLM模型名称")
-                self._focus_settings_field(4, self.llm_config_card.model_name_edit)
+                self._focus_settings_field(self._section_index("更多功能"), self.llm_config_card.model_name_edit)
                 return
             fallback_card = self.llm_fallback_config_card
             missing_fallback = fallback_card.missing_fallback_fields()
             if missing_fallback and fallback_card.fallback_changed():
                 field = (fallback_card.fallback_api_key_edit if "API Key" in missing_fallback
                          else fallback_card.fallback_model_name_edit)
-                # 多页面结构：切到「全局兜底设置」独立页再定位字段。
-                self._focus_settings_field(5, field)
+                # 多页面结构：切到「更多功能」独立页再定位字段。
+                self._focus_settings_field(self._section_index("更多功能"), field)
                 QMessageBox.warning(self, "兜底模型配置未完成",
                                     "请补全兜底 " + "、".join(missing_fallback) + "，或关闭兜底后保存。")
                 return
@@ -1752,7 +1758,7 @@ class SettingUI(QFrame):
                          self.shipping_policy_card.dispatch_hours_edit if not 1 <= policy["dispatch_hours"] <= 720 else
                          self.shipping_policy_card.presale_rule_edit if not policy["presale_rule"] else
                          self.shipping_policy_card.carrier_edit)
-                self._focus_settings_field(3, field)
+                self._focus_settings_field(self._section_index("通用设置"), field)
                 return
 
             start_time = self.business_hours_card.start_time_picker.getTime()
@@ -1764,7 +1770,7 @@ class SettingUI(QFrame):
                 self._settings_other_fingerprints, current_other_fingerprints)
             if start_time == end_time and (not business_legacy_unchanged or adopt_times_requested):
                 QMessageBox.warning(self, "时间设置错误", "开始时间和结束时间不能相同！")
-                self._focus_settings_field(3, self.business_hours_card.start_time_picker)
+                self._focus_settings_field(self._section_index("通用设置"), self.business_hours_card.start_time_picker)
                 return
 
             night_start_time = self.night_mode_card.start_time_picker.getTime()
@@ -1774,7 +1780,7 @@ class SettingUI(QFrame):
                 self._settings_other_fingerprints, current_other_fingerprints)
             if night_start_time == night_end_time and not night_legacy_unchanged:
                 QMessageBox.warning(self, "夜间模式时间错误", "夜间模式开始时间和结束时间不能相同！")
-                self._focus_settings_field(1, self.night_mode_card.start_time_picker)
+                self._focus_settings_field(self._section_index("更多功能"), self.night_mode_card.start_time_picker)
                 return
 
             # 未编辑的 UI 字段恢复磁盘原值，避免归一化改写模型配置。

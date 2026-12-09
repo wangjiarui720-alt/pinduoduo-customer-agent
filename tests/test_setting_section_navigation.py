@@ -79,7 +79,7 @@ class SettingSectionNavigationTests(unittest.TestCase):
         self.assertEqual(page._settings_nav_group.checkedId(), 4)
         self.assertEqual(page._settings_stack.currentIndex(), 4)
         scroll = page._settings_scroll  # AI设置 独立页滚动区
-        self.assertTrue(scroll.isAncestorOf(page.scene_prompt_config_card))
+        self.assertTrue(scroll.isAncestorOf(page.handoff_notify_card))
         bar = scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
         self.app.processEvents()
@@ -114,7 +114,7 @@ class SettingSectionNavigationTests(unittest.TestCase):
 
     def test_narrow_keyboard_navigation_and_wide_restoration(self):
         page = self.page
-        card = page.my_orders_card
+        card = page.membership_card
         page.llm_config_card.model_name_edit.setText("draft model")
         for width in (320, 480, 1050, 320):
             page.resize(width, 500)
@@ -155,15 +155,15 @@ class SettingSectionNavigationTests(unittest.TestCase):
                 REAL_SAVE(page)
             update.assert_not_called()
             save_prompts.assert_not_called()
-            # 多页面结构：校验聚焦 = 切到 AI设置 独立页 + 页内定位字段。
-            self.assertEqual(page._settings_stack.currentIndex(), 4)
-            page_scroll = page._settings_scroll  # 当前页（AI设置）
+            # 多页面结构：校验聚焦 = 切到 更多功能 独立页 + 页内定位字段。
+            self.assertEqual(page._settings_stack.currentIndex(), 8)
+            page_scroll = page._settings_scroll  # 当前页（更多功能）
             retry = scene.retry_read_btn
             self.app.processEvents()
             retry_rect = retry.rect().translated(retry.mapTo(page_scroll.viewport(), retry.rect().topLeft()))
             self.assertTrue(page_scroll.viewport().rect().contains(retry_rect))
             self.assertTrue(retry.hasFocus())
-            self.assertEqual(page._settings_nav_group.checkedId(), 4)  # AI设置
+            self.assertEqual(page._settings_nav_group.checkedId(), 8)  # 更多功能
 
         fallback = page.llm_fallback_config_card
         fallback.setConfig({"fallback": {"enabled": False, "api_key": "", "model_name": ""}})
@@ -176,8 +176,8 @@ class SettingSectionNavigationTests(unittest.TestCase):
         update.assert_not_called()
         save_prompts.assert_not_called()
         field = fallback.fallback_api_key_edit
-        fallback_scroll = page._settings_scroll  # 聚焦后已切到 全局兜底设置 页
-        self.assertEqual(page._settings_stack.currentIndex(), 5)
+        fallback_scroll = page._settings_scroll  # 聚焦后已切到 更多功能 页
+        self.assertEqual(page._settings_stack.currentIndex(), 8)
         point = field.mapTo(fallback_scroll.viewport(), field.rect().topLeft())
         self.assertTrue(field.rect().translated(point).intersects(fallback_scroll.viewport().rect()))
         self.assertTrue(field.hasFocus())
@@ -198,10 +198,10 @@ class SettingSectionNavigationTests(unittest.TestCase):
                 page.night_mode_card.start_time_picker.setTime(QTime(23, 0))
                 page.night_mode_card.end_time_picker.setTime(QTime(8, 0))
                 if which == "api_key":
-                    field, expected = page.llm_config_card.api_key_edit, 4  # AI设置
+                    field, expected = page.llm_config_card.api_key_edit, 8  # 更多功能
                     field.clear()
                 elif which == "model":
-                    field, expected = page.llm_config_card.model_name_edit, 4
+                    field, expected = page.llm_config_card.model_name_edit, 8
                     field.clear()
                 elif which in ("origin", "hours", "presale", "carrier"):
                     field = getattr(page.shipping_policy_card, {"origin": "origin_edit", "hours": "dispatch_hours_edit",
@@ -212,7 +212,7 @@ class SettingSectionNavigationTests(unittest.TestCase):
                     field, expected = page.business_hours_card.start_time_picker, 3
                     page.business_hours_card.end_time_picker.setTime(QTime(8, 0))
                 else:
-                    field, expected = page.night_mode_card.start_time_picker, 1  # 消息提醒
+                    field, expected = page.night_mode_card.start_time_picker, 8  # 更多功能
                     page.night_mode_card.end_time_picker.setTime(QTime(23, 0))
                 page._settings_scroll.verticalScrollBar().setValue(0)
                 with patch.object(scene, "validatePrompts", return_value=True), \
