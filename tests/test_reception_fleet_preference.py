@@ -49,10 +49,11 @@ class FleetPreferenceTests(unittest.TestCase):
             with self.subTest(platform=platform):
                 f=Fixture(platform)
                 f.fleet.enable(['synthetic'])
-                f.host.page_states['synthetic']=('loading','')
+                # 页面真崩（error）是离散 Failed 状态：立即停，不防抖。
+                f.host.page_states['synthetic']=('error','')
                 f.fleet.reconcile()
                 state=f.fleet.metadata()['stores']['synthetic']
-                self.assertEqual((state['phase'],state['reason']),('PAUSED','SOURCE_OR_PAGE_NOT_READY'))
+                self.assertEqual((state['phase'],state['reason']),('PAUSED','PAGE_LOAD_FAILED'))
                 self.assertFalse(f.backend['enabled'])
                 self.assertTrue(f.registry.record['auto_reply_enabled'])
                 f.host.page_states['synthetic']=('ready','')
@@ -106,13 +107,17 @@ class FleetPreferenceTests(unittest.TestCase):
         f.fleet.enable(['douyin-a'])
         f.douyin.views['douyin-a']['ready']=False
         f.fleet.reconcile()
+        # 防抖：瞬时未就绪不立即停。
+        self.assertNotIn(('douyin-a',False),f.douyin.calls)
+        f.now = 121.0
+        f.fleet.reconcile()
         self.assertIn(('douyin-a',False),f.douyin.calls)
 
     def test_runtime_stop_failure_stays_unverified_and_preserves_preference(self):
         f=Fixture('douyin')
         f.fleet.enable(['synthetic'])
         f.host._set_auto_enabled=Mock(side_effect=RuntimeError('synthetic stop failed'))
-        f.host.page_states['synthetic']=('loading','')
+        f.host.page_states['synthetic']=('error','')
         f.fleet.reconcile()
         self.assertEqual(f.fleet.metadata()['stores']['synthetic']['phase'],'STOP_UNVERIFIED')
         self.assertTrue(f.registry.record['auto_reply_enabled'])
@@ -131,6 +136,10 @@ class FleetPreferenceTests(unittest.TestCase):
             return old(sid, enabled)
         c.adapter.set_enabled=stop_and_user_pause
         c.adapter.ready=False
+        c.fleet.reconcile()
+        # 防抖：瞬时未就绪不立即停，重入暂停也暂不触发。
+        self.assertTrue(record['auto_reply_enabled'])
+        c.now = 121.0
         c.fleet.reconcile()
         self.assertFalse(record['auto_reply_enabled'])
         self.assertIn('a',c._explicit_pause)

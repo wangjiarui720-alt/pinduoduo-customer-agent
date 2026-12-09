@@ -184,9 +184,15 @@ class DouyinFleetAdapter:
                   ("session_id", "platform", "shop_id", "user_id", "identity_verified")}
         result.update(ready=False, can_send=False)
         browser = host.browsers.get(sid)
+        page_state = host.page_states.get(sid, (None,))[0]
+        # 离散页面信号，供 core 把「未就绪」分类为登录页/页面崩溃/瞬时源抖动，
+        # 而不是一律压成 SOURCE_OR_PAGE_NOT_READY（见 core/reception_fleet._inspect）。
+        result["route"] = getattr(browser, "current_route_kind", None) if browser is not None else None
+        result["page_state"] = page_state
+        result["account_state"] = host.account_states.get(sid)
         if (host._disposed or record.get("platform") != self.platform or browser is None
                 or getattr(browser, "_disposed", True) or host.account_states.get(sid) != "verified"
-                or host.page_states.get(sid, (None,))[0] != "ready"
+                or page_state != "ready"
                 or browser.current_route_kind != "chat_url" or host.store_runtime is None):
             return result
         capability = host.auto_controller.capability(sid)
@@ -450,7 +456,7 @@ class ReceptionFleetCoordinator(QObject):
         # new adapter has no recovery_snapshot/set_enable_guard the legacy
         # Titan pdd_intents path no longer starts.
         self.adapters = _build_adapters(host)
-        self.fleet = ReceptionFleet(FleetRegistryView(host.registry, self.pdd), self.adapters)
+        self.fleet = ReceptionFleet(FleetRegistryView(host.registry, self.pdd), self.adapters, clock=self.clock)
         # Pending admission owns one token. Its clock is suspended (None)
         # while the operator is on an idle, owned platform login page.
         self._pending, self._targets, self._blocked = {}, set(), {}

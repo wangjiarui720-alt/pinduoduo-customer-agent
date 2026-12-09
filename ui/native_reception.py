@@ -4187,6 +4187,7 @@ class NativeReceptionUI(QFrame):
                       "LOGIN_OR_SOURCE_NOT_READY": "账号或消息来源未就绪，请核对登录",
                       "PDD_ACCOUNT_MISSING_OR_AMBIGUOUS": "登录账号不存在或绑定不唯一，请重新扫码",
                       "SOURCE_OR_PAGE_NOT_READY": "接待页面或消息来源未就绪",
+                      "PAGE_LOAD_FAILED": "接待页面加载失败，请重新打开页面",
                       "PLATFORM_UNSUPPORTED": "该平台尚未接入自动接待，可在平台页面人工处理",
                       "IDENTITY_UNVERIFIED": "账号尚未核验",
                       "LIVE_IDENTITY_UNVERIFIED": "当前页面的登录身份未通过核验，请核对店铺与客服账号",

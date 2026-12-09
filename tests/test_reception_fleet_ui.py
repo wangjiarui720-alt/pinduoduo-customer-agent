@@ -276,9 +276,10 @@ class PureCoordinatorHarness:
         # 原始行为分叉。
         self.adapters = {"douyin": _FakeDouyinAdapterShell(self.adapter),
                          "pinduoduo": _FakePddAdapterShell(self.adapter)}
-        self.fleet = ReceptionFleet(FleetRegistryView(self.registry, self.pdd), self.adapters)
         self.now, self.timeout = 0.0, 10.0
         self.clock = lambda: self.now
+        self.fleet = ReceptionFleet(FleetRegistryView(self.registry, self.pdd), self.adapters,
+                                    clock=self.clock)
         self._pending, self._targets, self._blocked = {}, set(), {}
         self._launch_waiting = {}
         self._launch_timer = None

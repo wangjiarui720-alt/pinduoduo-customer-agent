@@ -29,13 +29,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 import threading
+import time
 
 
 FLEET_REASONS = frozenset({"NOT_ENABLED", "SESSION_UNVERIFIED", "IDENTITY_UNVERIFIED",
     "PLATFORM_UNSUPPORTED", "LIVE_IDENTITY_UNVERIFIED", "SOURCE_OR_PAGE_NOT_READY",
     "AUTOMATIC_SEND_UNSUPPORTED", "INSPECTION_FAILED", "BINDING_CHANGED",
     # 2026-11-14 P2 失败分类：登录过期需人工扫码 / 登错店（串号）零容忍冻结。
-    "ACCOUNT_MISMATCH", "LOGIN_REQUIRED",
+    "ACCOUNT_MISMATCH", "LOGIN_REQUIRED", "PAGE_LOAD_FAILED",
     "DELIVERY_UNVERIFIED", "BACKEND_NOT_ENABLED", "BACKEND_READY", "BACKEND_BASELINE_PENDING",
     "BACKEND_STATE_UNVERIFIED", "DUPLICATE_ACCOUNT", "SHOP_ALREADY_ACTIVE", "SESSION_LIMIT", "SHOP_LIMIT", "RECORD_LIMIT",
     "EXPLICIT_ENABLE", "ENABLE_REVOKED", "BACKEND_ENABLE_FAILED", "EXPLICIT_PAUSE", "BACKEND_DELIVERY_PENDING"})
@@ -43,6 +44,11 @@ FLEET_PHASES = frozenset({"OFF", "PAUSED", "STOP_UNVERIFIED", "BLOCKED", "STARTI
                          "RUNNING", "DISPOSED", "PARTIAL"})
 _INACTIVE_BACKEND_PHASES = frozenset({"OFF", "PAUSED", "ERROR", "STOPPED", "UNAVAILABLE",
     "DISCONNECTED", "SCOPE_CHANGED", "UNVERIFIED", "DISPOSED", "BLOCKED", "STOP_UNVERIFIED"})
+
+# 瞬时「源未就绪」的宽限期：消息源在软件渲染下每 30~60s 会间歇抖动（scope 漂移/
+# 轮询超时→_retire→ctx.ready=False），若 500ms reconcile 就立即暂停会形成 RUNNING↔PAUSED
+# 弹跳。这里给 120s 宽限：只有持续未就绪超过该时长（真故障）才暂停，源短暂抖动不改相位。
+_SOURCE_NOT_READY_GRACE = 120.0
 
 
 def _identifier(value):
@@ -63,12 +69,14 @@ class _Entry:
     reason: str = "NOT_ENABLED"
     cleanup_ok: bool = True
     dispatch_pending: bool = False
+    # 瞬时「源未就绪」的起始时间戳（time.monotonic）；用于 _refresh 的 120s 防抖。
+    not_ready_since: float | None = None
 
 
 class ReceptionFleet:
     """Coordinate per-platform backends without broadening their capabilities."""
 
-    def __init__(self, registry, adapters, *, max_sessions=16):
+    def __init__(self, registry, adapters, *, max_sessions=16, clock=time.monotonic):
         if not callable(getattr(registry, "get", None)):
             raise ValueError("fleet_registry_required")
         if type(max_sessions) is not int or not 1 <= max_sessions <= 256:
@@ -81,6 +89,7 @@ class ReceptionFleet:
                 raise ValueError("fleet_adapter_contract_required")
         self.registry, self.adapters = registry, dict(adapters)
         self.max_sessions = max_sessions
+        self._clock = clock
         self._owner = threading.get_ident()
         self._entries, self._busy, self._stopping = {}, set(), set()
         self._disposed = False
@@ -162,6 +171,15 @@ class ReceptionFleet:
                         ("platform", "shop_id", "user_id")) != identity):
                 return adapter, identity, "LIVE_IDENTITY_UNVERIFIED"
             if view.get("ready") is not True:
+                # 分类未就绪原因（对齐 OneDesk 的离散监控状态）：
+                # 登录页/账号未核验 → LOGIN_REQUIRED（AwaitingLogin，立即停）；
+                # 页面崩溃 → PAGE_LOAD_FAILED（Failed，立即停）；
+                # 页面在接待页但传输瞬时未就绪 → SOURCE_OR_PAGE_NOT_READY（防抖）。
+                if (view.get("route") == "login"
+                        or view.get("account_state") not in (None, "verified")):
+                    return adapter, identity, "LOGIN_REQUIRED"
+                if view.get("page_state") == "error":
+                    return adapter, identity, "PAGE_LOAD_FAILED"
                 return adapter, identity, "SOURCE_OR_PAGE_NOT_READY"
             if view.get("can_send") is not True:
                 return adapter, identity, "AUTOMATIC_SEND_UNSUPPORTED"
@@ -177,6 +195,7 @@ class ReceptionFleet:
         entry.requested = entry.enabled = entry.ready = False
         entry.dispatch_pending = False
         entry.phase, entry.reason = "PAUSED", reason
+        entry.not_ready_since = None  # 暂停后重新计数，下次未就绪从零开始防抖
         if entry.sid in self._stopping:
             return
         adapter = self.adapters.get(entry.platform)
@@ -226,8 +245,21 @@ class ReceptionFleet:
             except Exception:
                 pass
         if reason or identity != entry.identity:
+            # 分类 + 防抖：LOGIN_REQUIRED/PAGE_LOAD_FAILED/绑定变化是真实状态变化，立即停；
+            # SOURCE_OR_PAGE_NOT_READY 是瞬时源抖动，给 _SOURCE_NOT_READY_GRACE 宽限，
+            # 期间保持当前相位（继续 RUNNING），等源在 _tick_restore 里恢复；持续超时才暂停。
+            if reason == "SOURCE_OR_PAGE_NOT_READY" and identity == entry.identity:
+                now = self._clock()
+                if entry.not_ready_since is None:
+                    entry.not_ready_since = now
+                    return
+                if now - entry.not_ready_since < _SOURCE_NOT_READY_GRACE:
+                    return
+            else:
+                entry.not_ready_since = None
             self._stop(entry, "BINDING_CHANGED" if identity is not None and identity != entry.identity else reason)
             return
+        entry.not_ready_since = None
         try:
             status = adapter.metadata(entry.sid)
             if (not isinstance(status, Mapping) or type(status.get("enabled")) is not bool

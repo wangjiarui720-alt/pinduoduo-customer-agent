@@ -57,7 +57,9 @@ class ReceptionFleetTests(unittest.TestCase):
         }
         self.registry = Registry(self.records)
         self.douyin, self.pdd = Adapter(self.records), Adapter(self.records)
-        self.fleet = ReceptionFleet(self.registry, {"douyin": self.douyin, "pinduoduo": self.pdd})
+        self.now = 0.0
+        self.fleet = ReceptionFleet(self.registry, {"douyin": self.douyin, "pinduoduo": self.pdd},
+                                    clock=lambda: self.now)
 
     def test_default_off_even_when_all_saved_reply_preferences_are_on(self):
         state = self.fleet.metadata()
@@ -190,12 +192,30 @@ class ReceptionFleetTests(unittest.TestCase):
         self.fleet.enable(self.records)
         self.douyin.views["douyin-a"]["ready"] = False
         state = self.fleet.reconcile()
+        # 防抖：瞬时未就绪不立即暂停，仍保持 RUNNING。
+        self.assertEqual(state["stores"]["douyin-a"]["phase"], "RUNNING")
+        # 持续超过 120s 宽限才暂停（真故障）。
+        self.now = 121.0
+        state = self.fleet.reconcile()
         self.assertEqual(state["ready"], 2)
         self.assertEqual(state["stores"]["douyin-a"]["phase"], "PAUSED")
         self.douyin.views["douyin-a"]["ready"] = True
         self.fleet.reconcile()
         self.assertEqual(self.douyin.calls.count(("douyin-a", True)), 1)
         self.assertEqual(self.douyin.calls.count(("douyin-a", False)), 1)
+
+    def test_login_page_and_page_error_pause_immediately_without_debounce(self):
+        # 离散监控状态（对齐 OneDesk）：登录页→LOGIN_REQUIRED、页面崩溃→PAGE_LOAD_FAILED
+        # 都是真实状态变化，不经过 120s 防抖，立即暂停。
+        self.fleet.enable(self.records)
+        self.douyin.views["douyin-a"].update(ready=False, route="login")
+        state = self.fleet.reconcile()
+        self.assertEqual((state["stores"]["douyin-a"]["phase"],
+                          state["stores"]["douyin-a"]["reason"]), ("PAUSED", "LOGIN_REQUIRED"))
+        self.pdd.views["pdd-a"].update(ready=False, page_state="error")
+        state = self.fleet.reconcile()
+        self.assertEqual((state["stores"]["pdd-a"]["phase"],
+                          state["stores"]["pdd-a"]["reason"]), ("PAUSED", "PAGE_LOAD_FAILED"))
 
     def test_registry_identity_rebind_pauses_old_runtime_before_new_identity_can_start(self):
         self.fleet.enable(["douyin-a", "pdd-a"])
