@@ -122,6 +122,13 @@ _CHAPTERS = (
      "也不应将本地明细当作跨设备完整账单。"),
 )
 
+# 面包屑 → 设置分区名的映射（「通用设置 → X」可点击跳转到对应分区）。
+_BREADCRUMB_SECTIONS = {
+    "通用设置 → AI设置": "AI设置",
+    "通用设置 → 全局兜底设置": "全局兜底设置",
+    "通用设置 → 消息提醒": "消息提醒",
+}
+
 
 class ManualPage(QFrame):
     """使用说明书（独立页面，左目录 + 右章节详情）。"""
@@ -230,9 +237,21 @@ class ManualPage(QFrame):
             ch_title.setStyleSheet("font-size:14px;font-weight:600;color:#142235;")
             page_layout.addWidget(ch_title)
             if bread:
-                bread_label = BodyLabel(bread)
-                bread_label.setStyleSheet("color:#4265F5;")
-                page_layout.addWidget(bread_label)
+                section = _BREADCRUMB_SECTIONS.get(bread)
+                if section:
+                    bread_btn = QPushButton(bread)
+                    bread_btn.setObjectName("manualBreadcrumbLink")
+                    bread_btn.setStyleSheet(
+                        "QPushButton#manualBreadcrumbLink { color:#4265F5; background:transparent;"
+                        " border:none; text-align:left; padding:0; }")
+                    bread_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    bread_btn.clicked.connect(
+                        lambda _=False, s=section: self._jump_to_settings_section(s))
+                    page_layout.addWidget(bread_btn)
+                else:
+                    bread_label = BodyLabel(bread)
+                    bread_label.setStyleSheet("color:#4265F5;")
+                    page_layout.addWidget(bread_label)
             if desc:
                 d = BodyLabel(desc)
                 d.setWordWrap(True)
@@ -263,3 +282,14 @@ class ManualPage(QFrame):
         body.addWidget(scroll, 1)
         root.addLayout(body, 1)
         self._nav_buttons[0].setChecked(True)
+
+    def _jump_to_settings_section(self, section):
+        """说明书面包屑「通用设置 → X」跳转到设置页对应分区。"""
+        window = self.window()
+        open_tool = getattr(window, "open_tool", None)
+        if callable(open_tool):
+            open_tool("settings")
+        setting = getattr(window, "settingInterface", None)
+        jump = getattr(setting, "open_settings_section", None)
+        if callable(jump):
+            jump(section)

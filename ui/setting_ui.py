@@ -1499,6 +1499,10 @@ class SettingUI(QFrame):
         """公开跳转入口（main_ui open_tool / 外部工具路由）。"""
         self._show_settings_section(index)
 
+    def open_settings_section(self, name):
+        """按分区名跳转（使用说明书面包屑「通用设置 → X」用）。"""
+        self._show_settings_section(self._section_index(name))
+
     def focus_orders_section(self):
         """外部入口（AI配置·算力消耗明细）：跳转到"我的订单"页。"""
         self._show_settings_section(self._section_index("我的订单"))
