@@ -8678,7 +8678,14 @@ class NativeReceptionUI(QFrame):
                                 "平台接待内核不可用；页面与草稿操作已暂停，请联系维护人员。")
             self._trace_switch_fault(session_id, old, "ImportError")
             return False
-        except Exception:
+        except Exception as error:
+            try:
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).exception(
+                    "open_session_failed sid={} from={} type={}: {}",
+                    session_id, old, type(error).__name__, error)
+            except Exception:
+                pass
             if guard is not None and (self._shop_navigation_epoch != navigation_epoch
                                       or self.current_session_id not in (old, session_id)):
                 self.status.setText("提醒或店铺已变化，请在当前页面核对。")

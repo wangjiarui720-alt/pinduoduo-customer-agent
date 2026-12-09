@@ -188,6 +188,7 @@ class PlatformBrowser(QWidget):
     def _setup_view(self):
         """创建 view/page（渲染壳），保留 self.profile（登录态）。resume 时复用。"""
         from PyQt6.QtWebEngineWidgets import QWebEngineView
+        from PyQt6.QtWebEngineCore import QWebEngineSettings
         self.view = QWebEngineView(self)
         self._page = self._PageClass(self.profile, self.view)
         self.view.setPage(self._page)
