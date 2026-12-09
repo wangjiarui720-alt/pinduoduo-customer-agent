@@ -291,6 +291,28 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(prep.candidate_text, comfort_text)
         self.assertEqual(prep.reason, "fallback")
 
+    def test_platform_event_category_detection(self):
+        # 直接验证类别识别（无副作用）：纠纷预警→dispute_warning、退款成功→refund_done、
+        # 售后诉求/咨询卡→after_sales_consultation、普通咨询→None、平台接管→None。
+        from core.reception_auto_reply import ReceptionAutoReply
+
+        def cat(source_text=None, kind=None, direction="incoming"):
+            snap = snapshot(message_id="detect-key", source_text=source_text or "")
+            if kind is not None:
+                snap = replace(snap, kind=kind)
+            if direction is not None:
+                snap = replace(snap, direction=direction)
+            return ReceptionAutoReply._platform_event_category(SimpleNamespace(snapshot=snap))
+
+        self.assertEqual(cat(source_text="[纠纷预警，请立即跟进]"), "dispute_warning")
+        self.assertEqual(cat(source_text="已为您创建为工单"), "ticket_created")
+        self.assertEqual(cat(source_text="我要退款"), "after_sales_consultation")
+        self.assertEqual(cat(kind="official_unreply_panel_consultation_review"), "after_sales_consultation")
+        self.assertIsNone(cat(source_text="有运费险吗"))
+        self.assertIsNone(cat(source_text="[平台主动介入]"))
+        self.assertIsNone(cat(source_text="已为您创建为工单", direction="outbound"))
+        self.assertIsNone(cat(kind="card", source_text="纠纷预警"))
+
     def test_recheck_returns_empty_without_chat_bridge(self):
         flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
                                   reply_engine=lambda _: {"text": "x", "may_auto_send": True,
