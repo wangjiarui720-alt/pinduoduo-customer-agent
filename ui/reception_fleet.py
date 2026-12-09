@@ -809,7 +809,11 @@ class ReceptionFleetCoordinator(QObject):
             else:
                 # A fault pause is wanted again as soon as the page or source
                 # recovers; schedule the self-heal retry explicitly.
-                self._restore_at[sid] = self.clock() + 30.0
+                # 12-09 防抖：软件渲染下消息源（页面 SDK 投递）每 30~60s 会
+                # 间歇性「就绪↔未就绪」抖动，30s 冷却会让店铺刚重新准入又被
+                # 打回，形成 RUNNING↔PAUSED 弹回循环。拉长到 120s，给页面/源
+                # 足够时间稳定，避免接待状态反复弹跳。
+                self._restore_at[sid] = self.clock() + 120.0
             if was_pending or was_preflight or pending_stop_unknown:
                 self._stop_pending(sid)
         if explicit:
