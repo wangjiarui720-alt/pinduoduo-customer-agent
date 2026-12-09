@@ -210,14 +210,15 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(store.retryable(1000.0), [])
 
     def test_consultation_review_comfort_records_learnable_followup(self):
-        # 售后咨询卡：安抚发送后打 followup 标记，人工复核走 finish() 沉淀学习库。
+        # 售后咨询卡：AI 理解不了（empty_candidate）→ 兜底发售后安抚，打 followup
+        # 标记，人工复核走 finish() 沉淀学习库。
         snap = snapshot(kind="official_unreply_panel_consultation_review", platform="pinduoduo",
                         source_text="快点退款吧", message_id="cons-key")
         flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
-            reply_engine=lambda _: {"text": "忽略", "may_auto_send": True, "reason": "ready"},
+            reply_engine=lambda _: {"text": "", "may_auto_send": False, "reason": "empty_candidate"},
             chat_record_bridge=self.bridge)
         comfort_text = "亲，您的售后申请我们已收到，正在加急核实处理，会尽快给您答复，请您放心～"
-        with patch("core.reception_auto_reply.ReceptionAutoReply._platform_event_comfort_text",
+        with patch("core.reception_auto_reply.ReceptionAutoReply._comfort_for_category",
                    return_value=comfort_text):
             flow.set_enabled(snap.session_id, True)
             flow.observe(replace(snap, message_id="initial"))
@@ -232,13 +233,13 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(case["question"], "快点退款吧")
 
     def test_after_sales_request_text_records_learnable_followup(self):
-        # 买家发「我要退款」文字诉求：走售后安抚 + followup（人工复核落学习库）。
+        # 买家发「我要退款」文字诉求：AI 理解不了 → 兜底售后安抚 + followup。
         snap = snapshot(platform="pinduoduo", source_text="我要退款", message_id="refund-key")
         flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
-            reply_engine=lambda _: {"text": "忽略", "may_auto_send": True, "reason": "ready"},
+            reply_engine=lambda _: {"text": "", "may_auto_send": False, "reason": "empty_candidate"},
             chat_record_bridge=self.bridge)
         comfort_text = "亲，您的售后申请我们已收到，正在加急核实处理，会尽快给您答复，请您放心～"
-        with patch("core.reception_auto_reply.ReceptionAutoReply._platform_event_comfort_text",
+        with patch("core.reception_auto_reply.ReceptionAutoReply._comfort_for_category",
                    return_value=comfort_text):
             flow.set_enabled(snap.session_id, True)
             flow.observe(replace(snap, message_id="initial"))
@@ -254,13 +255,41 @@ class FollowupTests(unittest.TestCase):
         flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
             reply_engine=lambda _: {"text": "有", "may_auto_send": True, "reason": "ready"},
             chat_record_bridge=self.bridge)
-        with patch("core.reception_auto_reply.ReceptionAutoReply._platform_event_comfort_text",
-                   return_value=None):
+        flow.set_enabled(snap.session_id, True)
+        flow.observe(replace(snap, message_id="initial"))
+        job = flow.observe(snap)
+        prep = asyncio.run(flow.prepare(job))
+        self.assertNotEqual(prep.followup_reason, "after_sales_consultation")
+
+    def test_platform_event_prefers_ai_reply_when_ai_understands(self):
+        # 平台事件提示本身代表需要回复：AI 能理解时优先用 AI 回复，不用兜底安抚。
+        snap = snapshot(platform="pinduoduo", source_text="[纠纷预警，请立即跟进]", message_id="dispute-key")
+        flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
+            reply_engine=lambda _: {"text": "您好，关于您反馈的问题我们正在加急核实处理，请放心。",
+                                    "may_auto_send": True, "reason": "ready"},
+            chat_record_bridge=self.bridge)
+        flow.set_enabled(snap.session_id, True)
+        flow.observe(replace(snap, message_id="initial"))
+        job = flow.observe(snap)
+        prep = asyncio.run(flow.prepare(job))
+        self.assertEqual(prep.candidate_text, "您好，关于您反馈的问题我们正在加急核实处理，请放心。")
+        self.assertNotEqual(prep.reason, "fallback")
+
+    def test_platform_event_falls_back_to_comfort_when_ai_cannot_understand(self):
+        # AI 理解不了（empty_candidate）→ 兜底发纠纷预警中性安抚，保证回复率。
+        snap = snapshot(platform="pinduoduo", source_text="[纠纷预警，请立即跟进]", message_id="dispute-key-2")
+        flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,
+            reply_engine=lambda _: {"text": "", "may_auto_send": False, "reason": "empty_candidate"},
+            chat_record_bridge=self.bridge)
+        comfort_text = "亲，给您带来不便非常抱歉，我们会尽快核实并积极与您沟通处理，请您放心～"
+        with patch("core.reception_auto_reply.ReceptionAutoReply._comfort_for_category",
+                   return_value=comfort_text):
             flow.set_enabled(snap.session_id, True)
             flow.observe(replace(snap, message_id="initial"))
             job = flow.observe(snap)
             prep = asyncio.run(flow.prepare(job))
-        self.assertNotEqual(prep.followup_reason, "after_sales_consultation")
+        self.assertEqual(prep.candidate_text, comfort_text)
+        self.assertEqual(prep.reason, "fallback")
 
     def test_recheck_returns_empty_without_chat_bridge(self):
         flow = ReceptionAutoReply(ledger_path=self.root / "ledger.sqlite", clock=lambda: 1000.,

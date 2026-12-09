@@ -2237,36 +2237,54 @@ class ReceptionAutoReply:
         except Exception:
             return False
 
-    def _platform_event_comfort_text(self, job):
-        """平台事件安抚（原生链路）：命中安全事件白名单返回中性话术，否则 None。"""
+    @staticmethod
+    def _platform_event_category(job):
+        """平台事件类别识别（无副作用）：返回可安抚类别或 None。
+
+        平台事件提示本身代表「需要回复」。识别出类别后，prepare 优先让 AI 接管
+        理解并生成上下文相关回复；AI 理解不了时用该类别的中性安抚兜底（见
+        _comfort_for_category）。这里只做识别，不写频控/观察账本。
+        """
         snapshot = job.snapshot
         if snapshot.repeat_answer_notice_id or snapshot.kind == "card" or snapshot.direction != "incoming":
             return None
         # 售后咨询卡（consultation_review）：卡片类事件无文本关键词可匹配，
-        # dispatch 以 kind 标记传入，这里直接发售后安抚使会话转「已回复」，
-        # 人工复核仍由义务账本（complete 侧 needs_human）保留。
+        # dispatch 以 kind 标记传入。
         if snapshot.kind == "official_unreply_panel_consultation_review":
-            try:
-                from core.platform_event_comfort import comfort_for_category
-                return comfort_for_category("after_sales_consultation", snapshot.shop_id, snapshot.customer_uid)
-            except Exception:
-                return None
+            return "after_sales_consultation"
         text = snapshot.source_text or ""
         if not text.strip():
             return None
-        # 买家明确退款/售后诉求：发售后安抚（而非 AI 引导「请点申请售后」），
-        # 让会话在平台侧直接转「已回复」，避免超时。
         try:
-            from core.platform_event_comfort import (AFTER_SALES_REQUEST_KEYWORDS, comfort_for_category)
+            from core.platform_event_comfort import (AFTER_SALES_REQUEST_KEYWORDS, identify_event, NEVER_CATEGORY)
+            # 买家明确退款/售后诉求：售后安抚（而非 AI 引导「请点申请售后」）。
             if any(keyword in text for keyword in AFTER_SALES_REQUEST_KEYWORDS):
-                return comfort_for_category("after_sales_consultation", snapshot.shop_id, snapshot.customer_uid)
-        except Exception:
-            pass
-        try:
-            from core.platform_event_comfort import comfort_if_platform_event
-            return comfort_if_platform_event(text, snapshot.shop_id, snapshot.customer_uid)
+                return "after_sales_consultation"
+            category = identify_event(text)
+            return None if category in (None, NEVER_CATEGORY) else category
         except Exception:
             return None
+
+    def _comfort_for_category(self, category, job):
+        """按类别取安抚话术（含频控/观察副作用）；失败或频控去重返回 None。"""
+        snapshot = job.snapshot
+        try:
+            from core.platform_event_comfort import comfort_for_category
+            return comfort_for_category(category, snapshot.shop_id, snapshot.customer_uid)
+        except Exception:
+            return None
+
+    def _fallback_text_for(self, job, comfort_category):
+        """兜底文案：平台事件优先用中性安抚话术，否则用通用确认语。
+
+        只在 AI 确实没给出可用回复时才调用——_comfort_for_category 有频控/
+        观察副作用，AI 成功时不应写这些账本。
+        """
+        if comfort_category is not None:
+            comfort = self._comfort_for_category(comfort_category, job)
+            if comfort:
+                return comfort
+        return self._fallback_reply(job.snapshot)
 
     async def prepare(self, job):
         """Worker-safe AI/JEV only. Never calls a UI or send adapter."""
@@ -2302,28 +2320,18 @@ class ReceptionAutoReply:
         supplied_reason = None
         send_then_review = False
         review_note, comp_result, followup_reason = "", None, ""
+        comfort_category = None
         status = "DRAFT_REVIEW"
         try:
             if job.snapshot.repeat_answer_notice_id and self.reply_engine is None:
                 raise ValueError("repeat_answer_engine_required")
             if self.reply_engine is not None:
-                # 2026-11-19 平台事件安抚接入原生链路：纠纷预警/退款成功/工单
-                # 创建等平台推送的事件类"消息"不是买家问句，AI 内容回复答非
-                # 所问；但平台工作台把会话计入「待回复」推高考核。命中安全
-                # 事件白名单时直接用中性安抚话术作为回复（跳过 AI 生成），
-                # 走既有发送确认链路。频控/话术覆盖由 platform_event_comfort
-                # 承担（与旧 SDK 链路同源，runtime/comfort_overrides.json 可改）。
-                comfort = self._platform_event_comfort_text(job)
-                if comfort:
-                    result = {"text": comfort, "jev_available": True,
-                              "may_auto_send": True, "reason": "ready"}
-                    # 售后场景（咨询卡 / 买家退款诉求文字）：安抚发送后仍需
-                    # 人工复核（售后结果），打 followup 标记让复核走 finish()
-                    # 沉淀学习库。
-                    if self._after_sales_scenario(job.snapshot):
-                        result["followup_reason"] = "after_sales_consultation"
-                else:
-                    result = await self._await(self.reply_engine(job))
+                # 2026-12-09 策略调整：平台事件提示本身代表「需要回复」。优先让
+                # AI 接管理解并生成上下文相关回复（能理解最好）；AI 理解不了时
+                # 用该类别的中性安抚话术兜底发出，保证回复率（见下方 fallback）。
+                # comfort_category 仅用于识别，频控/观察副作用在兜底真正触发时才写。
+                comfort_category = self._platform_event_category(job)
+                result = await self._await(self.reply_engine(job))
                 if not isinstance(result, Mapping):
                     raise ValueError("invalid_engine_result")
                 text = result.get("text", "")
@@ -2369,26 +2377,27 @@ class ReceptionAutoReply:
                     except Exception:
                         available, summary = False, "jve_advisory=unavailable"
             # AI 失败/不放行（除转人工）→ 兜底先回复，保证 3 分钟回复率不沉默。
+            # 平台事件（纠纷预警/退款/售后）优先用中性安抚话术兜底，而非通用确认语。
             if (isinstance(text, str) and not text.strip() and isinstance(supplied_reason, str)
                     and supplied_reason in _ENGINE_REASONS and supplied_reason != "ready"):
                 if supplied_reason in _NO_FALLBACK_REASONS:
                     text, available, allowed, status, reason = "", False, False, "SKIPPED", supplied_reason
                 else:
-                    text, available, allowed, status, reason = self._fallback_reply(job.snapshot), True, True, "PREPARED", "fallback"
+                    text, available, allowed, status, reason = self._fallback_text_for(job, comfort_category), True, True, "PREPARED", "fallback"
             elif not isinstance(text, str) or not text.strip() or len(text) > 12000:
-                text, available, allowed, status, reason = self._fallback_reply(job.snapshot), True, True, "PREPARED", "fallback"
+                text, available, allowed, status, reason = self._fallback_text_for(job, comfort_category), True, True, "PREPARED", "fallback"
             else:
                 text = text.strip()
                 # The engine already separates JVE advice from identity,
                 # knowledge, configured scope and unperformed-action checks.
                 if allowed is not True and reason not in _NO_FALLBACK_REASONS:
-                    text, allowed, status, reason = self._fallback_reply(job.snapshot), True, "PREPARED", "fallback"
+                    text, allowed, status, reason = self._fallback_text_for(job, comfort_category), True, "PREPARED", "fallback"
                 else:
                     status = "PREPARED" if allowed is True else "DRAFT_REVIEW"
         except asyncio.CancelledError:
             available, allowed, status, reason = False, False, "CANCELLED", "generation_cancelled"
         except Exception:
-            text, available, allowed, status, reason = self._fallback_reply(job.snapshot), True, True, "PREPARED", "fallback"
+            text, available, allowed, status, reason = self._fallback_text_for(job, comfort_category), True, True, "PREPARED", "fallback"
         finally:
             with self._lock:
                 self._preparing.discard(job.job_id)
@@ -2402,6 +2411,10 @@ class ReceptionAutoReply:
                 status, allowed, reason = "CANCELLED", False, stale
             if reason == "fallback" and status == "PREPARED":
                 followup_reason = "generation_unavailable"
+            # 售后场景（咨询卡 / 买家退款诉求文字）：无论 AI 是否理解、是否兜底，
+            # 都打 after_sales followup，供人工复核走 finish() 沉淀学习库。
+            if self._after_sales_scenario(job.snapshot):
+                followup_reason = "after_sales_consultation"
             retry_after = 0.0
             if (reason == "fallback" and status == "PREPARED"
                     and supplied_reason in _RETRYABLE_FALLBACK_REASONS):
