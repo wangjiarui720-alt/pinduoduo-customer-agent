@@ -8485,6 +8485,7 @@ class NativeReceptionUI(QFrame):
         """Show current alerts separately from last-known, unverified rows."""
         if self._disposed:
             return
+        self._notify_new_handoff_cases(entries)
         try:
             if getattr(self, "_human_popup", None) is None:
                 self._human_popup = _HumanInterventionPopup(
@@ -8492,6 +8493,33 @@ class NativeReceptionUI(QFrame):
                     is_current=self._human_intervention_row_current)
             self._human_popup.set_rows(entries, unknown_count, unknown_stores,
                 review_stores=review_stores, review_unknown=review_unknown)
+        except Exception:
+            pass
+
+    def _notify_new_handoff_cases(self, entries):
+        """出现新的 needs_human/兜底复核行时按 handoff_notify.voice_enabled 播报。"""
+        try:
+            known = getattr(self, "_human_intervention_notified", set())
+            changed = False
+            for row in entries:
+                if not isinstance(row, dict):
+                    continue
+                case_key = row.get("_case_key")
+                if not case_key or case_key in known:
+                    continue
+                known.add(case_key)
+                changed = True
+                sid = row.get("sid", "")
+                session = self.registry.get(sid) if sid else None
+                if not isinstance(session, dict):
+                    continue
+                from core.reception_notifier import notify_handoff
+                notify_handoff(session.get("platform", ""),
+                               session.get("shop_id", ""), case_key)
+            if changed:
+                if len(known) > 4096:
+                    known = set(list(known)[-2048:])
+                self._human_intervention_notified = known
         except Exception:
             pass
 

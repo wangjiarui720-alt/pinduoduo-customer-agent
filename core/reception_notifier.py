@@ -64,3 +64,40 @@ def play_preview_sound() -> bool:
         return True
     except Exception:
         return False
+
+
+_handoff_notified_keys: set[str] = set()
+
+
+def notify_handoff(platform, shop_id, case_key, *, config_get=None) -> bool:
+    """转人工语音提示：出现新的 needs_human 复核行时播报（按 case_key 去重）。
+
+    与 notify_new_buyer_message 分开去重集合，避免消息键与复核键互相挤占。
+    """
+    if config_get is None:
+        try:
+            from config import get_config
+        except Exception:
+            return False
+        config_get = get_config
+    if not case_key or platform not in {"pinduoduo", "douyin"} or not shop_id:
+        return False
+    try:
+        if not config_get("handoff_notify.voice_enabled", False):
+            return False
+    except Exception:
+        return False
+    with _lock:
+        if case_key in _handoff_notified_keys:
+            return False
+        _handoff_notified_keys.add(case_key)
+        if len(_handoff_notified_keys) > _NOTIFIED_LIMIT:
+            for stale in list(_handoff_notified_keys)[: _NOTIFIED_LIMIT // 2]:
+                _handoff_notified_keys.discard(stale)
+    try:
+        import winsound
+        winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        return True
+    except Exception as exc:
+        logger.debug(f"转人工提示音播放失败（忽略）: {type(exc).__name__}: {exc}")
+        return False
