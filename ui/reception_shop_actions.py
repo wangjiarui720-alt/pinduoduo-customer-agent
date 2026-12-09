@@ -1,10 +1,13 @@
 """Bind the single-shop deletion lifecycle to the actual native host."""
+import logging
 from pathlib import Path
 import time
 
 from PyQt6.QtCore import QTimer
 
 from core.reception_shop_lifecycle import ReceptionShopLifecycle
+
+_LOG = logging.getLogger(__name__)
 
 
 class NativeShopActions:
@@ -199,6 +202,44 @@ class NativeShopActions:
     def deletion_in_progress(self, sid):
         return sid in self._delete_tokens
 
+    def _release_in_progress(self, sid):
+        """Drop stale UI-only deletion markers after a terminal failed attempt.
+
+        ``_capture_delete_scope`` refuses any shop in ``host._deleting_sessions``.
+        On a failed delete the old code only dropped the retry token, leaving
+        that marker (and ``_held``) set forever, so the shop could never be
+        deleted again in the same session. The lifecycle owns its own cleanup
+        ledger; these are only click guards and must be released on failure.
+        """
+        host = self.host
+        self._delete_tokens.pop(sid, None)
+        self._deadlines.pop(sid, None)
+        deleting = getattr(host, "_deleting_sessions", None)
+        if isinstance(deleting, set):
+            deleting.discard(sid)
+        getattr(self, "_held", {}).pop(sid, None)
+        getattr(self, "_ready", {}).pop(sid, None)
+        # Keep _forget_states: UNKNOWN means a cleanup result is still pending
+        # and must never be repeated implicitly.
+        refresh = getattr(host, "refresh_sessions", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                pass
+
+    def _log_delete_failure(self, sid, result, error=None):
+        try:
+            state = (self._shutdown(sid) if not getattr(self.host, "_disposed", False)
+                     else None)
+        except Exception as exc:
+            state = {"_error": type(exc).__name__}
+        _LOG.warning(
+            "shop_delete_failed sid=%s status=%s reason=%s ready=%s shutdown=%s error=%s",
+            sid, (result or {}).get("status"), (result or {}).get("reason"),
+            getattr(self, "_ready", {}).get(sid), state, repr(error) if error else "",
+        )
+
     def delete(self, sid):
         if self.host._disposed:
             return None
@@ -220,10 +261,10 @@ class NativeShopActions:
             return None
         try:
             result = self.lifecycle.delete(sid)
-        except Exception:
+        except Exception as error:
             if self._delete_tokens.get(sid) is token:
-                self._delete_tokens.pop(sid, None)
-                self._deadlines.pop(sid, None)
+                self._log_delete_failure(sid, None, error)
+                self._release_in_progress(sid)
             raise
         if self._delete_tokens.get(sid) is not token:
             return result
@@ -240,20 +281,20 @@ class NativeShopActions:
                     cache.pop(sid, None)
             self.host.status.setText("店铺已删除，可点击 + 重新添加")
         elif getattr(self, "_forget_states", {}).get(sid) == "UNKNOWN":
-            self._delete_tokens.pop(sid, None)
-            self._deadlines.pop(sid, None)
+            self._log_delete_failure(sid, result)
+            self._release_in_progress(sid)
             self.host.status.setText("账号清理结果待核验；已停止自动清理，请检查后再操作")
         elif result["retryable"] and self.clock() < self._deadlines[sid]:
             self.host.status.setText("正在停止该店接待并释放登录页面…")
             try:
                 QTimer.singleShot(150, lambda: self._delete_attempt(sid, token))
-            except Exception:
+            except Exception as error:
                 if self._delete_tokens.get(sid) is token:
-                    self._delete_tokens.pop(sid, None)
-                    self._deadlines.pop(sid, None)
+                    self._log_delete_failure(sid, result, error)
+                    self._release_in_progress(sid)
                 self.host.status.setText("店铺尚未完成删除：无法安排重试，请稍候再试")
         else:
-            self._delete_tokens.pop(sid, None)
-            self._deadlines.pop(sid, None)
+            self._log_delete_failure(sid, result)
+            self._release_in_progress(sid)
             self.host.status.setText("店铺尚未完成删除：接待、登录核验或发送结果仍待确认；请先核对平台状态后再操作")
         return result

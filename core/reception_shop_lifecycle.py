@@ -17,11 +17,16 @@ delete is used. Registry deletion uses a fresh compare-and-swap record.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import logging
 import os
 from pathlib import Path
 import re
 import threading
+import time
 import uuid
+
+
+_LOG = logging.getLogger(__name__)
 
 
 _FALSE_PROOFS = ("enabled", "pending", "in_flight", "unverified_dispatch", "stop_unverified")
@@ -123,8 +128,19 @@ class ReceptionShopLifecycle:
         _no_reparse(destination)
         if not _inside(base, self.profile_root) or not _inside(destination, self.archive_root):
             raise ValueError("PROFILE_PATH_UNVERIFIED")
-        os.replace(base, destination)
-        return destination
+        # QtWebEngine 释放 profile 的 SQLite 句柄是异步的：close_browser 里
+        # sip.delete(profile) 后，Chromium 的 History/Cookies 存储可能仍短暂
+        # 占用文件，Windows 下重命名目录会报 PermissionError(WinError 5)。
+        # 这里短窗口重试，避免删除在归档阶段被一次共享违例打断。
+        last_error = None
+        for attempt in range(30):
+            try:
+                os.replace(base, destination)
+                return destination
+            except OSError as exc:  # PermissionError / WinError 32 共享违例
+                last_error = exc
+                time.sleep(0.5)
+        raise last_error
 
     def _restore_archive(self, base, archive):
         if archive is None:
@@ -199,7 +215,9 @@ class ReceptionShopLifecycle:
             removed = self.registry.remove(sid, expected=current)
             if removed is None:
                 raise ValueError("registry_removed_elsewhere")
-        except Exception:
+        except Exception as error:
+            _LOG.warning("shop_lifecycle_archive_or_commit_failed sid=%s error=%s: %s",
+                         sid, type(error).__name__, error)
             if not self._restore_archive(base, archive):
                 return self._result("RECOVERY_REQUIRED", "PROFILE_ROLLBACK_FAILED", archive=archive)
             return self._result("BLOCKED", "ARCHIVE_OR_REGISTRY_COMMIT_FAILED", retryable=True)
