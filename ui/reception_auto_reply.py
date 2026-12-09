@@ -1933,6 +1933,7 @@ class NativeAutoReplyController(QObject):
                 "image_reference_unverified": "买家图片来源未通过核验，本轮未生成或发送回复",
                 "image_download_failed": "买家图片下载失败，本轮未生成或发送回复",
                 "image_recognition_unavailable": "买家图片识别暂不可用，本轮未生成或发送回复",
+                "human_handoff": "命中转人工规则或关键词，本轮不自动回复，请人工处理",
             }
             self._status(sid, prepared.status, blocked.get(prepared.reason, "候选已失效或生成失败，未发送"))
             return

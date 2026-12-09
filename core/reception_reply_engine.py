@@ -527,6 +527,19 @@ class ReceptionReplyEngine:
             return getattr(job, name) is True
         return getattr(snapshot, name, True) is True
 
+    @staticmethod
+    def _keyword_handoff_hit(source_text):
+        """全局 keyword_handoff 关键词命中判定（只对 source_text 做，casefold）。"""
+        try:
+            from core.reception_settings import keyword_handoff
+            keywords = keyword_handoff()
+            if not keywords:
+                return False
+            folded = source_text.casefold()
+            return any(word.casefold() in folded for word in keywords)
+        except Exception:
+            return False
+
     async def __call__(self, job):
         snapshot = job.snapshot
         platform = str(snapshot.platform)
@@ -715,6 +728,10 @@ class ReceptionReplyEngine:
                 or (image_no_text and not media_context)):
             return _result(reason="invalid_context")
         query_text = source_text + ("\n" + media_context if media_context else "")
+        # 全局关键词转人工（keyword_handoff）：命中即硬转人工，不自动回（省一次 LLM）。
+        if self._keyword_handoff_hit(source_text):
+            return _result(reason="human_handoff", handoff=True,
+                           summary="gate=global_keyword_handoff")
         verified = (identity_verified is True and _official_id_present(shop_id)
                     and _official_id_present(customer_uid))
         shop_settings = {}

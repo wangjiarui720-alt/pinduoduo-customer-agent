@@ -53,6 +53,20 @@ class ReceptionReplyEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("这款为短袖", self.gate.evaluate.await_args.kwargs["policy"])
         self.client._client.close.assert_awaited_once()
 
+    async def test_global_keyword_handoff_holds_reply_before_llm(self):
+        # 全局关键词转人工：命中即 human_handoff，不调 LLM。
+        with patch("core.reception_settings.keyword_handoff", return_value=("投诉", "人工")):
+            result = await self.engine.prepare(**{**self.kwargs, "source_text": "我要投诉你们"})
+        self.assertEqual(result["reason"], "human_handoff")
+        self.assertTrue(result["handoff"])
+        self.assertFalse(result["may_auto_send"])
+        self.client.chat.assert_not_awaited()
+
+    async def test_global_keyword_handoff_misses_keep_normal_reply(self):
+        with patch("core.reception_settings.keyword_handoff", return_value=("投诉", "人工")):
+            result = await self.engine.prepare(**self.kwargs)
+        self.assertEqual(result["reason"], "ready")
+
     async def test_original_style_and_medium_length_never_import_preview_stock_claims(self):
         from core.reception_shop_settings import REPLY_STYLES
         from core.reception_service_profile import DEFAULT_PROFILE
