@@ -70,6 +70,14 @@ class ReceptionSettingsTests(unittest.TestCase):
                          {"enabled": False, "start": "00:00:00", "end": "23:59:59",
                           "delay": 30, "ai_fallback": True, "content": ""})
 
+    def test_global_earliest_send_at(self):
+        store = _Store({"human_coop": {"enabled": True, "wait": 30},
+                        "reply_time": {"first": 2, "normal": 3}})
+        self.assertEqual(reception_settings.global_earliest_send_at(1000.0, is_first=True, config_store=store), 1032.0)
+        self.assertEqual(reception_settings.global_earliest_send_at(1000.0, is_first=False, config_store=store), 1033.0)
+        self.assertEqual(reception_settings.global_earliest_send_at(1000.0, config_store=_Store({"human_coop": {"enabled": False, "wait": 30}})), 1002.0)
+        self.assertEqual(reception_settings.global_earliest_send_at("bad", config_store=store), "bad")
+
 
 if __name__ == "__main__":
     unittest.main()

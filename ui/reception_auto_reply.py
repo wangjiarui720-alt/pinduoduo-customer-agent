@@ -1541,7 +1541,8 @@ class NativeAutoReplyController(QObject):
         """True while a shop-configured wait/delay window is still open.
 
         Fails open: any error or unknown shop keeps the previous immediate
-        behaviour rather than stalling reception.
+        behaviour rather than stalling reception. 无单店节奏配置时回落到全局
+        reply_time + human_coop（OneDesk 全局默认）。
         """
         try:
             from core.reception_reply_strategies import buyer_turn_count
@@ -1549,14 +1550,23 @@ class NativeAutoReplyController(QObject):
             snapshot = prepared.job.snapshot
             if snapshot.platform not in {"pinduoduo", "douyin"} or not snapshot.shop_id:
                 return False
+            is_first = buyer_turn_count(snapshot) == 0
             timing = cached_timing(snapshot.platform, snapshot.shop_id)
             if timing.get("enabled") is not True:
-                return False
-            earliest = earliest_send_at(timing, snapshot.observed_at,
-                                        is_first=buyer_turn_count(snapshot) == 0)
+                earliest = self._global_earliest_send_at(snapshot.observed_at, is_first)
+                return self.clock() < earliest
+            earliest = earliest_send_at(timing, snapshot.observed_at, is_first=is_first)
             return self.clock() < earliest
         except Exception:
             return False
+
+    def _global_earliest_send_at(self, observed_at, is_first):
+        """全局 reply_time + human_coop 的发送时刻（无单店节奏配置时回落）。"""
+        try:
+            from core.reception_settings import global_earliest_send_at
+            return global_earliest_send_at(observed_at, is_first)
+        except Exception:
+            return observed_at
 
     def _snapshot(self, sid, raw):
         session = self._session(sid)

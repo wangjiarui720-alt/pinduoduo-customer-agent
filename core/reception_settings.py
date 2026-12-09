@@ -86,6 +86,20 @@ def cross_shop_notice(config_store=None):
     return mode if mode in ("realtime", "30min", "off") else "30min"
 
 
+def global_earliest_send_at(observed_at, is_first=True, config_store=None):
+    """全局 reply_time + human_coop 的发送时刻（无单店节奏配置时回落）。
+
+    返回 ``observed_at + human_wait + reply_delay``；参数非数值时原样返回。
+    """
+    if not isinstance(observed_at, (int, float)):
+        return observed_at
+    coop = human_coop(config_store)
+    timing = reply_time(config_store)
+    wait = coop["wait"] if coop["enabled"] else 0
+    delay = timing["first"] if is_first else timing["normal"]
+    return observed_at + wait + delay
+
+
 def global_fallback(config_store=None):
     """-> {"enabled", "start", "end", "delay", "ai_fallback", "content"}."""
     section = _section(config_store, "global_fallback")
