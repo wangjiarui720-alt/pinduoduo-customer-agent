@@ -35,6 +35,9 @@ _STARTUP_CACHE_STALL_SECONDS = 90.0
 # 运行时停顿自愈：RUNNING 店页面崩溃(error)/收包轮询停顿持续超过该时长后，
 # 先页内 reload 重新物化 renderer；冷却复用 _STARTUP_RELOAD_COOLDOWN。
 _RUNTIME_STALL_RELOAD_AFTER = 120.0
+# 源未就绪但页面正常（源订阅失败/已 retire 但 page_state 仍 ready）的软暂停店：
+# 在 120s 防抖到期前更早 reload 恢复，避免落入 SOURCE_OR_PAGE_NOT_READY 暂停。
+_SOURCE_NOT_READY_RELOAD_AFTER = 60.0
 # 聚焦读取停顿（SDK target reader 回调不返回）更紧急：它卡住的是「买家消息
 # 已入队但发送不出来」，直接影响 3 分钟回复率。用更短的阈值尽早 reload 恢复，
 # 保证 180 秒窗口内能完成重载+重试。
@@ -1565,7 +1568,7 @@ class ReceptionFleetCoordinator(QObject):
             return False
 
     def _tick_runtime_stalls(self):
-        """Reload a running shop only while its page or current listener remains stalled."""
+        """Reload a running or soft-paused shop while its page/listener remains stalled."""
         for sid in tuple(self._targets):
             if (sid in self._explicit_pause
                     or sid in getattr(self.host, "_deleting_sessions", ())):
@@ -1579,14 +1582,10 @@ class ReceptionFleetCoordinator(QObject):
             # 不返回）是渲染停顿的独立签名，且 READ 阶段无发送副作用，即便
             # dispatch_pending 为真也可安全重载——单独放行，不因守卫跳过。
             focus_stalled = self._focus_read_stalled(sid)
-            if (state.get("enabled") is not True or state.get("ready") is not True
-                    or (state.get("dispatch_pending") is True and not focus_stalled)
-                    or state.get("stop_unverified") is True):
-                self._runtime_stalls.pop(sid, None)
-                continue
             source = self._source_metadata(sid)
             page_kind = getattr(self.host, "page_states", {}).get(sid, ("",))[0]
-            entry = self._runtime_stalls.setdefault(sid, {"first": None, "at": None})
+            # 先算 stall 原因（含软暂停店：源已 retire 但页面仍 ready 的瞬时停顿），
+            # 硬暂停/在途/stop 未确认再另行跳过。
             if focus_stalled:
                 cause = "FOCUS_READ_STALLED"
             elif page_kind == "error":
@@ -1595,12 +1594,26 @@ class ReceptionFleetCoordinator(QObject):
                 cause = "RECEIVE_RESULT_UNVERIFIED"
             elif source.get("poll_callback_timed_out") is True:
                 cause = "POLL_CALLBACK_TIMEOUT"
+            elif (state.get("enabled") is True and state.get("ready") is not True
+                  and page_kind == "ready"):
+                # 源未就绪但页面正常：源订阅失败/已 retire，重载页面可重新触发
+                # 订阅，在 120s 防抖到期前恢复，避免 SOURCE_OR_PAGE_NOT_READY 暂停。
+                cause = "SOURCE_NOT_READY"
             else:
-                entry["first"] = None
+                cause = None
+            if cause is None:
+                self._runtime_stalls.pop(sid, None)
                 continue
+            if (state.get("enabled") is not True
+                    or (state.get("dispatch_pending") is True and not focus_stalled)
+                    or state.get("stop_unverified") is True):
+                self._runtime_stalls.pop(sid, None)
+                continue
+            entry = self._runtime_stalls.setdefault(sid, {"first": None, "at": None})
             if entry["first"] is None:
                 entry["first"] = self.clock()
             reload_after = (_FOCUS_STALL_RELOAD_AFTER if cause == "FOCUS_READ_STALLED"
+                            else _SOURCE_NOT_READY_RELOAD_AFTER if cause == "SOURCE_NOT_READY"
                             else _RUNTIME_STALL_RELOAD_AFTER)
             if self.clock() - entry["first"] < reload_after:
                 continue

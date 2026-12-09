@@ -577,6 +577,34 @@ class RuntimeStallReloadTests(unittest.TestCase):
         h.c._tick_runtime_stalls()  # 600s 冷却内不重复
         browser.reload.assert_called_once_with()
 
+    def _soft_paused(self):
+        h, browser = self._running()
+        h.c.fleet.metadata = lambda session_ids=None: {
+            "phase": "RUNNING", "total": 1, "ready": 0, "requested": 1,
+            "stores": {"a": {"platform": "douyin", "enabled": True, "requested": True,
+                              "ready": False, "phase": "RUNNING", "dispatch_pending": False,
+                              "stop_unverified": False, "can_send": False}}}
+        return h, browser
+
+    def test_source_not_ready_but_page_ready_reloads_before_debounce(self):
+        # 软暂停店（enabled=True ready=False）且页面仍 ready：源订阅失败/已 retire，
+        # 应在 60s（<120s 防抖）内 reload 恢复，避免 SOURCE_OR_PAGE_NOT_READY 暂停。
+        h, browser = self._soft_paused()
+        h.host.page_states = {"a": ("ready", "")}
+        h.c._tick_runtime_stalls()  # now=0，first=0，未达 60s
+        browser.reload.assert_not_called()
+        h.now = 70.0
+        h.c._tick_runtime_stalls()  # 70s >= 60s 阈值，重载
+        browser.reload.assert_called_once_with()
+
+    def test_starting_shop_page_not_ready_does_not_reload(self):
+        # 源未就绪但页面也没 ready（正在加载/尚未进入接待页）：不误判为停顿重载。
+        h, browser = self._soft_paused()
+        h.host.page_states = {"a": ("loading", "")}
+        for h.now in (0.0, 70.0, 200.0):
+            h.c._tick_runtime_stalls()
+        browser.reload.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
