@@ -174,6 +174,66 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.metadata(self.sid)['last_recheck_failure'], 'STORE_RUNTIME_RECHECK_FAILED')
         self.assertNotIn('PRIVATE_CUSTOMER_OR_TOKEN', str(self.runtime.metadata(self.sid)))
 
+    def test_route_drift_to_merchant_soft_pauses_not_pauses(self):
+        # 路由漂移到 merchant（瞬时导航/后台页）不得立即 _pause 翻 enabled；
+        # 应软暂停（保留 enabled/phase、停发送）交给 fleet 120s 防抖。
+        self.assertTrue(self.runtime.enable(self.sid, True)['ready'])
+        run = self.runtime._runs[self.sid]
+        self.runtime.host.browsers[self.sid].current_route_kind = "merchant"
+        self.assertFalse(self.runtime._recheck(run))
+        md = self.runtime.metadata(self.sid)
+        self.assertTrue(md['enabled'])
+        self.assertEqual(md['phase'], 'RUNNING')
+        self.assertFalse(md['source_started'])
+        self.assertEqual(md['reason'], 'SOURCE_OR_PAGE_NOT_READY')
+        self.assertEqual(md['last_recheck_failure'], 'STORE_RUNTIME_ROUTE_UNVERIFIED')
+
+    def test_route_drift_soft_pause_is_idempotent_across_ticks(self):
+        # _recheck 在 tick 里每 250ms 调用一次；重复软暂停不得翻成硬暂停。
+        self.assertTrue(self.runtime.enable(self.sid, True)['ready'])
+        run = self.runtime._runs[self.sid]
+        self.runtime.host.browsers[self.sid].current_route_kind = "merchant"
+        self.assertFalse(self.runtime._recheck(run))
+        self.assertFalse(self.runtime._recheck(run))
+        md = self.runtime.metadata(self.sid)
+        self.assertTrue(md['enabled'])
+        self.assertEqual(md['phase'], 'RUNNING')
+        self.assertFalse(md['source_started'])
+        self.assertEqual(md['reason'], 'SOURCE_OR_PAGE_NOT_READY')
+
+    def test_route_drift_to_login_pauses_immediately(self):
+        # 路由漂移到登录页是离散 AwaitingLogin，立即停。
+        self.assertTrue(self.runtime.enable(self.sid, True)['ready'])
+        run = self.runtime._runs[self.sid]
+        self.runtime.host.browsers[self.sid].current_route_kind = "login"
+        self.assertFalse(self.runtime._recheck(run))
+        md = self.runtime.metadata(self.sid)
+        self.assertFalse(md['enabled'])
+        self.assertEqual(md['reason'], 'LOGIN_REQUIRED')
+
+    def test_page_error_pauses_immediately_via_binding(self):
+        # 页面崩溃 error 是离散 Failed：即使路由仍在 chat_url，binding 校验的
+        # page_state!=ready 也必须立即停（fleet _inspect 会把 reason 归一为 PAGE_LOAD_FAILED）。
+        self.assertTrue(self.runtime.enable(self.sid, True)['ready'])
+        run = self.runtime._runs[self.sid]
+        self.runtime.host.page_states[self.sid] = ("error", "private-crash")
+        self.assertFalse(self.runtime._recheck(run))
+        md = self.runtime.metadata(self.sid)
+        self.assertFalse(md['enabled'])
+        self.assertEqual(md['last_recheck_failure'], 'STORE_RUNTIME_BINDING_UNVERIFIED')
+
+    def test_route_drift_during_starting_still_pauses(self):
+        # 尚在 STARTING（未建立运行态）路由漂移无法完成绑定，保留原语义立即停，
+        # 避免卡在 STARTING 永不自愈。
+        self.assertTrue(self.runtime.enable(self.sid, True)['ready'])
+        run = self.runtime._runs[self.sid]
+        run.phase = "STARTING"
+        self.runtime.host.browsers[self.sid].current_route_kind = "other"
+        self.assertFalse(self.runtime._recheck(run))
+        md = self.runtime.metadata(self.sid)
+        self.assertFalse(md['enabled'])
+        self.assertEqual(md['reason'], 'SCOPE_OR_CONTROLLER_CHANGED')
+
     def test_xhs_scope_dispatches_to_cdp_capture_before_route_reason(self):
         # 小红书托管通道的 page_url 是 /cstools/seller/dashboard，_scope_reason 会
         # 判 SCOPE_ROUTE_UNVERIFIED（_SCOPE_ROUTES 只登记了 /cstools）。这条路径

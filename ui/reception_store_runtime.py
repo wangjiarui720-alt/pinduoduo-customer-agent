@@ -248,10 +248,15 @@ class StoreReceptionRuntime(QObject):
                 or record.get("auto_reply_enabled") is not True or type(record.get("ai_enabled")) is not bool
                 or self.host.account_states.get(sid) != "verified"
                 or self.host.page_states.get(sid, (None,))[0] != "ready"
-                or browser is None or browser._disposed or browser.current_route_kind != "chat_url"
+                or browser is None or browser._disposed
                 or type(browser.session) is not dict or browser.session.get("session_id") != sid
                 or browser.session.get("platform") != scope.platform):
             raise ValueError("store_runtime_binding_unverified")
+        # 路由漂移单独抛出，与账号/绑定变化区分：_recheck 按 route 分类
+        # （login 立即停、merchant/other 交 fleet 120s 防抖），不再与其它
+        # binding 失败混同后一律 SCOPE_OR_CONTROLLER_CHANGED 立即暂停。
+        if browser.current_route_kind != "chat_url":
+            raise ValueError("store_runtime_route_unverified")
         page, profile = browser.view.page(), browser.profile
         # SPA 平台（快手/视频号）切换会话会改 URL，但仍在同一接待页内；这里
         # 若要求 live URL 与 scope.page_url 精确相等，就会把「打开会话」误判成
@@ -326,8 +331,26 @@ class StoreReceptionRuntime(QObject):
             known = {"store_runtime_ownership_unverified", "store_runtime_source_unverified",
                 "store_runtime_scope_unverified", "store_runtime_document_epoch_unverified",
                 "store_runtime_binding_unverified", "store_runtime_page_unverified",
-                "store_runtime_scope_changed", "store_runtime_controller_paused"}
+                "store_runtime_scope_changed", "store_runtime_controller_paused",
+                "store_runtime_route_unverified"}
             code = str(error) if type(error) is ValueError else ""
+            if code == "store_runtime_route_unverified":
+                # 路由漂移按离散事实分类（对齐 core._inspect）：login → AwaitingLogin
+                # 立即停；merchant/other 是瞬时导航/重载 → 交 fleet 120s 防抖，只软
+                # 暂停（保留 enabled/phase），不再每 250ms 一律
+                # _pause("SCOPE_OR_CONTROLLER_CHANGED") 绕过防抖。页面崩溃 error 由
+                # 宿主 _page_state_changed 与 binding 校验（page_state!=ready）立即停。
+                run.last_recheck_failure = "STORE_RUNTIME_ROUTE_UNVERIFIED"
+                route = getattr(self.host.browsers.get(run.sid), "current_route_kind", "other")
+                if route == "login":
+                    self._pause(run, "LOGIN_REQUIRED")
+                elif run.phase == "RUNNING":
+                    self._soft_pause(run, "SOURCE_OR_PAGE_NOT_READY")
+                else:
+                    # 尚在 STARTING/未建立运行态，路由不在接待页无法完成绑定，
+                    # 保留原语义立即停，避免卡在 STARTING 永不自愈。
+                    self._pause(run, "SCOPE_OR_CONTROLLER_CHANGED")
+                return False
             run.last_recheck_failure = code.upper() if code in known else "STORE_RUNTIME_RECHECK_FAILED"
             self._pause(run, "SCOPE_OR_CONTROLLER_CHANGED")
             return False
@@ -852,8 +875,14 @@ class StoreReceptionRuntime(QObject):
 
         与 _pause 的区别：不翻转 run.enabled、不改 phase、不调 controller.set_enabled(False)
         —— 那正是导致 fleet 立即 _stop 的连锁起点。源侧已在 _retire 里停过，无需重复 source.stop。
+
+        _recheck 在 tick 里每 250ms 调用一次，路由漂移会重复触发；已经软暂停
+        （enabled=True 且 source_started=False）时只更新 reason，不重复调度清理动作。
         """
         if not run.enabled:
+            return
+        if run.source_started is False:
+            run.reason = reason
             return
         run.source_started = False
         run.reason = reason
