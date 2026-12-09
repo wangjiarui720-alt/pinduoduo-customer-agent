@@ -1594,10 +1594,12 @@ class ReceptionFleetCoordinator(QObject):
                 cause = "RECEIVE_RESULT_UNVERIFIED"
             elif source.get("poll_callback_timed_out") is True:
                 cause = "POLL_CALLBACK_TIMEOUT"
-            elif (state.get("enabled") is True and state.get("ready") is not True
-                  and page_kind == "ready"):
-                # 源未就绪但页面正常：源订阅失败/已 retire，重载页面可重新触发
-                # 订阅，在 120s 防抖到期前恢复，避免 SOURCE_OR_PAGE_NOT_READY 暂停。
+            elif (state.get("enabled") is True and state.get("phase") == "RUNNING"
+                  and source.get("ready") is not True and page_kind == "ready"):
+                # 源未就绪但页面正常：源订阅失败/已 retire（fleet 相位仍 RUNNING、
+                # 但源 capability 已 False），重载页面可重新触发订阅，在 120s 防抖
+                # 到期前恢复，避免 SOURCE_OR_PAGE_NOT_READY 暂停。用源的即时 ready
+                # 而非 fleet 缓存的 ready（防抖期内 fleet entry.ready 不更新）。
                 cause = "SOURCE_NOT_READY"
             else:
                 cause = None
