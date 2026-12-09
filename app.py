@@ -83,6 +83,39 @@ def setup_playwright_browsers_path():
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_path)
     return browsers_path
 
+
+def _detect_oray_virtual_display():
+    """Return True when 向日葵/Oray 的虚拟显示适配器（OrayIdd）存在。
+
+    OrayIdd 会呈现一块虚拟显示器，让 QtWebEngine 的 GPU 渲染进程在启动时
+    立即崩溃；而向日葵用的是 SESSIONNAME=Console（不是 RDP），单靠 RDP 判断
+    会漏掉它、误走 GPU 渲染。该适配器枚举在
+    HKLM\\SYSTEM\\CurrentControlSet\\Enum\\ROOT\\DISPLAY 下，DeviceDesc 形如
+    "@oem15.inf,%devicename%;OrayIddDriver Device"。检测失败一律返回 False
+    （不阻断启动，交给 SESSIONNAME 判断与显式 env 覆盖兜底）。
+    """
+    try:
+        import winreg
+        base = r"SYSTEM\CurrentControlSet\Enum\ROOT\DISPLAY"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as key:
+            index = 0
+            while True:
+                try:
+                    instance = winreg.EnumKey(key, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base + "\\" + instance) as device:
+                        description, _ = winreg.QueryValueEx(device, "DeviceDesc")
+                except OSError:
+                    continue
+                if isinstance(description, str) and "OrayIdd" in description:
+                    return True
+    except OSError:
+        pass
+    return False
+
 def main(*, store_runtime_factory=None):
     """Use the integrated runtime by default; retain explicit factory injection."""
     if store_runtime_factory is None:
@@ -105,7 +138,8 @@ def main(*, store_runtime_factory=None):
         # shop switch — douyin's workbench made that a multi-second freeze —
         # so GPU rendering is enabled where the session is local. Explicit
         # env overrides win in both directions.
-        remote = os.environ.get("SESSIONNAME", "Console").strip().upper().startswith("RDP")
+        remote = (os.environ.get("SESSIONNAME", "Console").strip().upper().startswith("RDP")
+                  or _detect_oray_virtual_display())
         gpu_choice = os.environ.get("VUTIDE_WEBENGINE_GPU", "").strip().lower()
         gpu_enabled = gpu_choice in ("1", "true", "yes") or (
             not remote and gpu_choice not in ("0", "false", "no"))
