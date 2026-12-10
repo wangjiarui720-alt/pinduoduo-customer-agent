@@ -557,11 +557,16 @@ class OwnedNativeStoreSource:
                 # 这里曾是另一条静默 None：record/身份/页面态校验失败且平台不是
                 # weixin_store 时不打日志。托管平台一旦落到这条分支，就会表现为
                 # owned 忽有为 None（cached 仍在，但本次返回空）。
-                self._gate_log(sid, "embedded_path rec=%s plat=%s idver=%s browser=%s" % (
+                self._gate_log(sid, "embedded_path rec=%s plat=%s idver=%s browser=%s acct=%s page=%s route=%s sess=%s ids=%s" % (
                     type(record).__name__,
                     record.get("platform") if type(record) is dict else None,
                     record.get("identity_verified") if type(record) is dict else None,
-                    browser is not None))
+                    browser is not None,
+                    self.host.account_states.get(sid),
+                    self.host.page_states.get(sid, (None,))[0],
+                    getattr(browser, "current_route_kind", None) if browser is not None else None,
+                    (type(browser.session) is dict) if browser is not None else False,
+                    (type(record) is dict and all(_identifier(record.get(k)) for k in ("shop_id", "user_id")))))
                 return None
             page, profile = browser.view.page(), browser.profile
             url = browser.view.url().toString()

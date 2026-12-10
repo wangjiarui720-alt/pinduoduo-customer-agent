@@ -1772,8 +1772,14 @@ class ReceptionFleetCoordinator(QObject):
         # Build snapshots for the stores the pool is allowed to manage. 当前
         # 正在被操作员查看的店绝不挂起（否则会把用户眼前的页面清空）。
         selected_sid = getattr(self.host, "current_session_id", None)
+        # 挂起（parked）的店必须包含进快照：否则 decide() 的唤醒循环拿不到
+        # 它们的 snap（candidate_sids 里没有 → stores.get(sid) 是 None →
+        # continue），挂起店永远无法被自动唤醒，卡在 PAUSED 直到手动开启。
+        # 仅排除「停用中」与「显式暂停」，不排除 _parked。
         candidate_sids = [sid for sid in tuple(self._targets)
-                          if sid in self.host.browsers and not self._page_pool_active(sid)
+                          if sid in self.host.browsers
+                          and sid not in self._stopping
+                          and sid not in self._explicit_pause
                           and sid != selected_sid
                           and sid not in getattr(self.host, "_deleting_sessions", ())]
         if not candidate_sids:

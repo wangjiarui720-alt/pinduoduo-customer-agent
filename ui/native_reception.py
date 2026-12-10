@@ -2434,9 +2434,25 @@ class NativeReceptionUI(QFrame):
             from ui.reception_native_input import run_owned_page_script
             run_owned_page_script(page, script, received, timeout_ms=probe_timeout_ms)
             QTimer.singleShot(probe_timeout_ms, expired)
-        except Exception:
+        except Exception as _err:
             self._identity_pending.pop(sid, None)
-            self._probe_identity_unverified(sid)
+            # 同步派发失败（page.runJavaScript 抛异常 = renderer 停顿/页面 busy，
+            # 软件渲染下周期性发生）与「探针返回未核验」是两回事：账号已核验时
+            # 不能据此立即降级。与 probe_timed_out 的 DEADLINE 路径对齐，用
+            # _identity_fail_streak 累计，连续 ≥2 次才降级，避免 ~5 分钟一次的
+            # renderer 停顿把 RUNNING 店误判掉线（shop-9 SOURCE_OR_PAGE_NOT_READY）。
+            try:
+                from utils.logger_loguru import get_logger
+                get_logger(__name__).warning(
+                    "account_probe_dispatch_error sid={} err={}:{} streak={}",
+                    sid[:12], type(_err).__name__, str(_err)[:80],
+                    self._identity_fail_streak.get(sid, 0) + 1)
+            except Exception:
+                pass
+            _streak = self._identity_fail_streak.get(sid, 0) + 1
+            self._identity_fail_streak[sid] = _streak
+            if _streak >= 2 or self.account_states.get(sid) != "verified":
+                self._probe_identity_unverified(sid)
             if self.cache_observer:
                 self.cache_observer.invalidate(sid)
 
