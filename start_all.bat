@@ -12,6 +12,10 @@ set "PDD_TITAN_REGISTER_SHOPS=*"
 rem Force software rendering (--disable-gpu): this host's GPU cannot run
 rem WebEngine hardware rendering (renderer crashes even after reboot).
 set "VUTIDE_WEBENGINE_GPU=0"
+rem Page pool: park idle RUNNING stores after 3 min, re-probe after 3 min
+rem (bounded renderer count; software rendering already avoids render_dead).
+set "VUTIDE_PAGE_POOL_PARK_IDLE=180"
+set "VUTIDE_PAGE_POOL_PROBE=180"
 rem Bypass the (possibly stopped) local proxy for DeepSeek: the API is
 rem directly reachable, so route it outside HTTPS_PROXY.
 set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com"
