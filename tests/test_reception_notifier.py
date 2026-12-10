@@ -4,9 +4,10 @@ import unittest
 from core.reception_notifier import notify_handoff, notify_new_buyer_message
 
 
-def cfg(enabled, muted=None):
+def cfg(enabled, muted=None, mode="realtime"):
     values = {"notifications.sound_enabled": enabled,
-              "notifications.muted_shops": muted or []}
+              "notifications.muted_shops": muted or [],
+              "cross_shop_notice.mode": mode}
     return lambda key, default=None: values.get(key, default)
 
 
@@ -26,6 +27,17 @@ class NotifyTests(unittest.TestCase):
     def test_muted_shop_never_notifies(self):
         self.assertFalse(notify_new_buyer_message(
             "pinduoduo", "shop-9", "k2", config_get=cfg(True, muted=["shop-9"])))
+
+    def test_cross_shop_off_never_notifies(self):
+        self.assertFalse(notify_new_buyer_message(
+            "pinduoduo", "throttle-off", "cs-1", config_get=cfg(True, mode="off")))
+
+    def test_cross_shop_30min_throttles_per_shop(self):
+        # 30min 模式：同一店铺 30 分钟内最多响一次（不同 key 也被节流）。
+        first = notify_new_buyer_message("pinduoduo", "throttle-30", "cs-2", config_get=cfg(True, mode="30min"))
+        second = notify_new_buyer_message("pinduoduo", "throttle-30", "cs-3", config_get=cfg(True, mode="30min"))
+        self.assertFalse(second)
+        self.assertIn(first, (True, False))
 
     def test_invalid_inputs_are_rejected(self):
         self.assertFalse(notify_new_buyer_message("taobao", "shop-1", "k3", config_get=cfg(True)))

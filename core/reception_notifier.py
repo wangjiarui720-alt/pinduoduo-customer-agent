@@ -10,6 +10,7 @@ OneDesk 有跨店提醒/播报字段；本模块先把"新买家消息到达时�
 from __future__ import annotations
 
 import threading
+import time
 
 from utils.logger_loguru import get_logger
 
@@ -18,11 +19,26 @@ logger = get_logger("ReceptionNotifier")
 _lock = threading.Lock()
 _notified_keys: set[str] = set()
 _NOTIFIED_LIMIT = 4096
+# 跨店提醒 30 分钟聚合窗口（cross_shop_notice.mode == "30min" 时每店最多一次）。
+_cross_shop_last: dict[str, float] = {}
+_CROSS_SHOP_WINDOW_SECONDS = 1800.0
+
+
+def _cross_shop_mode(config_get):
+    try:
+        mode = config_get("cross_shop_notice.mode", "30min")
+    except Exception:
+        return "30min"
+    return mode if mode in ("realtime", "30min", "off") else "30min"
 
 
 def notify_new_buyer_message(platform: str, shop_id: str, message_key: str, *,
                              config_get=None) -> bool:
-    """新买家消息提醒：返回是否真正播放了提示音。"""
+    """新买家消息提醒：返回是否真正播放了提示音。
+
+    跨店提醒节流（cross_shop_notice.mode）：off 不响、30min 每店 30 分钟最多
+    响一次、realtime 立即响；与 notifications.sound_enabled 做「与」关系。
+    """
     if config_get is None:
         try:
             from config import get_config
@@ -37,11 +53,20 @@ def notify_new_buyer_message(platform: str, shop_id: str, message_key: str, *,
             return False
         if not config_get("notifications.sound_enabled", False):
             return False
+        mode = _cross_shop_mode(config_get)
+        if mode == "off":
+            return False
     except Exception:
         return False
     with _lock:
         if message_key in _notified_keys:
             return False
+        if mode == "30min":
+            now = time.monotonic()
+            last = _cross_shop_last.get(shop_id)
+            if last is not None and now - last < _CROSS_SHOP_WINDOW_SECONDS:
+                return False
+            _cross_shop_last[shop_id] = now
         _notified_keys.add(message_key)
         if len(_notified_keys) > _NOTIFIED_LIMIT:
             # 有界集合：保留较新的一半，防止长期运行无限增长。
