@@ -22,7 +22,7 @@ from ui.avatar_prefs import (apply_avatar_to, load_custom_avatar,
                              save_nickname)
 from ui.membership_avatar import MemberAvatar
 
-_AVATAR_NOTE = "头像更换后立即保存，供本机工作台共用，不上传服务器。"
+_AVATAR_NOTE = "头像更换后立即保存，仅用于本机当前账号，不上传服务器。"
 
 
 class UserProfileCard(CardWidget):
@@ -192,11 +192,11 @@ class PasswordChangeCard(CardWidget):
         root.addWidget(self.message_label)
 
         button_row = QHBoxLayout()
-        button_row.addStretch(1)
         self.submit_button = PrimaryPushButton("修改密码", self)
         self.submit_button.setFixedHeight(34)
         self.submit_button.clicked.connect(self._on_submit)
         button_row.addWidget(self.submit_button)
+        button_row.addStretch(1)
         root.addLayout(button_row)
 
     @staticmethod
