@@ -1803,6 +1803,38 @@ class ReceptionFleetCoordinator(QObject):
         for sid in to_park:
             self._begin_park(sid)
 
+    def _tick_login_suspend(self):
+        """挂起登录页（未登录）的店，释放渲染进程，降低软件渲染的 CPU 压力。
+
+        仅在页面池关闭（VUTIDE_PAGE_POOL=0，店铺始终在线保 3 分钟回复率）时
+        启用：营业中的店保持在线，登录页的店（route=login，等待扫码）不需要实时
+        渲染——挂起它们能大幅减少 QtWebEngine 渲染进程，让用户当前扫码的二维码
+        快速加载。用户选中某家登录页的店时，open_session 会调 wake_parked_store
+        自动 resume 它渲染二维码。
+        """
+        if self._disposed or self.host._disposed:
+            return
+        if self._page_pool.config.enabled:
+            return  # 页面池开启时由其自身逻辑管理挂起/唤醒
+        selected_sid = getattr(self.host, "current_session_id", None)
+        for sid in tuple(self._targets):
+            if sid == selected_sid:
+                continue  # 用户正在看的店不挂起（扫码二维码）
+            browser = self.host.browsers.get(sid)
+            if browser is None or getattr(browser, "_disposed", False):
+                continue
+            if getattr(browser, "current_route_kind", "") != "login":
+                continue  # 只挂起登录页的店
+            if getattr(browser, "_suspended", False):
+                continue  # 已挂起
+            if sid in self._explicit_pause or sid in getattr(self.host, "_deleting_sessions", ()):
+                continue
+            try:
+                browser.suspend()
+                self._parked.add(sid)
+            except Exception:
+                pass
+
     def _tick_page_resumes(self):
         for sid, permit in tuple(self._page_resumes.items()):
             def current():
@@ -2355,6 +2387,7 @@ class ReceptionFleetCoordinator(QObject):
         self._tick_page_resumes()
         self._tick_runtime_stalls()
         self._tick_page_pool()
+        self._tick_login_suspend()
         self._tick_restore()
         for sid, started in tuple(self._pending.items()):
             token = self._pending_tokens.get(sid)
