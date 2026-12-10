@@ -6,8 +6,7 @@ set "PDD_TITAN_REGISTER_SHOPS=*"
 rem Force software rendering (--disable-gpu) under Sunlogin/OrayIdd virtual
 rem display; set to 1 only on a physical local console that needs GPU.
 set "VUTIDE_WEBENGINE_GPU=0"
-set "VUTIDE_PAGE_POOL_PARK_IDLE=180"
-set "VUTIDE_PAGE_POOL_PROBE=180"
+set "VUTIDE_PAGE_POOL=0"
 set "PYTHON=%ROOT%.venv\Scripts\pythonw.exe"
 
 if not exist "%PYTHON%" (
