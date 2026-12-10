@@ -1615,7 +1615,8 @@ class ReceptionFleetCoordinator(QObject):
             if entry["first"] is None:
                 entry["first"] = self.clock()
             reload_after = (_FOCUS_STALL_RELOAD_AFTER if cause == "FOCUS_READ_STALLED"
-                            else _SOURCE_NOT_READY_RELOAD_AFTER if cause == "SOURCE_NOT_READY"
+                            else _SOURCE_NOT_READY_RELOAD_AFTER
+                            if cause in {"SOURCE_NOT_READY", "RECEIVE_RESULT_UNVERIFIED"}
                             else _RUNTIME_STALL_RELOAD_AFTER)
             if self.clock() - entry["first"] < reload_after:
                 continue

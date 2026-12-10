@@ -480,10 +480,10 @@ class RuntimeStallReloadTests(unittest.TestCase):
     def test_receive_unverified_stall_reloads(self):
         h, browser = self._running()
         h.source["a"]["receive_result_unverified"] = True
-        h.c._tick_runtime_stalls()  # now=0，first=0，未达 120s
+        h.c._tick_runtime_stalls()  # now=0，first=0，未达 60s
         browser.reload.assert_not_called()
-        h.now = 200.0
-        h.c._tick_runtime_stalls()
+        h.now = 70.0
+        h.c._tick_runtime_stalls()  # 70s >= 60s，重载
         browser.reload.assert_called_once_with()
 
     def test_native_callback_timeout_stall_reloads(self):
