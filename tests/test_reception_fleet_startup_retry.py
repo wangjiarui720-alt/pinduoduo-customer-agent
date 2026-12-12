@@ -477,6 +477,22 @@ class RuntimeStallReloadTests(unittest.TestCase):
         h.c._tick_runtime_stalls()
         browser.reload.assert_called_once_with()
 
+    def test_renderer_error_reloads_even_when_disabled(self):
+        # page=error 是页面级故障：enabled=False（PAUSED）也应 reload 自愈，
+        # 否则 page=error 把店打到 PAUSED 后 reload 被跳过、永久卡死无法自愈。
+        h, browser = self._running()
+        h.c.fleet.metadata = lambda session_ids=None: {
+            "phase": "PARTIAL", "total": 1, "ready": 0, "requested": 1,
+            "stores": {"a": {"platform": "douyin", "enabled": False, "requested": False,
+                              "ready": False, "phase": "PAUSED", "dispatch_pending": False,
+                              "stop_unverified": False, "can_send": False}}}
+        h.host.page_states = {"a": ("error", "renderer dead")}
+        h.c._tick_runtime_stalls()  # now=0，未达 120s
+        browser.reload.assert_not_called()
+        h.now = 200.0
+        h.c._tick_runtime_stalls()
+        browser.reload.assert_called_once_with()
+
     def test_receive_unverified_stall_reloads(self):
         h, browser = self._running()
         h.source["a"]["receive_result_unverified"] = True

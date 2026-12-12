@@ -1606,7 +1606,18 @@ class ReceptionFleetCoordinator(QObject):
             if cause is None:
                 self._runtime_stalls.pop(sid, None)
                 continue
-            if (state.get("enabled") is not True
+            # PAGE_LOAD_FAILED 是页面级故障（渲染停顿/加载失败）：已准入过的店
+            # （source 非 OFF）无论 fleet enabled 与否都应 reload 自愈——否则
+            # page=error 把店打到 PAUSED(enabled=False) 后 reload 被跳过、永久
+            # 卡死。未准入的店（source OFF）由 _recover_startup_page 准入恢复
+            # 处理，这里不重复 reload。
+            if cause == "PAGE_LOAD_FAILED":
+                if (source.get("phase") == "OFF"
+                        or state.get("dispatch_pending") is True
+                        or state.get("stop_unverified") is True):
+                    self._runtime_stalls.pop(sid, None)
+                    continue
+            elif (state.get("enabled") is not True
                     or (state.get("dispatch_pending") is True and not focus_stalled)
                     or state.get("stop_unverified") is True):
                 self._runtime_stalls.pop(sid, None)
