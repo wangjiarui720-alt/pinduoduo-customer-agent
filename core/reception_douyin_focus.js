@@ -201,6 +201,11 @@
     const OPEN_BRAND="duoduo-owned-open-v1", OPEN_SLOT="__duoduo_owned_open_v1__";
     const OPEN_COOLDOWN_MS=3000, OPEN_WINDOW_MS=30000, OPEN_WINDOW_MAX=3,
         OPEN_TIMEOUT_MS=3000, OPEN_HISTORY_LIMIT=11, OPEN_BUYER_LIMIT=64;
+    // 面板行缓存（ingress 在面板行新鲜时写入 __duoduo_panel_cache__）的有效期。
+    // 覆盖面板行消失后的多次 focus 重投退避（每次失败 5 分钟退避，attempts 常
+    // 3~4 次，跨 15~20 分钟）。原先 5 分钟过短：第一次重投就缓存过期，落入不可靠
+    // 的 WS 兜底 → focus_deadline_exhausted。
+    const PANEL_CACHE_TTL_MS=1800000;
     const decimalId=value=> {
         const text=typeof value==="number"&&Number.isSafeInteger(value)?String(value):value;
         return typeof text==="string"&&/^[1-9][0-9]{0,255}$/.test(text)?text:null;
@@ -326,7 +331,7 @@
                         const cache=window.__duoduo_panel_cache__;
                         const cached=cache&&cache[buyer];
                         if(cached&&Array.isArray(cached.messages)&&cached.messages.length>=1&&
-                            Date.now()-cached.at<300000)rows=cached.messages;
+                            Date.now()-cached.at<PANEL_CACHE_TTL_MS)rows=cached.messages;
                     }catch(_){}
                 }
                 if(!Array.isArray(rows)||rows.length<1||rows.length>OPEN_HISTORY_LIMIT){
