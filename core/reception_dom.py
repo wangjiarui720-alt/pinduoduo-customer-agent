@@ -336,7 +336,7 @@ def validate_profile(profile: Any) -> tuple[dict | None, list[str]]:
     return (None, errors) if errors else (copy.deepcopy(profile), [])
 
 
-def _script(platform: str, profile: dict | None, mode: str, expected=None, text="", *, focus_only=False) -> str:
+def _script(platform: str, profile: dict | None, mode: str, expected=None, text="", *, focus_only=False, direct_read=False) -> str:
     selected = DEFAULT_PROFILES.get(platform) if profile is None else profile
     verified, diagnostics = validate_profile(selected)
     if mode not in {"snapshot", "account_identity", "staff_followup"} and verified and verified.get("read_only") is True:
@@ -349,6 +349,8 @@ def _script(platform: str, profile: dict | None, mode: str, expected=None, text=
         config["pdd_repeat_answer_review"] = True
     if focus_only and platform == "pinduoduo":
         config["skip_remote_goods_history"] = True
+    if direct_read:
+        config["direct_read"] = True
     arguments = ",".join(json.dumps(value, ensure_ascii=True, allow_nan=False)
                          for value in (config, mode, expected, text))
     readers = {"douyin_mobx_backing_schema_v1": "reception_douyin_probe.js",
@@ -413,12 +415,19 @@ def build_staff_followup_snapshot(platform, profile):
     return build_focus_snapshot_script(platform, profile)
 
 
-def build_focus_snapshot_script(platform: str, profile: dict | None = None, *, pdd_panel_source=None) -> str:
-    """Verify selection without fetching product history inside the focus lease."""
+def build_focus_snapshot_script(platform: str, profile: dict | None = None, *, pdd_panel_source=None, direct_read=None) -> str:
+    """Verify selection without fetching product history inside the focus lease.
+
+    direct_read（拼多多不聚焦直读）：传 {buyer_id, conversation_id, message_id}，
+    让 snapshot 脚本在目标会话不在 chatList 时用 ingress 的 held（/plateau/chat/list
+    直读 + historyTailMatches 校验）替代 record，避免聚焦点击。
+    """
     expected = None
     if platform == "pinduoduo" and _id(pdd_panel_source):
         expected = {"pdd_panel_source": pdd_panel_source}
-    return _script(platform, profile, "snapshot", expected=expected, focus_only=True)
+    if direct_read is not None:
+        expected = dict(expected or {}, **direct_read)
+    return _script(platform, profile, "snapshot", expected=expected, focus_only=True, direct_read=direct_read is not None)
 
 
 def build_douyin_attempt_read_script(profile, context, *, refresh_missing_history=False):

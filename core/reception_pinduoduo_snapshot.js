@@ -140,6 +140,29 @@ function (cfg, mode, expected, text) {
             result.identity.customer_id = conv;
             result.identity.conversation_id = conv;
         }
+        // 直读（不聚焦）：目标会话不在 chatList（record 为 null）时，用 ingress
+        // 的 held（/plateau/chat/list 直读 + historyTailMatches 校验，面板行新鲜
+        // 时写入）构造 record 等价物，让后续 messages/baseline/at_latest 产生
+        // 逻辑照常执行，避免「聚焦点击目标会话」这一步（focus_deadline_exhausted 根因）。
+        if (cfg.direct_read === true && mode === "snapshot") {
+            var expectedBuyer = identifier(expected && expected.buyer_id);
+            var expectedMid = identifier(expected && expected.message_id);
+            var ingressState = window.__duoduo_pdd_native_ingress_v1__;
+            var heldRec = ingressState && ingressState.histories instanceof Map
+                ? ingressState.histories.get(expectedBuyer) : null;
+            if (expectedBuyer && (conv === "" || conv === expectedBuyer) && !record && heldRec
+                    && ingressState.disconnected !== true
+                    && ingressState.epoch === String(performance.timeOrigin)
+                    && heldRec.verified === true && expectedMid && identifier(heldRec.mid) === expectedMid
+                    && Date.now() - heldRec.checkedAt <= 7200000
+                    && Array.isArray(heldRec.messages) && heldRec.messages.length >= 1) {
+                conv = expectedBuyer;
+                var heldAscending = heldRec.messages.slice().reverse();
+                record = {messageList: heldAscending, lastMessage: heldAscending[heldAscending.length - 1]};
+                result.identity.customer_id = conv;
+                result.identity.conversation_id = conv;
+            }
+        }
         var lm = record && record.lastMessage && typeof record.lastMessage === "object" ? record.lastMessage : null;
         // A verified non-reply user_source card may follow the buyer question.
         // Keep the same rule as ingress through observe AND before-send reads;

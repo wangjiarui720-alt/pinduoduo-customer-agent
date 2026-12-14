@@ -518,6 +518,10 @@ class OwnedStoreFocusAdapter(QObject):
                     pass
                 return False
             pdd_page = request.event.scope.platform == "pinduoduo"
+            # 直读（不聚焦）：拼多多官方面板候选用 ingress 的 held（/plateau/chat/list
+            # 直读 + historyTailMatches 校验）替代「聚焦点击」，从根上避免目标会话
+            # 不在 chatList 导致的 focus_deadline_exhausted。
+            pdd_direct_read = (pdd_page and request.event.kind == "official_unreply_panel")
             script = None
             if not native_target and not pdd_page:
                 script = build_focus_script(request, profile, held[5], enabled=True, lease_ms=lease_ms)
@@ -545,6 +549,12 @@ class OwnedStoreFocusAdapter(QObject):
                 # subsequent owned-model read proves it without a UI selection.
                 pending.phase = "WAIT"
                 self._record_detail(pending, "last_action_result", {"status": "SDK_TARGET_READ", "invoked": False})
+                self._read(pending)
+            elif pdd_direct_read:
+                # 直读（不聚焦）：不点击目标会话，直接进入读取循环，用 ingress 的
+                # held（/plateau/chat/list 直读 + historyTailMatches）产生 proof。
+                pending.phase = "WAIT"
+                self._record_detail(pending, "last_action_result", {"status": "PDD_DIRECT_READ", "invoked": False})
                 self._read(pending)
             else:
                 if pdd_page:
@@ -686,7 +696,12 @@ class OwnedStoreFocusAdapter(QObject):
                 profile = sdk_target_profile(profile, event.scope, event.message, pending.held[5])
             page = pending.held[3]
             source = {"pdd_panel_source": event.message.message_id} if _pdd_answer_panel(event) else {}
-            script = build_focus_snapshot_script(platform, profile, **source)
+            direct_read = None
+            if platform == "pinduoduo" and event.kind == "official_unreply_panel":
+                direct_read = {"buyer_id": event.message.buyer_id,
+                               "conversation_id": event.message.conversation_id,
+                               "message_id": event.message.message_id}
+            script = build_focus_snapshot_script(platform, profile, **source, direct_read=direct_read)
             callback = lambda raw: self._read_done(pending, serial, raw)
             page.runJavaScript(script, callback)
         except Exception:
