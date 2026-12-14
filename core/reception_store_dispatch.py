@@ -711,6 +711,14 @@ class StoreDispatchScheduler:
                                   or (event.kind == "official_unreply_panel" and _pdd_official_panel(event)))
                         and ledger.reopen_focus_failure(signal)):
                     row = ledger.get(key)
+            # 官方面板重新出现时，重开 focus 超时耗尽（focus_deadline_exhausted）的
+            # needs_human，让它重新走 focus（不聚焦直读）。
+            if (signal is not None and row is not None and row.status == "needs_human"
+                    and row.last_result == "focus_deadline_exhausted" and not row.dispatch_key
+                    and event.kind == "official_unreply_panel" and _pdd_official_panel(event)
+                    and self._unclaimed_source_for_recovery(event)
+                    and ledger.reopen_focus_deadline_exhausted(signal)):
+                row = ledger.get(key)
         except (ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error, OSError):
             return "OBLIGATION_LEDGER_UNAVAILABLE"
         if row is None:

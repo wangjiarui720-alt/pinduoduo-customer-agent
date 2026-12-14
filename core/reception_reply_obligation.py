@@ -473,6 +473,8 @@ class ReplyObligationLedger:
                             WHEN o.last_result=? THEN 'silent_recommendation_review'
                             WHEN o.last_result='manual_review' THEN 'manual_review'
                             WHEN o.last_result='verified_not_sent' THEN 'verified_not_sent'
+                            WHEN o.platform='pinduoduo' AND o.signal_type='official_unreply_panel'
+                                 AND o.last_result='focus_deadline_exhausted' THEN 'focus_timeout'
                             WHEN o.last_result='failed' AND a.channel='store_dispatch' AND a.result='failed'
                                  AND (a.detail IN ({focus_marks})
                                       OR (o.platform='pinduoduo' AND a.detail='focus_retry_exhausted'))
@@ -640,6 +642,44 @@ class ReplyObligationLedger:
                 " AND status='needs_human' AND last_result='failed' AND attempts=?",
                 (recovery_state, key, checked.platform, checked.signal_type, checked.message_key,
                  at, at - _RETRY_BACKOFF_MAX_SECONDS, attempt_count),
+            )
+            return changed.rowcount == 1
+
+    def reopen_focus_deadline_exhausted(self, signal: OfficialPendingSignal) -> bool:
+        """官方面板重新出现时，重开 focus 超时耗尽（focus_deadline_exhausted）的
+        needs_human，让它重新走 focus（不聚焦直读）。只重开一次（last_result 改
+        focus_recovery_pending），防止无限重开；重开后的 focus 由 dispatch 的正常
+        链路接续（直读 held 新鲜则成功，过期则再次聚焦失败、回到 needs_human 但
+        不再重开）。"""
+        checked = signal.validated()
+        if (not checked.message_key or (checked.platform, checked.signal_type) not in {
+                ("pinduoduo", "official_unreply_panel"), ("douyin", "session_unread")}):
+            return False
+        key = checked.obligation_key
+        with self.lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT last_result FROM reply_obligations_v1"
+                " WHERE obligation_key=? AND status='needs_human' AND dispatch_key=''"
+                " AND last_result='focus_deadline_exhausted'",
+                (key,),
+            ).fetchone()
+            if row is None:
+                return False
+            # 最后一条 attempt 必须是 focus_deadline_retry_exhausted（focus 重试
+            # 耗尽），防止误重开其他 focus 超时的 needs_human。
+            last = connection.execute(
+                "SELECT detail FROM reply_attempts_v1 WHERE obligation_key=?"
+                " ORDER BY attempt_id DESC LIMIT 1",
+                (key,),
+            ).fetchone()
+            if last is None or last[0] != "focus_deadline_retry_exhausted":
+                return False
+            changed = connection.execute(
+                "UPDATE reply_obligations_v1 SET status='open', last_result=?, retry_after=NULL"
+                " WHERE obligation_key=? AND status='needs_human' AND last_result='focus_deadline_exhausted'"
+                " AND dispatch_key=''",
+                (_FOCUS_RECOVERY_PENDING, key),
             )
             return changed.rowcount == 1
 
