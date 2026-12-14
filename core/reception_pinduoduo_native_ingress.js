@@ -507,6 +507,25 @@
                             if(!cache){cache={};try{Object.defineProperty(w,'__duoduo_panel_cache__',
                                 {value:cache,enumerable:false,configurable:true,writable:false});}catch(_){w.__duoduo_panel_cache__=cache;}}
                             cache[info.conv]={messages:cachedRows,at:finished};
+                            // 根治：面板行新鲜时把该会话 commit 进 chatList（只 commit
+                            // 不 dispatch 切换当前会话），让 focus 阶段能直接点击该会话，
+                            // 不必等面板行消失后 fetch 空 → focus_deadline_exhausted。
+                            try{
+                                const app=d.querySelector(APP_SELECTOR);
+                                const store=app&&app.__vue__&&app.__vue__.$store;
+                                if(store&&typeof store.commit==='function'){
+                                    let lastMessage=null;
+                                    for(const row of cachedRows){
+                                        const id=decimalId(row&&row.msg_id);
+                                        if(!id)continue;
+                                        if(!lastMessage||newerId(id,decimalId(lastMessage.msg_id)))lastMessage=row;
+                                    }
+                                    if(lastMessage){
+                                        store.commit('UPDATE_CHAT_LIST_ONE',
+                                            {userInfo:{uid:info.conv},messageList:cachedRows,lastMessage});
+                                    }
+                                }
+                            }catch(_){}
                         }
                     }catch(_){}
                 }
