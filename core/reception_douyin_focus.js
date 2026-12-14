@@ -203,9 +203,10 @@
         OPEN_TIMEOUT_MS=3000, OPEN_HISTORY_LIMIT=11, OPEN_BUYER_LIMIT=64;
     // 面板行缓存（ingress 在面板行新鲜时写入 __duoduo_panel_cache__）的有效期。
     // 覆盖面板行消失后的多次 focus 重投退避（每次失败 5 分钟退避，attempts 常
-    // 3~4 次，跨 15~20 分钟）。原先 5 分钟过短：第一次重投就缓存过期，落入不可靠
-    // 的 WS 兜底 → focus_deadline_exhausted。
-    const PANEL_CACHE_TTL_MS=1800000;
+    // 3~4 次，跨 15~20 分钟）。延长到 2 小时：官方面板行分钟级波动后可能长时间
+    // 不再出现，缓存越久越能兜住「面板行消失 + fetch 空」的重投窗口；即使重投
+    // 间隔更长也不易落入不可靠的 WS 兜底 → focus_deadline_exhausted。
+    const PANEL_CACHE_TTL_MS=7200000;
     const decimalId=value=> {
         const text=typeof value==="number"&&Number.isSafeInteger(value)?String(value):value;
         return typeof text==="string"&&/^[1-9][0-9]{0,255}$/.test(text)?text:null;
