@@ -15,9 +15,10 @@ set "VUTIDE_WEBENGINE_GPU=0"
 rem Page pool disabled: stores must stay online to meet the 3-minute
 rem reply-rate SLA; software rendering already avoids render_dead.
 set "VUTIDE_PAGE_POOL=0"
-rem Bypass the (possibly stopped) local proxy for DeepSeek: the API is
-rem directly reachable, so route it outside HTTPS_PROXY.
-set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com"
+rem Bypass the local proxy for DeepSeek and Douyin/Feige login pages:
+rem they are directly reachable, and routing them through the local
+rem proxy makes the login QR code load slowly (or fail).
+set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com,.jinritemai.com,.douyin.com,.pstatp.com,.byteimg.com,.snssdk.com,.bytecdn.cn,.iesdouyin.com"
 rem JEV (TypeSafe System One) is enabled only when the key is supplied by the
 rem user/system environment. Never store the credential in this script.
 rem 自建 TypeSafe 接口地址（非公网 api.typesafe.ai）。
