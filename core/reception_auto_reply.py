@@ -2685,9 +2685,9 @@ class ReceptionAutoReply:
                         self._confirm_compensation_promise(job)
                     elif comp.get("amount_cents"):
                         self._record_compensation_promise(job, comp, status, reservation)
-                # 承诺过赔付的会话即使没命中风险词，也必须进复核入口。
-                if getattr(reservation, "risk_review", False) or comp is not None:
-                    self._record_risk_review(job, status, reservation)
+                # 所有已发送的自动回复都进复核入口（先回复 → 待人工二次复核），
+                # 高风险词/赔付承诺的说明保留在 note；普通消息 note 为空。
+                self._record_risk_review(job, status, reservation)
             if reservation.followup_reason and self._chat_bridge is not None:
                 self._record_fallback_followup(reservation, status, result.outgoing_message_id if confirmed and advanced else "")
             return self._outcome(job.snapshot.session_id, status, reason, job, reservation.candidate_text)
