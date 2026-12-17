@@ -36,7 +36,17 @@
     const isBuyerTextType=t=>t===0||t===8;
     const buyerVideo=/*pdd_buyer_video*/(()=>false);
     const MAX_EVENTS_PER_POLL=16;
-    const HISTORY_LIMIT=11,HISTORY_TIMEOUT_MS=1500,HISTORY_FRESH_MS=3000,HISTORY_RETRY_MS=2000;
+    // 三个新鲜期语义相反，必须分开：
+    // TAIL_RECHECK_FRESH_MS（3s）：officialTailReady 的 re-fetch 节奏——入队
+    // proof 转人工前要重验（防回复到被编辑/删除的消息），必须短。
+    // PANEL_VERIFY_FRESH_MS（3s）：panelVerifyTail（st.panelHistories）面板候选
+    // 重验节奏——靠过期重 fetch 才能发现「沉默解除/队列过期/仲裁到期」并重投。
+    // 直读窗口（2h）：snapshot 直读读 st.histories 的 held.verified/messages，
+    // 要求 Date.now()-held.checkedAt<=7200000（snapshot 内写死）。面板行消失后
+    // /plateau/chat/list 空 fetch 不清 verified（见 resp 分支保留），2h 内直读
+    // 仍成功，不会因 3 秒重验节奏翻 false → READ PENDING。
+    const HISTORY_LIMIT=11,HISTORY_TIMEOUT_MS=1500,TAIL_RECHECK_FRESH_MS=3000,HISTORY_RETRY_MS=2000;
+    const PANEL_VERIFY_FRESH_MS=3000;
     // A live intervention notice needed 13.6s for its first official history batch.
     // Reserve at most one reader slot for this kind of backlog lookup.
     const INTERVENTION_HISTORY_TIMEOUT_MS=20000,INTERVENTION_GOODS_LIMIT=100;
@@ -427,7 +437,7 @@
         const sameSource=held&&held.message===message&&held.mid===mid&&held.content===content&&
             (held.noticeId??null)===noticeId;
         if(sameSource){
-            if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=HISTORY_FRESH_MS){dlog('verified-true');return true;}
+            if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=TAIL_RECHECK_FRESH_MS){dlog('verified-true');return true;}
             if(held.busy||now<held.nextAt){dlog('held-wait busy='+held.busy+' verified='+held.verified);return false;}
         }else if(held&&held.busy){dlog('held-mismatch-busy');return false;}
         // If the official panel has been waiting and has no read in flight,
@@ -450,6 +460,7 @@
         }
         const controller=new w.AbortController(),requestId=Math.max(now,st.historyRequestId+1);
         st.historyRequestId=requestId;
+        const priorHeld=held;
         held={message,mid,content,noticeId,extendedRealtime,busy:true,verified:false,checkedAt:0,nextAt:now+HISTORY_RETRY_MS};
         st.histories.set(info.conv,held);st.historyReads+=1;st.historyControllers.add(controller);
         dlog(extendedRealtime?'fetch-retry-deadline':'fetch-start');
@@ -490,8 +501,18 @@
                     if(merchantReminderRow(rows[0])&&question!==rows[1])held.reminderSourceId=decimalId(rows[1].msg_id);
                     transparentIds=new Set([noticeId]);
                 }
+                const fetchedRows=historyPayload(raw,requestId)?.messages;
+                const emptyRefetch=!Array.isArray(fetchedRows)||fetchedRows.length<1;
                 held.verified=historyTailMatches(raw,requestId,info.conv,mid,content,transparentIds,readLimit)&&
                     !historySilentAfter(raw,requestId,info.conv,mid);
+                // 直读链路兜底：面板行消失后 /plateau/chat/list 返回空，若上一次
+                // 验证仍新鲜，保留 verified/messages 供 snapshot 直读，否则直读在
+                // 3 秒重验节奏下立刻翻 false（READ PENDING）。非空但不匹配
+                // （买家编辑/撤回）仍按原语义翻 false，不保留。
+                if(!held.verified&&emptyRefetch&&priorHeld&&priorHeld.verified===true&&
+                    Array.isArray(priorHeld.messages)&&priorHeld.messages.length>=1){
+                    held.verified=true;held.messages=priorHeld.messages;
+                }
                 if(noticeId&&held.verified){
                     held.goodsContext={gid:interventionGoods(raw.result.messages,info.conv),
                         shop:str(cfg.shopId),operator:str(cfg.operatorId)};
@@ -529,7 +550,7 @@
                         }
                     }catch(_){}
                 }
-                held.checkedAt=finished;held.nextAt=finished+(held.verified?HISTORY_FRESH_MS:HISTORY_RETRY_MS);
+                held.checkedAt=finished;held.nextAt=finished+(held.verified?TAIL_RECHECK_FRESH_MS:HISTORY_RETRY_MS);
                 dlog('resp-verified='+held.verified);
             }).catch(e=>{dlog('resp-catch '+String(e).slice(0,30));}).finally(()=>{
                 if(!noticeId&&deadlineReached&&st.histories.get(info.conv)===held&&current()){
@@ -902,7 +923,7 @@
         let held=st.panelHistories.get(ref.buyer),timeout=PANEL_HISTORY_TIMEOUT_MS;
         if(held&&held.mid===ref.mid&&held.content===ref.content&&Boolean(held.video)===Boolean(ref.video)&&Boolean(held.serviceTodo)===Boolean(ref.serviceTodo)&&
             Boolean(held.serviceWarning)===Boolean(ref.serviceWarning)&&held.addressReview===ref.addressReview&&held.recommendationSource===ref.recommendationSource&&held.noticeSource===ref.noticeSource){
-            if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=HISTORY_FRESH_MS){
+            if(held.verified&&now>=held.checkedAt&&now-held.checkedAt<=PANEL_VERIFY_FRESH_MS){
                 if(held.silent){dlog('panel-silent-skip');return cfg.silentRecommendationReview===true&&!!held.silentNotice;}
                 dlog('panel-verified-true');return true;
             }
@@ -983,7 +1004,7 @@
                     if(cfg.silentRecommendationReview===true)held.silentNotice=panelSilentNotice(raw,requestId,ref);
                 }
                 held.nextAt=finished+(held.silent?PANEL_HISTORY_TIMEOUT_MS*8:
-                    (held.verified?HISTORY_FRESH_MS:HISTORY_RETRY_MS));
+                    (held.verified?PANEL_VERIFY_FRESH_MS:HISTORY_RETRY_MS));
                 dlog('panel-resp-verified='+held.verified+' silent='+(held.silent===true));
             }).catch(e=>{dlog('panel-resp-catch '+String(e).slice(0,30));}).finally(()=>{
                 if(deadlineReached&&current()&&st.panelHistories.get(ref.buyer)===held){
