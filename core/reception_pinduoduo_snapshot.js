@@ -148,8 +148,13 @@ function (cfg, mode, expected, text) {
             var expectedBuyer = identifier(expected && expected.buyer_id);
             var expectedMid = identifier(expected && expected.message_id);
             var ingressState = window.__duoduo_pdd_native_ingress_v1__;
-            var heldRec = ingressState && ingressState.histories instanceof Map
-                ? ingressState.histories.get(expectedBuyer) : null;
+            // 面板候选由 panelVerifyTail 写入 st.panelHistories，直读优先读它；
+            // 保留 st.histories 兜底（officialTailReady 对可见会话写入）。
+            var heldRec = ingressState && ingressState.panelHistories instanceof Map
+                ? ingressState.panelHistories.get(expectedBuyer) : null;
+            if (!heldRec && ingressState && ingressState.histories instanceof Map) {
+                heldRec = ingressState.histories.get(expectedBuyer) || null;
+            }
             if (expectedBuyer && (conv === "" || conv === expectedBuyer) && !record && heldRec
                     && ingressState.disconnected !== true
                     && ingressState.epoch === String(performance.timeOrigin)

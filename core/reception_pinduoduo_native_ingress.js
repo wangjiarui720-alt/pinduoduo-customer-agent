@@ -998,6 +998,12 @@
                             dlog('panel-anchor='+held.anchor);
                     }
                 }
+                // 直读链路：面板行新鲜时把原始 messages 存进 held，供 snapshot
+                // 直读（不聚焦）在 target 会话不在 chatList 时构造 record 等价物。
+                if(held.verified){
+                    const heldRows=historyPayload(raw,requestId)?.messages;
+                    if(Array.isArray(heldRows)&&heldRows.length>=1)held.messages=heldRows;
+                }
                 held.checkedAt=finished;
                 if(held.verified&&historySilentAfter(raw,requestId,ref.buyer,ref.mid)){
                     held.silent=true;dlog('panel-silent');
