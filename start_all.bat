@@ -18,7 +18,7 @@ set "VUTIDE_PAGE_POOL=0"
 rem Bypass the local proxy for DeepSeek and Douyin/Feige login pages:
 rem they are directly reachable, and routing them through the local
 rem proxy makes the login QR code load slowly (or fail).
-set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com,.jinritemai.com,.douyin.com,.pstatp.com,.byteimg.com,.snssdk.com,.bytecdn.cn,.iesdouyin.com"
+set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com,.jinritemai.com,.douyin.com,.pstatp.com,.byteimg.com,.snssdk.com,.bytecdn.cn,.iesdouyin.com,.bytedance.com,.bytedance.net,.zijieapi.com,.bytetos.com,.bytegoofy.com,.bytednsdoc.com,.ecombdstatic.com,.huoshanstatic.com"
 rem JEV (TypeSafe System One) is enabled only when the key is supplied by the
 rem user/system environment. Never store the credential in this script.
 rem 自建 TypeSafe 接口地址（非公网 api.typesafe.ai）。
