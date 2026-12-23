@@ -20,10 +20,52 @@ import queue
 import subprocess
 import threading
 
-HOST_EXE_DEFAULT = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "temp", "webview2_host",
-    "bin", "Release", "net8.0-windows", "WebView2Host.exe",
-)
+def _host_exe_candidates():
+    """候选 host 路径：自包含 publish / 框架依赖 Release / temp 兜底。"""
+    base = os.path.dirname(os.path.abspath(__file__))
+    for rel in ("native", "temp"):
+        root = os.path.join(base, "..", rel, "webview2_host")
+        yield os.path.join(root, "bin", "publish", "WebView2Host.exe")
+        yield os.path.join(root, "bin", "Release", "net8.0-windows", "WebView2Host.exe")
+
+
+def _resolve_host_exe(exe):
+    """解析 host exe：显式参数 → 环境变量 → 仓库 native/ → temp/ 兜底。"""
+    if exe:
+        return os.path.abspath(exe)
+    env = os.environ.get("VUTIDE_WEBVIEW2_HOST_EXE")
+    if env:
+        return os.path.abspath(env)
+    for candidate in _host_exe_candidates():
+        if os.path.isfile(candidate):
+            return candidate
+    return next(iter(_host_exe_candidates()))  # 返回首选（即便不存在，报缺失）
+
+
+def webview2_runtime_status():
+    """检测 WebView2 Runtime 是否安装，返回 (installed, version)。
+
+    交付场景关键：宿主（WebView2Host.exe）依赖系统 WebView2 Runtime，缺装时
+    CoreWebView2Environment.CreateAsync 抛 COMException。这里读注册表提前给出
+    友好提示；检测失败不阻断（交给 host 自身报错）。
+    """
+    try:
+        import winreg
+        key_paths = (
+            r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        )
+        for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for path in key_paths:
+                try:
+                    with winreg.OpenKey(root, path) as key:
+                        version, _ = winreg.QueryValueEx(key, "pv")
+                        return True, str(version)
+                except OSError:
+                    continue
+        return False, ""
+    except Exception:
+        return True, ""
 
 
 class HostError(RuntimeError):
@@ -34,10 +76,16 @@ class WebView2HostClient:
     """Drives one native WebView2 host process over JSON-lines stdio."""
 
     def __init__(self, url, profile_dir, cdp_port, title=None, *, exe=None, timeout=60.0):
-        exe = exe or os.environ.get("VUTIDE_WEBVIEW2_HOST_EXE", HOST_EXE_DEFAULT)
-        exe = os.path.abspath(exe)
+        exe = _resolve_host_exe(exe)
         if not os.path.isfile(exe):
-            raise HostError(f"webview2_host_missing: {exe}")
+            raise HostError(
+                f"webview2_host_missing: {exe} —— 请先运行 native/webview2_host/build.bat 构建宿主")
+        runtime_ok, runtime_ver = webview2_runtime_status()
+        if not runtime_ok:
+            raise HostError(
+                "webview2_runtime_missing: 未检测到 WebView2 Runtime，请安装："
+                "https://developer.microsoft.com/microsoft-edge/webview2/")
+        self._runtime_version = runtime_ver
         self.proc = subprocess.Popen(
             [exe, url, profile_dir, str(cdp_port), title or ""],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

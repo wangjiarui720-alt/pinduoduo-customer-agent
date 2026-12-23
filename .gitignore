@@ -72,3 +72,8 @@ chroma_db/
 CLAUDE.md
 # CI/CD (not published to this mirror)
 .github/
+
+# WebView2 宿主构建产物（源码/依赖 DLL/构建脚本在 native/webview2_host 进库）
+native/webview2_host/bin/
+native/webview2_host/obj/
+native/webview2_host/*.user
