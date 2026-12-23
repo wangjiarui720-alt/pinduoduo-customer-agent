@@ -499,6 +499,25 @@ class EmbeddedSessionRegistry:
 
         return self._update(session_id, bind)
 
+    def rebind_identity(self, session_id, *, shop_id, user_id):
+        """以扫码登录结果为准重绑店铺身份（允许换号重登）。
+
+        WebView2 迁移重登时，用户在登录页扫码登录的账号就是权威身份：若与
+        注册表里保存的 shop_id/user_id 不一致，直接更新身份并标记已核验，
+        而不是判 mismatch 卡死（对比 bind_verified_identity 会拒绝换号）。
+        """
+        if type(session_id) is not str or not re.fullmatch(r"[0-9a-f]{32}", session_id):
+            raise ValueError("嵌入接待会话标识无效")
+        new_shop = _identifier(shop_id, "平台店铺 ID")
+        new_user = _identifier(user_id, "平台客服 ID")
+
+        def rebind(item):
+            item.update(shop_id=new_shop, user_id=new_user,
+                        identity_verified=True, verified_at=time.time())
+            _report_shop_binding(item)
+
+        return self._update(session_id, rebind)
+
     def bind_backend_account(self, session_id, reference, *, expected_shop_id, expected_user_id):
         """Attach only account identifiers after a matching PDD page identity.
 

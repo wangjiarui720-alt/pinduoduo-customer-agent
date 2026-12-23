@@ -331,7 +331,14 @@ def main(*, store_runtime_factory=None):
     owner = current_thread()
     remaining = sum(thread is not owner and not thread.daemon for thread in active_threads())
     logger.info("shutdown_qt_event_loop_finished code={} non_daemon_threads={}", exit_code, remaining)
-    sys.exit(exit_code)
+    # 跳过 C++ 析构直接硬退：QtWebEngine/WebView2 混合析构在解释器收尾阶段会
+    # 段错误（日志里 code=0 但进程 exit 139）。业务清理已在 aboutToQuit 完成，
+    # 这里 os._exit 只影响 Qt/Chromium 对象的 C++ 析构顺序，不丢业务状态。
+    try:
+        logger.complete()
+    except Exception:
+        pass
+    os._exit(exit_code)
 
 if __name__ == '__main__':
     raise SystemExit(main())

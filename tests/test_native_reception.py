@@ -1894,7 +1894,7 @@ class NativeReceptionTests(unittest.TestCase):
             normalized.assert_not_called()
         self.assertFalse(self.registry.get(self.b["session_id"])["identity_verified"])
 
-    def test_account_mismatch_stops_only_this_store_and_keeps_original_binding(self):
+    def test_account_mismatch_rebinds_to_scanned_identity(self):
         browser, callbacks = self._account_probe_fixture()
         sid = self.b["session_id"]
         self.registry.bind_verified_identity(sid, {"success": True, "platform": "douyin",
@@ -1906,12 +1906,13 @@ class NativeReceptionTests(unittest.TestCase):
             self.ui._probe_account_identity(sid, browser)
             callbacks[0]({})
         stored = self.registry.get(sid)
-        self.assertEqual(stored["shop_id"], "official-shop-123")
-        # OneDesk 对齐：身份不一致是故障而非用户操作，保留「想自动回复」偏好，
-        # 运行时停掉，账号重新登录正确后自愈恢复；不再写死偏好 False。
+        # 以扫码为准（WebView2 迁移重登）：换号重登直接重绑 shop_id/user_id，
+        # 而不是判 mismatch 卡死；保留「想自动回复」偏好。
+        self.assertEqual(stored["shop_id"], "another-shop-789")
+        self.assertEqual(stored["user_id"], "another-operator-111")
+        self.assertTrue(stored["identity_verified"])
         self.assertTrue(stored["auto_reply_enabled"])
-        self.assertFalse(self.ui.auto_controller.is_enabled(sid))
-        self.assertEqual(self.ui.account_states[sid], "mismatch")
+        self.assertEqual(self.ui.account_states[sid], "verified")
         self.assertNotIn(sid, getattr(self.ui.fleet, "_explicit_pause", set()))
 
 

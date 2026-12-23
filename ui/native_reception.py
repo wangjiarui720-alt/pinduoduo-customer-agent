@@ -2398,21 +2398,32 @@ class NativeReceptionUI(QFrame):
                         mismatch = ((stored.get("shop_id") and stored["shop_id"] != identity["shop_id"])
                                     or (stored.get("user_id") and stored["user_id"] != identity["user_id"]))
                         if mismatch:
-                            self.account_states[sid] = "mismatch"
-                            # Clear the visual credential before a potentially
-                            # reentrant fleet pause; do not change its semantics.
+                            # 以扫码登录结果为准（WebView2 迁移重登）：页面里已
+                            # 核验的账号就是权威身份，换号重登直接重绑 shop_id/
+                            # user_id 而不是判 mismatch 卡死；仅重绑失败（ID
+                            # 无效等）才退回旧 mismatch 语义。
                             try:
-                                self._invalidate_manager_avatar(sid)
+                                self.registry.rebind_identity(
+                                    sid, shop_id=identity["shop_id"], user_id=identity["user_id"])
+                                self.account_states[sid] = "verified"
+                                # Clear the visual credential before a potentially
+                                # reentrant fleet pause; do not change its semantics.
+                                try:
+                                    self._invalidate_manager_avatar(sid)
+                                except Exception:
+                                    pass
                             except Exception:
-                                pass
-                            if self.fleet is not None:
-                                # 身份不一致是故障而非用户操作（账号被顶/换号/
-                                # 探针瞬态误差）：只停运行时、保留「想自动回复」的
-                                # 偏好，账号重新登录正确后自愈扫描会自动恢复，
-                                # 不再把偏好写死 False 导致永久锁死（OneDesk 对齐）。
-                                self.fleet.pause([sid], explicit=False)
-                            if self.auto_controller:
-                                self._set_auto_enabled(sid, False)
+                                self.account_states[sid] = "mismatch"
+                                try:
+                                    self._invalidate_manager_avatar(sid)
+                                except Exception:
+                                    pass
+                                if self.fleet is not None:
+                                    # 重绑失败才按旧语义：只停运行时、保留
+                                    # 「想自动回复」偏好，避免把偏好写死 False。
+                                    self.fleet.pause([sid], explicit=False)
+                                if self.auto_controller:
+                                    self._set_auto_enabled(sid, False)
                         elif self.page_states.get(sid, ("", ""))[0] == "loading":
                             if (stored.get("identity_verified") is True
                                     and (stored.get("shop_id"), stored.get("user_id")) == (identity["shop_id"], identity["user_id"])

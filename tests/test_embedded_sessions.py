@@ -134,6 +134,29 @@ class EmbeddedSessionTests(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(), original)
         self.assertEqual(verified_embedded_identity(identity, "douyin"), {"shop_id": "10", "user_id": "20"})
 
+    def test_rebind_identity_rebinds_to_scanned_account(self):
+        # 以扫码为准：rebind_identity 允许换号重登（bind_verified_identity 拒绝）。
+        session = self.registry.create("douyin")
+        self.registry.bind_verified_identity(session["session_id"],
+            {"success": True, "platform": "douyin", "shop_id": "10", "user_id": "20"})
+        rebind = self.registry.rebind_identity(session["session_id"],
+            shop_id="999", user_id="888")
+        self.assertEqual((rebind["shop_id"], rebind["user_id"]), ("999", "888"))
+        self.assertTrue(rebind["identity_verified"])
+        self.assertGreater(rebind["verified_at"], 0)
+
+    def test_rebind_identity_rejects_invalid_ids(self):
+        session = self.registry.create("douyin")
+        self.registry.bind_verified_identity(session["session_id"],
+            {"success": True, "platform": "douyin", "shop_id": "10", "user_id": "20"})
+        original = self.path.read_bytes()
+        for bad in ({"shop_id": "shop_fake", "user_id": "888"},
+                    {"shop_id": "999", "user_id": "0"},
+                    {"shop_id": "unknown", "user_id": "888"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.registry.rebind_identity(session["session_id"], **bad)
+            self.assertEqual(self.path.read_bytes(), original)
+
     def test_verified_identity_restores_as_text_and_rejects_malformed_numeric_storage(self):
         session = self.registry.create("pinduoduo")
         self.registry.bind_verified_identity(session["session_id"], {

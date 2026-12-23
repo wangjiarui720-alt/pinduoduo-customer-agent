@@ -250,13 +250,14 @@ class WebView2Browser(QWidget):
         self._page = WebView2Page(self)
         self.view = WebView2View(self)
 
-        # 占位 UI：WebView2 实际渲染在独立 host 窗口里。
+        # 占位 UI：host 窗口嵌入成功前先显示占位提示，嵌入后替换为真正窗口。
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._placeholder = QLabel(
-            "WebView2 独立窗口渲染中…\n"
-            "（抖店登录/接待页在独立窗口内，CDP 自动回复在后台运行）", self)
+            "WebView2 窗口加载中…\n"
+            "（登录/接待页即将嵌入本面板）", self)
         self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._container = None  # createWindowContainer 结果，嵌入成功后非 None
         self._layout.addWidget(self._placeholder)
 
         # host 通信：单一后台工作线程 + 结果队列 + GUI 轮询投递。
@@ -350,6 +351,8 @@ class WebView2Browser(QWidget):
                     ok = self._send_enter_cdp()
                     payload["result"]["ok"] = ok
                     payload["event"].set()
+                elif kind == "get_hwnd":
+                    self._done.put(("hwnd", self._client.get_hwnd(), None))
                 elif kind == "shutdown":
                     self._client.shutdown(timeout=5)
                     break
@@ -458,9 +461,14 @@ class WebView2Browser(QWidget):
                         self.page_state.emit("error", "WebView2 启动失败：%s" % value)
                     else:
                         self._refresh_target()
+                        # host 就绪后取 HWND 做窗口嵌入（去掉独立弹窗）。
+                        self._pending.put(("get_hwnd", None))
                 elif kind == "target":
                     if isinstance(payload, str) and payload:
                         self._target_id = payload
+                elif kind == "hwnd":
+                    if payload:
+                        self._embed_window(payload)
                 elif kind == "eval_result":
                     req_id = payload
                     cb = self._callbacks.pop(req_id, None)
@@ -473,6 +481,33 @@ class WebView2Browser(QWidget):
 
     def _refresh_target(self):
         self._pending.put(("refresh_target", None))
+
+    def _embed_window(self, hwnd):
+        """把 host 顶层窗口嵌入本 QWidget（去掉独立弹窗，SetParent 跨进程嵌入）。
+
+        嵌入失败不阻断：保持独立窗口 + 占位提示，CDP 自动回复链路照常工作。
+        """
+        if self._disposed or self._container is not None or not hwnd:
+            return
+        try:
+            # WinForms form 默认带标题栏/边框，嵌入前用 Win32 去掉。
+            import ctypes
+            user32 = ctypes.windll.user32
+            _hwnd = int(hwnd)
+            style = user32.GetWindowLongW(_hwnd, -16)  # GWL_STYLE
+            user32.SetWindowLongW(_hwnd, -16, style & ~(0x00C00000 | 0x00040000))
+            user32.SetWindowPos(_hwnd, 0, 0, 0, 0, 0,
+                                0x0020 | 0x0002 | 0x0001 | 0x0004)
+            from PyQt6.QtGui import QWindow
+            window = QWindow.fromWinId(_hwnd)
+            container = QWidget.createWindowContainer(window, self)
+            container.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+            self._layout.removeWidget(self._placeholder)
+            self._placeholder.hide()
+            self._layout.addWidget(container)
+            self._container = container
+        except Exception:
+            pass
 
     def _run_java_script(self, script, callback=None):
         if self._disposed or self._client is None:
@@ -681,8 +716,9 @@ class WebView2Browser(QWidget):
         return None
 
     def _set_view_visible(self, visible):
-        # 独立窗口模式下 host 窗口常驻（不隐藏），仅维护 _suspended 标志。
-        # 后续做 SetParent 嵌入时，这里切换子窗口显隐。
+        # 嵌入模式下切换容器显隐；未嵌入（独立窗口模式）时 host 窗口常驻。
+        if self._container is not None:
+            self._container.setVisible(bool(visible))
         return None
 
     def dispose(self):
