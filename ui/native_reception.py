@@ -341,6 +341,25 @@ class _ShopSearchEdit(QLineEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setTextMargins(19, 0, 0, 0)
+        self.setToolTip("搜索店铺名称")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_placeholder()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._update_placeholder()
+
+    def _update_placeholder(self):
+        available = self.width() - self.textMargins().left() - 16
+        metrics = self.fontMetrics()
+        for hint in ("搜索店铺名称", "搜索店铺", "找店", ""):
+            if not hint or metrics.horizontalAdvance(hint) <= available:
+                if hint != self.placeholderText():
+                    self.setPlaceholderText(hint)
+                break
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -1617,6 +1636,11 @@ class NativeReceptionUI(QFrame):
         notice_layout.addWidget(self._shop_menu_notice_retry)
         self._shop_menu_notice.hide()
         shop_layout.addWidget(self._shop_menu_notice)
+        self.shop_search_empty = QLabel("当前筛选下没有匹配的店铺。", self.shop_sidebar_list)
+        self.shop_search_empty.setWordWrap(True)
+        self.shop_search_empty.setStyleSheet("color:#66758A; padding:8px 4px;")
+        self.shop_search_empty.hide()
+        shop_layout.addWidget(self.shop_search_empty)
         shop_layout.addWidget(self.shop_list, 1)
         # Keep the platform groups directly beneath the filters, as in the
         # reference sidebar, while preserving the reception controls and status.
@@ -1934,6 +1958,7 @@ class NativeReceptionUI(QFrame):
                 def _autostart_fleet():
                     try:
                         if (self.fleet is not None and not self._disposed
+                                and getattr(self, "_startup_session_id", None) is None
                                 and os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") != "1"):
                             # Delayed startup must not revoke a per-store pause
                             # made while the platform pages were loading.
@@ -1956,7 +1981,8 @@ class NativeReceptionUI(QFrame):
                         except Exception:
                             pass
                 self._fleet_start_timer.timeout.connect(_autostart_fleet)
-                if os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") != "1":
+                if (getattr(self, "_startup_session_id", None) is None
+                        and os.environ.get("VUTIDE_DOUYIN_PILOT_ONLY") != "1"):
                     self._fleet_start_timer.start()
             except Exception as _fleet_exc:
                 try:
@@ -4117,7 +4143,11 @@ class NativeReceptionUI(QFrame):
                         if step:
                             detail = f"（最近一次{step}回调超时）"
                     elif action == "poll" and check == "native_source_poll_renderer_rejected":
-                        detail = "（最近一次轮询被平台页面拒绝）"
+                        diagnostics = failure.get("diagnostics")
+                        if isinstance(diagnostics, (list, tuple)) and "INGRESS_NOT_STARTED" in diagnostics:
+                            detail = "（最近一次轮询时，当前页面的消息监听尚未启动）"
+                        else:
+                            detail = "（最近一次轮询被平台页面拒绝）"
                 first_failure = metadata.get("receive_unverified_detail")
                 if (metadata.get("receive_unverified_cause") == "RECEIVE_MARK_RETIRE"
                         and type(first_failure) is dict and first_failure.get("action") == "stop"):
@@ -4127,10 +4157,19 @@ class NativeReceptionUI(QFrame):
                     elif check == "cleanup_scope_unverified":
                         detail = "（停止旧连接时无法核对原接待范围）"
                 elif (metadata.get("receive_unverified_cause") == "RECEIVE_MARK_RECEIVED"
-                      and type(first_failure) is dict and first_failure.get("action") == "stop"
-                      and first_failure.get("check") == "renderer_panel_pending"):
-                    detail = "（停止旧连接时，平台待回复列表仍在读取）"
-                return f"实时消息接收结果待核验{detail}，请检查平台待回复；状态可能变化，提示消失不代表消息完整"
+                      and type(first_failure) is dict and first_failure.get("action") == "stop"):
+                    check = first_failure.get("check")
+                    if check == "renderer_panel_pending":
+                        detail = "（停止旧连接时，平台待回复列表仍在读取）"
+                    elif check == "native_source_result_unverified" and not detail:
+                        detail = "（停止接收时返回的消息源状态无法核对）"
+                cleanup = ""
+                if metadata.get("phase") == "BLOCKED" and metadata.get("cleanup_confirmed") is False:
+                    cleanup = "；原接收连接清理尚未确认"
+                elif metadata.get('phase') == 'BLOCKED' and metadata.get('cleanup_confirmed') is True:
+                    cleanup = '；原接收连接已清理，新接收仍待核验'
+                return (f"实时消息接收结果待核验{detail}{cleanup}，请检查平台待回复；"
+                        "状态可能变化，提示消失不代表消息完整")
             if metadata.get("ready") is False:
                 reason = metadata.get("reason")
                 if reason == "CLEANUP_UNCONFIRMED":
@@ -4308,7 +4347,7 @@ class NativeReceptionUI(QFrame):
                 return "消息监听运行 · 上一条回复已获平台历史确认（平台出站，买家收件待核对）"
             if state.get("draft_available") is True:
                 return "消息监听运行 · 有回复草稿可供人工核对"
-            return "本店接待运行中 · DeepSeek 生成回复，JVE 仅提供建议"
+            return "本店接待运行中 · 生成及送达需另行验证，JVE 仅提供建议"
         if phase in {"PREPARING", "STARTING"}:
             return "正在核对账号、建立本店消息监听；尚未开始自动发送"
         if reason in {"DUPLICATE_ACCOUNT", "SHOP_ALREADY_ACTIVE"}:
@@ -4343,7 +4382,7 @@ class NativeReceptionUI(QFrame):
                       # 2026-11-14 补齐新分类码文案（此前落入兜底文案，用户
                       # 看不到真实被拒原因）；RETRY_WAIT 是自动重试语义。
                       "ACCOUNT_MISMATCH": "当前登录账号与店铺绑定不符，请人工核对",
-                      "LOGIN_REQUIRED": "等待平台登录核验，请在本店登录页完成核验",
+                      "LOGIN_REQUIRED": "等待平台登录核验 · 选中本店，在店铺工具中打开登录页",
                       "RECEIVE_RESULT_UNVERIFIED": "消息接收结果待核验，自动接待已暂停。请先查看平台待回复列表",
                       "INITIALIZING": "正在初始化接待环境，请稍候",
                       "RECOVERY_RETRY_FAILED": "上次接入尝试失败 · 正在自动重试，无需人工操作",
@@ -4637,10 +4676,10 @@ class NativeReceptionUI(QFrame):
         copy_summary.clicked.connect(lambda: copy_if_current(summary, "草稿说明已复制。"))
         return dialog
 
-    def _show_risk_reviews(self):
+    def _show_risk_reviews(self, *, review_key=None):
         from PyQt6 import sip
 
-        dialog = self._build_risk_review_dialog()
+        dialog = self._build_risk_review_dialog(review_key=review_key)
         if dialog is not None:
             try:
                 dialog.exec()
@@ -4663,7 +4702,7 @@ class NativeReceptionUI(QFrame):
         segments = [s for s in _re.split(r"[\s，。！？,.!?；;：:、]+", str(text or "")) if 2 <= len(s) <= 8]
         return segments[:5] or [str(text)[:8]]
 
-    def _build_risk_review_dialog(self):
+    def _build_risk_review_dialog(self, *, review_key=None):
         """Sent-first review inbox for high-risk replies; rules close the loop."""
         import time as _time
         from ui.theme import TOKENS
@@ -4701,11 +4740,13 @@ class NativeReceptionUI(QFrame):
         layout.addWidget(listing, 3)
         layout.addWidget(QLabel("客户消息"))
         source_view = QPlainTextEdit()
+        source_view.setAccessibleName("客户消息")
         source_view.setReadOnly(True)
         source_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         layout.addWidget(source_view, 2)
         layout.addWidget(QLabel("回复内容（请结合下方发送状态核对）"))
         reply_view = QPlainTextEdit()
+        reply_view.setAccessibleName("回复内容")
         reply_view.setReadOnly(True)
         reply_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         layout.addWidget(reply_view, 2)
@@ -4714,9 +4755,17 @@ class NativeReceptionUI(QFrame):
         note_label.setStyleSheet(f"background: {TOKENS.mist_blue}; color: {TOKENS.deep_sea_2}; "
                                  "border-radius: 6px; padding: 8px; font-weight: 700;")
         note_label.setWordWrap(True)
-        note_label.setVisible(False)
-        layout.addWidget(note_label)
+        note_scroll = QScrollArea()
+        note_scroll.setAccessibleName("复核备注")
+        note_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        note_scroll.setWidgetResizable(True)
+        note_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        note_scroll.setFixedHeight(64)
+        note_scroll.setWidget(note_label)
+        note_scroll.setVisible(False)
+        layout.addWidget(note_scroll)
         stats_label = QLabel("")
+        stats_label.setWordWrap(True)
         layout.addWidget(stats_label)
         status_label = QLabel("")
         status_label.setObjectName("riskReviewStatus")
@@ -4730,7 +4779,7 @@ class NativeReceptionUI(QFrame):
         send_status_label = QLabel("")
         send_status_label.setObjectName("riskReviewSendStatus")
         send_status_label.setWordWrap(True)
-        layout.insertWidget(layout.indexOf(note_label), send_status_label)
+        layout.insertWidget(layout.indexOf(note_scroll), send_status_label)
 
         def current_item():
             selected = listing.currentItem()
@@ -4744,7 +4793,8 @@ class NativeReceptionUI(QFrame):
             reply_view.setPlainText(item.get("reply_text") or "" if item else "")
             note = str(item.get("note") or "") if item else ""
             note_label.setText(note)
-            note_label.setVisible(bool(note))
+            note_scroll.setVisible(bool(note))
+            note_scroll.verticalScrollBar().setValue(0)
             send_status = str(item.get("send_status") or "") if item else ""
             send_status_label.setText({
                 "SENT": "发送状态：系统记录为已发送；请结合平台记录核对。",
@@ -4765,7 +4815,7 @@ class NativeReceptionUI(QFrame):
 
         def reload():
             old = current_item()
-            old_key = old.get("key") if old else None
+            old_key = old.get("key") if old else review_key
             try:
                 items = sorted(store.list_items("pending"),
                                key=lambda item: item.get("sent_at") or 0, reverse=True)
@@ -4779,7 +4829,7 @@ class NativeReceptionUI(QFrame):
             pending["items"] = {}
             keys = [item.get("key") for item in items if isinstance(item.get("key"), str)]
             pending["conflicts"] = {key for key in keys if keys.count(key) > 1}
-            selected_row = 0
+            selected_row = 0 if review_key is None else -1
             for item in items:
                 key = item.get("key")
                 if not isinstance(key, str) or not key.strip() or key in pending["items"]:
@@ -4790,12 +4840,14 @@ class NativeReceptionUI(QFrame):
                 row = QListWidgetItem(f"[{item.get('platform') or '?'}] {when}  {preview}")
                 row.setData(Qt.ItemDataRole.UserRole, key)
                 listing.addItem(row)
-                if key == old_key:
+                if key == old_key and (review_key is None or key not in pending["conflicts"]):
                     selected_row = listing.count() - 1
             if listing.count():
                 listing.setCurrentRow(selected_row)
             del blocker
             show_selection()
+            if review_key is not None and selected_row < 0:
+                status_label.setText("这条复核记录已变化，请从当前列表重新选择。")
             self._refresh_risk_review_badge()
             reload_stats()
 
@@ -7327,6 +7379,9 @@ class NativeReceptionUI(QFrame):
                 menu.close()
         self.shop_list.setEnabled(not failed)
         self.shop_list_error.setVisible(failed)
+        self.shop_search_empty.setVisible(
+            not failed and bool(self.search.text().strip()) and self.shop_list.count() == 0
+        )
         restore = getattr(self, "shops_restore_button", None)
         if restore is not None:
             restore.setAccessibleName("展开店铺，列表读取失败" if failed else "展开店铺")
@@ -7380,6 +7435,9 @@ class NativeReceptionUI(QFrame):
         super().showEvent(event)
         if not self._restored:
             self._restored = True
+            if getattr(self, "_startup_session_id", None) is not None:
+                # The integrated single-shop launcher opens the requested page.
+                return
             sessions = self.registry.list_sessions() if not self._registry_error else []
             if self._pilot_once is not None:
                 # This explicit launch is target-only; background-opening other
@@ -8727,6 +8785,7 @@ class NativeReceptionUI(QFrame):
                 elif reasons:
                     review_stores.append({'sid': sid, 'shop': str(after[sid].get('display_name') or '未命名店铺'),
                         '_review_count': sum(reasons.values()), '_binding': binding, '_identity_epoch': epoch,
+                        '_review_focus_timeout': 'focus_timeout' in reasons,
                         '_review_reasons': tuple(f"{label} {reasons[code]}" for code, label in _REVIEW_REASON_LABELS.items()
                                                  if code in reasons),
                         '_stale': self.account_states.get(sid) != 'verified'})
@@ -8794,6 +8853,8 @@ class NativeReceptionUI(QFrame):
                 if not summary:
                     continue
                 risk_conversations.append({
+                    "_risk_key": item.get("key"),
+                    "send_status": item.get("send_status"),
                     "platform": item.get("platform"),
                     "shop": shop_names.get((item.get("platform"), item.get("shop_id")), "未命名店铺"),
                     "customer_uid": str(item.get("customer_uid") or "")[:256],
@@ -9322,8 +9383,15 @@ class NativeReceptionUI(QFrame):
                 maintenance.process_pending(session)
             factory = self.browser_factory
             if factory is None:
-                from ui.platform_browser import PlatformBrowser
-                factory = PlatformBrowser
+                # 生产浏览器创建点：WebView2 白名单平台 + 开关开启 → WebView2Browser
+                # （对齐 OneDesk 内核，解决抖店扫码二维码在 QtWebEngine --disable-gpu
+                # 下无法渲染的问题）；否则回退 QtWebEngine PlatformBrowser。小红书
+                # 走外部客户端 CDP 托管，本就不会进这里。
+                from ui.webview2_browser import webview2_browser_class_for
+                factory = webview2_browser_class_for(session)
+                if factory is None:
+                    from ui.platform_browser import PlatformBrowser
+                    factory = PlatformBrowser
             browser = factory(session, self.pages)
             self.browsers[session_id] = browser
             self.pages.addWidget(browser)
@@ -11958,7 +12026,7 @@ class _PendingRowFrame(QFrame):
 _REVIEW_REASON_LABELS = {
     'delivery_unverified': '发送待核验',
     'target_unverified': '会话待核验',
-    'focus_timeout': '定位超时',
+    'focus_timeout': '发送前会话定位超时',
     'verified_not_sent': '已核实未发送',
     'duplicate_message': '去重拦截待核对',
     'processing_incomplete': '处理未完成',
@@ -12001,6 +12069,14 @@ class _HumanAlertModel(QAbstractListModel):
     def _has_current_index(self, index):
         return (index.isValid() and index.model() is self and index.internalId() == self._index_revision
                 and 0 <= index.row() < len(self.rows))
+
+    @staticmethod
+    def _review_send_label(row):
+        return {
+            "SENT": "记录为已发送",
+            "SENT_UNVERIFIED": "发送结果待核验",
+            "ANSWER_PRESENT": "平台已有回复",
+        }.get(row.get("send_status"), "发送状态未知")
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not self._has_current_index(index):
@@ -12046,7 +12122,9 @@ class _HumanAlertModel(QAbstractListModel):
                 else:
                     wait = row.get('wait') or 0
                     when = '刚刚' if wait < 60 else f"{wait // 60} 分钟前"
-                return f"{buyer_mask} · {when}\n{row.get('headline') or ''}"
+                platform = {"douyin": "抖音", "pinduoduo": "拼多多"}.get(row.get("platform"), "平台待核验")
+                shop = row.get("shop") or "未命名店铺"
+                return f"{platform} · {shop} · {buyer_mask} · {when}\n{self._review_send_label(row)} · {row.get('headline') or ''}"
             if '_review_count' in row:
                 login = " · 登录待核验" if row.get('_stale') is True else ""
                 detail = ' · '.join(row.get('_review_reasons', ('原因待核验',)))
@@ -12064,7 +12142,7 @@ class _HumanAlertModel(QAbstractListModel):
             return f"【待核验】{row.get('shop') or ''} · {when}\n{tip}"
         if role == Qt.ItemDataRole.ToolTipRole:
             if row.get("_risk_review"):
-                return _literal_tooltip(f"已自动回复 · {row.get('shop') or '未命名店铺'}。{row.get('headline') or ''}。等待人工二次复核。")
+                return _literal_tooltip(f"{self._review_send_label(row)} · {row.get('shop') or '未命名店铺'}。{row.get('headline') or ''}。等待人工二次复核。")
             if row.get("_answered"):
                 detail = row["_answer_note"] or "打开原会话核对平台答复"
                 return _literal_tooltip(f"{row['shop']} · {row['headline']}。{detail}。")
@@ -12074,6 +12152,8 @@ class _HumanAlertModel(QAbstractListModel):
                 detail = '、'.join(row.get('_review_reasons', ('原因待核验',)))
                 next_action = ('店铺登录待核验，请先核对店铺身份。' if row.get('_stale') is True
                                else '点击进入店铺，核对平台会话和发送记录。')
+                if row.get('_review_focus_timeout') is True and row.get('_stale') is not True:
+                    next_action += '定位超时的会话，请在平台「待回复」列表中查找。'
                 return _literal_tooltip(f"人工复核 · {row['shop']} {row['_review_count']} 条。{detail}。{next_action}")
             if row.get('_status_only') is True:
                 return '状态 · 店铺记录的扫描状态待核验，请在店铺接待页检查；此项不代表具体客户。'
@@ -12270,6 +12350,7 @@ class _HumanInterventionPopup(QFrame):
         self._staff_question.editingFinished.connect(self._save_staff_question)
         self._staff_question.hide()
         self._staff_case, self._save_description = None, None
+        self._staff_question_drafts: dict[str, str] = {}
         outer.addWidget(self._staff_question)
         self._scroll = _HumanAlertList(self)
         self._scroll.setAccessibleDescription("用方向键选择记录，按回车打开。")
@@ -12390,7 +12471,7 @@ class _HumanInterventionPopup(QFrame):
         # navigation or asserting that a truncated conversation ID is unique.
         def anchor_key(row):
             if row.get("_risk_review"):
-                return ("risk", row.get("platform"), row.get("shop"), row.get("customer_uid"), row.get("headline"))
+                return ("risk", row.get("_risk_key"))
             if row.get("_answered"):
                 return (row["platform"], row["_case_key"], row["_binding"], row["_identity_epoch"])
             if (type(row.get('sid')) is not str or not row['sid']
@@ -12517,7 +12598,7 @@ class _HumanInterventionPopup(QFrame):
             # 点击「已自动回复」行：打开风险复核入口（待复核详情），不跳转会话。
             if callable(self._on_review):
                 try:
-                    self._on_review()
+                    self._on_review(review_key=row.get("_risk_key"))
                 except Exception:
                     pass
             return
@@ -12568,20 +12649,36 @@ class _HumanInterventionPopup(QFrame):
                               message_id=row.get('message_id'))
 
     def _save_staff_question(self):
-        if self._staff_case and self._staff_question.isModified() and self._save_description is not None:
-            try:
-                if self._save_description(self._staff_case, self._staff_question.text()):
-                    self._staff_question.setModified(False)
-            except Exception:
-                self._staff_question.setToolTip("问题说明暂未保存，请在处理前核对。")
+        field = self._staff_question
+        if not self._staff_case or not field.isModified() or self._save_description is None:
+            return
+        try:
+            saved = self._save_description(self._staff_case, field.text())
+        except Exception:
+            saved = False
+        if saved:
+            self._staff_question_drafts.pop(self._staff_case['case_key'], None)
+            field.setModified(False)
+        notice = '' if saved else '问题说明暂未保存，请在处理前核对。'
+        field.setToolTip(notice)
+        field.setAccessibleDescription(notice)
 
     def staff_question(self, key):
         return self._staff_question.text().strip() if self._staff_case and self._staff_case["case_key"] == key else ""
 
     def edit_staff_question(self, case, save=None):
         self._save_staff_question()
+        if self._staff_case and self._staff_question.isModified():
+            self._staff_question_drafts[self._staff_case['case_key']] = self._staff_question.text()
         self._staff_case, self._save_description = case, save
-        self._staff_question.setText((case or {}).get("learned_question") or "")
+        self._staff_question.setToolTip("")
+        self._staff_question.setAccessibleDescription("")
+        draft = self._staff_question_drafts.get(case['case_key']) if case is not None else None
+        self._staff_question.setText(draft if draft is not None else (case or {}).get('learned_question') or '')
+        if draft is not None:
+            self._staff_question.setModified(True)
+            self._staff_question.setToolTip('已恢复未保存的问题说明。')
+            self._staff_question.setAccessibleDescription('已恢复未保存的问题说明。')
         self._staff_question.setVisible(case is not None and self._expanded and self._list_tabs.currentIndex() == 0)
         self.reposition()
 
@@ -12891,8 +12988,13 @@ class _ShopCard(QWidget):
         self.toggle.setEnabled(on_auto_reply_toggled is not None)
         self.toggle.setAccessibleName("本店自动接待已开启" if auto_reply_enabled is True else
                                       "本店自动接待已关闭" if auto_reply_enabled is False else "本店自动接待待核验")
-        self.toggle.setToolTip("本店自动接待开关：开启后自动接收并回复本店买家咨询"
-                               if type(auto_reply_enabled) is bool else "本店自动接待待核验")
+        toggle_hint = ('本店自动接待开关：开启后自动接收并回复本店买家咨询'
+                       if type(auto_reply_enabled) is bool else '本店自动接待待核验')
+        toggle_scope = f'{name}\n{toggle_hint}'
+        if isinstance(reception_state, str) and reception_state:
+            toggle_scope += f'\n当前接待状态：{reception_state}'
+        self.toggle.setToolTip(_literal_tooltip(toggle_scope))
+        self.toggle.setAccessibleDescription(toggle_scope)
         if on_auto_reply_toggled is not None:
             self.toggle.toggled.connect(on_auto_reply_toggled)
         row1.addWidget(self.toggle, 0)
@@ -12945,35 +13047,36 @@ class _ShopCard(QWidget):
         row3.setSpacing(4)
         if auto_supported is True:
             # No per-store strategy proof is supplied to this card.
-            tag_global = _ShopElidedLabel("策略待核验")
+            tag_global = _ShopClueLabel("策略待核验", "策略")
             tag_global.setToolTip("侧栏未读取具体策略；请在店铺管理查看实际配置。此提示不代表自动接待已开启")
             tag_global.setStyleSheet(
-                "background:#EEF3FF;color:#3B6CFF;border-radius:5px;padding:0 6px;font-size:12px;")
+                "background:#EEF3FF;color:#3B6CFF;border-radius:5px;padding:0 3px;font-size:12px;")
         elif auto_supported is False:
-            tag_global = _ShopElidedLabel("路径未配置")
+            tag_global = _ShopClueLabel("路径未配置", "路径")
             tag_global.setToolTip("当前未配置消息接收路径；请核验实际接待状态。")
             tag_global.setStyleSheet(
-                "background:#F2F4F7;color:#66758A;border-radius:5px;padding:0 6px;font-size:12px;")
+                "background:#F2F4F7;color:#66758A;border-radius:5px;padding:0 3px;font-size:12px;")
         else:
-            tag_global = _ShopElidedLabel("接入待核验")
+            tag_global = _ShopClueLabel("接入待核验", "接入")
             tag_global.setToolTip("消息接收路径暂无法核验；请稍后查看，不能据此判断自动接待能力。")
             tag_global.setStyleSheet(
-                "background:#F2F4F7;color:#66758A;border-radius:5px;padding:0 6px;font-size:12px;")
+                "background:#F2F4F7;color:#66758A;border-radius:5px;padding:0 3px;font-size:12px;")
         tag_global.setObjectName("receptionCardStrategyState")
         tag_global.setAccessibleName(tag_global.full_text)
         tag_global.setFixedHeight(22)
-        tag_global.setMaximumWidth(tag_global.fontMetrics().horizontalAdvance(tag_global.full_text) + 12)
+        tag_global.setMinimumWidth(tag_global.fontMetrics().horizontalAdvance(tag_global.compact_text) + 6)
+        tag_global.setMaximumWidth(tag_global.fontMetrics().horizontalAdvance(tag_global.full_text) + 6)
         row3.addWidget(tag_global, 1)
         # 兜底徽标（OneDesk V2.5.4 店铺卡：店铺专属兜底 / 全局兜底）
         if fallback_mode == "shop":
-            tag_fallback = _ShopClueLabel("店铺专属兜底", "本店兜底")
+            tag_fallback = _ShopClueLabel("店铺专属兜底", "本店")
             tag_fallback.setToolTip("本店已配置专属兜底话术。触发条件以接待设置为准。")
-            tag_fallback.setStyleSheet("background:#FFF4E5;color:#E08A00;border-radius:5px;padding:0 6px;font-size:12px;")
+            tag_fallback.setStyleSheet("background:#FFF4E5;color:#E08A00;border-radius:5px;padding:0 3px;font-size:12px;")
         elif fallback_mode == "global":
-            tag_fallback = _ShopElidedLabel("全局兜底")
+            tag_fallback = _ShopClueLabel("全局兜底", "全局")
             tag_fallback.setToolTip("未答超时采用全局等待时长和固定话术。")
             tag_fallback.setAccessibleDescription(tag_fallback.toolTip())
-            tag_fallback.setStyleSheet("background:#EEF3FF;color:#3B6CFF;border-radius:5px;padding:0 6px;font-size:12px;")
+            tag_fallback.setStyleSheet("background:#EEF3FF;color:#3B6CFF;border-radius:5px;padding:0 3px;font-size:12px;")
         elif fallback_mode == "missing":
             configure = QPushButton("待配置")
             configure.setObjectName("receptionCardFallbackState")
@@ -12995,18 +13098,20 @@ class _ShopCard(QWidget):
             tag_fallback.setObjectName("receptionCardFallbackState")
             tag_fallback.setAccessibleName(tag_fallback.full_text)
             tag_fallback.setFixedHeight(22)
-            tag_fallback.setMaximumWidth(tag_fallback.fontMetrics().horizontalAdvance(tag_fallback.full_text) + 12)
+            tag_fallback.setMinimumWidth(tag_fallback.fontMetrics().horizontalAdvance(tag_fallback.compact_text) + 6)
+            tag_fallback.setMaximumWidth(tag_fallback.fontMetrics().horizontalAdvance(tag_fallback.full_text) + 6)
             row3.addWidget(tag_fallback, 1)
         # 运行状态标签
         tag2_text = reception_state or ("值班中" if duty else ("只读观察中" if observing else "自动回复未开"))
         tag2_tip = "前往店铺管理；不会直接启停接待"
         tag2_color = "#17A34A" if tag2_text in {"值班中", "实时试运行"} else "#E08A00"
         tag2_bg = "#E8F8EE" if tag2_text in {"值班中", "实时试运行"} else "#FFF4E5"
-        tag2 = QPushButton(tag2_text)
+        tag2 = QPushButton("自动未开" if tag2_text == "自动回复未开" else tag2_text)
         tag2.setObjectName("receptionCardState")
+        tag2.setAccessibleName(tag2_text)
         tag2.setFixedHeight(22)
         tag2.setCursor(Qt.CursorShape.PointingHandCursor)
-        tag2.setToolTip(tag2_tip)
+        tag2.setToolTip(f"{tag2_text} · {tag2_tip}")
         tag2.pressed.connect(self._capture_management_scope)
         tag2.clicked.connect(self._request_management)
         tag2.setStyleSheet(f"background:{tag2_bg};color:{tag2_color};border:0;border-radius:5px;min-height:0;min-width:0;padding:0 6px;font-size:12px;")

@@ -27,6 +27,18 @@ import time as _time
 
 import unittest
 
+if len(sys.argv) == 3 and sys.argv[1] == "--list-cases":
+    def case_ids(suite):
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                yield from case_ids(item)
+            else:
+                yield item.id()
+
+    suite = unittest.defaultTestLoader.loadTestsFromName(sys.argv[2])
+    print("RUNNER CASES " + json.dumps(list(case_ids(suite))), flush=True)
+    sys.exit(0)
+
 out_path, mods = sys.argv[1], sys.argv[2:]
 results = []
 for name in mods:
@@ -48,6 +60,8 @@ for name in mods:
         entry["cases"] = [{"id": name + " <load>", "tail": repr(exc)[:200]}]
     entry["seconds"] = round(_time.time() - t0, 2)
     results.append(entry)
-with open(out_path, "w", encoding="utf-8") as fh:
-    json.dump(results, fh)
+    # Keep the completed prefix available if a later UI test hangs or crashes.
+    with open(out_path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(results, fh)
+    os.replace(out_path + ".tmp", out_path)
 print("RUNNER DONE", flush=True)

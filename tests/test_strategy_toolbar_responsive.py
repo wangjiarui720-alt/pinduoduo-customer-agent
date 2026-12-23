@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt6.QtCore import QPoint, QRect, Qt
-from PyQt6.QtWidgets import QApplication, QFileDialog
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
+from PyQt6.QtWidgets import QApplication, QFileDialog, QStyleFactory, QWidget
 from PyQt6.QtTest import QTest
 from core.reception_reply_strategies import ReceptionReplyStrategyStore
 from ui.reception_strategy_editor import ReceptionStrategyEditorUI
@@ -33,15 +33,10 @@ class StrategyToolbarResponsiveTests(unittest.TestCase):
         from PyQt6.QtGui import QFontDatabase
         if QFontDatabase.addApplicationFont('C:/Windows/Fonts/msyh.ttc') < 0:
             pass  # 字体缺失时退回系统路径，阈值断言已兼容两种度量
-        # 同款：固定 style（windowsvista 与 Fusion 的控件 padding 差 3-4px，
-        # 并行下同分片像素测试可能切换全局 style 且不恢复）。
-        cls._saved_style = cls.app.style().objectName()
-        cls.app.setStyle('Fusion')
 
     @classmethod
     def tearDownClass(cls):
         cls.app.setFont(cls._saved_font)
-        cls.app.setStyle(cls._saved_style)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -49,13 +44,19 @@ class StrategyToolbarResponsiveTests(unittest.TestCase):
         self.rule = self.store.save_rule({'name': '演示规则', 'keywords': ['咨询'], 'reply': '演示内容'})
         host = SimpleNamespace(registry=SimpleNamespace(list_sessions=lambda: []))
         self.ui = ReceptionStrategyEditorUI(host, store=self.store)
+        # Keep the measurement style local. Replacing QApplication's style
+        # also repolishes widgets owned by earlier suites in the same process.
+        self.style = QStyleFactory.create('Fusion')
+        self.ui.setStyle(self.style)
+        for widget in self.ui.findChildren(QWidget):
+            widget.setStyle(self.style)
         self.ui.show()
         self.app.processEvents()
 
     def tearDown(self):
         self.ui.close()
         self.ui.deleteLater()
-        self.app.processEvents()
+        QCoreApplication.sendPostedEvents(self.ui, QEvent.Type.DeferredDelete)
         self.temp.cleanup()
 
     def test_toolbar_reflows_without_losing_search_or_draft(self):
@@ -88,7 +89,7 @@ class StrategyToolbarResponsiveTests(unittest.TestCase):
                                     f'{self.ui.tools_scroll.horizontalScrollBar().maximum()}')
 
     def test_offscreen_excel_focus_reveals_control_and_keeps_new_scroll(self):
-        self.assertEqual(self.ui.excel_template_button.text(), '下载模板')
+        self.assertEqual(self.ui.excel_template_button.text(), 'Excel 模板')
         self.assertIn('Excel', self.ui.excel_template_button.accessibleName())
         self.assertIn('Excel', self.ui.excel_template_button.toolTip())
         self.ui._overview_edit(self.rule['id'])
@@ -100,6 +101,9 @@ class StrategyToolbarResponsiveTests(unittest.TestCase):
         self.ui.resize(400, 700)
         QTest.qWait(30)
         bar = self.ui.tools_scroll.horizontalScrollBar()
+        self.assertEqual(bar.maximum(), 0)
+        self.ui.resize(400, 450)
+        QTest.qWait(30)
         viewport = self.ui.tools_scroll.viewport()
         excel = self.ui.excel_template_button
         self.assertGreater(bar.maximum(), 0)

@@ -48,10 +48,11 @@ class ScopeNoticeTests(unittest.TestCase):
     def test_cross_shop_notice_is_clear_and_does_not_change_state(self):
         card, labels = self.show_card(mod.CrossShopNoticeCard)
         expected = {'cross_shop_notice': {'mode':'realtime'}}; card.setConfig(expected)
-        self.assertEqual(card.getConfig(), expected)
-        matching = [x for x in labels if '当前全店接待' in x.text()]
+        self.assertEqual(card.getConfig()['cross_shop_notice'], expected['cross_shop_notice'])
+        self.assertEqual(card.getConfig()['notifications'], {'sound_enabled':False,'muted_shops':[]})
+        matching = [x for x in labels if '保存后生效' in x.text()]
         self.assertTrue(matching); self.assertTrue(matching[0].wordWrap())
-        self.assertTrue(any('尚未确认' in x.text() for x in matching))
+        self.assertTrue(any('新消息提示音关闭' in x.text() for x in matching))
         self.assertFalse(any('开启后可同步接收' in x.text() for x in labels))
     def test_marker_notice_is_clear_and_does_not_change_state(self):
         card, labels = self.show_card(mod.AutoReplyMarkCard)
@@ -59,41 +60,42 @@ class ScopeNoticeTests(unittest.TestCase):
         self.assertEqual(card.getConfig(),expected)
         self.assertEqual(card.save_btn.text(), '保存标识')
         self.assertIn('保存自动回复标识', card.save_btn.accessibleName())
-        self.assertIn('保存并生效', card.save_btn.toolTip())
-        self.assertTrue(any('当前全店接待' in x.text() and '尚未确认' in x.text() for x in labels))
+        self.assertIn('保存全部设置', card.save_btn.toolTip())
+        self.assertTrue(any('自动回复草稿' in x.text() and '最多 16 个字符' in x.text() for x in labels))
         self.assertFalse(any('仅对当前账号生效' in x.text() for x in labels))
     def test_handoff_and_order_notice_makes_no_action_claim(self):
         card, labels = self.show_card(mod.HandoffNotifyCard)
         expected={'handoff_notify': {'voice_enabled':True,'order_note_enabled':True}};card.setConfig(expected)
         self.assertEqual(card.getConfig(),expected)
-        self.assertTrue(any('当前全店接待' in x.text() and '尚未确认' in x.text() for x in labels))
-        self.assertTrue(any('平台订单备注提交尚未确认' in x.text() and x.wordWrap() for x in labels))
+        self.assertTrue(any('拼多多和抖音有新的人工复核待办' in x.text() for x in labels))
+        self.assertTrue(any('由客服核对后填写平台订单备注' in x.text() and x.wordWrap() for x in labels))
         self.assertFalse(any('会调用对应平台订单备注接口' in x.text() for x in labels))
     def test_global_fallback_notice_does_not_claim_sending_or_charging(self):
         card, labels = self.show_card(mod.GlobalFallbackCard)
         expected={'global_fallback': {'enabled':True,'start':'01:00:00','end':'22:00:00','delay':42,'ai_fallback':True,'content':'假'}};card.setConfig(expected)
         self.assertEqual(card.getConfig(),expected)
-        self.assertTrue(any('当前全店接待' in x.text() and '尚未确认' in x.text() for x in labels))
-        self.assertTrue(any('发送及扣费的实际效果尚未验证' in x.text() for x in labels))
+        self.assertTrue(any('缺少单店超时话术时' in x.text() and '全局等待时长和固定话术' in x.text()
+                            for x in labels))
+        self.assertTrue(any('当前接待读取开关、等待时长和固定文案' in x.text() and x.wordWrap() for x in labels))
+        self.assertTrue(any('时段和 AI 选项用于兼容已有配置' in x.text() for x in labels))
         self.assertFalse(any('自动发送下方固定文案' in x.text() or '才扣除算力' in x.text() for x in labels))
     def test_human_coop_notice_distinguishes_independent_pacing(self):
         card, labels = self.show_card(mod.HumanCoopCard)
         expected={'human_coop': {'enabled':True,'wait':48}};card.setConfig(expected)
         self.assertEqual(card.getConfig(),expected)
-        matching=[x for x in labels if '人机协作设置尚未确认' in x.text()]
+        matching=[x for x in labels if '开启本项会增加人工优先等待时间' in x.text()]
         self.assertEqual(len(matching),1);self.assertTrue(matching[0].wordWrap())
-        self.assertIn('人工优先等待是独立设置',matching[0].text())
-        self.assertIn('更多功能 → 回复节奏',matching[0].text())
+        self.assertIn('未启用单店回复节奏时',matching[0].text())
+        self.assertIn('AI配置 → 回复节奏',card.shop_pacing_button.accessibleDescription())
         self.assertFalse(any('AI 停止当前一轮跟回' in x.text() for x in labels))
     def test_keyword_notice_keeps_words_and_distinguishes_risk_policy(self):
         card, labels = self.show_card(mod.KeywordHandoffCard)
         expected={'keyword_handoff': {'keywords':['假词','人工']}};card.setConfig(expected)
         self.assertEqual(card.getConfig(),expected)
-        matching=[x for x in labels if '读取本卡关键词尚未确认' in x.text()]
+        matching=[x for x in labels if '买家文字命中关键词后进入人工复核' in x.text()]
         self.assertEqual(len(matching),1);self.assertTrue(matching[0].wordWrap())
-        self.assertIn('独立的追加风险词配置',matching[0].text())
-        self.assertIn('更多功能 → 回复节奏',matching[0].text())
-        self.assertIn('平台转接需以实际结果为准',matching[0].text())
+        self.assertIn('单店追加风险词',matching[0].text())
+        self.assertIn('AI配置 → 回复节奏',matching[0].text())
         card.add_edit.setText('草稿');card._remove('假词')
         self.assertEqual(card.getConfig(),{'keyword_handoff':{'keywords':['人工']}})
         self.assertEqual(card.add_edit.text(),'草稿')
@@ -102,7 +104,7 @@ if __name__ == '__main__': unittest.main(verbosity=2)
 class SettingsScopeIsolatedTests(unittest.TestCase):
     def test_page_heading_avoids_unverified_promise(self):
         source = (Path(__file__).resolve().parents[1] / 'ui' / 'setting_ui.py').read_text(encoding='utf-8')
-        self.assertTrue('当前全店接待是否读取该提醒设置尚未确认' in source, 'scope heading missing')
+        self.assertIn('设置新消息提示音的频率和店铺静音', source)
         self.assertFalse('开启后可同步接收其他店铺消息' in source, 'unverified claim remains')
 
     def test_scope_notice_two_scales(self):

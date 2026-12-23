@@ -1,5 +1,16 @@
 # OneDesk 全功能、视觉与多多智能客服对齐矩阵
 
+## 当前验收口径（2026-12-14）
+
+本文件正文保留各阶段的历史结果。当前代码、实机记录和未完成项见 [OneDesk 客服功能与界面对齐验收](ONEDESK_1TO1_ACCEPTANCE.md) 与 [功能差异矩阵](parity/FEATURE_PARITY_MATRIX.md)。
+
+| 验收项 | 当前可核查结果 | 仍待核实 |
+| --- | --- | --- |
+| 默认及最小窗口 | Vutide 默认 1480×768，最小 880×600 逻辑像素，受屏幕可用尺寸约束。Windows 原生和 150% 离屏预览已验证最小窗口。 | 正式窗口逐页截图及参考软件对应页面的视觉对照。历史正文中的 960×600 对应当时版本。 |
+| 通用设置与 AI 配置 | 已通过整窗预览核对 9 个通用设置入口和 15 个 AI 配置入口。AI 配置还在 780×600 测试窗口验证了紧凑导航。 | 页面打开与控件布局已有证据，真实店铺动作仍按各自业务结果验收。 |
+| 多店接待 | 曾在同一营业进程确认十店全部监听，后续观察到账号核验超时和就绪数波动。 | 长时恢复、待回复处理及抖音和拼多多分别取得新进线的发送回执。 |
+| 模型和商业入口 | 保留现有 DeepSeek 和 JEV 接线，现有主模型最近一次复测返回 HTTP 402。算力和订单页仅完成导航、显示验证。 | 服务商计费恢复后的实际生成和送达；订阅改造按约定后置。 |
+
 ## 窗口与界面元素对齐（2026-10-23，本轮 UI）
 
 REA 从当前 OneDesk bcbf 构建的 MainWindow BAML 读出默认 **1480×768 DIP**、最小 **960×600 DIP**、标题承载区 **75 DIP** 和居中配置。多多 Main 已采用这些尺寸，屏幕不足时自动缩小至可用区域；v40 起移除调试启动器的强制最大化。证据在 `temp/onedesk-rea/window-size-audit-20261023/`，只解析资源，没有运行第三方 DLL。
@@ -179,13 +190,13 @@ v33 用户报告已看到新问候，但本轮没有形成合格候选。较早�
 |---|---|---|---|---|---|
 | D01 | 全局回复延迟/首次接待延迟 | T Settings `0x06000e47/0x06000e49`；GlobalReplyTimingSetting `0x02000298` | SettingUI营业时间/夜间；旧Agent节流；native无统一同等表单 | **部分** | 总时间预算/取消/工作时间独立配置，避免阻塞Qt |
 | D02 | 手动接管开关/接管延迟 | T `get_StopAiOnManualAction 0x06000e52`、`get_ManualTakeoverDelaySeconds 0x06000e54`；C人工检测链 | native手动编辑即暂停；core/manual_review、conversation_pause | **核心保护有实现**，无同等延迟表单 | 明确当前是立即停止；不要新增倒计时自动恢复造成误发 |
-| D03 | 自动回复标识/前缀 | T `get_ReplyMarkerEnabled 0x06000e4b`、Prefix `0x06000e4d`；ReplyMarkerPolicy `0x02000584` | 原生候选/Agent风格配置 | **缺同等独立偏好** | 用户可选标识，保持候选和JVE评估文本一致 |
-| D04 | 全局与单店兜底、时间段/延迟、固定或AI兜底 | T Settings `0x06000e6c–0x06000e76`；ShopFallbackVM `0x02000236`；R61470已有回复不再发兜底 | SettingUI LLMFallback/夜间模式；native无完整定时业务兜底 | **概念不同**：LLM备用模型不是业务超时兜底 | 独立建模“模型容灾”和“客户超时回复”；同消息/代际取消避免双发 |
+| D03 | 自动回复标识/前缀 | T `get_ReplyMarkerEnabled 0x06000e4b`、Prefix `0x06000e4d`；ReplyMarkerPolicy `0x02000584` | 通用设置 → AI设置 → 自动回复标识，`ui/setting_ui.py` 的 `_save_auto_reply_marker` 保存开关和文本 | **表单及保存路径已有**。使用 `test_marker_layout_isolated` 和 `test_marker_save_isolated` 验证；实店送达中的标识仍需按最终出站正文核对 | 对照开关两态、保存后重读与两平台出站正文 |
+| D04 | 全局与单店兜底、时间段/延迟、固定或AI兜底 | T Settings `0x06000e6c–0x06000e76`；ShopFallbackVM `0x02000236`；R61470已有回复不再发兜底 | 通用设置的全局超时兜底和 `ui/reception_pacing_ui.py` 的单店固定话术、时限及配置来源提示 | **固定话术与全局/单店来源已接入**。生成失败兜底与超时兜底分别配置；生成失败兜底的实店回执不能证明超时路径或参考软件的 AI 兜底选项已一致 | 验证本店优先、全局继承、买家已获答复后取消，以及两平台超时后只发送一次 |
 | D05 | AI转人工关键词/指定子账号 | T ShopAiTransferVM `0x02000231`；`get_TransferMode 0x06000ef7`、`get_TransferSubAccount 0x06000efa`；Settings.GlobalTransferKeywords `0x06000e43` | KeywordManagerWidget、manual_review、旧Agent工具 | **部分**：关键词/人工标记有代码，真实平台自动转接未普遍接入 | 区分建议人工与实际平台转接成功，按平台正式事件确认 |
 | D06 | 发货地/快递/时效/运费险/退换货/返现/补偿/风格向导 | T ShopAiSetupVM `0x02000254`；Style/Warmth `0x06000fe5/fe9`、Shipping `0x06001000`、Insurance `0x06001003`、Refund `0x0600100d`、CompensationLimit `0x06001019` | SettingUI ShippingPolicyCard、prompt/scene prompt、merchant_policy、compensation_policy | **部分**：已有PDD商家政策分散配置，无完整多店向导 | 复用真实政策服务生成提示词，不把勾选说明写成已经退款/赔付 |
-| D07 | 店铺配置复制/重置与完成提醒 | T ShopAiSetup `get_CopyConfigurationCommand 0x0600104d`、Reset `0x0600104e`；SessionList.ShowSetupReminder `0x06000d9f` | 现有setting保存/重置；无统一按店copy向导 | **缺口** | 显式选目标店，复制偏好/知识引用，绝不复制身份/profile/凭据 |
+| D07 | 店铺配置复制/重置与完成提醒 | T ShopAiSetup `get_CopyConfigurationCommand 0x0600104d`、Reset `0x0600104e`；SessionList.ShowSetupReminder `0x06000d9f` | `ui/reception_shop_settings.py` 的偏好复制、默认回复配置和草稿重读；`ui/reception_shop_setup.py` 的默认物流售后配置；`ui/reception_shop_copy.py` 的复制审阅 | **复制和分区恢复默认已通过隔离验证**。两处默认值均先填入草稿，保存后才写入所选店铺。完成提醒仍待实机对照 | 设置冲突测试验证默认回复配置保留原政策及其他店铺。向导草稿测试验证物流、发货、售后和回复长度回到未配置，同时保留客服风格 |
 | D08 | 订单备注辅助、各平台独立开关/自动提交 | T Global/ShopOrderRemarkSetting；Settings PDD/微信/DY `0x06000e5a/5e/62`；多个OrderRemarkAssistantService | 旧PDD订单工具、评价恢复订单同步；native无统一备注服务 | **缺完整原生接入** | 原页订单功能先复用；AI建议与真实提交分别核验，不自动承诺已备注 |
-| D09 | 缓存诊断/清理/目录 | T Settings CacheDirectory `0x06000e66`、RunDiagnostics `0x06000eb8`、ClearCache `0x06000eb9`；R51900“更改缓存目录功能开发中...” | Qtprofile分离/锁、日志与诊断；无完整用户缓存管理页 | **部分；旧OneDesk此项也有占位** | 不在运行profile上清理；先只读大小/状态，再独立安全维护流程 |
+| D09 | 缓存诊断/清理/目录 | T Settings CacheDirectory `0x06000e66`、RunDiagnostics `0x06000eb8`、ClearCache `0x06000eb9`；R51900“更改缓存目录功能开发中...” | `ui/onedesk_settings_cards.py` 缓存管理、`ui/shop_http_cache.py` 用量及清理、`ui/main_ui.py` 绑定运行时维护服务 | **隔离验收通过，实店待验**。可打开运行数据目录，分别查看数据库、店铺资料和网页缓存用量。支持选店清理网页缓存、活动店铺延后清理及失败反馈 | `tests.test_shop_http_cache` 和三项设置离屏模块共 19 个用例通过。实际部署仍需核对客户端重启后，延后清理已执行且登录可恢复 |
 
 ## E. 策略、知识库、商品学习和质检
 

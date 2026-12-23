@@ -563,3 +563,15 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(clarification_text("a",root=self.root,read_config=getter,now=datetime(2020,1,1,12)), "")
         set_fallback(self.root,"a",True,"该店固定话术")
         self.assertEqual(clarification_text("a",root=self.root,read_config=getter,now=datetime(2020,1,1,12)), "该店固定话术")
+
+    def test_clarification_text_include_global_false_skips_global_but_keeps_shop(self):
+        getter = lambda *_: {"enabled":True,"start":"00:00:00","end":"23:59:59","content":"全局兜底"}
+        # 无店铺专属配置：include_global=False 不再返回全局兜底
+        self.assertEqual(clarification_text("b",root=self.root,read_config=getter,
+                                            now=datetime(2020,1,1,12),include_global=False), "")
+        self.assertEqual(clarification_text("b",root=self.root,read_config=getter,
+                                            now=datetime(2020,1,1,12),include_global=True), "全局兜底")
+        # 有店铺专属配置：include_global=False 仍返回店铺话术
+        set_fallback(self.root,"b",True,"该店专属话术")
+        self.assertEqual(clarification_text("b",root=self.root,read_config=getter,
+                                            now=datetime(2020,1,1,12),include_global=False), "该店专属话术")

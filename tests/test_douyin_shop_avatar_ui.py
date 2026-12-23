@@ -57,8 +57,10 @@ class DouyinShopAvatarUiTests(unittest.TestCase):
             _identity_epochs={self.a[0]: 7, self.b[0]: 8},
             account_states={self.a[0]: 'verified', self.b[0]: 'verified'},
             page_states={self.a[0]: ('ready', ''), self.b[0]: ('ready', '')},
-            _douyin_avatar_bindings={}, _douyin_page_avatars={}, _avatar_failed=set(),
-            _avatar_cache={}, _load_avatar_store=Mock(return_value={}), _schedule_refresh=Mock())
+            _douyin_avatar_bindings={}, _deferred_douyin_avatar_sids=set(),
+            _douyin_page_avatars={}, _avatar_failed=set(),
+            _avatar_cache={}, _load_avatar_store=Mock(return_value={}), _schedule_refresh=Mock(),
+            _remember_avatar=Mock())
         self.host.douyin_avatar_probe = SimpleNamespace(probe=Mock(return_value=True), cancel=Mock(), _pending={})
         for name in ('_douyin_avatar_binding', '_douyin_avatar_binding_current', '_probe_douyin_shop_avatar',
                      '_on_douyin_avatar_verified', '_cancel_douyin_shop_avatar', '_avatar_url_for'):
@@ -69,12 +71,69 @@ class DouyinShopAvatarUiTests(unittest.TestCase):
         self.assertTrue(self.host._probe_douyin_shop_avatar(sid, browser))
         self.host._on_douyin_avatar_verified(sid, shop, user, epoch, url)
 
+    def test_avatar_waits_for_reception_start_without_using_a_probe_attempt(self):
+        sid, browser = self.a
+        self.host.fleet = SimpleNamespace(store_metadata=Mock(return_value={"phase": "PREPARING"}))
+        self.assertFalse(self.host._probe_douyin_shop_avatar(sid, browser))
+        self.host.douyin_avatar_probe.probe.assert_not_called()
+        self.assertNotIn(sid, self.host._douyin_avatar_bindings)
+        self.assertIn(sid, self.host._deferred_douyin_avatar_sids)
+        self.host.fleet.store_metadata.return_value = {"phase": "RUNNING"}
+        self.host._stop_failed_pilot = Mock()
+        self.host._render_fleet_summary = Mock()
+        self.host.current_session_id = ""
+        metadata = {"stores": {sid: {"platform": "douyin", "ready": True}}}
+        NativeReceptionUI._fleet_changed(self.host, metadata)
+        NativeReceptionUI._fleet_changed(self.host, metadata)
+        self.host.douyin_avatar_probe.probe.assert_called_once_with(sid, browser)
+        self.assertNotIn(sid, self.host._deferred_douyin_avatar_sids)
+
+    def test_newly_ready_verified_store_probes_without_prior_deferral(self):
+        sid, browser = self.a
+        self.host._stop_failed_pilot = Mock()
+        self.host._render_fleet_summary = Mock()
+        self.host.current_session_id = ""
+        NativeReceptionUI._fleet_changed(self.host, {"stores": {
+            sid: {"platform": "douyin", "ready": True},
+            self.b[0]: {"platform": "douyin", "ready": False},
+        }})
+        self.host.douyin_avatar_probe.probe.assert_called_once_with(sid, browser)
+
+    def test_terminal_probe_event_drains_waiting_verified_store(self):
+        sid, browser = self.b
+        self.host._deferred_douyin_avatar_sids.add(sid)
+        self.host._douyin_avatar_ready_sids = {sid}
+        self.host._drain_douyin_avatar_queue = MethodType(
+            NativeReceptionUI._drain_douyin_avatar_queue, self.host)
+        self.host._schedule_douyin_avatar_drain = MethodType(
+            NativeReceptionUI._schedule_douyin_avatar_drain, self.host)
+        with patch("ui.native_reception.QTimer.singleShot") as schedule:
+            NativeReceptionUI._douyin_avatar_probe_status(self.host, "started")
+            schedule.assert_not_called()
+            NativeReceptionUI._douyin_avatar_probe_status(self.host, "read_callback_deadline")
+            schedule.assert_called_once_with(0, self.host._drain_douyin_avatar_queue)
+        schedule.call_args.args[1]()
+        self.host.douyin_avatar_probe.probe.assert_called_once_with(sid, browser)
+        self.assertNotIn(sid, self.host._deferred_douyin_avatar_sids)
+
     def test_verified_logos_are_scoped_to_each_store(self):
         self.receive(self.a, 'shop-A', 'user-A', 7, LOGO_A)
         self.receive(self.b, 'shop-B', 'user-B', 8, LOGO_B)
         self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.a[0])), LOGO_A)
         self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.b[0])), LOGO_B)
         self.assertEqual(self.host._schedule_refresh.call_count, 2)
+
+    def test_verified_disk_logo_requires_current_browser_identity(self):
+        sid, browser = self.a
+        self.receive(self.a, 'shop-A', 'user-A', 7, LOGO_A)
+        self.host._remember_avatar.assert_called_once()
+        key, url = self.host._remember_avatar.call_args.args
+        self.host._load_avatar_store.return_value = {key: url}
+        self.host._douyin_page_avatars.clear()
+        record = self.host.registry.get(sid)
+        self.assertEqual(self.host._avatar_url_for(record), LOGO_A)
+        browser.session['user_id'] = 'other-operator'
+        self.assertEqual(self.host._avatar_url_for(record), '')
 
     def test_logo_read_does_not_return_or_remove_reentrant_replacement(self):
         sid = self.a[0]

@@ -431,22 +431,45 @@ class ReceptionReplyEngineTests(unittest.IsolatedAsyncioTestCase):
         self.client.chat = AsyncMock(return_value=SimpleNamespace(
             content="本款衣长详情页未标注，我帮您核实具体数值。"))
         job = self._job(session_id="s1")
-        result = await self.engine(job)
+        # 明确模拟未配置兜底，避免本机营业配置改变测试分支。
+        with patch("core.shop_fallback_config.clarification_text", return_value=""):
+            result = await self.engine(job)
         self.assertTrue(result["may_auto_send"])
         self.assertEqual(result["followup_reason"], "answer_unclear")
         self.assertIn("帮您核实", result["text"])
         self.assertNotIn("收到您的咨询", result["text"])
 
     async def test_answer_unclear_with_shop_clarification_still_prefers_shop_text(self):
-        # 店铺配置了澄清文案时仍优先使用店铺文案，覆盖 AI 的含糊候选。
+        # 店铺专属澄清文案仍优先，覆盖 AI 的含糊候选（OneDesk 1:1）；
+        # 但查询必须带 include_global=False，不能读全局兜底。
         self.client.chat = AsyncMock(return_value=SimpleNamespace(
             content="本款衣长详情页未标注，我帮您核实具体数值。"))
         job = self._job(session_id="s1")
-        with patch("core.shop_fallback_config.clarification_text", return_value="请稍等，我为您查询。"):
+        with patch("core.shop_fallback_config.clarification_text",
+                   return_value="请稍等，我为您查询。") as clarify:
             result = await self.engine(job)
         self.assertTrue(result["may_auto_send"])
         self.assertEqual(result["followup_reason"], "answer_unclear")
         self.assertEqual(result["text"], "请稍等，我为您查询。")
+        self.assertTrue(clarify.call_args.kwargs.get("include_global") is False)
+
+    async def test_answer_unclear_ignores_global_fallback_and_keeps_ai_candidate(self):
+        # 生产事故回归：只配置了全局兜底（config.json global_fallback.content），
+        # 没有店铺专属话术时，AI 的诚实回答不能被「你好，这边马上给你处理」
+        # 覆盖——该句此前把 80% 的具体问答变成了同一句敷衍。
+        self.client.chat = AsyncMock(return_value=SimpleNamespace(
+            content="本款衣长详情页未标注，我帮您核实具体数值。"))
+        job = self._job(session_id="s1")
+        # 模拟：店铺专属话术为空；全局兜底存在且被读出（include_global=True）。
+        def fake_clarify(sid, *, include_global=True, **kwargs):
+            return "你好，这边马上给你处理" if include_global else ""
+        with patch("core.shop_fallback_config.clarification_text", side_effect=fake_clarify):
+            result = await self.engine(job)
+        self.assertTrue(result["may_auto_send"])
+        self.assertEqual(result["followup_reason"], "answer_unclear")
+        self.assertIn("帮您核实", result["text"])
+        self.assertNotIn("马上给你处理", result["text"])
+        self.assertNotIn("收到您的咨询", result["text"])
 
     async def test_repeated_robot_answer_uses_history_and_regenerates_before_send(self):
         job = self._job()

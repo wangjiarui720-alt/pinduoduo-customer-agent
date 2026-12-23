@@ -43,6 +43,7 @@ _SOURCE_NOT_READY_RELOAD_AFTER = 60.0
 # 保证 180 秒窗口内能完成重载+重试。
 _FOCUS_STALL_RELOAD_AFTER = 30.0
 _STARTUP_MERCHANT_WAIT_SECONDS = 15.0
+_SAVED_FEIGE_LOGIN_PARK_GRACE_SECONDS = 60.0
 _LAUNCH_FAST_GAP_SECONDS = 10.0
 _LAUNCH_NORMAL_GAP_SECONDS = 25.0
 
@@ -1339,6 +1340,8 @@ class ReceptionFleetCoordinator(QObject):
             browser, page, profile = owner[:3]
             keys = ("session_id", "platform", "profile_dir", "shop_id", "user_id")
             expected_route = "merchant" if merchant else "chat_url"
+            if not merchant and self._background_login_load_failed(sid, browser):
+                expected_route = "login"
             if (getattr(browser, "_disposed", True) or browser.current_route_kind != expected_route
                     or profile is None or page.profile() is not profile
                     or any(browser.session.get(key) != record.get(key) for key in keys)):
@@ -1351,14 +1354,12 @@ class ReceptionFleetCoordinator(QObject):
             stopped = self.host.auto_controller.shutdown_state(sid)
             if any(stopped.get(key) is not False for key in ("enabled", "pending", "in_flight", "unverified_dispatch")):
                 return
-            source = self._source_metadata(sid)
-            if (source.get("phase") != "OFF" or source.get("subscription_attempted") is not False
-                    or source.get("cleanup_done") is not True or source.get("cleanup_confirmed") is not True
-                    or source.get("receive_result_unverified") is True):
+            if not self._startup_source_idle(sid, allow_scope_changed=page_state == "error"):
                 return
             if (not self._pending_current(sid, token, intent) or not self._recheck_intent(sid, intent)
                     or self._owner_signature(sid) != owner or page_states.get(sid, ("",))[0] != page_state
                     or browser.current_route_kind != expected_route
+                    or (expected_route == "login" and not self._background_login_load_failed(sid, browser))
                     or (sid == getattr(self.host, "current_session_id", None)) != selected
                     or _pilot_active(self.host, sid)):
                 return
@@ -1388,10 +1389,65 @@ class ReceptionFleetCoordinator(QObject):
             self._startup_reloads[sid] = {"count": 0, "at": now}
             browser.reload()
             from utils.logger_loguru import get_logger
-            get_logger(__name__).info("launch_recovery cause=PAGE_LOAD_FAILED action=reloaded")
+            get_logger(__name__).info("launch_recovery cause=PAGE_LOAD_FAILED sid={} route={} action=reloaded",
+                                      sid[:12], expected_route)
         except Exception:
             # Admission is still waiting for the normal account and source proof.
             return
+
+    def _background_login_load_failed(self, sid, browser):
+        check_failed = getattr(browser, "login_page_load_failed", None)
+        return (sid != getattr(self.host, "current_session_id", None)
+                and getattr(self.host, "page_states", {}).get(sid, ("",))[0] == "error"
+                and getattr(browser, "current_route_kind", "") == "login"
+                and not getattr(browser, "_disposed", True)
+                and not getattr(browser, "_popup_pages", None)
+                and callable(check_failed) and check_failed() is True)
+
+    def _startup_login_continuation_due(self, sid, record, adapter):
+        previous_intent = self._intents.get(sid, {})
+        binding = previous_intent.get("binding")
+        if (previous_intent.get("reason") != "STARTUP_WAIT_RETRY" or binding is None
+                or self._binding(sid) != binding or not self.keeps_reception_on_login(sid)):
+            return False
+        # The login document can finish after the original admission timed out.
+        # Park the ready page in the ordinary login wait without reloading it.
+        if self._idle_login_wait(sid, record, adapter, None):
+            return True
+        last_reload = self._startup_reloads.get(sid, {}).get("at")
+        if last_reload is not None and self.clock() - last_reload < _STARTUP_RELOAD_COOLDOWN:
+            return False
+        browser = self.host.browsers.get(sid)
+        return (self._background_login_load_failed(sid, browser)
+                and self._startup_source_idle(sid, allow_scope_changed=True))
+
+    def _startup_source_idle(self, sid, *, allow_scope_changed):
+        source = self._source_metadata(sid)
+        # Retiring an unused preflight on page reload leaves UNAVAILABLE even
+        # though this document never held a subscription.
+        idle = source.get("phase") == "OFF" or (
+            allow_scope_changed and source.get("phase") == "UNAVAILABLE"
+            and source.get("reason") == "SCOPE_CHANGED"
+            and source.get("ready") is False and source.get("subscription_acknowledged") is False)
+        return (idle and source.get("subscription_attempted") is False
+                and source.get("cleanup_done") is True and source.get("cleanup_confirmed") is True
+                and source.get("receive_result_unverified") is not True)
+
+    def _startup_workbench_continuation_due(self, sid):
+        previous = self._intents.get(sid, {})
+        binding = previous.get("binding")
+        browser = self.host.browsers.get(sid)
+        last_reload = self._startup_reloads.get(sid, {}).get("at")
+        return (previous.get("reason") == "STARTUP_WAIT_RETRY"
+                and not previous.get("workbench_continuation")
+                and binding is not None and self._binding(sid) == binding
+                and self.keeps_reception_on_login(sid)
+                and sid != getattr(self.host, "current_session_id", None)
+                and self.host.page_states.get(sid, ("",))[0] == "error"
+                and getattr(browser, "current_route_kind", None) == "chat_url"
+                and not getattr(browser, "_disposed", True) and not getattr(browser, "_popup_pages", None)
+                and (last_reload is None or self.clock() - last_reload >= _STARTUP_RELOAD_COOLDOWN)
+                and self._startup_source_idle(sid, allow_scope_changed=True))
 
     def _probe_failed_workbench(self, sid, record, intent, token, owner):
         from core.reception_dom import normalize_account_identity
@@ -1422,12 +1478,9 @@ class ReceptionFleetCoordinator(QObject):
                            ("identity_verified", "ai_enabled", "auto_reply_enabled"))):
                 return False
             stopped = self.host.auto_controller.shutdown_state(sid)
-            source = self._source_metadata(sid)
             return (all(stopped.get(key) is False for key in
                         ("enabled", "pending", "in_flight", "unverified_dispatch"))
-                    and source.get("phase") == "OFF" and source.get("subscription_attempted") is False
-                    and source.get("cleanup_done") is True and source.get("cleanup_confirmed") is True
-                    and source.get("receive_result_unverified") is not True)
+                    and self._startup_source_idle(sid, allow_scope_changed=True))
 
         if not current():
             return
@@ -1606,6 +1659,26 @@ class ReceptionFleetCoordinator(QObject):
             if cause is None:
                 self._runtime_stalls.pop(sid, None)
                 continue
+            # A failed receive request can soft-pause the shop before the watchdog's delay expires.
+            source_failure = source.get("last_source_failure")
+            resume_receive = (
+                cause == "RECEIVE_RESULT_UNVERIFIED" and page_kind == "ready"
+                and state.get("platform") == "pinduoduo"
+                and state.get("phase") == "PAUSED" and state.get("reason") == cause
+                and getattr(self.host, "account_states", {}).get(sid) == "verified"
+                and source.get("receive_unverified_cause") == "RECEIVE_MARK_FAILED_REQUEST"
+                and isinstance(source_failure, dict) and source_failure.get("action") == "poll"
+                and source_failure.get("check") == "native_source_callback_timeout"
+                and state.get("unverified_dispatch") is not True and sid not in self._stopping
+            )
+            if resume_receive:
+                try:
+                    shutdown = self.host.auto_controller.shutdown_state(sid)
+                    resume_receive = all(shutdown.get(key) is False for key in (
+                        "enabled", "pending", "in_flight", "unverified_dispatch",
+                    ))
+                except Exception:
+                    resume_receive = False
             # PAGE_LOAD_FAILED 是页面级故障（渲染停顿/加载失败）：已准入过的店
             # （source 非 OFF）无论 fleet enabled 与否都应 reload 自愈——否则
             # page=error 把店打到 PAUSED(enabled=False) 后 reload 被跳过、永久
@@ -1617,7 +1690,7 @@ class ReceptionFleetCoordinator(QObject):
                         or state.get("stop_unverified") is True):
                     self._runtime_stalls.pop(sid, None)
                     continue
-            elif (state.get("enabled") is not True
+            elif ((state.get("enabled") is not True and not resume_receive)
                     or (state.get("dispatch_pending") is True and not focus_stalled)
                     or state.get("stop_unverified") is True):
                 self._runtime_stalls.pop(sid, None)
@@ -1815,34 +1888,40 @@ class ReceptionFleetCoordinator(QObject):
             self._begin_park(sid)
 
     def _tick_login_suspend(self):
-        """挂起登录页（未登录）的店，释放渲染进程，降低软件渲染的 CPU 压力。
-
-        仅在页面池关闭（VUTIDE_PAGE_POOL=0，店铺始终在线保 3 分钟回复率）时
-        启用：营业中的店保持在线，登录页的店（route=login，等待扫码）不需要实时
-        渲染——挂起它们能大幅减少 QtWebEngine 渲染进程，让用户当前扫码的二维码
-        快速加载。用户选中某家登录页的店时，open_session 会调 wake_parked_store
-        自动 resume 它渲染二维码。
-        """
+        """Release renderers only for background pages already waiting for login."""
         if self._disposed or self.host._disposed:
             return
         if self._page_pool.config.enabled:
             return  # 页面池开启时由其自身逻辑管理挂起/唤醒
-        selected_sid = getattr(self.host, "current_session_id", None)
-        for sid in tuple(self._targets):
-            if sid == selected_sid:
-                continue  # 用户正在看的店不挂起（扫码二维码）
-            browser = self.host.browsers.get(sid)
-            if browser is None or getattr(browser, "_disposed", False):
+        browsers = getattr(self.host, "browsers", {})
+        for sid, started in tuple(self._pending.items()):
+            # The login route during startup may still redirect into the workbench.
+            if started is not None or sid in self._parked or sid == getattr(self.host, "current_session_id", None):
                 continue
-            if getattr(browser, "current_route_kind", "") != "login":
-                continue  # 只挂起登录页的店
-            if getattr(browser, "_suspended", False):
-                continue  # 已挂起
-            if sid in self._explicit_pause or sid in getattr(self.host, "_deleting_sessions", ()):
+            browser = browsers.get(sid)
+            if (getattr(browser, "current_route_kind", "") != "login"
+                    or getattr(browser, "_suspended", False) or getattr(browser, "_popup_pages", None)):
                 continue
+            token, intent = self._pending_tokens.get(sid), self._intents.get(sid)
             try:
+                record = self.host.registry.get(sid) or {}
+                adapter = self.adapters.get(record.get("platform"))
+                if (adapter is None or not self._idle_login_wait(sid, record, adapter, intent)
+                        or not self._pending_current(sid, token, intent) or browsers.get(sid) is not browser
+                        or getattr(browser, "_popup_pages", None)
+                        or sid == getattr(self.host, "current_session_id", None)):
+                    continue
+                if (record.get("platform") == "douyin" and record.get("identity_verified") is True
+                        and intent is not None and intent.get("binding") is not None):
+                    # Qt can finish the login document before Feige redirects a
+                    # reusable session. Discarding at that point stops the script.
+                    now = self.clock()
+                    ready_at = intent.setdefault("background_login_ready_at", now)
+                    if now - ready_at < _SAVED_FEIGE_LOGIN_PARK_GRACE_SECONDS:
+                        continue
                 browser.suspend()
-                self._parked.add(sid)
+                if getattr(browser, "_suspended", False):
+                    self._parked.add(sid)
             except Exception:
                 pass
 
@@ -2093,7 +2172,11 @@ class ReceptionFleetCoordinator(QObject):
             elif snapshot.get("in_flight") is True:
                 self._reject_pdd(sid, "RECOVERY_STOP_UNVERIFIED", intent)
             elif snapshot.get("loss_sequence", 0) <= intent["loss_sequence"]:
-                if snapshot.get("ready") is False and state.get("reason") == "SOURCE_OR_PAGE_NOT_READY":
+                # During the fleet grace period, the owned source can go down
+                # before either the fleet status or the retirement cause changes.
+                waiting_for_cause = (state.get("reason") == "SOURCE_OR_PAGE_NOT_READY"
+                    or (state.get("requested") is True and state.get("reason") == "BACKEND_READY"))
+                if snapshot.get("ready") is False and waiting_for_cause:
                     if not intent["recovering"]:
                         intent.update(recovering=True, started=self.clock())
                     intent.update(phase="WAIT_PROOF", reason="WAIT_PROOF")
@@ -2409,6 +2492,8 @@ class ReceptionFleetCoordinator(QObject):
                     if invalid:
                         self._reject_intent(sid, invalid)
                         continue
+                if started is None and sid in self._parked:
+                    continue
                 record = self.host.registry.get(sid) or {}
                 adapter = self.adapters[record["platform"]]
                 if self._idle_login_wait(sid, record, adapter, intent):
@@ -2833,8 +2918,16 @@ class ReceptionFleetCoordinator(QObject):
                     if getattr(self.host, "account_states", {}).get(sid) == "mismatch":
                         self._restore_at[sid] = self.clock() + 120.0
                     continue
-                if reason and (reason not in _TRANSIENT_ADMISSION_REASONS
-                               or record.get("auto_reply_enabled") is not True):
+                # A late ready page resumes login waiting. Only a proven failed
+                # background document can take the page-reload path.
+                continue_login = (reason == "LOGIN_REQUIRED" and record.get("platform") == "douyin"
+                                  and self._startup_login_continuation_due(sid, record, adapter))
+                continue_workbench = (record.get("platform") == "douyin"
+                                      and reason in {"PAGE_LOAD_FAILED", "LOGIN_REQUIRED", "INITIALIZING"}
+                                      and self._startup_workbench_continuation_due(sid))
+                if reason and (record.get("auto_reply_enabled") is not True
+                               or (reason not in _TRANSIENT_ADMISSION_REASONS
+                                   and not (continue_login or continue_workbench))):
                     continue
             except Exception:
                 continue
@@ -2850,8 +2943,12 @@ class ReceptionFleetCoordinator(QObject):
                 if self._desired_conflict(sid, binding):
                     continue
                 intent = self._new_intent(sid, binding)
+                if continue_workbench:
+                    intent["workbench_continuation"] = True
             self._restore_at[sid] = self.clock() + 30.0
-            self._prepare_admission(sid, adapter, intent, already_prepared=not (reprepare or reason), retry=True)
+            self._prepare_admission(sid, adapter, intent,
+                                    already_prepared=continue_login or continue_workbench or not (reprepare or reason),
+                                    retry=True)
 
     def _rebuild_orphan_preflights(self):
         """自愈：预检状态停在 CHECKING 但任务已不存在时重建任务。

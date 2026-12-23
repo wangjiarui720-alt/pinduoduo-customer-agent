@@ -44,6 +44,15 @@ class OwnedDebuggingConfig:
             raise ValueError("owned_cdp_endpoint_invalid")
         return endpoint
 
+    def exact_endpoint_at(self, devtools_id, port):
+        """同一页面形状，但用给定端口（WebView2 独立 CDP 端口覆盖 config.port）。"""
+        if type(devtools_id) is not str or not _port(port):
+            raise ValueError("owned_cdp_endpoint_invalid")
+        endpoint = f"ws://127.0.0.1:{port}/devtools/page/{devtools_id}"
+        if not validate_owned_endpoint(endpoint, devtools_id):
+            raise ValueError("owned_cdp_endpoint_invalid")
+        return endpoint
+
     def __repr__(self):
         return "OwnedDebuggingConfig(configured=True)"
 

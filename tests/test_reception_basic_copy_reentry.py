@@ -2,6 +2,8 @@
 import unittest
 from unittest.mock import patch
 
+from PyQt6.QtCore import Qt
+
 from core.reception_service_profile import DEFAULT_PROFILE
 from tests.test_reception_shop_settings_ui import ReceptionShopSettingsUiTests
 
@@ -22,6 +24,57 @@ class BasicCopyReentryTests(unittest.TestCase):
     def tearDown(self):
         self.f.tearDown()
         self.f.doCleanups()
+
+    def test_copy_skips_identical_target_without_a_configuration_change_signal(self):
+        f = self.f
+        source = ("douyin", "same-official-id")
+        identical = ("pinduoduo", "same-official-id")
+        preserved = {**f.store.get(*source), "instructions": "目标店自己的指令"}
+        f.store.save(*identical, preserved)
+        extra = f.registry.create("douyin", "另一个目标店")
+        changed = ("douyin", "different-official-id")
+        f.registry.bind_verified_identity(extra["session_id"], {
+            "success": True, "platform": changed[0], "shop_id": changed[1], "user_id": "operator"})
+        f.ui.refresh_sessions()
+        dialog = f.ui.build_basic_copy_dialog()
+        self.addCleanup(dialog.deleteLater)
+        item = next(dialog.targets.item(i) for i in range(dialog.targets.count())
+                    if dialog.targets.item(i).data(Qt.ItemDataRole.UserRole) == identical)
+        self.assertIn("基础配置一致", item.text())
+        self.assertFalse(item.flags() & Qt.ItemFlag.ItemIsEnabled)
+        dialog._select_all(True)
+        self.assertEqual(dialog.selected_scopes(), [changed])
+        with patch.object(f.store, "copy_basic_configuration", wraps=f.store.copy_basic_configuration) as copy:
+            self.assertFalse(dialog.copy_callback([identical, changed]))
+            copy.assert_not_called()
+            self.assertTrue(dialog.copy())
+            self.assertEqual(copy.call_args.args[2], [changed])
+        self.assertEqual(f.store.get(*identical), preserved)
+        self.assertEqual(f.changed, [changed])
+
+    def test_copy_preview_shows_only_changed_fields_and_does_not_check_a_shop(self):
+        f = self.f
+        f.ui._service_profile = {**DEFAULT_PROFILE, "origins": ["来源仓"], "insurance": False}
+        self.assertTrue(f.ui.save_settings())
+        f.changed.clear()
+        target = ("pinduoduo", "same-official-id")
+        saved_target = {**f.store.get("douyin", "same-official-id"), "instructions": "目标知识说明",
+                        "service_profile": {**DEFAULT_PROFILE, "origins": ["目标仓"],
+                                            "shipping_time": "72 小时内", "insurance": True}}
+        f.store.save(*target, saved_target)
+        dialog = f.ui.build_basic_copy_dialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog.targets.setCurrentRow(0)
+        dialog.show_changes.setChecked(True)
+        preview = dialog.change_details.toPlainText()
+        self.assertIn("发货地\n复制前 目标仓\n将复制为 来源仓", preview)
+        self.assertIn("发货时效\n复制前 72 小时内\n将复制为 未配置", preview)
+        self.assertIn("提供运费险\n复制前 是\n将复制为 否", preview)
+        self.assertNotIn("目标知识说明", preview)
+        self.assertNotIn("合作快递", preview)
+        self.assertEqual(dialog.selected_scopes(), [])
+        self.assertEqual(f.changed, [])
+        self.assertEqual(f.store.get(*target), saved_target)
 
     def test_new_target_draft_survives_copy_and_switch(self):
         f = self.f

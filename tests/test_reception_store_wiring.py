@@ -173,13 +173,28 @@ class ReceptionStoreWiringTests(unittest.TestCase):
         self.ui._pause_for_manual_edit()
         self.assertEqual(self.calls[:2], [("runtime", self.sid, False), ("manual", self.sid)])
 
-    def test_page_loading_and_all_pause_stop_receiving_without_new_controller_path(self):
+    def test_loading_invalidates_identity_and_error_or_pause_uses_runtime(self):
+        self.registry.bind_verified_identity(self.sid, {"success": True, "platform": "douyin",
+            "shop_id": "synthetic-shop", "user_id": "synthetic-operator"})
         self.ready()
         self.ui._auto_reply_toggled(True)
+        self.assertTrue(self.bundle.runtime.metadata(self.sid)["enabled"])
+        identity_epoch = self.ui._identity_epochs.get(self.sid, 0)
+
         self.calls.clear()
         self.ui._page_state_changed(self.sid, "loading", "加载中")
-        self.assertEqual(self.calls[0], ("runtime", self.sid, False))
+        self.assertNotIn(self.sid, self.ui.account_states)
+        self.assertGreater(self.ui._identity_epochs[self.sid], identity_epoch)
+        self.assertTrue(self.bundle.runtime.metadata(self.sid)["enabled"])
+        self.assertFalse(any(c[0] in {"runtime", "direct_controller"} for c in self.calls))
+
+        self.ui._page_state_changed(self.sid, "error", "页面加载失败")
+        self.assertFalse(self.bundle.runtime.metadata(self.sid)["enabled"])
+        self.assertEqual([c for c in self.calls if c[0] == "runtime"], [("runtime", self.sid, False)])
+
+        self.calls.clear()
         self.ui.pause_native_auto()
+        self.assertIn(("runtime", self.sid, False), self.calls)
         self.assertFalse(any(c[0] == "direct_controller" for c in self.calls))
 
     def test_disposal_keeps_page_until_source_cleanup_then_disposes_in_order(self):

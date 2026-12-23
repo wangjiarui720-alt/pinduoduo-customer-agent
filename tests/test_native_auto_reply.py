@@ -18,6 +18,15 @@ from core.reception_auto_reply import ReceptionAutoReply
 from ui.reception_auto_reply import NativeAutoReplyController, OwnedPageTransport, _PrepareWorker
 
 
+def configure_immediate_replies(test):
+    """Keep fixture timing explicit for transport tests with a fixed clock."""
+    test.enterContext(patch("core.reception_settings._default_config", {
+        "reply_time": {"first": 0, "normal": 0},
+        "human_coop": {"enabled": False, "wait": 30},
+    }))
+    test.enterContext(patch("core.reception_reply_timing.cached_timing", return_value={"enabled": False}))
+
+
 def snapshot(session, message_id="baseline", source="customer question", *, outgoing=None):
     identity = {"shop_id": "official-" + session["session_id"], "operator_id": "official-operator",
                 "customer_id": "official-customer", "conversation_id": "official-conversation"}
@@ -167,6 +176,7 @@ class NativeAutoReplyTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication(["native-auto-reply-tests"])
 
     def setUp(self):
+        configure_immediate_replies(self)
         # 会员额度守卫读取真实凭据文件；服务端不可达时无快照会 fail-closed，
         # 令 prepare 在生成前被 CANCELLED。守卫语义不在本套件被测范围内。
         _quota_patcher = patch.object(ReceptionAutoReply, "_quota_block_reason",
@@ -206,12 +216,15 @@ class NativeAutoReplyTests(unittest.TestCase):
         self.controller.draft_ready.connect(lambda *values: self.drafts.append(values))
 
     def tearDown(self):
-        self.controller.dispose()
-        self.spin(lambda: not self.host.workers)
-        self.host.close()
-        self.host.deleteLater()
-        self.app.processEvents()
-        self.temporary.cleanup()
+        try:
+            self.controller.dispose()
+            self.spin(lambda: not self.host.workers)
+            self.host.close()
+            self.host.deleteLater()
+            self.app.processEvents()
+            self.temporary.cleanup()
+        finally:
+            self.doCleanups()
 
     def spin(self, predicate, seconds=3):
         deadline = time.monotonic() + seconds
@@ -238,6 +251,7 @@ class NativeAutoReplyTests(unittest.TestCase):
         raw = snapshot(session, "new-inbound")
         self.transport.respond(sid, raw)
         self.spin(lambda: sid in self.controller._prepared and sid in self.controller._pending)
+        self.assertEqual(self.controller._pending[sid]["kind"], "before_send")
         return raw
 
     def submitted(self):
@@ -807,10 +821,24 @@ class NativeAutoReplyTests(unittest.TestCase):
         job=self.engine.await_args.args[0]
         # The owned transport separately verifies the nonce/pre-click receipt.
         self.controller.transport=OwnedPageTransport()
-        self.transport.respond(sid,{"status":"BLOCKED","submitted":False,"verified_not_sent":True},"send")
+        self.transport.respond(sid,{"status":"BLOCKED","submitted":False,"verified_not_sent":True,
+                                    "diagnostics":["SDK_INITIALIZATION_PENDING"]},"send")
         self.assertEqual(self.core.status_for(job.snapshot),"CANCELLED")
+        self.assertIn("仍在初始化，本轮未发送", self.statuses[-1][2])
         self.assertFalse(self.controller.has_unverified_dispatch(sid))
         self.assertNotIn(sid,self.controller._sends)
+
+    def test_verified_presend_context_change_describes_why_reply_was_not_sent(self):
+        raw = self.generate_to_fresh_check()
+        sid = self.a["session_id"]
+        self.transport.respond(sid, raw)
+        job = self.engine.await_args.args[0]
+        self.controller.transport = OwnedPageTransport()
+        self.transport.respond(sid, {"status": "BLOCKED", "submitted": False, "verified_not_sent": True,
+                                     "diagnostics": ["SDK_SEND_CONTEXT_CHANGED"]}, "send")
+        self.assertEqual(self.core.status_for(job.snapshot), "CANCELLED")
+        self.assertIn("发送前会话状态已变化，本轮未发送", self.statuses[-1][2])
+        self.assertFalse(self.controller.has_unverified_dispatch(sid))
 
     def test_page_reload_invalidates_candidate_and_late_callback(self):
         raw = self.generate_to_fresh_check()
@@ -1115,6 +1143,7 @@ class NativeAutoReplyIntegrationTests(unittest.TestCase):
 
     def setUp(self):
         from ui.native_reception import NativeReceptionUI
+        configure_immediate_replies(self)
         # 同上：额度守卫 fail-closed 会让集成用例在生成前被取消。
         _quota_patcher = patch.object(ReceptionAutoReply, "_quota_block_reason",
                                       staticmethod(lambda: None))

@@ -41,6 +41,57 @@ class KnowledgeTabHostTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.app.setFont(cls.old_font)
 
+    def test_scoped_knowledge_shortcuts_require_identity_and_load_the_intended_tab(self):
+        service = Mock()
+        rows = [
+            SimpleNamespace(id=11, shop_name="同名店铺", channel_id=1, shop_id="same-id"),
+            SimpleNamespace(id=12, shop_name="同名店铺", channel_id=2, shop_id="same-id"),
+        ]
+        service.get_all_shops.return_value = rows
+        service.list_base_rules.return_value = []
+        service.list_products_by_shop.return_value = []
+        service.list_customer_service_with_disabled.return_value = []
+        with patch("ui.Knowledge_ui.container.get", return_value=service), patch("ui.Knowledge_ui.ProductSyncService"):
+            page = KnowledgeUI()
+        try:
+            self.assertEqual(page.current_shop_id, 11)
+            with (
+                patch.object(page, "_shop_name_platform_map", return_value={12: ("同名店铺", "pinduoduo")}),
+                patch.object(page, "_refresh_product_table") as products,
+                patch.object(page, "_refresh_cs_table") as cases,
+            ):
+                page.content_import_button.click()
+                self.assertIs(page.stacked_widget.currentWidget(), page.content_import_tab)
+                self.assertFalse(page.show_source_cases((12, "douyin", "same-id"), request_current=lambda: True))
+                self.assertEqual(page.current_shop_id, 11)
+                self.assertIs(page.stacked_widget.currentWidget(), page.content_import_tab)
+                cases.assert_not_called()
+                self.assertTrue(page.show_source_cases((12, "pinduoduo", "same-id"), request_current=lambda: True))
+                self.assertEqual(page.current_shop_id, 12)
+                self.assertEqual(page.pivot.currentRouteKey(), "cs_knowledge")
+                self.assertIs(page.stacked_widget.currentWidget(), page.cs_tab)
+                self.assertFalse(page.knowledge_shop_controls.isHidden())
+                self.assertEqual(page.content_import_button.text(), "内容导入")
+                cases.assert_called_once_with()
+                products.assert_not_called()
+                rows.append(SimpleNamespace(id=13, shop_name="重复记录", channel_id=2, shop_id="same-id"))
+                self.assertFalse(page.show_source_cases((12, "pinduoduo", "same-id"), request_current=lambda: True))
+                self.assertFalse(page.show_shop_products((12, "pinduoduo", "same-id"), request_current=lambda: True))
+                self.assertEqual(page.current_shop_id, 12)
+                cases.assert_called_once_with()
+                self.assertFalse(page.show_shop_products((11, "douyin", "same-id"), request_current=lambda: False))
+                page._shop_name_platform_map.return_value = {11: ("同名店铺", "douyin")}
+                self.assertTrue(page.show_shop_products((11, "douyin", "same-id"), request_current=lambda: True))
+                self.assertEqual(page.current_shop_id, 11)
+                self.assertEqual(page.pivot.currentRouteKey(), "product")
+                self.assertIs(page.stacked_widget.currentWidget(), page.product_tab)
+                products.assert_called_once_with()
+                cases.assert_called_once_with()
+        finally:
+            page.close()
+            page.deleteLater()
+            self.app.processEvents()
+
     def test_narrow_actual_shell_navigation(self):
         modules = {}
         for name, (classname, cls) in _FAKES.items():
@@ -79,6 +130,29 @@ class KnowledgeTabHostTests(unittest.TestCase):
                 self.assertIsInstance(page, KnowledgeUI)
                 self.assertEqual(window.width(), 600)
                 self.assertEqual(page.width(), 320)
+                selector = window._compact_ai_selector
+                self.assertTrue(selector.isVisible())
+                self.assertTrue(window.navigationInterface.isHidden())
+                self.assertTrue(window.titleBar.more_button.isHidden())
+                self.assertEqual(selector.currentData(), page.objectName())
+                for target in (window.reception_shop_settings_view,
+                               window.reception_dashboard_view,
+                               window.reception_shop_manager_view,
+                               window.reception_strategy_editor_view,
+                               window.reply_quality_view,
+                               window.membership_plans_view,
+                               window.membership_orders_view,
+                               window.auto_reply_policy_view,
+                               window.reception_pacing_view,
+                               window.chat_learning_view,
+                               window.learning_workspace_view, page):
+                    route = selector.findData(target.objectName())
+                    self.assertGreaterEqual(route, 0)
+                    selector.activated.emit(route)
+                    self.assertIs(window.stackedWidget.currentWidget(), target)
+                    self.assertEqual(selector.currentData(), target.objectName())
+                selector.activated.emit(-1)
+                self.assertIs(window.stackedWidget.currentWidget(), page)
                 area = page.pivot_scroll
                 self.assertGreater(area.horizontalScrollBar().maximum(), 0)
                 self.assertTrue(area.horizontalScrollBar().isVisible())
@@ -95,6 +169,18 @@ class KnowledgeTabHostTests(unittest.TestCase):
                 QTest.qWait(30)
                 self.assertEqual(page.pivot.currentRouteKey(), 'base_rules')
                 self.assertIs(page.stacked_widget.currentWidget(), page.base_rules_tab)
+                window.resize(900, 700)
+                QTest.qWait(50)
+                self.assertGreaterEqual(window.width(), window._MIN_AI_RAIL_WIDTH)
+                self.assertFalse(selector.isVisible())
+                self.assertTrue(window.navigationInterface.isVisible())
+                self.assertEqual(page.pivot.currentRouteKey(), 'base_rules')
+                window.resize(600, 700)
+                QTest.qWait(50)
+                self.assertEqual(selector.currentData(), page.objectName())
+                selector.setFocus()
+                QTest.keyClick(selector, Qt.Key.Key_Home)
+                self.assertIs(window.stackedWidget.currentWidget(), window.reception_shop_settings_view)
             finally:
                 window._startup_timer.stop()
                 window.hide()

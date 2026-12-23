@@ -42,6 +42,20 @@ class ChatLearningClearSafetyTests(unittest.TestCase):
             ChatLearningUI.clear_records(self.page)
         self.page.service.clear_records.assert_not_called()
 
+    def test_confirmation_shows_literal_shop_label_and_rejects_renamed_target(self):
+        self.combo.currentText.return_value = "<b>演示店</b>"
+
+        def rename(*args):
+            self.assertIn("&lt;b&gt;演示店&lt;/b&gt;", args[2])
+            self.combo.currentText.return_value = "已更名的店铺"
+            return QMessageBox.StandardButton.Yes
+
+        with patch("ui.chat_learning_ui.QMessageBox.question", side_effect=rename), \
+                patch("ui.chat_learning_ui.QMessageBox.warning") as warning:
+            ChatLearningUI.clear_records(self.page)
+        warning.assert_called_once()
+        self.page.service.clear_records.assert_not_called()
+
     def test_confirmed_unchanged_target_uses_captured_key(self):
         self.page.service.clear_records.return_value = 3
         with patch("ui.chat_learning_ui.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes), \

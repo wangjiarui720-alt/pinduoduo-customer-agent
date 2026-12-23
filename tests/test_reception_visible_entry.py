@@ -29,7 +29,7 @@ class ReceptionVisibleEntryTests(unittest.TestCase):
         self.ui.show()
         self.app.processEvents()
         self.ui.reception_status_summary.show()
-        self.ui.fleet = SimpleNamespace(set_enabled=Mock())
+        self.ui.fleet = SimpleNamespace(set_enabled=Mock(), store_metadata=lambda _sid: {})
         self.ui._restore_auto_controls = Mock()
         self.ui._cancel_pilot_once = Mock()
         self.button = self.ui.auto_reply_button
@@ -111,6 +111,8 @@ class ReceptionVisibleEntryTests(unittest.TestCase):
 
     def test_refresh_unchanged_scope_keeps_click_and_changed_switch_rejects(self):
         ui = self.ui
+        # Establish the visual snapshot with the same fleet before testing a no-op refresh.
+        ui.refresh_sessions()
         QTest.mousePress(self.button, Qt.MouseButton.LeftButton)
         with QSignalBlocker(self.button):
             self.button.setChecked(True)
@@ -119,7 +121,7 @@ class ReceptionVisibleEntryTests(unittest.TestCase):
         with QSignalBlocker(self.button):
             self.button.setChecked(False)
         QTest.mousePress(self.button, Qt.MouseButton.LeftButton)
-        self.app.processEvents()
+        ui.refresh_sessions()
         QTest.mouseRelease(self.button, Qt.MouseButton.LeftButton)
         ui.fleet.set_enabled.assert_called_once_with(self.fx.a['session_id'], True)
 

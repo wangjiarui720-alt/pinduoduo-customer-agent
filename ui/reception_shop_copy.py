@@ -4,10 +4,42 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QSignalBlocker, QRect, QTimer, QEvent
 from PyQt6.QtGui import QColor, QPalette, QShortcut, QKeySequence
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox,
-                            QListWidget, QListWidgetItem, QPushButton, QScrollArea, QFrame, QSizePolicy, QWidget)
+                            QListWidget, QListWidgetItem, QPushButton, QScrollArea, QFrame,
+                            QSizePolicy, QWidget, QPlainTextEdit)
 
+from core.reception_service_profile import BOOL_FIELDS, DEFAULT_PROFILE, LIST_FIELDS, TEXT_FIELDS
+from core.reception_shop_settings import DEFAULT_SETTINGS
 from ui.reception_visual import apply_reception_palette
 from ui.reception_shop_setup import _PlainWrapLabel, _SetupHorizontalStrip
+
+
+_COPY_FIELD_NAMES = {"reply_length": "回复长度", **LIST_FIELDS, **BOOL_FIELDS,
+                     **{key: label for key, (label, _) in TEXT_FIELDS.items()},
+                     "insurance_overage": "运费险超额承担方", "compensation_limit": "小额补偿上限（元）"}
+
+
+def describe_basic_copy(source_settings, target_settings):
+    """Describe the same saved fields the existing copy transaction overwrites."""
+    def shown(value):
+        if isinstance(value, bool):
+            return "是" if value else "否"
+        if isinstance(value, list):
+            return "、".join(value) if value else "未配置"
+        return str(value) if value else "未配置"
+
+    source = source_settings["service_profile"]
+    target = target_settings.get("service_profile", DEFAULT_PROFILE)
+    old_style = target_settings.get("reply_style", DEFAULT_SETTINGS["reply_style"])
+    new_style = source_settings["reply_style"]
+    result = []
+    if "service_profile" not in target_settings:
+        result.append(("六步配置", "尚未保存", "保存源店铺的基础配置"))
+    if old_style != new_style:
+        result.append(("客服风格", shown(old_style), shown(new_style)))
+    for key, label in _COPY_FIELD_NAMES.items():
+        if target[key] != source[key]:
+            result.append((label, shown(target[key]), shown(source[key])))
+    return result
 
 
 class _CopyReadableLabel(_PlainWrapLabel):
@@ -97,6 +129,8 @@ class ReceptionShopCopyDialog(QDialog):
             QScrollArea#copy-footer-scroll, QWidget#copy-footer-content {background:transparent;border:0;}
             QLabel {color:#142235;background:transparent;font-size:14px;}
             QListWidget::item {padding:12px;}
+            QListWidget#copy-targets::item:selected {background:#DCEBFF;color:#142235;}
+            QPlainTextEdit#copy-change-details {selection-background-color:#DCEBFF;selection-color:#142235;}
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -138,12 +172,22 @@ class ReceptionShopCopyDialog(QDialog):
         self.select_all.clicked.connect(self._select_all)
         body_layout.addWidget(self.select_all)
         self.targets = QListWidget()
+        self.targets.setObjectName("copy-targets")
         self.targets.setAccessibleName("选择需要覆盖基础配置的店铺")
+        self._unchanged_target_count = 0
+        show_preview_control = False
         for target in targets:
+            self._unchanged_target_count += int(target.get("unchanged") is True)
             reason = target.get("blocked_reason") or "有未保存草稿，请先处理"
-            suffix = "\n" + str(reason) if target.get("blocked") else ""
+            differences = target.get("differences") or ()
+            suffix = ("\n" + str(reason) if target.get("blocked") else
+                      f"\n{len(differences)} 项配置将变更" if differences else "")
+            show_preview_control = show_preview_control or bool(differences and not target.get("blocked"))
             item = QListWidgetItem(target["label"] + suffix)
             item.setData(Qt.ItemDataRole.UserRole, target["scope"])
+            if differences:
+                item.setData(Qt.ItemDataRole.UserRole + 1, differences)
+                item.setData(Qt.ItemDataRole.UserRole + 2, target["label"])
             # Tooltips auto-detect rich text; show merchant-provided names
             # literally without changing the displayed label or target scope.
             item.setToolTip('<qt>' + escape(target["label"] + suffix, quote=True).replace('\n', '<br>') + '</qt>')
@@ -155,6 +199,23 @@ class ReceptionShopCopyDialog(QDialog):
             self.targets.addItem(item)
         self.targets.setMinimumHeight(80)
         body_layout.addWidget(self.targets, 1)
+        self.show_changes = QCheckBox("查看配置差异")
+        self.show_changes.setObjectName("copy-show-changes")
+        self.show_changes.setAccessibleDescription("显示列表中当前店铺复制前后的字段")
+        self.show_changes.setVisible(show_preview_control)
+        body_layout.addWidget(self.show_changes, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.change_details = QPlainTextEdit()
+        self.change_details.setObjectName("copy-change-details")
+        self.change_details.setAccessibleName("目标店铺复制前后的配置差异")
+        self.change_details.setReadOnly(True)
+        self.change_details.setTabChangesFocus(True)
+        self.change_details.setMinimumHeight(96)
+        self.change_details.setMaximumHeight(160)
+        self.change_details.hide()
+        body_layout.addWidget(self.change_details)
+        self.targets.currentItemChanged.connect(self._update_change_details)
+        self.show_changes.toggled.connect(self._toggle_change_details)
+        self._update_change_details()
         self.status = QLabel("")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -195,6 +256,31 @@ class ReceptionShopCopyDialog(QDialog):
             button.installEventFilter(self)
         self.targets.itemChanged.connect(self._update)
         self._update()
+
+    def _update_change_details(self, *_):
+        item = self.targets.currentItem()
+        differences = item.data(Qt.ItemDataRole.UserRole + 1) if item is not None else None
+        expanded = self.show_changes.isChecked()
+        self.change_details.setVisible(expanded)
+        if expanded:
+            if differences:
+                header = item.data(Qt.ItemDataRole.UserRole + 2)
+                fields = "\n\n".join(f"{field}\n复制前 {before}\n将复制为 {after}"
+                                     for field, before, after in differences)
+                text = f"{header}\n\n{fields}"
+            else:
+                text = "请选择一行有配置变更的店铺。"
+            self.change_details.setPlainText(text)
+
+    def _toggle_change_details(self, expanded):
+        self._update_change_details()
+        if expanded:
+            QTimer.singleShot(0, self._reveal_change_details)
+
+    def _reveal_change_details(self):
+        if not sip.isdeleted(self) and self.change_details.isVisible():
+            # Use the editor's lower edge rather than its internal text cursor.
+            self.body_scroll.ensureVisible(0, self.change_details.geometry().bottom(), 0, 4)
 
     def eventFilter(self, watched, event):
         if (watched in (getattr(self, 'cancel_button', None), getattr(self, 'confirm', None))
@@ -255,11 +341,14 @@ class ReceptionShopCopyDialog(QDialog):
         elif self._copy_in_flight:
             self.status.setText("正在提交复制，请等待结果；不要重复操作。")
         else:
-            summary = f"已选择 {selected} / {count} 家可复制的店铺。"
-            unavailable = self.targets.count() - count
+            summary = (f"已选择 {selected} / {count} 家可复制的店铺。" if count else
+                       "暂无需要复制的可选店铺。")
+            if self._unchanged_target_count:
+                summary += f" {self._unchanged_target_count} 家配置一致。"
+            unavailable = self.targets.count() - count - self._unchanged_target_count
             if unavailable:
                 summary += f" {unavailable} 家暂不可选。"
-            self.status.setText(summary if count else "暂无可复制的目标店铺，请先核验店铺并处理未保存草稿。")
+            self.status.setText(summary)
 
     def reject(self):
         # A modal close during a synchronous, reentrant callback cannot

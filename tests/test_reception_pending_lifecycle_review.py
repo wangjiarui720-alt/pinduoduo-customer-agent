@@ -33,7 +33,9 @@ class PendingLifecycleReviewTests(unittest.TestCase):
         self.addCleanup(mocked.stop)
 
     def callback(self):
+        previous_count = len(self.runtime.callbacks)
         self.scanner.tick()
+        self.assertEqual(len(self.runtime.callbacks), previous_count + 1)
         return self.runtime.callbacks[-1]
 
     def test_context_callback_disposal_cannot_write_late_read_state(self):
@@ -124,8 +126,9 @@ class PendingLifecycleReviewTests(unittest.TestCase):
                 head.update(next_cursor=32, scanned_count=32, total_count=128)
                 runtime.callbacks[-1](head)
                 self.assertEqual(scanner._cursors[self.sid], 32)
-                runtime.now = 25.0
+                runtime.now += scanner.interval
                 scanner.tick()
+                self.assertEqual(len(runtime.callbacks), 2)
                 tail = result("fixture-tail-one", "fixture-tail-two")
                 tail.update(next_cursor=64, scanned_count=32, total_count=128,
                     diagnostics=["PENDING_LATEST_UNVERIFIED", fatal])
@@ -140,12 +143,11 @@ class PendingLifecycleReviewTests(unittest.TestCase):
         head.update(next_cursor=32, scanned_count=32, total_count=128)
         head_callback(head)
         self.assertEqual(self.scanner._cursors[self.sid], 32)
-        self.runtime.now = 25.0
+        self.runtime.now += self.scanner.interval
         old_callback = self.callback()
         self.runtime.context = (self.runtime.context[0], 2, object(), self.runtime.page)
-        self.runtime.now = 26.0
-        self.scanner.tick()
-        fresh_callback = self.runtime.callbacks[-1]
+        self.runtime.now += 1.0
+        fresh_callback = self.callback()
         self.build_mock.assert_called_with(self.runtime.context[0], cursor=32, history_offset=ANY)
         self.assertEqual(self.scanner._cursors[self.sid], 32)
         old = result("fixture-old-run")

@@ -60,8 +60,9 @@ class AssetPageSafetyTests(unittest.TestCase):
 
     def learning(self):
         records = Mock()
-        records.get_shop_keys.return_value = []
+        records.get_shop_keys.return_value = [("official-900", "Synthetic")]
         records.list_records.return_value = []
+        records.mark_learned.side_effect = lambda ids: len(set(ids))
         records.consume_learnable_pairs.return_value = ([
             {"question": "Question A", "answer": "Answer A", "record_ids": [11, 12, 13]},
             {"question": "Question B", "answer": "Answer B", "record_ids": [21, 22, 23]},
@@ -70,11 +71,11 @@ class AssetPageSafetyTests(unittest.TestCase):
         knowledge.get_session.side_effect = self.db.Session
         knowledge.batch_import_customer_service.return_value = (2, 0)
         with patch("ui.chat_learning_ui.ChatRecordService", return_value=records), \
+                patch("ui.chat_learning_ui.container.is_registered", return_value=False), \
                 patch("ui.chat_learning_ui.KnowledgeService", return_value=knowledge):
             widget = ChatLearningUI()
         self.widgets.append(widget)
         records.reset_mock()
-        widget.current_shop_key = "official-900"
         return widget, records, knowledge
 
     def keywords(self, manager=None):
@@ -192,17 +193,32 @@ class AssetPageSafetyTests(unittest.TestCase):
             self.assertTrue(records.mark_learned.called)
             self.assertNotIn("保留为未学习", notice.call_args.args[2])
         for result in ((1, 0),):
-            with self.subTest(result=result), patch("ui.chat_learning_ui.QMessageBox.information") as notice:
+            with self.subTest(result=result), patch("ui.chat_learning_ui.QMessageBox.warning") as notice:
                 records.mark_learned.reset_mock()
                 knowledge.batch_import_customer_service.return_value = result
                 widget.learn_from_records()
                 records.mark_learned.assert_not_called()
                 self.assertIn("保留为未学习", notice.call_args.args[2])
 
+    def test_manual_import_reports_unconfirmed_record_marking_separately(self):
+        self.shop()
+        widget, records, knowledge = self.learning()
+        records.mark_learned.side_effect = None
+        records.mark_learned.return_value = 0
+        with patch('ui.chat_learning_ui.QMessageBox.warning') as warn, patch(
+                'ui.chat_learning_ui.QMessageBox.information') as success:
+            widget.learn_from_records()
+        knowledge.batch_import_customer_service.assert_called_once()
+        records.mark_learned.assert_called_once()
+        success.assert_not_called()
+        self.assertIn('案例导入已确认', warn.call_args.args[2])
+        self.assertIn('记录标记未能全部确认', warn.call_args.args[2])
+
     def test_manual_ambiguous_or_missing_shop_warns_without_writing(self):
         self.shop()
         self.shop(channel=2)
         widget, records, knowledge = self.learning()
+        records.consume_learnable_pairs.return_value = ([], [90])
         for key in ("missing", "official-900"):
             widget.current_shop_key = key
             with patch("ui.chat_learning_ui.QMessageBox.warning") as notice:
@@ -211,6 +227,22 @@ class AssetPageSafetyTests(unittest.TestCase):
                 self.assertIn("无法确认聊天记录对应的唯一店铺", notice.call_args.args[2])
                 self.assertIn("暂未写入知识库", notice.call_args.args[2])
                 self.assertNotIn("账号管理", notice.call_args.args[2])
+        knowledge.batch_import_customer_service.assert_not_called()
+        records.consume_learnable_pairs.assert_not_called()
+        records.mark_learned.assert_not_called()
+
+    def test_manual_learning_discards_scan_when_selected_shop_changes(self):
+        self.shop()
+        widget, records, knowledge = self.learning()
+
+        def switch_shop(_):
+            widget.current_shop_key = 'other-shop'
+            return [], [90]
+
+        records.consume_learnable_pairs.side_effect = switch_shop
+        with patch('ui.chat_learning_ui.QMessageBox.warning') as warn:
+            widget.learn_from_records()
+        self.assertIn('店铺已变化', warn.call_args.args[1])
         knowledge.batch_import_customer_service.assert_not_called()
         records.mark_learned.assert_not_called()
 

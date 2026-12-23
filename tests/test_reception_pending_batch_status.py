@@ -50,7 +50,7 @@ class BatchStateRegression(unittest.TestCase):
   self.assertEqual(state['last_blocked_count'],1)
   self.assertIn('上次扫描 1 条候选提交受阻（不含去重）',self.render(state))
   return state
- def advance(self): self.r.now+=15
+ def advance(self): self.r.now+=self.s.interval
  def test_clean_next_batch_does_not_report_old_count(self):
   self.block();self.advance()
   self.r.submit_pending=lambda *_:StoreDispatchOutcome('QUEUED','VERIFIED_PENDING_REPLY')
@@ -89,10 +89,11 @@ class BatchStateRegression(unittest.TestCase):
  def test_actual_timeout_clears_count_and_late_callback_cannot_revive(self):
   self.block();self.advance();self.s.tick();callback=self.r.callbacks[-1]
   self.assertIsNone(self.s.metadata(fixture.scope().session_id)['last_blocked_count'])
-  # The read budget is 20s (probes measured 1.8-5.7s, so a 5s budget used to
-  # expire ordinary reads); expire by passing it. Hold the next scan back too:
-  # the 15s interval is now due before the read can ever expire.
-  self.r.now+=21;self.s._next[fixture.scope().session_id]=self.r.now+60;self.s.tick();callback(fixture.result('stale'))
+  # Advance past the configured read budget. Defer the next scan so it
+  # cannot replace the timeout state before this assertion.
+  self.r.now+=self.s.read_timeout+1
+  self.s._next[fixture.scope().session_id]=self.r.now+self.s.interval
+  self.s.tick();callback(fixture.result('stale'))
   state=self.s.metadata(fixture.scope().session_id);self.assertEqual(state['phase'],'READ_TIMEOUT')
   self.assertIsNone(state['last_blocked_count']);self.assertNotIn('候选提交受阻',self.render(state))
  def test_context_change_off_and_invalid_source_clear_count(self):

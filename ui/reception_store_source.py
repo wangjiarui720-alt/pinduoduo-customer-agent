@@ -183,6 +183,11 @@ _RESPONSE_CHECKS = frozenset({
     "native_source_poll_receipt_missing", "native_source_poll_renderer_rejected",
     _DOUYIN_POLL_LEASE_EXPIRED, "unclassified",
 })
+_RECEIVE_FAILURE_CHECKS = _RESPONSE_CHECKS | frozenset({
+    "original_run_unverified", "unsubscribe_unverified", "renderer_events_pending",
+    "renderer_inspection_missing", "handoff_sequence_unverified", "handoff_export_unverified",
+    "scope_changed", "cleanup_scope_unverified", "stop_cleanup_unverified", *_PDD_NON_IDLE_STOP_INSPECTIONS.values(),
+})
 # Budget for one page request in production. A loaded host stalls the page for
 # 14s and more; anything inside that range expires ordinary requests and turns
 # an unconfirmed cleanup into a permanent receive-unverified mark.
@@ -202,6 +207,31 @@ _PREFLIGHT_WAIT_DIAGNOSTICS = frozenset({"INGRESS_CACHE_NOT_READY", "INGRESS_CAC
 
 def _int(value, maximum=2147483647):
     return type(value) is int and 0 <= value <= maximum
+
+
+def project_receive_unverified_detail(raw):
+    """Keep only the first blocked receive step and non-identifying evidence."""
+    if type(raw) is not dict:
+        return None
+    action, check = raw.get("action"), raw.get("check")
+    if (type(action) is not str or action not in {"start", "poll", "stop"}
+            or type(check) is not str or check not in _RECEIVE_FAILURE_CHECKS):
+        return None
+    detail = {"action": action, "check": check}
+    diagnostics = raw.get("diagnostics")
+    if type(diagnostics) is list:
+        detail["diagnostics"] = [code for code in diagnostics[:16]
+                                 if type(code) is str and code in _DIAGNOSTICS]
+    if action == "stop":
+        reason, pending = raw.get("cleanup_reason"), raw.get("pending_count")
+        if type(reason) is str and reason in _CLEANUP_REASONS:
+            detail["cleanup_reason"] = reason
+        if _int(pending):
+            detail["pending_count"] = pending
+        for key in ("start_acknowledged", "cleanup_verified"):
+            if type(raw.get(key)) is bool:
+                detail[key] = raw[key]
+    return detail
 
 
 def build_source_script(action, shop_id, operator_id, owner_token, document_epoch=None,
@@ -952,7 +982,7 @@ class OwnedNativeStoreSource:
             # route around the same-process guard.
             return True
 
-    def _mark_receive_unverified(self, sid, ctx):
+    def _mark_receive_unverified(self, sid, ctx, *, action=None, check=None, response=None):
         if ctx.owned[7] not in ("douyin", "pinduoduo"):
             return
         first = sid not in self._receive_unverified_sessions
@@ -975,11 +1005,20 @@ class OwnedNativeStoreSource:
                 cause = "RECEIVE_MARK_UNKNOWN"
             if cause not in RECEIVE_UNVERIFIED_CAUSES:
                 cause = "RECEIVE_MARK_UNKNOWN"
-            self._receive_unverified_cause[sid] = (cause, marked_at)
+            evidence = {"action": action, "check": check}
+            if type(response) is dict:
+                evidence.update({key: response.get(key) for key in (
+                    "diagnostics", "cleanup_reason", "pending_count", "start_acknowledged", "cleanup_verified")})
+            detail = project_receive_unverified_detail(evidence)
+            self._receive_unverified_cause[sid] = (cause, marked_at, detail)
             try:
                 from utils.logger_loguru import get_logger
-                get_logger(__name__).warning("native_reception_receive_unverified pid={} platform={} cause={}",
-                                             os.getpid(), ctx.owned[7], cause)
+                logger = get_logger(__name__)
+                logger.warning("native_reception_receive_unverified pid={} platform={} cause={}",
+                               os.getpid(), ctx.owned[7], cause)
+                if detail is not None:
+                    logger.info("native_reception_receive_unverified_detail pid={} platform={} detail={}",
+                                os.getpid(), ctx.owned[7], detail)
             except Exception:
                 pass
             store_trace("_source_trace.log", "sid=%s reason=RECEIVE_MARK_UNVERIFIED platform=%s shop=%s" % (
@@ -1004,8 +1043,11 @@ class OwnedNativeStoreSource:
             result["reason"] = "RECEIVE_RESULT_UNVERIFIED"
             result["phase"] = "BLOCKED"
             cause = self._receive_unverified_cause.get(sid)
-            if type(cause) is tuple and len(cause) == 2 and type(cause[0]) is str:
+            if cause is not None:
                 result["receive_unverified_cause"] = cause[0]
+                detail = project_receive_unverified_detail(cause[2])
+                if detail is not None:
+                    result["receive_unverified_detail"] = detail
                 try:
                     result["receive_unverified_marked_seconds"] = int(max(0, time.time() - cause[1]))
                 except Exception:
@@ -1600,10 +1642,8 @@ class OwnedNativeStoreSource:
                 or type(raw["events"]) is not list or len(raw["events"]) > 16
                 or type(raw["diagnostics"]) is not list or len(raw["diagnostics"]) > 16
                 or any(type(v) is not str or v not in _DIAGNOSTICS for v in raw["diagnostics"])):
-            if platform in ("kuaishou", "weixin_store", "xiaohongshu") and type(raw) is dict:
-                # 2026-11-21 快手 stop 回执被拒但 owner/epoch/键集合全匹配，
-                # 只能是值级校验失败。逐条件命名定位第一条不满足项，
-                # 否则 CLEANUP_UNCONFIRMED 卡死无从下手（实测 stop 卡死根因）。
+            if type(raw) is dict and (action == "stop" or platform in ("kuaishou", "weixin_store", "xiaohongshu")):
+                # Report which validation failed without logging platform payload values or identifiers.
                 try:
                     from utils.logger_loguru import get_logger
                     bad = []
@@ -1615,9 +1655,9 @@ class OwnedNativeStoreSource:
                         if raw["source"] != raw_source: bad.append("source")
                         if raw["delivery_contract"] != contract: bad.append("delivery_contract")
                         if raw["action"] != action:
-                            bad.append("action(%r!=%r)" % (raw["action"], action))
+                            bad.append("action")
                         if type(raw["status"]) is not str or raw["status"] not in _STATUSES:
-                            bad.append("status(%r)" % raw["status"])
+                            bad.append("status")
                         if raw["owner_token"] != ctx.owner_token: bad.append("owner_token")
                         if not _identifier(raw["document_epoch"]): bad.append("epoch_identifier")
                         bad += ["bool:" + k for k in _BOOLS if type(raw.get(k)) is not bool]
@@ -1626,19 +1666,19 @@ class OwnedNativeStoreSource:
                         if raw["text_exported"] is not False: bad.append("text_exported")
                         if raw["can_send"] is not False: bad.append("can_send")
                         if type(raw["cleanup_reason"]) is not str or raw["cleanup_reason"] not in _CLEANUP_REASONS:
-                            bad.append("cleanup_reason(%r)" % raw["cleanup_reason"])
-                        if not _int(raw["loaded_id_count"], 32768): bad.append("loaded_id_count(%r)" % raw["loaded_id_count"])
-                        if not _int(raw["last_sequence"]): bad.append("last_sequence(%r)" % raw["last_sequence"])
-                        if not _int(raw["pending_count"], 32): bad.append("pending_count(%r)" % raw["pending_count"])
+                            bad.append("cleanup_reason")
+                        if not _int(raw["loaded_id_count"], 32768): bad.append("loaded_id_count")
+                        if not _int(raw["last_sequence"]): bad.append("last_sequence")
+                        if not _int(raw["pending_count"], 32): bad.append("pending_count")
                         if raw["registration_cut"] is not None and not _int(raw["registration_cut"]):
-                            bad.append("registration_cut(%r)" % raw["registration_cut"])
+                            bad.append("registration_cut")
                         if type(raw["events"]) is not list or len(raw["events"]) > 16: bad.append("events")
                         if type(raw["diagnostics"]) is not list or len(raw["diagnostics"]) > 16: bad.append("diagnostics")
                         if any(type(v) is not str or v not in _DIAGNOSTICS for v in raw["diagnostics"]):
                             bad.append("diag_values")
                     get_logger(__name__).warning(
-                        "[store_source] parse_reject_detail sid={} action={} first_bad={}",
-                        sid[:12], action, bad[0] if bad else "none")
+                        "[store_source] parse_reject_detail platform={} action={} first_bad={}",
+                        platform, action, bad[0] if bad else "none")
                 except Exception:
                     pass
             raise ValueError("native_source_result_unverified")
@@ -1773,7 +1813,7 @@ class OwnedNativeStoreSource:
                         self._log_identity_timeout_stop(ctx.owned[7], failure,
                             data.get("stop_inspection") == _PDD_CANCELLED_PANEL_STOP_INSPECTION)
                     if failure is not None:
-                        self._mark_receive_unverified(sid, ctx)
+                        self._mark_receive_unverified(sid, ctx, action="stop", check=failure, response=data)
                 if not self._request_current_after_drop(sid, request):
                     return
                 if run is not None and run.interrupted_poll:
@@ -1787,7 +1827,7 @@ class OwnedNativeStoreSource:
                     if failure is not None:
                         self._trace(sid, "STOP_POLL_HANDOFF_UNVERIFIED", " reason=%s" % failure)
                         if scope_matches:
-                            self._mark_receive_unverified(sid, ctx)
+                            self._mark_receive_unverified(sid, ctx, action="stop", check=failure, response=data)
                         if not self._request_current_after_drop(sid, request):
                             return
                     else:
@@ -1838,7 +1878,8 @@ class OwnedNativeStoreSource:
                     else:
                         self._trace(sid, "STOP_UNPROVEN", " reason=%s pending=%s" % (
                             data.get("cleanup_reason"), data.get("pending_count")))
-                        self._mark_receive_unverified(sid, ctx)
+                        self._mark_receive_unverified(sid, ctx, action="stop",
+                            check="stop_cleanup_unverified", response=data)
                 # Pinduoduo's stop proof deliberately excludes pending_count
                 # (PddStopIsolation): identity and cleanup evidence are the
                 # douyin-shared warning, while a leftover queue entry rides
@@ -1850,7 +1891,8 @@ class OwnedNativeStoreSource:
                                  and all(data[key] is True for key in ("account_verified", "source_verified",
                                      "document_matches", "subscription_installed", "handle_verified",
                                      "unsubscribe_called")))):
-                    self._mark_receive_unverified(sid, ctx)
+                    self._mark_receive_unverified(sid, ctx, action="stop",
+                        check="stop_cleanup_unverified", response=data)
                 if not self._request_current_after_drop(sid, request):
                     return
                 if proven:
@@ -2073,13 +2115,13 @@ class OwnedNativeStoreSource:
                 pass
             if request.action == "stop":
                 if ctx.owned[7] in ("douyin", "pinduoduo") and ctx.attempted:
-                    self._mark_receive_unverified(sid, ctx)
+                    self._mark_receive_unverified(sid, ctx, action=request.action, check=code, response=raw)
                 if not self._request_current_after_drop(sid, request):
                     return
                 self._cleanup_done(sid, ctx, False)
             else:
                 if request.action in ("start", "poll"):
-                    self._mark_receive_unverified(sid, ctx)
+                    self._mark_receive_unverified(sid, ctx, action=request.action, check=code, response=raw)
                 if not self._request_current_after_drop(sid, request):
                     return
                 self._retire(sid, ctx, "SOURCE_UNVERIFIED")
@@ -2240,7 +2282,9 @@ class OwnedNativeStoreSource:
         if (ctx.owned[7] == "pinduoduo" and ctx.run is not None
                 and not ctx.run.retired and (reason == "SCOPE_CHANGED"
                     or not self._scope_matches_during_cleanup(sid, ctx))):
-            self._mark_receive_unverified(sid, ctx)
+            self._mark_receive_unverified(sid, ctx, action="stop",
+                                          check=("scope_changed" if reason == "SCOPE_CHANGED"
+                                                 else "cleanup_scope_unverified"))
         # Scope checks and warning signals may synchronously replace the request
         # while leaving the context and run objects in place.
         if (self._contexts.get(sid) is not ctx or ctx.run is not original_run

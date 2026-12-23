@@ -325,7 +325,8 @@ class PlatformBrowserZoomTests(unittest.TestCase):
         self.assertNotIn("_zoom_mode =", promotion)
         self.assertIn("reset=True", promotion)
         self.assertIn("_watch_page_zoom(self, page)", promotion)
-        self.assertIn("self._watch_page_zoom(self._page)", ast.unparse(methods["__init__"]))
+        self.assertIn("self._setup_view()", ast.unparse(methods["__init__"]))
+        self.assertIn("self._watch_page_zoom(self._page)", ast.unparse(methods["_setup_view"]))
 
 
 if __name__ == "__main__":

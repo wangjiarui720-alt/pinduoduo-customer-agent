@@ -109,6 +109,17 @@ class ShopManagerCompactRowsTests(unittest.TestCase):
         self.host.fleet.set_enabled.assert_called_once_with(self.b['session_id'], True)
         self.assertEqual(self.host.open_calls, [])
 
+    def test_local_id_search_keeps_same_name_store_action_bound(self):
+        sid = self.b['session_id']
+        local_id = self.ui._local_ids[sid]
+        self.ui.search_edit.setText(str(local_id))
+        self.assertEqual(self.ui.table.rowCount(), 1)
+        self.assertEqual(self.row(sid), 0)
+        self.panel(sid).findChild(QPushButton, 'compact-shop-strategy').click()
+        self.assertEqual(self.host.strategy_session_id, sid)
+        self.host.tool_requested.emit.assert_called_once_with('shop_strategy')
+        self.host.fleet.set_enabled.assert_not_called()
+
     def test_empty_filter_is_distinct_from_empty_store_list(self):
         self.ui.search_edit.setText('no matching session')
         self.ui.refresh_sessions()

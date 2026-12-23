@@ -25,6 +25,9 @@ class HumanAlertUnavailableTests(unittest.TestCase):
         self.isolation.enter_context(patch.object(NativeReceptionUI,'_load_shop_logos',return_value={}))
         self.isolation.enter_context(patch('ui.native_reception.open',create=True,side_effect=lambda *a,**k:io.StringIO()))
         self.isolation.enter_context(patch('sqlite3.connect',side_effect=AssertionError('unexpected database access')))
+        self.risk_items = []
+        self.isolation.enter_context(patch(
+            'core.reception_risk_review.RiskReviewStore.list_items', return_value=self.risk_items))
         self.isolation.enter_context(patch('socket.socket.connect',side_effect=AssertionError('unexpected network access')))
         self.isolation.enter_context(patch('socket.create_connection',side_effect=AssertionError('unexpected network access')))
         self.isolation.enter_context(patch('socket.getaddrinfo',side_effect=AssertionError('unexpected network access')))
@@ -58,6 +61,42 @@ class HumanAlertUnavailableTests(unittest.TestCase):
         view=self.ui._human_popup._scroll; view.scrollToItem(item); self.app.processEvents()
         QTest.mouseClick(view.viewport(),Qt.MouseButton.LeftButton,pos=view.visualItemRect(item).center())
 
+    def test_question_save_rejection_keeps_edit_and_reports_recovery(self):
+        popup = self.ui._human_popup
+        case = {'case_key': 'case-1'}
+        save = Mock(side_effect=[False, True])
+        popup.edit_staff_question(case, save)
+        field = popup._staff_question
+        field.setText('想咨询面料')
+        field.setModified(True)
+        popup._save_staff_question()
+        self.assertTrue(field.isModified())
+        self.assertIn('暂未保存', field.accessibleDescription())
+        self.assertEqual(popup.staff_question('case-1'), '想咨询面料')
+        popup._save_staff_question()
+        self.assertFalse(field.isModified())
+        self.assertEqual(field.accessibleDescription(), '')
+        save.assert_called_with(case, '想咨询面料')
+
+    def test_unsaved_question_survives_switch_without_crossing_cases(self):
+        popup = self.ui._human_popup
+        first = {'case_key': 'case-1', 'learned_question': '已保存的问题'}
+        second = {'case_key': 'case-2', 'learned_question': '另一条问题'}
+        save = Mock(return_value=False)
+        popup.edit_staff_question(first, save)
+        field = popup._staff_question
+        field.setText('尚未保存的问题')
+        field.setModified(True)
+        popup.edit_staff_question(second, save)
+        self.assertEqual(field.text(), '另一条问题')
+        self.assertEqual(popup.staff_question('case-1'), '')
+        popup.edit_staff_question(first, save)
+        self.assertEqual(field.text(), '尚未保存的问题')
+        self.assertTrue(field.isModified())
+        save.return_value = True
+        popup._save_staff_question()
+        self.assertNotIn('case-1', popup._staff_question_drafts)
+
     def test_unresolved_fallback_remains_clickable_after_platform_scan_clears(self):
         sid = self.b
         self.registry.bind_verified_identity(sid, {"success":True, "platform":"pinduoduo", "shop_id":"10", "user_id":"20"})
@@ -82,6 +121,13 @@ class HumanAlertUnavailableTests(unittest.TestCase):
             self.assertEqual(jump.call_args.kwargs["conversation_id"], "30")
             self.assertEqual(jump.call_args.kwargs["case_key"], "case-1")
             self.assertTrue(jump.call_args.kwargs["guard"]())
+            self.assertTrue(any(r.get("_case_key") == "case-1" for r in popup._rows))
+            popup._toggle_rows()
+            self.assertTrue(self.ui.show_human_followups())
+            self.assertIs(self.ui._human_popup, popup)
+            self.assertTrue(popup._expanded)
+            popup._activate_item(popup._model.index(index, 0))
+            self.assertEqual(jump.call_count, 2)
             store.get.return_value = dict(case, operator_id="different")
             self.assertFalse(self.ui._human_intervention_row_current(row))
             store.get.return_value = None
@@ -89,6 +135,148 @@ class HumanAlertUnavailableTests(unittest.TestCase):
             self.ui._refresh_human_intervention()
             self.assertFalse(self.ui._human_intervention_row_current(row))
             self.assertFalse(any(r.get("_case_key") for r in popup._rows))
+
+    def test_platform_answers_use_original_account_and_open_the_read_only_route(self):
+        for platform, sid in (("douyin", self.a), ("pinduoduo", self.b)):
+            self.registry.bind_verified_identity(sid, {"success": True, "platform": platform,
+                                                        "shop_id": "10", "user_id": "20"})
+            self.ui.account_states[sid] = "verified"
+            self.rows[sid] = []
+        douyin = dict(case_key="d" * 64, platform="douyin", shop_id="10", operator_id="20",
+                      buyer_id="30", conversation_id="40", source_id="50",
+                      delivery="ANSWER_PRESENT", reason="answer_unclear", created=1)
+        pdd = dict(douyin, case_key="b" * 64, platform="pinduoduo")
+        archived = dict(pdd, case_key="a" * 64, operator_id="archived-operator")
+        cases = {row["case_key"]: row for row in (douyin, pdd, archived)}
+        store = SimpleNamespace(pending=lambda _: list(cases.values()), get=cases.get)
+
+        with (
+            patch.object(NativeReceptionUI, "_fallback_followups", return_value=store),
+            patch.object(self.ui, "_notify_new_handoff_cases") as notify,
+            patch("ui.reception_ledger_navigation.open_ledger_conversation") as open_thread,
+        ):
+            self.ui._refresh_human_intervention()
+            popup = self.ui._human_popup
+            self.assertTrue(popup.isHidden())
+            notify.assert_called_once_with([])
+            popup._on_jump = Mock()
+            self.assertTrue(self.ui.show_human_followups())
+            self.assertTrue(popup.isVisible())
+            self.assertEqual(popup._model.rowCount(), 0)
+            popup._list_tabs.setCurrentIndex(1)
+            self.assertIn("3", popup._list_tabs.tabText(1))
+            cross_platform = popup._model.index(0, 0)
+            popup._filter_buttons["pinduoduo"].click()
+            popup._activate_item(cross_platform)
+            open_thread.assert_not_called()
+            self.assertEqual(popup._model.rowCount(), 2)
+            self.assertIn("可尝试定位原会话 1 条，待核验 1 条。打开前会再次核验会话。", popup._scope_note.text())
+            self.assertTrue(popup._clear.isHidden())
+            orphan = popup._model.index(1, 0)
+            self.assertIn("原客服账号未匹配", orphan.data())
+            self.assertFalse(bool(orphan.flags() & Qt.ItemFlag.ItemIsEnabled))
+            popup._activate_item(orphan)
+            open_thread.assert_not_called()
+
+            popup._scroll.setCurrentIndex(popup._model.index(0, 0))
+            QTest.keyClick(popup._scroll, Qt.Key.Key_Return)
+            open_thread.assert_called_once()
+            host, link, current = open_thread.call_args.args
+            self.assertIs(host, self.ui)
+            self.assertEqual((link.target.platform, link.target.message_key, link.operator_id),
+                             ("pinduoduo", pdd["case_key"], "20"))
+            self.assertEqual((link.target.customer_uid, link.conversation_id, link.source_id),
+                             ("30", "40", "50"))
+            self.assertTrue(current())
+            with patch.object(self.ui, "_disposed", True):
+                self.assertFalse(current())
+            cases[pdd["case_key"]] = dict(pdd, buyer_id="other-buyer")
+            self.assertFalse(current())
+            popup._on_jump.assert_not_called()
+
+    def test_failed_answered_case_read_keeps_visible_records_disabled(self):
+        self.registry.bind_verified_identity(self.b, {"success": True, "platform": "pinduoduo",
+                                                       "shop_id": "10", "user_id": "20"})
+        self.ui.account_states[self.b] = "verified"
+        case = dict(case_key="b" * 64, platform="pinduoduo", shop_id="10", operator_id="20",
+                    buyer_id="30", conversation_id="40", source_id="50",
+                    delivery="ANSWER_PRESENT", reason="answer_unclear", created=1)
+        store = Mock()
+        store.pending.return_value = [case]
+        store.get.return_value = case
+        with (
+            patch.object(NativeReceptionUI, "_fallback_followups", return_value=store),
+            patch("ui.reception_ledger_navigation.open_ledger_conversation") as open_thread,
+        ):
+            self.assertTrue(self.ui.show_human_followups())
+            popup = self.ui._human_popup
+            popup._list_tabs.setCurrentIndex(1)
+            popup._activate_item(popup._model.index(0, 0))
+            callback = open_thread.call_args.args[2]
+            self.assertTrue(callback())
+            store.pending.side_effect = OSError("fixture read error")
+            self.ui._refresh_human_intervention()
+            self.assertFalse(callback())
+            unavailable = popup._model.index(0, 0)
+            self.assertIn("记录待核验", unavailable.data())
+            self.assertFalse(bool(unavailable.flags() & Qt.ItemFlag.ItemIsEnabled))
+            self.assertIn("暂时无法核验", popup._scope_note.text())
+            popup._activate_item(unavailable)
+            open_thread.assert_called_once()
+            store.pending.side_effect = None
+            self.ui._refresh_human_intervention()
+            self.assertTrue(bool(popup._model.index(0, 0).flags() & Qt.ItemFlag.ItemIsEnabled))
+
+    def test_confirmed_followup_rechecks_session_and_case_before_opening(self):
+        from hashlib import sha256
+
+        from ui.reply_quality_history import ConfirmedFollowup
+
+        self.ui.open_session(self.a)
+        self.ui.draft_text.setPlainText("当前草稿")
+        page = self.ui.pages.currentWidget()
+        sid = self.b
+        self.registry.bind_verified_identity(sid, {
+            "success": True, "platform": "pinduoduo", "shop_id": "10", "user_id": "20",
+        })
+        self.ui.account_states[sid] = "verified"
+        case = dict(case_key="a" * 64, platform="pinduoduo", shop_id="10", operator_id="20",
+                    buyer_id="30", conversation_id="conversation", source_id="40",
+                    reason="generation_unavailable", delivery="SENT", fallback="好的，收到～",
+                    fallback_id="", handled=None, created=1)
+        link = ConfirmedFollowup(
+            case["case_key"], "pinduoduo", "10", "20", "30", "conversation", "40",
+            "official-outgoing", sha256(case["fallback"].encode("utf-8")).hexdigest(),
+            case["reason"], False,
+        )
+        store = Mock()
+        store.pending.return_value = []
+        with (patch.object(NativeReceptionUI, "_fallback_followups", return_value=store),
+              patch("ui.reception_human_followup.HumanFollowup") as watch):
+            store.get.return_value = dict(case, buyer_id="wrong-buyer")
+            self.ui.open_confirmed_followup(link)
+            self.assertEqual(self.ui.current_session_id, self.a)
+            self.assertIs(self.ui.pages.currentWidget(), page)
+            self.assertEqual(self.ui.draft_text.toPlainText(), "当前草稿")
+            watch.assert_not_called()
+            store.get.return_value = dict(case, handled=120)
+            self.ui.open_confirmed_followup(link)
+            watch.assert_not_called()
+
+            store.get.return_value = case
+            self.ui.account_states[sid] = "unknown"
+            self.ui.open_confirmed_followup(link)
+            watch.assert_not_called()
+            self.assertIn("尚未核验", self.ui.status.text())
+            self.ui.account_states[sid] = "verified"
+
+            self.ui.open_confirmed_followup(link)
+            watch.assert_called_once_with(
+                self.ui, sid, dict(case, fallback_id="official-outgoing"), store,
+            )
+            watch.return_value.start.assert_called_once_with()
+            self.assertEqual(self.ui.current_session_id, sid)
+            self.assertEqual(case["fallback_id"], "")
 
     def test_persistent_reviews_stay_visible_without_current_scan_and_recheck_navigation(self):
         for sid, platform in ((self.a, 'douyin'), (self.b, 'pinduoduo')):
@@ -135,6 +323,8 @@ class HumanAlertUnavailableTests(unittest.TestCase):
         self.assertIn('核对平台会话和发送记录', item.data(Qt.ItemDataRole.ToolTipRole))
         pdd_index = next(i for i, row in enumerate(popup._review_stores) if row['sid'] == self.b)
         pdd_item = popup._model.index(pdd_index, 0)
+        self.assertIn('发送前会话定位超时 1', pdd_item.data(Qt.ItemDataRole.DisplayRole))
+        self.assertIn('在平台「待回复」列表中查找', pdd_item.data(Qt.ItemDataRole.ToolTipRole))
         self.assertIn('平台限制回复 1', pdd_item.data(Qt.ItemDataRole.DisplayRole))
         popup._activate_item(item)
         popup._on_jump.assert_called_once()
@@ -251,6 +441,33 @@ class HumanAlertUnavailableTests(unittest.TestCase):
         self.assertNotIn('conversation_id', status)
         self.assertTrue(any(row['sid'] == self.a and not row.get('_stale')
                             for row in self.ui._human_popup._rows))
+
+    def test_risk_review_coexists_with_live_scan_and_survives_filter_changes(self):
+        self.risk_items.append({
+            'key': 'review-buyer', 'platform': 'douyin', 'customer_uid': 'risk-buyer',
+            'reply_text': '待复核的测试回复', 'sent_at': 100, 'send_status': 'SENT_UNVERIFIED',
+        })
+        self.ui._refresh_human_intervention()
+        popup = self.ui._human_popup
+        self.assertTrue(popup._rows)
+        self.assertEqual(len(popup._risk_conversations), 1)
+        for platform, expected in (('pinduoduo', False), ('douyin', True), (None, True)):
+            popup._set_filter(platform)
+            visible = [popup._model.index(i, 0).data() for i in range(popup._model.rowCount())]
+            self.assertEqual(any('待复核的测试回复' in str(row) for row in visible), expected)
+            if expected:
+                self.assertTrue(any('抖音 · 未命名店铺 · r***r' in str(row) for row in visible))
+                self.assertTrue(any('发送结果待核验 · 待复核的测试回复' in str(row) for row in visible))
+        popup._on_jump = Mock()
+        popup._activate_item(popup._model.index(0, 0))
+        popup._on_jump.assert_called_once()
+        self.assertEqual(sum(bool(row.get('_risk_review')) for row in popup._model.rows), 1)
+        popup._clear_rows()
+        self.assertFalse(popup._rows)
+        self.assertEqual(len(popup._risk_conversations), 1)
+        popup._on_review = Mock()
+        popup._activate_item(popup._model.index(0, 0))
+        popup._on_review.assert_called_once_with(review_key='review-buyer')
 
     def test_empty_conversation_identity_keeps_other_current_reminders_and_signals_unknown(self):
         # The scanner contract allows c='' and then omits first_seen.

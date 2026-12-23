@@ -143,7 +143,7 @@ def apply_knowledge_visual(page):
         # Edits must use the existing dialogs/services, never transient cell text.
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     for table, message in (
-        (page.product_table, "暂无可显示的产品知识\n可调整筛选条件，或选择店铺后同步"),
+        (page.product_table, "暂无可显示的产品知识"),
         (page.cs_table, "暂无可显示的案例\n可调整搜索或标签筛选，也可添加、导入案例"),
         (page.scene_product_table, "暂无可显示的商品\n请先选择店铺，或调整商品搜索条件"),
         (page.base_rules_table, "暂无可显示的通用规则\n可点击刷新重新读取"),

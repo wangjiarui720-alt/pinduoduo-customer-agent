@@ -19,7 +19,7 @@ from core.reception_cdp_ingress import OwnedCdpPage, CdpConnectionLease
 from core.embedded_sessions import PLATFORMS
 from core.reception_ingress import OwnedIngressScope, _identifier
 from core.reception_routes import reception_page_kind
-from ui.reception_cdp_ingress import OwnedPageCdpObserver
+from ui.reception_cdp_ingress import OwnedPageCdpObserver, owned_endpoint
 
 
 SCOPE_FAILURE_CODES = frozenset({
@@ -91,7 +91,7 @@ class PreloadedOwnedPageCdpObserver(OwnedPageCdpObserver):
                 return None
             target_id = page.devToolsId()
             return (browser, page, profile, self.host._identity_epochs.get(self.sid, 0), binding,
-                    url, self.config.exact_endpoint(target_id), target_id)
+                    url, owned_endpoint(self.config, page, target_id), target_id)
         except Exception:
             return None
 

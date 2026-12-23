@@ -52,6 +52,15 @@ class KnowledgeLiteralTooltipTests(unittest.TestCase):
         self.service.update_customer_service.assert_not_called()
         self.service.delete_customer_service.assert_not_called()
 
+    def test_shop_tooltip_displays_markup_in_the_shop_name_as_text(self):
+        self.service.get_all_shops.return_value[0].shop_name = "<b>店铺</b> &amp;"
+        self.page._load_shops()
+        combo = self.page.shop_combo
+        self.assertIn("<b>店铺</b> &amp;", combo.currentText())
+        self.assertEqual(rendered(combo.toolTip()), combo.currentText())
+        self.assertEqual(combo.accessibleDescription(), combo.currentText())
+        self.assertEqual(combo.accessibleName(), f"当前知识库店铺：{combo.currentText()}")
+
     def test_global_rule_tooltips_preserve_aliases_answer_and_identity(self):
         self.page._switch_to_base_rules_tab()
         self.assertEqual(rendered(self.page.base_rules_table.item(0, 1).toolTip()), self.rule.aliases)

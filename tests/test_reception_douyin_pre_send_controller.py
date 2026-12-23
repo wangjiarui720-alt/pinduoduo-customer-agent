@@ -295,6 +295,7 @@ class ControllerProofTests(unittest.TestCase):
         self.assertEqual(self.page.calls, ['synthetic-preflight'])
         self.assertEqual(f.core.status_for(f.core._latest[f.sid]), 'CANCELLED')
         self.assertFalse(f.controller.has_unverified_dispatch(f.sid))
+        self.assertIn('仍在初始化，本轮未发送', f.statuses[-1][2])
 
     def test_sdk_pending_promise_and_slow_read_keep_the_original_send_until_official_echo(self):
         f = self.fx

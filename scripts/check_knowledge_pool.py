@@ -52,6 +52,11 @@ def scan_pool(service) -> dict:
         rows = list(session.scalars(select(CustomerServiceKnowledge).where(
             CustomerServiceKnowledge.enabled == True)))  # noqa: E712
 
+    return evaluate_pool((row.id, row.shop_id, row.title, row.content) for row in rows)
+
+
+def evaluate_pool(rows) -> dict:
+    """Evaluate already-loaded rows without opening a database session."""
     checks = (
         ("跑题", lambda q, a: not is_topic_matched(q, a)),
         ("答案不合格", lambda q, a: not is_learnable_answer(a)),
@@ -61,24 +66,26 @@ def scan_pool(service) -> dict:
     )
     breakdown = {name: 0 for name, _ in checks}
     bad = []
-    for row in rows:
-        question = (row.title or "").strip()
-        answer = (row.content or "").strip()
+    total = 0
+    for row_id, shop_id, title, content in rows:
+        total += 1
+        question = (title or "").strip()
+        answer = (content or "").strip()
         reason = None
         for name, check in checks:
             if check(question, answer):
                 reason = name
                 break
-        if reason is not None and row.id in KNOWN_FALSE_POSITIVES:
+        if reason is not None and row_id in KNOWN_FALSE_POSITIVES:
             continue
         if reason is not None:
             breakdown[reason] += 1
             bad.append({
-                "id": row.id, "shop_id": row.shop_id,
+                "id": row_id, "shop_id": shop_id,
                 "title": question, "answer": answer,
                 "reason": reason,
             })
-    return {"total": len(rows), "breakdown": breakdown, "bad": bad}
+    return {"total": total, "breakdown": breakdown, "bad": bad}
 
 
 def main() -> int:

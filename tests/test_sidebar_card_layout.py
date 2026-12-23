@@ -37,14 +37,17 @@ class SidebarCardLayoutTest(unittest.TestCase):
       card=mod._ShopCard(QIcon(),name,True,'客服在线',True,reception_state=state,backlog=backlog,identity_status='账号不匹配',ai_enabled=True)
       view.setItemWidget(item,card);view.show();self.app.processEvents()
       button=card.findChild(QPushButton,'receptionCardState');strategy=card.findChild(QLabel,'receptionCardStrategyState')
-      self.assertEqual(button.text(),state)
-      self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(state)+12)
+      self.assertEqual(button.text(),"自动未开" if state=="自动回复未开" else state)
+      self.assertEqual(button.accessibleName(),state)
+      self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text())+12)
       self.assertEqual(strategy.accessibleName(),'策略待核验');self.assertIn('未读取',strategy.toolTip())
-      self.assertEqual(button.toolTip(),'前往店铺管理；不会直接启停接待')
+      self.assertEqual(button.toolTip(),f'{state} · 前往店铺管理；不会直接启停接待')
       identity=next(x for x in card.findChildren(mod._ShopElidedLabel) if x.full_text.startswith('账号不匹配'))
       self.assertTrue(identity.text().startswith('账号不匹配'), (identity.text(),identity.width()))
       self.assertIn(name,[x.full_text for x in card.findChildren(mod._ShopElidedLabel)])
       self.assertFalse(card.toggle.isEnabled());self.assertEqual(card.toggle.accessibleName(),'本店自动接待已关闭')
+      self.assertTrue(card.toggle.accessibleDescription().startswith(name + '\n'))
+      self.assertIn(f'当前接待状态：{state}', card.toggle.accessibleDescription())
       self.assertLessEqual(card.height(),80)
       for child in (button,strategy,identity):
        pos=child.mapTo(card,QPoint());self.assertGreaterEqual(pos.y(),0);self.assertLessEqual(pos.y()+child.height(),80)
@@ -58,6 +61,51 @@ class SidebarCardLayoutTest(unittest.TestCase):
       else:self.assertIsNone(card.findChild(QLabel,'receptionCardScanClues'))
       spy=QSignalSpy(card.manage_requested);QTest.mouseClick(button,Qt.MouseButton.LeftButton);self.assertEqual(len(spy),1);self.assertIs(view.currentItem(),item)
       view.close();view.deleteLater();self.app.processEvents()
+ def test_fallback_badge_shares_available_space_with_strategy_and_keeps_status_visible(self):
+  for width in (200, 240, 320):
+   with self.subTest(width=width):
+    card=mod._ShopCard(QIcon(), '测试店', True, '客服在线', True,
+                       reception_state='等待平台回执', fallback_mode='shop')
+    card.resize(width,80);card.show();self.app.processEvents()
+    badge=card.findChild(QLabel,'receptionCardFallbackState')
+    status=card.findChild(QPushButton,'receptionCardState')
+    badge_end=badge.mapTo(card,QPoint()).x()+badge.width()
+    status_start=status.mapTo(card,QPoint()).x()
+    strategy=card.findChild(QLabel,'receptionCardStrategyState')
+    self.assertIn(strategy.text(),('策略待核验','策略'))
+    self.assertIn(badge.text(),('店铺专属兜底','本店'))
+    self.assertLessEqual(strategy.mapTo(card,QPoint()).x()+strategy.width(),
+                         badge.mapTo(card,QPoint()).x())
+    self.assertLessEqual(badge_end,status_start)
+    self.assertLessEqual(status_start+status.width(),card.width())
+    self.assertEqual(badge.accessibleName(),'店铺专属兜底')
+    if width==320:
+     self.assertEqual(badge.text(),'店铺专属兜底')
+    card.close();card.deleteLater();self.app.processEvents()
+ def test_global_fallback_badge_describes_the_active_timeout_rules(self):
+  card=mod._ShopCard(QIcon(),'测试店',True,'客服在线',True,fallback_mode='global')
+  card.resize(200,80);card.show();self.app.processEvents()
+  badge=card.findChild(QLabel,'receptionCardFallbackState')
+  self.assertIn(badge.text(),('全局兜底','全局'))
+  self.assertIn('全局等待时长和固定话术',badge.toolTip())
+  self.assertEqual(badge.accessibleDescription(),badge.toolTip())
+  card.deleteLater();self.app.processEvents()
+ def test_missing_fallback_button_is_visible_and_opens_settings(self):
+  card=mod._ShopCard(QIcon(),'测试店',True,'客服在线',True,
+                     reception_state='等待平台回执',fallback_mode='missing')
+  card.resize(200,80);card.show();self.app.processEvents()
+  button=card.findChild(QPushButton,'receptionCardFallbackState')
+  state=card.findChild(QPushButton,'receptionCardState')
+  self.assertLessEqual(button.mapTo(card,QPoint()).x()+button.width(),
+                       state.mapTo(card,QPoint()).x())
+  self.assertLessEqual(state.mapTo(card,QPoint()).x()+state.width(),200)
+  spy=QSignalSpy(card.global_fallback_requested)
+  QTest.mouseClick(button,Qt.MouseButton.LeftButton)
+  self.assertEqual(len(spy),1)
+  button.setFocus()
+  QTest.keyClick(button,Qt.Key.Key_Space)
+  self.assertEqual(len(spy),2)
+  card.close();card.deleteLater();self.app.processEvents()
  def test_stale_press_scope_rejected(self):
   card=mod._ShopCard(QIcon(),'测试店',True,'客服在线',True,reception_state='自动回复未开',backlog=40)
   card.resize(280,80);card.show();self.app.processEvents()

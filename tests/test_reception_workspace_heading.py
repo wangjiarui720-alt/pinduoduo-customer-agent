@@ -3,6 +3,7 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PyQt6.QtCore import QPoint, Qt
@@ -247,6 +248,39 @@ class ReceptionWorkspaceHeadingTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIn('测试店铺A · 客服工作台', ui.workspace_title.accessibleName())
         self.assertIs(ui.pages.currentWidget(), browser)
+
+    def test_unchanged_identity_proof_refreshes_the_current_page_heading(self):
+        ui = self.ui
+        sid = self.fx.a['session_id']
+        browser = ui.browsers[sid]
+        page = object()
+        browser.view = SimpleNamespace(page=lambda: page)
+        ui._identity_probe_enabled = True
+        browser.current_route_kind = 'merchant'
+        ui._sync_workspace_title()
+        self.assertIn('商家后台', ui.workspace_title.accessibleName())
+        ui.draft_text.setPlainText('保留未发送草稿')
+        browser.current_route_kind = 'chat_url'
+        state_before = (ui.account_states[sid], ui.page_states[sid])
+        proof = dict(verified=True, shop_id='example-shop-1', user_id='example-operator-1')
+
+        def finish_probe(_page, _script, receive, **_options):
+            self.assertIs(_page, page)
+            receive({})
+
+        with patch('core.reception_dom.normalize_account_identity', return_value=proof), \
+                patch('ui.reception_native_input.run_owned_page_script', side_effect=finish_probe) as read, \
+                patch('ui.native_reception.QTimer.singleShot'), patch.object(ui, '_schedule_refresh') as refresh:
+            ui._probe_account_identity(sid, browser)
+            self.app.processEvents()
+            read.assert_called_once()
+            refresh.assert_not_called()
+        self.assertEqual((ui.account_states[sid], ui.page_states[sid]), state_before)
+        self.assertEqual(ui.workspace_title.accessibleName(), '测试店铺A · 客服工作台')
+        self.assertEqual(ui._workspace_heading_state[2:], ('verified', 'chat_url'))
+        self.assertIs(ui.pages.currentWidget(), browser)
+        self.assertEqual(ui.draft_text.toPlainText(), '保留未发送草稿')
+        self.assertEqual(browser.loads, 1)
 
     def test_embedded_setup_disables_zoom_and_returns_to_same_page_and_draft(self):
         ui = self.ui

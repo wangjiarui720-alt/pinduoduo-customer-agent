@@ -107,6 +107,24 @@ class ShopFallbackNavigationTests(unittest.TestCase):
         self.assertEqual(self.host.source_text.toPlainText(), '原问题')
         self.assertEqual(self.host.draft_text.toPlainText(), '原回复草稿')
 
+    def test_fallback_badge_requires_verified_shop_and_explicit_global_setting(self):
+        with patch("core.reception_settings._default_config") as config, patch(
+            "core.shop_fallback_config.fallback_mode", return_value=None
+        ) as fallback_mode:
+            NativeReceptionUI._shop_fallback_mode(None, {"shop_id": "fixture-shop"})
+            fallback_mode.assert_not_called()
+            config.get.return_value = {"enabled": "false", "content": "fixed text"}
+            NativeReceptionUI._shop_fallback_mode(
+                None, {"shop_id": "fixture-shop", "identity_verified": True}
+            )
+            self.assertEqual(fallback_mode.call_args.args[1:], ("fixture-shop", False))
+            config.get.return_value = {"enabled": True, "content": " "}
+            session = {"shop_id": "fixture-shop", "identity_verified": True}
+            self.assertEqual(NativeReceptionUI._shop_fallback_mode(None, session), "missing")
+            self.assertEqual(fallback_mode.call_args.args[1:], ("fixture-shop", False))
+            fallback_mode.return_value = "shop"
+            self.assertEqual(NativeReceptionUI._shop_fallback_mode(None, session), "shop")
+
     def test_other_same_name_shop_opens_exact_scope_without_saving(self):
         self.trigger(self.menu(self.b['session_id']))
         self.assertIs(self.window.stackedWidget.currentWidget(), self.pacing)

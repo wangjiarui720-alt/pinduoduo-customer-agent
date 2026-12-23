@@ -160,7 +160,7 @@ class StrategyProductPicker(QDialog):
         with QSignalBlocker(self.all_products):
             self.all_products.setChecked(False)
         self.manual_input.clear()
-        self.selection_notice.setText('手动输入的 ID 未核验商品归属，请保存前自行核对。')
+        self.selection_notice.clear()
         self._render()
 
     def _search_changed(self, _text):

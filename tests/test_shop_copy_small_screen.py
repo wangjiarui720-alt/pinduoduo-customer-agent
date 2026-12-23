@@ -64,6 +64,38 @@ class ShopCopySmallScreenTests(unittest.TestCase):
                 self.assertFalse(dialog.confirm.isEnabled())
                 callback.assert_not_called()
 
+    def test_small_screen_difference_preview_switches_with_the_list_selection(self):
+        callback = Mock(return_value=False)
+        targets = [
+            {"label": "抖音 · 第一家", "scope": ("douyin", "one"),
+             "differences": [("发货时效", "两天内", "一个工作日内")]},
+            {"label": "拼多多 · 第二家", "scope": ("pinduoduo", "two"),
+             "differences": [("发货地", "外地仓", "本地仓"),
+                             ("换货条件", "旧政策", "请和客服确认具体商品状态。" * 18)]},
+        ]
+        with patch.object(ReceptionShopCopyDialog, "_available_screen_rect", return_value=QRect(0, 0, 360, 500)):
+            dialog = ReceptionShopCopyDialog("模拟来源店", targets, callback)
+        self.addCleanup(self.destroy_dialog, dialog)
+        dialog.show()
+        dialog.targets.setCurrentRow(0)
+        dialog.show_changes.setChecked(True)
+        QTest.qWait(60)
+        self.assertIn("一个工作日内", dialog.change_details.toPlainText())
+        dialog.targets.setCurrentRow(1)
+        QTest.qWait(40)
+        viewport = dialog.body_scroll.viewport()
+        details_rect = QRect(dialog.change_details.mapTo(viewport, QPoint()), dialog.change_details.size())
+        self.assertTrue(viewport.rect().contains(details_rect), details_rect)
+        self.assertIn("拼多多 · 第二家", dialog.change_details.toPlainText())
+        self.assertIn("本地仓", dialog.change_details.toPlainText())
+        self.assertNotIn("一个工作日内", dialog.change_details.toPlainText())
+        self.assertTrue(dialog.change_details.isReadOnly())
+        self.assertGreater(dialog.change_details.verticalScrollBar().maximum(), 0)
+        self.assertEqual(dialog.body_scroll.horizontalScrollBar().maximum(), 0)
+        self.assert_inside_dialog(dialog, dialog.confirm)
+        self.assertEqual(dialog.selected_scopes(), [])
+        callback.assert_not_called()
+
     def test_failure_keeps_review_selection_and_success_runs_once(self):
         callback = Mock(side_effect=[False, True])
         dialog = self.make_dialog(QRect(0, 0, 360, 500), callback, name='W' * 200)

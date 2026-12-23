@@ -86,11 +86,136 @@ class ManagerReceiveBlockerDetailTests(unittest.TestCase):
         self.assertEqual(switch.toolTip(), item.text())
         return item.text()
 
+    def test_receive_warning_identifies_callback_stage(self):
+        for action, stage in (("preflight", "预检"), ("start", "启动"),
+                              ("poll", "轮询"), ("stop", "停止")):
+            with self.subTest(action=action):
+                self.host.store_source.metadata.side_effect = None
+                self.host.store_source.metadata.return_value = {
+                    "receive_result_unverified": True,
+                    "last_source_failure": {"action": action, "check": "native_source_callback_timeout"},
+                }
+                self.ui.refresh_sessions()
+                self.assertIn(f"最近一次{stage}回调超时", self.status("source"))
+
+    def test_loading_page_is_distinct_from_message_listener_setup(self):
+        state = {"phase": "PREPARING", "enabled": False, "ready": False}
+        self.states["delivery"] = state
+        sid = self.shops["delivery"]
+        self.host.page_states[sid] = ("loading", "正在加载平台页面…")
+        self.ui.refresh_sessions()
+        self.assertIn("接待页加载中 · 尚未建立消息监听", self.status("delivery"))
+        self.host.page_states[sid] = ("error", "平台页面加载失败")
+        self.ui.refresh_sessions()
+        self.assertIn("接待页加载失败 · 尚未建立消息监听", self.status("delivery"))
+        self.host.page_states[sid] = ("ready", "页面已加载")
+        self.ui.refresh_sessions()
+        self.assertIn("正在核对账号、建立本店消息监听", self.status("delivery"))
+        self.host.account_states[sid] = "unverified"
+        self.ui.refresh_sessions()
+        self.assertIn("接待页已加载 · 当前账号尚未核验", self.status("delivery"))
+        self.host.account_states[sid] = "verified"
+        self.ui.refresh_sessions()
+        self.assertIn("本店账号已核验 · 等待消息源就绪", self.status("delivery"))
+        state["reason"] = "BACKEND_BASELINE_PENDING"
+        self.ui.refresh_sessions()
+        self.assertIn("本店账号已核验 · 正在建立消息监听基线", self.status("delivery"))
+        self.host.account_states[sid] = "mismatch"
+        self.ui.refresh_sessions()
+        self.assertIn("当前账号与店铺绑定不一致", self.status("delivery"))
+        self.ui.show_reception_attention()
+        self.assertIn("当前账号与店铺绑定不一致", self.status("delivery"))
+
+    def test_reconnecting_keeps_page_progress_and_receive_warning(self):
+        sid = self.shops["source"]
+        self.states["source"] = {"phase": "RECONNECTING", "reason": "LOGIN_AND_SOURCE_CHECK",
+                                 "enabled": False, "ready": False, "reconnecting": True}
+        self.host.page_states[sid] = ("loading", "正在加载")
+        self.ui.refresh_sessions()
+        self.assertIn("重连", self.status("source"))
+        self.assertIn("接待页加载中", self.status("source"))
+        self.assertIn("接收结果待核验", self.status("source"))
+        self.host.page_states[sid] = ("error", "加载失败")
+        self.ui.refresh_sessions()
+        self.assertIn("接待页加载失败", self.status("source"))
+        self.host.page_states[sid] = ("ready", "已加载")
+        self.host.account_states[sid] = "verified"
+        self.ui.refresh_sessions()
+        self.assertIn("本店账号已核验 · 等待消息源就绪", self.status("source"))
+        self.assertIn("接收结果待核验", self.status("source"))
+
+    def test_attention_filter_distinguishes_startup_retry_from_baseline_setup(self):
+        self.host.store_source.metadata.side_effect = None
+        self.host.store_source.metadata.return_value = {"receive_result_unverified": False}
+        self.states["source"] = {
+            "phase": "OFF", "reason": "NOT_ENABLED", "ready": False, "enabled": False,
+            "recovery_phase": "BLOCKED", "recovery_reason": "STARTUP_WAIT_RETRY",
+        }
+        self.states["delivery"] = {
+            "phase": "STARTING", "reason": "BACKEND_BASELINE_PENDING", "ready": False, "enabled": False,
+        }
+        self.ui.show_reception_attention()
+        self.assertIn("消息源启动超时，接待尚未恢复，请核对接待页", self.status("source"))
+        with self.assertRaises(StopIteration):
+            self.row("delivery")
+
+    def test_attention_filter_includes_preparing_shop_with_receive_warning(self):
+        for name in ('source', 'delivery'):
+            self.states[name] = {'phase': 'PREPARING', 'reason': 'LOGIN_AND_SOURCE_CHECK',
+                                 'ready': False, 'enabled': False}
+        self.ui.show_reception_attention()
+        self.assertIn('接收结果待核验', self.status('source'))
+        with self.assertRaises(StopIteration):
+            self.row('delivery')
+        self.host.store_source.metadata.return_value = {'receive_result_unverified': False}
+        self.host.store_source.metadata.side_effect = None
+        self.ui.refresh_sessions()
+        with self.assertRaises(StopIteration):
+            self.row('source')
+
+        self.host.store_source.metadata.side_effect = lambda sid: {
+            "ready": False,
+            "reason": "CLEANUP_UNCONFIRMED" if sid == self.shops["source"] else "UNREPORTED",
+        }
+        self.ui.refresh_sessions()
+        self.assertIn("旧接收连接清理待核验", self.status("source"))
+        with self.assertRaises(StopIteration):
+            self.row("delivery")
+
     def test_source_warning_preserves_page_not_ready_cause(self):
         text = self.status("source")
         self.assertIn("接收结果待核验", text)
         self.assertIn("接待页面或消息来源未就绪", text)
         self.assertNotIn("已获平台确认", text)
+
+    def test_attention_row_displays_verified_receive_scope_detail(self):
+        self.states['source'].update(phase='BLOCKED', reason='RECEIVE_RESULT_UNVERIFIED', ready=False)
+        self.host.store_source.metadata.side_effect = None
+        for check, expected in (
+            ('scope_changed', '接待范围变更'),
+            ('cleanup_scope_unverified', '停止旧连接时无法核对原接待范围'),
+        ):
+            with self.subTest(check=check):
+                self.host.store_source.metadata.return_value = {
+                    'receive_result_unverified': True,
+                    'receive_unverified_cause': 'RECEIVE_MARK_RETIRE',
+                    'receive_unverified_detail': {'action': 'stop', 'check': check},
+                }
+                self.ui.show_reception_attention()
+                self.assertIn(expected, self.status('source'))
+
+    def test_attention_row_explains_pending_platform_panel_at_stop(self):
+        self.states['source'].update(phase='BLOCKED', reason='RECEIVE_RESULT_UNVERIFIED', ready=False)
+        self.host.store_source.metadata.side_effect = None
+        self.host.store_source.metadata.return_value = {
+            'receive_result_unverified': True,
+            'receive_unverified_cause': 'RECEIVE_MARK_RECEIVED',
+            'receive_unverified_detail': {'action': 'stop', 'check': 'renderer_panel_pending'},
+        }
+        self.ui.show_reception_attention()
+        text = self.status('source')
+        self.assertIn('停止旧连接时，平台待回复列表仍在读取', text)
+        self.assertIn('接收结果待核验', text)
 
     def test_unsupported_platform_preserves_manual_guidance_when_receive_is_unknown(self):
         self.states["source"].update(phase="BLOCKED", reason="PLATFORM_UNSUPPORTED")

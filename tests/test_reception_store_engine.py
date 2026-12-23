@@ -68,8 +68,8 @@ class ReceptionStoreEngineTests(unittest.TestCase):
                     "scheduler": flow.scheduler.metadata(flow.scope)}))
             self.assertEqual(len(verdicts), index + 1)
             self.assertEqual(len(flow.fixture.transport.sends), index)
-            self.assertEqual(verdicts[-1]["candidate_reply"], providers.CANDIDATES[index])
-            self.assertNotIn("synthetic_private_reasoning", str(verdicts[-1]))
+            self.assertEqual(verdicts[-1].splitlines()[1], f"候选回复：{providers.CANDIDATES[index]}")
+            self.assertNotIn("synthetic_private_reasoning", verdicts[-1])
             flow.fixture.transport.respond(sid, frame(name, target, index))
             self.assertEqual(len(flow.fixture.transport.sends), index + 1)
             flow.fixture.transport.respond(sid, {"status": "SENT_UNVERIFIED", "submitted": True}, "send")
@@ -81,7 +81,10 @@ class ReceptionStoreEngineTests(unittest.TestCase):
             self.assertTrue(flow.controller.is_enabled(sid))
         self.assertEqual(client.call_count, 2)
         self.assertEqual(len(closed), 2)
-        self.assertTrue(all(providers.KNOWLEDGE in request["policy"] for request in verdicts))
+        for request in verdicts:
+            _, marker, policy = request.partition("\n策略：")
+            self.assertTrue(marker)
+            self.assertIn(providers.KNOWLEDGE, policy)
         self.assertFalse(any(path.suffix == ".used" or "permit" in path.name.casefold()
                              for path in flow.fixture.folder.rglob("*")))
 

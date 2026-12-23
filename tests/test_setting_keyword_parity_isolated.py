@@ -18,8 +18,6 @@ from PyQt6.QtCore import QCoreApplication,QEvent
 from PyQt6.QtWidgets import QApplication
 app=QApplication.instance() or QApplication([])
 ui=types.ModuleType('ui');ui.__path__=[str(root/'ui')];sys.modules['ui']=ui
-qtgui=__import__('PyQt6.QtGui',fromlist=['QFont'])
-theme=types.ModuleType('ui.theme');theme.preferred_font=lambda *a,**k:qtgui.QFont();sys.modules['ui.theme']=theme
 core=types.ModuleType('core');core.__path__=[];sys.modules['core']=core
 quota=types.ModuleType('core.quota_client');quota.quota_client=object();sys.modules['core.quota_client']=quota
 utils=types.ModuleType('utils');utils.__path__=[];sys.modules['utils']=utils
@@ -45,12 +43,14 @@ class Differential(unittest.TestCase):
   from types import SimpleNamespace
   from unittest.mock import Mock
   card=cards.KeywordHandoffCard();card.add_edit.setText('未添加的关键词')
-  host=SimpleNamespace(_settings_load_ok=True,keyword_handoff_card=card,_focus_settings_field=Mock())
+  host=SimpleNamespace(_settings_load_ok=True,keyword_handoff_card=card,_focus_settings_field=Mock(),
+                       _settings_sections=[('消息提醒',None),('网络诊断',None),('AI设置',card)])
+  host._section_index=types.MethodType(settings.SettingUI._section_index,host)
   with patch.object(settings.QMessageBox,'warning') as warning, \
        patch.object(settings,'_read_verified_config_file',side_effect=AssertionError('unexpected read')):
    settings.SettingUI.onSaveConfig(host)
   warning.assert_called_once()
-  host._focus_settings_field.assert_called_once_with(4,card.add_edit)
+  host._focus_settings_field.assert_called_once_with(2,card.add_edit)
   self.assertEqual(card.add_edit.text(),'未添加的关键词')
   self.assertEqual(card.getConfig()['keyword_handoff']['keywords'],[])
   card.deleteLater()
@@ -78,7 +78,7 @@ class KeywordParityIsolated(unittest.TestCase):
   source=pathlib.Path(__file__).resolve().parents[1]/'ui'
   with tempfile.TemporaryDirectory(prefix='keyword-parity-') as folder:
    root=pathlib.Path(folder);(root/'ui').mkdir()
-   for name in ('setting_ui.py','onedesk_settings_cards.py'):shutil.copy2(source/name,root/'ui'/name)
+   for name in ('setting_ui.py','onedesk_settings_cards.py','theme.py'):shutil.copy2(source/name,root/'ui'/name)
    runner=root/'runner.py';runner.write_text(_RUNNER,encoding='utf8')
    env={key:os.environ[key] for key in ('SYSTEMROOT','WINDIR','PATH','COMSPEC') if key in os.environ}
    env.update({'QT_QPA_PLATFORM':'offscreen','PYTHONUTF8':'1','PYTHONDONTWRITEBYTECODE':'1'})

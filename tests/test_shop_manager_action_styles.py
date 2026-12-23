@@ -40,7 +40,7 @@ class ShopManagerActionStylesTests(unittest.TestCase):
         image = button.grab().toImage()
         return image.pixelColor(x, image.height() // 2)
 
-    def test_primary_actions_and_delete_disabled_enabled_are_visible_at_both_widths(self):
+    def test_primary_and_disabled_secondary_actions_are_visible_at_both_widths(self):
         for width in (480, 1350):
             with self.subTest(width=width):
                 self.ui.resize(width, 650)
@@ -52,6 +52,9 @@ class ShopManagerActionStylesTests(unittest.TestCase):
                     color = self.color(button, 8)
                     self.assertGreater(color.blue(), color.red() + 90)
                     self.assertGreater(color.blue(), color.green() + 50)
+                for button in (self.ui.open_button, self.ui.login_button, self.ui.rename_button):
+                    self.assertFalse(button.isEnabled())
+                    self.assertEqual(self.color(button, 8).name(), "#f3f7fc")
                 self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole),
                                  self.session['session_id'])
                 self.assertEqual(self.registry.path.read_bytes(), self.before)

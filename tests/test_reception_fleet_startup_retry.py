@@ -167,6 +167,51 @@ class FailedStartupPageTests(unittest.TestCase):
         h.adapter.ready["a"] = False
         return h, browser
 
+    def test_timed_out_background_workbench_can_retry_once_without_admitting_unverified_page(self):
+        h, browser = self.fixture()
+        inspect = h.adapter.inspect
+        h.adapter.inspect = lambda sid: {**inspect(sid), "route": browser.current_route_kind,
+            "page_state": h.host.page_states[sid][0], "account_state": h.host.account_states[sid]}
+        h.start()
+        browser.reload.assert_called_once_with()
+        h.now = 301.0
+        self.assertEqual(h.c.tick()["stores"]["a"]["recovery_reason"], "STARTUP_WAIT_RETRY")
+        h.now = 601.0
+        h.c.tick()
+        self.assertEqual(browser.reload.call_count, 2)
+        self.assertEqual(h.adapter.runs, {})
+        h.now = 1250.0
+        h.c.tick()
+        h.now = 1290.0
+        h.c.tick()
+        self.assertEqual(browser.reload.call_count, 2)
+        self.assertEqual(h.adapter.runs, {})
+
+    def test_workbench_continuation_requires_background_page_and_confirmed_cleanup(self):
+        h, browser = self.fixture()
+        inspect = h.adapter.inspect
+        h.adapter.inspect = lambda sid: {**inspect(sid), "route": browser.current_route_kind,
+            "page_state": h.host.page_states[sid][0], "account_state": h.host.account_states[sid]}
+        h.start()
+        h.now = 301.0
+        h.c.tick()
+        h.now = 601.0
+        h.host.current_session_id = "a"
+        h.c.tick()
+        browser.reload.assert_called_once_with()
+        h.host.current_session_id = ""
+        h.source["a"]["receive_result_unverified"] = True
+        h.c.tick()
+        browser.reload.assert_called_once_with()
+        h.source["a"]["receive_result_unverified"] = False
+        h.c.tick()
+        self.assertEqual(browser.reload.call_count, 2)
+        h.host.page_states["a"] = ("ready", "")
+        h.host.account_states["a"] = "verified"
+        h.adapter.ready["a"] = True
+        self.assertTrue(h.c.tick()["stores"]["a"]["ready"])
+        self.assertEqual(h.adapter.runs, {"a": 1})
+
     def test_owned_background_load_failure_retries_before_admission_timeout(self):
         h, browser = self.fixture()
         state = h.start()["stores"]["a"]
@@ -181,6 +226,162 @@ class FailedStartupPageTests(unittest.TestCase):
         h.adapter.ready["a"] = True
         self.assertTrue(h.c.tick()["stores"]["a"]["ready"])
         self.assertEqual(h.adapter.runs, {"a": 1})
+
+    def test_background_login_load_failure_retries_once_then_requires_fresh_identity(self):
+        h, browser = self.fixture()
+        browser.current_route_kind = "login"
+        browser.login_page_load_failed = Mock(return_value=True)
+        self.assertEqual(h.start()["stores"]["a"]["phase"], "PREPARING")
+        browser.reload.assert_called_once_with()
+        self.assertEqual(h.adapter.runs, {})
+
+        h.now = 30.0
+        h.c.tick()
+        browser.reload.assert_called_once_with()
+        h.host.page_states["a"] = ("ready", "")
+        browser.current_route_kind = "chat_url"
+        browser.login_page_load_failed.return_value = False
+        h.c.tick()
+        self.assertEqual(h.adapter.runs, {})
+        h.host.account_states["a"] = "verified"
+        h.adapter.ready["a"] = True
+        self.assertTrue(h.c.tick()["stores"]["a"]["ready"])
+        self.assertEqual(h.adapter.runs, {"a": 1})
+
+    def expired_background_login(self):
+        h, browser = self.fixture()
+        login_url = "https://fxg.jinritemai.com/login/common"
+        h.registry.get("a")["login_url"] = browser.session["login_url"] = login_url
+        browser.current_route_kind = "login"
+        browser.login_page_load_failed = Mock(return_value=True)
+        browser.view.page().url = lambda: NS(toString=lambda: login_url)
+        inspect = h.adapter.inspect
+
+        def inspect_page(sid):
+            return {**inspect(sid), "route": browser.current_route_kind,
+                    "page_state": h.host.page_states[sid][0],
+                    "account_state": h.host.account_states[sid]}
+
+        h.adapter.inspect = inspect_page
+        h.start()
+        browser.reload.assert_called_once_with()
+        h.now = h.c.timeout + 1.0
+        state = h.c.tick()["stores"]["a"]
+        self.assertEqual(state["recovery_reason"], "STARTUP_WAIT_RETRY")
+        return h, browser
+
+    def test_timed_out_login_load_reenters_admission_after_reload_cooldown(self):
+        h, browser = self.expired_background_login()
+        h.now = 550.0
+        h.c.tick()
+        browser.reload.assert_called_once_with()
+        self.assertEqual(h.adapter.runs, {})
+
+        h.now = 601.0
+        h.c.tick()
+        self.assertEqual(browser.reload.call_count, 2)
+        self.assertEqual(h.adapter.prepares, ["a"])
+        self.assertEqual(h.adapter.runs, {})
+
+        h.host.page_states["a"] = ("ready", "")
+        browser.login_page_load_failed.return_value = False
+        h.now = 950.0
+        waiting = h.c.tick()["stores"]["a"]
+        self.assertEqual(waiting["reason"], "LOGIN_REQUIRED")
+        self.assertTrue(waiting["desired"])
+        self.assertEqual(browser.reload.call_count, 2)
+
+        browser.current_route_kind = "chat_url"
+        h.c.tick()
+        self.assertEqual(h.adapter.runs, {})
+        h.host.account_states["a"] = "verified"
+        h.adapter.ready["a"] = True
+        self.assertTrue(h.c.tick()["stores"]["a"]["ready"])
+        self.assertEqual(h.adapter.runs, {"a": 1})
+
+    def test_timed_out_login_that_becomes_usable_waits_without_refreshing_the_operator(self):
+        h, browser = self.expired_background_login()
+        h.host.current_session_id = "a"
+        h.host.page_states["a"] = ("ready", "平台登录页")
+        browser.login_page_load_failed.return_value = False
+        h.now = h.c.timeout + 32.0
+        h.c.tick()
+        state = h.c.tick()["stores"]["a"]
+        self.assertEqual(state["phase"], "BLOCKED")
+        self.assertEqual(state["reason"], "LOGIN_REQUIRED")
+        self.assertTrue(state["requested"])
+        browser.reload.assert_called_once_with()
+        self.assertEqual(h.adapter.runs, {})
+
+        browser.current_route_kind = "chat_url"
+        h.c.tick()
+        self.assertEqual(h.adapter.runs, {})
+        h.host.account_states["a"] = "verified"
+        h.adapter.ready["a"] = True
+        self.assertTrue(h.c.tick()["stores"]["a"]["ready"])
+        self.assertEqual(h.adapter.runs, {"a": 1})
+
+    def test_timed_out_login_load_preserves_foreground_and_missing_proof(self):
+        for issue in ("selected", "popup", "loaded_qr", "missing_failure",
+                      "changed_binding", "active_dispatch"):
+            with self.subTest(issue=issue):
+                h, browser = self.expired_background_login()
+                if issue == "selected":
+                    h.host.current_session_id = "a"
+                elif issue == "popup":
+                    browser._popup_pages = {object(): object()}
+                elif issue == "loaded_qr":
+                    h.host.page_states["a"] = ("ready", "")
+                elif issue == "missing_failure":
+                    browser.login_page_load_failed.return_value = False
+                elif issue == "changed_binding":
+                    h.registry.get("a")["user_id"] = "other-operator"
+                else:
+                    h.confirming["a"] = True
+                h.now = 601.0
+                h.c.tick()
+                browser.reload.assert_called_once_with()
+                self.assertEqual(h.adapter.runs, {})
+
+    def test_login_with_operator_access_or_lost_failure_proof_does_not_reload(self):
+        for issue in ("selected", "popup", "loading", "ready", "replaced"):
+            with self.subTest(issue=issue):
+                h, browser = self.fixture()
+                browser.current_route_kind = "login"
+                browser.login_page_load_failed = Mock(return_value=True)
+                if issue == "selected":
+                    h.host.current_session_id = "a"
+                elif issue == "popup":
+                    browser._popup_pages = {object(): object()}
+                elif issue == "replaced":
+                    browser.login_page_load_failed.side_effect = [True, False]
+                else:
+                    h.host.page_states["a"] = (issue, "")
+                h.start()
+                browser.reload.assert_not_called()
+                self.assertEqual(h.adapter.runs, {})
+
+    def test_failed_reload_recovers_after_unused_source_scope_changes(self):
+        for changed in ({}, {"subscription_attempted": True}, {"subscription_acknowledged": True},
+                        {"cleanup_confirmed": False}, {"receive_result_unverified": True},
+                        {"reason": "SESSION_RELEASED"}):
+            with self.subTest(changed=changed):
+                h, browser = self.fixture()
+                h.source["a"].update(phase="UNAVAILABLE", reason="SCOPE_CHANGED", ready=False,
+                                     subscription_attempted=False, subscription_acknowledged=False)
+                h.source["a"].update(changed)
+                h.start()
+                self.assertEqual(h.adapter.runs, {})
+                self.assertEqual(browser.reload.call_count, 0 if changed else 1)
+                if not changed:
+                    h.now = 30.0
+                    h.c.tick()
+                    browser.reload.assert_called_once_with()
+                    h.host.page_states["a"] = ("ready", "")
+                    h.host.account_states["a"] = "verified"
+                    h.adapter.ready["a"] = True
+                    self.assertTrue(h.c.tick()["stores"]["a"]["ready"])
+                    self.assertEqual(h.adapter.runs, {"a": 1})
 
     def merchant_fixture(self):
         h, browser = self.fixture()
@@ -610,6 +811,31 @@ class RuntimeStallReloadTests(unittest.TestCase):
         h.now = 70.0
         h.c._tick_runtime_stalls()  # 70s >= 60s 阈值，重载
         browser.reload.assert_called_once_with()
+
+    def test_soft_paused_verified_pdd_poll_failure_reloads_without_bypassing_guards(self):
+        for guard in (None, "dispatch_pending", "stop_unverified", "explicit_pause", "account_mismatch",
+                      "in_flight", "unverified_dispatch", "missing_shutdown_proof", "other_source_failure"):
+            with self.subTest(guard=guard):
+                h, browser = self._running()
+                store = {"platform": "pinduoduo", "enabled": False, "ready": False, "phase": "PAUSED",
+                         "reason": "RECEIVE_RESULT_UNVERIFIED", "dispatch_pending": False, "stop_unverified": False}
+                h.c.fleet.metadata = lambda session_ids=None: {"stores": {"a": store}}
+                h.host.page_states = {"a": ("ready", "")}
+                h.host.account_states = {"a": "mismatch" if guard == "account_mismatch" else "verified"}
+                shutdown = {key: key == guard for key in ("enabled", "pending", "in_flight", "unverified_dispatch")}
+                h.host.auto_controller.shutdown_state = Mock(
+                    return_value={} if guard == "missing_shutdown_proof" else shutdown)
+                h.source["a"].update(receive_result_unverified=True,
+                                     receive_unverified_cause="RECEIVE_MARK_FAILED_REQUEST",
+                                     last_source_failure={"action": "start" if guard == "other_source_failure" else "poll",
+                                                          "check": "native_source_callback_timeout"})
+                if guard == "explicit_pause":
+                    h.c._explicit_pause.add("a")
+                elif guard in store:
+                    store[guard] = True
+                for h.now in (0.0, 70.0):
+                    h.c._tick_runtime_stalls()
+                self.assertEqual(browser.reload.call_count, int(guard is None))
 
     def test_starting_shop_page_not_ready_does_not_reload(self):
         # 源未就绪但页面也没 ready（正在加载/尚未进入接待页）：不误判为停顿重载。

@@ -1,5 +1,6 @@
 """Shop drafts must not overwrite independently updated settings."""
 import unittest
+from html import escape
 from unittest.mock import patch
 
 from core.reception_shop_settings import ReceptionShopSettingsError
@@ -19,6 +20,94 @@ class ShopSettingsConflictTests(unittest.TestCase):
     def tearDown(self):
         self.f.tearDown()
         self.f.doCleanups()
+
+    def test_dirty_form_can_discard_without_mutating_saved_settings(self):
+        from PyQt6.QtWidgets import QMessageBox
+        f = self.f
+        f.store.save('douyin', 'same-official-id', settings(instructions='已保存'))
+        f.select(f.a)
+        f.ui.instructions_edit.setPlainText('新草稿')
+        self.assertFalse(f.ui.discard_button.isHidden())
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel) as confirm:
+            f.ui.discard_button.click()
+        self.assertIn(escape(f.ui.shop_combo.currentText()), confirm.call_args.args[2])
+        self.assertEqual(f.ui.instructions_edit.toPlainText(), '新草稿')
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            f.ui.discard_button.click()
+        self.assertEqual(f.ui.instructions_edit.toPlainText(), '已保存')
+        self.assertTrue(f.ui.discard_button.isHidden())
+        self.assertEqual(f.store.get('douyin', 'same-official-id')['instructions'], '已保存')
+        self.assertFalse(f.changed)
+
+    def test_default_reply_values_are_staged_without_overwriting_other_settings(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from core.reception_service_profile import DEFAULT_PROFILE
+        from core.reception_shop_settings import DEFAULT_SETTINGS
+        f = self.f
+        profile = {**DEFAULT_PROFILE, 'origins': ['深圳仓']}
+        f.store.save('douyin', 'same-official-id', settings(instructions='已保存的说明', service_profile=profile))
+        other = f.store.save('pinduoduo', 'same-official-id', settings(instructions='乙店原配置'))
+        f.select(f.a)
+        before = f.path.read_bytes()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            f.ui.restore_reply_defaults_button.click()
+        fields = f.ui._fields()
+        self.assertEqual({key: fields[key] for key in DEFAULT_SETTINGS}, DEFAULT_SETTINGS)
+        self.assertEqual(fields['service_profile'], profile)
+        self.assertEqual(f.path.read_bytes(), before)
+        self.assertFalse(f.ui.discard_button.isHidden())
+        self.assertFalse(f.changed)
+        self.assertTrue(f.ui.save_settings())
+        self.assertEqual(f.store.get('douyin', 'same-official-id'), {**DEFAULT_SETTINGS, 'service_profile': profile})
+        self.assertEqual(f.store.get('pinduoduo', 'same-official-id'), other)
+
+    def test_default_reply_confirmation_does_not_apply_after_switching_shop(self):
+        from PyQt6.QtWidgets import QMessageBox
+        f = self.f
+        f.select(f.b)
+        f.ui.instructions_edit.setPlainText('乙店草稿')
+        f.select(f.a)
+        f.ui.instructions_edit.setPlainText('甲店草稿')
+
+        def switch_shop(*args):
+            f.select(f.b)
+            return QMessageBox.StandardButton.Yes
+
+        with patch.object(QMessageBox, 'question', side_effect=switch_shop):
+            f.ui.restore_reply_defaults_button.click()
+        self.assertEqual(f.ui.instructions_edit.toPlainText(), '乙店草稿')
+        f.select(f.a)
+        self.assertEqual(f.ui.instructions_edit.toPlainText(), '甲店草稿')
+        self.assertFalse(f.path.exists())
+
+    def test_saved_form_hides_discard_action(self):
+        f = self.f
+        f.select(f.a)
+        f.ui.instructions_edit.setPlainText('修改并保存')
+        self.assertFalse(f.ui.discard_button.isHidden())
+        self.assertTrue(f.ui.save_settings())
+        self.assertTrue(f.ui.discard_button.isHidden())
+        self.assertEqual(f.store.get('douyin', 'same-official-id')['instructions'], '修改并保存')
+
+    def test_discard_confirmation_cannot_apply_to_a_newly_selected_shop(self):
+        from PyQt6.QtWidgets import QMessageBox
+        f = self.f
+        f.select(f.b)
+        f.ui.instructions_edit.setPlainText('乙店草稿')
+        f.select(f.a)
+        f.ui.instructions_edit.setPlainText('甲店草稿')
+
+        def switch_shop(*args):
+            f.select(f.b)
+            return QMessageBox.StandardButton.Yes
+
+        with patch.object(QMessageBox, 'question', side_effect=switch_shop):
+            f.ui.discard_button.click()
+        self.assertEqual(f.ui.instructions_edit.toPlainText(), '乙店草稿')
+        f.select(f.a)
+        self.assertEqual(f.ui.instructions_edit.toPlainText(), '甲店草稿')
+        self.assertFalse(f.path.exists())
+        self.assertFalse(f.changed)
 
     def test_old_draft_conflict_requires_explicit_discard(self):
         f = self.f
@@ -44,6 +133,61 @@ class ShopSettingsConflictTests(unittest.TestCase):
         self.assertEqual(f.ui.instructions_edit.toPlainText(), '本地草稿')
         self.assertEqual(f.store.get('douyin', 'same-official-id')['instructions'], '外部更新')
         self.assertFalse(f.changed)
+
+    def test_unverified_shop_during_save_preflight_keeps_both_platform_drafts(self):
+        f = self.f
+        f.store.save('douyin', 'same-official-id', settings(instructions='甲店原配置'))
+        f.store.save('pinduoduo', 'same-official-id', settings(instructions='乙店原配置'))
+        f.select(f.b)
+        f.ui.instructions_edit.setPlainText('乙店草稿')
+        f.select(f.a)
+        f.ui.instructions_edit.setPlainText('甲店草稿')
+        before = f.path.read_bytes()
+        original_get = f.store.get
+        sessions = f.registry.list_sessions()
+        original_read_completed = False
+
+        def mark_preflight_read(platform, shop):
+            nonlocal original_read_completed
+            saved = original_get(platform, shop)
+            original_read_completed = True
+            return saved
+
+        for registry_unreadable in (False, True):
+            with self.subTest(registry_unreadable=registry_unreadable):
+                original_read_completed = False
+                retry_failed = False
+
+                def current_sessions():
+                    nonlocal retry_failed
+                    if not original_read_completed:
+                        return sessions
+                    if registry_unreadable:
+                        if not retry_failed:
+                            retry_failed = True
+                            raise OSError('模拟已核验店铺列表读取失败')
+                        return sessions
+                    return [session for session in sessions if session['session_id'] != f.a['session_id']]
+
+                with patch.object(f.store, 'get', side_effect=mark_preflight_read), \
+                        patch.object(f.registry, 'list_sessions', side_effect=current_sessions), \
+                        patch.object(f.store, 'save', wraps=f.store.save) as write:
+                    f.ui.save_button.click()
+                    write.assert_not_called()
+                    self.assertFalse(f.ui.save_button.isEnabled())
+                    self.assertIn('身份待核验', f.ui.status_label.text())
+                    self.assertEqual(f.ui.refresh_button.text(), '刷新已核验店铺')
+                    self.assertIn('待刷新', f.ui.shop_combo.accessibleDescription())
+
+                self.assertEqual(f.path.read_bytes(), before)
+                self.assertEqual(f.ui.instructions_edit.toPlainText(), '甲店草稿')
+                self.assertEqual(f.changed, [])
+                f.ui.refresh_button.click()
+                self.assertTrue(f.ui.save_button.isEnabled())
+                self.assertIn('2 家', f.ui.refresh_button.text())
+                self.assertEqual(f.ui.instructions_edit.toPlainText(), '甲店草稿')
+        f.select(f.b)
+        self.assertEqual(f.ui.instructions_edit.toPlainText(), '乙店草稿')
 
     def test_discard_failed_read_keeps_draft_and_disables_save(self):
         f = self.f

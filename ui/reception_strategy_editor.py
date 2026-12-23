@@ -2,27 +2,38 @@
 import copy
 import json
 import os
-import re
+import shutil
+import tempfile
+import threading
 import uuid
+from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QEvent, QSize, QSignalBlocker, pyqtSignal
-from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import (QFrame, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
+from PyQt6.QtGui import QFont, QFontMetrics
+from PyQt6.QtWidgets import (QApplication, QFrame, QWidget, QBoxLayout, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QLabel,
     QLineEdit, QPlainTextEdit, QCheckBox, QComboBox, QSpinBox, QPushButton, QListWidget,
     QListWidgetItem, QSplitter, QScrollArea, QMessageBox, QFileDialog, QToolButton, QStackedWidget, QDialog, QSizePolicy)
 from qfluentwidgets import SubtitleLabel
 
-from core.reception_reply_strategies import (ReceptionReplyStrategyStore,
-    ReceptionReplyStrategyError, official_id_present, validate_rule,
-    EXCHANGE_FORMAT, write_template_xlsx)
+from core.reception_reply_strategies import (
+    EXCHANGE_FORMAT, ReceptionReplyStrategyError, ReceptionReplyStrategyStore,
+    _read_exchange, official_id_present, parse_tabular_rules, read_tabular_rows,
+    validate_rule, write_template_xlsx,
+)
+from ui.reception_strategy_excel_export import export_strategy_workbook
 from ui.reception_strategy_overview import ReceptionStrategyOverview
+from ui.strategy_keyword_editor import StrategyKeywordEditor, split_strategy_terms
 
 
 _PLATFORM_NAMES = {"all": "全部平台", "pinduoduo": "拼多多", "douyin": "抖音"}
 _MATCH_MODE_NAMES = {"contains": "包含", "whole": "整句", "regex": "正则"}
 _TURN_SCOPE_NAMES = {"any": "不限轮次", "first": "仅买家首问", "followup": "仅追问（需已看到前一条买家消息）"}
+_JSON_EXPORT_FILTER = "JSON 备份 (*.json)"
+_EXCEL_EXPORT_FILTER = "Excel 策略清单 (*.xlsx)"
+_EXPORT_UNVERIFIED = "导出结果未确认，目标文件可能已写入或替换；请先检查所选文件，避免直接重试。"
 
 
 class _StrategyToolsScroll(QScrollArea):
@@ -50,6 +61,8 @@ class _StrategyToolsScroll(QScrollArea):
 
 class ReceptionStrategyEditorUI(QFrame):
     rules_changed = pyqtSignal()
+    catalog_return_requested = pyqtSignal()
+    _excel_export_finished = pyqtSignal(object, object, str)
 
     def __init__(self, native_host, parent=None, store=None):
         super().__init__(parent)
@@ -59,11 +72,14 @@ class ReceptionStrategyEditorUI(QFrame):
         self._rules = []
         self._current_id = None
         self._drafts = {}
+        self._new_product_origin = None
         self._orphaned_drafts = set()
         self._base_forms = {}
         self._editor_loaded = False
         self._editor_epoch = 0
         self._mutation_in_flight = False
+        self._excel_export_active = False
+        self._excel_export_finished.connect(self._show_excel_export_result, Qt.ConnectionType.QueuedConnection)
         self._template_write_uncertain = False
         self._read_error = False
         self._verified_scopes = set()
@@ -99,10 +115,17 @@ class ReceptionStrategyEditorUI(QFrame):
         self.setStyleSheet(self.styleSheet() + '\nQFrame#接待回复规则 { background:#FFFFFF; }')
         root.setContentsMargins(20, 14, 20, 14)
         root.setSpacing(8)
+        heading = QHBoxLayout()
         self.page_title = SubtitleLabel("接待回复规则")
-        root.addWidget(self.page_title)
+        heading.addWidget(self.page_title)
+        heading.addStretch(1)
+        self.catalog_return_button = QPushButton("返回跨店总览")
+        self.catalog_return_button.clicked.connect(self.catalog_return_requested)
+        self.catalog_return_button.hide()
+        heading.addWidget(self.catalog_return_button)
+        root.addLayout(heading)
         summary_row = QHBoxLayout()
-        self.summary = QLabel("新规则默认关闭；修改暂停接待，退出前请保存草稿。")
+        self.summary = QLabel("新规则默认停用。保存策略变更后，请核对受影响店铺的接待状态。")
         self.summary.setWordWrap(True)
         summary_row.addWidget(self.summary, 1)
         self.details_button = QToolButton()
@@ -113,7 +136,12 @@ class ReceptionStrategyEditorUI(QFrame):
         self.details_button.setArrowType(Qt.ArrowType.RightArrow)
         summary_row.addWidget(self.details_button)
         root.addLayout(summary_row)
-        self.details = QLabel("按客户本次消息匹配规则。新规则默认关闭；参考回复由 DeepSeek 生成，JVE 提供建议，不作为发送评分门禁；直接回复仍需通过其他发送条件。更新规则会暂停接待自动回复，请核对后重新启用。未保存草稿按规则保留，退出软件前请保存。\n\n导出全部已保存规则（含平台、官方店铺与商品范围，不含启用状态）。仅支持本页 v1 UTF-8 JSON，最多64MB；导入整批校验并追加为停用规则，UUID重复整批拒绝，不覆盖。规则正文也会导出，请勿填写凭据；未保存草稿不会导出。")
+        self.details = QLabel(
+            "按客户本次消息匹配规则。新规则默认关闭；参考回复由 DeepSeek 生成，JVE 提供建议，不作为发送评分门禁；"
+            "直接回复仍需通过其他发送条件。保存规则变更可能暂停受影响店铺的自动接待。"
+            "未保存草稿按规则保留，退出软件前请保存。\n\n"
+            "导出包含全部已保存策略。Excel 清单可核对启用状态、关键词和商品范围。"
+            "JSON 备份不含启用状态，最多 64 MB，可重新导入为停用规则。规则正文也会导出，请勿填写凭据。")
         self.details.setWordWrap(True)
         self.details_scroll = QScrollArea()
         self.details_scroll.setObjectName('strategy-instructions-scroll')
@@ -152,33 +180,34 @@ class ReceptionStrategyEditorUI(QFrame):
         self.toolbar_layout.addWidget(search_group, 1)
         tools_widget = QWidget()
         tools_widget.setObjectName("strategy-tools-content")
-        tools = QHBoxLayout(tools_widget)
+        tools = self._tools_layout = QGridLayout(tools_widget)
         tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(8)
         self.new_button = QPushButton("新增策略")  # OneDesk 1:1（AddStrategyCommand）
         self.new_button.setObjectName("new-reception-rule")
         self.import_button = QPushButton("导入")
-        self.import_button.setToolTip("导入 JSON 规则或商家表格模板（.csv/.xlsx）；表格导入按模板校验，整批生效。")
+        self.import_button.setToolTip("导入 JSON 规则或商家表格模板（.csv/.xlsx）。提交前可核对启用数量和作用范围。")
+        self.import_button.setAccessibleDescription(self.import_button.toolTip())
         self.export_button = QPushButton("导出")
-        self.export_button.setToolTip("把全部已保存规则及范围导出为 JSON 文件，不含启用状态。")
-        self.template_button = QPushButton("模板")
+        self.export_button.setToolTip("导出全部已保存策略。JSON 用于备份及导入，Excel 用于查看启用状态、规则与范围。")
+        self.export_button.setAccessibleDescription(self.export_button.toolTip())
+        self.template_button = QPushButton("JSON 模板")
+        self.template_button.setAccessibleName("下载 JSON 示例模板")
         self.template_button.setToolTip("新建本软件的 JSON 示例模板，不覆盖已有文件；导入后规则默认停用，重复导入请使用新的规则 ID。")
-        self.excel_template_button = QPushButton("下载模板")
+        self.template_button.setAccessibleDescription(self.template_button.toolTip())
+        self.excel_template_button = QPushButton("Excel 模板")
         self.excel_template_button.setAccessibleName("下载 Excel 导入模板")
         self.excel_template_button.setToolTip("下载商家批量导入用的 Excel 模板（含填写说明页），不覆盖已有文件。")
+        self.excel_template_button.setAccessibleDescription(self.excel_template_button.toolTip())
         self.refresh_button = QPushButton("刷新")
         self.orphan_drafts_button = QPushButton("查看已移除规则草稿")
         self.orphan_drafts_button.setToolTip("仅查看和复制本页面内存中的草稿，不会写入规则库。")
         self.orphan_drafts_button.clicked.connect(self._show_orphaned_drafts)
         self.orphan_drafts_button.hide()
-        tools.addWidget(self.new_button)
-        tools.addWidget(self.excel_template_button)
-        tools.addWidget(self.import_button)
-        tools.addWidget(self.export_button)
-        tools.addWidget(self.template_button)
-        tools.addWidget(self.refresh_button)
-        tools.addWidget(self.orphan_drafts_button)
-        tools.addStretch(1)
+        self._tool_buttons = (self.new_button, self.excel_template_button, self.import_button,
+                              self.export_button, self.template_button, self.refresh_button)
+        self._tools_columns = None
+        self._arrange_tools(6)
         self.tools_scroll = _StrategyToolsScroll()
         self.tools_scroll.setObjectName('strategy-tools-scroll')
         self.tools_scroll.viewport().setObjectName('strategy-tools-viewport')
@@ -206,7 +235,9 @@ class ReceptionStrategyEditorUI(QFrame):
         self.template_warning.setStyleSheet("color:#B87916;")
         self.template_warning.hide()
         root.addWidget(self.template_warning)
-        context = QHBoxLayout()
+        self.rule_filter_bar = QWidget()
+        context = QHBoxLayout(self.rule_filter_bar)
+        context.setContentsMargins(0, 0, 0, 0)
         self.shop_filter_note = QLabel("规则列表：全部店铺")
         self.shop_filter_note.setWordWrap(True)
         context.addWidget(self.shop_filter_note, 1)
@@ -224,7 +255,7 @@ class ReceptionStrategyEditorUI(QFrame):
         self.clear_shop_filter_button.clicked.connect(self.clear_shop_filter)
         self.clear_shop_filter_button.hide()
         context.addWidget(self.clear_shop_filter_button)
-        root.addLayout(context)
+        root.addWidget(self.rule_filter_bar)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.rule_splitter = splitter
         self.rule_list = QListWidget()
@@ -239,6 +270,7 @@ class ReceptionStrategyEditorUI(QFrame):
         form_root.setContentsMargins(20, 4, 4, 4)
         form = QFormLayout()
         form.setVerticalSpacing(12)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.name_edit = QLineEdit()
         self.name_edit.setMaxLength(80)
@@ -258,6 +290,8 @@ class ReceptionStrategyEditorUI(QFrame):
         self.enabled_check = QCheckBox("启用此规则（仅保存后生效）")
         form.addRow("启用状态", self.enabled_check)
         self.scope_combo = QComboBox()
+        self.scope_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.scope_combo.setMinimumContentsLength(12)
         form.addRow("当前已选店铺", self.scope_combo)
         self.platform_combo = QComboBox()
         for key, name in _PLATFORM_NAMES.items():
@@ -278,10 +312,11 @@ class ReceptionStrategyEditorUI(QFrame):
         for key, name in _TURN_SCOPE_NAMES.items():
             self.turn_combo.addItem(name, key)
         form.addRow("生效轮次", self.turn_combo)
-        self.keywords_edit = QPlainTextEdit()
-        self.keywords_edit.setPlaceholderText("至少一个；每行一个关键词，按上方匹配方式判定")
-        self.keywords_edit.setMaximumHeight(84)
-        form.addRow("匹配关键词", self.keywords_edit)  # OneDesk 1:1（匹配关键词字段）
+        self.keyword_input = StrategyKeywordEditor()
+        self.keywords_edit = self.keyword_input.text_edit
+        self.match_combo.currentIndexChanged.connect(
+            lambda _: self.keyword_input.set_match_mode(self.match_combo.currentData()))
+        form.addRow("匹配关键词", self.keyword_input)
         self.excluded_edit = QPlainTextEdit()
         self.excluded_edit.setPlaceholderText("每行一个；任一出现即排除")
         self.excluded_edit.setMaximumHeight(72)
@@ -319,7 +354,6 @@ class ReceptionStrategyEditorUI(QFrame):
         self.save_button.setObjectName("save-reception-rule")
         self.toggle_button = QPushButton("启用已存规则")
         self.delete_button = QPushButton("删除规则")
-        actions.addWidget(self.save_button)
         actions.addWidget(self.toggle_button)
         actions.addStretch()
         actions.addWidget(self.delete_button)
@@ -344,9 +378,14 @@ class ReceptionStrategyEditorUI(QFrame):
         editor_layout.setContentsMargins(0, 0, 0, 0)
         self.back_to_overview = QPushButton('返回策略列表')
         self.back_to_overview.clicked.connect(self._show_overview)
-        editor_layout.addWidget(self.back_to_overview, 0, Qt.AlignmentFlag.AlignLeft)
+        editor_toolbar = QHBoxLayout()
+        editor_toolbar.addWidget(self.back_to_overview)
+        editor_toolbar.addStretch()
+        editor_toolbar.addWidget(self.save_button)
+        editor_layout.addLayout(editor_toolbar)
         editor_layout.addWidget(splitter, 1)
         self.content_stack.addWidget(editor_page)
+        self.content_stack.currentChanged.connect(self._update_editor_layout)
         root.addWidget(self.content_stack, 1)
         self.status = QLabel("")
         self.status.setObjectName("rule-status")
@@ -398,16 +437,36 @@ class ReceptionStrategyEditorUI(QFrame):
         if self._select_overview_rule(rule_id):
             self.delete_rule()
 
+    def set_product_return(self, label=""):
+        if label:
+            self.catalog_return_button.setText(label)
+        self.catalog_return_button.setVisible(bool(label))
+        self._update_editor_layout()
+
+    def _update_editor_layout(self):
+        narrow = self.width() < 700
+        short_editor = self.height() < 500 or (narrow and self.height() < 560)
+        compact_product_editor = (narrow and self.height() < 660
+                                  and self.content_stack.currentWidget() is not self.overview
+                                  and not self.catalog_return_button.isHidden())
+        if compact_product_editor:
+            focus = QApplication.focusWidget()
+            panels = (self.toolbar, self.rule_filter_bar, self.rule_list)
+            if focus is not None and any(panel is focus or panel.isAncestorOf(focus) for panel in panels):
+                target = self.save_button if self.save_button.isEnabled() else self.back_to_overview
+                target.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.toolbar.setVisible(not compact_product_editor)
+        self.rule_filter_bar.setVisible(not compact_product_editor)
+        self.rule_list.setVisible(not (short_editor or compact_product_editor))
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'page_title') and hasattr(self, 'summary'):
             compact_height = self.height() < 500
             self.page_title.setVisible(not compact_height)
             self.summary.setVisible(not compact_height)
-            # The overview remains the entry for selecting a different rule.
-            # Avoid a second rule list squeezing the editor in a short window.
-            if hasattr(self, 'rule_list'):
-                self.rule_list.setVisible(not compact_height)
+        if hasattr(self, 'content_stack'):
+            self._update_editor_layout()
         if hasattr(self, 'details_scroll'):
             details_height = 48 if self.height() < 500 else 72
             if self.details_scroll.height() != details_height:
@@ -424,6 +483,15 @@ class ReceptionStrategyEditorUI(QFrame):
                 # 才不可违反），把 tools_scroll 压到 21px 裁掉按钮。
                 self.toolbar.updateGeometry()
             if hasattr(self, 'tools_scroll'):
+                margins = self.layout().contentsMargins()
+                toolbar_margins = self.toolbar_layout.contentsMargins()
+                width = self.width() - margins.left() - margins.right() - toolbar_margins.left() - toolbar_margins.right()
+                buttons = (*self._tool_buttons, self.orphan_drafts_button)
+                visible_buttons = [button for button in buttons if not button.isHidden()]
+                required = sum(button.sizeHint().width() for button in visible_buttons)
+                required += self._tools_layout.horizontalSpacing() * (len(visible_buttons) - 1)
+                can_wrap = self.width() < 700 and self.height() >= 500
+                self._arrange_tools(3 if can_wrap and width < required else 6)
                 # 字体变化（FontChange 只发给显式 setFont 的链路，content
                 # 的字体变化不会重置 scroll 的 QWidgetItem hint 缓存）——
                 # 大字体下布局仍按旧高度给滚动区，按钮文字被裁。resize 时
@@ -442,6 +510,22 @@ class ReceptionStrategyEditorUI(QFrame):
                 self.rule_splitter.setSizes([100, 300])
             else:
                 self.rule_splitter.setSizes([220, 660])
+
+    def _arrange_tools(self, columns):
+        if self._tools_columns == columns:
+            return
+        self._tools_columns = columns
+        layout = self._tools_layout
+        for button in (*self._tool_buttons, self.orphan_drafts_button):
+            layout.removeWidget(button)
+        for index, button in enumerate(self._tool_buttons):
+            layout.addWidget(button, index // columns, index % columns, alignment=Qt.AlignmentFlag.AlignLeft)
+        if columns == 3:
+            layout.addWidget(self.orphan_drafts_button, 2, 0, 1, 3, Qt.AlignmentFlag.AlignLeft)
+        else:
+            layout.addWidget(self.orphan_drafts_button, 0, 6)
+        layout.setColumnStretch(3, int(columns == 3))
+        layout.setColumnStretch(7, int(columns == 6))
 
     def eventFilter(self, watched, event):
         if (event.type() == QEvent.Type.FocusIn and hasattr(self, 'tools_scroll')
@@ -546,24 +630,24 @@ class ReceptionStrategyEditorUI(QFrame):
         self.new_button.setEnabled(True)
         self.save_button.setEnabled(True)
         self.import_button.setEnabled(True)
-        self.export_button.setEnabled(True)
+        self.export_button.setEnabled(not self._excel_export_active)
         self.template_button.setEnabled(not self._template_write_uncertain)
         self.excel_template_button.setEnabled(not self._read_error and not self._template_write_uncertain)
         self.locate_shop_button.setEnabled(True)
         self.local_shop_id_edit.setEnabled(True)
+        target_id = select_id or self._current_id
         self._filter_rules()
-        selected_visible = False
         if select_id:
             for index in range(self.rule_list.count()):
                 if self.rule_list.item(index).data(Qt.ItemDataRole.UserRole) == select_id:
                     self.rule_list.setCurrentRow(index)
-                    selected_visible = True
                     break
-        hidden_target = (select_id and not selected_visible
-                         and sum(rule["id"] == select_id for rule in self._rules) == 1)
+        current_item = self.rule_list.currentItem()
+        hidden_target = (target_id
+                         and (current_item is None or current_item.data(Qt.ItemDataRole.UserRole) != target_id)
+                         and sum(rule["id"] == target_id for rule in self._rules) == 1)
         if hidden_target:
-            # A saved/imported rule can leave the current filter. Keep its
-            # editor bound to the same UUID instead of opening another draft.
+            # Refresh the bound editor even when its rule is outside the filter.
             blocked = self.rule_list.blockSignals(True)
             try:
                 self.rule_list.setCurrentRow(-1)
@@ -571,15 +655,15 @@ class ReceptionStrategyEditorUI(QFrame):
             finally:
                 self.rule_list.blockSignals(blocked)
             item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, select_id)
+            item.setData(Qt.ItemDataRole.UserRole, target_id)
             self._load_selected(item)
-        elif self.rule_list.currentItem() is None:
+        elif current_item is None:
             self.new_rule()
         else:
-            self._load_selected(self.rule_list.currentItem())
+            self._load_selected(current_item)
         self.status.setText((f"已读取 {len(self._rules)} 条本地策略。" if self._rules else "尚无策略。点击新增策略，填写后保存；新策略默认关闭。")
                             + ("当前未保存草稿仍保留，尚未生效。" if self._current_id in self._drafts else "")
-                            + self._hidden_selected_rule_notice(select_id))
+                            + self._hidden_selected_rule_notice(target_id))
         return True
 
     def _hidden_selected_rule_notice(self, rule_id):
@@ -589,7 +673,8 @@ class ReceptionStrategyEditorUI(QFrame):
         return "该规则被当前筛选隐藏，编辑区仍为该规则；调整筛选后可在列表查看。"
 
     def import_rules(self, checked=False, *, path=None):
-        if self._read_error or self._mutation_in_flight:
+        """Confirm a file selected in the UI or import an explicit path directly."""
+        if sip.isdeleted(self) or self._read_error or self._mutation_in_flight:
             return False
         self._mutation_in_flight = True
         try:
@@ -600,11 +685,17 @@ class ReceptionStrategyEditorUI(QFrame):
     def _import_rules(self, *, path=None):
         self._stash_draft()
         submitted = self._editor_scope()
-        if path is None:
-            path, _ = QFileDialog.getOpenFileName(
-                self, "导入接待回复规则", "",
-                "回复规则或表格模板 (*.json *.csv *.xlsx);;JSON 规则 (*.json);;表格模板 (*.csv *.xlsx)")
-        if not path:
+        selected_in_dialog = path is None
+        if selected_in_dialog:
+            try:
+                path, _ = QFileDialog.getOpenFileName(
+                    self, "导入接待回复规则", "",
+                    "回复规则或表格模板 (*.json *.csv *.xlsx);;JSON 规则 (*.json);;表格模板 (*.csv *.xlsx)")
+            except RuntimeError:
+                if not sip.isdeleted(self):
+                    self.status.setText("无法打开导入文件选择，请重试。")
+                return False
+        if sip.isdeleted(self) or not path:
             return False
         suffix = Path(path).suffix.casefold()
         if suffix not in (".json", ".csv", ".xlsx", ".xlsm"):
@@ -615,6 +706,78 @@ class ReceptionStrategyEditorUI(QFrame):
             self._stash_draft()
             self.status.setText("选择导入文件期间编辑内容或选择已变化，未导入；草稿仍保留。")
             return False
+        if selected_in_dialog:
+            return self._review_selected_import(Path(path), tabular, submitted)
+        return self._commit_import(path, tabular, submitted)
+
+    def _review_selected_import(self, source, tabular, submitted):
+        with ExitStack() as resources:
+            try:
+                folder = resources.enter_context(tempfile.TemporaryDirectory(
+                    prefix="vutide-strategy-import-", ignore_cleanup_errors=True))
+                snapshot = Path(folder) / ("rules" + source.suffix.casefold())
+                # The confirmed import uses the same bytes that the preview validated.
+                shutil.copyfile(source, snapshot)
+                rules = (parse_tabular_rules(read_tabular_rows(snapshot)) if tabular
+                         else _read_exchange(snapshot))
+            except ReceptionReplyStrategyError as exc:
+                self.status.setText(str(exc))
+                return False
+            except Exception:
+                self.status.setText("无法读取导入文件，请核对内容和文件权限。")
+                return False
+            if sip.isdeleted(self):
+                return False
+            if not self._editor_scope_is_current(submitted):
+                self._stash_draft()
+                self.status.setText("读取文件期间编辑内容或选择已变化，请重新选择导入文件。")
+                return False
+            enabled = sum(rule["enabled"] for rule in rules)
+            enabled_note = (f"按表格启用 {enabled} 条，停用 {len(rules) - enabled} 条。"
+                            if tabular else f"JSON 备份中的 {len(rules)} 条策略将全部停用。")
+            by_platform = Counter(rule["platform"] for rule in rules)
+            labels = {"all": "跨平台", "douyin": "抖音", "pinduoduo": "拼多多"}
+            scope = " · ".join(f"{label} {by_platform[platform]} 条"
+                               for platform, label in labels.items() if by_platform[platform])
+            bound = sum(bool(rule["shop_id"]) for rule in rules)
+            dialog = QMessageBox(self)
+            dialog.setIcon(QMessageBox.Icon.Question)
+            dialog.setWindowTitle("确认导入回复策略")
+            dialog.setTextFormat(Qt.TextFormat.PlainText)
+            filename = QFontMetrics(dialog.font()).elidedText(source.name, Qt.TextElideMode.ElideMiddle, 240)
+            dialog.setText(f"{filename}\n追加 {len(rules)} 条回复策略")
+            dialog.setToolTip(source.name)
+            dialog.setAccessibleDescription(f"所选文件 {source.name}")
+            dialog.setInformativeText(
+                f"{enabled_note}\n{scope}\n其中 {bound} 条指定店铺。\n"
+                "导入后接待可能暂停，请核对店铺状态。")
+            confirm, cancel = QMessageBox.StandardButton.Ok, QMessageBox.StandardButton.Cancel
+            dialog.setStandardButtons(confirm | cancel)
+            dialog.button(confirm).setText("确认导入")
+            dialog.button(cancel).setText("取消")
+            dialog.setDefaultButton(cancel)
+            dialog.setEscapeButton(cancel)
+            try:
+                result = dialog.exec()
+            except RuntimeError:
+                if not sip.isdeleted(self):
+                    self.status.setText("无法完成导入确认，请重新发起导入。")
+                return False
+            finally:
+                if not sip.isdeleted(dialog):
+                    dialog.deleteLater()
+            if sip.isdeleted(self):
+                return False
+            if result != confirm:
+                self.status.setText("已取消导入。")
+                return False
+            if not self._editor_scope_is_current(submitted):
+                self._stash_draft()
+                self.status.setText("确认期间编辑内容或选择已变化，请重新发起导入。")
+                return False
+            return self._commit_import(snapshot, tabular, submitted)
+
+    def _commit_import(self, path, tabular, submitted):
         try:
             imported = (self.store.import_tabular(path) if tabular
                         else self.store.import_rules(path))
@@ -667,9 +830,12 @@ class ReceptionStrategyEditorUI(QFrame):
         self._mutation_in_flight = True
         try:
             submitted = self._editor_scope()
+            chosen_format = ""
             if path is None:
                 try:
-                    path, _ = QFileDialog.getSaveFileName(self, "导出全部已保存接待规则", "接待回复规则.json", "回复规则 JSON (*.json)")
+                    path, chosen_format = QFileDialog.getSaveFileName(
+                        self, "导出全部已保存策略", "接待回复规则",
+                        f"{_JSON_EXPORT_FILTER};;{_EXCEL_EXPORT_FILTER}")
                 except Exception:
                     if not sip.isdeleted(self):
                         self.status.setText("无法打开导出文件选择，请重试。")
@@ -681,17 +847,36 @@ class ReceptionStrategyEditorUI(QFrame):
                 self.status.setText("选择文件期间规则列表或编辑内容已变化，未导出；草稿仍保留。")
                 return False
             try:
-                count = self.store.export_rules(path)
+                target = Path(path)
+                suffix = target.suffix.lower()
+                if chosen_format:
+                    expected_suffix = ".xlsx" if chosen_format == _EXCEL_EXPORT_FILTER else ".json"
+                    if not suffix:
+                        target = target.with_suffix(expected_suffix)
+                        suffix = expected_suffix
+                        if target.is_file():
+                            answer = QMessageBox.question(
+                                self, "替换导出文件", f"“{target.name}”已存在。是否替换？",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No)
+                            if sip.isdeleted(self) or answer != QMessageBox.StandardButton.Yes:
+                                return False
+                            if not self._editor_scope_is_current(submitted):
+                                self._stash_draft()
+                                self.status.setText("确认替换期间规则列表或编辑内容已变化，未导出。")
+                                return False
+                    elif suffix != expected_suffix:
+                        raise ReceptionReplyStrategyError(f"请选择与所选格式一致的 {expected_suffix} 文件名。")
+                if suffix == ".xlsx":
+                    return self._start_excel_export(target, submitted)
+                count = self.store.export_rules(target)
             except ReceptionReplyStrategyError as exc:
                 if not sip.isdeleted(self):
-                    if "未确认" in str(exc):
-                        self.status.setText("导出结果未确认，目标文件可能已写入或替换；请先检查所选文件，避免直接重试。")
-                    else:
-                        self.status.setText("导出失败：" + str(exc))
+                    self.status.setText(_EXPORT_UNVERIFIED if "未确认" in str(exc) else "导出失败：" + str(exc))
                 return False
             except Exception:
                 if not sip.isdeleted(self):
-                    self.status.setText("导出结果未确认，目标文件可能已写入或替换；请先检查所选文件，避免直接重试。")
+                    self.status.setText(_EXPORT_UNVERIFIED)
                 return False
             if sip.isdeleted(self):
                 return True
@@ -699,10 +884,48 @@ class ReceptionStrategyEditorUI(QFrame):
                 self._stash_draft()
                 self.status.setText(f"已导出 {count} 条已保存规则；导出期间列表或编辑内容已变化，请核对所选文件，当前草稿仍保留。")
                 return True
-            self.status.setText(f"已导出 {count} 条已保存规则及范围；不含启用状态，未改变规则或自动回复开关。")
+            self.status.setText(f"已导出 {count} 条已保存规则及范围。重新导入时规则默认停用。")
             return True
         finally:
-            self._mutation_in_flight = False
+            if not self._excel_export_active:
+                self._mutation_in_flight = False
+
+    def _start_excel_export(self, target, submitted):
+        self._excel_export_active = True
+        self.export_button.setEnabled(False)
+        self.status.setText("正在生成 Excel 策略清单…")
+        try:
+            threading.Thread(target=self._export_excel_in_background, args=(self.store, target, submitted),
+                             name="reply-strategy-excel-export", daemon=True).start()
+        except RuntimeError:
+            self._show_excel_export_result(submitted, None, "无法启动 Excel 导出，请重试。")
+            return False
+        return True
+
+    def _export_excel_in_background(self, store, target, submitted):
+        count, error = None, ""
+        try:
+            count = export_strategy_workbook(store, target)
+        except ReceptionReplyStrategyError as exc:
+            error = _EXPORT_UNVERIFIED if "未确认" in str(exc) else "导出失败：" + str(exc)
+        except Exception:
+            error = _EXPORT_UNVERIFIED
+        try:
+            self._excel_export_finished.emit(submitted, count, error)
+        except RuntimeError:
+            # The operator can close the page while the file is being written.
+            pass
+
+    def _show_excel_export_result(self, submitted, count, error):
+        self._excel_export_active = False
+        self._mutation_in_flight = False
+        self.export_button.setEnabled(not self._read_error)
+        if error:
+            self.status.setText(error)
+            return
+        if not self._editor_scope_is_current(submitted):
+            self._stash_draft()
+        self.status.setText(f"Excel 清单已导出 {count} 条已保存策略。重新导入请使用 JSON 备份。")
 
     def download_template(self, checked=False, *, path=None):
         """Write a valid local exchange example without modifying any rule."""
@@ -865,9 +1088,12 @@ class ReceptionStrategyEditorUI(QFrame):
             self._mutation_in_flight = False
 
     def open_shop_binding_dialog(self, sid):
-        """OneDesk 1:1（ShopReplyStrategyDialogWindow）：店铺卡「策略」入口
-        先弹绑定对话框（勾选普通策略绑定本店），再展示规则列表。"""
+        """Show shop bindings before returning to the shop's rule list."""
         created = 0
+        notice = ""
+        editor_scope = self._editor_scope()
+        scope_is_current = None
+        store = self.store
         session = self._resolve_strategy_session(sid)
         if (session is not None and session.get("identity_verified") is True
                 and session.get("platform") in {"douyin", "pinduoduo"}
@@ -875,25 +1101,40 @@ class ReceptionStrategyEditorUI(QFrame):
             identity_fields = ("session_id", "platform", "shop_id", "user_id", "identity_verified",
                                "created_at", "verified_at", "browser_engine", "profile_dir", "cache_dir",
                                "legacy_account")
-            identity = tuple(session.get(field) for field in identity_fields)
+            identity = copy.deepcopy(tuple(session.get(field) for field in identity_fields))
 
             def scope_is_current():
                 current = self._resolve_strategy_session(sid)
-                return current is not None and tuple(current.get(field) for field in identity_fields) == identity
+                return (self.store is store and current is not None
+                        and tuple(current.get(field) for field in identity_fields) == identity)
             try:
                 from ui.shop_strategy_binding import (BIND_SAVED_NOTE,
                                                       ShopReplyStrategyDialog)
-                dialog = ShopReplyStrategyDialog(self.store, session, self, scope_is_current=scope_is_current)
+                dialog = ShopReplyStrategyDialog(store, session, self, scope_is_current=scope_is_current)
                 dialog.exec()
                 created = dialog.created
+                notice = dialog.binding_notice
             except Exception:
-                pass  # 对话框失败不阻断既有只读列表流程
+                notice = "绑定窗口未完成，请刷新列表核对本店策略。"
+        if sip.isdeleted(self) or self._editor_scope() != editor_scope:
+            return
+        if scope_is_current is not None and not scope_is_current():
+            self.show_shop_rules("")
+            saved_note = f"已为原店铺核验 {created} 条绑定。" if created else ""
+            self.status.setText(saved_note + "店铺身份已变化，请重新选择后查看绑定。")
+            return
         self.show_shop_rules(sid)
-        if created:
-            if self.refresh_rules():
-                self.status.setText(BIND_SAVED_NOTE % created)
-            else:
-                self.status.setText(f"已保存 {created} 条绑定，但列表读取失败，请刷新核对。")
+        if created or notice:
+            saved_note = BIND_SAVED_NOTE % created if created else ""
+            try:
+                refreshed = self.refresh_rules()
+            except Exception:
+                self._require_refresh_after_write("绑定结果的列表读取失败。")
+                refreshed = False
+            if refreshed:
+                self.status.setText(notice or saved_note)
+            elif saved_note:
+                self.status.setText(saved_note + self.status.text())
 
     def _resolve_strategy_session(self, sid):
         if not sid:
@@ -905,9 +1146,14 @@ class ReceptionStrategyEditorUI(QFrame):
             return None
         return matches[0] if len(matches) == 1 else None
 
-    def show_shop_rules(self, sid, *, expected_session=None, expected_scope=None, expected_local_id=None):
+    def show_shop_rules(self, sid, *, expected_session=None, expected_scope=None, expected_local_id=None,
+                        request_current=None):
         """Read-only list context. Never rewrite the scope of an open draft."""
+        if request_current is not None and not request_current():
+            return False
         session = self._resolve_strategy_session(sid)
+        if sip.isdeleted(self) or (request_current is not None and not request_current()):
+            return False
         valid = (session is not None and session.get("identity_verified") is True
                  and session.get("platform") in {"douyin", "pinduoduo"}
                  and official_id_present(session.get("shop_id")))
@@ -923,6 +1169,8 @@ class ReceptionStrategyEditorUI(QFrame):
             if valid else "所选店铺尚未核验或已移除，暂不能确定适用规则。编辑区原草稿保留。")
         self.clear_shop_filter_button.show()
         self.search.clear()
+        if sip.isdeleted(self) or (request_current is not None and not request_current()):
+            return False
         if expected_session is not None:
             after_clear = (expected_scope[0] + int(bool(expected_scope[4])), expected_scope[1],
                            expected_scope[2], (session["platform"], session["shop_id"]), "", expected_scope[5])
@@ -1012,7 +1260,7 @@ class ReceptionStrategyEditorUI(QFrame):
     def _form(self):
         return {"name": self.name_edit.text(), "enabled": self.enabled_check.isChecked(),
                 "scope": self.scope_combo.currentData(), "platform": self.platform_combo.currentData(),
-                "keywords": self.keywords_edit.toPlainText(), "excluded_keywords": self.excluded_edit.toPlainText(),
+                "keywords": self.keyword_input.toPlainText(), "excluded_keywords": self.excluded_edit.toPlainText(),
                 "goods_ids": self.goods_edit.toPlainText(), "priority": self.priority_spin.value(),
                 "direct_reply": self.direct_check.isChecked(), "reply": self.reply_edit.toPlainText(),
                 "match_mode": self.match_combo.currentData(), "turn_scope": self.turn_combo.currentData(),
@@ -1038,6 +1286,8 @@ class ReceptionStrategyEditorUI(QFrame):
         form = self._form()
         if form == self._base_forms.get(self._current_id):
             self._drafts.pop(self._current_id, None)
+            if self._current_id is None:
+                self._new_product_origin = None
         else:
             self._drafts[self._current_id] = form
 
@@ -1056,7 +1306,7 @@ class ReceptionStrategyEditorUI(QFrame):
             index = self.scope_combo.count() - 1
         self.scope_combo.setCurrentIndex(index)
         self.platform_combo.setCurrentIndex(self.platform_combo.findData(form["platform"]))
-        for field, key in ((self.keywords_edit, "keywords"), (self.excluded_edit, "excluded_keywords"), (self.goods_edit, "goods_ids")):
+        for field, key in ((self.keyword_input, "keywords"), (self.excluded_edit, "excluded_keywords"), (self.goods_edit, "goods_ids")):
             field.setPlainText(form[key])
         self.reply_edit.setPlainText(form["reply"])
         self.priority_spin.setValue(form["priority"])
@@ -1105,6 +1355,9 @@ class ReceptionStrategyEditorUI(QFrame):
         # not apply a stale selection after the operator switches away and back.
         self._editor_epoch += 1
         scope = self.scope_combo.currentData()
+        shop_label = self.scope_combo.currentText()
+        self.scope_combo.setToolTip(shop_label)
+        self.scope_combo.setAccessibleDescription(shop_label)
         self.platform_combo.setEnabled(scope is None)
         self.goods_picker_button.setEnabled(not self._read_error and scope in self._verified_scopes)
         self.goods_picker_button.setToolTip(
@@ -1118,7 +1371,7 @@ class ReceptionStrategyEditorUI(QFrame):
 
     @staticmethod
     def _split_terms(field):
-        return [word.strip() for word in re.split(r"[\r\n,，]+", field.toPlainText()) if word.strip()]
+        return split_strategy_terms(field.toPlainText())
 
     def _product_picker_source(self, scope):
         """Resolve an exact verified platform/shop to one knowledge-store ID."""
@@ -1148,11 +1401,11 @@ class ReceptionStrategyEditorUI(QFrame):
             rows.append((identifier, str(getattr(product, 'goods_name', '') or '未命名商品')))
         return internal_id, rows
 
-    def prepare_product_rule(self, scope, internal_id, goods_id, *, request_current=None):
+    def prepare_product_rule(self, scope, internal_id, goods_id, *, request_current=None, verify_product=None):
         """Prepare an unsaved single-product rule after verifying its owner.
 
-        This does not save or enable a rule. An existing new-rule draft takes
-        precedence over navigation from a product page.
+        A verified request for the same product can reopen its existing
+        draft. Other requests leave the draft in place.
         """
         def request_is_current():
             return request_current is None or request_current() is True
@@ -1160,11 +1413,17 @@ class ReceptionStrategyEditorUI(QFrame):
         if self._read_error or self._mutation_in_flight or not self._editor_loaded or not request_is_current():
             return False
         self._stash_draft()
-        if None in self._drafts:
-            self.status.setText('已有未保存的新策略草稿，请先处理；原草稿未改动。')
-            return False
         original = self._editor_scope()
         identifier = str(goods_id).strip() if goods_id is not None else ''
+        draft = self._drafts.get(None)
+        origin = self._new_product_origin
+        resume = bool(draft and origin and origin[:2] == (scope, identifier)
+                      and draft['scope'] == scope
+                      and identifier in split_strategy_terms(draft['goods_ids'])
+                      and verify_product is not None)
+        if draft and not resume:
+            self.status.setText('已有未保存的新策略草稿，请先处理；原草稿未改动。')
+            return False
         if (scope not in self._verified_scopes or type(internal_id) is not int
                 or internal_id <= 0 or not official_id_present(identifier)):
             self.status.setText('店铺或商品身份无法确认，请刷新后重试。')
@@ -1182,6 +1441,21 @@ class ReceptionStrategyEditorUI(QFrame):
                 != [(pid, name) for pid, name in verified_products if pid == identifier]):
             self.status.setText('店铺、商品或编辑内容已变化，原草稿未改动。')
             return False
+        if resume:
+            try:
+                verified = verify_product() is True
+            except Exception:
+                verified = False
+            if (not verified or not self._editor_scope_is_current(original) or not request_is_current()):
+                self.status.setText('当前商品无法核验，原策略草稿已保留。')
+                return False
+            self.new_rule()
+            if (not request_is_current() or self._current_id is not None or self._form() != draft):
+                return False
+            self._new_product_origin = (scope, identifier, verify_product)
+            self.content_stack.setCurrentIndex(1)
+            self.status.setText('已核验商品并恢复策略草稿，保存后生效。')
+            return True
         self.new_rule()
         if (self._read_error or not request_is_current() or self._current_id is not None
                 or self._form() != self._base_forms.get(None)):
@@ -1210,6 +1484,7 @@ class ReceptionStrategyEditorUI(QFrame):
             self._stash_draft()
             self.status.setText('编辑内容已变化，草稿已保留，请重新核对。')
             return False
+        self._new_product_origin = (scope, identifier, verify_product) if verify_product else None
         self.content_stack.setCurrentIndex(1)
         self.status.setText('已填写店铺和商品范围；策略尚未保存或启用。')
         return True
@@ -1243,8 +1518,7 @@ class ReceptionStrategyEditorUI(QFrame):
         current_products = dict(latest_products)
         if (not self._editor_scope_is_current(original) or latest_id != source_id
                 or any(not official_id_present(identifier) for identifier in chosen if identifier in manual_ids)
-                or any((identifier in displayed_products and
-                        current_products.get(identifier) != displayed_products[identifier])
+                or any(current_products.get(identifier) != displayed_products.get(identifier)
                        or (identifier not in current_products and identifier not in selected
                            and identifier not in manual_ids)
                        for identifier in chosen)):
@@ -1330,7 +1604,7 @@ class ReceptionStrategyEditorUI(QFrame):
         rule = {
             "name": self.name_edit.text(), "enabled": self.enabled_check.isChecked(),
             "platform": scope[0] if scope else self.platform_combo.currentData(),
-            "shop_id": scope[1] if scope else "", "keywords": self._split_terms(self.keywords_edit),
+            "shop_id": scope[1] if scope else "", "keywords": self._split_terms(self.keyword_input),
             "excluded_keywords": self._split_terms(self.excluded_edit), "goods_ids": self._split_terms(self.goods_edit),
             "priority": self.priority_spin.value(), "reply": self.reply_edit.toPlainText(),
             "direct_reply": self.direct_check.isChecked(),
@@ -1339,6 +1613,19 @@ class ReceptionStrategyEditorUI(QFrame):
         }
         if self._current_id:
             rule["id"] = self._current_id
+        elif self._new_product_origin is not None:
+            origin_scope, origin_goods, verify_product = self._new_product_origin
+            if scope == origin_scope and origin_goods in rule["goods_ids"]:
+                try:
+                    valid = verify_product()
+                except Exception:
+                    valid = False
+                if not self._editor_scope_is_current(submitted):
+                    self.status.setText("核验期间编辑内容已变化，请重新核对后保存。")
+                    return False
+                if not valid:
+                    self.status.setText("原商品记录已变化或无法核验，草稿已保留。请从最新商品记录重新选择。")
+                    return False
         try:
             saved = self.store.save_rule(rule)
         except ReceptionReplyStrategyError as exc:
@@ -1358,6 +1645,8 @@ class ReceptionStrategyEditorUI(QFrame):
             self._require_refresh_after_write("原规则已写入；操作期间编辑内容或选择已变化。")
             return True
         self._drafts.pop(submitted_id, None)
+        if submitted_id is None:
+            self._new_product_origin = None
         self._current_id = saved["id"]
         # Keep the submitted raw form as baseline during notifications so a
         # callback editing this very same rule is captured as a new draft.

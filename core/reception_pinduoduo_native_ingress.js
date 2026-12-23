@@ -1240,7 +1240,8 @@
     const appendVuexPendingText=(st,infos)=>{
         const records=storeState()?.chatList;
         if(!Array.isArray(records))return;
-        const rendered=new Set(infos.filter(isPendingRow).map(info=>info.conv));
+        // Rows without a rendered preview still need the verified store-state path.
+        const rendered=new Set(infos.filter(info=>isPendingRow(info)&&info.text).map(info=>info.conv));
         for(const record of records.slice(0,400)){
             if(!decimalId(record?.unReplyTs))continue;
             const conv=str(record.userInfo?.uid);

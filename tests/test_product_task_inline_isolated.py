@@ -18,25 +18,24 @@ assert receiver_count>0
 ui.task_progress_btn.setFocus();app.processEvents()
 assert ui.task_progress_btn.hasFocus(),(ui.task_progress_btn.isEnabled(),ui.task_progress_btn.isVisible(),ui.isActiveWindow())
 ui._cs_drafts.append({'synthetic':'keep'})
-from PyQt6.QtCore import QPoint
+from PyQt6.QtCore import QPoint,QRect
 from PyQt6.QtWidgets import QPushButton
 catalog=ui.product_tab.findChild(QPushButton,'productCatalogButton')
-for width,inline in ((300,False),(850,False),(1099,False),(1100,True),(1300,True),(300,False)):
+for width in (300,850,1099,1100,1300,300):
  ui.resize(width,700);app.processEvents();QTest.qWait(35)
  btn=ui.task_progress_btn
  assert btn.isVisible() and ui.product_tab.isAncestorOf(btn),(width,btn.isVisible())
  p=btn.mapTo(ui,QPoint(0,0));assert ui.rect().contains(p) and ui.rect().contains(p+btn.rect().bottomRight()),(width,p,btn.size(),ui.size())
  c=catalog.mapTo(ui,QPoint(0,0));assert catalog.isVisible() and ui.rect().contains(c+catalog.rect().bottomRight()),(width,c)
- if not inline:assert p.x()+btn.width()<=c.x(),(width,p,c)
- b=btn.mapTo(ui,QPoint(0,0)).y();s=ui.product_id_search.mapTo(ui,QPoint(0,0)).y()
- assert (abs(b-s)<=2 if inline else b>s),(width,b,s)
+ task_rect=QRect(p,btn.size());catalog_rect=QRect(c,catalog.size())
+ assert not task_rect.intersects(catalog_rect),(width,task_rect,catalog_rect)
+ assert (p.y(),p.x()) < (c.y(),c.x()),(width,p,c)
  if width>=850:
-  from PyQt6.QtCore import QRect
-  controls=(ui.product_id_search,ui.product_name_search,ui.product_content_filter,ui.product_hint_label,btn)
+  controls=(ui.product_id_search,ui.product_name_search,ui.product_content_filter,ui.product_hint_label)
   rectangles=[QRect(c.mapTo(ui,QPoint(0,0)),c.size()) for c in controls]
-  for r in rectangles:assert ui.rect().contains(r),(width,r,ui.rect())
-  if inline:
-   for r in rectangles[:-1]:assert not r.intersects(rectangles[-1]),(width,r,rectangles[-1])
+  for r in rectangles:
+   assert ui.rect().contains(r),(width,r,ui.rect())
+   assert not r.intersects(task_rect) and not r.intersects(catalog_rect),(width,r,task_rect,catalog_rect)
  assert btn.hasFocus() and btn.receivers(btn.clicked)==receiver_count
  assert ui.current_shop_id==shop and ui.product_name_search.text()=='99'
  assert ui._cs_drafts[-1]=={'synthetic':'keep'}

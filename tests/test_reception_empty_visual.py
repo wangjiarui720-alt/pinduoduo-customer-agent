@@ -75,7 +75,7 @@ class ReceptionEmptyVisualTests(unittest.TestCase):
         self.assertIn("失效后需要重新登录", texts)
         self.assertNotIn("在线", texts)
 
-    def test_empty_state_matches_onedesk_copy_and_button_geometry(self):
+    def test_empty_state_explains_store_login_and_keeps_add_button_reachable(self):
         page = ReceptionEmptyPage(Mock())
         self.addCleanup(page.close)
         title = page.findChild(QLabel, "reception-title")
@@ -84,9 +84,8 @@ class ReceptionEmptyVisualTests(unittest.TestCase):
         self.assertIn("先添加一个平台店铺，扫码登录后即可开始聚合接待和 AI 回复。", texts)
         self.assertEqual(page.add_button.text(), "添加店铺")
         self.assertEqual((page.add_button.width(), page.add_button.height()), (124, 34))
-        guide = page.findChild(QLabel, "receptionGuide")
-        self.assertEqual(guide.text().splitlines()[0], "01 添加店铺")
-        self.assertIn("在平台页面完成扫码或账号登录，按要求处理安全验证。", guide.text())
+        self.assertIn("请按平台提示完成验证。", texts)
+        self.assertEqual(page.add_button.accessibleName(), "添加店铺 / 扫码登录")
 
     def test_narrow_content_is_reachable_and_geometry_stabilizes(self):
         for width in (180, 220, 232, 320, 1200):

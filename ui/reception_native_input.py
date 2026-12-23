@@ -46,6 +46,10 @@ def hold_owned_page_active(page):
 
 
 def owned_input_target(page):
+    # WebView2 page：无 QWebEngineView，返回 (page, page) 作为 target，回车走
+    # page.send_enter()（CDP Input.dispatchKeyEvent，替代 Qt focusProxy 注入）。
+    if hasattr(page, "send_enter"):
+        return page, page
     from PyQt6.QtWebEngineWidgets import QWebEngineView
     view = QWebEngineView.forPage(page)
     if view is None or view.page() is not page:
@@ -105,6 +109,10 @@ def run_owned_page_script(page, script, callback, *, timeout_ms):
 
 def send_owned_enter(page, target):
     view, proxy = target
+    # WebView2 page：回车经 CDP Input.dispatchKeyEvent 注入。
+    if view is page and hasattr(page, "send_enter"):
+        page.send_enter()
+        return
     if owned_input_target(page) != (view, proxy):
         raise RuntimeError("owned_browser_input_changed")
     for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):

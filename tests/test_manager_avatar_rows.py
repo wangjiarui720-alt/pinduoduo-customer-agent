@@ -58,8 +58,12 @@ class ManagerAvatarRows(unittest.TestCase):
     def test_invalidation_clears_visible_label_before_timer(self):
         self.host._manager_avatar_for=Mock(return_value=(self.image,self.version));self.ui.refresh_sessions()
         self.assertIn('店铺头像',self.label().accessibleName())
+        self.assertIn('店铺头像', self.label().toolTip())
         self.ui._clear_manager_avatar(self.sid)
         self.assertIn('平台头像',self.label().accessibleName())
+        self.assertIn('平台头像', self.label().toolTip())
+        self.assertIn('拼多多', self.label().toolTip())
+        self.assertNotIn('店铺头像', self.label().toolTip())
     def test_invalidation_during_second_registry_read_does_not_draw(self):
         self.host._manager_avatar_for=Mock(return_value=(self.image,self.version));self.ui.refresh_sessions()
         original=self.registry.get; trigger=[False]

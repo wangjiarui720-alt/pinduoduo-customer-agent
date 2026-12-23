@@ -11,8 +11,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QTextDocument
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
-from ui.Knowledge_ui import KnowledgeUI, ProductActionIconButton
+from PyQt6.QtWidgets import QApplication, QDialog
+from ui.Knowledge_ui import KnowledgeUI, ProductActionIconButton, ProductDetailDialog
 
 
 class ProductActionVisualTests(unittest.TestCase):
@@ -36,15 +36,79 @@ class ProductActionVisualTests(unittest.TestCase):
         with patch('ui.Knowledge_ui.container.get', return_value=service), \
              patch('ui.Knowledge_ui.ProductSyncService'):
             self.page = KnowledgeUI()
+        self.page._shop_name_platform_map = Mock(return_value={1: ('店铺', 'pinduoduo')})
         self.page.resize(480, 650)
         self.page.show()
         self.app.processEvents()
+        self.page._refresh_product_table()
 
     def tearDown(self):
         self.page._product_search_timer.stop()
         self.page.close()
         self.page.deleteLater()
         self.app.processEvents()
+
+    def test_empty_shop_hint_points_to_available_product_entry(self):
+        self.page.knowledge_service.list_products_by_shop.return_value = []
+        self.page._refresh_product_table()
+        self.assertEqual(self.page.product_table.rowCount(), 0)
+        self.assertFalse(self.page.clear_btn.isEnabled())
+        self.assertIn('同步产品知识', self.page.product_table.empty_hint.text())
+        self.assertFalse(self.page.sync_btn.isHidden())
+        self.page._shop_name_platform_map.return_value = {1: ('店铺', 'douyin')}
+        self.page._refresh_product_table()
+        self.assertEqual(self.page.product_table.empty_hint.text(),
+                         '本店暂无商品记录，可点击「录入商品」并填写官方商品 ID。')
+        self.assertTrue(self.page.sync_btn.isHidden())
+        self.assertFalse(self.page.product_entry_btn.isHidden())
+        self.page._shop_name_platform_map.return_value = {1: ('店铺', 'pinduoduo')}
+        with patch.object(self.page.knowledge_service, 'list_products_by_shop', side_effect=OSError):
+            self.page._refresh_product_table()
+            self.assertTrue(self.page.sync_btn.isHidden())
+            self.assertFalse(self.page.product_retry_btn.isHidden())
+        self.page._refresh_product_table()
+        self.assertFalse(self.page.sync_btn.isHidden())
+        self.assertTrue(self.page.product_retry_btn.isHidden())
+
+    def test_row_actions_use_stored_goods_identity_even_if_label_changes(self):
+        item = self.page.product_table.item(0, 0)
+        item.setText('商品展示编号')
+        with (patch.object(self.page, '_view_product_identity') as view,
+              patch.object(self.page, '_delete_product_identity') as delete):
+            self.page._view_product(0)
+            self.page._on_delete_product(0)
+        view.assert_called_once_with(1, 'p101', 101)
+        delete.assert_called_once_with(1, 'p101', 101)
+
+    def test_enter_opens_selected_product_only_after_results_are_current(self):
+        table = self.page.product_table
+        QApplication.setActiveWindow(self.page)
+        table.selectRow(1)
+        table.setFocus()
+        self.app.processEvents()
+        self.page.knowledge_service.get_session.reset_mock()
+        opened = []
+        identity_labels = []
+
+        def close_detail(dialog):
+            opened.append((dialog.product.shop_id, dialog.product.goods_id, dialog.product.id))
+            identity_labels.append(dialog.product_id_label.accessibleName())
+            return QDialog.DialogCode.Rejected
+
+        with (patch.object(ProductDetailDialog, "exec", close_detail),
+              patch("sys.excepthook") as slot_error):
+            QTest.keyClick(table, Qt.Key.Key_Return)
+            if slot_error.called:
+                _, error, trace = slot_error.call_args.args
+                raise error.with_traceback(trace)
+            self.assertEqual(opened, [(1, "p102", 102)])
+            self.assertIn("p102", identity_labels[0])
+            self.assertEqual(table.selectionModel().selectedRows(0)[0].data(Qt.ItemDataRole.UserRole), 102)
+            self.page.product_name_search.setText("新筛选")
+            self.assertTrue(self.page._product_search_timer.isActive())
+            QTest.keyClick(table, Qt.Key.Key_Enter)
+            self.assertEqual(opened, [(1, "p102", 102)])
+        self.page.knowledge_service.get_session.assert_not_called()
 
     def test_compact_icons_keep_names_tooltips_and_keyboard_identity(self):
         table = self.page.product_table
@@ -176,11 +240,29 @@ class ProductActionVisualTests(unittest.TestCase):
                 editor._verified_scopes.clear()
                 host = Row(knowledge_view=page, reception_strategy_editor_view=editor, open_tool=Mock(),
                            _navigation_sequence=0, stackedWidget=Row(currentWidget=lambda: page))
+                active = page
+
+                def switch_to(view):
+                    nonlocal active
+                    active = view
+                    host._navigation_sequence += 1
+
+                host.stackedWidget.currentWidget = lambda: active
+                host.switchTo = switch_to
+                def open_strategy(_tool):
+                    switch_to(editor)
+                    return True
+
+                host.open_tool.side_effect = open_strategy
+                editor.catalog_return_requested.connect(lambda: MainWindow._return_to_product_catalog(host))
                 page.product_strategy_requested.connect(lambda request: MainWindow._open_product_strategy(host, request))
                 page._show_message = Mock()
                 try:
                     page.shop_combo.setCurrentIndex(page.shop_combo.findData(dy_id))
                     page.resize(1200, 700); page.show(); self.app.processEvents()
+                    page.product_id_search.setText("101")
+                    page._product_search_timer.stop()
+                    page._finish_product_search()
                     self.assertEqual(page.product_table.rowCount(), 1)
                     buttons = page.product_table.cellWidget(0, 5).findChildren(ProductActionIconButton)
                     next(b for b in buttons if b.text() == '新增商品策略').click()
@@ -203,6 +285,16 @@ class ProductActionVisualTests(unittest.TestCase):
                     self.assertIsNotNone(resolve('douyin', '101'))
                     self.assertIsNone(resolve('douyin', '202'))
                     self.assertIsNone(resolve('pinduoduo', '101'))
+                    editor.reply_edit.setPlainText('未保存的策略草稿')
+                    saved_id = editor._current_id
+                    self.assertEqual(editor.catalog_return_button.text(), '返回商品知识')
+                    with patch.object(page, '_open_product_catalog') as reopen:
+                        editor.catalog_return_button.click()
+                    reopen.assert_not_called()
+                    self.assertIs(active, page)
+                    self.assertEqual(page.product_id_search.text(), "101")
+                    self.assertEqual(page.current_shop_id, dy_id)
+                    self.assertEqual(editor._drafts[saved_id]['reply'], '未保存的策略草稿')
                 finally:
                     page.close(); editor.close(); page.deleteLater(); editor.deleteLater()
                     self.app.processEvents(); engine.dispose()

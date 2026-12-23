@@ -79,14 +79,23 @@ def fallback_mode(root: str, sid: str, global_enabled: bool | None) -> str | Non
     return None
 
 
-def clarification_text(sid: str, *, root=None, read_config=None, now=None) -> str:
-    """Configured wording when a buyer's question cannot be answered."""
+def clarification_text(sid: str, *, root=None, read_config=None, now=None,
+                       include_global: bool = True) -> str:
+    """Configured wording when a buyer's question cannot be answered.
+
+    ``include_global=False`` restricts the lookup to the shop-specific
+    clarification text: the global fallback (``config.json global_fallback``)
+    is a last-resort acknowledgement, not a substitute for an AI answer that
+    is already specific to the buyer's question.
+    """
     from datetime import datetime, time as wall_time
     if root is None:
         root = Path(__file__).resolve().parents[1]
     entry = get_fallback(root, sid)
     if entry and entry["enabled"] and entry["text"].strip():
         return entry["text"].strip()[:MAX_TEXT_CHARS]
+    if not include_global:
+        return ""
     if read_config is None:
         from config import get_config as read_config
     policy = read_config("global_fallback", {})

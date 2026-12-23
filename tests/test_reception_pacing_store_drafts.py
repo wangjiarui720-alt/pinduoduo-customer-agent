@@ -32,10 +32,8 @@ class PacingDraftTests(unittest.TestCase):
         self.load_patch = patch('ui.reception_pacing_ui.load_handoff_policy',
                                 return_value={'risk_handoff': True, 'risk_words': []})
         self.global_patch = patch('ui.reception_pacing_ui.save_handoff_policy')
-        self.infobar_patch = patch('ui.reception_pacing_ui.InfoBar')
         self.load_patch.start()
         self.global_save = self.global_patch.start()
-        self.infobar_patch.start()
         self.page = ReceptionPacingUI(timing_store=self.store, shop_lister=lambda: [
             {'platform': self.a[0], 'shop_id': self.a[1], 'display_name': 'A'},
             {'platform': self.b[0], 'shop_id': self.b[1], 'display_name': 'B'},
@@ -45,7 +43,6 @@ class PacingDraftTests(unittest.TestCase):
         self.page.close()
         self.page.deleteLater()
         self.app.processEvents()
-        self.infobar_patch.stop()
         self.global_patch.stop()
         self.load_patch.stop()
 
@@ -78,12 +75,14 @@ class PacingDraftTests(unittest.TestCase):
         self.assertEqual(self.page.fallback_text.toPlainText(), 'A 草稿')
         self.assertIn('外部变化', self.page.status.text())
         self.assertFalse(self.page.save_button.isEnabled())
+        self.assertIn("重新读取", self.page.save_button.accessibleDescription())
         self.assertFalse(self.page.save())
         self.global_save.assert_not_called()
         self.store.save.assert_not_called()
         self.page.reload_button.click()
         self.assertEqual(self.page.fallback_text.toPlainText(), '外部新值')
         self.assertTrue(self.page.save_button.isEnabled())
+        self.assertIn("当前店铺的回复节奏", self.page.save_button.accessibleDescription())
         self.page.shop_combo.setCurrentIndex(1)
         self.assertEqual(self.page.fallback_text.toPlainText(), 'B 草稿')
 
@@ -163,11 +162,52 @@ class PacingDraftTests(unittest.TestCase):
 
     def test_failed_explicit_reload_preserves_draft(self):
         self.page.fallback_text.setPlainText('A 草稿')
+        self.page.risk_words.setPlainText('全局草稿')
+        self.page.risk_check.setChecked(False)
         self.store.get.side_effect = ReceptionReplyTimingError('unavailable')
         self.page._discard_and_reload()
         self.assertEqual(self.page.fallback_text.toPlainText(), 'A 草稿')
+        self.assertEqual(self.page.risk_words.toPlainText(), '全局草稿')
+        self.assertFalse(self.page.risk_check.isChecked())
         self.assertFalse(self.page.save_button.isEnabled())
+        self.assertIn('全局高风险设置和本店草稿已保留', self.page.status.text())
         self.assertEqual(self.page._timing_drafts[self.a]['fallback_text'], 'A 草稿')
+
+    def test_failed_shop_reload_does_not_overwrite_newer_global_draft(self):
+        self.page.fallback_text.setPlainText('A 草稿')
+        self.page.risk_words.setPlainText('旧全局草稿')
+        self.page._timing_conflict = True
+        self.page._update_save_availability()
+
+        def read(*_):
+            self.page.risk_words.setPlainText('读取期间的新全局草稿')
+            raise ReceptionReplyTimingError('unavailable')
+
+        self.store.get.side_effect = read
+        self.page._discard_and_reload()
+        self.assertEqual(self.page.risk_words.toPlainText(), '读取期间的新全局草稿')
+        self.assertEqual(self.page.fallback_text.toPlainText(), 'A 草稿')
+        self.assertFalse(self.page.save_button.isEnabled())
+        self.global_save.assert_not_called()
+        self.store.save.assert_not_called()
+
+    def test_global_reload_does_not_discard_draft_after_shop_changes(self):
+        self.page.shop_combo.setCurrentIndex(1)
+        self.page.fallback_text.setPlainText('B 草稿')
+        self.page.shop_combo.setCurrentIndex(0)
+        self.page.risk_words.setPlainText('全局草稿')
+
+        def read(**_):
+            self.page.shop_combo.setCurrentIndex(1)
+            return {'risk_handoff': True, 'risk_words': ['磁盘风险词']}
+
+        with patch('ui.reception_pacing_ui.load_handoff_policy', side_effect=read):
+            self.page._discard_and_reload()
+        self.assertEqual(self.page._current_shop(), self.b)
+        self.assertEqual(self.page.fallback_text.toPlainText(), 'B 草稿')
+        self.assertEqual(self.page.risk_words.toPlainText(), '全局草稿')
+        self.global_save.assert_not_called()
+        self.store.save.assert_not_called()
 
     def test_reentrant_shop_change_discards_stale_read_result(self):
         self.page.fallback_text.setPlainText('A 草稿')

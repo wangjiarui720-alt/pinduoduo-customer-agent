@@ -22,12 +22,18 @@ class CandidateSchedulerTests(unittest.TestCase):
         return self.flow.next_target(self.scope, 1)
 
     def test_original_focus_expiry_keeps_second_customer_and_rejects_late_proof(self):
-        first = self.pair()
+        self.flow.observe(self.case.event("a"))
+        first = self.flow.next_target(self.scope, 1)
+        # Give the second arrival its own freshness window. With the current
+        # defaults, simultaneous arrivals expire at the same event deadline.
+        self.case.now += 1
+        self.flow.observe(self.case.event("b", "B"))
         self.case.now = first.expires_at
         self.flow.expire()
         self.assertEqual(self.flow.metadata(self.scope)["status"], "READY")
         second = self.flow.next_target(self.scope, 1)
         self.assertEqual(second.event.message.message_id, "b")
+        self.assertGreater(second.expires_at, self.case.now)
         self.assertIsNone(self.flow.focus_complete(first, self.case.proof(first)))
         self.assertTrue(self.flow.owns_focus_request(second))
         self.assertIsNotNone(self.flow.focus_complete(second, self.case.proof(second)))

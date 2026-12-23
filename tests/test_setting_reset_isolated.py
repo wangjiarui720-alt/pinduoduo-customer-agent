@@ -26,12 +26,12 @@ QNetworkAccessManager.get=block;QNetworkAccessManager.post=block;QNetworkAccessM
 app=QApplication.instance() or QApplication([])
 sys.path.insert(0,str(ROOT))
 dark=types.ModuleType('darkdetect');dark.theme=lambda:'Light';sys.modules['darkdetect']=dark
-core=types.ModuleType('core');core.__path__=[];sys.modules['core']=core
+core=types.ModuleType('core');core.__path__=[str(ROOT/'core')];sys.modules['core']=core
 quota=types.ModuleType('core.quota_client');quota.quota_client=lambda:None;sys.modules['core.quota_client']=quota
 utils=types.ModuleType('utils');utils.__path__=[];sys.modules['utils']=utils
 logmod=types.ModuleType('utils.logger_loguru');logmod.get_logger=lambda *_:types.SimpleNamespace(info=lambda *a:None,error=lambda *a:None);sys.modules['utils.logger_loguru']=logmod
 runtime=types.ModuleType('utils.runtime_path');runtime.get_resource_path=lambda *a:pathlib.Path(tmp.name).joinpath(*a);sys.modules['utils.runtime_path']=runtime
-theme=types.ModuleType('ui.theme');theme.preferred_font=lambda *a,**k:QFont();sys.modules['ui.theme']=theme
+theme=types.ModuleType('ui.theme');theme.preferred_font=lambda *a,**k:QFont();theme.TOKENS=types.SimpleNamespace(muted='#66758A',deep_sea='#102A43',mist='#F3F7FC',online='#197A67',mist_blue='#E8F1FB',danger='#9A6414');sys.modules['ui.theme']=theme
 cfg=types.ModuleType('config');cfg.config_base={};sys.modules['config']=cfg
 class FakeConfig:
  def __init__(self,data):
@@ -62,7 +62,14 @@ config_ns={'__name__':'fake_config_class_only'};exec(compile(config_raw,'fake_co
 cfg.ConfigModel=config_ns['ConfigModel']
 import ui.onedesk_settings_cards as cards
 cards._fleet_store_states=lambda:[]
-for name in ('CacheManageCard','NetworkDiagnosticsCard','QuotaPurchaseCard','MyOrdersCard'):setattr(cards,name,QWidget)
+for name in ('CacheManageCard','NetworkDiagnosticsCard'):setattr(cards,name,QWidget)
+from PyQt6.QtCore import pyqtSignal
+class QuotaPurchaseFixture(QWidget):
+ contact_requested=pyqtSignal()
+class OrdersFixture(QWidget):
+ pay_requested=pyqtSignal(str)
+cards.QuotaPurchaseCard=QuotaPurchaseFixture
+cards.MyOrdersCard=OrdersFixture
 mem=types.ModuleType('ui.membership_panel');mem.MembershipAccountCard=QWidget;sys.modules['ui.membership_panel']=mem
 profile=types.ModuleType('ui.setting_profile_cards');profile.PasswordChangeCard=QWidget;profile.UserProfileCard=QWidget;sys.modules['ui.setting_profile_cards']=profile
 s=importlib.util.spec_from_file_location('setting_under_test',CANDIDATE);u=importlib.util.module_from_spec(s);s.loader.exec_module(u)
@@ -103,10 +110,129 @@ class ResetRealConfigRegression(unittest.TestCase):
        patch.object(u.QMessageBox,'critical') as critical, patch.object(self.ui.scene_prompt_config_card,'savePrompts') as scene_save:
    self.ui.onSaveConfig()
   save.assert_called_once();success.assert_not_called();critical.assert_called_once();scene_save.assert_not_called()
-  self.assertEqual(critical.call_args.args[1],'保存结果未确认');self.assertIn('运行中',critical.call_args.args[2]);self.assertIn('核对',critical.call_args.args[2])
-  self.assertEqual(self.real.get('global_fallback.content'),'unsaved test draft')
-  self.assertFalse(self.ui._settings_load_ok);self.assertEqual(self.path.read_bytes(),before)
+  self.assertEqual(critical.call_args.args[1], '配置未保存')
+  self.assertIn('已恢复', critical.call_args.args[2])
+  self.assertEqual(self.real.get('global_fallback.content'), self.original['global_fallback']['content'])
+  self.assertTrue(self.ui._settings_load_ok)
+  self.assertEqual(self.path.read_bytes(), before)
   self.assertEqual(self.ui.global_fallback_card.content_edit.toPlainText(),'unsaved test draft')
+  self.ui.onSaveConfig()
+  self.assertEqual(json.loads(self.path.read_text(encoding='utf8'))['global_fallback']['content'],
+                   'unsaved test draft')
+
+ def test_consistent_old_snapshot_cannot_confirm_a_changed_save(self):
+  before = self.path.read_bytes()
+  self.ui.llm_config_card.model_name_edit.setText('new-test-model')
+  with patch.object(self.real, 'update', return_value=self.original), \
+       patch.object(u.InfoBar, 'success') as success, \
+       patch.object(u.QMessageBox, 'critical') as critical, \
+       patch.object(self.ui.scene_prompt_config_card, 'savePrompts') as scene_save:
+   self.ui.onSaveConfig()
+  success.assert_not_called()
+  scene_save.assert_not_called()
+  self.assertEqual(critical.call_args.args[1], '配置未保存')
+  self.assertEqual(self.path.read_bytes(), before)
+  self.assertEqual(self.ui.llm_config_card.model_name_edit.text(), 'new-test-model')
+
+ def test_different_disk_result_is_preserved_and_marked_unverified(self):
+  self.ui.llm_config_card.model_name_edit.setText('new-test-model')
+  different = copy.deepcopy(self.original)
+  different['llm']['model_name'] = 'external-test-model'
+  persist = self.real.update
+  def concurrent_result(_patch, *, save):
+   return persist(different, save=save)
+
+  with patch.object(self.real, 'update', side_effect=concurrent_result), \
+       patch.object(u.InfoBar, 'success') as success, \
+       patch.object(u.QMessageBox, 'critical') as critical, \
+       patch.object(self.ui.scene_prompt_config_card, 'savePrompts') as scene_save:
+   self.ui.onSaveConfig()
+  self.assertFalse(self.ui._settings_load_ok)
+  self.assertEqual(critical.call_args.args[1], '保存结果未确认')
+  self.assertEqual(json.loads(self.path.read_text(encoding='utf8')), different)
+  self.assertEqual(self.real.get('llm.model_name'), 'external-test-model')
+  self.assertEqual(self.ui.llm_config_card.model_name_edit.text(), 'new-test-model')
+  success.assert_not_called()
+  scene_save.assert_not_called()
+
+ def test_business_hours_save_adopts_only_requested_times_and_applies_overnight(self):
+  data = copy.deepcopy(self.original)
+  data['llm']['api_key'] = ''
+  data['business_hours'] = {'start': '22:00', 'enforce': True, 'site': 'keep'}
+  self.path.write_text(json.dumps(data), encoding='utf8')
+  self.real.reload()
+  self.ui.loadConfig()
+  card = self.ui.business_hours_card
+  self.ui.shipping_policy_card.origin_edit.clear()
+  self.ui.keyword_handoff_card.add_edit.setText('未添加的草稿')
+  before = self.path.read_bytes()
+  card.save_btn.click()
+  self.assertEqual(self.path.read_bytes(), before)
+  self.assertIn('不限制自动回复', card.saved_status_note.text())
+
+  card.adopt_missing_times.click()
+  with patch.object(self.real, 'save', return_value=False):
+   card.save_btn.click()
+  self.assertEqual(self.path.read_bytes(), before)
+  self.assertEqual(self.real.get('business_hours'), data['business_hours'])
+  self.assertTrue(card.adopt_missing_times.isChecked())
+  self.assertIn('已读回原设置', card.save_feedback.text())
+
+  with patch.object(self.ui.scene_prompt_config_card, 'savePrompts') as prompts:
+   card.save_btn.click()
+   prompts.assert_not_called()
+  expected = copy.deepcopy(data)
+  expected['business_hours']['end'] = '23:00'
+  self.assertEqual(json.loads(self.path.read_text(encoding='utf8')), expected)
+  self.assertFalse(card.adopt_missing_times.isChecked())
+  card.end_time_picker.setTime(u.QTime(8, 0))
+  card.save_btn.click()
+  expected['business_hours']['end'] = '08:00'
+  self.assertEqual(json.loads(self.path.read_text(encoding='utf8')), expected)
+  from datetime import datetime
+  from core.reception_business_hours import business_hours_block_reason as check
+  self.assertIsNone(check(datetime(2026, 1, 1, 23, 30), config_get=self.real.get))
+  self.assertIsNone(check(datetime(2026, 1, 2, 7, 59), config_get=self.real.get))
+  self.assertEqual(check(datetime(2026, 1, 2, 8, 0), config_get=self.real.get), 'business_hours_closed')
+  self.assertIn('次日 08:00', card.saved_summary.text())
+  self.assertEqual(self.ui.keyword_handoff_card.add_edit.text(), '未添加的草稿')
+  self.assertEqual(self.ui.shipping_policy_card.origin_edit.text(), '')
+
+ def test_shipping_save_keeps_legacy_fields_and_other_card_drafts(self):
+  data = copy.deepcopy(self.original)
+  data['llm']['api_key'] = ''
+  data['shipping_policy'].update(dispatch_hours='24', presale_rule=' listing ', extension='keep')
+  self.path.write_text(json.dumps(data), encoding='utf8')
+  self.real.reload()
+  self.ui.loadConfig()
+  card = self.ui.shipping_policy_card
+  business = self.ui.business_hours_card
+  business.enforce_switch.setChecked(True)
+  business.end_time_picker.setTime(business.start_time_picker.getTime())
+  card.carrier_edit.setText('示例快递')
+  card.dispatch_hours_edit.setText('0')
+  before = self.path.read_bytes()
+  card.save_btn.click()
+  self.assertEqual(self.path.read_bytes(), before)
+  self.assertIn('1–720', card.save_feedback.text())
+  self.assertNotIn('示例快递', card.saved_status.text())
+
+  card.dispatch_hours_edit.setText('24')
+  with patch.object(self.ui.scene_prompt_config_card, 'savePrompts') as prompts:
+   card.save_btn.click()
+   prompts.assert_not_called()
+  data['shipping_policy']['carrier'] = '示例快递'
+  self.assertEqual(json.loads(self.path.read_text(encoding='utf8')), data)
+  from core.shipping_policy import get_shipping_policy
+  policy = get_shipping_policy(self.real.get('shipping_policy'))
+  self.assertEqual(policy['dispatch_hours'], 24)
+  self.assertEqual(policy['carrier'], '示例快递')
+  self.assertIn('现货 24 小时内发出', card.saved_status.text())
+  self.assertIn('默认快递 示例快递', card.saved_status.text())
+  self.assertIn('预售 listing', card.saved_status.text())
+  self.assertTrue(business.enforce_switch.isChecked())
+  self.assertEqual(business.end_time_picker.getTime(), business.start_time_picker.getTime())
+
  def test_prewrite_failure_does_not_claim_write_was_attempted(self):
   before=self.path.read_bytes();self.ui.global_fallback_card.content_edit.setPlainText('unsaved test draft')
   with patch.object(u,'_read_verified_config_file',side_effect=ValueError('配置文件已变更')), \
@@ -315,7 +441,7 @@ class ResetRealConfigRegression(unittest.TestCase):
   self.path.write_text(json.dumps(data),encoding='utf8');self.real.reload();self.ui.loadConfig();self.assertTrue(self.ui._settings_load_ok)
   self.ui.keyword_handoff_card._add_keyword('fresh');self.ui.onSaveConfig();self.assertTrue(self.ui._settings_load_ok)
   saved=json.loads(self.path.read_text(encoding='utf8'))
-  for key in ('cross_shop_notice','auto_reply_marker','reply_time','human_coop','handoff_notify','global_fallback','shipping_policy','night_mode','prompt','db_path'):
+  for key in ('cross_shop_notice','notifications','auto_reply_marker','reply_time','human_coop','handoff_notify','global_fallback','shipping_policy','night_mode','prompt','db_path'):
    self.assertNotIn(key,saved,key)
   self.assertNotIn('fallback',saved['llm']);self.assertNotIn('api_base',saved['llm'])
  def test_explicitly_changed_fields_are_written_without_sibling_defaults(self):
@@ -346,6 +472,153 @@ class ResetRealConfigRegression(unittest.TestCase):
   self.assertEqual(saved['night_mode'],{'start':'22:00'});self.assertEqual(saved['shipping_policy'],{'origin':'new origin'})
   self.assertEqual(saved['prompt'],{'instructions':['new prompt']})
   self.assertEqual(saved['llm']['api_base'],'fake base');self.assertEqual(saved['llm']['fallback'],{'api_base':'fallback base'})
+ def test_message_notice_controls_update_runtime_config_only_after_save(self):
+  data=copy.deepcopy(self.original)
+  data['notifications']={'muted_shops':[900], 'other_preference':'keep'}
+  self.path.write_text(json.dumps(data),encoding='utf8')
+  self.real.reload()
+  self.ui.loadConfig()
+  self.assertTrue(self.ui._settings_load_ok)
+  card=self.ui.cross_shop_notice_card
+  stores=[
+   {'platform':'douyin','identity_verified':True,'shop_id':'501','display_name':'示例甲店'},
+   {'platform':'pinduoduo','identity_verified':True,'shop_id':'502','display_name':'示例乙店'},
+  ]
+  card.bind_registry(types.SimpleNamespace(list_sessions=lambda:stores))
+  notifier={}
+  source=(ROOT/'core'/'reception_notifier.py').read_text(encoding='utf8')
+  exec(compile(source,'fixture_notifier.py','exec'),notifier)
+  notify=notifier['notify_new_buyer_message']
+  audio=types.ModuleType('winsound')
+  audio.MB_ICONASTERISK=64
+  audio_calls=[]
+  audio.MessageBeep=audio_calls.append
+  with patch.dict(sys.modules,{'winsound':audio}):
+   before=self.path.read_bytes()
+   card.sound_switch.setChecked(True)
+   card._store_rows['501'][2].click()
+   self.assertEqual(self.path.read_bytes(),before)
+   self.assertFalse(notify('pinduoduo','502','before-save',config_get=self.real.get))
+   self.assertIn('默认关闭',card.saved_status.text())
+   card.save_btn.click()
+   self.assertTrue(self.ui._settings_load_ok)
+   self.assertIn('已保存为',card.saved_status.text())
+   saved=json.loads(self.path.read_text(encoding='utf8'))
+   self.assertEqual(saved['notifications'],{
+    'muted_shops':[900,'501'],'sound_enabled':True,'other_preference':'keep',
+   })
+   self.assertFalse(notify('douyin','501','muted-shop',config_get=self.real.get))
+   self.assertTrue(notify('pinduoduo','502','unmuted-shop',config_get=self.real.get))
+   self.assertFalse(notify('pinduoduo','502','unmuted-shop',config_get=self.real.get))
+   self.assertEqual(audio_calls,[64])
+   card.radio_off.setChecked(True)
+   self.ui.onSaveConfig()
+   self.assertTrue(self.ui._settings_load_ok)
+   self.assertFalse(notify('pinduoduo','502','off-mode',config_get=self.real.get))
+   self.assertEqual(audio_calls,[64])
+   self.assertIn('开关开启', card.saved_status.text())
+   self.assertIn('不提醒', card.saved_status.text())
+   self.ui.loadConfig()
+   self.assertTrue(card.sound_switch.isChecked())
+   self.assertTrue(card.radio_off.isChecked())
+   self.assertIn('不提醒', card.saved_status.text())
+
+ def test_reminder_buttons_save_independently_and_apply_to_new_events(self):
+  data = copy.deepcopy(self.original)
+  data['llm']['api_key'] = ''
+  data['cross_shop_notice'] = {'mode': 'off', 'future': 'preserve'}
+  data['notifications'] = {'muted_shops': [900], 'future': 'preserve'}
+  data['handoff_notify'] = {'order_note_enabled': False}
+  self.path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf8')
+  self.real.reload()
+  self.ui.loadConfig()
+  self.assertTrue(self.ui._settings_load_ok)
+  self.ui.keyword_handoff_card.add_edit.setText('未添加的关键词')
+  card = self.ui.cross_shop_notice_card
+  handoff = self.ui.handoff_notify_card
+  card.bind_registry(types.SimpleNamespace(list_sessions=lambda: [
+   {'platform': 'douyin', 'identity_verified': True, 'shop_id': '501', 'display_name': '示例甲店'},
+   {'platform': 'pinduoduo', 'identity_verified': True, 'shop_id': '502', 'display_name': '示例乙店'},
+  ]))
+  card.sound_switch.setChecked(True)
+  card.radio_realtime.setChecked(True)
+  card._store_rows['501'][2].click()
+  handoff.voice_switch.setChecked(True)
+  handoff.note_switch.setChecked(True)
+
+  before = self.path.read_bytes()
+  with patch.object(self.real, 'save', return_value=False):
+   card.save_btn.click()
+  self.assertEqual(self.path.read_bytes(), before)
+  self.assertEqual(self.real.get('notifications'), data['notifications'])
+  self.assertEqual(self.real.get('cross_shop_notice'), data['cross_shop_notice'])
+  self.assertIn('已读回原设置', card.save_feedback.text())
+  self.assertTrue(card._store_rows['501'][2].isChecked())
+  self.assertIn('默认关闭', card.saved_status.text())
+  self.assertTrue(card.sound_switch.isChecked())
+  self.assertTrue(card.radio_realtime.isChecked())
+
+  notifier = {}
+  source = (ROOT / 'core' / 'reception_notifier.py').read_text(encoding='utf8')
+  exec(compile(source, 'fixture_notifier.py', 'exec'), notifier)
+  notify = notifier['notify_new_buyer_message']
+  notify_handoff = notifier['notify_handoff']
+  audio = types.ModuleType('winsound')
+  audio.MB_ICONASTERISK = 64
+  audio_calls = []
+  audio.MessageBeep = audio_calls.append
+  expected = copy.deepcopy(data)
+  with patch.dict(sys.modules, {'winsound': audio}):
+   self.assertFalse(notify('pinduoduo', '502', 'before-save', config_get=self.real.get))
+   card.save_btn.click()
+   expected['cross_shop_notice']['mode'] = 'realtime'
+   expected['notifications'].update(sound_enabled=True, muted_shops=[900, '501'])
+   self.assertEqual(json.loads(self.path.read_text(encoding='utf8')), expected)
+   self.assertIn('实时提醒', card.saved_status.text())
+   self.assertFalse(notify('douyin', '501', 'muted', config_get=self.real.get))
+   self.assertTrue(notify('pinduoduo', '502', 'first-message', config_get=self.real.get))
+   self.assertFalse(notify_handoff('douyin', '501', 'before-voice-save', config_get=self.real.get))
+   handoff.save_btn.click()
+   expected['handoff_notify']['voice_enabled'] = True
+   self.assertEqual(json.loads(self.path.read_text(encoding='utf8')), expected)
+   self.assertIn('开启', handoff.saved_status.text())
+   self.assertTrue(notify_handoff('douyin', '501', 'new-case', config_get=self.real.get))
+   self.assertFalse(notify_handoff('douyin', '501', 'new-case', config_get=self.real.get))
+  self.assertEqual(audio_calls, [64, 64])
+  self.assertTrue(handoff.note_switch.isChecked())
+  self.assertEqual(self.ui.keyword_handoff_card.add_edit.text(), '未添加的关键词')
+  with patch.object(self.real, 'update', wraps=self.real.update) as update:
+   card.save_btn.click()
+   handoff.save_btn.click()
+   update.assert_not_called()
+ def test_order_remark_preference_saves_only_its_field_and_opens_workspace(self):
+  data=copy.deepcopy(self.original)
+  data['handoff_notify']={'voice_enabled':True,'order_note_enabled':False,'future':'preserve'}
+  data['llm']['api_key']=''
+  self.path.write_text(json.dumps(data,ensure_ascii=False),encoding='utf8')
+  self.real.reload()
+  self.ui.loadConfig()
+  handoff=self.ui.handoff_notify_card
+  handoff.note_switch.setChecked(True)
+  handoff.voice_switch.setChecked(False)
+  self.ui.keyword_handoff_card.add_edit.setText('未保存关键词')
+  opened=[]
+  self.ui.remark_workspace_requested.connect(lambda: opened.append(True))
+  before=self.path.read_bytes()
+  handoff.open_remark_btn.click()
+  self.assertEqual(opened,[True])
+  self.assertEqual(self.path.read_bytes(),before)
+  with patch.object(self.real,'save',return_value=False):
+   handoff.note_save_btn.click()
+  self.assertEqual(self.path.read_bytes(),before)
+  self.assertIn('已读回原设置',handoff.note_feedback.text())
+  handoff.note_save_btn.click()
+  data['handoff_notify']['order_note_enabled']=True
+  self.assertEqual(json.loads(self.path.read_text(encoding='utf8')),data)
+  self.assertFalse(handoff.voice_switch.isChecked())
+  self.assertEqual(self.ui.keyword_handoff_card.add_edit.text(),'未保存关键词')
+  self.assertIn('已开启',handoff.note_saved_status.text())
+
  def test_missing_sections_stay_missing_across_reset_partial_save_and_retry(self):
   data=copy.deepcopy(self.original);data.pop('business_hours',None);data.pop('reply_time',None);data['llm'].pop('fallback',None)
   self.path.write_text(json.dumps(data),encoding='utf8')
@@ -428,16 +701,62 @@ class ResetRealConfigRegression(unittest.TestCase):
   self.assertEqual(self.ui.keyword_handoff_card.add_edit.text(),'')
   self.assertEqual(self.path.read_bytes(),before)
   self.assertTrue(self.ui._settings_load_ok)
- def test_failed_late_config_verification_preserves_keyword_draft(self):
+ def test_failed_config_verification_preserves_all_open_drafts(self):
   card=self.ui.keyword_handoff_card;card.add_edit.setText('需要保留的草稿')
+  model=self.ui.llm_config_card.model_name_edit;model.setText('新模型草稿')
+  prompt=self.ui.prompt_config_card.instructions_edit;prompt.setPlainText('尚未保存的提示词')
+  before=self.path.read_bytes()
   read=u._read_verified_config_file;calls=[]
   def fail_second(config):
    calls.append(True)
    if len(calls)==2:raise ValueError('synthetic changed config')
    return read(config)
-  with patch.object(u,'_read_verified_config_file',side_effect=fail_second):self.ui.loadConfig()
+  with patch.object(u,'_read_verified_config_file',side_effect=fail_second), patch.object(u.QMessageBox,'warning') as warning:
+   self.ui.loadConfig()
+  warning.assert_not_called()
   self.assertFalse(self.ui._settings_load_ok)
+  self.assertFalse(self.ui.save_btn.isEnabled())
+  self.assertFalse(self.ui._config_read_notice.isHidden())
+  self.assertIn('当前输入已保留',self.ui._config_read_text.text())
   self.assertEqual(card.add_edit.text(),'需要保留的草稿')
+  self.assertEqual(model.text(),'新模型草稿')
+  self.assertEqual(prompt.toPlainText(),'尚未保存的提示词')
+  self.assertEqual(self.path.read_bytes(),before)
+
+  changed=json.loads(before);changed['llm']['model_name']='其他窗口已保存的模型'
+  self.path.write_text(json.dumps(changed),encoding='utf8');self.real.reload()
+  self.ui._config_read_retry.click()
+  self.assertFalse(self.ui.save_btn.isEnabled())
+  self.assertIn('配置已有更新',self.ui._config_read_text.text())
+  self.assertEqual(model.text(),'新模型草稿')
+  self.assertEqual(json.loads(self.path.read_bytes()),changed)
+
+  self.path.write_bytes(before);self.real.reload()
+  self.ui._config_read_retry.click()
+  self.assertTrue(self.ui._settings_load_ok)
+  self.assertTrue(self.ui.save_btn.isEnabled())
+  self.assertTrue(self.ui._config_read_notice.isHidden())
+  self.assertEqual(card.add_edit.text(),'需要保留的草稿')
+  self.assertEqual(model.text(),'新模型草稿')
+  self.assertEqual(prompt.toPlainText(),'尚未保存的提示词')
+  self.assertEqual(self.path.read_bytes(),before)
+
+  external_bytes=json.dumps(changed).encode('utf8');self.path.write_bytes(external_bytes)
+  self.ui.loadConfig()
+  with patch.object(u.QMessageBox,'question',return_value=u.QMessageBox.StandardButton.No) as confirm:
+   self.ui.reset_btn.click()
+  confirm.assert_called_once()
+  self.assertEqual(model.text(),'新模型草稿')
+  self.assertFalse(self.ui.save_btn.isEnabled())
+
+  with patch.object(u.QMessageBox,'question',return_value=u.QMessageBox.StandardButton.Yes) as confirm:
+   self.ui.reset_btn.click()
+  confirm.assert_called_once()
+  self.assertTrue(self.ui.save_btn.isEnabled())
+  self.assertTrue(self.ui._config_read_notice.isHidden())
+  self.assertEqual(model.text(),'其他窗口已保存的模型')
+  self.assertEqual(card.add_edit.text(),'')
+  self.assertEqual(self.path.read_bytes(),external_bytes)
  def test_edit_during_config_reload_keeps_new_keyword_draft(self):
   card=self.ui.keyword_handoff_card;card.add_edit.setText('旧草稿')
   apply=self.ui._validateAndSetConfig
@@ -457,7 +776,9 @@ class SettingsResetIsolationTests(unittest.TestCase):
             (sandbox / "ui").mkdir()
             (sandbox / "core").mkdir()
             (sandbox / "ui" / "__init__.py").write_text("", encoding="utf8")
-            for relative in ("config.py", "ui/setting_ui.py", "ui/onedesk_settings_cards.py", "core/reception_business_hours.py"):
+            for relative in ("config.py", "ui/setting_ui.py", "ui/onedesk_settings_cards.py",
+                             "core/reception_business_hours.py", "core/reception_notifier.py",
+                             "core/shipping_policy.py"):
                 shutil.copy2(root / relative, sandbox / relative)
             script = sandbox / "isolated_reset_runner.py"
             script.write_text(_RUNNER, encoding="utf8")
@@ -469,10 +790,12 @@ class SettingsResetIsolationTests(unittest.TestCase):
             for scale in ("1", "1.5"):
                 with self.subTest(scale=scale):
                     env["QT_SCALE_FACTOR"] = scale
+                    # The child constructs the settings window for each case at
+                    # the selected scale, including during parallel regression.
                     result = subprocess.run([sys.executable, str(script)], cwd=sandbox, env=env, capture_output=True,
-                                            text=True, encoding="utf8", errors="replace", timeout=120)
+                                            text=True, encoding="utf8", errors="replace", timeout=300)
                     self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
-                self.assertIn("Ran 36 tests", result.stderr)
+                    self.assertIn("Ran 43 tests", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

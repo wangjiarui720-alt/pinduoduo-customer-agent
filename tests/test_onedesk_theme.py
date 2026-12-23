@@ -47,6 +47,23 @@ class OneDeskThemeTests(unittest.TestCase):
     def test_font_family(self):
         self.assertIn("Microsoft YaHei UI", FONT_FAMILY)
 
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows Chinese system fonts")
+    def test_application_theme_keeps_chinese_confirmation_text_readable(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtGui import QFontMetrics
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+        from ui.onedesk_theme import apply_onedesk_theme
+
+        app = QApplication.instance() or QApplication([])
+        self.addCleanup(app.setStyleSheet, app.styleSheet())
+        self.addCleanup(app.setFont, app.font())
+        apply_onedesk_theme(app)
+        dialog = QMessageBox()
+        self.addCleanup(dialog.close)
+        dialog.setText("确认清空商品知识")
+        dialog.ensurePolished()
+        self.assertTrue(all(QFontMetrics(dialog.font()).inFont(char) for char in dialog.text()))
+
     def test_qss_covers_bases(self):
         """QSS 覆盖 QMessageBox/提示/滚动条并引用令牌色。"""
         qss = build_qss()

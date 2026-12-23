@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6 import sip
-from PyQt6.QtWidgets import QApplication, QFileDialog
+from PyQt6.QtTest import QSignalSpy
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from core.reception_reply_strategies import ReceptionReplyStrategyError, ReceptionReplyStrategyStore
 from ui.reception_strategy_editor import ReceptionStrategyEditorUI
@@ -158,6 +159,90 @@ class StrategyExportUncertainTests(unittest.TestCase):
             self.assertTrue(self.ui.export_rules(path=self.target))
         self.assertTrue(self.target.exists())
         self.assertEqual(self.store.path.read_bytes(), self.before)
+
+    def test_excel_export_uses_saved_rules_and_keeps_official_ids_as_text(self):
+        from openpyxl import load_workbook
+
+        shop_id = '0008844771155993311'
+        goods_id = '9876543210987654321'
+        rule = self.store.save_rule({
+            'name': '限定商品', 'enabled': True, 'priority': 18, 'platform': 'douyin',
+            'shop_id': shop_id, 'goods_ids': [goods_id], 'match_mode': 'regex',
+            'turn_scope': 'followup', 'handoff': True, 'keywords': ['^外套\\s*尺码$'],
+            'excluded_keywords': ['不用\n办理'], 'reply': '=请先核对订单',
+        })
+        self.ui.refresh_rules(select_id=rule['id'])
+        self.ui.reply_edit.setPlainText('另一份未保存草稿')
+        before = self.store.path.read_bytes()
+        target = self.root / '策略.xlsx'
+        finished = QSignalSpy(self.ui._excel_export_finished)
+        with patch.object(QFileDialog, 'getSaveFileName',
+                          return_value=(str(target.with_suffix('')), 'Excel 策略清单 (*.xlsx)')):
+            self.ui.export_button.click()
+        self.assertFalse(self.ui.export_button.isEnabled())
+        self.assertTrue(len(finished) or finished.wait(5000))
+        # The worker signal precedes the queued update of the status label.
+        self.app.processEvents()
+
+        book = load_workbook(target)
+        try:
+            self.assertEqual(book.sheetnames, ['策略清单', '触发关键词', '排除关键词', '限定商品'])
+            rows = list(book['策略清单'].values)
+            self.assertEqual(rows[1][0:2], ('示例', '停用'))
+            self.assertEqual(rows[2], (
+                '限定商品', '启用', 18, '抖音', shop_id, '正则', '追问', 1, 1, 1,
+                '否', '是', '=请先核对订单', rule['id']))
+            self.assertEqual(book['策略清单']['E3'].data_type, 's')
+            self.assertEqual(book['策略清单']['M3'].data_type, 's')
+            self.assertEqual(book['策略清单'].auto_filter.ref, 'A1:N3')
+            self.assertEqual(tuple(book['触发关键词'].values)[-1],
+                             ('限定商品', rule['id'], 1, '^外套\\s*尺码$'))
+            self.assertEqual(book['排除关键词']['D2'].value, '不用\n办理')
+            self.assertEqual(book['限定商品']['D2'].value, goods_id)
+            self.assertEqual(book['限定商品']['D2'].data_type, 's')
+        finally:
+            book.close()
+        self.assertIn('2 条已保存策略', self.ui.status.text())
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertEqual(self.ui.reply_edit.toPlainText(), '另一份未保存草稿')
+        self.changed.assert_not_called()
+
+    def test_excel_export_checks_replacement_after_adding_extension(self):
+        target = self.root / '策略.xlsx'
+        target.write_bytes(b'existing workbook')
+        with patch.object(QFileDialog, 'getSaveFileName',
+                          return_value=(str(target.with_suffix('')), 'Excel 策略清单 (*.xlsx)')), \
+             patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as decide:
+            self.assertFalse(self.ui.export_rules())
+        self.assertIn(target.name, decide.call_args.args[2])
+        self.assertEqual(target.read_bytes(), b'existing workbook')
+        self.assertTrue(self.ui.export_button.isEnabled())
+
+    def test_excel_export_rejects_rule_file_alias(self):
+        target = self.root / 'rules-alias.xlsx'
+        os.link(self.store.path, target)
+        finished = QSignalSpy(self.ui._excel_export_finished)
+        self.assertTrue(self.ui.export_rules(path=target))
+        self.assertTrue(len(finished) or finished.wait(5000))
+        # The worker signal precedes the queued update of the status label.
+        self.app.processEvents()
+        self.assertIn('不能覆盖', self.ui.status.text())
+        self.assertEqual(self.store.path.read_bytes(), self.before)
+        self.assertEqual(target.read_bytes(), self.before)
+
+    def test_excel_export_replace_error_does_not_truncate_existing_target(self):
+        target = self.root / '策略.xlsx'
+        target.write_bytes(b'existing workbook')
+        finished = QSignalSpy(self.ui._excel_export_finished)
+        with patch('ui.reception_strategy_excel_export.os.replace', side_effect=PermissionError()):
+            self.assertTrue(self.ui.export_rules(path=target))
+            self.assertTrue(len(finished) or finished.wait(5000))
+        # The worker signal precedes the queued update of the status label.
+        self.app.processEvents()
+        self.assertIn('导出结果未确认', self.ui.status.text())
+        self.assertEqual(target.read_bytes(), b'existing workbook')
+        self.assertEqual(self.store.path.read_bytes(), self.before)
+        self.assertEqual(list(self.root.glob('.reply-rules-*.tmp')), [])
 
 
 if __name__ == '__main__':

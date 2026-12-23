@@ -51,7 +51,12 @@ class StrategyStatusUiTests(unittest.TestCase):
   fixture.ReceptionShopManagerTests.setUpClass();cls.app=fixture.ReceptionShopManagerTests.app
   from PyQt6.QtGui import QFont,QFontDatabase
   font=Path('C:/Windows/Fonts/msyh.ttc')
-  if font.is_file() and QFontDatabase.addApplicationFont(str(font))>=0:cls.app.setFont(QFont('Microsoft YaHei UI',10))
+  if font.is_file():
+   font_id = QFontDatabase.addApplicationFont(str(font))
+   if font_id >= 0:
+    cls.addClassCleanup(QFontDatabase.removeApplicationFont, font_id)
+    cls.addClassCleanup(cls.app.setFont, cls.app.font())
+    cls.app.setFont(QFont('Microsoft YaHei UI', 10))
  def setUp(self):
   from tests import test_reception_shop_manager as fixture
   self.fx=fixture.ReceptionShopManagerTests('runTest');self.fx.setUp();self.addCleanup(self.fx.tearDown)

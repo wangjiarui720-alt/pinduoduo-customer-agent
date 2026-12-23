@@ -1,15 +1,16 @@
 """Bounded, anonymous diagnostics do not change the pending admission rules."""
+import os
 import unittest
 from unittest.mock import patch
 
-from tests.test_reception_pending import FakeRuntime, result
+from tests.test_reception_pending import FakeRuntime, result, scanner_for_simulated_clock
 from ui.reception_pending import PendingReplyScanner
 
 
 class PendingDiagnosticsTests(unittest.TestCase):
     def setUp(self):
         self.runtime = FakeRuntime()
-        self.scanner = PendingReplyScanner(self.runtime, clock=lambda: self.runtime.now)
+        self.scanner = scanner_for_simulated_clock(self.runtime)
         self.builder = patch("ui.reception_pending.build_pending_script", return_value="READ_ONLY_SCRIPT")
         self.builder.start()
         self.addCleanup(self.builder.stop)
@@ -37,7 +38,7 @@ class PendingDiagnosticsTests(unittest.TestCase):
             for tick_first in (True, False):
                 with self.subTest(elapsed=elapsed, tick_first=tick_first):
                     runtime = FakeRuntime()
-                    scanner = PendingReplyScanner(runtime, clock=lambda: runtime.now, read_timeout=30.0)
+                    scanner = scanner_for_simulated_clock(runtime, read_timeout=30.0)
                     scanner.tick()
                     sid = runtime.context[0].session_id
                     callback = runtime.callbacks[-1]
@@ -51,6 +52,18 @@ class PendingDiagnosticsTests(unittest.TestCase):
                     self.assertEqual([c.message.message_id for c in runtime.accepted],
                                      ["source-one"] if expect_phase == "READY" else [])
                     self.assertEqual(scanner._cursors[sid], 0)
+
+    def test_production_default_accepts_a_slow_read_but_rejects_a_callback_at_deadline(self):
+        for elapsed, phase in ((28.219, "READY"), (40.0, "READ_TIMEOUT")):
+            with self.subTest(elapsed=elapsed):
+                runtime = FakeRuntime()
+                with patch.dict(os.environ, {"VUTIDE_PENDING_SCAN_INTERVAL": ""}):
+                    scanner = PendingReplyScanner(runtime, clock=lambda: runtime.now)
+                scanner.tick()
+                runtime.now += elapsed
+                runtime.callbacks[-1](result("source-one"))
+                self.assertEqual(scanner.metadata(runtime.context[0].session_id)["phase"], phase)
+                self.assertEqual(len(runtime.accepted), int(phase == "READY"))
 
     def test_callback_crossing_deadline_during_context_check_keeps_the_same_page_for_retry(self):
         scanner, runtime = self.scanner, self.runtime

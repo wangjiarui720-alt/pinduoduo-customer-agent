@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace as Row
 from unittest.mock import Mock, patch
 
-from PyQt6.QtCore import Qt, QItemSelectionModel
+from PyQt6.QtCore import Qt, QPoint, QRect, QItemSelectionModel
 from PyQt6.QtGui import QColor, QIcon, QPixmap, QTextDocument
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
@@ -41,6 +41,7 @@ class ProductCompactTests(unittest.TestCase):
         with patch('ui.Knowledge_ui.container.get', return_value=self.service), \
              patch('ui.Knowledge_ui.ProductSyncService'):
             self.page = KnowledgeUI()
+        self.page._shop_name_platform_map = Mock(return_value={1: ('店铺 A', 'pinduoduo'), 2: ('店铺 B', 'pinduoduo')})
         self.page._show_message = Mock()
         self.host = QWidget()
         layout = QVBoxLayout(self.host)
@@ -49,6 +50,7 @@ class ProductCompactTests(unittest.TestCase):
         self.host.setFixedSize(320, 700)
         self.host.show()
         self.app.processEvents()
+        self.page._refresh_product_table()
 
     def tearDown(self):
         self.page._product_search_timer.stop()
@@ -74,14 +76,14 @@ class ProductCompactTests(unittest.TestCase):
                          'compact-product-status'):
                 child = cell.findChild(QLabel, name)
                 self.assertTrue(child.isVisible(), name)
-                self.assertTrue(cell.rect().contains(child.geometry()), name)
-            for text in ('复制商品', '学习', '查看学习信息', '删除'):
+                self.assertTrue(cell.rect().contains(QRect(child.mapTo(cell, QPoint()), child.size())), name)
+            for text in ('复制商品', '学习', '新增商品策略', '查看学习信息', '删除'):
                 button = self.button(cell, text)
                 self.assertTrue(button.isVisible())
-                self.assertTrue(cell.rect().contains(button.geometry()), text)
+                self.assertTrue(cell.rect().contains(QRect(button.mapTo(cell, QPoint()), button.size())), text)
             self.assertEqual(tooltip_text(cell.findChild(QLabel, 'compact-product-id')), '123456789123456789')
             self.assertEqual(tooltip_text(cell.findChild(QLabel, 'compact-product-name')).splitlines(),
-                             [self.products[1][0].goods_name, '平台：待核验', '店铺：待核验'])
+                             [self.products[1][0].goods_name, '平台：拼多多', '店铺：店铺 A'])
             self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 1001)
         self.host.setFixedWidth(850)
         self.app.processEvents()
@@ -95,6 +97,22 @@ class ProductCompactTests(unittest.TestCase):
         self.assertTrue(all(not action.isVisible() for action in cell._compact_actions))
         self.assertTrue(page.product_table.cellWidget(0, 5).isVisible())
         self.assertEqual(page.product_table.item(0, 0).text(), '123456789123456789')
+
+    def test_product_actions_share_a_row_when_space_allows_and_wrap_without_overlap(self):
+        page = self.page
+        controls = (page.sync_btn, page.product_entry_btn, page.clear_btn,
+                    page.task_progress_btn, page.product_catalog_btn)
+        for width, one_row in ((560, True), (320, False), (560, True)):
+            with self.subTest(width=width):
+                self.host.setFixedWidth(width)
+                self.app.processEvents()
+                bounds = [QRect(button.mapTo(page, QPoint()), button.size()) for button in controls]
+                for button, rect in zip(controls, bounds):
+                    self.assertTrue(button.isVisible())
+                    self.assertTrue(page.rect().contains(rect), button.text())
+                for index, rect in enumerate(bounds):
+                    self.assertFalse(any(rect.intersects(other) for other in bounds[index + 1:]))
+                self.assertEqual(len({rect.y() for rect in bounds}) == 1, one_row)
 
     def test_compact_keyboard_copy_and_old_rows_reject_actions(self):
         page = self.page
@@ -127,6 +145,20 @@ class ProductCompactTests(unittest.TestCase):
         self.app.processEvents()
         busy = self.button(page.product_table.cellWidget(0, 1), '学习中')
         self.assertFalse(busy.isEnabled())
+        status = page.product_table.cellWidget(0, 1).findChild(QLabel, 'compact-product-status')
+        self.assertEqual(status.text(), busy.text())
+
+    def test_compact_strategy_is_keyboard_accessible_and_keeps_product_scope(self):
+        page = self.page
+        product = self.products[1][0]
+        cell = page.product_table.cellWidget(0, 1)
+        strategy = self.button(cell, '新增商品策略')
+        strategy.setFocus()
+        self.assertTrue(strategy.hasFocus())
+        with patch.object(page, '_product_page_action') as dispatch:
+            QTest.keyClick(strategy, Qt.Key.Key_Space)
+        dispatch.assert_called_once_with('strategy', page.current_shop_id, product.goods_id,
+                                         product.id, page._thumbnail_generation)
 
     def test_compact_old_learning_button_does_not_target_a_new_page(self):
         page = self.page
@@ -239,6 +271,7 @@ class ProductCompactTests(unittest.TestCase):
             self.assertEqual(clipboard.setText.call_count, 1)
 
     def test_product_markup_is_literal_and_actions_remain_bound(self):
+        self.page._shop_name_platform_map.return_value = {}
         names = ('同前缀<b>样式</b>&amp;<img src="https://invalid.example/1">甲',
                  '同前缀<b>样式</b>&amp;<img src="https://invalid.example/2">乙')
         self.products[1][0].goods_name, self.products[1][1].goods_name = names

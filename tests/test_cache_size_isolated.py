@@ -8,8 +8,9 @@ import tempfile
 import unittest
 
 _RUNNER = r'''
-import importlib.util, os, platform, socket, sqlite3, subprocess, sys, types, unittest
+import importlib.util, os, platform, socket, sqlite3, subprocess, sys, tempfile, types, unittest
 from pathlib import Path
+from unittest.mock import patch
 root = Path(__file__).resolve().parent
 platform.release = lambda: '10'
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
@@ -63,13 +64,18 @@ class CacheSizeTests(unittest.TestCase):
         self.assertEqual(self.card._store_box.count(), 2)
         self.card._store_checks['假店甲'].setChecked(True)
         self.assertTrue(self.card._store_checks['假店甲'].isChecked())
-    def test_change_directory_reports_the_data_directory(self):
+    def test_open_directory_uses_the_configured_runtime_path(self):
+        runtime = mod._ROOT / 'runtime'
+        runtime.mkdir(exist_ok=True)
+        with patch.object(mod.QDesktopServices, 'openUrl', return_value=True) as open_url:
+            self.card._open_directory_btn.click()
+        self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), runtime)
+    def test_missing_data_directory_reports_failure(self):
         from qfluentwidgets import InfoBar
-        calls = []; InfoBar.info = lambda *args, **kwargs: calls.append(args)
-        self.card._on_change_dir()
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], '运行数据目录')
-        self.assertIn('运行数据目录', calls[0][1])
+        with tempfile.TemporaryDirectory() as empty_root:
+            with patch.object(mod, '_ROOT', Path(empty_root)), patch.object(InfoBar, 'warning') as warning:
+                self.card._open_directory_btn.click()
+        warning.assert_called_once()
 if __name__ == '__main__': unittest.main(verbosity=2)
 '''
 class CacheSizeIsolatedTests(unittest.TestCase):
@@ -89,5 +95,5 @@ class CacheSizeIsolatedTests(unittest.TestCase):
                     run = subprocess.run([sys.executable, str(script)], cwd=root, env=env, capture_output=True,
                                          text=True, encoding='utf-8', errors='replace', timeout=45)
                     self.assertEqual(run.returncode, 0, run.stdout + '\n' + run.stderr)
-                    self.assertIn('Ran 3 tests', run.stderr)
+                    self.assertIn('Ran 4 tests', run.stderr)
 if __name__ == '__main__': unittest.main()

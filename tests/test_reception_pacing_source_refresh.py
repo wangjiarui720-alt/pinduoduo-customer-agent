@@ -30,17 +30,14 @@ class PacingSourceRefreshTests(unittest.TestCase):
         self.load = patch('ui.reception_pacing_ui.load_handoff_policy',
                           return_value={'risk_handoff': True, 'risk_words': []})
         self.write = patch('ui.reception_pacing_ui.save_handoff_policy')
-        self.notice = patch('ui.reception_pacing_ui.InfoBar')
         self.load.start()
         self.global_save = self.write.start()
-        self.notice.start()
         self.page = ReceptionPacingUI(timing_store=self.store, shop_lister=self.lister)
 
     def tearDown(self):
         self.page.close()
         self.page.deleteLater()
         self.app.processEvents()
-        self.notice.stop()
         self.write.stop()
         self.load.stop()
 
@@ -103,14 +100,43 @@ class PacingSourceRefreshTests(unittest.TestCase):
         self.assertEqual(page.fallback_text.toPlainText(), 'A 未保存')
         self.assertIn('读取失败', page.shop_source_status.text())
         self.assertEqual(page.save_button.text(), '仅保存高风险设置')
+        self.assertIn("仅保存全局高风险设置", page.save_button.accessibleDescription())
         self.assertFalse(page.save())
         self.global_save.assert_called_once()
         self.store.save.assert_not_called()
         self.assertIn('节奏设置未改动', page.status.text())
+        self.assertIn('请刷新店铺列表', page.status.text())
         self.lister.side_effect = lambda: copy.deepcopy(self.rows)
         self.assertTrue(page._load_shops())
         self.assertEqual(page.save_button.text(), '保存设置')
         self.assertEqual(page.fallback_text.toPlainText(), 'A 未保存')
+
+    def test_footer_retries_a_failed_shop_list_without_discarding_either_draft(self):
+        page = self.page
+        page.resize(320, 600)
+        page.show()
+        page.fallback_text.setPlainText('A 未保存')
+        page.risk_words.setPlainText('全局未保存')
+        self.lister.side_effect = RuntimeError('offline')
+        page.refresh_shops_button.click()
+        self.app.processEvents()
+        self.assertTrue(page.reload_button.isVisible())
+        self.assertEqual(page.reload_button.text(), '刷新店铺列表')
+        self.assertIn('保留全局与本店草稿', page.reload_button.accessibleDescription())
+        self.assertIn('店铺来源读取失败', page.timing_read_notice.text())
+        self.assertEqual(page.save_button.text(), '仅保存高风险设置')
+
+        self.rows.append(self.row(self.c, 'C'))
+        self.lister.side_effect = lambda: copy.deepcopy(self.rows)
+        page.reload_button.click()
+        self.assertEqual(page._current_shop(), self.a)
+        self.assertEqual(page.shop_combo.count(), 3)
+        self.assertEqual(page.fallback_text.toPlainText(), 'A 未保存')
+        self.assertEqual(page.risk_words.toPlainText(), '全局未保存')
+        self.assertFalse(page.reload_button.isVisible())
+        self.assertEqual(page.save_button.text(), '保存设置')
+        self.store.save.assert_not_called()
+        self.global_save.assert_not_called()
 
     def test_removed_shop_is_not_silently_replaced_and_draft_can_return(self):
         page = self.page

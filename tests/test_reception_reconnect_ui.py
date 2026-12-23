@@ -194,12 +194,17 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         self.controller.set_enabled.assert_not_called()
         self.assert_surface_preserved()
 
-    def test_backend_status_and_loading_do_not_revoke_explicit_intent(self):
+    def test_loading_and_page_error_preserve_explicit_reconnect_intent(self):
         self.fleet.reconnect(self.sid)
         self.ui._auto_status_changed(self.sid, "UNAVAILABLE", "连接正在恢复")
         self.ui._auto_status_changed(self.sid, "PAUSED", "原连接已停")
         self.assertEqual(self.calls, [])
         self.ui._page_state_changed(self.sid, "loading", "普通重载")
+        self.assertEqual(self.calls, [])
+        self.assertTrue(self.fleet.desired(self.sid))
+        self.assert_surface_preserved()
+
+        self.ui._page_state_changed(self.sid, "error", "页面异常")
         self.assertEqual(self.calls, [("backend", self.sid, False)])
         self.assertTrue(self.fleet.desired(self.sid))
         self.assert_surface_preserved()
@@ -340,7 +345,8 @@ class ReconnectNativeIntentTests(unittest.TestCase):
             unverified_dispatch=True)
         self.controller.has_unverified_dispatch.return_value = True
         self.ui._restore_auto_controls()
-        self.assertIn("等待平台回执", self.ui.auto_status_label.text())
+        self.assertIn("本轮接待任务处理中", self.ui.auto_status_label.text())
+        self.assertNotIn("等待平台回执", self.ui.auto_status_label.text())
         self.assertNotIn("已获平台确认", self.ui.auto_status_label.text())
         self.assertNotIn("无法保证撤回", self.ui.auto_status_label.text())
         self.assertTrue(self.ui.auto_reply_button.isEnabled())
@@ -348,12 +354,12 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         self.ui.refresh_sessions()
         from PyQt6.QtCore import Qt
         row = self.ui.shop_list.currentItem().data(Qt.ItemDataRole.AccessibleTextRole)
-        self.assertIn("等待平台回执", row)
+        self.assertIn("本轮接待任务处理中", row)
         self.assertIn("手工备注抖音", row)
         self.assertNotIn("已获平台确认", row)
         self.assertNotIn("结果待核验", row)
         card = self.ui.shop_list.itemWidget(self.ui.shop_list.currentItem())
-        self.assertEqual(card.findChild(QPushButton, "receptionCardState").text(), "等待平台回执")
+        self.assertEqual(card.findChild(QPushButton, "receptionCardState").text(), "处理中")
         # 卡片 AI 开关只反映存储偏好（create() 现默认开启），与终端状态无关。
         self.assertEqual(card.toggle.isChecked(),
                          bool(self.registry.get(self.sid)["ai_enabled"]))

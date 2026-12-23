@@ -43,6 +43,7 @@ class LearningCompletionRefreshTests(unittest.TestCase):
         product, finish = self.start_fake_learning()
         product.learn_status = 'failed'
         finish(product.goods_id, True, 'synthetic')
+        page._learn_worker.finished.connect.call_args_list[0].args[0]()
         self.assertEqual(page.product_table.item(0, 4).text(), '学习失败')
         level, notice = page._show_message.call_args.args
         self.assertEqual(level, 'warning')
@@ -95,17 +96,22 @@ class LearningCompletionRefreshTests(unittest.TestCase):
     def test_real_thread_is_not_destroyed_when_report_precedes_exit(self):
         page = self.fixture.page
         product = self.fixture.products[1][0]
+        report_ready = threading.Event()
         release = threading.Event()
         class SlowReportWorker(LearnWorker):
             def run(self):
+                report_ready.wait()
                 self.learn_finished.emit(self.goods_id, True, 'synthetic')
-                release.wait(10)
+                # Keep the thread alive until the test has checked the report.
+                # A fixed sleep deadline can elapse while the GUI is busy.
+                release.wait()
         with patch('database.learning_service.ProductLearningService'), \
              patch('ui.Knowledge_ui.LearnWorker', SlowReportWorker):
             page._product_page_action('learn', page.current_shop_id, product.goods_id,
                                       product.id, page._thumbnail_generation)
             worker = page._learn_worker
             try:
+                report_ready.set()
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
                     if any('报告完成' in str(call.args[1]) for call in page._show_message.call_args_list):
@@ -117,6 +123,7 @@ class LearningCompletionRefreshTests(unittest.TestCase):
                 self.assertTrue(page._learning_is_busy())
                 self.assertIn((product.shop_id, product.goods_id), page._learning_product_keys)
             finally:
+                report_ready.set()
                 release.set()
                 worker.wait(2000)
                 self.app.processEvents()
@@ -155,6 +162,7 @@ class LearningCompletionRefreshTests(unittest.TestCase):
         product.learn_status = 'failed'
         with patch.object(page, '_refresh_product_table', wraps=page._refresh_product_table) as refresh:
             finish(product.goods_id, False, 'synthetic')
+            page._learn_worker.finished.connect.call_args_list[0].args[0]()
             refresh.assert_not_called()
             self.assertTrue(page._product_read_dirty)
             page._switch_to_product_tab()
@@ -168,6 +176,7 @@ class LearningCompletionRefreshTests(unittest.TestCase):
         self.assertTrue(page._product_search_timer.isActive())
         product.learn_status = 'failed'
         finish(product.goods_id, True, 'synthetic')
+        page._learn_worker.finished.connect.call_args_list[0].args[0]()
         self.assertTrue(page._product_search_timer.isActive())
         self.assertTrue(page._product_read_dirty)
         page._finish_product_search()

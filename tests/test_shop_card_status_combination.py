@@ -126,6 +126,8 @@ class CombinedShopCardStatusTests(unittest.TestCase):
         for state, expected in [
             ({'phase': 'SEND_UNVERIFIED'}, '已提交结果或停止状态待核验；请核对平台，避免重复发送'),
             ({'dispatch_pending': True}, '本轮回复等待平台回执 · 尚未确认送达，请核对平台，避免重复发送'),
+            ({'dispatch_pending': True, 'reason': 'BACKEND_DELIVERY_PENDING'},
+             '本轮接待任务处理中 · 尚未确认送达，请核对平台，避免重复发送'),
             ({'in_flight': True, 'enabled': True}, '本轮消息处理中 · 未确认前请核对平台，避免重复发送'),
         ]:
             with self.subTest(state=state):
@@ -140,6 +142,20 @@ class CombinedShopCardStatusTests(unittest.TestCase):
                     self.assertIn(expected, text)
                     self.assertIn(expected, label.toolTip())
                     self.assertFalse(self.ui._session_flags(self.registry.get(self.sid))['duty'])
+
+    def test_pause_status_does_not_attribute_scheduler_stop_to_operator(self):
+        state = {"phase": "PAUSED", "reason": "EXPLICIT_PAUSE", "enabled": False}
+        self.assertIn("接待已暂停", NativeReceptionUI._fleet_store_text(state))
+        self.assertNotIn("手动", NativeReceptionUI._fleet_store_text(state))
+        state.update(recovery_phase="BLOCKED", recovery_reason="RECOVERY_CLEANUP_UNCONFIRMED")
+        self.assertIn("原连接退出未确认", NativeReceptionUI._fleet_store_text(state))
+
+    def test_ready_store_with_draft_surfaces_manual_review(self):
+        state = {"phase": "RUNNING", "enabled": True, "ready": True}
+        label = NativeReceptionUI._fleet_store_text(state, {"draft_available": True})
+        self.assertIn("有回复草稿可供人工核对", label)
+        state.update(phase="SEND_UNVERIFIED")
+        self.assertIn("结果或停止状态待核验", NativeReceptionUI._fleet_store_text(state, {"draft_available": True}))
 
     def test_pending_identity_and_actual_login_page_are_distinct(self):
         self.ui.account_states[self.sid] = 'unverified'
@@ -171,7 +187,7 @@ class CombinedShopCardStatusTests(unittest.TestCase):
             self.ui.refresh_sessions()
             item, _ = self.current_card()
             card = self.ui.shop_list.itemWidget(item)
-            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '自动回复未开')
+            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').accessibleName(), '自动回复未开')
             self.assertIn('未配置消息接入路径', item.data(Qt.ItemDataRole.AccessibleTextRole))
 
     def test_unavailable_reader_shows_unknown_and_recovery_rechecks(self):

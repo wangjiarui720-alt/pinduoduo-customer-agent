@@ -21,7 +21,7 @@ from core.reception_dom import DEFAULT_PROFILES
 from core.reception_profiles import production_profile
 from ui.reception_auto_reply import NativeAutoReplyController, OwnedPageTransport
 from ui.reception_production import ProductionNativeAutoReplyController
-from tests.test_native_auto_reply import FakeBrowser, FakeTransport, snapshot
+from tests.test_native_auto_reply import FakeBrowser, FakeTransport, configure_immediate_replies, snapshot
 from tests import test_native_reception as ui_fixtures
 
 
@@ -40,7 +40,7 @@ class ReceptionProductionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(["production-controller-tests"])
 
-    def setUp(self):
+    def setUp(self, *, configure_timing=True):
         self.temporary = tempfile.TemporaryDirectory()
         self.folder = Path(self.temporary.name)
         self.now = 1000.0
@@ -66,15 +66,20 @@ class ReceptionProductionTests(unittest.TestCase):
         # Scope policy is synthetic too; never load or write real configuration.
         self.scope_allowed = True
         self.controller._scope_permits = Mock(side_effect=lambda reservation: self.scope_allowed)
+        if configure_timing:
+            configure_immediate_replies(self)
 
     def tearDown(self):
-        self.controller.dispose()
-        self.assertTrue(self.controller.wait_for_workers(1000))
-        self.spin(lambda: not self.host.workers)
-        self.host.close()
-        self.host.deleteLater()
-        self.app.processEvents()
-        self.temporary.cleanup()
+        try:
+            self.controller.dispose()
+            self.assertTrue(self.controller.wait_for_workers(1000))
+            self.spin(lambda: not self.host.workers)
+            self.host.close()
+            self.host.deleteLater()
+            self.app.processEvents()
+            self.temporary.cleanup()
+        finally:
+            self.doCleanups()
 
     def test_release_shop_keeps_other_shop_enabled_and_does_not_send(self):
         other = self.registry.create("douyin", "Another shop")

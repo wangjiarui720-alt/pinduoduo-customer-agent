@@ -25,8 +25,9 @@ class ReceptionStoreProductionTests(unittest.TestCase):
         production_fixtures.ReceptionProductionTests.setUpClass()
 
     def setUp(self):
+        self._configure_reply_pacing()
         self.fixture = production_fixtures.ReceptionProductionTests("test_verified_douyin_profile_is_independent_copy_without_mutating_readonly_default")
-        self.fixture.setUp()
+        self.fixture.setUp(configure_timing=False)
         self.addCleanup(self.fixture.tearDown)
         old = self.fixture.controller
         old.dispose()
@@ -58,6 +59,16 @@ class ReceptionStoreProductionTests(unittest.TestCase):
             source="verified_store_cohort", complete=True, message_identity_verified=True,
             association_verified=True, generation_verified=True)
         self.assertEqual(self.scheduler.install_baseline(cohort).status, "READY")
+
+    def _configure_reply_pacing(self):
+        # These protocol fixtures normally submit at their current synthetic
+        # timestamp. Timing tests can opt into a wait using the same config.
+        self.reception_settings = {
+            "reply_time": {"first": 0, "normal": 0},
+            "human_coop": {"enabled": False, "wait": 30},
+        }
+        self.enterContext(patch("core.reception_settings._default_config", self.reception_settings))
+        self.enterContext(patch("core.reception_reply_timing.cached_timing", return_value={"enabled": False}))
 
     @staticmethod
     def ref(name, target="A"):

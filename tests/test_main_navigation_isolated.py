@@ -34,12 +34,16 @@ class Dashboard(m._View):
   from PyQt6.QtWidgets import QPushButton
   self.review_button = QPushButton("Review",self)
   self.review_button.clicked.connect(self.open_pending_reviews)
+ def focus_pending_review_shortcut(self):
+  self.review_button.setFocus()
 class Help(m._View):
  return_requested=pyqtSignal()
+class Quality(m._View):
+ reconciliation_requested=pyqtSignal(object)
 m._FAKES.update({
  'ui.reception_dashboard':('ReceptionDashboard',Dashboard),
  'ui.reception_help':('ReceptionHelpUI',Help),
- 'ui.reply_quality_ui':('ReplyQualityUI',None),
+ 'ui.reply_quality_ui':('ReplyQualityUI',Quality),
  'ui.membership_plans':('MembershipPlansView',None),
  'ui.membership_orders':('MembershipOrdersView',None),
 })
@@ -75,8 +79,20 @@ suite=unittest.TestSuite([
  QualityNavigation('test_quality_route_reuses_registered_page'),
  QualityNavigation('test_pending_reviews_does_not_refresh_after_nested_navigation'),
  m.MainNavigationTests('test_dashboard_and_reception_open_pending_reviews'),
+ m.MainNavigationTests('test_shop_products_shortcut_opens_the_exact_shop_product_tab'),
+ m.MainNavigationTests('test_shop_reference_return_is_dismissed_by_newer_navigation'),
+ m.MainNavigationTests('test_source_navigation_does_not_override_a_newer_page'),
+ m.MainNavigationTests('test_source_navigation_returns_to_settings_if_target_changes_on_show'),
+ m.MainNavigationTests('test_partial_duty_banner_opens_shop_attention_filter'),
+ m.MainNavigationTests('test_settings_reception_attention_opens_the_same_shop_filter'),
+ m.MainNavigationTests('test_network_diagnostics_followups_return_to_origin'),
 ])
 result=unittest.TextTestRunner(verbosity=2).run(suite)
+# Release native windows only after the last test, while Qt is still alive.
+for window in m.MainNavigationTests.retained_windows:
+ window.deleteLater()
+QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+m.MainNavigationTests.retained_windows.clear()
 raise SystemExit(not result.wasSuccessful())
 '''
 
@@ -131,7 +147,14 @@ class MainNavigationIsolatedTests(unittest.TestCase):
                 self.assertIn('test_quality_route_reuses_registered_page', output)
                 self.assertIn('test_dashboard_and_reception_open_pending_reviews', output)
                 self.assertIn('test_pending_reviews_does_not_refresh_after_nested_navigation', output)
-                self.assertIn('Ran 4 tests', output)
+                self.assertIn('test_shop_products_shortcut_opens_the_exact_shop_product_tab', output)
+                self.assertIn('test_shop_reference_return_is_dismissed_by_newer_navigation', output)
+                self.assertIn('test_source_navigation_does_not_override_a_newer_page', output)
+                self.assertIn('test_source_navigation_returns_to_settings_if_target_changes_on_show', output)
+                self.assertIn('test_partial_duty_banner_opens_shop_attention_filter', output)
+                self.assertIn('test_settings_reception_attention_opens_the_same_shop_filter', output)
+                self.assertIn('test_network_diagnostics_followups_return_to_origin', output)
+                self.assertIn('Ran 11 tests', output)
                 self.assertIn('OK', output)
 
 

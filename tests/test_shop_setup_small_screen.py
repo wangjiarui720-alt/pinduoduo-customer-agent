@@ -7,7 +7,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from ui.reception_shop_setup import ReceptionShopSetupDialog
 
@@ -37,8 +37,10 @@ class ShopSetupSmallScreenTests(unittest.TestCase):
         d, save, copy = self.make_dialog(QRect(0, 0, 533, 533))
         self.assertLessEqual(d.width(), 533)
         self.assertLessEqual(d.height(), 533)
-        self.assertGreater(d.step_scroll.horizontalScrollBar().maximum(), 0)
-        self.assertTrue(d.step_scroll.horizontalScrollBar().isVisible())
+        self.assertEqual(d.step_scroll.horizontalScrollBar().maximum(), 0)
+        viewport = d.step_scroll.viewport()
+        for button in d.step_buttons:
+            self.assertTrue(viewport.rect().contains(self.rect_in(button, viewport)))
         d.controls['origins'].setPlainText('测试仓库')
         for index in range(6):
             d.set_step(index)
@@ -52,6 +54,10 @@ class ShopSetupSmallScreenTests(unittest.TestCase):
                     self.assertTrue(d.rect().contains(self.rect_in(button, d)), button.text())
                     self.assertGreaterEqual(button.height(), 40)
             self.assertEqual(d.controls['origins'].toPlainText(), '测试仓库')
+        summary_view = d.pages.currentWidget().viewport()
+        for button in (d.restore_policy_defaults_button, d.copy_button):
+            self.assertTrue(summary_view.rect().contains(self.rect_in(button, summary_view)), button.text())
+            self.assertGreaterEqual(button.height(), 32)
         save.assert_not_called()
         copy.assert_not_called()
 
@@ -75,10 +81,24 @@ class ShopSetupSmallScreenTests(unittest.TestCase):
         d, save, copy = self.make_dialog(QRect(0, 0, 360, 500))
         self.assertLessEqual(d.width(), 360)
         self.assertLessEqual(d.height(), 500)
+        d.set_step(1)
+        QTest.qWait(10)
+        style_scroll = d.pages.currentWidget()
+        self.assertEqual(style_scroll.horizontalScrollBar().maximum(), 0)
+        for card in d.style_buttons.values():
+            for label in card.findChildren(QLabel):
+                self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text())
+        style_scroll.ensureWidgetVisible(d.style_preview_reply)
+        QTest.qWait(10)
+        viewport = style_scroll.viewport()
+        self.assertTrue(viewport.rect().contains(self.rect_in(d.style_preview_reply, viewport)))
         d.set_step(5)
         QTest.qWait(30)
         d.activateWindow()
         QTest.qWait(20)
+        self.assertGreater(d.step_scroll.horizontalScrollBar().maximum(), 0)
+        step_viewport = d.step_scroll.viewport()
+        self.assertTrue(step_viewport.rect().contains(self.rect_in(d.step_buttons[-1], step_viewport)))
         self.assertGreater(d.footer_scroll.horizontalScrollBar().maximum(), 0)
         for button in (d.cancel_button, d.previous_button, d.save_button):
             button.setFocus(Qt.FocusReason.TabFocusReason)

@@ -460,6 +460,10 @@ class QaControllerScopeTests(unittest.TestCase):
         from PyQt6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication(["qa-scope-tests"])
 
+    def setUp(self):
+        from tests.test_native_auto_reply import configure_immediate_replies
+        configure_immediate_replies(self)
+
     @staticmethod
     def _registry(folder):
         """A registry whose created stores already carry a verified identity.
@@ -890,7 +894,8 @@ class QaSdkPinnedConversationTests(unittest.TestCase):
 
     def setUp(self):
         from PyQt6.QtWidgets import QPushButton, QVBoxLayout, QWidget
-        from tests.test_native_auto_reply import FakeBrowser, FakeTransport
+        from tests.test_native_auto_reply import FakeBrowser, FakeTransport, configure_immediate_replies
+        configure_immediate_replies(self)
         self.folder = tempfile.TemporaryDirectory()
         self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
         self.session = self.registry.create("douyin")

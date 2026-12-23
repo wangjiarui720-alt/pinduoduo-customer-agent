@@ -32,6 +32,24 @@ _CONTEXT_RETIRE_FLAGS = ("lease_present", "core_lease_same", "owner_epoch_same",
     "core_owner_epoch_same", "core_document_epoch_same", "pending_present")
 
 
+def owned_endpoint(config, page, target_id):
+    """Owned page 的 CDP endpoint；WebView2 页用独立端口覆盖 config.port。
+
+    QtWebEngine 的 page 没有 ``devtools_port``，走 config.exact_endpoint；
+    WebView2 的 page 提供 ``devtools_port()``（host 的 --remote-debugging-port），
+    用 config.exact_endpoint_at 生成 ``ws://127.0.0.1:{port}/devtools/page/{id}``。
+    """
+    port = getattr(page, "devtools_port", None)
+    if callable(port):
+        try:
+            port = port()
+        except Exception:
+            port = None
+    if port is None:
+        return config.exact_endpoint(target_id)
+    return config.exact_endpoint_at(target_id, port)
+
+
 def project_context_retire(raw):
     """Copy only fixed retirement codes/counts/booleans; no original values."""
     if (type(raw) is not dict or set(raw) != {"schema_version", "retire_sequence", "reason", *_CONTEXT_RETIRE_FLAGS}
@@ -158,7 +176,7 @@ class OwnedPageCdpObserver(QObject):
                     or p.username or p.password or p.path.rstrip("/") != "/pc_seller_v2/main/workspace"):
                 return None
             target_id = page.devToolsId()
-            endpoint = self.config.exact_endpoint(target_id)
+            endpoint = owned_endpoint(self.config, page, target_id)
             return browser, page, profile, self.host._identity_epochs.get(self.sid, 0), binding, url, endpoint, target_id
         except Exception:
             return None

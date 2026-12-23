@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from core.reception_dom import DEFAULT_PROFILES
 from core.reception_ingress import OwnedIngressScope
-from core.reception_store_dispatch import (PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE,
+from core.reception_store_dispatch import (PDD_CONSULTATION_REVIEW_KIND, PDD_NATIVE_DELIVERY_CONTRACT, PDD_NATIVE_EVENT_SOURCE,
     PENDING_REPLY_CONTRACT, SDK_DELIVERY_CONTRACT,
     StoreCohort, StoreFocusAnswer, StoreFocusFailure, StoreFocusRequest, StoreInboundEvent, StoreMessageRef)
 from tests import test_reception_store_production as fixtures
@@ -768,7 +768,7 @@ class PddFocusCaptureTests(unittest.TestCase):
         adapter._disposed = False
         return adapter, record, browser, scope
 
-    def _start(self, *, native_text_panel=False, timer=None):
+    def _start(self, *, native_text_panel=False, consultation_review=False, timer=None):
         adapter, _, browser, scope = self._fixture()
         adapter._assert_ui = lambda: None  # No Qt timer or real renderer in this fixture.
         adapter.controller._disposed = False
@@ -786,6 +786,10 @@ class PddFocusCaptureTests(unittest.TestCase):
                 source=PDD_NATIVE_EVENT_SOURCE, delivery_contract=PDD_NATIVE_DELIVERY_CONTRACT,
                 pending_reply_verified=False, protocol_buyer_verified=True,
                 loaded_id_exclusion_verified=True, registration_sequence=1)
+        if consultation_review:
+            event = replace(event, kind=PDD_CONSULTATION_REVIEW_KIND, source=PDD_NATIVE_EVENT_SOURCE,
+                delivery_contract=PDD_NATIVE_DELIVERY_CONTRACT, pending_reply_verified=False,
+                protocol_buyer_verified=True, loaded_id_exclusion_verified=True, registration_sequence=1)
         proofs = []
         request = StoreFocusRequest(event, "a" * 32, 1, timer.now + 12)
         self.assertTrue(adapter.set_enabled(scope.session_id, True))
@@ -808,12 +812,13 @@ class PddFocusCaptureTests(unittest.TestCase):
         with patch("ui.reception_store_focus.NativeAutoReplyController._snapshot", return_value=(data, snapshot)):
             page.respond(raw)
 
-    def test_native_panel_answer_is_bound_to_the_selected_document(self):
+    def test_native_panel_direct_read_binds_the_answer_to_the_owned_document(self):
         for changed in (False, True):
             with self.subTest(changed=changed):
                 adapter, page, _, scope, proofs = self._start(native_text_panel=True)
-                page.respond(ACTION_RESULT)
+                self.assertEqual(len(page.commands), 1)
                 self.assertIn('"pdd_panel_source": "420"', page.commands[-1][0])
+                self.assertIn('"direct_read"', page.commands[-1][0])
                 data = dict(adapter_verified=True, account_identity_verified=True, render_pending=False,
                             replyable=False, composer_empty=True, attachments_present=False)
                 snapshot = SimpleNamespace(platform=scope.platform, session_id=scope.session_id,
@@ -832,33 +837,28 @@ class PddFocusCaptureTests(unittest.TestCase):
                     self.assertEqual(len(proofs), 1)
                     self.assertIs(type(proofs[0]), StoreFocusAnswer)
                     self.assertEqual(proofs[0].outgoing_message_id, "421")
-                self.assertEqual(len(page.commands), 2)
+                self.assertEqual(len(page.commands), 1)
 
-    def test_selected_pdd_with_empty_native_history_reopens_at_most_once(self):
+    def test_pdd_direct_read_waits_for_history_without_opening_a_conversation(self):
         adapter, page, timer, scope, proofs = self._start()
-        page.respond(ACTION_RESULT)
+        self.assertIn('"direct_read"', page.commands[0][0])
         self._read(page, scope, "A", empty_history=True)
         timer.now = 4.3
         adapter.tick()
         self._read(page, scope, "A", empty_history=True)
-        self.assertEqual(adapter.metadata(scope.session_id)["phase"], "ACTION")
-        self.assertIn('"pdd_reopen_anchor": "message-A"', page.commands[-1][0])
+        self.assertEqual(adapter.metadata(scope.session_id)["phase"], "WAIT")
+        self.assertEqual(len(page.commands), 2)
         self.assertEqual(proofs, [])
-        page.respond(self.OPEN_RESULT)
-        timer.now += 1.1
-        adapter.tick()
-        count = len(page.commands)
-        self._read(page, scope, "A", empty_history=True)
-        self.assertEqual(len(page.commands), count)
         timer.now += 0.2
         adapter.tick()
         self._read(page, scope, "A")
         self.assertEqual(len(proofs), 1)
         self.assertTrue(proofs[0].association_verified)
+        self.assertEqual(len(page.commands), 3)
+        self.assertTrue(all('"direct_read"' in script for script, _ in page.commands))
 
     def test_pending_read_preserves_last_completed_diagnostics_through_timeout(self):
         adapter, page, timer, scope, proofs = self._start()
-        page.respond(ACTION_RESULT)
         self._read(page, scope, "A", empty_history=True)
         timer.now += 0.2
         adapter.tick()
@@ -872,7 +872,7 @@ class PddFocusCaptureTests(unittest.TestCase):
         self.assertIs(type(proofs[0]), StoreFocusFailure)
 
     def test_open_dispatched_waits_until_the_requested_selection_is_proven(self):
-        adapter, page, timer, scope, proofs = self._start()
+        adapter, page, timer, scope, proofs = self._start(consultation_review=True)
         page.respond(self.OPEN_RESULT)
         self.assertEqual(len(page.commands), 1)
         self.assertEqual(adapter.metadata(scope.session_id)["phase"], "WAIT")
@@ -893,7 +893,7 @@ class PddFocusCaptureTests(unittest.TestCase):
 
                 with patch("ui.reception_store_focus.hold_owned_page_active", side_effect=activate), patch(
                         "ui.reception_store_focus.time.time", side_effect=lambda: timer.now):
-                    adapter, page, _, scope, proofs = self._start(timer=timer)
+                    adapter, page, _, scope, proofs = self._start(timer=timer, consultation_review=True)
 
                 self.assertEqual(len(page.commands), 1)
                 arguments = page.commands[0][0].split(")(", 1)[1].split(",function(){return ", 1)[0]
@@ -908,15 +908,15 @@ class PddFocusCaptureTests(unittest.TestCase):
                 self.assertIs(type(proofs[0]), StoreFocusFailure)
                 self.assertEqual(len(page.commands), 1)
 
-    def test_background_activity_spans_open_wait_and_read_until_original_deadline(self):
+    def test_background_activity_spans_direct_read_until_original_deadline(self):
         with patch("ui.reception_store_focus.hold_owned_page_active", create=True) as activity:
             adapter, page, timer, scope, proofs = self._start()
             activity.assert_called_once_with(page)
             release = activity.return_value
             release.assert_not_called()
-            page.respond(self.OPEN_RESULT)
-            release.assert_not_called()
-            self.assertEqual(adapter.metadata(scope.session_id)["phase"], "WAIT")
+            self.assertEqual(adapter.metadata(scope.session_id)["phase"], "READ")
+            self.assertEqual(len(page.commands), 1)
+            self.assertIn('"direct_read"', page.commands[0][0])
             timer.now = 3.0
             adapter.tick()
             activity.assert_called_once_with(page)
@@ -936,8 +936,8 @@ class PddFocusCaptureTests(unittest.TestCase):
                 adapter, page, _timer, scope, proofs = self._start()
                 request = adapter._pending[scope.session_id].request
                 release = activity.return_value
-                page.respond(ACTION_RESULT)
                 release.assert_not_called()
+                self.assertIn('"direct_read"', page.commands[0][0])
                 if complete:
                     self._read(page, scope, "A")
                     self.assertEqual(len(proofs), 1)
@@ -952,7 +952,7 @@ class PddFocusCaptureTests(unittest.TestCase):
     def test_stalled_pdd_selection_reopens_once_after_elapsed_time(self):
         for initial_result in (ACTION_RESULT, self.OPEN_RESULT):
             with self.subTest(initial=initial_result["reason"]):
-                adapter, page, timer, scope, proofs = self._start()
+                adapter, page, timer, scope, proofs = self._start(consultation_review=True)
                 page.respond(initial_result)
                 if initial_result == self.OPEN_RESULT:
                     timer.now += 1.1
@@ -981,7 +981,7 @@ class PddFocusCaptureTests(unittest.TestCase):
     def test_pdd_stall_does_not_reopen_when_selection_or_draft_changed(self):
         for target, draft in (("C", ""), ("B", "人工草稿")):
             with self.subTest(target=target, has_draft=bool(draft)):
-                adapter, page, timer, scope, _ = self._start()
+                adapter, page, timer, scope, _ = self._start(consultation_review=True)
                 page.respond(ACTION_RESULT)
                 self._read(page, scope, "B")
                 timer.now = 4.3

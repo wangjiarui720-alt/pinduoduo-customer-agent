@@ -76,7 +76,9 @@ class ModalSetupDraftTests(unittest.TestCase):
     def test_escape_and_close_preserve_and_separate_shops(self):
         self.open_with(lambda d: (d.controls['origins'].setPlainText('原店仓库'),
                                   QTest.keyClick(d, Qt.Key.Key_Escape)))
+        self.assertEqual(self.ui.setup_button.text(), '继续店铺六步设置')
         self.fixture.select(self.fixture.b)
+        self.assertEqual(self.ui.setup_button.text(), '店铺信息助手 · 六步设置')
         def other(dialog):
             self.assertEqual(dialog.controls['origins'].toPlainText(), '')
             dialog.controls['origins'].setPlainText('另一店仓库')
@@ -122,6 +124,7 @@ class ModalSetupDraftTests(unittest.TestCase):
                        return_value=QMessageBox.StandardButton.Cancel) as question:
                 self.ui._discard_modal_wizard_draft()
                 self.assertIn('当前账号与草稿来源不同', question.call_args.args[2])
+                self.assertIn('抖音 / 官方店铺 same-official-id', question.call_args.args[2])
         self.assertIn(self.ui._selected_scope, self.ui._modal_wizard_drafts)
         self.assertFalse(self.fixture.path.exists())
         with patch.object(self.ui, '_verified_sessions', side_effect=changed), \
@@ -157,12 +160,33 @@ class ModalSetupDraftTests(unittest.TestCase):
 
     def test_discard_requires_confirmation_and_rechecks_scope(self):
         self.open_with(lambda d: (d.controls['origins'].setPlainText('待保留'), d.reject()))
+        self.assertEqual(self.ui.setup_button.text(), '继续店铺六步设置')
         with patch('ui.reception_shop_settings.QMessageBox.question', return_value=QMessageBox.StandardButton.Cancel):
             self.ui._discard_modal_wizard_draft()
         self.assertIn(self.ui._selected_scope, self.ui._modal_wizard_drafts)
         with patch('ui.reception_shop_settings.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             self.ui._discard_modal_wizard_draft()
         self.assertNotIn(self.ui._selected_scope, self.ui._modal_wizard_drafts)
+        self.assertEqual(self.ui.setup_button.text(), '店铺信息助手 · 六步设置')
+        self.assertFalse(self.fixture.path.exists())
+
+    def test_switch_during_discard_identity_read_does_not_open_confirmation(self):
+        self.open_with(lambda d: (d.controls['origins'].setPlainText('原店草稿'), d.reject()))
+        scope = self.ui._selected_scope
+        entry = self.ui._modal_wizard_drafts[scope]
+        original_binding = self.ui._modal_wizard_binding
+
+        def read_then_switch(captured_scope):
+            binding = original_binding(captured_scope)
+            self.fixture.select(self.fixture.b)
+            return binding
+
+        with patch.object(self.ui, '_modal_wizard_binding', side_effect=read_then_switch), \
+             patch('ui.reception_shop_settings.QMessageBox.question') as question:
+            self.ui._discard_modal_wizard_draft()
+        question.assert_not_called()
+        self.assertNotEqual(self.ui._selected_scope, scope)
+        self.assertIs(self.ui._modal_wizard_drafts[scope], entry)
         self.assertFalse(self.fixture.path.exists())
 
     def test_account_rebind_during_discard_confirmation_preserves_draft(self):
@@ -184,6 +208,30 @@ class ModalSetupDraftTests(unittest.TestCase):
         self.assertIn('草稿仍保留', self.ui.status_label.text())
         self.assertFalse(self.fixture.path.exists())
 
+    def test_policy_defaults_are_staged_until_wizard_save(self):
+        from core.reception_service_profile import DEFAULT_PROFILE
+        def stage_and_save(dialog):
+            dialog.controls['origins'].setPlainText('深圳仓')
+            dialog.controls['couriers'].set_values(['中通快递'])
+            dialog.controls['shipping_time'].setCurrentText('48小时内发货')
+            insurance = dialog.controls['insurance']
+            insurance.setCurrentIndex(next(i for i in range(insurance.count()) if insurance.itemData(i) is True))
+            dialog.controls['insurance_note'].setPlainText('示例说明')
+            dialog.controls['reply_length'].setCurrentIndex(1)
+            style = dialog.style_combo.currentText()
+            dialog.set_step(5)
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+                dialog.restore_policy_defaults_button.click()
+            self.assertFalse(self.fixture.path.exists())
+            self.assertEqual(dialog.values(), DEFAULT_PROFILE)
+            self.assertEqual(dialog.style_combo.currentText(), style)
+            self.assertFalse(dialog.controls['insurance_note'].isEnabled())
+            self.assertFalse(dialog.length_slider.isEnabled())
+            self.assertIn('保存后生效', dialog.status.text())
+            self.assertTrue(dialog.save())
+        self.open_with(stage_and_save)
+        self.assertEqual(self.fixture.store.get('douyin', 'same-official-id')['service_profile'], DEFAULT_PROFILE)
+
     def test_successful_save_removes_only_saved_draft(self):
         def save(dialog):
             dialog.controls['origins'].setPlainText('深圳仓')
@@ -192,6 +240,7 @@ class ModalSetupDraftTests(unittest.TestCase):
         self.open_with(save)
         self.assertNotIn(self.ui._selected_scope, self.ui._modal_wizard_drafts)
         self.assertEqual(self.fixture.store.get('douyin', 'same-official-id')['service_profile']['origins'], ['深圳仓'])
+        self.assertIn('已有保存的基础配置', self.ui.setup_button.toolTip())
 
     def test_edits_during_save_are_not_discarded(self):
         def save_and_edit(dialog):

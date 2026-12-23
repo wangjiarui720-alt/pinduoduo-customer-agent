@@ -29,7 +29,7 @@ def _fmt_time(value):
         if ts > 1e12:  # 毫秒时间戳
             ts /= 1000.0
         return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError, OSError):
         return str(value)
 
 

@@ -1,5 +1,6 @@
 """Task-source and lifecycle checks without Qt, network, model or sender."""
 from dataclasses import replace
+import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import ANY, Mock, patch
@@ -52,10 +53,16 @@ class FakeRuntime:
         return StoreDispatchOutcome("QUEUED", "VERIFIED_PENDING_REPLY")
 
 
+def scanner_for_simulated_clock(runtime, *, read_timeout=20.0):
+    with patch.dict(os.environ, {"VUTIDE_PENDING_SCAN_INTERVAL": ""}):
+        return PendingReplyScanner(runtime, clock=lambda: runtime.now,
+                                   interval=15.0, read_timeout=read_timeout)
+
+
 class PendingScannerTests(unittest.TestCase):
     def setUp(self):
         self.runtime = FakeRuntime()
-        self.scanner = PendingReplyScanner(self.runtime, clock=lambda: self.runtime.now)
+        self.scanner = scanner_for_simulated_clock(self.runtime)
         self.builder = patch("ui.reception_pending.build_pending_script", return_value="READ_ONLY_SCRIPT")
         self.build_mock = self.builder.start()
         self.addCleanup(self.builder.stop)

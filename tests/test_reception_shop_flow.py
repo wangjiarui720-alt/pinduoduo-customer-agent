@@ -223,13 +223,30 @@ class NativeShopFlowTests(unittest.TestCase):
         self.finish_scan(sid)
         original = self.registry.get(sid)
         self.ui._identity_probe_enabled = True
-        with patch("core.reception_dom.build_account_identity_script", side_effect=RuntimeError("synthetic probe failure")) as build:
+        with patch("core.reception_dom.build_account_identity_script", side_effect=RuntimeError("synthetic build failure")) as build, \
+             patch("ui.reception_native_input.run_owned_page_script") as dispatch:
             self.ui._probe_account_identity(sid, self.ui.browsers[sid])
         build.assert_called_once_with("pinduoduo")
+        dispatch.assert_not_called()
+        self.assertNotIn(sid, self.ui._identity_pending)
         current = self.registry.get(sid)
         self.assertEqual((current["shop_id"], current["user_id"], current["legacy_account"]),
                          (original["shop_id"], original["user_id"], original["legacy_account"]))
         self.assertEqual(self.ui.account_states[sid], "unverified")
+
+    def test_pdd_dispatch_error_preserves_recent_verification_until_repeated(self):
+        sid = self.ui.create_shop("pinduoduo")["session_id"]
+        self.finish_scan(sid)
+        original = self.registry.get(sid)
+        self.ui._identity_probe_enabled = True
+        with patch("ui.reception_native_input.run_owned_page_script",
+                   side_effect=RuntimeError("synthetic renderer busy")) as dispatch:
+            self.ui._probe_account_identity(sid, self.ui.browsers[sid])
+            self.assertEqual(self.ui.account_states[sid], "verified")
+            self.ui._probe_account_identity(sid, self.ui.browsers[sid])
+        self.assertEqual(dispatch.call_count, 2)
+        self.assertEqual(self.ui.account_states[sid], "unverified")
+        self.assertEqual(self.registry.get(sid), original)
 
     def test_pdd_verified_dom_identity_preserves_matching_official_binding(self):
         a = self.ui.create_shop("pinduoduo")

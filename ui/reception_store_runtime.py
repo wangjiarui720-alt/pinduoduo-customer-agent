@@ -141,6 +141,7 @@ class _Run:
     focus_retry_at: float = 0.0
     focus_failures: int = 0
     focus_retry_targets: dict[tuple[str, str], float] = field(default_factory=dict)
+    realtime_buyer_callback_count: int = 0
 
 
 class StoreReceptionRuntime(QObject):
@@ -263,10 +264,18 @@ class StoreReceptionRuntime(QObject):
         # 页面被替换 -> _recheck 报 store_runtime_page_unverified -> pause。
         # current_route_kind == chat_url 已在上方 binding 校验兜住「还在接待页」。
         spa = scope.platform in ("kuaishou", "weixin_store")
+        # profile 的持久化目录是 setPersistentStoragePath(record["profile_dir"])
+        # 写死的（platform_browser.py），与 record["profile_dir"] 同一字符串。
+        # Path.resolve() 在 Windows 上走 GetFinalPathNameByHandle（打开文件句柄
+        # 的磁盘调用），_capture 每 250ms/店跑一次，串上 registry.get 的重复校验
+        # 会把主线程打满。字符串相等即同源，无需每次 resolve；仅当拼写不同（
+        # 罕见漂移/等价拼写）才回退 resolve 做规范性比对。
+        storage = profile.persistentStoragePath()
         if (page is None or profile is None or page.profile() is not profile
                 or (not spa and browser.view.url().toString() != scope.page_url)
-                or not profile.persistentStoragePath()
-                or Path(profile.persistentStoragePath()).resolve() != Path(record["profile_dir"]).resolve()
+                or not storage
+                or (storage != record["profile_dir"]
+                    and Path(storage).resolve() != Path(record["profile_dir"]).resolve())
                 or self.controller.scope_provider(sid) != value):
             raise ValueError("store_runtime_page_unverified")
         held = (browser, page, profile, self.host._identity_epochs.get(sid, 0),
@@ -601,6 +610,10 @@ class StoreReceptionRuntime(QObject):
                     or event_delivery_contract(event) != run.held[-2]):
                 _trace_event("pilot_rejected")
                 return
+        if (event.realtime_verified is True and event.direction_verified is True
+                and event.direction == "buyer" and event.history is not True
+                and event.pending_reply_verified is False):
+            run.realtime_buyer_callback_count += 1
         outcome = self.scheduler.observe(event)
         _trace_event("observe_" + str(getattr(outcome, "status", "?")))
         # 2026-11-26 官方预警收尾诊断：PDD panel 候选投递后若被调度器静默
@@ -630,6 +643,8 @@ class StoreReceptionRuntime(QObject):
             review_reason = PDD_PANEL_REVIEW_REASONS.get(event.kind)
             if review_reason and outcome.reason in {review_reason, "OBLIGATION_NEEDS_HUMAN"}:
                 run.reason = review_reason
+            elif outcome.status == "SKIPPED" and outcome.reason == "OBLIGATION_AWAITING_CONFIRMATION":
+                run.reason = "OBLIGATION_AWAITING_CONFIRMATION"
             else:
                 run.reason = "EVENT_QUEUED" if outcome.status == "QUEUED" else "EVENT_NOT_ADMITTED"
             self._publish(run)
@@ -944,6 +959,7 @@ class StoreReceptionRuntime(QObject):
                 "ready": bool(run.enabled and run.source_started is True and run.phase == "RUNNING" and state["status"] == "READY"),
                 "source_started": run.source_started, "focus_pending": run.focus is not None,
                 "queued": state["queued"], "in_flight": state["in_flight"],
+                "realtime_buyer_callback_count": run.realtime_buyer_callback_count,
                 "cleanup_ok": run.cleanup_ok, "can_send": False, "last_focus_rejection": rejection,
                 "last_recheck_failure": run.last_recheck_failure,
                 "controller_pause_signal": run.controller_pause_signal if run.reason == "CONTROLLER_PAUSED" else None}

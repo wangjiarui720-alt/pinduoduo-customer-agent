@@ -1701,7 +1701,8 @@ class NativeAutoReplyController(QObject):
                     self._trace("send_receipt_not_sent", sid=sid[:8], status=status, code=code,
                                 detail=_safe_pdd_preflight_detail(raw), confirmed=raw.get("confirmed") is True)
                     self._finish_send(sid, "NOT_SENT", verified_not_sent=(
-                        isinstance(self.transport, OwnedPageTransport) and raw.get("verified_not_sent") is True))
+                        isinstance(self.transport, OwnedPageTransport) and raw.get("verified_not_sent") is True),
+                        pre_send_code=code)
                 else:
                     # 2026-11-19 诊断：else 分支此前无日志。raw 既非
                     # submitted=True，也非 (submitted=False + BLOCKED/CANCELLED)
@@ -1996,7 +1997,7 @@ class NativeAutoReplyController(QObject):
                        or (pending and pending["kind"] == "send" and state.get("sdk_preflight_only") is not True))
             self._finish_send(sid, "SENT_UNVERIFIED" if unknown else "NOT_SENT")
 
-    def _finish_send(self, sid, status, outgoing_id="", *, verified_not_sent=False):
+    def _finish_send(self, sid, status, outgoing_id="", *, verified_not_sent=False, pre_send_code=""):
         state = self._sends.pop(sid, None)
         if not state:
             return
@@ -2029,7 +2030,20 @@ class NativeAutoReplyController(QObject):
         text = ("平台新增消息 ID 已确认" if outcome.status == "SENT" else
                 "平台历史已确认存在回复，发送方未核实" if outcome.status == "ANSWER_PRESENT" else
                 "发送状态未核验，请核对平台，避免重复发送" if outcome.status == "SENT_UNVERIFIED" else
+                "已在发送前取消，候选回复保留待核对"
+                if outcome.status == "CANCELLED" and outcome.reason == "adapter_cancelled_before_side_effect" else
                 "发送前条件未通过，候选保留待核对")
+        if outcome.status == "CANCELLED" and outcome.reason == "adapter_cancelled_before_side_effect":
+            detail = {
+                "SDK_INITIALIZATION_PENDING": "平台消息组件仍在初始化",
+                "SDK_SEND_CONTEXT_CHANGED": "发送前会话状态已变化",
+                "SDK_SEND_PREFLIGHT_TIMEOUT": "发送前平台检查超时",
+                "SDK_SEND_LEASE_EXPIRED": "发送前核验已过期",
+                "SEND_PREFLIGHT_CHANGED": "发送前会话状态已变化",
+                "SEND_DISPATCH_LEASE_EXPIRED": "发送前核验已过期",
+            }.get(pre_send_code)
+            if detail:
+                text = f"{detail}，本轮未发送，候选回复保留待核对"
         self._status(sid, outcome.status, text)
 
     def dispose(self):

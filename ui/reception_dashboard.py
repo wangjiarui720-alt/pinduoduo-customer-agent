@@ -12,12 +12,17 @@ from pathlib import Path
 
 from weakref import ref
 
+from PyQt6 import sip
 from PyQt6.QtCore import QDate, QEvent, Qt, QTimer, QPointF, QRectF, QSize, pyqtSignal
 from PyQt6.QtGui import (QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF,
                          QKeySequence, QShortcut, QTextLayout, QTextOption, QWheelEvent)
 from PyQt6.QtWidgets import (QApplication, QBoxLayout, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                              QGridLayout, QWidget, QSizePolicy, QComboBox, QDateEdit, QScrollArea)
-from qfluentwidgets import BodyLabel, CaptionLabel, PrimaryPushButton
+from qfluentwidgets import BodyLabel, CaptionLabel, FluentIcon, PrimaryPushButton, Theme
+
+from ui.reception_dashboard_operator_stats import operator_overview_stats, receipt_operator
+from ui.reception_dashboard_response_stats import confirmation_response_stats
+from ui.reception_status_reporter import reception_status_category
 
 _ROOT = Path(__file__).resolve().parents[1]
 _WATCHDOG_PATH = _ROOT / "runtime" / "unreplied_watchdog.jsonl"
@@ -25,8 +30,13 @@ _NO_HISTORY_IN_RANGE = "所选日期暂无可显示的回执记录"
 _RECEIPT_LEDGER_MISSING = "回执账本尚未建立"
 _RECEIPT_LEDGER_ERROR = "收发统计读取失败"
 _UNSUPPORTED_SCOPE = "当前筛选暂无可用统计。可选择已核验的拼多多或飞鸽店铺。"
+_SHOP_BINDING_UNVERIFIED = "当前筛选的店铺绑定待核验，请重新选择店铺。"
+_OPERATOR_BINDING_UNVERIFIED = "当前筛选的客服账号待核验，请重新选择客服。"
+_ALL_OPERATORS = "全部客服"
+_SHOP_BINDING_ROLE = Qt.ItemDataRole.UserRole + 1
 _RECEIPT_PLATFORMS = {"pinduoduo": "拼多多", "douyin": "飞鸽"}
 _TREND_SCOPE = "按小时或按天显示本地回执或发送尝试关联的买家消息。"
+_RANK_INITIAL_ROWS = 8
 
 
 class _WrappingLabel(QLabel):
@@ -174,10 +184,15 @@ def _watchdog_series(alias_filter=None, window=None, *, rows=None, show_gaps=Fal
     return series
 
 
-def _day_stats(root: str, start_ts: float, end_ts: float, *, shop_id=None):
-    """按日期与已核验的（平台、店铺）范围读取本地统计。"""
+def _day_stats(root: str, start_ts: float, end_ts: float, *, shop_id=None, operator=None):
+    """按日期与已核验的店铺或客服范围读取本地统计。"""
     from core.reception_dashboard_stats import overview_message_stats
-    stats = overview_message_stats(root, start_ts, end_ts, shop=shop_id)
+    if operator is None:
+        stats = overview_message_stats(root, start_ts, end_ts, shop=shop_id)
+    else:
+        if shop_id is not None and operator[:2] != shop_id:
+            raise ValueError("operator outside shop scope")
+        stats = operator_overview_stats(root, start_ts, end_ts, operator=operator)
     if stats["source"] == "missing":
         raise FileNotFoundError("receipt ledger missing")
     if stats["source"] != "ready":
@@ -193,8 +208,42 @@ def _read_dashboard_sessions(registry):
     return sessions if isinstance(sessions, (list, tuple)) else None
 
 
+def _verified_receipt_shop(session):
+    if not isinstance(session, dict) or session.get("identity_verified") is not True:
+        return None
+    platform, shop_id = session.get("platform"), session.get("shop_id")
+    if (isinstance(platform, str) and platform in _RECEIPT_PLATFORMS
+            and isinstance(shop_id, str) and shop_id.strip()):
+        return platform, shop_id
+    return None
+
+
+def _shop_option_binding(session):
+    """Capture the account that was shown when a selector option was issued."""
+    return (session["session_id"], session.get("platform"), session.get("shop_id"),
+            session.get("user_id"), session.get("identity_verified") is True)
+
+
+def _shop_selection_verified(dashboard, session_id):
+    if session_id is None:
+        return True
+    binding = dashboard.shop_filter.currentData(_SHOP_BINDING_ROLE)
+    return (isinstance(binding, tuple) and binding == getattr(dashboard, "_selected_shop_binding", None)
+            and binding == getattr(dashboard, "_shop_option_bindings", {}).get(session_id))
+
+
+def _selected_history_operator(dashboard, shop_id):
+    if dashboard.phase_filter.currentText() in ("", _ALL_OPERATORS):
+        return None, ""
+    operator = dashboard.phase_filter.currentData()
+    if (type(operator) is not tuple or operator not in getattr(dashboard, "_operator_labels", {})
+            or (shop_id is not None and operator[:2] != shop_id)):
+        return None, _OPERATOR_BINDING_UNVERIFIED
+    return operator, ""
+
+
 def _trim_series(points):
-    """去掉首尾零值小时/日（保留中间空档，与旧趋势图口径一致）；全零返回空。"""
+    """去掉单日趋势首尾的零值小时，保留中间空档。"""
     indexes = [i for i, (_, value) in enumerate(points) if value]
     if not indexes:
         return []
@@ -211,6 +260,20 @@ def _day_range(key):
     end = (datetime.combine(today, clock_time.min).timestamp() if key == "yesterday"
            else math.nextafter(now, math.inf))
     return start, end
+
+
+def _history_interval(range_key, custom_day):
+    if range_key != "custom":
+        return _day_range(range_key)
+    try:
+        start = datetime.combine(custom_day, clock_time.min).timestamp()
+        next_midnight = datetime.combine(custom_day + timedelta(days=1), clock_time.min).timestamp()
+    except OSError:
+        # Windows mktime can reject local midnights near the Unix epoch.
+        day = QDate(custom_day.year, custom_day.month, custom_day.day)
+        start = day.startOfDay().toSecsSinceEpoch()
+        next_midnight = day.addDays(1).startOfDay().toSecsSinceEpoch()
+    return max(0.0, start), min(next_midnight, math.nextafter(time.time(), math.inf))
 
 
 def _shop_ranking(*, rows=None):
@@ -377,9 +440,9 @@ class _LineChart(QFrame):
                          Qt.TextFlag.TextWordWrap, title)
         if not self._points:
             painter.setFont(QFont("Microsoft YaHei UI", 9))
-            painter.setPen(QColor("#9AA5B1"))
-            painter.drawText(self.rect().adjusted(16, 35, -16, -16),
-                             Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            painter.setPen(QColor("#596A7E"))
+            painter.drawText(self.rect().adjusted(16, 42, -16, -16),
+                             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
                              self._empty_message)
             return
         area = self._plot_area()
@@ -393,7 +456,7 @@ class _LineChart(QFrame):
             y = area.bottom() - area.height() * tick / max_v
             painter.setPen(axis_pen)
             painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
-            painter.setPen(QColor("#9AA5B1"))
+            painter.setPen(QColor("#596A7E"))
             label = metrics.elidedText(str(tick), Qt.TextElideMode.ElideRight, label_width)
             painter.drawText(QRectF(6, y - 8, label_width, 16),
                              Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, label)
@@ -460,10 +523,13 @@ class _RankRow(QFrame):
         super().__init__(parent)
         self.setObjectName("dashboardRankRow")
         self.setCursor(Qt.CursorShape.PointingHandCursor if on_click else Qt.CursorShape.ArrowCursor)
-        self.setStyleSheet(
-            "QFrame#dashboardRankRow { background:#FDFEFF; border-radius:6px; }"
-            "QFrame#dashboardRankRow:hover { background:#DCEBFF; }"
-        )
+        style = "QFrame#dashboardRankRow { background:#FDFEFF; border-radius:6px; }"
+        if on_click:
+            style += "QFrame#dashboardRankRow:hover, QFrame#dashboardRankRow:focus { background:#DCEBFF; }"
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.setAccessibleName(f"筛选 {name}")
+            self.setAccessibleDescription(f"收 {received}，回 {replied}。按回车或空格查看本店趋势。")
+        self.setStyleSheet(style)
         row_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
         row_layout.setContentsMargins(12, 8, 12, 8)
         identity = QHBoxLayout()
@@ -514,6 +580,13 @@ class _RankRow(QFrame):
         layout.setSpacing(4 if compact else self._ROW_SPACING)
         self._counts_layout.setDirection(direction)
         self._counts_layout.setSpacing(2 if compact else self._ROW_SPACING)
+        # Stacked counts span the content width. Give each label its own
+        # wrapped height so the vertical layout cannot clip a long number.
+        content_width = max(1, self.width() - margins.left() - margins.right())
+        for label in self._count_labels:
+            height = label.heightForWidth(content_width) if compact else 0
+            if label.minimumHeight() != height:
+                label.setMinimumHeight(height)
         # The parent may still give this row its previous horizontal height.
         # Reserve space for the current wrapping before the next layout pass.
         minimum_height = max(0, layout.minimumHeightForWidth(self.width()))
@@ -527,6 +600,27 @@ class _RankRow(QFrame):
             return
         super().mousePressEvent(event)
 
+    def keyPressEvent(self, event):
+        if self._on_click is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            if not event.isAutoRepeat():
+                self._on_click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class _TrendPanel(QFrame):
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            layout = self.layout()
+            if layout is not None:
+                # A wrapped coverage note can grow after the grid has chosen its row height.
+                minimum = layout.totalHeightForWidth(self.width())
+                if minimum >= 0 and self.minimumHeight() != minimum:
+                    self.setMinimumHeight(minimum)
+        return handled
+
 
 class ReceptionDashboard(QFrame):
     """数据概览首页。"""
@@ -534,6 +628,9 @@ class ReceptionDashboard(QFrame):
     enter_reception = pyqtSignal()
     open_shop = pyqtSignal(str)
     open_pending_reviews = pyqtSignal()
+    open_scoped_reconciliation = pyqtSignal(object)
+    open_reception_attention = pyqtSignal()
+    open_confirmed_replies = pyqtSignal(object)
     _quota_changed = pyqtSignal()
 
     def __init__(self, native_reception_view, parent=None):
@@ -572,7 +669,14 @@ class ReceptionDashboard(QFrame):
         self._metric_grid = cards
         cards.setSpacing(12)
         self.shop_total = _MetricCard("店铺总数", "metricShopTotal")
-        self.shop_total.setToolTip("店铺总数来自本机已添加的记录。接待状态来自当前客户端的运行检查，消息送达请查平台回执。")
+        self.shop_total.setToolTip("店铺总数来自本机已添加的记录。数据概览显示当前客户端的运行状态，网络诊断显示带时间的快照。消息送达请查平台回执。")
+        self.shop_attention_button = QPushButton("核对店铺")
+        self.shop_attention_button.setObjectName("dashboardReceptionAttention")
+        self.shop_attention_button.setAccessibleName("查看接待待核对的店铺")
+        self.shop_attention_button.setToolTip("在店铺管理查看等待登录、接待受阻或状态待核对的店铺。")
+        self.shop_attention_button.clicked.connect(self.open_reception_attention)
+        self.shop_attention_button.hide()
+        self.shop_total.layout().insertWidget(3, self.shop_attention_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.shop_verified = _MetricCard("已记录身份", "metricShopVerified")
         self.shop_verified.setToolTip("仅统计已保存身份绑定，不表示当前平台已登录或自动接待运行中。")
         self.shop_verified.set_subtitle("本地身份记录 · 平台在线待核验")
@@ -582,7 +686,10 @@ class ReceptionDashboard(QFrame):
         cards.addWidget(self.shop_verified, 0, 1)
         cards.addWidget(self.platform_total, 0, 2)
         self.learned_products = _MetricCard("已学习商品", "metricLearnedProducts")
-        self.learned_products.setToolTip("统计本地知识库中标记为已学习的商品记录。同一商品在不同店铺分别计数。")
+        self.learned_products.setToolTip(
+            "显示本地知识库的当前累计数量，切换统计日期时此卡片口径保持为全部日期。"
+            "同一商品在不同店铺分别计数。"
+        )
         cards.addWidget(self.learned_products, 0, 3)
         self._reply_grid = QGridLayout()
         self._reply_grid.setSpacing(12)
@@ -602,16 +709,27 @@ class ReceptionDashboard(QFrame):
         self.total_replied.setToolTip("累计统计回执账本中已确认有答复的买家消息，发送方可能未知。")
         self.total_received = _MetricCard("买家消息数", "metricTotalReceived")
         self.total_received.setToolTip("回执账本中出现过的买家消息总数；漏回且未生成回执的消息不计入，为下界口径。")
-        self.ai_avg_latency = _MetricCard("平均处理时长", "metricAiAvgLatency")
-        self.ai_avg_latency.setToolTip("统计拼多多已核验的本机发送，从本地首次看到买家消息计时，到提交回复为止。")
+        self.ai_avg_latency = _MetricCard("平均确认耗时", "metricAiAvgLatency")
+        self.ai_avg_latency.setToolTip("统计有完整时间的本机自动发送，从首次收到买家消息到平台确认出站。"
+                                      "包含排队、回复准备和回执用时，也包含符合条件的兜底回复。")
 
         self.review_button = QPushButton("查看待对账")
         self.review_button.setToolTip("打开学习工作台的待对账页，查看当前账本记录。")
         self.review_button.clicked.connect(self.open_pending_reviews)
+        self.scoped_review_button = QPushButton("按筛选查待对账")
+        self.scoped_review_button.setToolTip("沿用概览的日期、店铺及客服，按账本更新时间查询发送记录。")
+        self.scoped_review_button.clicked.connect(self._open_scoped_reconciliation)
+        self.review_action_note = CaptionLabel("")
+        self.review_action_note.setWordWrap(True)
+        self.review_action_note.hide()
 
         # 算力指标卡（OneDesk PowerMetrics，数据来自 QuotaClient 服务端快照）
         section_title = QLabel("算力概览")
         section_title.setStyleSheet("font-size:14px;font-weight:600;color:#142235;border:none;")
+        self.power_status = QLabel()
+        self.power_status.setWordWrap(True)
+        self.power_status.setStyleSheet("font-size:12px;color:#66758A;border:none;")
+        self.power_status.hide()
         power_cards = QGridLayout()
         self._power_grid = power_cards
         power_cards.setSpacing(12)
@@ -643,8 +761,12 @@ class ReceptionDashboard(QFrame):
         self.shop_filter.setToolTip(shop_help)
         self.shop_filter.setAccessibleDescription(shop_help)
         self.shop_filter.setMinimumWidth(120)
+        self.shop_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.shop_filter.addItem("全部店铺", None)
-        self.shop_filter.currentIndexChanged.connect(self._refresh_chart_rank)
+        self._selected_shop_binding = None
+        self._shop_selection_revision = 0
+        self.shop_filter.currentIndexChanged.connect(self._shop_selection_changed)
+        self.shop_filter.activated.connect(self._confirm_shop_selection)
         filter_layout.addWidget(self.shop_filter, 0, 1)
         agent_label = QLabel("客服")
         filter_layout.addWidget(agent_label, 1, 0)
@@ -653,17 +775,28 @@ class ReceptionDashboard(QFrame):
         self.phase_filter.setAccessibleName("客服")
         agent_label.setBuddy(self.phase_filter)
         self.phase_filter.setMinimumWidth(120)
-        phase_help = "暂缺历史消息的客服归属，当前无法按客服筛选。"
+        self.phase_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        phase_help = "按客服账号筛选趋势和排行，统计来自该账号的本地接待账本。"
         self.phase_filter.setToolTip(phase_help)
         self.phase_filter.setAccessibleDescription(phase_help)
-        self.phase_filter.addItem("全部客服")
+        self.phase_filter.addItem(_ALL_OPERATORS, None)
+        self._operator_labels = {}
         self.phase_filter.setEnabled(False)
         self.phase_filter.currentIndexChanged.connect(self._refresh_chart_rank)
         filter_layout.addWidget(self.phase_filter, 1, 1)
+        self.shop_binding_notice = QLabel(_SHOP_BINDING_UNVERIFIED)
+        self.shop_binding_notice.setObjectName("dashboardShopBindingNotice")
+        self.shop_binding_notice.setWordWrap(True)
+        self.shop_binding_notice.setStyleSheet("color:#8C5018;font-size:12px;")
+        self.shop_binding_notice.hide()
+        filter_layout.addWidget(self.shop_binding_notice, 2, 0, 1, 4)
         filter_layout.setColumnStretch(1, 1)
         self._dashboard_filters = (filter_layout, agent_label)
         root.addWidget(filter_bar)
-        scope_note = QLabel("24 小时回复统计覆盖全部店铺。累计答复和买家消息来自本地回执或发送尝试，处理时长来自拼多多回执。店铺和日期筛选适用于趋势及排行。")
+        scope_note = QLabel("数据汇总覆盖全部店铺。累计答复和买家消息按账本全部日期统计。"
+                            "近 24 小时发送统计按账本更新时间计算。"
+                            "店铺、客服和日期筛选适用于趋势及排行。")
+        scope_note.setObjectName("dashboardSummaryScope")
         scope_note.setWordWrap(True)
         scope_note.setStyleSheet("color:#66758A;font-size:12px;")
 
@@ -679,18 +812,51 @@ class ReceptionDashboard(QFrame):
             self.trend_range_buttons.append((key, button))
             date_bar.addWidget(button)
         date_bar.addStretch(1)
-        self.reset_history_scope_button = QPushButton("查看全部店铺")
+        self.reset_history_scope_button = QPushButton("重置店铺和客服")
+        self.reset_history_scope_button.setObjectName("dashboardResetHistoryScope")
+        self.reset_history_scope_button.setMinimumHeight(32)
+        self.reset_history_scope_button.setToolTip("恢复全部店铺和全部客服，保留当前统计日期。")
+        self.reset_history_scope_button.setAccessibleDescription(self.reset_history_scope_button.toolTip())
+        self.reset_history_scope_button.setStyleSheet("""
+            QPushButton#dashboardResetHistoryScope {
+                background:#FFFFFF; color:#142235; border:1px solid #D5E1EE;
+                border-radius:8px; padding:0 12px;
+            }
+            QPushButton#dashboardResetHistoryScope:hover { background:#EDF4FF; }
+            QPushButton#dashboardResetHistoryScope:focus { border-color:#4265F5; }
+        """)
         self.reset_history_scope_button.clicked.connect(self._reset_history_scope)
         self.reset_history_scope_button.hide()
         calendar_bar = QGridLayout()
         calendar_label = QLabel("指定日期")
         calendar_label.setObjectName("dashboardHistoryDateLabel")
         self.history_date_picker = QDateEdit(QDate.currentDate(), self)
+        self.history_date_picker.setObjectName("dashboardHistoryDate")
         self.history_date_picker.setAccessibleName("指定统计日期")
+        filter_arrow = FluentIcon.ARROW_DOWN.path(Theme.LIGHT)
+        filter_style = f"""
+            QDateEdit, QComboBox {{
+                background:#FFFFFF; color:#142235; border:1px solid #D5E1EE;
+                border-radius:8px; padding:0 24px 0 8px;
+            }}
+            QDateEdit:focus, QComboBox:focus {{ border-color:#4265F5; }}
+            QComboBox:disabled {{ color:#66758A; background:#F2F5F9; }}
+            QDateEdit::drop-down, QComboBox::drop-down {{
+                width:23px; border:0; background:transparent;
+            }}
+            QDateEdit::down-arrow, QComboBox::down-arrow {{
+                image:url({filter_arrow}); width:10px; height:10px;
+            }}
+        """
+        for control in (self.shop_filter, self.phase_filter, self.history_date_picker):
+            control.setMinimumHeight(32)
+            control.setStyleSheet(filter_style)
         self.history_date_picker.setCalendarPopup(True)
         self.history_date_picker.setDisplayFormat("yyyy-MM-dd")
         self.history_date_picker.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.history_date_picker.setMinimumWidth(120)
+        first_day = datetime.fromtimestamp(0).date()
+        self.history_date_picker.setMinimumDate(QDate(first_day.year, first_day.month, first_day.day))
         self.history_date_picker.setMaximumDate(QDate.currentDate())
         calendar_label.setBuddy(self.history_date_picker)
         self._wheel_scroll_controls = (
@@ -700,6 +866,17 @@ class ReceptionDashboard(QFrame):
         calendar_button = QPushButton("查看")
         calendar_button.setObjectName("dashboardApplyHistoryDate")
         calendar_button.setAccessibleName("查看指定统计日期")
+        calendar_button.setMinimumHeight(32)
+        calendar_button.setToolTip("应用日期框中的日期，刷新当日趋势和排行。")
+        calendar_button.setAccessibleDescription(calendar_button.toolTip())
+        calendar_button.setStyleSheet("""
+            QPushButton#dashboardApplyHistoryDate {
+                background:#EDF4FF; color:#284EAB; border:1px solid #B9CFF5;
+                border-radius:8px; padding:0 12px;
+            }
+            QPushButton#dashboardApplyHistoryDate:hover { background:#E1EDFF; }
+            QPushButton#dashboardApplyHistoryDate:focus { border-color:#4265F5; }
+        """)
         calendar_button.clicked.connect(self._apply_history_date)
         for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             shortcut = QShortcut(QKeySequence(key), self.history_date_picker)
@@ -713,6 +890,7 @@ class ReceptionDashboard(QFrame):
         self._style_trend_range_buttons()
         root.addWidget(self.reset_history_scope_button, alignment=Qt.AlignmentFlag.AlignLeft)
         root.addWidget(section_title)
+        root.addWidget(self.power_status)
         root.addLayout(power_cards)
 
         # 图表 + 消息排名（OneDesk Grid MinHeight=380 两列）
@@ -720,7 +898,7 @@ class ReceptionDashboard(QFrame):
         self._chart_grid = chart_rank
         chart_rank.setSpacing(12)
         # 趋势卡与右侧排行共用上方日期控件。
-        trend_panel = QFrame()
+        trend_panel = _TrendPanel()
         self.trend_panel = trend_panel
         trend_panel.setObjectName("dashboardTrendPanel")
         trend_panel.setStyleSheet(
@@ -740,11 +918,14 @@ class ReceptionDashboard(QFrame):
         trend_note.setWordWrap(True)
         trend_note.setStyleSheet("font-size:12px;color:#66758A;border:none;")
         trend_wrap.addWidget(trend_note)
+        self.trend_scope_note = _WrappingLabel("")
+        self.trend_scope_note.setStyleSheet(trend_note.styleSheet())
+        self.trend_scope_note.hide()
+        trend_wrap.addWidget(self.trend_scope_note)
         self.trend_chart = _LineChart("dashboardTrendChart")
         trend_wrap.addWidget(self.trend_chart, 1)
         self.rank_panel = QFrame()
         self.rank_panel.setObjectName("dashboardRankPanel")
-        self.rank_panel.setMinimumHeight(300)
         self.rank_panel.setStyleSheet(
             "QFrame#dashboardRankPanel { background:#FFFFFF; border:1px solid #D7E3F0; border-radius:8px; }"
         )
@@ -759,10 +940,32 @@ class ReceptionDashboard(QFrame):
         self.rank_date_range.setWordWrap(True)
         self.rank_date_range.setStyleSheet("color:#66758A;border:none;")
         rank_wrap.addWidget(self.rank_date_range)
+        self.rank_scope_note = _WrappingLabel("")
+        self.rank_scope_note.setStyleSheet(trend_note.styleSheet())
+        self.rank_scope_note.hide()
+        rank_wrap.addWidget(self.rank_scope_note)
         rank_scope = QLabel("收为本地账本关联的买家消息数，回为平台已确认有答复的消息数，发送方可能未知。")
         rank_scope.setWordWrap(True)
         rank_scope.setStyleSheet("font-size:12px;color:#66758A;border:none;")
         rank_wrap.addWidget(rank_scope)
+        self.confirmed_history_button = QPushButton("查看已确认发送")
+        self.confirmed_history_button.setObjectName("dashboardConfirmedHistory")
+        self.confirmed_history_button.setToolTip(
+            "查看本机发送且已获得平台确认的记录。沿用当前店铺、客服及已应用的统计日期。")
+        self.confirmed_history_button.setAccessibleDescription(self.confirmed_history_button.toolTip())
+        self.confirmed_history_button.clicked.connect(self._open_confirmed_reply_history)
+        rank_wrap.addWidget(self.confirmed_history_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.rank_more_button = QPushButton("展开全部")
+        self.rank_more_button.setObjectName("dashboardRankMore")
+        self.rank_more_button.setCheckable(True)
+        self.rank_more_button.setAccessibleDescription("展开或收起所选日期的店铺排行榜")
+        self.rank_more_button.toggled.connect(self._toggle_rank_rows)
+        self.rank_more_button.hide()
+        rank_wrap.addWidget(self.rank_more_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.rank_action_note = CaptionLabel("")
+        self.rank_action_note.setWordWrap(True)
+        self.rank_action_note.hide()
+        rank_wrap.addWidget(self.rank_action_note)
         self.rank_rows = QVBoxLayout()
         self.rank_rows.setSpacing(6)
         rank_wrap.addLayout(self.rank_rows)
@@ -779,7 +982,12 @@ class ReceptionDashboard(QFrame):
         root.addWidget(scope_note)
         root.addLayout(cards)
         root.addLayout(self._reply_grid)
-        root.addWidget(self.review_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        review_actions = QHBoxLayout()
+        review_actions.addWidget(self.review_button)
+        review_actions.addWidget(self.scoped_review_button)
+        review_actions.addStretch()
+        root.addLayout(review_actions)
+        root.addWidget(self.review_action_note)
         self._dashboard_compact = None
         self._dashboard_narrow = None
         self._arrange_dashboard(self.width() < 800)
@@ -881,6 +1089,8 @@ class ReceptionDashboard(QFrame):
         self._arrange_power_cards()
         self._chart_grid.addWidget(self.trend_panel, 0, 0)
         self._chart_grid.addWidget(self.rank_panel, 1 if compact else 0, 0 if compact else 1)
+        self.rank_panel.setSizePolicy(QSizePolicy.Policy.Preferred,
+                                      QSizePolicy.Policy.Maximum if compact else QSizePolicy.Policy.Preferred)
         self._chart_grid.setColumnStretch(0, 1 if compact else 3)
         self._chart_grid.setColumnStretch(1, 0 if compact else 2)
 
@@ -889,13 +1099,14 @@ class ReceptionDashboard(QFrame):
         for column in range(3):
             self._power_grid.setColumnStretch(column, int(column < columns))
         for index, card in enumerate((self.power_remaining, self.power_used, self.power_plan)):
-            self._power_grid.addWidget(card, index // columns, index % columns)
+            span = 2 if columns == 2 and card is self.power_plan else 1
+            self._power_grid.addWidget(card, index // columns, index % columns, 1, span)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, '_dashboard_filters'):
             layout, label = self._dashboard_filters
-            stacked = event.size().width() < 440
+            stacked = event.size().width() < 560
             margin = 16 if stacked else 24
             self._dashboard_body_layout.setContentsMargins(margin, 20, margin, 20)
             row, column = (1, 0) if stacked else (0, 2)
@@ -938,6 +1149,7 @@ class ReceptionDashboard(QFrame):
         self._refresh_learned_products()
         self._refresh_power()
         self._refresh_shop_filter(sessions)
+        self._refresh_operator_filter()
         self._refresh_chart_rank()
         self._refresh_reply_stats()
 
@@ -963,7 +1175,9 @@ class ReceptionDashboard(QFrame):
             has_unverified_count = type(unverified) is int and unverified >= 0
             if has_unverified_count:
                 self.reply_unverified.set_value(unverified)
-                self.reply_unverified.set_subtitle("全部店铺 · 等待平台确认")
+                self.reply_unverified.set_subtitle(
+                    "全部店铺 · 等待平台确认" if unverified else "全部店铺 · 暂无待核验发送"
+                )
             else:
                 self.reply_unverified.set_value("—")
                 self.reply_unverified.set_subtitle("全部店铺 · 计数不可用")
@@ -981,10 +1195,21 @@ class ReceptionDashboard(QFrame):
                 self.reply_confirm.set_value(f"{confirm_rate(stats)}%" if sample else "—")
                 for card in (self.reply_sent, self.reply_pending, self.reply_failed, self.reply_confirm):
                     card.set_subtitle("全部店铺 · 不含待核验记录")
-                self.reply_confirm.set_subtitle(
-                    f"全部店铺 · {stats['sent']} / {sample} 条 · 不含待核验记录"
-                    if sample else "全部店铺 · 暂无已处理样本"
-                )
+                if source == "ready" and stats["total"] == 0 and unverified == 0:
+                    for card in (self.reply_sent, self.reply_pending, self.reply_failed):
+                        card.set_subtitle("全部店铺 · 近 24 小时暂无发送账本记录")
+                if sample:
+                    confirmation_note = f"{stats['sent']} / {sample} 条 · 不含待核验、待处理记录"
+                else:
+                    confirmation_note = "暂无已处理样本"
+                    waiting = []
+                    if stats["pending"]:
+                        waiting.append(f"{stats['pending']} 条待处理")
+                    if has_unverified_count and unverified:
+                        waiting.append(f"{unverified} 条待核验")
+                    if waiting:
+                        confirmation_note += " · " + "、".join(waiting)
+                self.reply_confirm.set_subtitle("全部店铺 · " + confirmation_note)
         except Exception:
             for card in (self.reply_sent, self.reply_pending, self.reply_failed, self.reply_confirm,
                          self.reply_unverified):
@@ -994,15 +1219,13 @@ class ReceptionDashboard(QFrame):
             self._refresh_totals()
 
     def _refresh_totals(self):
-        """按回执账本聚合累计指标。"""
-        cards = (self.total_replied, self.total_received, self.ai_avg_latency)
+        """从本地账本聚合累计收发和本机响应时长。"""
+        cards = (self.total_replied, self.total_received)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        before = math.nextafter(time.time(), math.inf)
         try:
-            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            totals = _day_stats(root, 0.0, math.nextafter(time.time(), math.inf))
-            replied, received, avg = (totals[key] for key in ("replied", "received", "ai_avg_seconds"))
-            latency = "—"
-            if avg is not None:
-                latency = f"{avg:.1f}秒" if avg < 60 else f"{avg / 60:.1f}分"
+            totals = _day_stats(root, 0.0, before)
+            replied, received = totals["replied"], totals["received"]
         except FileNotFoundError:
             for card in cards:
                 card.set_value("—")
@@ -1018,10 +1241,32 @@ class ReceptionDashboard(QFrame):
             self.total_replied.set_subtitle(f"{coverage}账本 · 发送方可能未知")
             self.total_received.set_value(received)
             self.total_received.set_subtitle(f"{coverage}账本 · 已记录的消息")
-            self.ai_avg_latency.set_value(latency)
-            self.ai_avg_latency.set_subtitle(
-                f"拼多多 · {_RECEIPT_LEDGER_MISSING}" if "pinduoduo" not in platforms
-                else "拼多多 · 暂无响应时长样本" if avg is None else "拼多多 · 已核验发送 · 首见至提交")
+
+        latency = "—"
+        try:
+            timing = confirmation_response_stats(root, before)
+            if timing["source"] == "missing":
+                detail = "响应时长账本尚未建立"
+            elif timing["source"] == "ready":
+                avg = timing["average_seconds"]
+                if avg is not None:
+                    latency = f"{avg:.1f}秒" if avg < 60 else f"{avg / 60:.1f}分"
+                coverage = ["累计确认样本"]
+                for name, label in _RECEIPT_PLATFORMS.items():
+                    count = timing["samples_by_platform"].get(name)
+                    if count is None:
+                        suffix = "读取失败" if name in timing.get("unreadable_platforms", ()) else "账本未建立"
+                    else:
+                        suffix = f" {count} 条" if count else "暂无样本"
+                    coverage.append(label + suffix)
+                detail = " · ".join(coverage)
+            else:
+                detail = "响应时长读取失败"
+        except Exception:
+            latency = "—"
+            detail = "响应时长读取失败"
+        self.ai_avg_latency.set_value(latency)
+        self.ai_avg_latency.set_subtitle(detail)
 
     def _refresh_shop_filter(self, sessions):
         """Use session identity, not display names, and preserve the chosen scope."""
@@ -1032,6 +1277,7 @@ class ReceptionDashboard(QFrame):
             seen = set()
             receipt_names = {}
             receipt_shop_ids = {}
+            bindings = {}
             for session in sessions:
                 sid = session.get('session_id') if isinstance(session, dict) else None
                 if not isinstance(sid, str) or not sid or sid in seen:
@@ -1039,35 +1285,50 @@ class ReceptionDashboard(QFrame):
                 seen.add(sid)
                 name = str(session.get('display_name') or sid)
                 platform = str(session.get('platform') or '')
-                entries.append((sid, f'{name} · {platform}' if platform else name))
-                shop_id = session.get('shop_id')
+                platform_label = _RECEIPT_PLATFORMS.get(platform, platform)
+                binding = bindings[sid] = _shop_option_binding(session)
+                entries.append((sid, f'{name} · {platform_label}' if platform_label else name, binding))
                 display_name = session.get('display_name')
-                if (platform in _RECEIPT_PLATFORMS and session.get('identity_verified') is True
-                        and isinstance(shop_id, str) and shop_id.strip()):
-                    shop = (platform, shop_id)
+                shop = _verified_receipt_shop(session)
+                if shop is not None:
                     receipt_shop_ids[sid] = shop
                     if isinstance(display_name, str) and display_name.strip():
                         receipt_names.setdefault(shop, set()).add(display_name)
-            label_counts = Counter(label for _, label in entries)
-            suffix_counts = Counter((label, sid[-6:]) for sid, label in entries)
-            entries = [(sid, f'{label} · {sid if suffix_counts[(label, sid[-6:])] > 1 else sid[-6:]}')
-                       if label_counts[label] > 1 else (sid, label) for sid, label in entries]
+            label_counts = Counter(label for _, label, _ in entries)
+            suffix_counts = Counter((label, sid[-6:]) for sid, label, _ in entries)
+            entries = [(sid, f'{label} · {sid if suffix_counts[(label, sid[-6:])] > 1 else sid[-6:]}', binding)
+                       if label_counts[label] > 1 else (sid, label, binding)
+                       for sid, label, binding in entries]
         except Exception:
             self._receipt_shop_names = {}
             self._receipt_shop_ids = {}
+            self._shop_option_bindings = {}
+            self._operator_labels = {}
             self.shop_filter.setToolTip('店铺列表读取失败，保留上次选择；请稍后重试。')
             return False
         self._receipt_shop_ids = receipt_shop_ids
         self._receipt_shop_names = {shop_id: next(iter(names)) for shop_id, names in receipt_names.items()
                                     if len(names) == 1}
+        self._shop_option_bindings = bindings
+        labels = {}
+        for binding in bindings.values():
+            identity = receipt_operator(*binding[1:4]) if binding[-1] else None
+            if identity is not None:
+                platform, shop_id, operator_id = identity
+                name = self._receipt_shop_names.get(identity[:2], f"店铺 {shop_id[-6:]}")
+                labels[identity] = f"客服 {operator_id[-6:]} · {name} · {_RECEIPT_PLATFORMS[platform]}"
+        counts = Counter(labels.values())
+        self._operator_labels = {key: f"{label}（{key[1]} / {key[2]}）" if counts[label] > 1 else label
+                                 for key, label in labels.items()}
         current = self.shop_filter.currentData()
         current_label = self.shop_filter.currentText()
         if current and current not in seen:
             suffix = '（当前列表未找到）'
             label = current_label if current_label.endswith(suffix) else current_label + suffix
-            entries.append((current, label))
-        desired = [(None, '全部店铺')] + entries
-        existing = [(self.shop_filter.itemData(i), self.shop_filter.itemText(i))
+            entries.append((current, label, self.shop_filter.currentData(_SHOP_BINDING_ROLE)))
+        desired = [(None, '全部店铺', None)] + entries
+        existing = [(self.shop_filter.itemData(i), self.shop_filter.itemText(i),
+                     self.shop_filter.itemData(i, _SHOP_BINDING_ROLE))
                     for i in range(self.shop_filter.count())]
         if desired == existing:
             self.shop_filter.setToolTip(self.shop_filter.accessibleDescription())
@@ -1079,8 +1340,9 @@ class ReceptionDashboard(QFrame):
         try:
             self.shop_filter.clear()
             self.shop_filter.addItem("全部店铺", None)
-            for sid, label in entries:
+            for sid, label, binding in entries:
                 self.shop_filter.addItem(label, sid)
+                self.shop_filter.setItemData(self.shop_filter.count() - 1, binding, _SHOP_BINDING_ROLE)
             idx = self.shop_filter.findData(current) if current else 0
             self.shop_filter.setCurrentIndex(idx if idx >= 0 else 0)
         finally:
@@ -1088,27 +1350,95 @@ class ReceptionDashboard(QFrame):
         self.shop_filter.setToolTip(self.shop_filter.accessibleDescription())
         return True
 
+    def _refresh_operator_filter(self, *, shop_changed=False):
+        combo = self.phase_filter
+        session_id = self.shop_filter.currentData()
+        shop = getattr(self, "_receipt_shop_ids", {}).get(session_id)
+        if not _shop_selection_verified(self, session_id):
+            shop = None
+        selected = combo.currentData()
+        if shop_changed and shop is not None and selected is not None and selected[:2] != shop:
+            selected = None
+        options = {key: label for key, label in self._operator_labels.items()
+                   if session_id is None or key[:2] == shop}
+        entries = [(None, _ALL_OPERATORS)] + sorted(options.items(), key=lambda entry: (entry[1], entry[0]))
+        if selected is not None and selected not in options:
+            label = combo.currentText().removesuffix("（待核验）")
+            entries.append((selected, f"{label}（待核验）"))
+        if entries != [(combo.itemData(i), combo.itemText(i)) for i in range(combo.count())]:
+            if combo.view().isVisible():
+                return
+            blocked = combo.blockSignals(True)
+            try:
+                combo.clear()
+                for key, label in entries:
+                    combo.addItem(label, key)
+                combo.setCurrentIndex(next(i for i, (key, _) in enumerate(entries) if key == selected))
+            finally:
+                combo.blockSignals(blocked)
+        combo.setEnabled(bool(options) or selected is not None)
+
+    def _shop_selection_changed(self, index):
+        self._shop_selection_revision += 1
+        self._selected_shop_binding = self.shop_filter.itemData(index, _SHOP_BINDING_ROLE)
+        self._refresh_operator_filter(shop_changed=True)
+        self._refresh_chart_rank()
+
+    def _confirm_shop_selection(self, index):
+        # Choosing the same row after a rebind emits activated without an index change.
+        if (index == self.shop_filter.currentIndex()
+                and self.shop_filter.itemData(index, _SHOP_BINDING_ROLE) != self._selected_shop_binding):
+            self.reception_note.hide()
+            self._shop_selection_changed(index)
+
     def _enter_selected_reception(self):
         self.reception_note.hide()
         session_id = self.shop_filter.currentData()
-        if session_id is None:
+        operator_value = self.phase_filter.currentData()
+        shop = getattr(self, "_receipt_shop_ids", {}).get(session_id)
+        operator, operator_error = _selected_history_operator(self, shop)
+        if operator_error:
+            self.reception_note.setText(operator_error)
+            self.reception_note.show()
+            return
+        if session_id is None and operator is None:
             self.enter_reception.emit()
             return
-        try:
-            sessions = self._reception.registry.list_sessions()
-            if not isinstance(sessions, (list, tuple)) or any(
-                    not isinstance(row, dict) or not isinstance(row.get("session_id"), str)
-                    or not row["session_id"] for row in sessions):
-                raise ValueError("invalid shop list")
-            matches = [row for row in sessions if row["session_id"] == session_id]
-        except Exception:
+        selected_binding = self._selected_shop_binding
+        revision = self._shop_selection_revision
+        registry = self._reception.registry
+        sessions = _read_dashboard_sessions(registry)
+        if (revision != self._shop_selection_revision or self.shop_filter.currentData() != session_id
+                or self.phase_filter.currentData() != operator_value
+                or self._reception.registry is not registry):
+            return
+        if sessions is None or any(not isinstance(row, dict) or not isinstance(row.get("session_id"), str)
+                                   or not row["session_id"] for row in sessions):
             self.reception_note.setText("无法核对店铺，请稍后重试。")
             self.reception_note.show()
             return
-        if len(matches) != 1:
+        matches = [row for row in sessions if row["session_id"] == session_id]
+        if session_id is not None and len(matches) != 1:
             self.reception_note.setText("当前店铺已不可用，请重新选择店铺。")
             self.reception_note.show()
             return
+        if session_id is not None and (selected_binding != _shop_option_binding(matches[0])
+                or selected_binding != self.shop_filter.currentData(_SHOP_BINDING_ROLE)):
+            self._refresh_shop_filter(sessions)
+            self._refresh_operator_filter()
+            self._refresh_chart_rank()
+            self.reception_note.setText(_SHOP_BINDING_UNVERIFIED)
+            self.reception_note.show()
+            return
+        if operator is not None:
+            targets = [row["session_id"] for row in sessions if _verified_receipt_shop(row) == operator[:2]
+                       and row.get("user_id") == operator[2]]
+            if session_id not in targets:
+                if len(targets) != 1 or sum(row["session_id"] == targets[0] for row in sessions) != 1:
+                    self.reception_note.setText(_OPERATOR_BINDING_UNVERIFIED)
+                    self.reception_note.show()
+                    return
+                session_id = targets[0]
         self.open_shop.emit(session_id)
 
     def _reset_history_scope(self):
@@ -1117,79 +1447,223 @@ class ReceptionDashboard(QFrame):
         phase_signals = self.phase_filter.blockSignals(True)
         try:
             self.shop_filter.setCurrentIndex(self.shop_filter.findData(None))
+            self._selected_shop_binding = None
+            self._shop_selection_revision += 1
             self.phase_filter.setCurrentIndex(0)
         finally:
             self.shop_filter.blockSignals(shop_signals)
             self.phase_filter.blockSignals(phase_signals)
+        self._refresh_operator_filter()
         self._refresh_chart_rank()
+
+    def _open_confirmed_reply_history(self):
+        scope = self._dashboard_reply_scope(self.rank_action_note)
+        if scope is not None:
+            self.open_confirmed_replies.emit(scope)
+
+    def focus_history_shortcut(self, *, reconciliation=False):
+        button = self.scoped_review_button if reconciliation else self.confirmed_history_button
+        self._focus_dashboard_button(button)
+
+    def focus_pending_review_shortcut(self):
+        self._focus_dashboard_button(self.review_button)
+
+    def _focus_dashboard_button(self, button):
+        if button.isVisible() and button.isEnabled():
+            self.dashboard_scroll.ensureWidgetVisible(button, 0, 0)
+            button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _open_scoped_reconciliation(self):
+        scope = self._dashboard_reply_scope(self.review_action_note)
+        if scope is not None:
+            self.open_scoped_reconciliation.emit(scope)
+
+    def _dashboard_reply_scope(self, note):
+        from ui.reply_quality_history import ConfirmedReplyScope
+
+        note.hide()
+        session_id = self.shop_filter.currentData()
+        shop = self._receipt_shop_ids.get(session_id)
+        operator, operator_error = _selected_history_operator(self, shop)
+        if self.shop_filter.currentIndex() < 0 or not _shop_selection_verified(self, session_id):
+            error = _SHOP_BINDING_UNVERIFIED
+        elif session_id is not None and shop is None:
+            error = _UNSUPPORTED_SCOPE
+        elif self.phase_filter.currentIndex() < 0:
+            error = _OPERATOR_BINDING_UNVERIFIED
+        else:
+            error = operator_error
+        if error:
+            note.setText(error)
+            note.show()
+            return
+
+        shop_label = self.shop_filter.currentText() if shop is not None else ""
+        operator_label = f"客服 {operator[2][-6:]}" if operator else ""
+        if session_id is not None or operator is not None:
+            registry = self._reception.registry
+            epoch = self._history_refresh_epoch
+            binding = self._selected_shop_binding
+            sessions = _read_dashboard_sessions(registry)
+            if (self._history_refresh_epoch != epoch or self._reception.registry is not registry
+                    or self.shop_filter.currentData() != session_id
+                    or _selected_history_operator(self, shop) != (operator, "")
+                    or not _shop_selection_verified(self, session_id)):
+                return
+            if sessions is None:
+                note.setText("无法核对当前店铺与客服，请稍后重试。")
+                note.show()
+                return
+            rows = [row for row in sessions if isinstance(row, dict)]
+            if session_id is not None:
+                matches = [row for row in rows if row.get("session_id") == session_id]
+                if len(matches) != 1 or _shop_option_binding(matches[0]) != binding:
+                    note.setText(_SHOP_BINDING_UNVERIFIED)
+                    note.show()
+                    return
+            if operator is not None:
+                matches = [row for row in rows if _verified_receipt_shop(row) == operator[:2]
+                           and row.get("user_id") == operator[2]]
+                if not matches:
+                    note.setText(_OPERATOR_BINDING_UNVERIFIED)
+                    note.show()
+                    return
+                shop = operator[:2]
+                if not shop_label:
+                    name = str(matches[0].get("display_name") or shop[1])
+                    shop_label = f"{name} · {_RECEIPT_PLATFORMS[shop[0]]}"
+        custom_day = self._custom_history_date if self.trend_range == "custom" else None
+        window_key = (self._history_refresh_epoch, self.trend_range, custom_day)
+        applied = getattr(self, "_applied_history_window", None)
+        if applied is not None and applied[0] == window_key:
+            _, (start, end), error = applied
+            if error:
+                note.setText(f"{error}。请刷新看板后重试。")
+                note.show()
+                return
+        else:
+            start, end = _history_interval(self.trend_range, custom_day)
+        try:
+            scope = ConfirmedReplyScope(start, end, shop, operator[2] if operator else None,
+                                        shop_label, operator_label)
+        except ValueError:
+            note.setText("统计范围无法核对，请重新选择店铺、客服或日期。")
+            note.show()
+            return
+        return scope
 
     def _refresh_chart_rank(self):
         """在同一日期范围内刷新买家消息趋势与店铺排行。"""
+        epoch = self._history_refresh_epoch = getattr(self, "_history_refresh_epoch", 0) + 1
         selected = self.shop_filter.currentData()
         phase = self.phase_filter.currentText()
-        agent_selected = bool(phase and phase != '全部客服')
+        agent_selected = bool(phase and phase != _ALL_OPERATORS)
         shop_id = getattr(self, '_receipt_shop_ids', {}).get(selected)
-        reset_button = getattr(self, 'reset_history_scope_button', None)
-        if reset_button is not None:
-            reset_button.setVisible(selected is not None or agent_selected)
-        if self.trend_range == "custom":
-            day = self._custom_history_date
-            start = datetime.combine(day, clock_time.min).timestamp()
-            next_midnight = datetime.combine(day + timedelta(days=1), clock_time.min).timestamp()
-            end = min(next_midnight, math.nextafter(time.time(), math.inf))
-        else:
-            start, end = _day_range(self.trend_range)
+        operator, operator_error = _selected_history_operator(self, shop_id)
+        range_key = self.trend_range
+        custom_day = self._custom_history_date if range_key == "custom" else None
+        start, end = _history_interval(range_key, custom_day)
         first_day = datetime.fromtimestamp(start).date()
         last_day = first_day
         period = first_day.isoformat()
-        if self.trend_range == "week":
+        if range_key == "week":
             # Use the last included whole second so the exclusive upper bound
             # can't round forward across midnight when converted to a datetime.
             last_second = math.floor(math.nextafter(end, -math.inf))
             last_day = datetime.fromtimestamp(last_second).date()
             period = f"{period} 至 {last_day.isoformat()}"
-        rank_date_range = getattr(self, "rank_date_range", None)
-        if rank_date_range is not None:
-            rank_date_range.setText(f"统计日期 {period}")
-        trend_note = getattr(self, "trend_note", None)
-        if trend_note is not None:
-            trend_note.setText(_TREND_SCOPE)
-        if agent_selected or (selected is not None and shop_id is None):
-            self.trend_chart.set_series([], _UNSUPPORTED_SCOPE)
-            self._refresh_rank()
-            return
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         scope = {'shop_id': shop_id} if shop_id is not None else {}
-        try:
-            stats = _day_stats(root, start, end, **scope)
-            if self.trend_range == "week":
-                counts = stats["by_day"]
-                points = []
-                day = first_day
-                while day <= last_day:
-                    points.append((day.strftime("%m-%d"), int(counts.get(day.isoformat(), 0))))
-                    day += timedelta(days=1)
-            else:
-                points = [(f"{hour:02d}:00", int(stats["by_hour"][hour]))
-                          for hour in range(24)]
-        except FileNotFoundError:
-            self.trend_chart.set_series([], _RECEIPT_LEDGER_MISSING)
-            self._refresh_rank(None, error=_RECEIPT_LEDGER_MISSING, **scope)
+        if operator is not None:
+            scope = {"shop_id": operator[:2], "operator": operator}
+        stats = None
+        points = []
+        error = ""
+        if not _shop_selection_verified(self, selected):
+            error = _SHOP_BINDING_UNVERIFIED
+        elif operator_error:
+            error = operator_error
+        elif selected is not None and shop_id is None:
+            error = _UNSUPPORTED_SCOPE
+        else:
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            try:
+                stats = _day_stats(root, start, end, **scope)
+                if range_key == "week":
+                    counts = stats["by_day"]
+                    day = first_day
+                    while day <= last_day:
+                        points.append((day.strftime("%m-%d"), int(counts.get(day.isoformat(), 0))))
+                        day += timedelta(days=1)
+                else:
+                    points = [(f"{hour:02d}:00", int(stats["by_hour"][hour])) for hour in range(24)]
+            except FileNotFoundError:
+                error = _RECEIPT_LEDGER_MISSING
+            except Exception:
+                error = _RECEIPT_LEDGER_ERROR
+
+        if (self._history_refresh_epoch != epoch or self.shop_filter.currentData() != selected
+                or self.phase_filter.currentText() != phase or self.trend_range != range_key
+                or (custom_day is not None and self._custom_history_date != custom_day)):
             return
-        except Exception:
-            self.trend_chart.set_series([], f"{_RECEIPT_LEDGER_ERROR}，请检查数据文件。")
-            self._refresh_rank(None, error=_RECEIPT_LEDGER_ERROR, **scope)
-            return
-        self.trend_chart.set_series(_trim_series(points), _NO_HISTORY_IN_RANGE)
-        missing = stats.get("missing_platforms", ())
+        if not _shop_selection_verified(self, selected):
+            error = _SHOP_BINDING_UNVERIFIED
+        elif _selected_history_operator(self, shop_id) != (operator, operator_error):
+            error = _OPERATOR_BINDING_UNVERIFIED
+
+        binding_notice = getattr(self, "shop_binding_notice", None)
+        if binding_notice is not None:
+            binding_error = error in (_SHOP_BINDING_UNVERIFIED, _OPERATOR_BINDING_UNVERIFIED)
+            if binding_error:
+                binding_notice.setText(error)
+            binding_notice.setVisible(binding_error)
+        rank_action_note = getattr(self, "rank_action_note", None)
+        if rank_action_note is not None:
+            rank_action_note.hide()
+        reset_button = getattr(self, 'reset_history_scope_button', None)
+        if reset_button is not None:
+            reset_button.setVisible(selected is not None or agent_selected)
+        coverage_note = ""
+        missing = (stats or {}).get("missing_platforms", ()) if not error else ()
         if missing:
             names = "、".join(_RECEIPT_PLATFORMS[platform] for platform in missing)
             coverage_note = f"{names}账本尚未建立。"
-            if trend_note is not None:
-                trend_note.setText(f"{_TREND_SCOPE}{coverage_note}")
-            if rank_date_range is not None:
-                rank_date_range.setText(f"统计日期 {period}\n{coverage_note}")
-        self._refresh_rank(stats, **scope)
+        unattributed = (stats or {}).get("unattributed", 0) if not error else 0
+        if unattributed:
+            coverage_note += f"另有 {unattributed} 条客服归属待核验。"
+        scope_text = ""
+        if not error:
+            if operator is not None:
+                scope_text = f"统计范围 {phase}"
+            elif selected is not None:
+                scope_text = f"统计范围 {self.shop_filter.currentText()}"
+        for scope_note in (getattr(self, "trend_scope_note", None), getattr(self, "rank_scope_note", None)):
+            if scope_note is not None:
+                scope_note.setText(scope_text)
+                scope_note.setVisible(bool(scope_text))
+        rank_date_range = getattr(self, "rank_date_range", None)
+        if rank_date_range is not None:
+            rank_date_range.setText(f"统计日期 {period}" + (f"\n{coverage_note}" if coverage_note else ""))
+        trend_note = getattr(self, "trend_note", None)
+        if trend_note is not None:
+            trend_lines = [f"统计日期 {period}"]
+            if not error and stats is not None:
+                received, replied = stats.get("received"), stats.get("replied")
+                if type(received) is int and type(replied) is int and 0 <= replied <= received:
+                    trend_lines.append(f"买家消息 {received:,} 条 · 已确认有答复 {replied:,} 条")
+            trend_lines.append(_TREND_SCOPE + coverage_note)
+            trend_note.setText("\n".join(trend_lines))
+        chart_message = f"{error}，请检查数据文件。" if error == _RECEIPT_LEDGER_ERROR else error
+        series = [] if error else _trim_series(points)
+        if series and range_key == "week":
+            series = points
+        self.trend_chart.set_series(series, chart_message or _NO_HISTORY_IN_RANGE)
+        if self._history_refresh_epoch != epoch:
+            return
+        self._applied_history_window = ((epoch, range_key, custom_day), (start, end), error)
+        if error:
+            self._refresh_rank(None, error=error, **scope)
+        else:
+            self._refresh_rank(stats, **scope)
 
     def _apply_history_date(self):
         self.history_date_picker.interpretText()
@@ -1219,22 +1693,75 @@ class ReceptionDashboard(QFrame):
                 % ("#4265F5" if checked else "#F2F7FF",
                    "#FFFFFF" if checked else "#4265F5"))
 
-    def _refresh_rank(self, stats=None, error='', *, shop_id=None):
-        """按已确认有答复的消息数降序显示前 8 个店铺。"""
-        phase_selected = self.phase_filter.currentText()
+    def _toggle_rank_rows(self, _expanded):
+        """Reuse the result already shared by the trend and ranking."""
+        if hasattr(self, "_rank_snapshot"):
+            stats, error, shop_id, operator = self._rank_snapshot
+            self._refresh_rank(stats, error, shop_id=shop_id, operator=operator)
+
+    def _select_ranked_shop(self, shop, session_id, signature):
+        def current():
+            return (getattr(self, "_rank_signature", None) == signature
+                    and self.shop_filter.currentData() is None and self.phase_filter.currentData() is None
+                    and not self.shop_filter.view().isVisible())
+
+        if not current():
+            return
+        sessions = _read_dashboard_sessions(self._reception.registry)
+        if not current():
+            return
+        matches = [_shop_option_binding(row) for row in (sessions or ()) if _verified_receipt_shop(row) == shop
+                   and isinstance(row.get("session_id"), str) and row["session_id"]]
+        index = self.shop_filter.findData(session_id)
+        if (index < 0 or matches != [self.shop_filter.itemData(index, _SHOP_BINDING_ROLE)]
+                or self._receipt_shop_ids.get(session_id) != shop):
+            self.rank_action_note.setText("店铺绑定待核验。刷新后可在店铺列表中选择账号。")
+            self.rank_action_note.show()
+            def reveal_binding_warning():
+                if (not sip.isdeleted(self) and self._rank_signature == signature
+                        and self.rank_action_note.isVisible()):
+                    self.dashboard_scroll.ensureWidgetVisible(self.rank_action_note, 0, 8)
+
+            QTimer.singleShot(0, reveal_binding_warning)
+            return
+        self.shop_filter.setCurrentIndex(index)
+        self.shop_filter.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _refresh_rank(self, stats=None, error='', *, shop_id=None, operator=None):
+        """Keep the full ranking available while showing a compact initial view."""
         selected = self.shop_filter.currentData()
-        if ((phase_selected and phase_selected != "全部客服")
-                or (selected is not None and (shop_id is None
-                    or getattr(self, '_receipt_shop_ids', {}).get(selected) != shop_id))):
+        selected_shop = getattr(self, '_receipt_shop_ids', {}).get(selected)
+        selected_operator, operator_error = _selected_history_operator(self, selected_shop)
+        if not _shop_selection_verified(self, selected):
+            error = _SHOP_BINDING_UNVERIFIED
+        elif operator_error or operator != selected_operator:
+            error = _OPERATOR_BINDING_UNVERIFIED
+        elif selected is not None and (shop_id is None or selected_shop != shop_id):
             error = _UNSUPPORTED_SCOPE
         available = [] if error else (stats or {}).get("by_shop") or []
-        ranking = [row for row in available if shop_id is None or row[0] == shop_id][:8]
+        ranking = [row for row in available if shop_id is None or row[0] == shop_id]
+        self._rank_snapshot = stats, error, shop_id, operator
+        more_button = getattr(self, "rank_more_button", None)
+        expandable = len(ranking) > _RANK_INITIAL_ROWS
+        expanded = more_button is not None and expandable and more_button.isChecked()
+        if more_button is not None:
+            more_button.setVisible(expandable)
+            if expandable:
+                more_button.setText(f"收起 · 共 {len(ranking)} 家" if expanded else f"展开全部 {len(ranking)} 家")
+                visible_count = len(ranking) if expanded else _RANK_INITIAL_ROWS
+                more_button.setAccessibleDescription(
+                    f"当前显示 {visible_count} 家，共 {len(ranking)} 家。沿用所选统计日期。")
         message = error or (_NO_HISTORY_IN_RANGE if not ranking else "")
         shop_names = getattr(self, "_receipt_shop_names", {})
         names = [shop_names.get(shop, shop[1]) for shop, _, _ in ranking]
         name_counts = Counter(names)
         platform_name_counts = Counter((shop[0], name) for (shop, _, _), name in zip(ranking, names))
         suffix_counts = Counter((shop[0], name, shop[1][-6:]) for (shop, _, _), name in zip(ranking, names))
+        select_shop = getattr(self, "_select_ranked_shop", None)
+        session_ids = {}
+        if selected is None and operator is None and callable(select_shop):
+            for session_id, shop in getattr(self, "_receipt_shop_ids", {}).items():
+                session_ids.setdefault(shop, []).append(session_id)
         rows = []
         for ((platform, sid), received, replied), name in zip(ranking, names):
             label = name
@@ -1244,15 +1771,23 @@ class ReceptionDashboard(QFrame):
                 suffix = sid[-6:]
                 distinct_id = sid if suffix_counts[(platform, name, suffix)] > 1 else suffix
                 label = f"编号 {distinct_id} · {label}"
-            rows.append(((platform, sid), label, received, replied))
+            targets = session_ids.get((platform, sid), ())
+            target = targets[0] if len(targets) == 1 and self.shop_filter.findData(targets[0]) >= 0 else None
+            rows.append(((platform, sid), label, received, replied, target))
+        if not expanded:
+            rows = rows[:_RANK_INITIAL_ROWS]
         signature = (message, tuple(rows))
         if signature == getattr(self, "_rank_signature", None):
             return
 
+        previous_focus = QApplication.focusWidget()
+        focused_shop = None
         while self.rank_rows.count():
             item = self.rank_rows.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                if widget is previous_focus:
+                    focused_shop = getattr(widget, "_rank_shop", None)
                 widget.hide()
                 widget.deleteLater()
         if message:
@@ -1261,18 +1796,33 @@ class ReceptionDashboard(QFrame):
             if not error:
                 empty.setStyleSheet("color:#9AA5B1;border:none;")
             self.rank_rows.addWidget(empty)
-        for rank, ((platform, sid), name, received, replied) in enumerate(rows, start=1):
-            row = _RankRow(rank, name, received, replied, None,
+        focus_target = None
+        for rank, (shop, name, received, replied, target) in enumerate(rows, start=1):
+            platform, sid = shop
+            on_click = (lambda k=shop, s=target: select_shop(k, s, signature)) if target else None
+            row = _RankRow(rank, name, received, replied, on_click,
                            compact=getattr(self, "_dashboard_narrow", False))
+            row._rank_shop = shop
             details = _RECEIPT_PLATFORMS[platform]
             if name != sid:
                 details += f" · 店铺 ID {escape(sid)}"
+            if on_click:
+                details += "<br>筛选本店趋势与排行"
             row._name_label.setToolTip(f"<p>{escape(name)}<br>{details}</p>")
             self.rank_rows.addWidget(row)
+            if on_click and shop == focused_shop:
+                focus_target = row
         self._rank_signature = signature
+        if focused_shop is not None:
+            if focus_target is not None:
+                focus_target.show()
+            target = focus_target or self.shop_filter
+            target.setFocus(Qt.FocusReason.OtherFocusReason)
+            self.dashboard_scroll.ensureWidgetVisible(target, 0, 8)
 
     def _refresh_shops(self, sessions):
         readiness = "接待状态待核验"
+        attention = 0
         try:
             if (sessions is None or any(
                     not isinstance(row, dict) or type(row.get('identity_verified')) is not bool
@@ -1289,22 +1839,73 @@ class ReceptionDashboard(QFrame):
             self.refresh_note.setText("店铺汇总读取失败，稍后自动重试。")
         else:
             try:
-                report = self._reception.fleet.metadata()
+                fleet = self._reception.fleet
+                report = fleet.metadata()
                 total, ready, reconnecting = (report[key] for key in ("total", "ready", "reconnecting"))
                 stores = report["stores"]
                 registered = {session.get("session_id") for session in sessions}
                 if (report.get("phase") != "DISPOSED"
                         and all(type(count) is int for count in (total, ready, reconnecting))
                         and 0 <= ready <= total and 0 <= reconnecting <= total
+                        and len(registered) == len(sessions)
+                        and all(type(sid) is str and sid for sid in registered)
                         and isinstance(stores, dict) and len(stores) == total
                         and stores.keys() <= registered):
-                    readiness = f"接待就绪 {ready} 店"
-                    if reconnecting:
-                        readiness += f" · 重连中 {reconnecting} 店"
+                    counts = Counter()
+                    processing = 0
+                    waiting_login = 0
+                    receive_unverified = 0
+                    receive_warning = getattr(self._reception, "_receive_display_warning", None)
+                    account_states = getattr(self._reception, "account_states", {})
+                    for session in sessions:
+                        sid = session["session_id"]
+                        if sid in stores:
+                            state = stores[sid]
+                        else:
+                            try:
+                                state = fleet.store_metadata(sid)
+                            except Exception:
+                                state = None
+                        account_state = account_states.get(sid) if isinstance(account_states, dict) else None
+                        category = reception_status_category(
+                            state, session, receive_warning=receive_warning,
+                            account_state=account_state,
+                        )
+                        counts[category] += 1
+                        if (category == "attention" and account_state != "mismatch" and type(state) is dict
+                                and state.get("phase") == "BLOCKED" and state.get("reason") == "LOGIN_REQUIRED"
+                                and state.get("enabled") is False and state.get("ready") is False
+                                and state.get("platform", session["platform"]) == session["platform"]):
+                            waiting_login += 1
+                        if (category == "attention" and account_state != "mismatch" and type(state) is dict
+                                and state.get("reason") == "RECEIVE_RESULT_UNVERIFIED"
+                                and state.get("platform", session["platform"]) == session["platform"]):
+                            receive_unverified += 1
+                        if (type(state) is dict and state.get("phase") == "RUNNING"
+                                and state.get("enabled") is True
+                                and (state.get("in_flight") is True or state.get("dispatch_pending") is True)):
+                            processing += 1
+                    if self._reception.fleet is fleet:
+                        readiness = f"接待就绪 {counts['ready']} 店"
+                        for category, label in (("preparing", "准备中"), ("reconnecting", "重连中"),
+                                                ("off", "未接待"), ("attention", "待核对")):
+                            if counts[category]:
+                                readiness += f" · {label} {counts[category]} 店"
+                        if waiting_login:
+                            readiness += f"\n其中 {waiting_login} 店等待平台登录核验"
+                        if receive_unverified:
+                            readiness += f"\n其中 {receive_unverified} 店接收结果待核验"
+                        if processing:
+                            readiness += f"\n有接待任务处理中 {processing} 店"
+                        attention = counts["attention"] + counts["reconnecting"]
             except Exception:
                 # A fleet read can fail independently of the saved registration list.
                 pass
         self.shop_total.set_subtitle(readiness)
+        self.shop_attention_button.setText(f"核对 {attention} 家店铺" if attention else "核对店铺")
+        self.shop_attention_button.setAccessibleName(
+            f"查看 {attention} 家接待待核对的店铺" if attention else "查看接待待核对的店铺")
+        self.shop_attention_button.setVisible(attention > 0)
 
     def _refresh_learned_products(self):
         try:
@@ -1321,19 +1922,18 @@ class ReceptionDashboard(QFrame):
             if type(count) is not int or type(total) is not int or not 0 <= count <= total:
                 raise ValueError("invalid learned product count")
             self.learned_products.set_value(count)
-            self.learned_products.set_subtitle(f"当前知识库 · 共 {total} 件")
+            self.learned_products.set_subtitle(f"全部日期 · 知识库共 {total} 件")
         except Exception:
             self.learned_products.set_value("—")
             self.learned_products.set_subtitle("本地学习记录读取失败")
 
     def _refresh_power(self):
         """从 QuotaClient 服务端快照刷新算力卡；未登录/不可读时回退占位。"""
-        if self._quota is None:
-            return
+        state = "算力暂不可读"
         try:
             client = self._quota
-            logged_in = client.logged_in()
-            snapshot = client.snapshot() if logged_in else None
+            logged_in = client.logged_in() if client is not None else None
+            snapshot = client.snapshot() if logged_in is True else None
             if snapshot:
                 limit = snapshot.get("daily_limit")
                 used = snapshot.get("used_today")
@@ -1347,20 +1947,22 @@ class ReceptionDashboard(QFrame):
                     self.power_remaining.set_subtitle("服务端用量数据不完整")
                     self.power_used.set_value("—")
                     self.power_used.set_subtitle("")
-                self.power_plan.set_value(snapshot.get("plan", "—"))
-                self.power_plan.set_subtitle("店铺上限 %s" % snapshot.get("shop_limit", "—"))
-            else:
-                state = "本地模式" if not logged_in else "服务端暂不可读"
-                self.power_remaining.set_value("—")
-                self.power_remaining.set_subtitle(state)
-                self.power_used.set_value("—")
-                self.power_used.set_subtitle("")
-                self.power_plan.set_value("—")
-                self.power_plan.set_subtitle("")
+                self.power_plan.set_value(snapshot.get("plan") or "—")
+                shop_limit = snapshot.get("shop_limit")
+                self.power_plan.set_subtitle(f"店铺上限 {shop_limit}" if shop_limit is not None else "")
+                self.power_status.hide()
+                for card in (self.power_remaining, self.power_used, self.power_plan):
+                    card.show()
+                return
+            if logged_in is False:
+                state = "本地模式"
+            elif logged_in is True:
+                state = "服务端暂不可读"
         except Exception:  # noqa: BLE001 - 算力快照异常回退占位
-            self.power_remaining.set_value("—")
-            self.power_remaining.set_subtitle("算力暂不可读")
-            self.power_used.set_value("—")
-            self.power_used.set_subtitle("")
-            self.power_plan.set_value("—")
-            self.power_plan.set_subtitle("")
+            pass
+        for card in (self.power_remaining, self.power_used, self.power_plan):
+            card.set_value("—")
+            card.set_subtitle(state)
+            card.hide()
+        self.power_status.setText(state)
+        self.power_status.show()

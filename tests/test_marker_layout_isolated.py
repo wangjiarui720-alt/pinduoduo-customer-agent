@@ -32,7 +32,6 @@ from PyQt6.QtCore import Qt, QPoint, QCoreApplication, QEvent, QObject
 from PyQt6.QtGui import QFont, QFontDatabase
 from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QScrollArea, QVBoxLayout, QWidget
 from PyQt6.QtTest import QTest
-from qfluentwidgets import InfoBar
 from ui.theme import apply_theme
 from ui.onedesk_settings_cards import AutoReplyMarkCard
 app=QApplication.instance() or QApplication([])
@@ -64,13 +63,13 @@ class MarkerLayoutTests(unittest.TestCase):
         self.assertGreaterEqual(b[1],a[1]);self.assertLessEqual(b[0]+b[2],c.width())
         self.assertEqual(c.getConfig(),{'auto_reply_marker':{'enabled':True,'text':'草稿'}})
         self.resize(980);self.assertEqual(c.marker_edit.text(),'草稿');self.assertTrue(c.marker_edit.hasFocus())
-    def test_keyboard_and_truthful_save_notice(self):
+    def test_keyboard_requests_save_with_the_current_draft(self):
         c=self.card;c.setConfig({'auto_reply_marker':{'enabled':True,'text':'FAKE'}})
-        calls=[];InfoBar.warning=lambda *a,**k:calls.append(a)
+        calls=[];c.save_requested.connect(lambda: calls.append(c.getConfig()))
         c.marker_edit.setFocus();app.processEvents();QTest.keyClick(c.marker_edit,Qt.Key.Key_Tab);app.processEvents()
         self.assertTrue(c.save_btn.hasFocus());QTest.keyClick(c.save_btn,Qt.Key.Key_Space)
         self.assertEqual(c.getConfig(),{'auto_reply_marker':{'enabled':True,'text':'FAKE'}})
-        self.assertEqual(len(calls),1);self.assertIn('尚未保存',calls[0][0])
+        self.assertEqual(calls,[c.getConfig()])
     def test_host_scroll_reflows(self):
         for width in (980,320,620,980):
             self.resize(width);self.area.ensureWidgetVisible(self.card.save_btn);app.processEvents()
@@ -78,7 +77,7 @@ class MarkerLayoutTests(unittest.TestCase):
     def test_very_narrow_scroll_viewports_keep_controls_and_draft_visible(self):
         self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         c=self.card;c.marker_edit.setText('窄屏草稿');c.marker_edit.setFocus();app.processEvents()
-        note=next(w for w in c.findChildren(QLabel) if '尚未确认' in w.text())
+        note=next(w for w in c.findChildren(QLabel) if '自动回复草稿' in w.text())
         for width in (180,200,220,240,280,980,200,980):
             self.resize(width); self.area.ensureWidgetVisible(c.marker_edit);app.processEvents()
             for widget in (c.marker_edit,c.save_btn,note):

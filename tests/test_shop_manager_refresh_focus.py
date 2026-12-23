@@ -52,6 +52,19 @@ class ShopManagerRefreshFocusTests(unittest.TestCase):
         self.assertTrue(sip.isdeleted(old))
         self.assertTrue(self.button().hasFocus())
 
+    def test_row_cleanup_preserves_control_replaced_during_hide(self):
+        row = self.fixture.row(self.sid)
+        old = self.ui.table.cellWidget(row, 1)
+        replacement = QPushButton("新的控件")
+
+        def replace_control():
+            self.ui.table.setCellWidget(row, 1, replacement)
+
+        with patch.object(old, "hide", side_effect=replace_control):
+            self.ui._row_controls(row, self.sid)
+
+        self.assertIs(self.ui.table.cellWidget(row, 1), replacement)
+
     def test_user_focus_change_during_rebuild_is_not_stolen(self):
         old = self.button()
         old.setFocus(Qt.FocusReason.TabFocusReason)
@@ -229,6 +242,40 @@ class ShopManagerRefreshFocusTests(unittest.TestCase):
         row = self.fixture.row(self.sid)
         new = next(b for b in self.ui.table.cellWidget(row, 7).findChildren(QPushButton) if b.text() == '设置')
         self.assertFalse(new.hasFocus())
+
+    def test_session_reorder_keeps_the_visible_store_and_scroll_offset(self):
+        for index in range(16):
+            session = self.fixture.registry.create('douyin', f'模拟店 {index}')
+            self.fixture.states[session['session_id']] = {
+                'phase': 'OFF', 'enabled': False, 'ready': False, 'reason': ''}
+        self.ui.refresh_sessions()
+        table = self.ui.table
+        role = Qt.ItemDataRole.UserRole
+        anchor = table.item(4, 0).data(role)
+        promoted = table.item(10, 0).data(role)
+        selected = table.item(5, 0).data(role)
+        table.selectRow(5)
+        self.ui.search_edit.setFocus()
+        bar = table.verticalScrollBar()
+        bar.setValue(bar.value() + table.rowViewportPosition(4) + 11)
+        self.app.processEvents()
+        self.assertEqual(table.rowAt(0), 4)
+
+        self.fixture.registry.touch(promoted)
+        self.ui.refresh_sessions()
+        self.app.processEvents()
+        row = table.rowAt(0)
+        self.assertEqual(table.item(0, 0).data(role), promoted)
+        self.assertEqual(table.item(row, 0).data(role), anchor)
+        self.assertEqual(table.rowViewportPosition(row), -11)
+        self.assertEqual(self.ui._row_action_selected_sid(), selected)
+        self.assertTrue(self.ui.search_edit.hasFocus())
+
+        bar.setValue(0)
+        self.fixture.registry.touch(selected)
+        self.ui.refresh_sessions()
+        self.assertEqual(bar.value(), 0)
+        self.assertEqual(table.item(0, 0).data(role), selected)
 
     def test_partly_visible_row_does_not_scroll_back(self):
         for index in range(16):

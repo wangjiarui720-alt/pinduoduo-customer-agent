@@ -146,14 +146,6 @@ def main(*, store_runtime_factory=None):
         flags = []
         if not gpu_enabled:
             flags.append("--disable-gpu")
-            # 软件渲染（--disable-gpu）会连软件 WebGL 一起禁掉，导致
-            # canvas.getContext('webgl') 返回 null。字节 msToken 风控 SDK
-            # 采集 WebGL 指纹时会据此判定「非真实浏览器」，二维码不生成。
-            # 加 --enable-unsafe-swiftshader 允许软件 WebGL（SwiftShader）。
-            # 注意：QtWebEngine 6.9（Chromium 122）实测该 flag 未使 WebGL
-            # 可用（--disable-gpu 仍拦截），保留作为「能生效则更接近真实
-            # 浏览器」的最佳努力；即使无效也不影响其它软件渲染。
-            flags.append("--enable-unsafe-swiftshader")
         # 每个店页都承载接收与 SDK，但它们几乎总在后台标签里。Chromium 对
         # 隐藏页的定时器节流（5 分钟后降到每分钟一次）会让页内聚焦/发送
         # 窗口永远超时——这正是"运营者在电脑前发送正常、一离开就停摆"

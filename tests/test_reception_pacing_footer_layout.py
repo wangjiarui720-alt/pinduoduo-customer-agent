@@ -64,9 +64,26 @@ class PacingFooterLayoutTests(unittest.TestCase):
                 self.assertEqual(self.page.fallback_text.toPlainText(), '未保存的兜底草稿')
         self.store.save.assert_not_called()
 
+    def test_footer_stacks_when_button_size_hints_exceed_available_width(self):
+        reload_button, save = self.page.reload_button, self.page.save_button
+        font = save.font()
+        font.setPixelSize(24)
+        save.setFont(font)
+        save.setText('仅保存高风险设置')
+        self.page.resize(300, 600)
+        self.app.processEvents()
+        self.assertLess(reload_button.y(), save.y())
+        self.assertLessEqual(save.geometry().right(), self.page.width() - 24)
+        self.page.resize(900, 600)
+        self.app.processEvents()
+        self.assertLess(reload_button.geometry().right(), save.geometry().left())
+        self.assertLessEqual(reload_button.y(), save.geometry().center().y())
+        self.assertGreaterEqual(reload_button.geometry().bottom(), save.geometry().center().y())
+        self.store.save.assert_not_called()
+
     def test_narrow_checkboxes_keep_full_wording_and_keyboard_behavior(self):
-        expected = (('enabled_check', '启用节奏控制（人工优先等待 + 拟人延时）'),
-                    ('fallback_check', '未答超时后发送兜底回复（每条消息最多一次）'))
+        expected = (('enabled_check', '使用本店节奏（人工优先等待和延时）'),
+                    ('fallback_check', '使用本店超时兜底（每条消息最多一次）'))
         for width in (320, 480, 1100, 320):
             self.page.resize(width, 600)
             self.app.processEvents()

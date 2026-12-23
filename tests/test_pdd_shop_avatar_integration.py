@@ -57,7 +57,7 @@ class IntegrationTests(unittest.TestCase):
             _deleting_sessions=set(), browsers={self.sid: self.browser},
             _identity_epochs={self.sid: 7}, account_states={self.sid: 'verified'},
             page_states={self.sid: ('ready', '')}, _pdd_avatar_bindings={}, _pdd_page_avatars={},
-            _avatar_failed={'pdd:' + LOGO}, _schedule_refresh=Mock(),
+            _avatar_failed={'pdd:' + LOGO}, _schedule_refresh=Mock(), _remember_avatar=Mock(),
             _load_shop_logos=Mock(return_value={'shop-A': 'https://cdn.pddpic.com/db.png'}))
         self.host.pdd_avatars = SimpleNamespace(probe=Mock(return_value=True), cancel=Mock(), _pending={})
         for name in ('_pdd_avatar_binding', '_pdd_avatar_binding_current', '_probe_pdd_shop_avatar',
@@ -84,6 +84,7 @@ class IntegrationTests(unittest.TestCase):
         self.host._on_pdd_avatar_verified(self.sid, 'shop-A', 'user-A', 7, LOGO)
         self.assertNotIn(self.sid, self.host._pdd_page_avatars)
         self.host._schedule_refresh.assert_not_called()
+        self.host._remember_avatar.assert_not_called()
 
     def test_verified_page_logo_wins_then_stale_context_uses_db(self):
         self.probe()
@@ -91,6 +92,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)), LOGO)
         self.assertNotIn('pdd:' + LOGO, self.host._avatar_failed)
         self.host._schedule_refresh.assert_called_once_with()
+        self.host._remember_avatar.assert_called_once()
         self.host._identity_epochs[self.sid] += 1
         self.assertEqual(self.host._avatar_url_for(self.host.registry.get(self.sid)),
                          'https://cdn.pddpic.com/db.png')

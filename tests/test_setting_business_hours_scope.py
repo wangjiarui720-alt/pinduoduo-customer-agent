@@ -8,6 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import QCoreApplication, QEvent, QTime
 from PyQt6.QtWidgets import QApplication
 
+from config import config
 from ui.setting_ui import BusinessHoursCard, SettingUI
 
 
@@ -41,6 +42,8 @@ class BusinessHoursScopeTests(unittest.TestCase):
     def test_scope_note_wraps_and_time_values_roundtrip(self):
         self.widget = BusinessHoursCard()
         self.widget.show()
+        self.assertEqual(self.widget.start_time_picker.columns[0].accessibleDescription(), '营业开始时间 · 小时')
+        self.assertEqual(self.widget.end_time_picker.columns[1].accessibleDescription(), '营业结束时间 · 分钟')
         note = self.widget.scope_note
         for width in (320, 480, 800):
             # 窗口加高：250 高下并行布局微差会把 note 压缩 4px
@@ -88,15 +91,26 @@ class BusinessHoursScopeTests(unittest.TestCase):
         card = self.widget.business_hours_card
         card.start_time_picker.setTime(QTime(8, 30))
         card.end_time_picker.setTime(QTime(22, 15))
+        saved_snapshot = {}
+
+        def read_snapshot(_config):
+            return b"stub-digest", saved_snapshot
+
+        def write_snapshot(patch, *, save):
+            nonlocal saved_snapshot
+            self.assertTrue(save)
+            saved_snapshot = config._deep_merge(saved_snapshot, patch)
+            return saved_snapshot
+
         with patch.object(self.widget.llm_config_card, "getConfig", return_value={
                 "api_key": "test-placeholder", "model_name": "test-model"}), \
              patch.object(self.widget.prompt_config_card, "getConfig", return_value={"instructions": []}), \
              patch.object(self.widget.shipping_policy_card, "isComplete", return_value=True), \
              patch.object(self.widget.shipping_policy_card, "getConfig", return_value={"shipping_policy": {}}), \
              patch.object(self.widget.scene_prompt_config_card, "savePrompts") as save_prompts, \
-             patch("ui.setting_ui._read_verified_config_file", return_value=(b"stub-digest", {})), \
+             patch("ui.setting_ui._read_verified_config_file", side_effect=read_snapshot), \
              patch("ui.setting_ui.config.get", return_value=""), \
-             patch("ui.setting_ui.config.update") as update, \
+             patch("ui.setting_ui.config.update", side_effect=write_snapshot) as update, \
              patch("ui.setting_ui.InfoBar.success"), \
              patch("ui.setting_ui.QMessageBox.warning") as warning, \
              patch("ui.setting_ui.QMessageBox.critical") as critical:
@@ -121,7 +135,7 @@ class BusinessHoursScopeTests(unittest.TestCase):
             self.assertEqual(update.call_count, 1)
             self.assertEqual(
                 update.call_args.args[0]["business_hours"],
-                {"start": "23:00", "end": "08:00"})
+                {"start": "23:00", "end": "08:00", "enforce": False})
             save_prompts.assert_called_once_with()
 
 

@@ -66,6 +66,90 @@ class FleetQrWaitTests(unittest.TestCase):
                 self.assertTrue(c.store_metadata("other")["ready"])
                 self.assertEqual(c.adapter.enables.count(("qr", True)), 1)
 
+    def test_background_login_parks_only_after_ready_wait_and_wakes_on_selection(self):
+        c, _record, browser, page, chat = self.fixture()
+        c._page_pool.config.enabled = False
+        c.host.current_session_id = "other"
+        c.host.page_states["qr"] = ("loading", "")
+
+        def discard():
+            browser._suspended = True
+            c.host.page_states["qr"] = ("loading", "")
+
+        browser.suspend = Mock(side_effect=discard)
+        browser.resume = Mock(side_effect=lambda: setattr(browser, "_suspended", False))
+        c.start(("qr",))
+        browser.suspend.assert_not_called()
+        c.host.page_states["qr"] = ("error", "")
+        c.tick()
+        browser.suspend.assert_not_called()
+
+        c.host.page_states["qr"] = ("ready", "")
+        browser._popup_pages = {"login-popup": object()}
+        c.tick()
+        c.tick()
+        browser.suspend.assert_not_called()
+        browser._popup_pages.clear()
+        c.tick()
+        browser.suspend.assert_not_called()
+        c.now = 59.9
+        c.tick()
+        browser.suspend.assert_not_called()
+        c.now = 60.0
+        c.tick()
+        browser.suspend.assert_called_once_with()
+        self.assertIn("qr", c._parked)
+        self.assertEqual(c.store_metadata("qr")["reason"], "LOGIN_REQUIRED")
+        c.now = 1500.0
+        c.tick()
+        self.assertEqual(c.store_metadata("qr")["reason"], "LOGIN_REQUIRED")
+        self.assertTrue(c.store_metadata("other")["ready"])
+
+        c.host.current_session_id = "qr"
+        c.wake_parked_store("qr")
+        browser.resume.assert_called_once_with()
+        page.location, browser.current_route_kind = chat, "chat_url"
+        c.host.page_states["qr"] = ("ready", "")
+        c.host.account_states["qr"] = "verified"
+        c.adapter.ready_by_sid["qr"] = True
+        c.tick()
+        self.assertEqual(c.adapter.enables.count(("qr", True)), 1)
+        self.assertTrue(c.store_metadata("other")["ready"])
+
+    def test_saved_background_login_can_redirect_before_parking(self):
+        c, _, browser, page, chat = self.fixture()
+        c.host.current_session_id = "other"
+        browser.suspend = Mock()
+        c.start(("qr",))
+        c.tick()
+        self.assertEqual(c.store_metadata("qr")["reason"], "LOGIN_REQUIRED")
+        self.assertTrue(c.store_metadata("other")["ready"])
+
+        c.now = 30.0
+        c.tick()
+        browser.suspend.assert_not_called()
+        page.location, browser.current_route_kind = chat, "chat_url"
+        c.tick()
+        self.assertNotIn(("qr", True), c.adapter.enables)
+        c.host.account_states["qr"] = "verified"
+        c.adapter.ready_by_sid["qr"] = True
+        c.identity_probe_verified("qr")
+        c.tick()
+        self.assertTrue(c.store_metadata("qr")["ready"])
+        self.assertEqual(c.adapter.enables.count(("qr", True)), 1)
+        browser.suspend.assert_not_called()
+
+    def test_new_background_login_can_park_without_waiting_for_session_reuse(self):
+        c, record, browser, _, _ = self.fixture()
+        record["identity_verified"] = browser.session["identity_verified"] = False
+        c.host.current_session_id = "other"
+        browser.suspend = Mock(side_effect=lambda: setattr(browser, "_suspended", True))
+        c.start(("qr",))
+        c.tick()
+        browser.suspend.assert_called_once_with()
+        self.assertEqual(c.store_metadata("qr")["reason"], "LOGIN_REQUIRED")
+        self.assertNotIn(("qr", True), c.adapter.enables)
+
 
     def test_expired_feige_chat_waits_for_login_and_resumes_the_same_shop_once(self):
         c, record, browser, page, chat = self.fixture()

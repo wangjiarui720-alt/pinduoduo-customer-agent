@@ -8,6 +8,8 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QInputMethodEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox, QFileDialog, QCheckBox, QPushButton
 from core.reception_reply_strategies import ReceptionReplyStrategyStore, ReceptionReplyStrategyError
 from ui.reception_strategy_editor import ReceptionStrategyEditorUI
@@ -75,6 +77,60 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.assertIs(self.ui._list_shop_scope, False)
         self.assertIn("暂不能确定适用规则", self.ui.shop_filter_note.text())
 
+    def test_binding_entry_never_reports_previous_shop_write_under_rebound_session(self):
+        self.store.save_rule({"name": "发货策略", "keywords": ["发货"], "reply": "请查看订单"})
+        session = dict(self.host.registry.list_sessions()[0], session_id="sid", shop_id="old-shop")
+        self.host.registry.list_sessions = lambda: [dict(session)]
+        self.ui.name_edit.setText("旧规则草稿")
+        from ui.shop_strategy_binding import ShopReplyStrategyDialog
+
+        def bind_then_change_shop(dialog):
+            dialog._checkboxes[0][1].setChecked(True)
+            dialog._on_confirm()
+            session["shop_id"] = "new-shop"
+            return dialog.result()
+
+        with patch.object(ShopReplyStrategyDialog, "exec", new=bind_then_change_shop):
+            self.ui.open_shop_binding_dialog("sid")
+        self.assertIs(self.ui._list_shop_scope, False)
+        self.assertIn("店铺身份已变化", self.ui.status.text())
+        self.assertEqual(self.ui.name_edit.text(), "旧规则草稿")
+        self.assertEqual([row["shop_id"] for row in self.store.list_rules() if row["shop_id"]], ["old-shop"])
+        self.changed.assert_not_called()
+
+    def test_binding_entry_shows_partial_result_and_recovers_the_rule_list(self):
+        self.store.save_rule({"name": "第一条", "keywords": ["发货"], "reply": "请查看订单"})
+        self.store.save_rule({"name": "第二条", "keywords": ["物流"], "reply": "请查看物流"})
+        session = dict(self.host.registry.list_sessions()[0], session_id="sid")
+        self.host.registry.list_sessions = lambda: [session]
+        self.ui._read_error = True
+        self.ui.name_edit.setText("编辑区草稿")
+        from ui.shop_strategy_binding import ShopReplyStrategyDialog
+
+        def save_first_then_close(dialog):
+            for _, checkbox in dialog._checkboxes:
+                checkbox.setChecked(True)
+            original = self.store.save_rule
+
+            def save_one(payload):
+                if payload["name"] == "第二条":
+                    raise OSError("synthetic disk write error")
+                return original(payload)
+
+            with patch.object(self.store, "save_rule", side_effect=save_one):
+                dialog._on_confirm()
+            dialog.reject()
+            return dialog.result()
+
+        with patch.object(ShopReplyStrategyDialog, "exec", new=save_first_then_close):
+            self.ui.open_shop_binding_dialog("sid")
+        self.assertFalse(self.ui._read_error)
+        self.assertIn("已核验 1 条", self.ui.status.text())
+        self.assertIn("未查到「第二条」", self.ui.status.text())
+        self.assertEqual(self.ui.name_edit.text(), "编辑区草稿")
+        self.assertEqual([row["name"] for row in self.ui._rules if row["shop_id"]], ["第一条"])
+        self.changed.assert_not_called()
+
     def test_name_counter_tracks_input_limit_and_preserves_draft(self):
         self.ui.new_rule()
         self.ui.name_edit.setText("尺码😀")
@@ -85,6 +141,74 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.ui.new_rule()
         self.assertEqual(self.ui.name_edit.text(), "甲" * 80)
         self.assertEqual(self.ui.name_count.text(), "80/80")
+
+    def test_keyword_entry_adds_and_removes_terms_and_saves_typed_draft(self):
+        self.ui.new_rule()
+        keywords = self.ui.keyword_input
+        self.assertEqual(keywords.count_label.text(), "0/100")
+        keywords.entry_edit.setText("发货")
+        QTest.keyClick(keywords.entry_edit, Qt.Key.Key_Space)
+        keywords.entry_edit.setText("size 10")
+        QTest.keyClick(keywords.entry_edit, Qt.Key.Key_Return)
+        self.assertEqual(keywords.entry_edit.text(), "")
+        self.assertEqual([keywords.terms_list.item(i).text() for i in range(2)], ["发货", "size 10"])
+        self.assertEqual(keywords.count_label.text(), "2/100")
+        keywords.terms_list.setCurrentRow(0)
+        keywords.terms_list.clearSelection()
+        self.assertFalse(keywords.remove_button.isEnabled())
+        keywords.remove_button.click()
+        self.assertEqual(keywords.count_label.text(), "2/100")
+        keywords.terms_list.setCurrentRow(0)
+        keywords.remove_button.click()
+        self.assertEqual(keywords.count_label.text(), "1/100")
+        keywords.entry_edit.setText("偏大")
+        self.ui.name_edit.setText("尺码说明")
+        self.ui.reply_edit.setPlainText("请查看商品尺码表。")
+        self.assertEqual(self.store.list_rules(), [])
+        self.assertTrue(self.ui.save_rule())
+        self.assertEqual(self.store.list_rules()[0]["keywords"], ["size 10", "偏大"])
+
+    def test_keyword_modes_keep_phrases_and_pending_text_in_the_right_draft(self):
+        original = self.store.save_rule({"name": "原策略", "keywords": ["原词"], "reply": "原答复"})
+        self.assertTrue(self.ui.refresh_rules(select_id=original["id"]))
+        keywords = self.ui.keyword_input
+        keywords.entry_edit.setText("new phrase")
+        self.ui.new_rule()
+        self.assertEqual(keywords.toPlainText(), "")
+        self.assertTrue(self.ui.refresh_rules(select_id=original["id"]))
+        self.assertEqual(keywords.toPlainText(), "原词\nnew phrase")
+        keywords.mode_button.click()
+        self.assertFalse(self.ui.keywords_edit.isHidden())
+        self.assertEqual(self.ui.keywords_edit.toPlainText(), "原词\nnew phrase")
+        keywords.mode_button.click()
+        self.ui.match_combo.setCurrentIndex(self.ui.match_combo.findData("regex"))
+        self.assertTrue(keywords.mode_button.isHidden())
+        self.ui.keywords_edit.setPlainText(r"shoe\s+size [0-9]+")
+        self.assertTrue(self.ui.save_rule())
+        self.assertEqual(self.store.list_rules()[0]["keywords"], [r"shoe\s+size [0-9]+"])
+
+    def test_keyword_entry_respects_input_composition_and_keeps_over_limit_text(self):
+        self.ui.new_rule()
+        keywords = self.ui.keyword_input
+        keywords.entry_edit.setText("尺码")
+        self.app.sendEvent(keywords.entry_edit, QInputMethodEvent("shangyi", []))
+        QTest.keyClick(keywords.entry_edit, Qt.Key.Key_Space)
+        self.assertEqual(keywords.terms_list.count(), 0)
+        committed = QInputMethodEvent()
+        committed.setCommitString("上衣")
+        self.app.sendEvent(keywords.entry_edit, committed)
+        QTest.keyClick(keywords.entry_edit, Qt.Key.Key_Space)
+        self.assertEqual(keywords.terms_list.count(), 1)
+
+        text = "\n".join(f"尺码{i}" for i in range(101))
+        self.ui.keywords_edit.setPlainText(text)
+        self.assertEqual(keywords.count_label.text(), "101/100")
+        self.assertEqual(keywords.terms_list.count(), 100)
+        self.ui.name_edit.setText("测试上限")
+        self.ui.reply_edit.setPlainText("请查看尺码表。")
+        self.assertFalse(self.ui.save_rule())
+        self.assertEqual(keywords.toPlainText(), text)
+        self.assertEqual(self.store.list_rules(), [])
 
     def test_product_rule_prepares_only_verified_scope_and_keeps_new_draft(self):
         scope = ('douyin', 'official-1')
@@ -97,6 +221,44 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
             self.ui.name_edit.setText('未保存草稿')
             self.assertFalse(self.ui.prepare_product_rule(scope, 12, 'goods-1'))
             self.assertEqual(self.ui.name_edit.text(), '未保存草稿')
+
+    def test_product_draft_keeps_text_and_refuses_save_after_origin_changes(self):
+        scope = ('douyin', 'official-1')
+        with patch.object(self.ui, '_product_picker_source', return_value=(12, [('goods-1', '样品')])):
+            self.assertTrue(self.ui.prepare_product_rule(scope, 12, 'goods-1', verify_product=lambda: False))
+        self.ui.name_edit.setText('商品咨询')
+        self.ui.keywords_edit.setPlainText('商品')
+        self.ui.reply_edit.setPlainText('请查看商品详情。')
+        self.assertFalse(self.ui.save_rule())
+        self.assertEqual(self.store.list_rules(), [])
+        self.assertIn('原商品记录已变化', self.ui.status.text())
+        self.assertEqual(self.ui.reply_edit.toPlainText(), '请查看商品详情。')
+        self.ui.goods_edit.setPlainText('goods-2')
+        self.assertTrue(self.ui.save_rule())
+        self.assertEqual(self.store.list_rules()[0]['goods_ids'], ['goods-2'])
+
+    def test_reopening_replacement_product_rebinds_existing_draft(self):
+        scope = ('douyin', 'official-1')
+        rows = (12, [('goods-1', '样品')])
+        with patch.object(self.ui, '_product_picker_source', return_value=rows):
+            self.assertTrue(self.ui.prepare_product_rule(scope, 12, 'goods-1', verify_product=lambda: False))
+            self.ui.name_edit.setText('原草稿')
+            self.ui.keywords_edit.setPlainText('商品')
+            self.ui.reply_edit.setPlainText('请查看商品详情。')
+            self.assertFalse(self.ui.save_rule())
+            draft = self.ui._form()
+            origin = self.ui._new_product_origin
+            self.assertFalse(self.ui.prepare_product_rule(scope, 12, 'goods-1', verify_product=lambda: False))
+            other_platform = ('pinduoduo', 'official-1')
+            self.assertFalse(self.ui.prepare_product_rule(other_platform, 12, 'goods-1', verify_product=lambda: True))
+            self.assertEqual(self.ui._form(), draft)
+            self.assertIs(self.ui._new_product_origin, origin)
+            self.assertEqual(self.store.list_rules(), [])
+            self.assertTrue(self.ui.prepare_product_rule(scope, 12, 'goods-1', verify_product=lambda: True))
+            self.assertEqual(self.ui.name_edit.text(), '原草稿')
+            self.assertEqual(self.ui.reply_edit.toPlainText(), '请查看商品详情。')
+            self.assertTrue(self.ui.save_rule())
+            self.assertEqual(self.store.list_rules()[0]['goods_ids'], ['goods-1'])
 
     def test_product_rule_refuses_incorrect_mapping(self):
         with patch.object(self.ui, '_product_picker_source', return_value=(99, [('goods-1', '样品')])):
@@ -217,6 +379,24 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.assertEqual(self.ui.overview.table.rowCount(), 0)
         self.assertIn('筛选隐藏', self.ui.status.text())
         self.assertEqual(self.ui._drafts[None]['name'], 'unsaved new')
+
+        other_rule = self.store.save_rule({'name': 'Alpha other', 'keywords': ['y'], 'reply': 'other'})
+        self.ui.reply_edit.setPlainText('pending Beta reply')
+        self.ui.refresh_button.click()
+        self.assertEqual(self.ui.search.text(), 'Alpha')
+        self.assertEqual(self.ui.overview.table.rowCount(), 1)
+        self.assertIsNone(self.ui.rule_list.currentItem())
+        self.assertEqual(self.ui._current_id, rule['id'])
+        self.assertEqual(self.ui.name_edit.text(), 'Beta')
+        self.assertEqual(self.ui.reply_edit.toPlainText(), 'pending Beta reply')
+        self.assertIn('筛选隐藏', self.ui.status.text())
+        self.assertIn('草稿仍保留', self.ui.status.text())
+        self.assertTrue(self.ui.save_rule())
+        persisted = {entry['id']: entry for entry in self.store.list_rules()}
+        self.assertEqual(set(persisted), {rule['id'], other_rule['id']})
+        self.assertEqual(persisted[rule['id']]['reply'], 'pending Beta reply')
+        self.assertEqual(persisted[other_rule['id']], other_rule)
+
         self.ui.search.clear()
         self.assertEqual(self.ui.rule_list.currentItem().data(Qt.ItemDataRole.UserRole), rule['id'])
         self.ui.new_rule()
@@ -243,6 +423,20 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.assertEqual(self.ui._current_id, a['id'])
         self.assertEqual(self.ui.name_edit.text(), 'updated Alpha')
         self.assertTrue(self.ui.save_button.isEnabled())
+
+    def test_stale_shop_route_leaves_filter_and_draft_untouched(self):
+        self.ui.search.setText("原搜索")
+        self.ui.reply_edit.setPlainText("原草稿")
+        original_scope = self.ui._list_shop_scope
+        with patch.object(self.ui, "_resolve_strategy_session", return_value={
+                "identity_verified": True, "platform": "douyin", "shop_id": "official-1"}):
+            with patch.object(self.ui, "_filter_rules") as apply_filter:
+                request_current = Mock(side_effect=[True, False])
+                self.assertFalse(self.ui.show_shop_rules("old-target", request_current=request_current))
+                apply_filter.assert_not_called()
+        self.assertEqual(self.ui._list_shop_scope, original_scope)
+        self.assertEqual(self.ui.search.text(), "原搜索")
+        self.assertEqual(self.ui.reply_edit.toPlainText(), "原草稿")
 
     def test_import_hidden_by_shop_scope_keeps_target_and_prior_rule_draft(self):
         a = self.store.save_rule({'name': 'Visible A', 'keywords': ['x'], 'reply': 'A', 'platform': 'pinduoduo'})
@@ -277,8 +471,14 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.ui._overview_edit(first['id'])
         self.app.processEvents()
         self.assertTrue(self.ui.editor_scroll.isVisible())
+        self.assertTrue(self.ui.save_button.isVisible())
+        self.assertFalse(self.ui.editor_scroll.isAncestorOf(self.ui.save_button))
         self.assertEqual(self.ui.rule_splitter.orientation(), Qt.Orientation.Vertical)
         self.assertGreaterEqual(self.ui.editor_scroll.height(), 140)
+        self.assertTrue(self.ui.rule_list.isHidden())
+        self.assertTrue(self.ui.toolbar.isVisible())
+        self.assertEqual(self.ui.excel_template_button.text(), "Excel 模板")
+        self.assertEqual(self.ui.template_button.text(), "JSON 模板")
         self.assertFalse(self.ui.details.isVisible())
         self.ui.details_button.click()
         self.assertTrue(self.ui.details.isVisible())
@@ -287,6 +487,7 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         self.ui.resize(1000, 700)
         self.app.processEvents()
         self.assertEqual(self.ui.rule_splitter.orientation(), Qt.Orientation.Horizontal)
+        self.assertTrue(self.ui.rule_list.isVisible())
         self.assertEqual(self.ui._current_id, first['id'])
         self.assertEqual(self.ui._form(), original)
         self.assertEqual(self.store.path.read_bytes(), before)
@@ -562,9 +763,89 @@ class ReceptionStrategyEditorTests(unittest.TestCase):
         source.export_rules(path)
         return path
 
+    def test_import_button_confirms_before_writing_and_cancel_preserves_the_draft(self):
+        path = self.exchange_file()
+        self.fill_rule()
+        reviewed = []
+
+        def cancel(dialog):
+            self.assertEqual(self.store.list_rules(), [])
+            reviewed.append(dialog.text() + dialog.informativeText())
+            self.assertIs(dialog.defaultButton(), dialog.button(QMessageBox.StandardButton.Cancel))
+            return QMessageBox.StandardButton.Cancel
+
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")), \
+             patch.object(QMessageBox, "exec", new=cancel):
+            self.ui.import_button.click()
+
+        self.assertEqual(len(reviewed), 1)
+        self.assertIn(path.name, reviewed[0])
+        self.assertIn("停用", reviewed[0])
+        self.assertEqual(self.store.list_rules(), [])
+        self.assertEqual(self.ui.reply_edit.toPlainText(), "请查看订单中的发货时间。")
+        self.changed.assert_not_called()
+
+    def test_import_button_commits_the_reviewed_excel_with_the_displayed_activation_and_scope(self):
+        from openpyxl import Workbook
+        from core.reception_reply_strategies import TABULAR_HEADERS
+
+        path = Path(self.temp.name) / "rules.xlsx"
+        book = Workbook()
+        self.addCleanup(book.close)
+        sheet = book.active
+        sheet.append(TABULAR_HEADERS)
+        sheet.append(["飞鸽发货", "是", "发货", "请查订单时间", "抖音", "official-1",
+                      "1234567890123456789", "否"])
+        sheet.append(["拼多多运费", "否", "运费", "以页面为准", "拼多多", "", "", "是"])
+        book.save(path)
+
+        def approve(dialog):
+            note = dialog.informativeText()
+            self.assertIn("启用 1 条，停用 1 条", note)
+            self.assertIn("抖音 1 条", note)
+            self.assertIn("拼多多 1 条", note)
+            self.assertIn("1 条指定店铺", note)
+            self.assertEqual(self.store.list_rules(), [])
+            sheet["A2"] = "待另行核对的规则"
+            sheet["B2"] = "否"
+            book.save(path)
+            return QMessageBox.StandardButton.Ok
+
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")), \
+             patch.object(QMessageBox, "exec", new=approve):
+            self.ui.import_button.click()
+
+        rules = {rule["name"]: rule for rule in self.store.list_rules()}
+        self.assertEqual(set(rules), {"飞鸽发货", "拼多多运费"})
+        dy = rules["飞鸽发货"]
+        self.assertEqual((dy["enabled"], dy["platform"], dy["shop_id"], dy["goods_ids"]),
+                         (True, "douyin", "official-1", ["1234567890123456789"]))
+        pdd = rules["拼多多运费"]
+        self.assertEqual((pdd["enabled"], pdd["platform"], pdd["shop_id"]),
+                         (False, "pinduoduo", ""))
+        self.changed.assert_called_once_with()
+
+    def test_import_button_preserves_edits_made_during_confirmation(self):
+        path = self.exchange_file()
+        self.fill_rule()
+
+        def approve_after_edit(_dialog):
+            self.ui.reply_edit.setPlainText("确认期间的编辑")
+            return QMessageBox.StandardButton.Ok
+
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")), \
+             patch.object(QMessageBox, "exec", new=approve_after_edit):
+            self.ui.import_button.click()
+
+        self.assertIn("编辑内容或选择已变化", self.ui.status.text())
+        self.assertEqual(self.ui.reply_edit.toPlainText(), "确认期间的编辑")
+        self.assertEqual(self.store.list_rules(), [])
+        self.changed.assert_not_called()
+
     def test_import_uses_real_disabled_storage_refreshes_fields_and_emits_pause_signal_once(self):
         path = self.exchange_file()
-        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")), \
+             patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Ok):
             self.assertTrue(self.ui.import_rules())
         imported = self.store.list_rules()[0]
         self.assertFalse(imported["enabled"])

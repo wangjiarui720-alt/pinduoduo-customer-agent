@@ -1,15 +1,23 @@
 """Settings section navigation uses existing editors, without business writes."""
+import json
 import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import Qt, QTime
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox
 
-from ui.setting_ui import SettingUI, _other_widget_fingerprints
+from config import Config
+from core import reception_notifier
+from ui.setting_ui import (SettingUI, _config_field_fingerprints, _llm_widget_fingerprints,
+                           _other_widget_fingerprints, _read_verified_config_file)
 REAL_SAVE = SettingUI.onSaveConfig
 
 
@@ -29,9 +37,15 @@ class SettingSectionNavigationTests(unittest.TestCase):
         snapshot = patch("ui.setting_ui._read_verified_config_file", return_value=("fixture", {}))
         snapshot.start()
         self.addCleanup(snapshot.stop)
+        critical = patch.object(QMessageBox, "critical")
+        critical_mock = critical.start()
+        self.addCleanup(critical.stop)
+        self.addCleanup(critical_mock.assert_not_called)
         # These tests exercise field-level validation after a verified load.
         self.page._settings_load_ok = True
         self.page._settings_disk_digest = "fixture"
+        self.page._settings_llm_fingerprints = _llm_widget_fingerprints(
+            self.page.llm_config_card, self.page.llm_fallback_config_card)
         self.page._settings_other_fingerprints = _other_widget_fingerprints(
             self.page.prompt_config_card, self.page.shipping_policy_card,
             self.page.business_hours_card, self.page.night_mode_card)
@@ -46,6 +60,87 @@ class SettingSectionNavigationTests(unittest.TestCase):
         self.reset.stop()
         self.save.stop()
         self.load.stop()
+
+    def test_message_notice_save_round_trip_preserves_unrelated_settings(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            initial = {"unrelated": {"keep": True}, "notifications": {"muted_shops": ["muted-fixture-shop"]}}
+            path.write_text(json.dumps(initial), encoding="utf-8")
+            fixture_config = Config(path, auto_create=False)
+            card = self.page.cross_shop_notice_card
+            model_draft = self.page.llm_config_card.model_name_edit
+            model_draft.setText("未提交的跨分区模型草稿")
+            card.setConfig(initial)
+            card.set_saved_status(initial)
+            pending_shop = "pending-fixture-shop"
+            registry = Mock()
+            registry.list_sessions.return_value = [{
+                "platform": "pinduoduo", "shop_id": pending_shop, "display_name": "演示待静音店",
+                "identity_verified": True,
+            }]
+            card.bind_registry(registry)
+            self.page._settings_disk_digest, _ = _read_verified_config_file(fixture_config)
+            self.page._settings_parity_fingerprints = _config_field_fingerprints(card.getConfig())
+            card.sound_switch.setChecked(True)
+            card.radio_realtime.setChecked(True)
+            card._store_rows[pending_shop][2].click()
+            registry.list_sessions.side_effect = OSError("synthetic read failure")
+            card.refresh()
+            summaries = [label.text() for label in card.findChildren(QLabel)]
+            self.assertTrue(any("仍会随消息提醒保存" in text for text in summaries))
+            with patch("ui.setting_ui.config", fixture_config), patch(
+                "ui.setting_ui._read_verified_config_file", wraps=_read_verified_config_file
+            ):
+                card.save_btn.click()
+            self.assertIn("已保存并核对", card.save_feedback.text())
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["unrelated"], {"keep": True})
+            self.assertEqual(model_draft.text(), "未提交的跨分区模型草稿")
+            self.assertNotIn(model_draft.text(), json.dumps(saved, ensure_ascii=False))
+            self.assertEqual(saved["notifications"]["muted_shops"], ["muted-fixture-shop", pending_shop])
+            self.assertTrue(card.mute_draft_status.isHidden())
+            card.setConfig({})
+            card.setConfig(saved)
+            self.assertTrue(card.sound_switch.isChecked())
+            self.assertTrue(card.radio_realtime.isChecked())
+            reloaded = Config(path, auto_create=False)
+            beep = Mock()
+            sound = SimpleNamespace(MessageBeep=beep, MB_ICONASTERISK=1)
+            with patch.dict(sys.modules, {"winsound": sound}), patch.object(
+                reception_notifier, "_notified_keys", set()
+            ):
+                notify = reception_notifier.notify_new_buyer_message
+                self.assertFalse(notify("douyin", "muted-fixture-shop", "m1", config_get=reloaded.get))
+                self.assertFalse(notify("pinduoduo", pending_shop, "m3", config_get=reloaded.get))
+                self.assertTrue(notify("douyin", "active-fixture-shop", "m2", config_get=reloaded.get))
+                self.assertFalse(notify("douyin", "active-fixture-shop", "m2", config_get=reloaded.get))
+            beep.assert_called_once_with(sound.MB_ICONASTERISK)
+
+    def test_order_remark_and_review_sound_save_independently(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            initial = {"handoff_notify": {"voice_enabled": False, "order_note_enabled": False,
+                                          "retained": True}}
+            path.write_text(json.dumps(initial), encoding="utf-8")
+            fixture = Config(path, auto_create=False)
+            card = self.page.handoff_notify_card
+            card.setConfig(initial)
+            self.page._settings_disk_digest, _ = _read_verified_config_file(fixture)
+            self.page._settings_parity_fingerprints = _config_field_fingerprints(card.getConfig())
+            card.voice_switch.setChecked(True)
+            card.note_switch.setChecked(True)
+            with patch("ui.setting_ui.config", fixture), patch(
+                "ui.setting_ui._read_verified_config_file", wraps=_read_verified_config_file
+            ):
+                card.note_save_btn.click()
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["handoff_notify"],
+                                 {"voice_enabled": False, "order_note_enabled": True, "retained": True})
+                self.assertTrue(card.voice_switch.isChecked())
+                self.assertIn("已保存并核对", card.note_save_btn.accessibleDescription())
+                card.save_btn.click()
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["handoff_notify"],
+                                 {"voice_enabled": True, "order_note_enabled": True, "retained": True})
+                self.assertIn("已保存并核对", card.save_btn.accessibleDescription())
 
     def test_navigation_reuses_cards_and_preserves_drafts_and_read_warning(self):
         page = self.page
@@ -69,6 +164,65 @@ class SettingSectionNavigationTests(unittest.TestCase):
         self.save_mock.assert_not_called()
         self.reset_mock.assert_not_called()
         self.load_mock.assert_called_once_with()
+
+    def test_scene_prompt_keyboard_navigation_preserves_draft(self):
+        page = self.page
+        self.assertTrue(page.open_settings_section("更多功能"))
+        card = page.scene_prompt_config_card
+        editors = (card.presale_edit, card.insale_edit, card.aftersale_edit)
+        self.assertEqual([editor.accessibleName() for editor in editors],
+                         ["售前场景提示词", "售中场景提示词", "售后场景提示词"])
+        editors[0].setPlainText("未保存的售前规则")
+        editors[0].setFocus()
+        self.app.processEvents()
+        for current, following in zip(editors, editors[1:]):
+            self.assertTrue(current.hasFocus())
+            QTest.keyClick(current, Qt.Key.Key_Tab)
+            self.app.processEvents()
+            self.assertTrue(following.hasFocus())
+        self.assertEqual(editors[0].toPlainText(), "未保存的售前规则")
+        card.global_prompt_button.click()
+        self.app.processEvents()
+        self.assertTrue(page.prompt_config_card.instructions_edit.hasFocus())
+        self.assertEqual(editors[0].toPlainText(), "未保存的售前规则")
+        self.save_mock.assert_not_called()
+
+    def test_password_login_shortcut_reveals_membership_without_opening_dialog(self):
+        page = self.page
+        card = page.password_change_card
+        with patch("ui.setting_profile_cards.quota_client",
+                   return_value=SimpleNamespace(logged_in=lambda: False)):
+            for width in (320, 640, 1050):
+                with self.subTest(width=width):
+                    page.resize(width, 600)
+                    page.open_settings_section("网络诊断")
+                    page.open_settings_section("用户信息设置")
+                    self.app.processEvents()
+                    button = card.membership_button
+                    self.assertTrue(button.isVisible())
+                    button.setFocus()
+                    self.app.processEvents()
+                    viewport = page._settings_scroll.viewport()
+                    bounds = button.rect().translated(button.mapTo(viewport, button.rect().topLeft()))
+                    self.assertTrue(viewport.rect().contains(bounds), (viewport.rect(), bounds))
+                    QTest.keyClick(button, Qt.Key.Key_Space)
+                    self.assertEqual(page._settings_nav_group.checkedId(), page._section_index("更多功能"))
+                    self.assertTrue(page.membership_card._action_button.hasFocus())
+        self.save_mock.assert_not_called()
+
+    def test_global_fallback_section_opens_existing_card_without_saving_draft(self):
+        page = self.page
+        card = page.global_fallback_card
+        card.content_edit.setPlainText("未保存的兜底话术")
+        page.open_settings_section("网络诊断")
+        page.open_settings_section("全局兜底设置")
+        self.app.processEvents()
+        self.assertEqual(page._settings_nav_group.checkedId(),
+                         page._section_index("全局兜底设置"))
+        self.assertTrue(card.isVisible())
+        self.assertTrue(card.visibleRegion().intersects(card.content_edit.geometry()))
+        self.assertEqual(card.content_edit.toPlainText(), "未保存的兜底话术")
+        self.save_mock.assert_not_called()
 
     def test_manual_scroll_updates_highlight_without_later_reposition(self):
         # 多页面结构（2026-11-14）：分区 = 独立页面；切页即选中，页内
@@ -135,6 +289,13 @@ class SettingSectionNavigationTests(unittest.TestCase):
             self.assertEqual(page._settings_stack.currentIndex(),
                              len(page._settings_sections) - 1)
             self.assertIs(page._settings_sections[-1][1], card)
+            QTest.keyClick(button, Qt.Key.Key_Home)
+            self.assertTrue(page._settings_nav_buttons[0].hasFocus())
+            self.assertEqual(page._settings_nav_group.checkedId(), 0)
+            self.assertEqual(page._settings_stack.currentIndex(), 0)
+            QTest.keyClick(page._settings_nav_buttons[0], Qt.Key.Key_End)
+            self.assertTrue(button.hasFocus())
+            self.assertEqual(page._settings_stack.currentIndex(), len(page._settings_sections) - 1)
             self.assertEqual(page.llm_config_card.model_name_edit.text(), "draft model")
 
     def test_save_validation_scrolls_to_scene_and_fallback_without_writes(self):

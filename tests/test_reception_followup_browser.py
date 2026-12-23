@@ -162,6 +162,57 @@ def chromium():
     wait(lambda: bool(saved))
     assert descriptions and descriptions[0] == case, "media with unavailable generation lost the question editor"
     assert saved == [("100", {"outgoing_id":"105","reply":"operator detail","question":"","use_original_question":True})],saved
+    from ui.reception_ledger_navigation import open_ledger_conversation
+    from ui.reply_quality_history import ReconciliationConversation, ReconciliationTarget
+
+    js("origin.classList.remove('active');other.classList.add('active');replyTextarea.value='held draft';true")
+    session["session_id"] = "s1"
+    host.registry.list_sessions = lambda: [session]
+    host._identity_epochs = {"s1": 1}
+    host._shop_card_binding = lambda record: tuple(sorted(record.items()))
+    host.pages = SimpleNamespace(currentWidget=lambda: view)
+    host.auto_controller.dispatch_pending = lambda _: False
+    messages = []
+    notices = []
+    host.status.setText = messages.append
+
+    def open_shop(sid, guard):
+        assert sid == "s1" and guard()
+        host._shop_navigation_epoch += 1
+        return True
+
+    host.open_session = open_shop
+    link = ReconciliationConversation(ReconciliationTarget("1" * 64, "pinduoduo", "10", "30"), "20", "30", "100")
+    open_ledger_conversation(host, link, lambda: True, report=notices.append)
+    wait(lambda: any("草稿或附件" in message for message in messages))
+    assert any("草稿或附件" in message for message in notices)
+    assert js("replyTextarea.value") == "held draft"
+    assert js("other.classList.contains('active')") is True
+
+    js("replyTextarea.value='';true")
+    current = True
+    hidden_notice_count = len(notices)
+    open_ledger_conversation(host, link, lambda: current, report=notices.append)
+    current = False
+    app.processEvents()
+    assert len(notices) == hidden_notice_count + 1
+    assert js("other.classList.contains('active')") is True, "stale navigation switched the platform conversation"
+
+    open_ledger_conversation(host, link, lambda: True, report=notices.append)
+    host._shop_navigation_epoch += 1
+    wait(lambda: any("定位已停止" in message for message in notices))
+    assert not any("定位已停止" in message for message in messages)
+    assert js("other.classList.contains('active')") is True
+
+    reads_before = js("window.historyReads")
+    outgoing_before = js("seq")
+    open_ledger_conversation(host, link, lambda: True, report=notices.append)
+    wait(lambda: any("已打开平台原会话" in message for message in messages))
+    assert any("已打开平台原会话" in message for message in notices)
+    assert js("document.querySelector('.chat-item-box.active').getAttribute('data-random')") == "30-0-all"
+    assert js("typeof window.__vutide_selected_staff_followup") == "undefined"
+    assert js("window.historyReads") == reads_before
+    assert len(saved) == 1 and js("seq") == outgoing_before
     print("verified-local-chromium", flush=True)
     page.deleteLater()
     view.close()

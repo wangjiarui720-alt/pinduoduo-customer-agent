@@ -378,6 +378,11 @@ class NativeReceptionTests(unittest.TestCase):
         bundle.runtime.metadata.return_value = {'enabled': False, 'ready': False, 'phase': 'OFF'}
         bundle.source.dispose.return_value = True
         bundle.controller.dispose.return_value = True
+        # This case checks placement of fleet controls. Alert presentation has
+        # separate tests and can legitimately surface unavailable fixture data.
+        pause_alert_refresh = patch.object(NativeReceptionUI, '_refresh_human_intervention')
+        pause_alert_refresh.start()
+        self.addCleanup(pause_alert_refresh.stop)
         before = set(self.app.topLevelWidgets())
         host = NativeReceptionUI(registry=self.registry, browser_factory=FakeBrowser,
             import_legacy=False, enable_identity_probe=False, enable_cache_observer=False,
@@ -726,6 +731,18 @@ class NativeReceptionTests(unittest.TestCase):
             dialog.close()
             dialog.deleteLater()
 
+    def test_followup_aborts_when_window_activation_changes_shop(self):
+        sid = self.a["session_id"]
+        self.ui.open_session(sid)
+        window = Mock()
+        window.isMinimized.return_value = False
+        window.activateWindow.side_effect = lambda: self.ui.open_session(self.b["session_id"])
+        with patch.object(self.ui, "window", return_value=window), \
+                patch.object(self.ui, "_fallback_followups") as followups:
+            self.ui._jump_to_pending_conversation(sid, case_key="original-case")
+        followups.assert_not_called()
+        self.assertEqual(self.ui.current_session_id, self.b["session_id"])
+
     def test_auto_candidate_button_review_uses_selected_shop_and_explains_scope(self):
         aid, bid = self.a["session_id"], self.b["session_id"]
         self.ui.open_session(aid)
@@ -758,6 +775,8 @@ class NativeReceptionTests(unittest.TestCase):
             "success": True, "platform": self.a["platform"],
             "shop_id": "new-shop", "user_id": "new-operator",
         })
+        self.ui._sync_auto_review_button(sid)
+        self.assertFalse(self.ui.auto_review_button.isEnabled())
         with patch.object(self.ui, "_build_auto_candidate_dialog") as build:
             self.ui._show_auto_candidate()
             build.assert_not_called()
@@ -791,6 +810,7 @@ class NativeReceptionTests(unittest.TestCase):
         previous = clipboard.text()
         dialog = self.ui._build_auto_candidate_dialog(*self.ui.auto_candidates[sid])
         try:
+            dialog.resize(dialog.minimumSize())
             dialog.show()
             self.app.processEvents()
             with patch.object(self.ui.auto_controller.transport, "send") as send, \
@@ -802,10 +822,20 @@ class NativeReceptionTests(unittest.TestCase):
                                  "回复草稿 · 未答超时兜底候选")
                 dialog.findChild(QPushButton, "autoCandidateCopyReply").click()
                 self.assertEqual(clipboard.text(), reply)
+                feedback = dialog.findChild(QLabel, "autoCandidateScopeWarning")
+                self.assertIn("回复草稿已复制", feedback.text())
+                self.assertTrue(feedback.isVisible())
                 copy_summary = dialog.findChild(QPushButton, "autoCandidateCopySummary")
                 self.assertEqual(copy_summary.text(), "复制草稿说明")
                 copy_summary.click()
                 self.assertEqual(clipboard.text(), summary)
+                self.assertEqual(feedback.text(), "草稿说明已复制。")
+                self.app.processEvents()
+                reply_button = dialog.findChild(QPushButton, "autoCandidateCopyReply")
+                for control in (reply_button, copy_summary, feedback):
+                    bounds = control.rect().translated(control.mapTo(dialog, QPoint()))
+                    self.assertTrue(dialog.rect().contains(bounds), control.objectName())
+                self.assertFalse(reply_button.geometry().intersects(copy_summary.geometry()))
                 send.assert_not_called()
                 worker.assert_not_called()
                 enable.assert_not_called()
@@ -961,8 +991,50 @@ class NativeReceptionTests(unittest.TestCase):
         QTest.mouseClick(popup._scroll.viewport(), Qt.MouseButton.LeftButton,
                          pos=popup._scroll.visualItemRect(row0).center())
         self.assertEqual(jumps, [("s1", "AQ1", "anchor-1")])
+        self.assertEqual(popup._count_badge.text(), "1")
+        self.assertEqual(popup._badge.text(), "待核验线索 1")
+        self.assertEqual(popup._badge.accessibleName(), popup._badge.text())
+        self.assertEqual(popup._count_badge.accessibleName(), "待人工跟进 0 · 待核验线索 1")
+        self.assertEqual(popup._count_badge.toolTip(), popup._count_badge.accessibleName())
+        self.assertEqual(popup._scroll.accessibleName(), "当前提醒列表")
+        popup._scroll.setCurrentIndex(popup._model.index(0, 0))
+        QTest.keyClick(popup._scroll, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(len(jumps), 1)
+        QTest.keyClick(popup._scroll, Qt.Key.Key_Return)
+        self.assertEqual(jumps[-1], ("s2", "AQ2", None))
+        self.assertEqual(len(jumps), 2)
         popup.set_rows([])
         self.assertFalse(popup.isVisible())
+
+    def test_human_intervention_refresh_keeps_visible_case_in_large_queue(self):
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtWidgets import QListView
+        from ui.native_reception import _HumanInterventionPopup
+
+        popup = _HumanInterventionPopup(None)
+        self.addCleanup(popup.close)
+        rows = [
+            {"sid": "fixture", "shop": "测试店", "headline": "需要人工跟进",
+             "conversation_id": f"conversation-{index}", "message_id": f"message-{index}",
+             "_case_key": f"case-{index}", "_binding": ("fixture", "douyin"),
+             "_identity_epoch": 1, "wait": 60}
+            for index in range(268)
+        ]
+        popup.set_rows(rows)
+        popup.show_queue()
+        QApplication.processEvents()
+        view = popup._scroll
+        view.scrollTo(popup._model.index(130, 0), QListView.ScrollHint.PositionAtTop)
+        top = view.indexAt(QPoint(4, 4))
+        self.assertTrue(top.isValid())
+        case = popup._model.rows[top.row()]["_case_key"]
+        self.assertNotEqual(case, rows[0]["_case_key"])
+
+        popup.set_rows(rows[10:])
+        QApplication.processEvents()
+        top = view.indexAt(QPoint(4, 4))
+        self.assertTrue(top.isValid())
+        self.assertEqual(popup._model.rows[top.row()]["_case_key"], case)
 
     def test_human_intervention_popup_header_drag_repositions_and_persists(self):
         # 2026-11-18 用户需求：提醒状态条标题行支持鼠标长按拖拽移动；拖拽
@@ -1063,9 +1135,31 @@ class NativeReceptionTests(unittest.TestCase):
             # Clicking only requests the original coordinator. It cannot
             # fabricate ready state or grant send permission.
             self.assertFalse(state['ready'])
+            runtime['reason'] = 'CONTROLLER_PAUSED'
+            with patch.object(self.ui, '_auto_capability', return_value={
+                    'mode': 'send', 'can_observe': True, 'can_send': True}):
+                self.ui._restore_auto_controls()
+                self.assertEqual(self.ui.auto_reply_button.text(), '重试本店接待')
             state.update(phase="STOP_UNVERIFIED", stop_unverified=True)
             self.ui._restore_auto_controls()
             self.assertFalse(self.ui.auto_reply_button.isEnabled())
+
+    def test_receive_display_warning_names_only_known_retire_details(self):
+        source = Mock()
+        with patch.object(self.ui, 'store_source', source), patch.object(self.ui, 'store_runtime', Mock()):
+            for check, expected in (
+                ('scope_changed', '接待范围变更'),
+                ('cleanup_scope_unverified', '停止旧连接时无法核对原接待范围'),
+                ('raw-private-value', '消息接收结果待核验'),
+            ):
+                source.metadata.return_value = {
+                    'receive_result_unverified': True,
+                    'receive_unverified_cause': 'RECEIVE_MARK_RETIRE',
+                    'receive_unverified_detail': {'action': 'stop', 'check': check},
+                }
+                warning = self.ui._receive_display_warning(self.b['session_id'])
+                self.assertIn(expected, warning)
+                self.assertNotIn('raw-private-value', warning)
 
     def test_ready_source_without_enabled_reception_is_not_displayed_as_running(self):
         self.ui.open_session(self.b["session_id"])

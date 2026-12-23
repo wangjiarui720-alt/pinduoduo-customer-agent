@@ -28,12 +28,13 @@ _AVATAR_METADATA_REFRESH_MAX_INFLIGHT = 2
 _HOSTS = ("pddpic.com", "yangkeduo.com", "pinduoduo.com")
 _avatar_logger = get_logger("PddAvatar")
 _DIAGNOSTIC_EVENTS = frozenset({
-    "lookup_started", "lookup_verified", "logo_empty", "request_failed", "lookup_timeout",
+    "lookup_started", "lookup_verified", "logo_empty", "request_failed",
+    "page_request_timeout", "host_lookup_timeout",
     "identity_rejected", "context_changed", "protocol_rejected", "logo_rejected",
-    "image_received", "image_fetch_failed", "image_decoded", "image_decode_failed",
+    "image_received", "image_fetch_failed", "image_decoded", "image_decode_failed", "disk_image_reused",
 })
 _BLOCKED_REASONS = {
-    "EMPTY": "logo_empty", "REQUEST": "request_failed", "TIMEOUT": "lookup_timeout",
+    "EMPTY": "logo_empty", "REQUEST": "request_failed", "TIMEOUT": "page_request_timeout",
     "IDENTITY": "identity_rejected", "CONTEXT": "context_changed", "ROUTE": "context_changed",
 }
 
@@ -128,11 +129,16 @@ class PddShopAvatarController(QObject):
 
     completed = pyqtSignal(str, str, str, int, str)  # sid, official shop, operator, identity epoch, URL
 
-    def __init__(self, host, *, poll_ms=250, timeout_ms=10000, clock=time.monotonic):
+    MAX_LOOKUP_TIMEOUT_MS = 15_000
+
+    def __init__(self, host, *, poll_ms=250, timeout_ms=10000, clock=time.monotonic,
+                 retry_after_cooldown=False):
         super().__init__(host)
-        if type(poll_ms) is not int or not 10 <= poll_ms <= 2000 or type(timeout_ms) is not int or not 100 <= timeout_ms <= 15000:
+        if (type(poll_ms) is not int or not 10 <= poll_ms <= 2000
+                or type(timeout_ms) is not int or not 100 <= timeout_ms <= self.MAX_LOOKUP_TIMEOUT_MS):
             raise ValueError("invalid_avatar_lookup_timing")
         self.host, self.poll_ms, self.timeout_ms, self.clock = host, poll_ms, timeout_ms, clock
+        self.retry_after_cooldown = retry_after_cooldown
         self._pending, self._attempted = {}, {}
         self._disposed = False
 
@@ -225,7 +231,8 @@ class PddShopAvatarController(QObject):
             # Existing initial lookups retain their behavior; cap only
             # periodic refreshes so many shops do not compete with reception.
             if (previous is not None and previous['signature'] == signature
-                    and (previous['completed'] or previous.get('refresh_after_success'))
+                    and (previous['completed'] or previous.get('refresh_after_success')
+                         or (self.retry_after_cooldown and previous['count'] >= 2))
                     and len(self._pending) > _AVATAR_METADATA_REFRESH_MAX_INFLIGHT):
                 self._pending.pop(sid, None)
                 timer.deleteLater()
@@ -242,7 +249,7 @@ class PddShopAvatarController(QObject):
                     timer.deleteLater()
                     return False
                 elif previous["count"] >= 2:
-                    if (not previous.get("refresh_after_success")
+                    if (not (previous.get("refresh_after_success") or self.retry_after_cooldown)
                             or self.clock() - previous["started_at"] < _AVATAR_METADATA_REFRESH_SECONDS):
                         self._pending.pop(sid, None)
                         timer.deleteLater()
@@ -265,6 +272,7 @@ class PddShopAvatarController(QObject):
             # browser and profile via the timeout closure after _finish().
             timer.timeout.connect(lambda owner=weakref.ref(self), ref=weakref.ref(item):
                                   PddShopAvatarController._poll_weak(owner, ref))
+            item.reading = True
             timer.start(self.timeout_ms)
             pdd_avatar_diagnostic("lookup_started")
             page.runJavaScript(self._script(item, "start"),
@@ -302,7 +310,7 @@ class PddShopAvatarController(QObject):
             return
         if self.clock() >= item.deadline:
             self._mark_retryable(item)
-            pdd_avatar_diagnostic("lookup_timeout")
+            pdd_avatar_diagnostic("host_lookup_timeout")
             self._finish(item)
             return
         if (type(raw) is not dict or type(raw.get("schema_version")) is not int or raw["schema_version"] != 1
@@ -371,9 +379,12 @@ class PddShopAvatarController(QObject):
             self._finish(item)
         elif self.clock() >= item.deadline:
             self._mark_retryable(item)
-            pdd_avatar_diagnostic("lookup_timeout")
+            pdd_avatar_diagnostic("host_lookup_timeout")
             self._finish(item)
-        elif not item.reading:
+        elif item.reading:
+            # A Qt timer can fire before the monotonic deadline.
+            item.timer.start(max(1, int((item.deadline - self.clock()) * 1000)))
+        else:
             item.reading = True
             try:
                 item.timer.start(max(1, int((item.deadline - self.clock()) * 1000)))

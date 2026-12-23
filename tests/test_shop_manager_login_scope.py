@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import QItemSelectionModel, Qt
 from PyQt6.QtWidgets import QApplication
 from core.embedded_sessions import EmbeddedSessionRegistry
 from tests.test_reception_shop_manager import FakeBrowser, FakeNativeHost
@@ -69,6 +70,21 @@ class ShopManagerLoginScopeTests(unittest.TestCase):
         self.ui.open_selected()
         self.assertEqual(self.host.open_calls, [self.b])
         self.assertEqual(self.activated, [True])
+        self.assertEqual(self.events, [])
+
+    def test_selection_without_current_cell_change_enables_only_the_selected_shop(self):
+        self.assertTrue(self.ui.select_current_shop(self.a))
+        table = self.ui.table
+        row = next(row for row in range(table.rowCount())
+                   if table.item(row, 0).data(Qt.ItemDataRole.UserRole) == self.b)
+        flags = QItemSelectionModel.SelectionFlag
+        table.selectionModel().select(table.model().index(row, 0), flags.ClearAndSelect | flags.Rows)
+        self.assertEqual(self.ui._row_action_selected_sid(), self.b)
+        self.assertTrue(self.ui.login_button.isEnabled())
+        table.clearSelection()
+        self.assertFalse(self.ui.login_button.isEnabled())
+        self.assertIn("先选择", self.ui.login_button.accessibleDescription())
+        self.assertIn("先选择", self.ui.open_button.accessibleDescription())
         self.assertEqual(self.events, [])
 
     def test_relogin_delegates_owned_shop_pause_authorize_and_navigation_in_order(self):

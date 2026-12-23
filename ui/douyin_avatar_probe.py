@@ -10,13 +10,13 @@ import weakref
 from urllib.parse import urlsplit
 from PyQt6.QtCore import QTimer, pyqtSignal
 
-from ui.pdd_shop_avatar import (PddShopAvatarController, _Lookup, _AVATAR_METADATA_REFRESH_SECONDS,
-                                _AVATAR_METADATA_REFRESH_MAX_INFLIGHT)
+from ui.pdd_shop_avatar import PddShopAvatarController, _Lookup, _AVATAR_METADATA_REFRESH_SECONDS
 from ui.douyin_avatar_probe_script import SOURCE
 
 _CATEGORIES = frozenset(('MISSING', 'EMPTY', 'NON_HTTPS', 'HTTPS_OTHER', 'HTTPS_DOUYINPIC',
                          'HTTPS_BYTEIMG', 'HTTPS_JINRITEMAI', 'HTTPS_SNSSDK', 'HTTPS_DOUYIN',
                          'HTTPS_ECOMBDIMG'))
+_MAX_AVATAR_PROBES_INFLIGHT = 2
 
 
 def _route(value):
@@ -33,6 +33,7 @@ class DouyinAvatarProbe(PddShopAvatarController):
     """Return one fixed diagnostic category; no raw metadata crosses Qt."""
     completed = pyqtSignal(str)
     status = pyqtSignal(str)
+    RETRY_EXHAUSTED_AFTER_COOLDOWN = False
 
     def _record(self, sid):
         if type(sid) is not str or not re.fullmatch(r'[0-9a-f]{32}', sid):
@@ -83,6 +84,8 @@ class DouyinAvatarProbe(PddShopAvatarController):
                 self._attempted.pop(old, None)
         if sid in self._pending:
             return self._current(self._pending[sid])
+        if len(self._pending) >= _MAX_AVATAR_PROBES_INFLIGHT:
+            return False
         try:
             record = self._record(sid)
             if record is None:
@@ -99,10 +102,6 @@ class DouyinAvatarProbe(PddShopAvatarController):
             signature = self._signature(item); previous = self._attempted.get(sid)
             if not self._current(item):
                 self._pending.pop(sid, None); timer.deleteLater(); return False
-            if (previous is not None and previous['signature'] == signature
-                    and (previous['completed'] or previous.get('refresh_after_success'))
-                    and len(self._pending) > _AVATAR_METADATA_REFRESH_MAX_INFLIGHT):
-                self._pending.pop(sid, None); timer.deleteLater(); return False
             if previous is not None and previous['signature'] == signature:
                 if previous['completed']:
                     if self.clock() - previous['started_at'] < _AVATAR_METADATA_REFRESH_SECONDS:
@@ -111,7 +110,7 @@ class DouyinAvatarProbe(PddShopAvatarController):
                 elif not previous['retryable']:
                     self._pending.pop(sid, None); timer.deleteLater(); return False
                 elif previous['count'] >= 2:
-                    if (not previous.get('refresh_after_success')
+                    if (not (previous.get('refresh_after_success') or self.RETRY_EXHAUSTED_AFTER_COOLDOWN)
                             or self.clock() - previous['started_at'] < _AVATAR_METADATA_REFRESH_SECONDS):
                         self._pending.pop(sid, None); timer.deleteLater(); return False
                     count = 1
@@ -128,6 +127,7 @@ class DouyinAvatarProbe(PddShopAvatarController):
                                     'refresh_after_success': was_successful}
             timer.timeout.connect(lambda owner=weakref.ref(self), ref=weakref.ref(item):
                                   PddShopAvatarController._poll_weak(owner, ref))
+            item.reading = True
             timer.start(self.timeout_ms)
             page.runJavaScript(self._script(item, 'start'),
                 lambda raw, owner=weakref.ref(self), ref=weakref.ref(item):
@@ -145,7 +145,8 @@ class DouyinAvatarProbe(PddShopAvatarController):
         if not self._current(item):
             self._finish(item); return
         if self.clock() >= item.deadline:
-            self._mark_retryable(item); self._finish(item); self.status.emit('timeout'); return
+            self._expire(item, 'start_callback_deadline' if starting else 'read_callback_deadline')
+            return
         if (type(raw) is not dict or type(raw.get('schema_version')) is not int or raw['schema_version'] != 1
                 or raw.get('nonce') != item.nonce or type(raw.get('document_epoch')) is not str
                 or not raw['document_epoch']):
@@ -169,7 +170,7 @@ class DouyinAvatarProbe(PddShopAvatarController):
         elif (raw.get('status'), raw.get('reason')) != ('PENDING', 'DY_AVATAR_PENDING'):
             if raw.get('status') == 'BLOCKED' and raw.get('reason') in ('DY_AVATAR_REQUEST_FAILED', 'DY_AVATAR_REQUEST_TIMEOUT'):
                 self._mark_retryable(item)
-            event = ('timeout' if raw.get('reason') == 'DY_AVATAR_REQUEST_TIMEOUT' else
+            event = ('request_timeout' if raw.get('reason') == 'DY_AVATAR_REQUEST_TIMEOUT' else
                      'request_failed' if raw.get('reason') == 'DY_AVATAR_REQUEST_FAILED' else 'rejected')
             self._finish(item); self.status.emit(event); return
         item.timer.start(self.poll_ms)
@@ -179,8 +180,17 @@ class DouyinAvatarProbe(PddShopAvatarController):
         if not self._current(item):
             self._finish(item)
         elif self.clock() >= item.deadline:
-            self._mark_retryable(item); self._finish(item); self.status.emit('timeout')
-        elif not item.reading:
+            if not item.document_epoch:
+                event = 'start_callback_deadline'
+            elif item.reading:
+                event = 'read_callback_deadline'
+            else:
+                event = 'probe_deadline'
+            self._expire(item, event)
+        elif item.reading:
+            # A Qt timer can fire before the monotonic deadline.
+            item.timer.start(max(1, int((item.deadline - self.clock()) * 1000)))
+        else:
             item.reading = True
             try:
                 item.timer.start(max(1, int((item.deadline - self.clock()) * 1000)))
@@ -189,6 +199,11 @@ class DouyinAvatarProbe(PddShopAvatarController):
                         PddShopAvatarController._received_weak(owner, ref, raw))
             except Exception:
                 self._mark_retryable(item); self._finish(item); self.status.emit('request_failed')
+
+    def _expire(self, item, event):
+        self._mark_retryable(item)
+        self._finish(item)
+        self.status.emit(event)
 
     def _finish(self, item):
         if self._pending.get(item.sid) is not item:

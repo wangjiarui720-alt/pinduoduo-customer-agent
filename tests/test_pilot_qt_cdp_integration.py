@@ -24,9 +24,10 @@ from ui.reception_store_production import StoreProductionNativeAutoReplyControll
 class PilotStoreFixture(store_fixtures.ReceptionStoreProductionTests):
     """Build an idle controller; only the actual UI permit may arm it."""
     def setUp(self):
+        self._configure_reply_pacing()
         self.fixture = production_fixtures.ReceptionProductionTests(
             'test_verified_douyin_profile_is_independent_copy_without_mutating_readonly_default')
-        self.fixture.setUp()
+        self.fixture.setUp(configure_timing=False)
         self.addCleanup(self.fixture.tearDown)
         self.fixture.controller.dispose()
         self.scheduler = StoreDispatchScheduler(clock=lambda: self.fixture.now, max_event_age=120)
@@ -92,6 +93,7 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.case = make_pilot_runtime_fixture()
         self.case.setUp()
         self.addCleanup(self.case.doCleanups)
+        self.reception_settings = self.case.case.reception_settings
         f = self.fixture = self.case.fixture
         self.sid, self.runtime, self.controller = self.case.sid, self.case.runtime, self.case.controller
         self.assertFalse(self.controller.is_enabled(self.sid))
@@ -109,6 +111,7 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.ui._identity_epochs = {self.sid: 1}
         self.ui.auto_controller, self.ui.store_runtime = self.controller, self.runtime
         self.ui.store_source, self.ui.store_focus = self.case.source, self.case.focus
+        self.runtime.status_changed.connect(self.ui._store_status_changed)
         self.controller.host = self.ui
         self.runtime.host = self.ui
         f.browser.open = Mock()
@@ -321,6 +324,7 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.fixture.browser.current_route_kind = 'other'
         for _ in range(5):
             self.fixture.app.processEvents()
+            self.runtime.tick()
             self.ui.fleet.tick()
         self.assertFalse(self.fixture.core.pilot_active(self.sid))
         self.assertFalse(self.runtime.metadata(self.sid)['enabled'])
@@ -335,6 +339,7 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.fixture.browser.current_route_kind = 'other'
         for _ in range(5):
             self.fixture.app.processEvents()
+            self.runtime.tick()
             self.ui.fleet.tick()
         self.assertFalse(self.fixture.core.pilot_active(self.sid))
         self.assertFalse(self.runtime.metadata(self.sid)['enabled'])
@@ -343,6 +348,7 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.fixture.now += 180
         for _ in range(5):
             self.fixture.app.processEvents()
+            self.runtime.tick()
             self.ui.fleet.tick()
         state = self.ui.fleet.fleet.metadata([self.sid])['stores'][self.sid]
         self.assertFalse(state['requested'])
@@ -357,6 +363,7 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
             self.fixture.browser.current_route_kind = 'other'
             for _ in range(5):
                 self.fixture.app.processEvents()
+                self.runtime.tick()
                 self.ui.fleet.tick()
             self.assertIn('待核验', self.ui.pilot_notice.text())
             self.assertNotIn('已停止', self.ui.pilot_notice.text())
@@ -515,6 +522,8 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.assertEqual(self.fixture.transport.sends, [])
 
     def test_real_button_coordinator_cdp_v6_to_fake_confirmed_receipt(self):
+        self.reception_settings["reply_time"].update(first=2, normal=2)
+        self.reception_settings["human_coop"]["enabled"] = True
         before = self.fixture.registry.get(self.sid)
         self.start_pilot()
         self.assertIn('重复回复', self.ui.pilot_notice.text())
@@ -524,7 +533,18 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         self.runtime.tick()
         self.case.focus.respond()
         self.fixture.transport.respond(self.sid, self.case.case.cut_raw())
+        self.fixture.spin(lambda: self.sid in self.controller._prepared and self.sid in self.controller._pending)
+        # Drive the actual observation loop through the 30-second human
+        # handoff window and 2-second reply delay with a synthetic clock.
+        for _ in range(8):
+            self.assertEqual(self.controller._pending[self.sid]["kind"], "observe")
+            self.assertEqual(self.fixture.transport.sends, [])
+            self.fixture.now += 4.0
+            self.fixture.transport.respond(self.sid, self.case.case.cut_raw())
+            self.runtime.tick()
+            self.controller.tick()
         self.case.case.wait_prepared()
+        self.assertEqual(self.fixture.transport.sends, [])
         self.fixture.transport.respond(self.sid, self.case.case.cut_raw())
         self.assertEqual(len(self.fixture.transport.sends), 1)
         self.fixture.transport.respond(self.sid, {'status': 'SENT_UNVERIFIED', 'submitted': True}, 'send')
@@ -537,6 +557,29 @@ class PilotQtCdpIntegrationTests(unittest.TestCase):
         after = self.fixture.registry.get(self.sid)
         self.assertEqual((after['ai_enabled'], after['auto_reply_enabled']),
                          (before['ai_enabled'], before['auto_reply_enabled']))
+
+    def test_manual_reply_during_wait_discards_the_queued_candidate(self):
+        self.reception_settings["human_coop"]["enabled"] = True
+        self.reception_settings["reply_time"].update(first=2, normal=2)
+        self.start_pilot()
+        self.emit_event()
+        self.runtime.tick()
+        self.case.focus.respond()
+        transport = self.fixture.transport
+        transport.respond(self.sid, self.case.case.cut_raw())
+        self.fixture.spin(lambda: self.sid in self.controller._prepared and self.sid in self.controller._pending)
+        self.assertEqual(self.controller._pending[self.sid]["kind"], "observe")
+
+        self.fixture.now += 4.0
+        transport.respond(self.sid, self.case.case.cut_raw(outgoing="synthetic human response"))
+        self.assertNotIn(self.sid, self.controller._prepared)
+        self.assertNotIn(self.sid, self.controller._store_tickets)
+
+        self.fixture.now += 28.0
+        self.runtime.tick()
+        self.controller.tick()
+        self.assertEqual(transport.sends, [])
+        self.assertTrue(self.runtime.metadata(self.sid)["ready"])
 
     def test_process_gate_rejects_normal_start_even_with_clean_ledger(self):
         with self.fixture.core._ledger._connect() as db:

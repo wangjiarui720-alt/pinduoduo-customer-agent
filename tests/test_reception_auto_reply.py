@@ -272,7 +272,10 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(prepared.may_auto_send)
         self.engine.assert_awaited_once_with(job)
 
-    async def test_jev_availability_is_independent_of_explicit_engine_eligibility(self):
+    @patch("core.shop_fallback_config.clarification_text", return_value="")
+    async def test_jev_availability_is_independent_of_explicit_engine_eligibility(self, _clarify):
+        # 隔离本机 config.json 的 global_fallback：本测试断言的是引擎放行语义，
+        # 兜底文案应为 DEFAULT_FALLBACK_REPLY，而非运营配置的全局兜底。
         for index, values in enumerate(({"jev_available": False, "may_auto_send": True},
                                        {"jev_available": True, "may_auto_send": False},
                                        {"jev_available": 1, "may_auto_send": True},
@@ -545,7 +548,9 @@ class ReceptionAutoReplyTests(unittest.IsolatedAsyncioTestCase):
             **official_base, source_kind="text", image_url="https://example.com/a.png")))
         self.assertEqual(official.last_outcomes["session-private"].reason, "image_reference_unverified")
 
-    async def test_technical_block_reasons_fall_back_to_default_reply_and_release_shop_worker(self):
+    @patch("core.shop_fallback_config.clarification_text", return_value="")
+    async def test_technical_block_reasons_fall_back_to_default_reply_and_release_shop_worker(self, _clarify):
+        # 隔离本机 config.json 的 global_fallback，断言默认兜底文案。
         reasons = ("llm_unavailable", "empty_candidate")
         for index, reason in enumerate(reasons):
             with self.subTest(reason=reason):

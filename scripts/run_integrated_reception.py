@@ -6,6 +6,7 @@ after startup. Existing identity and unverified-delivery guards still apply.
 """
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -50,7 +51,39 @@ def prepare_runtime():
     return node, config
 
 
-def main(*, application_main=None, pilot_once_intent=None):
+def _schedule_single_shop_start(host, session_id):
+    """Use the existing production fleet and stop its automatic multi-shop start."""
+    from PyQt6.QtCore import QTimer
+
+    host._startup_session_id = session_id
+
+    def start():
+        if host._disposed:
+            return
+        host._fleet_start_timer.stop()
+        try:
+            record = host.registry.get(session_id)
+        except (OSError, ValueError):
+            record = None
+        if (
+            host.fleet is None
+            or record is None
+            or record.get("identity_verified") is not True
+            or not record.get("shop_id")
+            or not record.get("user_id")
+        ):
+            host.status.setText("指定店铺的原账号绑定未核验，自动接待保持暂停")
+            return
+        host.open_session(session_id)
+        if host.current_session_id != session_id:
+            host.status.setText("指定店铺页面尚未打开，自动接待保持暂停")
+            return
+        host.fleet.set_enabled(session_id, True)
+
+    QTimer.singleShot(0, start)
+
+
+def main(*, application_main=None, pilot_once_intent=None, startup_session_id=None):
     """One source/packaged bootstrap; an injected app function avoids reimport.
 
     app.py delegates with its own function when executed as __main__. The
@@ -59,6 +92,8 @@ def main(*, application_main=None, pilot_once_intent=None):
     """
     if application_main is not None and not callable(application_main):
         raise ValueError("integrated_application_main_required")
+    if pilot_once_intent is not None and startup_session_id is not None:
+        raise ValueError("conflicting_reception_startup_modes")
     working_root = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else PROJECT_ROOT
     os.chdir(working_root)
     from core.application_instance import ensure_single_instance
@@ -79,10 +114,22 @@ def main(*, application_main=None, pilot_once_intent=None):
             from ui.auto_reply.manager import auto_reply_manager
             from ui.reception_pilot_once import OneShotPilot
             host._pilot_once = OneShotPilot(host, pilot_once_intent, auto_reply_manager)
+        if startup_session_id is not None:
+            _schedule_single_shop_start(host, startup_session_id)
         return bundle
 
     return application_main(store_runtime_factory=factory)
 
 
+def _command_line():
+    from scripts.run_native_reception import _session_reference
+
+    parser = argparse.ArgumentParser(description="启动正式客服工作台")
+    parser.add_argument("--only-session", type=_session_reference,
+                        help="启动时仅恢复一个已绑定的店铺，沿用正式会话和账本")
+    args = parser.parse_args()
+    return main(startup_session_id=args.only_session)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_command_line())

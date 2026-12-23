@@ -30,6 +30,48 @@ class DouyinShopAvatarTests(unittest.TestCase):
         self.f.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED', logo_url=url)
         self.assertEqual(self.results, [(self.f.sid, 'shop-A', 'operator-A', 4, url)])
 
+    def test_production_browser_callback_budget_constructs_douyin_controller(self):
+        from ui.native_reception import _PRODUCTION_ACCOUNT_PROBE_TIMEOUT_MS
+        from ui.pdd_shop_avatar import PddShopAvatarController
+
+        timeout = _PRODUCTION_ACCOUNT_PROBE_TIMEOUT_MS
+        controller = DouyinShopAvatarController(self.f.f.host, timeout_ms=timeout)
+        self.addCleanup(controller.dispose)
+        self.assertEqual(controller.timeout_ms, timeout)
+        with self.assertRaisesRegex(ValueError, "invalid_avatar_lookup_timing"):
+            PddShopAvatarController(self.f.f.host, timeout_ms=timeout)
+
+    def test_late_verified_url_still_allows_retry(self):
+        statuses = []
+        self.controller.status.connect(statuses.append)
+        self.begin()
+        item = self.controller._pending[self.f.sid]
+        self.f.f.now[0] = item.deadline
+        self.f.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED',
+                          logo_url='https://ecombdimg.com/late.png')
+        self.assertEqual(self.results, [])
+        self.assertEqual(statuses[-1], 'read_callback_deadline')
+        self.f.f.now[0] += 30
+        self.begin()
+        self.f.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED',
+                          logo_url='https://ecombdimg.com/retry.png')
+        self.assertEqual(len(self.results), 1)
+
+    def test_production_retries_expired_budget_after_cooldown(self):
+        self.begin()
+        self.f.page.reply('BLOCKED', 'DY_AVATAR_REQUEST_TIMEOUT')
+        self.f.f.now[0] += 31
+        self.begin()
+        self.f.page.reply('BLOCKED', 'DY_AVATAR_REQUEST_TIMEOUT')
+
+        self.f.f.now[0] += 599
+        self.assertFalse(self.controller.probe(self.f.sid, self.f.browser))
+        self.f.f.now[0] += 1
+        self.begin()
+        url = 'https://img.ecombdimg.com/recovered.png'
+        self.f.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED', logo_url=url)
+        self.assertEqual(self.results, [(self.f.sid, 'shop-A', 'operator-A', 4, url)])
+
     def test_rejects_other_hosts_and_extra_fields(self):
         self.begin()
         self.f.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED', logo_url='https://example.invalid/img')

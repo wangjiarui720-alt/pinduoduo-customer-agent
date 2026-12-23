@@ -48,6 +48,11 @@ class NativeReceptionStatusContractTests(unittest.TestCase):
         self.assertIn("当前页面的登录身份未通过核验", _status_text(state))
         self.assertIn("避免重复发送", _status_text(dict(state, stop_unverified=True)))
 
+    def test_login_required_describes_waiting_without_assuming_expiration(self):
+        state = {"phase": "BLOCKED", "reason": "LOGIN_REQUIRED"}
+        self.assertIn("等待平台登录核验", _status_text(state))
+        self.assertNotIn("过期", _status_text(state))
+
     def test_partial_reply_snapshot_does_not_borrow_previous_confirmation(self):
         state = {'phase': 'RUNNING', 'enabled': True, 'ready': True,
                  'last_reply_phase': 'CONFIRMED', 'last_reply_reason': 'SERVER_HISTORY_CONFIRMED'}

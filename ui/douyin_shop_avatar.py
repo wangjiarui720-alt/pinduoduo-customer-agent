@@ -31,19 +31,25 @@ def valid_douyin_logo_url(value):
 class DouyinShopAvatarController(DouyinAvatarProbe):
     """Deliver a verified URL bound to one owned page and identity epoch."""
     completed = pyqtSignal(str, str, str, int, str)
+    MAX_LOOKUP_TIMEOUT_MS = 30_000
+    RETRY_EXHAUSTED_AFTER_COOLDOWN = True
 
-    @staticmethod
-    def _script(item, action):
+    def _script(self, item, action):
         cfg = {'nonce': item.nonce, 'session_id': item.sid, 'shop_id': item.shop,
                'user_id': item.user, 'page_url': item.url, 'document_epoch': item.document_epoch,
-               'mode': 'extract'}
+               'mode': 'extract',
+               'request_timeout_ms': max(100, min(18_000, self.timeout_ms - 1_000))}
         return '(' + SOURCE + ')(' + json.dumps(cfg, ensure_ascii=True, allow_nan=False) + ',' + json.dumps(action) + ')'
 
     def _received(self, item, raw, starting=False):
         if not starting and type(raw) is dict and raw.get('status') == 'READY':
             self._assert_ui()
             item.reading = False
-            envelope_valid = (self._current(item) and self.clock() < item.deadline
+            current = self._current(item)
+            if current and self.clock() >= item.deadline:
+                self._expire(item, 'read_callback_deadline')
+                return
+            envelope_valid = (current
                      and set(raw) == {'schema_version', 'nonce', 'document_epoch', 'status', 'reason', 'logo_url'}
                      and type(raw.get('schema_version')) is int and raw['schema_version'] == 1
                      and raw.get('nonce') == item.nonce and raw.get('document_epoch') == item.document_epoch

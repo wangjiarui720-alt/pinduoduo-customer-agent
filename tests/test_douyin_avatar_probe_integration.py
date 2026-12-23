@@ -84,15 +84,17 @@ class DouyinAvatarIntegrationTests(unittest.TestCase):
 
     def test_log_only_accepts_fixed_categories(self):
         with patch('loguru.logger.info') as info:
-            for item in ('started', 'request_failed', 'timeout', 'rejected', 'MISSING',
+            for item in ('started', 'request_failed', 'request_timeout', 'probe_deadline', 'rejected', 'MISSING',
                          'EMPTY', 'NON_HTTPS', 'HTTPS_DOUYINPIC', 'HTTPS_BYTEIMG',
                          'HTTPS_JINRITEMAI', 'HTTPS_SNSSDK', 'HTTPS_DOUYIN',
-                         'HTTPS_ECOMBDIMG', 'HTTPS_OTHER'):
+                         'HTTPS_ECOMBDIMG', 'HTTPS_OTHER', 'start_callback_deadline', 'read_callback_deadline',
+                         'ready_queued', 'probe_scheduled', 'lookup_verified', 'lookup_rejected'):
                 _douyin_avatar_event(item)
-            self.assertEqual(info.call_count, 14)
+            self.assertEqual(info.call_count, 21)
+            info.reset_mock()
             for item in ('https://example.invalid/private', 'shop-A', None, {}, ['EMPTY']):
                 _douyin_avatar_event(item)
-            self.assertEqual(info.call_count, 14)
+            info.assert_not_called()
 
 
 if __name__ == '__main__':

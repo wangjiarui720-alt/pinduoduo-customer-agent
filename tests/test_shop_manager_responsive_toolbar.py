@@ -5,6 +5,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QWheelEvent
@@ -94,10 +95,71 @@ class ShopManagerResponsiveToolbarTests(unittest.TestCase):
         ):
             for widget in controls:
                 self.assert_visible_in(scroll, widget)
-        ui.resize(400, 525)
+        ui.resize(400, 380)
         QTest.qWait(100)
         ui.add_button.setFocus()
+        self.assertGreater(ui.actions_scroll.horizontalScrollBar().maximum(), 0)
+        for widget in (ui.open_button, ui.login_button, ui.rename_button, ui.settings_button, ui.strategy_button):
+            QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+            QTest.qWait(10)
+            self.assertTrue(widget.hasFocus())
+            self.assert_visible_in(ui.actions_scroll, widget)
         self.assertGreater(ui.table.viewport().height(), 68)
+        self.assertEqual(self.host.open_calls, [])
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+
+    def test_button_width_change_reflows_and_keeps_the_keyboard_strategy_route(self):
+        ui = self.ui
+        ui.resize(550, 625)
+        QTest.qWait(70)
+        ui.settings_button.setFocus()
+        self.assertEqual(ui.add_button.y(), ui.strategy_button.y())
+
+        # A font or style change can enlarge a button without resizing the pane.
+        original_width = ui.strategy_button.minimumWidth()
+        ui.strategy_button.setMinimumWidth(170)
+        QTest.qWait(70)
+        self.assertEqual(ui.actions_scroll.horizontalScrollBar().maximum(), 0)
+        self.assertGreater(ui.strategy_button.y(), ui.add_button.y())
+        self.assertTrue(ui.settings_button.hasFocus())
+        QTest.keyClick(ui.settings_button, Qt.Key.Key_Tab)
+        self.assertTrue(ui.strategy_button.hasFocus())
+        self.assert_visible_in(ui.actions_scroll, ui.strategy_button)
+
+        bound_shops, routes = [], []
+        ui.store_binding_requested.connect(bound_shops.append)
+        self.host.tool_requested = SimpleNamespace(emit=routes.append)
+        QTest.keyClick(ui.strategy_button, Qt.Key.Key_Space)
+        self.assertEqual(bound_shops, [self.session['session_id']])
+        self.assertEqual(routes, ['shop_strategy'])
+
+        ui.strategy_button.setMinimumWidth(original_width)
+        QTest.qWait(70)
+        self.assertEqual(ui.add_button.y(), ui.strategy_button.y())
+        self.assertTrue(ui.strategy_button.hasFocus())
+        self.assertEqual(ui._selected_sid(), self.session['session_id'])
+        self.assertEqual(self.host.open_calls, [])
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+
+    def test_actions_fit_each_supported_narrow_width_when_table_has_room(self):
+        ui = self.ui
+        controls = (ui.add_button, ui.open_button, ui.login_button, ui.rename_button,
+                    ui.settings_button, ui.strategy_button)
+        for control, width in zip(controls, (52, 78, 78, 78, 52, 78)):
+            control.setMinimumWidth(width)
+
+        for width, height in ((480, 760), (480, 525), (400, 525), (320, 525)):
+            with self.subTest(width=width, height=height):
+                ui.resize(width, height)
+                QTest.qWait(70)
+                self.assertEqual(ui.actions_scroll.horizontalScrollBar().maximum(), 0)
+                for control in controls:
+                    self.assert_visible_in(ui.actions_scroll, control)
+                receipt = ui.reconciliation_button.rect().translated(ui.reconciliation_button.mapTo(ui, QPoint()))
+                self.assertTrue(ui.rect().contains(receipt))
+                self.assertGreater(ui.table.viewport().height(), 68)
+
+        self.assertEqual(ui._selected_sid(), self.session['session_id'])
         self.assertEqual(self.host.open_calls, [])
         self.assertEqual(self.registry.path.read_bytes(), self.before)
 

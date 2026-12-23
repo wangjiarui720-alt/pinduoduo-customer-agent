@@ -47,27 +47,30 @@ class CacheDuplicateTests(unittest.TestCase):
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()
     def rows(self):
         return [self.card._store_box.itemAt(i).widget() for i in range(self.card._store_box.count())]
-    def test_duplicate_first_checked_gets_warning_without_change(self):
+    def test_duplicate_first_cannot_trigger_clear_without_maintenance(self):
         first, second = self.rows(); self.assertEqual(len(self.card._store_checks), 1)
+        self.assertFalse(first.isEnabled()); self.assertFalse(second.isEnabled())
+        self.assertFalse(self.card._clear_btn.isEnabled())
         first.setChecked(True); self.card._on_clear(); app.processEvents()
-        self.assertEqual([c[0] for c in self.calls], ['warning'])
-        self.assertIn('暂未接入', self.calls[0][1][1])
+        self.assertEqual(self.calls, [])
         self.assertTrue(first.isChecked()); self.assertFalse(second.isChecked())
         self.assertEqual(self.rows(), [first, second])
     def test_empty_selection_is_noop(self):
         rows = self.rows(); self.card._on_clear(); app.processEvents()
         self.assertEqual(self.calls, []); self.assertEqual(self.rows(), rows)
-    def test_refresh_discards_removed_rows_then_checks_current_first(self):
+    def test_refresh_discards_removed_rows_and_keeps_clear_disabled(self):
         old_first, old_second = self.rows(); old_first.setChecked(True)
         self.card.refresh(); new_first, new_second = self.rows()
         self.assertIsNot(old_first, new_first); self.card._on_clear(); self.assertEqual(self.calls, [])
         new_first.setChecked(True); self.card._on_clear(); app.processEvents()
-        self.assertEqual([c[0] for c in self.calls], ['warning'])
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.card._clear_btn.isEnabled())
         self.assertEqual(self.rows(), [new_first, new_second]); self.assertTrue(new_first.isChecked())
-    def test_second_duplicate_also_gets_warning(self):
+    def test_second_duplicate_cannot_trigger_clear_without_maintenance(self):
         first, second = self.rows(); second.setChecked(True)
         self.card._on_clear(); app.processEvents()
-        self.assertEqual([c[0] for c in self.calls], ['warning'])
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.card._clear_btn.isEnabled())
         self.assertFalse(first.isChecked()); self.assertTrue(second.isChecked())
 if __name__ == '__main__': unittest.main(verbosity=2)
 '''

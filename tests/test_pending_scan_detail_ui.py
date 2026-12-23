@@ -22,6 +22,14 @@ def snapshot():
                     'system_tail_unverified': 0}, 'diagnostics': ['PENDING_UNSUPPORTED_TYPE']}}
 
 
+def ready_snapshot():
+    store = snapshot()
+    pending = store['pending_replies']
+    pending.update(phase='READY', diagnostics=[])
+    pending['skipped'].update(conversation_unverified=0, unsupported_type=0)
+    return store
+
+
 class PendingFormatTests(unittest.TestCase):
     def test_format_is_bounded_and_does_not_claim_platform_backlog(self):
         text = _pending_scan_detail(snapshot())
@@ -151,7 +159,9 @@ class PendingStatusUiTests(unittest.TestCase):
 
     def test_stale_phases_or_blocked_fleet_or_source_clear_old_detail(self):
         ui = self.ui
-        self.refresh(snapshot())
+        ready = ready_snapshot()
+        self.refresh(ready)
+        self.assertIn('已加载会话待回复候选 1', ui.auto_status_label.text())
         bad = snapshot(); bad['pending_replies']['phase'] = 'READING'
         self.refresh(bad)
         self.assertIn('正在扫描已加载会话', ui.reception_pending_detail.text())
@@ -160,8 +170,12 @@ class PendingStatusUiTests(unittest.TestCase):
         self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
         self.refresh(snapshot(), source={'ready':True, 'phase':'ACTIVE', 'receive_result_unverified':True})
         self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
-        self.refresh(snapshot(), source={'ready':True, 'phase':'READY'})
+        self.refresh(ready)
+        self.assertIn('本批扫描 6', ui.reception_pending_detail.text())
+        self.refresh(ready, source={'ready':True, 'phase':'READY'})
         self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
+        self.assertIn('消息监听待核验', ui.auto_status_label.text())
+        self.assertNotIn('已加载会话待回复候选', ui.auto_status_label.text())
         self.refresh(snapshot(), source={'ready':True, 'phase':'ACTIVE', 'receive_result_unverified':'private-value'})
         self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
         self.assertNotIn('private-value', ui.reception_pending_detail.text())
@@ -288,7 +302,7 @@ class PendingStatusUiTests(unittest.TestCase):
         controller = SimpleNamespace(has_unverified_dispatch=Mock(return_value=False))
         with patch.object(ui, '_store_factory_requested', True), \
              patch.object(ui, 'fleet', SimpleNamespace(store_metadata=lambda _: {'enabled':True,'ready':True,'phase':'RUNNING'})), \
-             patch.object(ui, 'store_runtime', SimpleNamespace(metadata=lambda _: snapshot())), \
+             patch.object(ui, 'store_runtime', SimpleNamespace(metadata=lambda _: ready_snapshot())), \
              patch.object(ui, 'store_source', SimpleNamespace(metadata=source)), \
              patch.object(ui, 'auto_controller', controller), \
              patch.object(ui, '_refresh_risk_review_badge', side_effect=lambda: after_badge.__setitem__(0, True)), \
@@ -296,6 +310,7 @@ class PendingStatusUiTests(unittest.TestCase):
             ui._restore_auto_controls()
         self.assertTrue(changed[0])
         self.assertEqual(ui.reception_pending_detail.text(), _PENDING_DETAIL_UNKNOWN)
+        self.assertNotIn('已加载会话待回复候选', ui.auto_status_label.text())
 
     def test_nested_refresh_replaces_older_batch_and_is_not_overwritten(self):
         ui = self.ui

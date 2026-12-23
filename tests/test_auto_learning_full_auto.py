@@ -74,8 +74,83 @@ class AutoLearningFullAutoTests(unittest.TestCase):
         self.assertTrue(module.ChatLearningUI._load_auto_pref(object()))
 
     def test_explicit_off_persists_across_rebuild(self):
-        module.ChatLearningUI._save_auto_pref(object(), False)
+        self.assertTrue(module.ChatLearningUI._save_auto_pref(object(), False))
         self.assertFalse(module.ChatLearningUI._load_auto_pref(object()))
+
+    def _preference_page(self):
+        with patch.object(module, "ChatRecordService") as records, \
+             patch.object(module.container, "is_registered", return_value=False), \
+             patch.object(module, "KnowledgeService"), \
+             patch.object(module.QTimer, "singleShot"):
+            records.return_value.get_shop_keys.return_value = []
+            page = module.ChatLearningUI()
+        self.addCleanup(page.deleteLater)
+        self.addCleanup(page.auto_learn_timer.stop)
+        return page
+
+    def test_failed_enable_keeps_learning_paused_until_retry_confirms(self):
+        self.pref_path.write_text('{"auto_enabled": false}', encoding="utf-8")
+        page = self._preference_page()
+        before = self.pref_path.read_bytes()
+        with patch.object(Path, "replace", side_effect=PermissionError("fixture")):
+            page.auto_learn_switch.setChecked(True)
+
+        self.assertFalse(page.auto_learn_switch.isChecked())
+        self.assertFalse(page.auto_learn_timer.isActive())
+        self.assertFalse(page.auto_pref_feedback.isHidden())
+        self.assertIn("开启设置待核验", page.auto_pref_status.text())
+        self.assertEqual(self.pref_path.read_bytes(), before)
+        self.assertEqual(list(self.pref_path.parent.glob("*.tmp")), [])
+
+        page.auto_pref_retry_btn.click()
+        self.assertTrue(module.ChatLearningUI._load_auto_pref(object()))
+        self.assertTrue(page.auto_learn_timer.isActive())
+        self.assertTrue(page.auto_learn_switch.isChecked())
+        self.assertTrue(page.auto_pref_feedback.isHidden())
+
+    def test_failed_disable_stops_current_timer_and_can_persist_without_enabling(self):
+        self.pref_path.write_text('{\n  "auto_enabled": true\n}\n', encoding="utf-8")
+        before = self.pref_path.read_bytes()
+        page = self._preference_page()
+        self.assertEqual(self.pref_path.read_bytes(), before)
+        self.assertTrue(page.auto_learn_timer.isActive())
+
+        with patch.object(Path, "replace", side_effect=PermissionError("fixture")):
+            page.auto_learn_switch.setChecked(False)
+        self.assertFalse(page.auto_learn_switch.isChecked())
+        self.assertFalse(page.auto_learn_timer.isActive())
+        self.assertIn("关闭设置待核验", page.auto_pref_status.text())
+        self.assertEqual(self.pref_path.read_bytes(), before)
+        page.service.get_shop_keys.reset_mock()
+        page._first_auto_learn()
+        page.auto_learn_all_shops()
+        page.service.get_shop_keys.assert_not_called()
+
+        page.auto_pref_retry_btn.click()
+        self.assertFalse(module.ChatLearningUI._load_auto_pref(object()))
+        self.assertFalse(self._preference_page().auto_learn_timer.isActive())
+        self.assertTrue(page.auto_pref_feedback.isHidden())
+
+    def test_invalid_saved_preference_can_be_repaired_without_starting_learning(self):
+        self.pref_path.write_text('{"auto_enabled": "false"}', encoding="utf-8")
+        page = self._preference_page()
+        self.assertFalse(page.auto_learn_switch.isChecked())
+        self.assertFalse(page.auto_learn_timer.isActive())
+        self.assertIn("读取自动学习设置失败", page.auto_pref_status.text())
+        self.assertEqual(page.auto_pref_retry_btn.text(), "保存关闭")
+
+        page.auto_pref_retry_btn.click()
+        self.assertFalse(module.ChatLearningUI._load_auto_pref(object()))
+        self.assertTrue(page.auto_pref_feedback.isHidden())
+
+    def test_write_without_readback_does_not_start_automatic_learning(self):
+        self.pref_path.write_text('{"auto_enabled": false}', encoding="utf-8")
+        page = self._preference_page()
+        with patch.object(module, "_read_saved_auto_pref", side_effect=PermissionError("fixture")):
+            page.auto_learn_switch.setChecked(True)
+        self.assertFalse(page.auto_learn_timer.isActive())
+        self.assertFalse(page.auto_learn_switch.isChecked())
+        self.assertIn("开启设置待核验", page.auto_pref_status.text())
 
     def test_auto_learn_silently_imports_and_marks_processed(self):
         self._seed([("customer", "这款什么面料"), ("assistant", "这款是涤纶面料，挺括不易变形。")])

@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QListWidget, QPlainTextEdit, QPushButton, QWidget
+from PyQt6.QtCore import QCoreApplication, QEvent
+from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QListWidget, QPlainTextEdit, QPushButton, QScrollArea, QWidget
 from ui.native_reception import NativeReceptionUI
 
 
@@ -58,6 +59,13 @@ class RiskReviewDialogTests(unittest.TestCase):
         self.rule = self.dialog.findChild(QPushButton, "riskReviewRule")
         self.refresh = self.dialog.findChild(QPushButton, "riskReviewRefresh")
 
+    def test_closed_review_dialog_is_removed_before_next_open(self):
+        for _ in range(2):
+            with patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Rejected):
+                NativeReceptionUI._show_risk_reviews(self.host)
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.assertEqual(self.host.findChildren(QDialog, "riskReviewDialog"), [self.dialog])
+
     def test_statuses_and_empty_selection(self):
         for status, text in [("SENT", "记录为已发送"), ("SENT_UNVERIFIED", "待核验"),
                              ("ANSWER_PRESENT", "已有回复"), ("OTHER", "未知"), ("", "未知")]:
@@ -71,6 +79,19 @@ class RiskReviewDialogTests(unittest.TestCase):
         self.assertIn("待核验", self.status.text())
         for button in (self.done, self.payout, self.rule):
             self.assertFalse(button.isEnabled())
+
+    def test_open_from_reminder_selects_exact_record_and_clears_if_removed(self):
+        dialog = self.host._build_risk_review_dialog(review_key="b")
+        self.addCleanup(dialog.close)
+        listing = dialog.findChild(QListWidget)
+        views = dialog.findChildren(QPlainTextEdit)
+        self.assertEqual(listing.currentRow(), 1)
+        self.assertEqual(views[0].toPlainText(), "买家 b")
+        self.records.pop()
+        dialog.findChild(QPushButton, "riskReviewRefresh").click()
+        self.assertEqual(listing.currentRow(), -1)
+        self.assertEqual(views[0].toPlainText(), "")
+        self.assertIn("记录已变化", dialog.findChild(QLabel, "riskReviewStatus").text())
 
     def test_all_review_actions_disabled_and_never_write(self):
         for row in range(self.listing.count()):
@@ -139,6 +160,20 @@ class RiskReviewDialogTests(unittest.TestCase):
             image = Path(directory) / "risk_review.png"
             self.assertTrue(self.dialog.grab().save(str(image)))
             self.assertGreater(image.stat().st_size, 1000)
+
+    def test_long_note_scrolls_without_displacing_status_or_refresh(self):
+        self.records[0]["note"] = "等平台核对。\n" * 40
+        self.dialog.resize(self.dialog.minimumSize())
+        self.refresh.click()
+        self.dialog.show()
+        self.app.processEvents()
+        note = self.dialog.findChild(QScrollArea)
+        self.assertTrue(note.isVisible())
+        self.assertGreater(note.verticalScrollBar().maximum(), 0)
+        self.assertEqual(self.views[0].accessibleName(), "客户消息")
+        self.assertEqual(self.views[1].accessibleName(), "回复内容")
+        self.assertTrue(self.send_status.isVisible())
+        self.assertTrue(self.dialog.rect().contains(self.refresh.geometry()))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+import os
 
 from PyQt6.QtCore import Qt, QRectF, QLineF, QEvent, QPointF
 from PyQt6.QtGui import (QColor, QFont, QFontDatabase, QLinearGradient, QRadialGradient,
@@ -182,13 +185,27 @@ QFrame#设置 QPushButton {{ min-height: 32px; border-radius: 8px; }}
 """
 
 
+@cache
+def _register_windows_chinese_font() -> tuple[str, ...]:
+    windows_dir = os.environ.get("WINDIR")
+    if os.name != "nt" or not windows_dir:
+        return ()
+    path = Path(windows_dir) / "Fonts" / "msyh.ttc"
+    if not path.is_file():
+        return ()
+    font_id = QFontDatabase.addApplicationFont(str(path))
+    return tuple(QFontDatabase.applicationFontFamilies(font_id)) if font_id >= 0 else ()
+
+
 def preferred_font(size: int = 10, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
-    """返回优先使用苹果平方的中文字体，Windows 上回退到雅黑/等线。"""
+    """Choose a Chinese UI font, including on Windows offscreen surfaces."""
     families = QFontDatabase.families()
-    for name in ("PingFang SC", "PingFang HK", "SF Pro Display", "Microsoft YaHei UI", "Microsoft YaHei UI", "DengXian", "SimSun"):
+    for name in ("PingFang SC", "PingFang HK", "Microsoft YaHei UI", "Microsoft YaHei", "DengXian", "SimSun",
+                 "Noto Sans CJK SC"):
         if name in families:
             return QFont(name, size, weight)
-    return QFont("Segoe UI", size, weight)
+    registered = _register_windows_chinese_font()
+    return QFont(registered[0] if registered else "Segoe UI", size, weight)
 
 
 def get_ui_asset(name: str):

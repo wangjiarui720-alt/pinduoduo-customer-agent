@@ -1,7 +1,7 @@
 import unittest
-from unittest.mock import patch
-from PyQt6.QtCore import QCoreApplication, QEvent, QRect
-from PyQt6.QtTest import QSignalSpy
+from unittest.mock import Mock, patch
+from PyQt6.QtCore import QCoreApplication, QEvent, QRect, Qt
+from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QApplication, QWidget
 from PyQt6 import sip
 from ui.native_reception import _HumanInterventionPopup
@@ -62,6 +62,91 @@ class AnchorTests(unittest.TestCase):
         popup.set_rows([dict(rows[0], wait=1)])
         self.assertEqual(len(guards), 1)
         self.assertTrue(guards[0]())
+
+    def test_platform_filter_uses_visible_row_and_rejects_retired_index(self):
+        popup = self.popup
+        popup._on_jump = Mock()
+        popup._is_current = lambda row: True
+        douyin = {"sid": "douyin-test", "shop": "示例抖音", "headline": "兜底已送达",
+                  "_case_key": "d1", "conversation_id": "dy-conv", "message_id": "dy-source",
+                  "_binding": ("douyin-test", "douyin"), "_identity_epoch": 1}
+        pdd = {"sid": "pdd-test", "shop": "示例拼多多", "headline": "兜底已送达",
+               "_case_key": "p1", "conversation_id": "pdd-conv", "message_id": "pdd-source",
+               "_binding": ("pdd-test", "pinduoduo"), "_identity_epoch": 1}
+        status = dict(pdd, _case_key="", _status_only=True, _stale=True)
+        popup.set_rows([douyin, pdd], 1, [status])
+        retired = popup._model.index(0, 0)
+        popup._filter_buttons["pinduoduo"].click()
+        popup._activate_item(retired)
+        popup._on_jump.assert_not_called()
+
+        index = popup._model.index(0, 0)
+        self.assertIn("示例拼多多", index.data())
+        popup._scroll.setCurrentIndex(index)
+        QTest.keyClick(popup._scroll, Qt.Key.Key_Return)
+        call = popup._on_jump.call_args
+        self.assertEqual(call.args, ("pdd-test",))
+        self.assertEqual(call.kwargs["conversation_id"], "pdd-conv")
+        self.assertEqual(call.kwargs["message_id"], "pdd-source")
+        self.assertEqual(call.kwargs["case_key"], "p1")
+        self.assertTrue(call.kwargs["guard"]())
+        self.assertEqual(popup._model.rows[0], pdd)
+        popup._activate_item(popup._model.index(1, 0))
+        popup._on_jump.assert_called_once()
+
+    def test_clear_visible_clues_keeps_followups_reviews_and_other_platform(self):
+        popup = self.popup
+        douyin = {"sid": "dy", "shop": "抖音样例", "headline": "巡查线索", "conversation_id": "dy-c",
+                  "_binding": ("dy", "douyin")}
+        pdd = {"sid": "pdd", "shop": "拼多多样例", "headline": "巡查线索", "conversation_id": "pdd-c",
+               "_binding": ("pdd", "pinduoduo")}
+        followup = dict(pdd, _case_key="case-1", message_id="source-1")
+        review = dict(pdd, _review_count=2)
+        status = dict(pdd, _status_only=True, _stale=True)
+        rows = [douyin, pdd, followup]
+        popup.set_rows(rows, 1, [status], review_stores=[review])
+        popup._filter_buttons["pinduoduo"].click()
+        self.assertTrue(popup._clear.isEnabled())
+        popup._clear.click()
+        self.assertTrue(popup.isVisible())
+        self.assertFalse(popup._clear.isEnabled())
+        self.assertEqual(popup._model.rows, [followup, review, status])
+        popup.set_rows(rows, 1, [status], review_stores=[review])
+        popup._filter_buttons[None].click()
+        self.assertEqual(popup._model.rows, [douyin, followup, review, status])
+
+    def test_explicit_queue_open_distinguishes_empty_and_unknown(self):
+        self.popup.set_rows([])
+        self.assertTrue(self.popup.isHidden())
+        self.popup.show_queue()
+        self.assertTrue(self.popup._expanded)
+        self.assertTrue(self.popup._empty.isVisible())
+        self.assertIn("本机暂无", self.popup._empty.text())
+        self.popup._toggle_rows()
+        self.assertTrue(self.popup.isHidden())
+        self.popup.show_queue()
+        self.popup.set_rows([], review_unknown=True)
+        self.assertTrue(self.popup._empty.isVisible())
+        self.assertIn("状态待核验", self.popup._empty.text())
+
+    def test_platform_buttons_and_three_digit_count_fit_in_popup(self):
+        self.popup.set_rows([
+            {"sid": "pdd", "shop": "样例店", "headline": "待核验",
+             "_binding": ("pdd", "pinduoduo"), "conversation_id": str(i)}
+            for i in range(126)
+        ])
+        self.app.processEvents()
+        badge = self.popup._count_badge
+        self.assertEqual(badge.text(), "126")
+        self.assertGreaterEqual(badge.width(), badge.sizeHint().width())
+        for button in self.popup._filter_buttons.values():
+            self.assertTrue(button.isVisible())
+            self.assertTrue(self.popup._filters.rect().contains(button.geometry()))
+            self.assertGreaterEqual(button.height(), button.sizeHint().height())
+        tabs = self.popup._list_tabs
+        self.assertTrue(tabs.isVisible())
+        for number in range(tabs.count()):
+            self.assertTrue(tabs.rect().contains(tabs.tabRect(number)))
 
     def test_refresh_of_same_rows_preserves_scroll_position(self):
         rows = [{'sid': 'fake', 'shop': 'fake', 'headline': f'线索 {i}', 'wait': 0}

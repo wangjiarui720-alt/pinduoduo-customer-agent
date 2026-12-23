@@ -1,7 +1,9 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace, MethodType
 from unittest.mock import Mock,patch
-from PyQt6.QtCore import QBuffer, QIODevice
+from PyQt6.QtCore import QBuffer, QIODevice, QTimer
 from PyQt6.QtGui import QImage, QColor
 from PyQt6.QtWidgets import QApplication
 from ui.native_reception import NativeReceptionUI as N
@@ -13,6 +15,7 @@ class ManagerAvatarBound(unittest.TestCase):
         self.rows={k:dict(session_id=k,platform='pinduoduo',identity_verified=True,shop_id=k,user_id=k,profile_dir=k) for k in ('a','b','c')}
         self.bind={k:('identity',k) for k in self.rows}; self.url='https://fake.invalid/avatar.png'
         self.h=SimpleNamespace(_disposed=False,_manager_avatar_cache={},_manager_avatar_pending={},_manager_avatar_retry={},_manager_avatar_versions={},browsers={k:object() for k in self.rows},registry=SimpleNamespace(get=lambda k:self.rows[k]))
+        self.h._idle_prewarm_timer = QTimer()
         self.h._avatar_url_for=lambda row:self.url
         self.h._pdd_avatar_binding=lambda sid,b:self.bind.get(sid)
         self.h._douyin_avatar_binding=lambda sid,b:self.bind.get(sid)
@@ -29,6 +32,33 @@ class ManagerAvatarBound(unittest.TestCase):
             thread.return_value.start.assert_called_once()
         return self.h._manager_avatar_pending[sid][0]
     def finish(self,sid,token,color): self.h._on_manager_avatar_loaded((sid,token,self.data(color)))
+
+    def test_temporary_logo_restores_pixels_without_url_or_cross_account_reuse(self):
+        self.rows['a']['platform'] = 'douyin'
+        self.bind['a'] = (None, None, None, 1, 'a', 'a', None, None)
+        self.url += '?temporary=value'
+        with TemporaryDirectory() as directory, patch.object(
+                N, '_avatar_disk_path', side_effect=lambda key: Path(directory) / (key.replace(':', '_') + '.img')):
+            self.finish('a', self.request('a'), 'red')
+            self.assertEqual(len(list(Path(directory).glob('*.png'))), 1)
+            self.h._clear_manager_avatar_state()
+            self.url = ''
+            with patch('threading.Thread') as thread:
+                pixmap, _ = self.h._manager_avatar_for(self.rows['a'])
+                self.assertEqual(pixmap.toImage().pixelColor(0, 0), QColor('red'))
+                self.rows['a']['user_id'] = 'other'
+                self.bind['a'] = (None, None, None, 2, 'a', 'other', None, None)
+                self.assertIsNone(self.h._manager_avatar_for(self.rows['a']))
+                thread.assert_not_called()
+            self.rows['a']['user_id'] = 'a'
+            self.bind['a'] = (None, None, None, 3, 'a', 'a', None, None)
+            self.url = 'https://fake.invalid/avatar.png?temporary=next'
+            with patch('threading.Thread') as thread:
+                pixmap, _ = self.h._manager_avatar_for(self.rows['a'])
+                self.assertEqual(pixmap.toImage().pixelColor(0, 0), QColor('red'))
+                thread.return_value.start.assert_called_once()
+            self.finish('a', self.h._manager_avatar_pending['a'][0], 'blue')
+            self.assertEqual(self.h._manager_avatar_for(self.rows['a'])[0].toImage().pixelColor(0, 0), QColor('blue'))
 
     def test_loaded_avatar_preserves_hidpi_detail_and_identity(self):
         from ui.reception_shop_manager import _rounded_manager_avatar
@@ -182,16 +212,19 @@ class ManagerAvatarBound(unittest.TestCase):
         self.finish('a',token,'red')
         self.assertEqual(observed,[('a',False)])
     def test_nested_fleet_pause_blocks_wake_and_new_download_until_failed_close_returns(self):
-        from PyQt6.QtCore import QEventLoop, QTimer
+        from PyQt6.QtCore import QEventLoop
         token=self.request('a');self.h._invalidate_manager_avatar('a')
         self.h._cancel_pilot_once=Mock()
         self.h._fleet_start_timer=SimpleNamespace(stop=Mock())
         self.h._refresh_timer=SimpleNamespace(stop=Mock())
+        self.h._idle_prewarm_timer.start(60_000)
+        self.assertTrue(self.h._idle_prewarm_timer.isActive())
         self.h.shop_tools_menu=SimpleNamespace(hide=Mock())
         self.h._resources_disposed=False
         observed=[]
         class StopClose(Exception): pass
         def pause(*args,**kwargs):
+            self.assertFalse(self.h._idle_prewarm_timer.isActive())
             loop=QEventLoop()
             def nested():
                 self.h._on_manager_avatar_loaded(('a',token,b''))

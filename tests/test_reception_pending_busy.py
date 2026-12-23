@@ -13,7 +13,8 @@ import ui.reception_pending as module
 
 class BusyStarvation(unittest.TestCase):
  def setUp(self):
-  self.r=base.FakeRuntime();self.s=module.PendingReplyScanner(self.r,clock=lambda:self.r.now)
+  self.r=base.FakeRuntime()
+  self.s=base.scanner_for_simulated_clock(self.r)
   p=patch.object(module,'build_pending_script',return_value='READ_ONLY_SCRIPT');p.start();self.addCleanup(p.stop)
  def test_busy_first_second_then_idle_next_tick(self):
   self.r.queue['queued']=1;self.s.tick();self.assertEqual(self.r.scripts,[])

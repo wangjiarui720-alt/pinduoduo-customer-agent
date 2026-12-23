@@ -46,6 +46,7 @@ class KnowledgeHeaderVisualTests(unittest.TestCase):
                 item.setData(Qt.ItemDataRole.UserRole, 42)
                 table.setItem(0, 0, item)
                 self.app.processEvents()
+                self.assertEqual(self.page.knowledge_shop_controls.isVisible(), tab is not self.page.base_rules_tab)
                 self.assertEqual([table.horizontalHeaderItem(i).text() for i in range(table.columnCount())], labels)
                 self.assertEqual(table.item(0, 0).data(Qt.ItemDataRole.UserRole), 42)
                 header = table.horizontalHeader()

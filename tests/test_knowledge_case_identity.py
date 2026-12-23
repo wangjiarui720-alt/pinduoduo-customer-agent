@@ -57,7 +57,18 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.page.close(); self.page.deleteLater(); self.app.processEvents()
 
     def test_button_keeps_original_id_after_row_identity_changes(self):
+        self.page.resize(460, 600)
+        self.page.show()
+        self.app.processEvents()
+        header = self.page.cs_table.horizontalHeader()
+        self.assertEqual([header.logicalIndex(i) for i in range(3)], [0, 1, 5])
+        self.assertLessEqual(header.sectionViewportPosition(5) + header.sectionSize(5),
+                             self.page.cs_table.viewport().width())
+        self.page.resize(900, 600)
+        self.app.processEvents()
+        self.assertEqual(header.visualIndex(5), 5)
         button = next(b for b in self.page.cs_table.cellWidget(1, 5).findChildren(PushButton) if b.text() == '停用')
+        self.assertEqual(button.accessibleName(), '停用案例 11')
         moved = QTableWidgetItem('同名案例'); moved.setData(Qt.ItemDataRole.UserRole, 10)
         self.page.cs_table.setItem(1, 0, moved)
         self.service.update_customer_service.return_value = True
@@ -99,6 +110,10 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
 
     def test_case_delete_confirmation_identifies_record_and_suggests_disabling(self):
         self.cases[11].title = "<b>同名案例</b>"
+        buttons = self.page.cs_table.cellWidget(1, 5).findChildren(PushButton)
+        delete_button = next(button for button in buttons if button.text() == "删除")
+        self.assertEqual(delete_button.accessibleName(), "删除案例 11")
+        self.assertIn("停用", delete_button.toolTip())
         with patch("ui.Knowledge_ui.QMessageBox.question",
                    return_value=QMessageBox.StandardButton.No) as confirm:
             self.page._delete_cs_identity(1, 11)
@@ -533,6 +548,7 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.page.current_shop_id = 2
         self.service.list_customer_service_with_disabled.side_effect = RuntimeError('database unavailable')
         self.page._refresh_cs_table()
+        self.assertTrue(self.page.cs_table.updatesEnabled())
         self.assertEqual(self.page.cs_table.rowCount(), 0)
         self.assertIn('读取失败', self.page.cs_table.empty_hint.text())
         self.assertIn('重试', self.page.cs_table.empty_hint.text())
@@ -542,6 +558,7 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.service.list_customer_service_with_disabled.side_effect = None
         self.service.list_customer_service_with_disabled.return_value = [case(20, 2)]
         self.page.cs_retry_btn.click()
+        self.assertTrue(self.page.cs_table.updatesEnabled())
         self.assertEqual(self.page.cs_table.rowCount(), 1)
         self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 20)
         self.assertEqual(self.page.cs_hint_label.text(), '共 1 条')
@@ -552,6 +569,7 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
     def test_empty_results_recover_normal_empty_hint_after_read_failure(self):
         self.service.get_all_tags.side_effect = RuntimeError('unavailable')
         self.page._refresh_cs_table()
+        self.assertTrue(self.page.cs_table.updatesEnabled())
         self.assertIn('读取失败', self.page.cs_table.empty_hint.text())
         self.service.get_all_tags.side_effect = None
         self.service.list_customer_service_with_disabled.return_value = []
@@ -585,6 +603,7 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
             return [case(20, 2)]
         self.service.list_customer_service_with_disabled.side_effect = read
         self.page._refresh_cs_table()
+        self.assertTrue(self.page.cs_table.updatesEnabled())
         self.assertEqual(self.page.cs_table.rowCount(), 1)
         self.assertEqual(self.page.cs_table.item(0, 0).data(Qt.ItemDataRole.UserRole), 20)
         self.assertEqual(self.page.cs_hint_label.text(), '共 1 条')
@@ -633,6 +652,7 @@ class KnowledgeCaseIdentityTests(unittest.TestCase):
         self.page._refresh_cs_table()
         self.page.tag_combo.setCurrentIndex(1)
         self.page.cs_search_edit.setText('保留搜索')
+        self.assertEqual(self.page.cs_hint_label.text(), "正在筛选案例…")
         self.assertEqual(self.page.cs_search_edit.accessibleName(), "搜索客服案例标题或内容")
         self.assertEqual(self.page.tag_combo.accessibleName(), "按案例标签筛选")
         self.assertIs(self.page.tag_label.buddy(), self.page.tag_combo)

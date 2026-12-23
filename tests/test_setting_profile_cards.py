@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 from ui.avatar_prefs import (load_custom_avatar, load_nickname,  # noqa: E402
                              load_profile, save_custom_avatar,
@@ -100,13 +100,45 @@ class UserProfileCardTests(unittest.TestCase):
         self.assertEqual(signals, [1])
         self.assertIsNone(load_custom_avatar())
 
+    def test_cancel_avatar_picker_keeps_current_profile(self):
+        self.assertTrue(save_custom_avatar("icon_02.png"))
+        self.assertTrue(save_nickname("测试昵称"))
+        card, path = self._card()
+        self.addCleanup(card.deleteLater)
+        before = path.read_bytes()
+        signals = []
+        card.avatar_changed.connect(lambda: signals.append(True))
+        with patch("ui.avatar_picker.AvatarPicker") as picker:
+            picker.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            card._change_avatar()
+            picker.assert_called_once_with(current_name="icon_02.png", parent=card)
+            picker.return_value.result_name.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(signals, [])
+
     def test_phone_row_reflects_login_state(self):
         card, _ = self._card()
         from core.quota_client import QuotaClient
         with patch.object(QuotaClient, "logged_in", return_value=True), \
-                patch.object(QuotaClient, "phone", return_value="18813965334"):
+                patch.object(QuotaClient, "phone", return_value="13800000000"):
             card.refresh_profile()
-        self.assertEqual(card.phone_value.text(), "18813965334")
+        self.assertEqual(card.phone_value.text(), "13800000000")
+        self.assertEqual(card.nickname_edit.placeholderText(), "输入本机显示的昵称")
+        self.assertEqual(card.nickname_edit.accessibleName(), "用户昵称")
+
+    def test_profile_read_failure_is_distinct_from_logout_and_keeps_nickname(self):
+        card, _ = self._card()
+        card.nickname_edit.setText("原昵称")
+        with patch("ui.setting_profile_cards.quota_client", side_effect=OSError):
+            card.refresh_profile()
+        self.assertEqual(card.phone_value.text(), "账号状态待核验")
+        self.assertEqual(card.nickname_edit.text(), "原昵称")
+        from core.quota_client import QuotaClient
+        with patch.object(QuotaClient, "logged_in", return_value=False):
+            card.refresh_profile()
+        self.assertEqual(card.phone_value.text(), "未登录（本地模式）")
+        self.assertEqual(card.nickname_edit.text(), "原昵称")
+        self.assertEqual(card.nickname_edit.placeholderText(), "输入本机显示的昵称")
 
 
 class PasswordChangeCardTests(unittest.TestCase):
@@ -127,16 +159,103 @@ class PasswordChangeCardTests(unittest.TestCase):
         self.assertIn("确认密码", texts)
         buttons = [w.text() for w in card.findChildren(QPushButton)]
         self.assertIn("修改密码", buttons)
+        self.assertEqual(card.new_edit.accessibleName(), "新密码")
+        self.assertEqual(card.confirm_edit.accessibleName(), "确认密码")
         # 密码框都是回显模式
         for edit in (card.old_edit, card.new_edit, card.confirm_edit):
             self.assertEqual(edit.echoMode(), edit.echoMode().Password)
 
+    def test_local_mode_offers_membership_before_allowing_password_entry(self):
+        from core.quota_client import QuotaClient
+        with patch.object(QuotaClient, "logged_in", return_value=False) as logged_in, \
+                patch.object(QuotaClient, "phone", return_value="test-account"):
+            card = self._card()
+            self.addCleanup(card.close)
+            card.show()
+            self.assertFalse(card.new_edit.isEnabled())
+            self.assertFalse(card.submit_button.isEnabled())
+            self.assertTrue(card.membership_button.isVisible())
+            card.hide()
+            logged_in.return_value = True
+            card.show()
+            self.assertTrue(card.new_edit.isEnabled())
+            self.assertTrue(card.submit_button.isEnabled())
+            self.assertFalse(card.membership_button.isVisible())
+
+    def test_password_fields_wrap_when_space_is_tight(self):
+        from PyQt6.QtWidgets import QLabel
+        card = self._card()
+        self.addCleanup(card.close)
+        card.resize(270, 500)
+        card.show()
+        self.app.processEvents()
+        caption = next(label for label in card.findChildren(QLabel) if label.buddy() is card.old_edit)
+        self.assertGreater(card.old_edit.y(), caption.y())
+        self.assertLessEqual(card.width(), 270)
+        self.assertGreaterEqual(card.old_edit.width(), 120)
+
+    def test_reopening_password_card_refreshes_account_and_discards_old_inputs(self):
+        from core.quota_client import QuotaClient
+        with patch.object(QuotaClient, "logged_in", return_value=True), \
+                patch.object(QuotaClient, "phone", return_value="old-account") as phone:
+            card = self._card()
+            self.addCleanup(card.close)
+            card.show()
+            card.new_edit.setText("password-draft")
+            card.hide()
+            card.show()
+            self.assertEqual(card.new_edit.text(), "password-draft")
+            card.hide()
+            phone.return_value = "new-account"
+            card.show()
+            self.assertEqual(card.account_edit.text(), "new-account")
+            self.assertEqual(card.new_edit.text(), "")
+
+    def test_temporary_account_read_failure_does_not_discard_password_draft(self):
+        from core.quota_client import QuotaClient
+        with patch.object(QuotaClient, "logged_in", return_value=True), \
+                patch.object(QuotaClient, "phone", return_value="test-account") as phone, \
+                patch.object(QuotaClient, "change_password") as change:
+            card = self._card()
+            self.addCleanup(card.close)
+            card.new_edit.setText("password-draft")
+            phone.side_effect = OSError("temporary")
+            card.show()
+            self.assertIn("暂无法核验", card.message_label.text())
+            self.assertEqual(card.new_edit.text(), "password-draft")
+            card._on_submit()
+            change.assert_not_called()
+            card.hide()
+            phone.side_effect = None
+            card.show()
+            self.assertEqual(card.new_edit.text(), "password-draft")
+            self.assertEqual(card.account_edit.text(), "test-account")
+
     def test_submit_requires_login(self):
         card = self._card()
+        self.addCleanup(card.close)
         from core.quota_client import QuotaClient
         with patch.object(QuotaClient, "logged_in", return_value=False):
+            card.show()
+            self.assertIn("会员账户卡登录", card.message_label.text())
             card._on_submit()
         self.assertIn("登录", card.message_label.text())
+
+    def test_account_change_discards_passwords_from_previous_account(self):
+        from core.quota_client import QuotaClient
+        with patch.object(QuotaClient, "logged_in", return_value=True), \
+                patch.object(QuotaClient, "phone", return_value="old-account") as phone, \
+                patch.object(QuotaClient, "change_password") as change:
+            card = self._card()
+            card.old_edit.setText("old-password")
+            card.new_edit.setText("new-password")
+            card.confirm_edit.setText("new-password")
+            phone.return_value = "new-account"
+            card._on_submit()
+        change.assert_not_called()
+        self.assertEqual(card.account_edit.text(), "new-account")
+        self.assertTrue(all(not edit.text() for edit in (card.old_edit, card.new_edit, card.confirm_edit)))
+        self.assertIn("重新输入密码", card.message_label.text())
 
     def test_submit_validates_lengths_and_match(self):
         from core.quota_client import QuotaClient

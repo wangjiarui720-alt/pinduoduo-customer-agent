@@ -370,12 +370,13 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         self.runtime.tick()
         self.assertEqual(len(self.focus.requests), 1)
         request, callback = self.focus.requests[-1]
+        lease = self.scheduler.focus_timeout
+        self.assertAlmostEqual(request.expires_at, self.fixture.now + lease)
         callback(StoreFocusFailure(request, "DEADLINE_EXPIRED"))
         run = self.runtime._runs[self.sid]
         self.assertEqual(run.focus_failures, 1)
-        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + 12.0)
-        # 首败退避（12s）等于租约（12s），不额外延迟；第二次失败后退避
-        # （24s）超过租约，之后的重提交必须被退避挡住。
+        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + lease)
+        # 首败退避等于租约。第二次失败后，退避延长到两倍租约。
         self.fixture.now = request.expires_at + 0.5      # expire 消费本轮
         self.runtime.tick()
         self.fixture.now = request.expires_at + 1.0      # 扫描重新提交
@@ -385,7 +386,7 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         request2, callback2 = self.focus.requests[-1]
         callback2(StoreFocusFailure(request2, "DEADLINE_EXPIRED"))
         self.assertEqual(run.focus_failures, 2)
-        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + 24.0)
+        self.assertAlmostEqual(run.focus_retry_at, self.fixture.now + 2 * lease)
         # 租约过期、扫描重新提交——仍在退避窗口内，运行时不得领取。
         self.fixture.now = request2.expires_at + 0.5
         self.runtime.tick()
@@ -495,6 +496,22 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
         meta = self.runtime.metadata(self.sid)
         self.assertEqual(meta["delivery_contract"], PDD_NATIVE_DELIVERY_CONTRACT)
         self.assertEqual(meta["delivery_origin"], "pdd_native_delivery")
+
+    def test_receive_replay_awaiting_confirmation_keeps_listener_ready(self):
+        from ui.reception_store_runtime import SOURCE_CAPABILITY_PDD
+
+        self.source.capabilities = copy.deepcopy(SOURCE_CAPABILITY_PDD)
+        self.source.on_start = self.emit_pdd_cut
+        self.assertTrue(self.runtime.enable(self.sid, True)["ready"])
+        token = self.source.started[-1][1]
+        skipped = SimpleNamespace(status="SKIPPED", reason="OBLIGATION_AWAITING_CONFIRMATION")
+        with patch.object(self.scheduler, "observe", return_value=skipped) as observe:
+            self.source.emit_event(self.sid, token, **self._pdd_proof())
+        observe.assert_called_once()
+        metadata = self.runtime.metadata(self.sid)
+        self.assertTrue(metadata["ready"])
+        self.assertEqual(metadata["reason"], skipped.reason)
+        self.assertFalse(metadata["in_flight"])
 
     def test_plat_metadata_does_not_confuse_shared_ingress_contract_with_pdd_pending(self):
         from ui.reception_store_runtime import SOURCE_CAPABILITY_PDD
@@ -719,9 +736,11 @@ class ReceptionStoreRuntimeTests(unittest.TestCase):
 
     def test_source_baseline_and_events_drive_two_customers_through_real_controller_serially(self):
         self.enable()
+        self.assertEqual(self.runtime.metadata(self.sid)["realtime_buyer_callback_count"], 0)
         self.fixture.engine.assert_not_awaited()
         self.prepare(synchronous_focus=True)
         self.source.emit_event(self.sid, self.token, "new-b", "B")
+        self.assertEqual(self.runtime.metadata(self.sid)["realtime_buyer_callback_count"], 2)
         self.runtime.tick()
         self.assertEqual(len(self.focus.requests), 1)  # shop is busy
         self.case.confirm()

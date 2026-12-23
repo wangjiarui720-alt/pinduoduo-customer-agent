@@ -1,8 +1,10 @@
 """Verified PDD shop identity selects its official stored logo only."""
 import os
 import sys
+import tempfile
 import types
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -10,7 +12,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QIcon, QImage, QPixmap
 from PyQt6.QtWidgets import QApplication, QLabel
-from ui.native_reception import NativeReceptionUI, _ShopCard, _rounded_pixmap
+from ui.native_reception import NativeReceptionUI, _ShopCard, _verified_avatar_store_key, _rounded_pixmap
 
 
 def account(shop, logo, platform='pinduoduo'):
@@ -56,6 +58,30 @@ class PddAvatarTests(unittest.TestCase):
             self.db.get_shops_by_channel.return_value = [
                 account('shop-a', 'https://a.pddpic.com/official.png'), account('shop-a', second)]
             self.assertEqual(self.host._avatar_url_for(self.session), '')
+
+    def test_disk_logo_requires_matching_current_verified_account(self):
+        self.db.get_shops_by_channel.return_value = []
+        logo = 'https://a.pddpic.com/shop.png'
+        key = _verified_avatar_store_key('pinduoduo', 's1', 'shop-a', 'user-a')
+        self.host._load_avatar_store.return_value = {key: logo}
+        self.assertEqual(self.host._avatar_url_for(self.session), logo)
+        self.assertEqual(self.host._avatar_url_for(dict(self.session, session_id='s2')), '')
+        self.host.account_states['s1'] = 'pending'
+        self.assertEqual(self.host._avatar_url_for(self.session), '')
+        self.host.account_states['s1'] = 'verified'
+        self.session['user_id'] = 'user-b'
+        self.assertEqual(self.host._avatar_url_for(self.session), '')
+
+    def test_verified_logo_cache_reads_after_writer_is_recreated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'shop_avatars.json'
+            writer = SimpleNamespace(_avatar_store=None, _avatar_store_path=lambda: path)
+            writer._load_avatar_store = lambda: NativeReceptionUI._load_avatar_store(writer)
+            key = _verified_avatar_store_key('pinduoduo', 's1', 'shop-a', 'user-a')
+            logo = 'https://a.pddpic.com/shop.png'
+            NativeReceptionUI._remember_avatar(writer, key, logo)
+            reader = SimpleNamespace(_avatar_store=None, _avatar_store_path=lambda: path)
+            self.assertEqual(NativeReceptionUI._load_avatar_store(reader), {key: logo})
 
     def test_unverified_missing_conflicting_and_invalid_logo_use_fallback(self):
         self.db.get_shops_by_channel.return_value = [

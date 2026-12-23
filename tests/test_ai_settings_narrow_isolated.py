@@ -62,7 +62,13 @@ config_ns={'__name__':'fake_config_class_only'};exec(compile(config_raw,'fake_co
 cfg.ConfigModel=config_ns['ConfigModel']
 import ui.onedesk_settings_cards as cards
 cards._fleet_store_states=lambda:[]
-for name in ('QuotaPurchaseCard','MyOrdersCard'):setattr(cards,name,QWidget)
+from PyQt6.QtCore import pyqtSignal
+class QuotaPurchaseFixture(QWidget):
+ contact_requested=pyqtSignal()
+class OrdersFixture(QWidget):
+ pay_requested=pyqtSignal(str)
+cards.QuotaPurchaseCard=QuotaPurchaseFixture
+cards.MyOrdersCard=OrdersFixture
 mem=types.ModuleType('ui.membership_panel');mem.MembershipAccountCard=QWidget;sys.modules['ui.membership_panel']=mem
 profile=types.ModuleType('ui.setting_profile_cards');profile.PasswordChangeCard=QWidget;profile.UserProfileCard=QWidget;sys.modules['ui.setting_profile_cards']=profile
 s=importlib.util.spec_from_file_location('setting_under_test',CANDIDATE);u=importlib.util.module_from_spec(s);s.loader.exec_module(u)
@@ -96,7 +102,10 @@ from PyQt6.QtWidgets import QLineEdit,QAbstractButton,QLabel
 from PyQt6.QtTest import QTest
 ui.show_settings_section(4);settle();scroll=ui._settings_scroll
 scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff);settle()
-assert len(ui._section_pages[4][3]) == 8
+assert ui._section_pages[4][3] == (ui.auto_reply_mark_card, ui.reply_time_card, ui.human_coop_card,
+                                  ui.keyword_handoff_card, ui.handoff_notify_card)
+assert ui.llm_config_card in ui._section_pages[ui._section_index('更多功能')][3]
+assert ui.prompt_config_card in ui._section_pages[ui._section_index('更多功能')][3]
 
 def assert_card_geometry():
  assert scroll.horizontalScrollBar().maximum()==0,(scroll.viewport().width(),scroll.widget().width(),scroll.horizontalScrollBar().maximum())
@@ -140,11 +149,13 @@ for width in (300,1200):
  assert human.rect().contains(rect_switch) and human.rect().contains(rect_wait)
  assert human.getConfig()==saved_human
 shell.resize(300,700);settle()
-# Tab order inside the card remains switch then input.
+# Tab through the switch, the single-shop pacing shortcut, and the wait input.
 scroll.ensureWidgetVisible(human.enable_switch);human.enable_switch.indicator.setFocus();settle();assert human.enable_switch.indicator.hasFocus()
-QTest.keyClick(human.enable_switch.indicator,Qt.Key.Key_Tab);settle();assert human.wait_edit.hasFocus()
+QTest.keyClick(human.enable_switch.indicator,Qt.Key.Key_Tab);settle();assert human.shop_pacing_button.hasFocus()
+QTest.keyClick(human.shop_pacing_button,Qt.Key.Key_Tab);settle();assert human.wait_edit.hasFocus()
 # Tab through the two model fields, including the password field.
-scroll.ensureWidgetVisible(llm.api_base_edit);llm.api_base_edit.setFocus();settle();assert llm.api_base_edit.hasFocus()
+ui.open_settings_section('更多功能');settle()
+ui._settings_scroll.ensureWidgetVisible(llm.api_base_edit);llm.api_base_edit.setFocus();settle();assert llm.api_base_edit.hasFocus()
 QTest.keyClick(llm.api_base_edit,Qt.Key.Key_Tab);settle();assert llm.api_key_edit.hasFocus(),type(app.focusWidget()).__name__
 ui.show_settings_section(3);settle();ui.show_settings_section(4);settle()
 assert llm.getConfig()==expected_llm and prompt.getConfig()==expected_prompt
@@ -156,8 +167,8 @@ from PyQt6.QtCore import Qt
 container=ui._page_scrolls[4].widget()
 heading=container.findChild(QLabel,'aiSettingsHeading')
 assert heading is not None
-other_layout=ui._page_scrolls[3].widget().layout()
-assert other_layout.itemAt(0).widget() is ui.cache_manage_card
+diagnostics=ui._page_scrolls[ui._section_index('网络诊断')].widget()
+assert diagnostics.isAncestorOf(ui.cache_manage_card)
 for width in (300,1200):
  shell.resize(width,700);settle()
  def y(w): return w.mapTo(container,QPoint(0,0)).y()
@@ -206,6 +217,120 @@ assert scroll.verticalScrollBar().value()==0
 ui.show_settings_section(3);settle();ui.show_settings_section(4);settle()
 assert scroll.verticalScrollBar().value()==0,scroll.verticalScrollBar().value()
 assert human.wait_edit.text()=="77" and u.config.config_path.read_bytes()==config_before
+
+# The marker button saves through the actual config writer without relying on
+# the model form or submitting another card's draft.
+from core.reception_settings import auto_reply_marker
+original = copy.deepcopy(BASE)
+original['llm']['api_key'] = ''
+original['auto_reply_marker']['compatible_metadata'] = 'keep'
+path = pathlib.Path(tmp.name) / 'marker-real.json'
+path.write_text(json.dumps(original, ensure_ascii=False), encoding='utf8')
+real = config_ns['Config'](path, auto_create=False)
+u.config = real
+ui.loadConfig()
+assert ui._settings_load_ok
+ui.show_settings_section(4)
+marker = ui.auto_reply_mark_card
+marker.marker_edit.setText('【客服】')
+human.wait_edit.setText('77')
+keywords.add_edit.setText('unfinished keyword')
+other_baseline = ui._settings_parity_fingerprints[('human_coop', 'wait')]
+scroll.ensureWidgetVisible(marker.save_btn)
+settle()
+with patch.object(ui.scene_prompt_config_card, 'savePrompts') as prompts:
+ QTest.mouseClick(marker.save_btn, Qt.MouseButton.LeftButton)
+ settle()
+ prompts.assert_not_called()
+expected = copy.deepcopy(original)
+expected['auto_reply_marker']['text'] = '【客服】'
+assert json.loads(path.read_text(encoding='utf8')) == expected, 'marker save must work without model credentials'
+assert auto_reply_marker(real) == {'enabled': True, 'text': '【客服】'}
+assert '【客服】' in marker.saved_status.text() and '已保存并核对' in marker.save_feedback.text()
+assert human.wait_edit.text() == '77' and keywords.add_edit.text() == 'unfinished keyword'
+assert ui._settings_parity_fingerprints[('human_coop', 'wait')] == other_baseline
+assert ui._settings_stack.currentIndex() == 4
+for width in (300, 760):
+ shell.resize(width, 700)
+ settle()
+ assert_card_geometry()
+ assert marker.saved_status.geometry().top() > marker.save_btn.geometry().bottom()
+with patch.object(real, 'update', wraps=real.update) as update:
+ marker.save_btn.click()
+ update.assert_not_called()
+
+before = path.read_bytes()
+marker.marker_edit.setText('草稿前缀')
+with patch.object(real, 'save', return_value=False):
+ marker.save_btn.click()
+ settle()
+assert path.read_bytes() == before and auto_reply_marker(real)['text'] == '【客服】'
+assert marker.marker_edit.text() == '草稿前缀' and '已读回原设置' in marker.save_feedback.text()
+assert ui._settings_load_ok
+
+external = json.loads(path.read_text(encoding='utf8'))
+external['auto_reply_marker']['text'] = '外部设置'
+path.write_text(json.dumps(external, ensure_ascii=False), encoding='utf8')
+real.reload()
+with patch.object(real, 'update', wraps=real.update) as update:
+ marker.save_btn.click()
+ settle()
+ update.assert_not_called()
+assert auto_reply_marker(real)['text'] == '外部设置' and marker.marker_edit.text() == '草稿前缀'
+assert '待核验' in marker.saved_status.text() and '放弃未保存的修改并重读配置' in marker.save_feedback.text()
+assert human.wait_edit.text() == '77' and keywords.add_edit.text() == 'unfinished keyword'
+
+# A keyword edit saves independently and reaches the real reception reader.
+from core.reception_settings import keyword_handoff
+original['keyword_handoff']['compatible_metadata'] = 'keep'
+path = pathlib.Path(tmp.name) / 'keyword-real.json'
+path.write_text(json.dumps(original, ensure_ascii=False), encoding='utf8')
+real = config_ns['Config'](path, auto_create=False)
+u.config = real
+ui.loadConfig()
+assert ui._settings_load_ok
+ui.show_settings_section(4)
+human.wait_edit.setText('77')
+keywords.add_edit.setText('想找人工')
+keywords.add_key.click()
+keywords.add_edit.setText('尚未添加')
+before = path.read_bytes()
+scroll.ensureWidgetVisible(keywords.save_btn)
+settle()
+QTest.mouseClick(keywords.save_btn, Qt.MouseButton.LeftButton)
+settle()
+assert path.read_bytes() == before
+assert keywords.add_edit.hasFocus() and keywords.add_edit.text() == '尚未添加'
+assert '先添加' in keywords.save_feedback.text()
+assert keyword_handoff(real) == tuple(original['keyword_handoff']['keywords'])
+
+keywords.add_edit.clear()
+scroll.ensureWidgetVisible(keywords.save_btn)
+settle()
+with patch.object(ui.scene_prompt_config_card, 'savePrompts') as prompts:
+ QTest.mouseClick(keywords.save_btn, Qt.MouseButton.LeftButton)
+ prompts.assert_not_called()
+expected = copy.deepcopy(original)
+expected['keyword_handoff']['keywords'].append('想找人工')
+assert json.loads(path.read_text(encoding='utf8')) == expected
+assert keyword_handoff(real) == tuple(expected['keyword_handoff']['keywords'])
+assert '8 个' in keywords.saved_status.text() and '已保存并核对' in keywords.save_feedback.text()
+assert human.wait_edit.text() == '77' and ui._settings_stack.currentIndex() == 4
+for width in (300, 760):
+ shell.resize(width, 700)
+ settle()
+ assert_card_geometry()
+
+# Display the running limit without trimming settings created by older builds.
+legacy = {'keyword_handoff': {'keywords': [f'示例-{i}' for i in range(201)]}}
+keywords.set_saved_status(legacy)
+assert '201' in keywords.saved_status.text() and '前 200' in keywords.saved_status.text()
+keywords.clear_btn.click()
+assert keyword_handoff(real)
+keywords.save_btn.click()
+expected['keyword_handoff']['keywords'].clear()
+assert json.loads(path.read_text(encoding='utf8')) == expected
+assert keyword_handoff(real) == () and '未配置' in keywords.saved_status.text()
 shell.close();shell.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete);app.processEvents()
 print('AI_SETTINGS_NARROW_OK',flush=True)
 '''
@@ -222,6 +347,7 @@ class AISettingsNarrowIsolated(unittest.TestCase):
                 shutil.copy2(source / "ui" / name, root / "ui" / name)
             shutil.copy2(source / "config.py", root / "config.py")
             shutil.copy2(source / "core" / "reception_business_hours.py", root / "core" / "reception_business_hours.py")
+            shutil.copy2(source / "core" / "reception_settings.py", root / "core" / "reception_settings.py")
             script = root / "runner.py"
             script.write_text(_RUNNER, encoding="utf8")
             env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH", "COMSPEC") if key in os.environ}

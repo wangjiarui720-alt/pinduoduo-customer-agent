@@ -41,6 +41,7 @@ class BootstrapFakes:
         self.configure = Mock(side_effect=lambda _config: self.order.append("services"))
         self.recover = Mock(side_effect=lambda: self.order.append("recover"))
         self.logger = SimpleNamespace(info=Mock(), error=Mock(), warning=Mock())
+        timer_factory = Mock(side_effect=lambda _parent: Mock())
         fakes = self
 
         class Application:
@@ -55,6 +56,8 @@ class BootstrapFakes:
             def setApplicationName(self, _name):
                 pass
             def setStyleSheet(self, _source):
+                pass
+            def setFont(self, _font):
                 pass
             def exec(self):
                 fakes.order.append("exec")
@@ -72,6 +75,7 @@ class BootstrapFakes:
         self.modules = {
             "PyQt6": module("PyQt6", __path__=[]),
             "PyQt6.QtCore": module("PyQt6.QtCore", Qt=SimpleNamespace(ApplicationAttribute=SimpleNamespace(AA_ShareOpenGLContexts=object())),
+                                   QTimer=timer_factory,
                                    pyqtSignal=Mock(return_value=SimpleNamespace(connect=Mock(), emit=Mock()))),
             "PyQt6.QtWidgets": module("PyQt6.QtWidgets", QApplication=Application,
                                   QDialog=type("QDialog", (), {}),
@@ -86,7 +90,12 @@ class BootstrapFakes:
             "utils.logger_loguru": module("utils.logger_loguru", get_logger=Mock(return_value=self.logger)),
             "core.di_container": module("core.di_container", configure_standard_services=self.configure),
             "core.application_instance": module("core.application_instance", ensure_single_instance=self.instance),
+            "core.comfort_metrics": module("core.comfort_metrics", start_periodic_collector=Mock(return_value=False)),
+            "core.knowledge_pool_watch": module("core.knowledge_pool_watch", start_pool_watch=Mock(return_value=False)),
+            "core.reception_watchdog": module("core.reception_watchdog", start_watchdog=Mock(return_value=False)),
             "ui.main_ui": module("ui.main_ui", MainWindow=window),
+            "ui.theme": module("ui.theme", preferred_font=Mock(return_value=object())),
+            "ui.membership_login": module("ui.membership_login", ensure_membership_login=Mock(return_value=False)),
             "ui.reception_store_dual_factory": module("ui.reception_store_dual_factory",
                 create_dual_store_reception_bundle=self.create),
         }
@@ -99,6 +108,38 @@ class BootstrapFakes:
 
 
 class IntegratedEntrypointTests(unittest.TestCase):
+
+    def test_single_shop_start_stops_launch_timer_and_uses_existing_store_admission(self):
+        for opened in (True, False):
+            with self.subTest(opened=opened):
+                host = SimpleNamespace(_disposed=False, _fleet_start_timer=Mock(),
+                    registry=Mock(), fleet=Mock(), status=Mock(), current_session_id="")
+                host.registry.get.return_value = {"identity_verified": True,
+                                                  "shop_id": "shop", "user_id": "operator"}
+                host.open_session = Mock(side_effect=lambda sid: setattr(
+                    host, "current_session_id", sid if opened else ""))
+                with patch.dict(sys.modules, {"PyQt6.QtCore": module("PyQt6.QtCore",
+                        QTimer=SimpleNamespace(singleShot=lambda _, callback: callback()))}):
+                    integrated._schedule_single_shop_start(host, "requested")
+                host._fleet_start_timer.stop.assert_called_once_with()
+                host.open_session.assert_called_once_with("requested")
+                host.fleet.start_on_launch.assert_not_called()
+                if opened:
+                    host.fleet.set_enabled.assert_called_once_with("requested", True)
+                else:
+                    host.fleet.set_enabled.assert_not_called()
+
+    def test_single_shop_start_rejects_missing_binding_without_opening_any_shop(self):
+        host = SimpleNamespace(_disposed=False, _fleet_start_timer=Mock(),
+            registry=Mock(), fleet=Mock(), status=Mock(), open_session=Mock())
+        host.registry.get.return_value = None
+        with patch.dict(sys.modules, {"PyQt6.QtCore": module("PyQt6.QtCore",
+                QTimer=SimpleNamespace(singleShot=lambda _, callback: callback()))}):
+            integrated._schedule_single_shop_start(host, "requested")
+        host._fleet_start_timer.stop.assert_called_once_with()
+        host.open_session.assert_not_called()
+        host.fleet.set_enabled.assert_not_called()
+
     def test_library_import_does_not_import_qt_ui_or_initialize_database(self):
         imported = []
         original = builtins.__import__
@@ -134,6 +175,8 @@ class IntegratedEntrypointTests(unittest.TestCase):
         self.assertEqual(len(fakes.apps), 1)
         self.assertEqual(len(fakes.windows), 1)
         self.assertIs(fakes.apps[0].main_window, fakes.windows[0])
+        fakes.windows[0]._shutdown_timer.start.assert_called_once_with(2000)
+        fakes.windows[0]._shutdown_timer.setObjectName.assert_called_once_with("graceful_shutdown_watcher")
         fakes.logger.info.assert_any_call("shutdown_qt_about_to_quit")
         self.assertIs(fakes.windows[0].bundle, fakes.bundle)
         fakes.create.assert_called_once_with(fakes.host, fakes.config,

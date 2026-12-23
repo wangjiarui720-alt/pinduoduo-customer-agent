@@ -228,7 +228,7 @@ class DualDeliveryContractTests(unittest.TestCase):
         self.ready()
         run = NS(scope=self.scope, enabled=True, source_started=True, phase="RUNNING", reason="BASELINE_READY",
                  focus=None, cleanup_ok=True, held=(V6, "nonreplaying_registration_cut"),
-                 last_focus_rejection=None, last_recheck_failure=None)
+                 last_focus_rejection=None, last_recheck_failure=None, realtime_buyer_callback_count=0)
         subject._runs["session"] = run
         metadata = RUNTIME["metadata"](subject, "session")
         self.assertTrue(metadata["ready"])

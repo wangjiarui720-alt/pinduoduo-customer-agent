@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -37,6 +38,7 @@ width:100%;height:calc(100vh - 44px);overflow:hidden}
 background:#fff;border:1px solid #d7e3f0;border-radius:9px;padding:14px 18px;max-width:75%;line-height:1.8}
 .context{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;color:#66758a;line-height:2}
 .composer{height:146px;border:1px solid #d7e3f0;border-radius:8px;background:#fff;padding:16px;color:#66758a}
+.composer textarea{display:block;width:100%;height:44px;margin-top:6px;resize:none;border:0;font:inherit;color:inherit}
 .disabled{float:right;margin-top:40px;padding:8px 24px;background:#edf1f6;border:1px solid #d7e3f0;border-radius:6px}
 .orders{border-left:1px solid #d7e3f0;border-right:4px solid #4265f5;padding:18px 15px}
 .right-edge{border:1px solid #4265f5;color:#3152cf;background:#edf2ff;border-radius:5px;padding:7px 9px;margin-bottom:20px}
@@ -48,21 +50,29 @@ background:#fff;border:1px solid #d7e3f0;border-radius:9px;padding:14px 18px;max
 <section class="chat"><div class="heading chat-title">示例会话 · 平台区域布局示意</div>
 <div class="bubble">这款商品有现货吗？</div><div class="context">正式运行时由原平台提供会话和上下文<br>
 本地预览不连接网络、不调用模型、不发送消息</div>
-<div class="composer">平台回复输入区（布局示意，不可发送）<span class="disabled">发送已禁用</span></div></section>
+<div class="composer">平台回复输入区（布局示意，不可发送）
+<textarea id="layout-draft" aria-label="演示回复草稿"></textarea>
+<span class="disabled">发送已禁用</span></div></section>
 <aside class="orders" id="layout-order-pane"><div class="right-edge">订单栏右边界 ↓ 蓝线应完整可见</div>
 <div class="heading">订单 / 商品 / 快捷短语</div><div class="order-block">商品卡片（示意）<br><span class="muted">当前商品上下文区域</span></div>
 <div class="order-block">历史订单（示意）<br><span class="muted">无真实订单数据</span></div>
 <div class="order-block">售后工单 / 物流<br><span class="muted">仅保留右栏布局结构</span></div></aside></main></div></body></html>"""
 
-GEOMETRY_SCRIPT = """(()=>{const order=document.getElementById('layout-order-pane');
-if(!order)return null;const r=order.getBoundingClientRect();
+GEOMETRY_SCRIPT = """((seedDraft)=>{const order=document.getElementById('layout-order-pane');
+const draft=document.getElementById('layout-draft');
+if(!order||!draft)return null;
+const sample='演示草稿，缩放和切换侧栏后应保留。';
+if(seedDraft)draft.value=sample;
+const r=order.getBoundingClientRect(),d=draft.getBoundingClientRect();
 // innerWidth is integer CSS pixels; allow at most one physical pixel of rounding.
 const rounding=1/window.devicePixelRatio;return {
 inner_width:window.innerWidth,client_width:document.documentElement.clientWidth,
 scroll_width:document.documentElement.scrollWidth,order_right:r.right,
 order_within_viewport:r.right<=window.innerWidth+rounding &&
  document.documentElement.scrollWidth<=window.innerWidth,
-layout_marker_present:document.title==='布局示意 · 未连接平台'};})()"""
+draft_within_viewport:d.left>=0 && d.top>=0 && d.right<=window.innerWidth+rounding && d.bottom<=window.innerHeight+rounding,
+draft_preserved:draft.value===sample,
+layout_marker_present:document.title==='布局示意 · 未连接平台'};})"""
 
 
 def main(argv=None):
@@ -139,9 +149,28 @@ def main(argv=None):
         first = registry.create("douyin", "示例服饰店（布局示意）")
         registry.create("pinduoduo", "示例家居店（布局示意）")
         original_fixture = integrated.PlatformFixture
+        knowledge = Mock()
+        knowledge.get_all_shops.return_value = []
+        knowledge.get_all_tags.return_value = []
+        chat = Mock()
+        chat.get_shop_keys.return_value = []
+        chat.list_records.return_value = []
+        quota = Mock()
+        quota.logged_in.return_value = False
+        quota.snapshot.return_value = {}
+        quota.refresh_quota.return_value = {}
         try:
             integrated.PlatformFixture = LocalPlatformBrowser
-            window = integrated.PreviewWindow(registry)
+            with (patch("ui.Knowledge_ui.container.get", return_value=knowledge),
+                  patch("ui.Knowledge_ui.ProductSyncService"),
+                  patch("ui.chat_learning_ui.KnowledgeService", return_value=knowledge),
+                  patch("ui.chat_learning_ui.ChatRecordService", return_value=chat),
+                  patch("ui.chat_learning_ui.ChatLearningUI._load_auto_pref", return_value=False),
+                  patch("ui.setting_ui.SettingUI.loadConfig"),
+                  patch("ui.setting_ui._read_verified_config_file", return_value=(b"", {})),
+                  patch("core.quota_client.quota_client", return_value=quota),
+                  patch("ui.setting_profile_cards.quota_client", return_value=quota)):
+                window = integrated.PreviewWindow(registry)
         finally:
             integrated.PlatformFixture = original_fixture
         native = window.native_reception_view
@@ -154,7 +183,7 @@ def main(argv=None):
         cases = [(1480, 768, ""), (1280, 720, ""), (960, 600, ""),
                  (920, 600, ""), (901, 600, ""),
                  (880, 600, ""), (880, 600, "-collapsed"), (880, 600, "-restored")]
-        state = {"index": 0, "pending": False, "stable": 0, "last": None,
+        state = {"index": 0, "pending": False, "stable": 0, "last": None, "draft_seeded": False,
                  "deadline": time.monotonic() + 50, "finished": False}
 
         def finish(status):
@@ -171,12 +200,15 @@ def main(argv=None):
             state["pending"] = False
             if state["finished"]:
                 return
-            keys = {"inner_width", "client_width", "scroll_width", "order_right", "order_within_viewport", "layout_marker_present"}
+            keys = {"inner_width", "client_width", "scroll_width", "order_right", "order_within_viewport",
+                    "draft_within_viewport", "draft_preserved", "layout_marker_present"}
             if (type(raw) is not dict or set(raw) != keys
                     or any(type(raw[k]) not in (int, float) or not math.isfinite(raw[k]) or not 0 < raw[k] <= 100000
                            for k in ("inner_width", "client_width", "scroll_width", "order_right"))
-                    or type(raw["order_within_viewport"]) is not bool or raw["layout_marker_present"] is not True):
+                    or any(type(raw[k]) is not bool for k in ("order_within_viewport", "draft_within_viewport", "draft_preserved"))
+                    or raw["layout_marker_present"] is not True):
                 return
+            state["draft_seeded"] = True
             signature = (browser.page_zoom_factor(), browser.view.width(), raw["inner_width"], raw["order_right"])
             state["stable"] = state["stable"] + 1 if signature == state["last"] else 0
             state["last"] = signature
@@ -210,6 +242,8 @@ def main(argv=None):
                 narrow, collapsed, restored = result["samples"][-3:]
                 if not all(s["order_within_viewport"] for s in result["samples"]):
                     finish("LAYOUT_OVERFLOW")
+                elif not all(s["draft_within_viewport"] and s["draft_preserved"] for s in result["samples"]):
+                    finish("DRAFT_VISIBILITY_OR_STATE_FAILED")
                 elif not all(s["shop_rows_fit"] is True for s in result["samples"] if s["shops_visible"]):
                     finish("SIDEBAR_ROW_OVERFLOW")
                 elif (collapsed["shops_visible"] or not restored["shops_visible"]
@@ -234,7 +268,8 @@ def main(argv=None):
                 finish("PREVIEW_TIMEOUT")
             elif browser.layout_loaded and not state["pending"]:
                 state["pending"] = True
-                browser.view.page().runJavaScript(GEOMETRY_SCRIPT, measured)
+                seed_draft = "false" if state["draft_seeded"] else "true"
+                browser.view.page().runJavaScript(f"{GEOMETRY_SCRIPT}({seed_draft})", measured)
 
         timer = QTimer(app)
         timer.setInterval(250)

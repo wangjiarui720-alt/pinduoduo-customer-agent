@@ -8,6 +8,7 @@ import unittest
 
 
 CHILD_TESTS = r'''
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -15,6 +16,7 @@ import unittest
 from unittest.mock import patch
 from PyQt6.QtWidgets import QApplication, QMessageBox
 from qfluentwidgets import InfoBar
+from config import Config
 from ui.setting_ui import SettingUI
 
 
@@ -26,33 +28,25 @@ class SceneExternalChanges(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.root = Path(self.folder.name)
+        config_path = self.root / 'settings-test.json'
+        config_path.write_text(json.dumps({
+            'llm': {'api_key': 'fake-primary', 'model_name': 'fake-model'},
+            'shipping_policy': {'origin': 'test', 'dispatch_hours': 24, 'presale_rule': 'test', 'carrier': 'test'},
+        }), encoding='utf-8')
+        self.config = Config(config_path, auto_create=False)
+        self.config_patch = patch('ui.setting_ui.config', self.config)
+        self.config_patch.start()
         self.paths = patch('ui.setting_ui.get_resource_path', side_effect=lambda name: self.root / name)
         self.paths.start()
-        self.load = patch.object(SettingUI, 'loadConfig')
-        self.load.start()
         self.widget = SettingUI()
-        # loadConfig 被 patch 后保存守卫（_settings_load_ok/disk digest/三组
-        # 指纹）从未写入——显式放行，_read_verified_config_file stub 为一致
-        # digest 让保存前后校验通过（见 test_setting_business_hours_scope 同款）。
-        self.widget._settings_load_ok = True
-        self.widget._settings_disk_digest = b'stub-digest'
-        self.widget._settings_other_fingerprints = {}
-        self.widget._settings_parity_fingerprints = {}
-        self.widget._settings_llm_fingerprints = {}
-        self.widget._scene_digest_stub = patch('ui.setting_ui._read_verified_config_file',
-                                               return_value=(b'stub-digest', {}))
-        self.widget._scene_digest_stub.start()
+        self.assertTrue(self.widget._settings_load_ok)
         self.card = self.widget.scene_prompt_config_card
-        self.widget.llm_config_card.setConfig({'api_key': 'fake-primary', 'model_name': 'fake-model'})
-        self.widget.shipping_policy_card.setConfig({'shipping_policy': {
-            'origin': 'test', 'dispatch_hours': 24, 'presale_rule': 'test', 'carrier': 'test'}})
 
     def tearDown(self):
         self.widget.close()
         self.widget.deleteLater()
         self.app.processEvents()
-        self.widget._scene_digest_stub.stop()
-        self.load.stop()
+        self.config_patch.stop()
         self.paths.stop()
         self.folder.cleanup()
 
@@ -65,8 +59,15 @@ class SceneExternalChanges(unittest.TestCase):
         path.write_bytes(value.encode('utf-8'))
 
     def save(self, update_side_effect=None):
-        with patch('ui.setting_ui.config.update', side_effect=update_side_effect) as update, \
-             patch('ui.setting_ui.config.get', return_value=''), \
+        persist = self.config.update
+
+        def update_config(values, *, save):
+            result = persist(values, save=save)
+            if update_side_effect:
+                update_side_effect(values, save=save)
+            return result
+
+        with patch.object(self.config, 'update', side_effect=update_config) as update, \
              patch.object(QMessageBox, 'warning') as warning, \
              patch.object(QMessageBox, 'critical') as critical, \
              patch.object(InfoBar, 'success') as success:
@@ -141,7 +142,7 @@ class SceneExternalChanges(unittest.TestCase):
         warning.assert_not_called()
         success.assert_not_called()
         critical.assert_called_once()
-        self.assertIn('配置保存请求已执行', critical.call_args.args[2])
+        self.assertIn('设置已保存并核对', critical.call_args.args[2])
         self.assertEqual(self.path('presale').read_text(encoding='utf-8'), '保存期间外部更新')
         self.assertEqual(self.card.presale_edit.toPlainText(), '我的草稿')
 

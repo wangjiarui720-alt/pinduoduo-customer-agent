@@ -7,20 +7,20 @@ from PyQt6.QtGui import QFont, QFontDatabase
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QWidget
 from ui.main_ui import VutideTitleBar
-from tests.test_main_navigation import MainNavigationTests
+from tests import test_main_navigation as shell_fixture
 
 class TitleBarCompactFitTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        MainNavigationTests.setUpClass()
-        cls.app = MainNavigationTests.app
+        shell_fixture.MainNavigationTests.setUpClass()
+        cls.app = shell_fixture.MainNavigationTests.app
         font_id = QFontDatabase.addApplicationFont('C:/Windows/Fonts/msyh.ttc')
         families = QFontDatabase.applicationFontFamilies(font_id)
         if families:
             cls.app.setFont(QFont(families[0], 10))
 
     def setUp(self):
-        self.fx = MainNavigationTests('runTest')
+        self.fx = shell_fixture.MainNavigationTests('runTest')
         self.fx.setUp()
         self.addCleanup(self.fx.tearDown)
         self.window = self.fx.window

@@ -36,4 +36,4 @@ class ManagerCopyResultTests(unittest.TestCase):
         clipboard.text.return_value = str(number)
         with patch('ui.reception_shop_manager.QApplication.clipboard', return_value=clipboard):
             fx.ui._copy_local_id(sid, number)
-        self.assertIn('已复制本地店铺 ID', fx.ui.status_label.text())
+        self.assertIn('已复制「Store A」的本机编号', fx.ui.status_label.text())

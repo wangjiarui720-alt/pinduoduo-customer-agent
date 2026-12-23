@@ -77,8 +77,10 @@ class ShopManagerSnapshotRecoveryTests(unittest.TestCase):
         self.assertIsNone(self.ui._row_snapshot)
         self.assertIn("显示可能不完整", self.ui.status_label.text())
         self.assertIn("操作已禁用", self.ui.status_label.text())
-        self.assertIn("刷新重试", self.ui.status_label.text())
+        self.assertIn("请点击「搜索」重新读取", self.ui.status_label.text())
         self.assertFalse(self.ui.add_button.isEnabled())
+        self.assertIn("搜索", self.ui.login_button.accessibleDescription())
+        self.assertIn("搜索", self.ui.open_button.accessibleDescription())
         for row in range(2):
             for column in (1, 3, 4, 5, 7):
                 widget = self.ui.table.cellWidget(row, column)

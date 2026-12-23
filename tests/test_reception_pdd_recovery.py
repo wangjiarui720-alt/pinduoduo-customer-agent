@@ -270,12 +270,21 @@ class PddRecoveryTests(unittest.TestCase):
         self.assertFalse(h.ch._strict_enabled)
 
     def test_loss_cause_may_arrive_after_readiness_drop_but_not_be_guessed(self):
-        h = Harness(); h.start(); old = h.ch.titan_ws; old.closed = True
-        h.c.tick()
-        self.assertTrue(h.c.desired('a'))
-        h.ch._reception_titan_retired(old, 'stream_ended'); h.ch.titan_ws = None
-        h.fresh(); h.c.tick()
-        self.assertEqual(h.state()['phase'], 'RUNNING')
+        for cause_arrives in (True, False):
+            with self.subTest(cause_arrives=cause_arrives):
+                h = Harness(); h.start(); old = h.ch.titan_ws; old.closed = True
+                h.c.tick()
+                self.assertTrue(h.c.desired('a'))
+                self.assertEqual(h.state()['recovery_phase'], 'WAIT_PROOF')
+                if cause_arrives:
+                    h.ch._reception_titan_retired(old, 'stream_ended'); h.ch.titan_ws = None
+                    h.fresh(); h.c.tick()
+                    self.assertEqual(h.state()['phase'], 'RUNNING')
+                else:
+                    h.now += h.c.timeout
+                    h.c.tick()
+                    self.assertFalse(h.c.desired('a'))
+                    self.assertEqual(h.state()['recovery_reason'], 'RECOVERY_CAUSE_REJECTED')
 
 
 if __name__ == '__main__':

@@ -51,6 +51,7 @@ class ShopSetupFooterTransitionTests(unittest.TestCase):
                 QTest.mouseClick(dialog.next_button, Qt.MouseButton.LeftButton)
                 QTest.qWait(30)
                 self.assertEqual(dialog.pages.currentIndex(), 5)
+                self.assertEqual(dialog.pages.accessibleName(), f"店铺设置，第 6 / 6 步：{dialog.STEPS[5]}")
                 self.assertTrue(self.fully_visible(dialog.footer_scroll, dialog.save_button))
                 callback.assert_not_called()
                 dialog.close()

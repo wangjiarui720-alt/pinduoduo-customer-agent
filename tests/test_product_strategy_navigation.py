@@ -33,6 +33,7 @@ class ProductStrategyNavigationTests(unittest.TestCase):
         args, kwargs = self.editor.prepare_product_rule.call_args
         self.assertEqual(args, (('douyin', 'official-1'), 12, 'goods-1'))
         self.assertTrue(kwargs['request_current']())
+        self.assertTrue(kwargs['verify_product']())
         self.host.open_tool.assert_called_once_with('strategy')
 
     def test_first_navigation_does_not_require_existing_sequence(self):
@@ -50,6 +51,14 @@ class ProductStrategyNavigationTests(unittest.TestCase):
         self.editor.prepare_product_rule.assert_not_called()
         self.host.open_tool.assert_not_called()
 
+    def test_product_replaced_while_preparing_draft_does_not_open_editor(self):
+        self.knowledge._product_for_identity.side_effect = [object(), None]
+        with patch('core.reception_reply_engine.list_shared_knowledge_sources', return_value=self.sources):
+            self.assertFalse(MainWindow._open_product_strategy(self.host, self.request))
+        self.editor.prepare_product_rule.assert_called_once()
+        self.host.open_tool.assert_not_called()
+        self.assertIn('原商品记录已变化', self.knowledge._show_message.call_args.args[1])
+
     def test_existing_draft_does_not_navigate(self):
         self.editor.prepare_product_rule.return_value = False
         with patch('core.reception_reply_engine.list_shared_knowledge_sources', return_value=self.sources):
@@ -64,7 +73,7 @@ class ProductStrategyNavigationTests(unittest.TestCase):
         self.assertIn('草稿已保留', self.knowledge._show_message.call_args.args[1])
 
     def test_navigation_away_invalidates_pending_request(self):
-        def prepare(_scope, _shop, _goods, *, request_current):
+        def prepare(_scope, _shop, _goods, *, request_current, verify_product):
             self.host._navigation_sequence += 1
             self.host.stackedWidget.currentWidget = lambda: object()
             self.assertFalse(request_current())
@@ -76,7 +85,7 @@ class ProductStrategyNavigationTests(unittest.TestCase):
         self.knowledge._show_message.assert_not_called()
 
     def test_navigation_away_and_back_does_not_show_stale_warning(self):
-        def prepare(_scope, _shop, _goods, *, request_current):
+        def prepare(_scope, _shop, _goods, *, request_current, verify_product):
             self.host._navigation_sequence += 2
             self.assertFalse(request_current())
             return False

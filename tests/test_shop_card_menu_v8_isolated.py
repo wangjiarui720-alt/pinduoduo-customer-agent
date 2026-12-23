@@ -21,7 +21,12 @@ class ShopCardMenuIsolation(unittest.TestCase):
      with self.subTest(scale=scale,mode=mode,read=read,script=script_index):
       script=root/("runner%d.py" % n);script.write_text(_SCRIPTS[script_index],encoding="utf8");env["QT_SCALE_FACTOR"]=scale;env["CASE"]=mode;env["DESTROY_READ"]=read
       result=subprocess.run([sys.executable,str(script)],cwd=root,env=env,encoding="utf8",errors="replace",capture_output=True,timeout=60)
-      self.assertEqual(result.returncode,0,result.stdout+"\n"+result.stderr)
+      if result.returncode:
+       lines = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+       cause = next((line for line in reversed(lines) if "Error:" in line),
+                    "exit " + str(result.returncode))
+       self.fail(f"{result.stdout}\n{result.stderr}\n"
+                 f"scale={scale} scenario={mode or script_index} read={read or '-'}: {cause}")
       self.assertIn("Ran 1 test",result.stderr)
       if mode:self.assertIn("MODE_PASS "+mode,result.stdout)
       if read:self.assertIn("DESTROY_AT_READ "+read,result.stdout)

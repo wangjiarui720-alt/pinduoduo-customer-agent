@@ -63,7 +63,7 @@ class KnowledgeTabScrollTests(unittest.TestCase):
 
     def test_width_and_selected_tab_remain_visible(self):
         page = self.page
-        self.assertEqual(set(page.pivot.items), {'product', 'cs_knowledge', 'scene_knowledge', 'base_rules', 'content_import'})
+        self.assertEqual(tuple(page.pivot.items), ('product', 'cs_knowledge', 'scene_knowledge', 'base_rules'))
         page.pivot.setCurrentItem('base_rules')
         for width in (680, 480, 400, 680, 400):
             with self.subTest(width=width):
@@ -111,7 +111,7 @@ class KnowledgeTabScrollTests(unittest.TestCase):
             self.assertEqual(page.current_shop_id, 1)
             self.assertGreaterEqual(page.pivot_scroll.viewport().height(), page.pivot.minimumSizeHint().height())
 
-    def test_each_original_route_keeps_its_page_after_resize(self):
+    def test_each_route_keeps_its_page_after_resize(self):
         page = self.page
         page.cs_search_edit.setText('保留的搜索')
         page._cs_search_timer.stop()
@@ -126,6 +126,25 @@ class KnowledgeTabScrollTests(unittest.TestCase):
             self.assertIs(page.stacked_widget.currentWidget(), expected)
             self.assertEqual(page.cs_search_edit.text(), '保留的搜索')
             self.assertEqual(page.current_shop_id, 1)
+
+    def test_content_import_shop_selection_does_not_change_knowledge_shop(self):
+        page = self.page
+        page.content_import_button.click()
+        tab = page.content_import_tab
+        self.assertIs(page.stacked_widget.currentWidget(), tab)
+        self.assertEqual(page.content_import_button.text(), '返回案例库')
+        self.assertEqual(page.pivot.currentRouteKey(), 'cs_knowledge')
+        self.assertFalse(page.shop_combo.isVisible())
+        self.assertTrue(tab.shop_combo.isVisible())
+        self.set_width(400)
+        self.assertIs(page.stacked_widget.currentWidget(), tab)
+        tab.shop_combo.setCurrentIndex(tab.shop_combo.findData(2))
+        page.content_import_button.click()
+        self.assertIs(page.stacked_widget.currentWidget(), page.cs_tab)
+        self.assertTrue(page.shop_combo.isVisible())
+        self.assertEqual(page.current_shop_id, 1)
+        page.content_import_button.click()
+        self.assertEqual(tab.current_shop_db_id(), 2)
 
 
 if __name__ == '__main__':

@@ -2,6 +2,8 @@
 import unittest
 from unittest.mock import patch
 
+from PyQt6.QtWidgets import QMessageBox
+
 from tests.test_reception_shop_settings import settings
 from tests import test_reception_shop_settings_ui as fixture
 
@@ -39,7 +41,9 @@ class PreferenceCopyDraftConflictTests(unittest.TestCase):
         self.assertFalse(f.ui.save_button.isEnabled())
         self.assertFalse(f.ui.save_settings())
         self.assertEqual(f.store.get(*self.target_scope)['instructions'], '源偏好')
-        f.ui.discard_button.click()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as confirm:
+            f.ui.discard_button.click()
+        confirm.assert_called_once()
         self.assertTrue(f.ui.save_button.isEnabled())
         self.assertEqual(f.ui.instructions_edit.toPlainText(), '源偏好')
         self.assertNotIn(self.target_scope, f.ui._conflicts)

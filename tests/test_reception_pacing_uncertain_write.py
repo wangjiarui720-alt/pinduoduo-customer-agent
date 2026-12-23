@@ -149,7 +149,7 @@ for stage in ('global', 'timing'):
         assert fx.page.save() is False
         assert fx.global_save.call_count == 1
         assert fx.store.save.call_count == (0 if stage == 'global' else 1)
-        fx.infobar_patch.stop(); fx.global_patch.stop(); fx.load_patch.stop()
+        fx.global_patch.stop(); fx.load_patch.stop()
 '''
         result = subprocess.run([sys.executable, '-c', script], capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
@@ -179,7 +179,7 @@ for stage in ('global', 'timing'):
         else: fx.store.get.side_effect = callback
         with patch('ui.reception_pacing_ui.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
             fx.page._discard_and_reload()
-        fx.infobar_patch.stop(); fx.global_patch.stop(); fx.load_patch.stop()
+        fx.global_patch.stop(); fx.load_patch.stop()
 '''
         result = subprocess.run([sys.executable, '-c', script], capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))

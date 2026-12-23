@@ -62,6 +62,13 @@ class KnowledgeProductFilterLayoutTests(unittest.TestCase):
                     self.page._product_filters.minimumSize().width(),
                     self.page._product_toolbar.minimumSize().width()))
                 self.assertEqual(self.page._product_filters_wide, wide)
+                for label, control, name in (
+                    (self.page._product_id_label, self.page.product_id_search, '产品 ID'),
+                    (self.page._product_name_label, self.page.product_name_search, '商品名'),
+                    (self.page._product_content_label, self.page.product_content_filter, '学习状态'),
+                ):
+                    self.assertIs(label.buddy(), control)
+                    self.assertEqual(control.accessibleName(), name)
                 first_y = self.page.product_id_search.y()
                 status_y = self.page.product_content_filter.y()
                 if wide:

@@ -301,13 +301,11 @@ class EmbeddedSessionRegistry:
             self._cached_sessions = {}
             return {}
         if self._cached_signature == signature and self._cached_sessions is not None:
-            # 规格（2026-11-23）：文件签名未变也不能跳过逐会话校验——等价拼写的
-            # profile_dir/cache_dir 必须在每次读取时重新解析（Path.resolve 调用
-            # 可观测，非相同拼写不得走 identical 快路径）。缓存只省磁盘读取，
-            # 不省校验。
-            for key, item in self._cached_sessions.items():
-                if isinstance(item, dict):
-                    self._validate_session(key, item)
+            # 签名（mtime_ns + size）未变 = 文件字节逐位相同，缓存里的会话已在
+            # 上一次全量重读时逐条校验过。等价拼写（非相同拼写走 Path.resolve）
+            # 检测仍保留在全量重读路径的 _validate_session 里；签名匹配时对同一
+            # 份缓存重复逐会话校验只会让 get()（每 250ms/店被调用）把 Qt 主线程
+            # 打满（鼠标卡顿根因），直接返回缓存即可。
             return self._cached_sessions
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))

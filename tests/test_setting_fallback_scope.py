@@ -8,6 +8,7 @@ import unittest
 
 
 CHILD_TESTS = r'''
+import json
 import unittest
 from unittest.mock import patch
 from PyQt6.QtWidgets import QApplication, QMessageBox
@@ -48,12 +49,13 @@ class FallbackTests(unittest.TestCase):
         self.app.processEvents()
 
     def save(self):
-        with patch("ui.setting_ui.config.update") as update, \
-             patch("ui.setting_ui.config.get", return_value=""), \
+        with patch.object(config, "update", wraps=config.update) as update, \
              patch.object(self.widget.scene_prompt_config_card, "savePrompts") as scenes, \
              patch.object(QMessageBox, "warning") as warning, \
+             patch.object(QMessageBox, "critical") as critical, \
              patch.object(InfoBar, "success") as success:
             self.widget.onSaveConfig()
+        critical.assert_not_called()
         return update, scenes, warning, success
 
     def test_existing_incomplete_allows_unrelated_changes_and_warns(self):
@@ -68,6 +70,40 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual((saved["enabled"], saved["api_key"], saved["model_name"]), (True, "", ""))
         self.assertIn("兜底模型配置未完成", success.call_args.kwargs["content"])
         self.assertFalse(self.card.fallback_warning.isHidden())
+
+    def test_missing_main_model_credentials_do_not_block_saving_other_settings(self):
+        self.configure(False, "", "")
+        data = json.loads(config.config_path.read_text(encoding="utf-8"))
+        del data["llm"]["api_key"]
+        del data["llm"]["model_name"]
+        config.config_path.write_text(json.dumps(data), encoding="utf-8")
+        config.reload()
+        self.widget.loadConfig()
+        self.assertTrue(self.widget._settings_load_ok)
+        self.widget.prompt_config_card.instructions_edit.setPlainText("按商品页说明发货")
+
+        update, _, warning, success = self.save()
+        update.assert_called_once()
+        warning.assert_not_called()
+        self.assertIn("主模型配置未完成", success.call_args.kwargs["content"])
+        saved = json.loads(config.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["llm"], data["llm"])
+        config.reload()
+        self.widget.loadConfig()
+        self.assertEqual(self.widget.prompt_config_card.instructions_edit.toPlainText(), "按商品页说明发货")
+        self.assertEqual(self.widget.llm_config_card.api_key_edit.text(), "")
+        self.assertEqual(self.widget.llm_config_card.model_name_edit.text(), "")
+
+    def test_editing_main_model_still_requires_complete_configuration(self):
+        self.configure(False, "", "")
+        self.widget.llm_config_card.api_key_edit.clear()
+        before = config.config_path.read_bytes()
+        update, scenes, warning, success = self.save()
+        update.assert_not_called()
+        scenes.assert_not_called()
+        success.assert_not_called()
+        self.assertIn("API Key", warning.call_args.args[2])
+        self.assertEqual(config.config_path.read_bytes(), before)
 
     def test_newly_enabled_incomplete_is_blocked_then_complete_can_save(self):
         self.configure(False, "", "")

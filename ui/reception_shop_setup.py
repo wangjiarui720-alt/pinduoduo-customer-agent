@@ -4,9 +4,9 @@ import re
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QRect, QRectF, QEvent, QTimer
-from PyQt6.QtGui import QColor, QPalette, QPainter, QPen, QFont, QPixmap
+from PyQt6.QtGui import QColor, QPalette, QPainter, QPen, QFont, QFontMetrics, QPixmap
 from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
     QSlider, QStackedWidget, QVBoxLayout, QWidget, QApplication)
 
 from core.reception_service_profile import DEFAULT_PROFILE, TEXT_FIELDS, normalize_service_profile, service_profile_context
@@ -132,7 +132,10 @@ class _SetupStepButton(QPushButton):
         self.setCheckable(True)
         self.setAccessibleName(f"第 {index + 1} 步：{text}")
         self.setToolTip(text)
-        self.setMinimumWidth(96)
+        label_font = QFont(self.font())
+        label_font.setPixelSize(13)
+        label_font.setBold(True)
+        self.setMinimumWidth(max(56, QFontMetrics(label_font).horizontalAdvance(text) + 16))
         self.setFixedHeight(68)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -405,12 +408,16 @@ class ReceptionShopSetupDialog(QDialog):
         summary_row.addStretch(1)
         summary_row.addWidget(self.summary_card, 3)
         summary_row.addStretch(1)
-        forms[5].addRow(summary_wrap)
+        self.restore_policy_defaults_button = QPushButton("填入默认物流和售后配置")
+        self.restore_policy_defaults_button.setMinimumHeight(32)
+        self.restore_policy_defaults_button.clicked.connect(self._stage_policy_defaults)
+        forms[5].addRow(self.restore_policy_defaults_button)
         self.copy_button = QPushButton("复制配置到其他店铺")
         self.copy_button.setMinimumHeight(32)
         self.copy_button.setEnabled(callable(copy_callback))
         self.copy_button.clicked.connect(self.copy_settings)
         forms[5].addRow(self.copy_button)
+        forms[5].addRow(summary_wrap)
         self.draft_guard_note = QLabel("")
         self.draft_guard_note.setWordWrap(True)
         self.draft_guard_note.setTextFormat(Qt.TextFormat.PlainText)
@@ -529,9 +536,6 @@ class ReceptionShopSetupDialog(QDialog):
         layout = QVBoxLayout(options)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        title = QLabel("AI 客服回复风格设置")
-        title.setStyleSheet("font-size:16px;font-weight:600")
-        layout.addWidget(title)
         label = QLabel("选择基础风格（必选）")
         label.setStyleSheet("font-size:13px")
         layout.addWidget(label)
@@ -558,7 +562,8 @@ class ReceptionShopSetupDialog(QDialog):
             button = QPushButton()
             button.setCheckable(True)
             button.setAutoExclusive(True)
-            button.setFixedWidth(180)
+            button.setMaximumWidth(180)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             button.setMinimumHeight(60)
             button.setAccessibleName(style + "，" + _STYLE_SAMPLES[style][0])
             button.setStyleSheet("""
@@ -573,6 +578,7 @@ class ReceptionShopSetupDialog(QDialog):
             for text, css in ((style, "font-size:13px;font-weight:500"),
                               (_STYLE_SAMPLES[style][0], "font-size:12px;color:#52647A")):
                 text_label = QLabel(text)
+                text_label.setWordWrap(True)
                 text_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                 text_label.setStyleSheet(css)
                 contents.addWidget(text_label)
@@ -790,12 +796,39 @@ class ReceptionShopSetupDialog(QDialog):
                 return
             self.summary.setPlainText("客服风格：" + self.style_combo.currentText() + "\n\n" + (facts or "尚未填写物流或售后事实。") + "\n\n未配置的项目不会被解释为支持或不支持。保存不会开启自动回复。")
         self.pages.setCurrentIndex(index)
+        self.pages.setAccessibleName(f"店铺设置，第 {index + 1} / {len(self.STEPS)} 步：{self.STEPS[index]}")
         for i, button in enumerate(self.step_buttons):
             button.set_progress(index)
         self.step_scroll.ensureWidgetVisible(self.step_buttons[index], 0, 0)
         self.previous_button.setEnabled(index > 0)
         self.next_button.setVisible(index < 5)
         self.save_button.setVisible(index == 5)
+
+    def _stage_policy_defaults(self):
+        before = self._raw_draft_state()
+        answer = QMessageBox.question(
+            self, "填入默认配置", "将物流、售后政策和回复长度改为未配置？请检查摘要后再保存。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if (answer != QMessageBox.StandardButton.Yes or sip.isdeleted(self)
+                or self.pages.currentIndex() != 5 or self._raw_draft_state() != before):
+            return
+        for key, control in self.controls.items():
+            default = DEFAULT_PROFILE[key]
+            if isinstance(control, ReceptionMultiSelect):
+                control.set_values(default)
+                control.search.clear()
+            elif isinstance(control, QComboBox) and key != "shipping_time":
+                control.setCurrentIndex(next(i for i in range(control.count()) if control.itemData(i) == default))
+            elif isinstance(control, QPlainTextEdit):
+                control.setPlainText(default)
+            elif isinstance(control, QComboBox):
+                control.setCurrentText(default)
+            else:
+                control.setText(default)
+        self.set_step(5)
+        self.status.setText("默认配置已填入草稿，保存后生效。")
 
     def save(self):
         if self.pages.currentIndex() != 5:

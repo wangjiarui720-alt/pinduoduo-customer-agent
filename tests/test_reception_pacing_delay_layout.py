@@ -5,9 +5,10 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
-from core.reception_reply_timing import DEFAULT_TIMING
+from core.reception_reply_timing import DEFAULT_TIMING, MAX_FALLBACK_CHARS, validate_timing
 from ui.reception_pacing_ui import ReceptionPacingUI
 
 
@@ -38,6 +39,26 @@ class PacingDelayLayoutTests(unittest.TestCase):
         self.handoff.stop()
         self.load.stop()
 
+    def test_fallback_length_matches_store_limit_and_preserves_draft(self):
+        draft = "字" * MAX_FALLBACK_CHARS + "🙂"
+        self.page.fallback_text.setPlainText(draft)
+        self.assertIn("超出 1 字", self.page.fallback_length.text())
+        self.assertEqual(self.page.fallback_text.toPlainText(), draft)
+        self.assertEqual(self.page.fallback_text.accessibleDescription(), self.page.fallback_length.text())
+        self.store.set.assert_not_called()
+
+    def test_step_buttons_and_keyboard_adjust_seconds_without_saving(self):
+        field = self.page.first_delay
+        self.assertEqual(field.upButton.accessibleName(), "增加首问延时")
+        for button in (field.upButton, field.downButton):
+            self.assertTrue(field.rect().contains(button.geometry()))
+        QTest.mouseClick(field.upButton, Qt.MouseButton.LeftButton)
+        self.assertEqual(field.value(), 3)
+        field.setFocus()
+        QTest.keyClick(field, Qt.Key.Key_Down)
+        self.assertEqual(field.value(), 2)
+        self.store.save.assert_not_called()
+
     def test_resize_reflows_distinct_values_without_writing(self):
         group = self.page.first_delay.parentWidget()
         for width, wide in ((480, False), (699, False), (700, True), (1100, True), (480, False)):
@@ -63,6 +84,21 @@ class PacingDelayLayoutTests(unittest.TestCase):
                 self.assertEqual(self.page.shop_combo.currentData(), ('douyin', 'demo-shop'))
                 self.store.save.assert_not_called()
                 self.save_handoff.assert_not_called()
+
+    def test_rejected_fallback_save_reveals_editor_and_preserves_draft(self):
+        self.page.resize(480, 400)
+        self.page.fallback_check.setChecked(True)
+        self.page.fallback_text.setPlainText("字" * (MAX_FALLBACK_CHARS + 1))
+        self.store.save.side_effect = lambda _platform, _shop, values: validate_timing(values)
+        self.page.settings_scroll.verticalScrollBar().setValue(0)
+        self.app.processEvents()
+        self.assertFalse(self.page.save())
+        self.assertTrue(self.page.fallback_text.hasFocus())
+        viewport = self.page.settings_scroll.viewport()
+        editor = self.page.fallback_text
+        self.assertTrue(viewport.rect().contains(editor.rect().translated(editor.mapTo(viewport, editor.rect().topLeft()))))
+        self.assertEqual(len(editor.toPlainText()), MAX_FALLBACK_CHARS + 1)
+        self.assertIn("高风险识别设置已保存", self.page.status.text())
 
     def test_existing_save_receives_each_original_value(self):
         self.assertTrue(self.page.save())

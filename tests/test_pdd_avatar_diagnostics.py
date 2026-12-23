@@ -46,6 +46,9 @@ class PddAvatarDiagnosticsTests(unittest.TestCase):
             self.f.page.reply('BLOCKED', 'REQUEST')
             self.f.host._identity_epochs[self.f.sid] += 1
             self.f.begin_read()
+            self.f.page.reply('BLOCKED', 'TIMEOUT')
+            self.f.host._identity_epochs[self.f.sid] += 1
+            self.f.begin_read()
             self.f.now[0] += 2
             self.f.send_ready()
             self.f.host._identity_epochs[self.f.sid] += 1
@@ -53,7 +56,7 @@ class PddAvatarDiagnosticsTests(unittest.TestCase):
             self.f.send_ready(shop_id='different')
             events = [call.args[1] for call in logger.info.call_args_list]
             for event in ('lookup_started', 'lookup_verified', 'logo_empty', 'request_failed',
-                          'lookup_timeout', 'identity_rejected'):
+                          'page_request_timeout', 'host_lookup_timeout', 'identity_rejected'):
                 self.assertIn(event, events)
             text = str(logger.info.call_args_list)
             for secret in (fixture.LOGO, self.f.sid, 'shop-A', 'operator-A', 'different'):

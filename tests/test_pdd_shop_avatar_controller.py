@@ -61,6 +61,8 @@ class PddAvatarControllerTests(unittest.TestCase):
         registry.bind_verified_identity(self.sid, {"success": True, "platform": "pinduoduo",
             "shop_id": "shop-A", "user_id": "operator-A"})
         self.host = QWidget()
+        self.addCleanup(QCoreApplication.sendPostedEvents, self.host, QEvent.Type.DeferredDelete)
+        self.addCleanup(self.host.deleteLater)
         self.host.registry, self.host._disposed, self.host._host_lock_failed = registry, False, False
         self.host._deleting_sessions = set()
         self.host._identity_epochs = {self.sid: 1}
@@ -88,11 +90,46 @@ class PddAvatarControllerTests(unittest.TestCase):
         fields.update(overrides)
         self.page.reply("READY", "VERIFIED", **fields)
 
+    def test_early_watchdog_does_not_read_before_start_callback(self):
+        self.assertTrue(self.controller.probe(self.sid, self.browser))
+        item = self.controller._pending[self.sid]
+        self.now[0] = item.deadline - 0.01
+        item.timer.stop()
+        self.controller._poll(item)
+        self.assertTrue(item.timer.isActive())
+        self.assertEqual(self.page.calls, ["start"])
+
+        self.now[0] = item.deadline
+        self.controller._poll(item)
+        self.assertNotIn(self.sid, self.controller._pending)
+        self.assertTrue(self.controller._attempted[self.sid]["retryable"])
+
+    def test_early_watchdog_rearms_while_read_is_in_flight(self):
+        self.begin_read()
+        item = self.controller._pending[self.sid]
+        self.now[0] = item.deadline - 0.01
+        item.timer.stop()  # A single-shot timer is inactive when its slot runs.
+        self.controller._poll(item)
+        self.assertTrue(item.timer.isActive())
+        self.assertEqual(self.page.calls.count("read"), 1)
+
+        self.now[0] = item.deadline
+        self.controller._poll(item)
+        self.assertNotIn(self.sid, self.controller._pending)
+        self.assertTrue(self.controller._attempted[self.sid]["retryable"])
+
     def test_verified_result_only_once(self):
         self.begin_read()
         self.send_ready()
         self.assertEqual(self.received, [(self.sid, "shop-A", "operator-A", 1, LOGO)])
         self.assertFalse(self.controller.probe(self.sid, self.browser))
+
+    def test_verified_result_after_previous_production_deadline(self):
+        self.controller.timeout_ms = 15_000
+        self.begin_read()
+        self.now[0] += 12
+        self.send_ready()
+        self.assertEqual(self.received, [(self.sid, "shop-A", "operator-A", 1, LOGO)])
 
     def test_mismatched_identity_or_bad_url_is_not_delivered(self):
         self.begin_read()
@@ -137,6 +174,20 @@ class PddAvatarControllerTests(unittest.TestCase):
         self.assertFalse(self.controller.probe(self.sid, self.browser))
         self.assertEqual(self.page.calls.count("start"), 2)
         self.assertEqual(self.received, [])
+
+    def test_production_retry_recovers_after_cooldown(self):
+        self.controller.retry_after_cooldown = True
+        self.begin_read()
+        self.page.reply("BLOCKED", "TIMEOUT")
+        self.now[0] += 31
+        self.begin_read()
+        self.page.reply("BLOCKED", "TIMEOUT")
+        self.now[0] += 599
+        self.assertFalse(self.controller.probe(self.sid, self.browser))
+        self.now[0] += 1
+        self.begin_read()
+        self.send_ready()
+        self.assertEqual(len(self.received), 1)
 
     def test_timeout_can_retry_and_success_does_not_retry_again(self):
         self.begin_read()

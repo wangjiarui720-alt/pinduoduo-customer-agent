@@ -23,7 +23,7 @@ from core.reception_auto_reply import ReceptionAutoReply
 from core.reception_reply_engine import ReceptionReplyEngine
 from ui.reception_auto_reply import OwnedPageTransport
 from ui.reception_production import ProductionNativeAutoReplyController
-from tests.test_native_auto_reply import FakeBrowser, FakeTransport, snapshot, with_messages
+from tests.test_native_auto_reply import FakeBrowser, FakeTransport, configure_immediate_replies, snapshot, with_messages
 
 
 QUESTIONS = ("这款是长袖还是短袖？", "这款的材质是什么？", "这一款还有其他颜色吗？")
@@ -64,11 +64,18 @@ class FakeJevDecisionClient:
         self.stages, self.requests = stages, requests
 
     async def decide(self, *, state, questions):
-        self.stages.append(("jev", state["message"], state["candidate_reply"]))
-        self.requests.append(copy.deepcopy(state))
+        if not isinstance(state, str):
+            raise AssertionError("Expected the TypeSafe text state")
+        lines = state.split("\n", 2)
+        if len(lines) < 2 or not lines[0].startswith("客户消息：") or not lines[1].startswith("候选回复："):
+            raise AssertionError("Expected a customer question and candidate reply in the text state")
         if set(questions) != {"intent", "can_auto_reply", "anger", "refund_risk"}:
             raise AssertionError("Expected the real structured JEV question set")
-        auto = .30 if state["message"] == QUESTIONS[2] else .95
+        message = lines[0].removeprefix("客户消息：")
+        candidate = lines[1].removeprefix("候选回复：")
+        self.stages.append(("jev", message, candidate))
+        self.requests.append(state)
+        auto = .30 if message == QUESTIONS[2] else .95
         return {"intent": SimpleNamespace(choice="inventory", confidence=.95),
                 "can_auto_reply": SimpleNamespace(noul=auto),
                 "anger": SimpleNamespace(score=0.), "refund_risk": SimpleNamespace(noul=0.)}
@@ -153,15 +160,19 @@ class ReceptionContinuousReplyTests(unittest.TestCase):
         self.controller.status_changed.connect(lambda *args: self.statuses.append(args))
         self.controller.draft_ready.connect(lambda *args: self.drafts.append(args))
         self.messages = [self.incoming("official-history", "既有历史问题")]
+        configure_immediate_replies(self)
 
     def tearDown(self):
-        self.controller.dispose()
-        self.assertTrue(self.controller.wait_for_workers(2000))
-        self.spin(lambda: not self.host.workers)
-        self.host.close()
-        self.host.deleteLater()
-        self.app.processEvents()
-        self.temporary.cleanup()
+        try:
+            self.controller.dispose()
+            self.assertTrue(self.controller.wait_for_workers(2000))
+            self.spin(lambda: not self.host.workers)
+            self.host.close()
+            self.host.deleteLater()
+            self.app.processEvents()
+            self.temporary.cleanup()
+        finally:
+            self.doCleanups()
 
     def spin(self, predicate, seconds=5):
         end = time.monotonic() + seconds
@@ -268,8 +279,8 @@ class ReceptionContinuousReplyTests(unittest.TestCase):
         for request in self.model_requests:
             self.assertIn(KNOWLEDGE, request[0]["content"])
         for request in self.gate_requests:
-            self.assertIn(KNOWLEDGE, request["policy"])
-            self.assertNotIn("synthetic_private_reasoning", str(request))
+            self.assertIn(KNOWLEDGE, request.partition("\n策略：")[2])
+            self.assertNotIn("synthetic_private_reasoning", request)
         for call in self.knowledge.call_args_list:
             self.assertEqual(call.args[:2], ("douyin", self.session["shop_id"]))
         self.controller.set_enabled(self.sid, False)

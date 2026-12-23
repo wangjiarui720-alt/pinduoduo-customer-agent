@@ -33,6 +33,9 @@ class BackgroundRefreshBudgetTests(unittest.TestCase):
         self.page=self.ui.pages.currentWidget()
         self.ui._refresh_timer.stop()
         self.ui._refresh_pending=False
+        # Opening the fixture can already schedule and run a sidebar refresh.
+        # Each case below starts a fresh observation window.
+        self.ui._last_background_refresh.invalidate()
 
     def tearDown(self):
         self.ui.close()
@@ -81,6 +84,31 @@ class BackgroundRefreshBudgetTests(unittest.TestCase):
         self.ui.page_states[self.sid]=('error','synthetic explicit failure')
         self.ui.refresh_sessions()
         self.assertIn('页面异常',self.card_tooltip())
+        self.assert_operator_context()
+
+    def test_reentrant_status_update_keeps_spacing_after_first_quick_refresh(self):
+        timer = self.ui._refresh_timer
+        self.ui._schedule_refresh()
+        self.assertLessEqual(timer.interval(), 1000)
+        timer.stop()
+
+        # A backend update can arrive while a background refresh is running.
+        # It must observe the cooldown even before that refresh returns.
+        with patch.object(self.ui, 'refresh_sessions', side_effect=self.ui._schedule_refresh):
+            self.ui._flush_scheduled_refresh()
+        self.assertTrue(timer.isActive())
+        self.assertGreaterEqual(timer.interval(), 2300)
+        self.assertLessEqual(timer.interval(), 2500)
+
+        timer_id = timer.timerId()
+        interval = timer.interval()
+        self.ui._schedule_refresh()
+        # Repeated reports of the same warning share the ordinary deadline.
+        self.ui._displayed_receive_warnings[self.sid] = '现有接收提示'
+        with patch.object(self.ui, '_receive_display_warning', return_value='现有接收提示'):
+            self.ui._schedule_refresh(receive_session=self.sid)
+        self.assertEqual(timer.timerId(), timer_id)
+        self.assertEqual(timer.interval(), interval)
         self.assert_operator_context()
 
 

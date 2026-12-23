@@ -213,6 +213,15 @@ class ProductPickerTests(unittest.TestCase):
         self.assertTrue(dialog.confirm_button.isEnabled())
         self.assertIn('未核验商品归属', dialog.selection_notice.text())
 
+    def test_manually_entered_known_id_does_not_warn_about_missing_match(self):
+        dialog = StrategyProductPicker([('101', '商品')], [])
+        self.addCleanup(dialog.deleteLater)
+        dialog.manual_input.setPlainText('101')
+        dialog.manual_add.click()
+        self.assertEqual(dialog.selected_ids(), ['101'])
+        self.assertTrue(dialog.confirm_button.isEnabled())
+        self.assertTrue(dialog.selection_notice.isHidden())
+
     def test_invalid_or_excess_manual_ids_do_not_partially_apply(self):
         dialog = StrategyProductPicker([('101', '商品')], ['101'])
         self.addCleanup(dialog.deleteLater)
@@ -400,6 +409,21 @@ class StrategyProductIntegrationTests(unittest.TestCase):
         self.assertEqual(self.ui.goods_edit.toPlainText(), '202')
         self.assertIn('未核验商品归属', self.ui.status.text())
         save.assert_not_called()
+
+    def test_manual_id_that_appears_in_catalog_during_picker_requires_review(self):
+        def choose(dialog):
+            dialog.manual_input.setPlainText('202')
+            dialog.manual_add.click()
+            return QDialog.DialogCode.Accepted
+
+        before = (7, [('101', '原商品')])
+        after = (7, [('101', '原商品'), ('202', '新同步商品')])
+        self.ui.goods_edit.setPlainText('101')
+        with patch.object(self.ui, '_product_picker_source', side_effect=[before, after]), patch.object(
+                StrategyProductPicker, 'exec', new=choose):
+            self.ui._choose_products()
+        self.assertEqual(self.ui.goods_edit.toPlainText(), '101')
+        self.assertIn('原草稿已保留', self.ui.status.text())
 
     def test_picker_disabled_for_unverified_scope_and_failed_rule_read(self):
         self.assertTrue(self.ui.goods_picker_button.isEnabled())

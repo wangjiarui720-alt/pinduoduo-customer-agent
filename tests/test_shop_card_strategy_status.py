@@ -49,7 +49,7 @@ class ShopCardStrategyStatusTests(unittest.TestCase):
             self.assertEqual(tag.text(), '路径未配置')
             self.assertEqual(tag.accessibleName(), '路径未配置')
             self.assertIn('未配置消息接收路径', tag.toolTip())
-            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').text(), '自动回复未开')
+            self.assertEqual(card.findChild(QPushButton, 'receptionCardState').accessibleName(), '自动回复未开')
         finally:
             card.close()
             card.deleteLater()

@@ -149,6 +149,30 @@ class ShopManagerLoginStatusTests(unittest.TestCase):
         self.assertEqual(self.displayed()[0], "账号不匹配")
         self.assertIn("账号不匹配", self.ui.table.item(0, 6).text())
 
+    def test_login_page_error_and_ready_login_have_distinct_row_details(self):
+        self.host.account_states[self.sid] = "unverified"
+        self.host._session_flags.return_value = {"verified": False}
+        self.host.browsers[self.sid].current_route_kind = "login"
+        for state, detail, account in (("error", "登录页异常", "待核验"),
+                                       ("ready", "登录页面", "未登录")):
+            with self.subTest(state=state):
+                self.host.page_states[self.sid] = (state, "")
+                self.ui.refresh_sessions()
+                displayed, box = self.displayed()
+                self.assertEqual(displayed, account)
+                self.assertIn(detail, box.toolTip())
+                compact = self.ui.table.cellWidget(0, 1)._compact_panel.findChild(
+                    QLabel, "compact-shop-account")
+                self.assertIn(detail, compact.toolTip())
+                self.ui.table.selectRow(0)
+                self.ui._update_controls()
+                self.assertEqual(self.ui.open_button.text(), "打开登录" if state == "ready" else "进入接待")
+                if state == "ready":
+                    self.assertIn("当前平台登录页", self.ui.open_button.accessibleDescription())
+                    self.assertIn("当前二维码可用", self.ui.login_button.accessibleDescription())
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+        self.host.fleet.set_enabled.assert_not_called()
+
     def test_account_mismatch_does_not_claim_pause_without_receipt(self):
         self.host.account_states[self.sid] = "mismatch"
         self.host._fleet_store_text = lambda state: {

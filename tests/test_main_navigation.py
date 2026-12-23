@@ -10,10 +10,10 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import (
-    pyqtSignal, QRect, QElapsedTimer, QCoreApplication, QEvent, QTimer,
+    pyqtSignal, Qt, QRect, QElapsedTimer, QCoreApplication, QEvent, QTimer,
 )
 from PyQt6.QtGui import QFontMetrics
-from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QStackedWidget, QWidget
+from PyQt6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QStackedWidget, QTableWidgetItem, QWidget
 from PyQt6.QtTest import QTest
 from qfluentwidgets import NavigationTreeWidget
 
@@ -32,10 +32,17 @@ class _View(QFrame):
 
 
 class _Manual(_View):
+    navigate_requested = pyqtSignal(str, str)
+
     def __init__(self, parent=None, **kwargs):
         super().__init__(parent, **kwargs)
         self.setObjectName("ManualPage")
         self.back_btn = QPushButton("返回聊天", self)
+
+
+class _LearningWorkspace(_View):
+    reconciliation_conversation_requested = pyqtSignal(object)
+    return_to_shop_manager_requested = pyqtSignal()
 
 
 class _Monitor(_View):
@@ -61,6 +68,7 @@ class _Reception(_View):
 
 class _ShopManager(_View):
     activate_reception = pyqtSignal()
+    store_reconciliation_requested = pyqtSignal(object, object)
 
     def __init__(self, reception, parent=None):
         super().__init__(parent)
@@ -80,11 +88,26 @@ class _StrategyEditor(_View):
 
 class _ShopSettings(_View):
     changed = pyqtSignal(str, str)
+    knowledge_source_requested = pyqtSignal(object)
+    shop_products_requested = pyqtSignal(object)
+    shop_reception_requested = pyqtSignal(str, object)
+    shop_candidates_requested = pyqtSignal(object, object)
 
     def __init__(self, reception, parent=None):
         super().__init__(parent)
         self.reception = reception
         self.select_current_shop = Mock()
+        self.knowledge_source_route_is_current = Mock(return_value=True)
+        self.verify_saved_knowledge_route = Mock(return_value=True)
+        self.prepare_reference_return = Mock(side_effect=lambda scope: (scope, 48, "原店草稿所属店铺"))
+        self.restore_reference_return = Mock(return_value=True)
+        self.shop_combo = types.SimpleNamespace(currentData=lambda: ("douyin", "official-shop"))
+        self.open_reception_button = QPushButton("打开本店接待", self)
+        self.status_label = QLabel(self)
+
+
+class _Knowledge(_View):
+    shop_ai_settings_requested = pyqtSignal()
 
 
 _FAKES = {
@@ -93,10 +116,10 @@ _FAKES = {
     "ui.user_ui": ("UserManagerWidget", None),
     "ui.log_ui": ("LogUI", None),
     "ui.setting_ui": ("SettingUI", None),
-    "ui.Knowledge_ui": ("KnowledgeUI", None),
+    "ui.Knowledge_ui": ("KnowledgeUI", _Knowledge),
     "ui.chat_learning_ui": ("ChatLearningUI", None),
     "ui.customer_workspace": ("CustomerWorkspaceUI", None),
-    "ui.learning_workspace": ("LearningWorkspaceUI", None),
+    "ui.learning_workspace": ("LearningWorkspaceUI", _LearningWorkspace),
     "ui.native_reception": ("NativeReceptionUI", _Reception),
     "ui.reception_shop_manager": ("ReceptionShopManagerUI", _ShopManager),
     "ui.reception_strategy_editor": ("ReceptionStrategyEditorUI", _StrategyEditor),
@@ -115,6 +138,14 @@ _FAKES = {
 
 
 class DutyBannerTests(unittest.TestCase):
+    def test_ready_banner_describes_the_admitted_reception_scope(self):
+        titlebar = Mock()
+        titlebar.width.return_value = 1480
+        VutideTitleBar._refresh_banner(titlebar, 3, 3)
+        titlebar._status_banner.setText.assert_called_once_with("  3 家值班中  ")
+        titlebar._status_banner.setToolTip.assert_called_once_with("已纳入接待的 3 家店铺均在值班。")
+        self.assertFalse(titlebar._banner_needs_attention)
+
     def test_titlebar_hides_stale_duty_banner_on_invalid_counts(self):
         titlebar = Mock()
         now = datetime.now(timezone.utc)
@@ -124,16 +155,31 @@ class DutyBannerTests(unittest.TestCase):
                 with self.subTest(ready=ready, total=total):
                     load.return_value = {**status, "fleet": {"ready": ready, "total": total}}
                     VutideTitleBar._refresh_health(titlebar)
-                    titlebar._refresh_banner.assert_called_with(0, 0, "")
+                    titlebar._refresh_banner.assert_called_with(0, 0)
             good = {**status, "fleet": {"ready": 1, "total": 2, "phase": "RUNNING"}}
             for invalid in ({"host_state": "closing"},
                             {"updated_at_utc": (now - timedelta(minutes=1)).isoformat()}):
                 load.return_value = {**good, **invalid}
                 VutideTitleBar._refresh_health(titlebar)
-                titlebar._refresh_banner.assert_called_with(0, 0, "")
+                titlebar._refresh_banner.assert_called_with(0, 0)
             load.return_value = good
             VutideTitleBar._refresh_health(titlebar)
-            titlebar._refresh_banner.assert_called_with(1, 2, "RUNNING")
+            titlebar._refresh_banner.assert_called_with(1, 2, waiting_login=0, preparing=0, receive_unverified=0)
+            waiting = {"reception_state": "AWAITING_LOGIN"}
+            load.return_value = {**good, "stores": [{"reception_state": "LISTENING"}, waiting]}
+            VutideTitleBar._refresh_health(titlebar)
+            titlebar._refresh_banner.assert_called_with(1, 2, waiting_login=1, preparing=0, receive_unverified=0)
+            preparing = {"reception_state": "INITIALIZING"}
+            load.return_value = {**good, "stores": [{"reception_state": "LISTENING"}, preparing]}
+            VutideTitleBar._refresh_health(titlebar)
+            titlebar._refresh_banner.assert_called_with(1, 2, waiting_login=0, preparing=1, receive_unverified=0)
+            receive_unverified = {"reception_state": "FAILED", "fleet": {"reason": "RECEIVE_RESULT_UNVERIFIED"}}
+            load.return_value = {**good, "stores": [{"reception_state": "LISTENING"}, receive_unverified]}
+            VutideTitleBar._refresh_health(titlebar)
+            titlebar._refresh_banner.assert_called_with(1, 2, waiting_login=0, preparing=0, receive_unverified=1)
+            load.return_value = {**good, "stores": [waiting, receive_unverified]}
+            VutideTitleBar._refresh_health(titlebar)
+            titlebar._refresh_banner.assert_called_with(1, 2, waiting_login=0, preparing=0, receive_unverified=0)
 
 
 class MainNavigationTests(unittest.TestCase):
@@ -153,6 +199,7 @@ class MainNavigationTests(unittest.TestCase):
     def setUp(self):
         quota = Mock()
         quota.snapshot.return_value = {}
+        quota.refresh_quota.return_value = {}
         quota.logged_in.return_value = False
         quota.orders.return_value = []
         quota_patch = patch("core.quota_client.quota_client", return_value=quota)
@@ -221,19 +268,27 @@ class MainNavigationTests(unittest.TestCase):
             page = getattr(window, attr)
             window.navigationInterface.widget(page.objectName()).click()
             self.assertIs(window.stackedWidget.currentWidget(), page)
-        # OneDesk 对齐（2026-11-12）后从一级菜单收编的页面：经"更多功能"
-        # 菜单路由保持可达（switchTo 回调仍在 more_actions 里）。
-        # （reception_shop_settings_view/AI配置 2026-11-13 按原程序菜单
-        # 升为一级第 1 项，改为断言它在导航面板。）
-        self.assertIn(window.reception_shop_settings_view.objectName(),
-                      window.navigationInterface.panel.items)
-        for attr in ("auto_reply_policy_view", "chat_learning_view"):
+        for attr in ("reception_shop_settings_view", "auto_reply_policy_view", "reception_pacing_view",
+                     "chat_learning_view", "learning_workspace_view"):
             page = getattr(window, attr)
-            self.assertNotIn(page.objectName(), window.navigationInterface.panel.items)
-            entry = window.titleBar.more_actions.get(page.objectName())
-            self.assertIsNotNone(entry, page.objectName() + " 必须保留菜单路由")
-            window.switchTo(page)
+            window.navigationInterface.widget(page.objectName()).click()
             self.assertIs(window.stackedWidget.currentWidget(), page)
+            self.assertTrue(window.navigationInterface.widget(page.objectName()).isSelected)
+            self.assertIn(page.objectName(), window.titleBar.more_actions)
+
+    def test_knowledge_empty_shortcut_opens_shop_ai_settings(self):
+        window = self.window
+        window.switchTo(window.knowledge_view)
+        with patch.object(window, "open_tool", return_value=False), patch("ui.main_ui.InfoBar.warning") as notice:
+            window.knowledge_view.shop_ai_settings_requested.emit()
+            self.assertIs(window.stackedWidget.currentWidget(), window.knowledge_view)
+            notice.assert_called_once()
+            self.assertIs(notice.call_args.kwargs["parent"], window.knowledge_view)
+        window.knowledge_view.shop_ai_settings_requested.emit()
+        self.assertIs(window.stackedWidget.currentWidget(), window.reception_shop_settings_view)
+        self.assertEqual(window._page_return_button.text(), "返回知识库")
+        window._page_return_button.click()
+        self.assertIs(window.stackedWidget.currentWidget(), window.knowledge_view)
 
     def test_dashboard_and_reception_open_pending_reviews(self):
         window = self.window
@@ -249,6 +304,827 @@ class MainNavigationTests(unittest.TestCase):
         reception.tool_requested.emit("pending_reviews")
         self.assertIs(window.stackedWidget.currentWidget(), workspace)
         workspace.open_pending_reviews.assert_called_once_with()
+
+    def test_reply_quality_routes_exact_reconciliation_target(self):
+        from ui.reply_quality_history import ReconciliationTarget
+
+        window = self.window
+        workspace = window.learning_workspace_view
+        target = ReconciliationTarget("a" * 64, "pinduoduo", "shop", "buyer")
+        with patch.object(workspace, "open_pending_reviews", create=True) as open_review:
+            window.switchTo(window.reply_quality_view)
+            window.reply_quality_view.reconciliation_requested.emit(target)
+            self.assertIs(window.stackedWidget.currentWidget(), workspace)
+            open_review.assert_called_once_with(target)
+
+    def test_order_remark_shortcut_reaches_registered_learning_workspace(self):
+        window = self.window
+        workspace = window.learning_workspace_view
+        with patch.object(workspace, "open_remark_suggestions", create=True) as open_remark:
+            window.switchTo(window.settingInterface)
+            window._open_remark_suggestions()
+            self.assertIs(window.stackedWidget.currentWidget(), workspace)
+            open_remark.assert_called_once_with()
+            self.assertEqual(window._page_return_button.text(), "返回通用设置")
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), window.settingInterface)
+
+    def test_order_remark_shortcut_keeps_settings_if_workspace_is_unavailable(self):
+        window = self.window
+        window.switchTo(window.settingInterface)
+        with patch.object(window, "learning_workspace_view", None):
+            window._open_remark_suggestions()
+        self.assertIs(window.stackedWidget.currentWidget(), window.settingInterface)
+        self.assertFalse(window._page_return_bar.isVisible())
+
+    def test_remark_prefill_rechecks_verified_shop_after_navigation(self):
+        window = self.window
+        reception = window.native_reception_view
+        workspace = window.learning_workspace_view
+        reception.current_session_id = "selected"
+        reception.account_states = {"selected": "verified"}
+        record = dict(session_id="selected", platform="douyin", shop_id="901",
+                      user_id="operator", identity_verified=True)
+        for next_record in (record, dict(record, user_id="different")):
+            with self.subTest(next_record=next_record):
+                window.switchTo(window.settingInterface)
+                with (patch.object(reception.registry, "get", create=True, side_effect=[record, next_record]),
+                      patch.object(workspace, "prefill_remark_shop", create=True) as prefill,
+                      patch.object(workspace, "open_remark_suggestions", create=True) as open_remark):
+                    window._open_remark_suggestions()
+                open_remark.assert_called_once_with()
+                if next_record is record:
+                    prefill.assert_called_once_with("douyin", "901")
+                else:
+                    prefill.assert_not_called()
+
+    def test_manual_links_open_registered_pages_and_ignore_a_hidden_manual(self):
+        window = self.window
+        manual = window.manual_view
+        requested = manual.navigate_requested
+        workspace = window.learning_workspace_view
+        with patch.object(workspace, "open_pending_reviews", create=True) as open_reviews:
+            window.switchTo(manual)
+            manual.back_btn.setFocus()
+            self.app.processEvents()
+            self.assertTrue(manual.back_btn.hasFocus())
+            requested.emit("pending_reviews", "")
+            self.assertIs(window.stackedWidget.currentWidget(), workspace)
+            open_reviews.assert_called_once_with()
+            self.assertEqual(window._page_return_button.text(), "返回使用说明书")
+            QTest.keyClick(window._page_return_button, Qt.Key.Key_Space)
+            self.assertIs(window.stackedWidget.currentWidget(), manual)
+            self.assertTrue(manual.back_btn.hasFocus())
+        for route, view in (('shop_manager', window.reception_shop_manager_view),
+                            ('strategy', window.reception_strategy_editor_view),
+                            ('dashboard', window.reception_dashboard_view),
+                            ('reply_quality', window.reply_quality_view)):
+            with self.subTest(route=route):
+                window.switchTo(manual)
+                requested.emit(route, '')
+                self.assertIs(window.stackedWidget.currentWidget(), view)
+                requested.emit('shop_manager', '')
+                self.assertIs(window.stackedWidget.currentWidget(), view)
+
+        knowledge = window.knowledge_view
+        with (patch.object(knowledge, 'pivot', create=True) as pivot,
+              patch.object(knowledge, '_switch_to_product_tab', create=True) as show_products):
+            window.switchTo(manual)
+            requested.emit('product_knowledge', '')
+            self.assertIs(window.stackedWidget.currentWidget(), knowledge)
+            pivot.setCurrentItem.assert_called_once_with('product')
+            show_products.assert_called_once_with()
+
+        with patch.object(knowledge, '_switch_to_content_import_tab', create=True) as show_import:
+            window.switchTo(manual)
+            requested.emit('content_import', '')
+            self.assertIs(window.stackedWidget.currentWidget(), knowledge)
+            requested.emit('content_import', '')
+            show_import.assert_called_once_with()
+            self.assertTrue(window._return_to_origin())
+            self.assertIs(window.stackedWidget.currentWidget(), manual)
+
+        window.switchTo(manual)
+        with patch.object(window.settingInterface, "has_settings_section", return_value=False, create=True) as available:
+            self.assertFalse(window._open_manual_link("settings", "已移除的设置分区"))
+            available.assert_called_once_with("已移除的设置分区")
+            self.assertIs(window.stackedWidget.currentWidget(), manual)
+
+        with patch.object(window.settingInterface, 'open_settings_section', create=True) as select:
+            window.switchTo(manual)
+            requested.emit('settings', '网络诊断')
+            self.assertIs(window.stackedWidget.currentWidget(), window.settingInterface)
+            select.assert_called_once_with('网络诊断')
+            select.reset_mock()
+            window.switchTo(manual)
+            switch = window.switchTo
+
+            def supersede(target):
+                switch(target)
+                if target is window.settingInterface:
+                    switch(window.reception_dashboard_view)
+
+            with patch.object(window, 'switchTo', side_effect=supersede):
+                self.assertFalse(window._open_manual_link('settings', '网络诊断'))
+            self.assertIs(window.stackedWidget.currentWidget(), window.reception_dashboard_view)
+            select.assert_not_called()
+
+        for route, attr in (('dashboard', 'reception_dashboard_view'), ('reply_quality', 'reply_quality_view')):
+            view = getattr(window, attr)
+            delattr(window, attr)
+            try:
+                self.assertFalse(window.open_tool(route))
+            finally:
+                setattr(window, attr, view)
+
+    def test_saved_knowledge_source_opens_the_case_page_from_shop_settings(self):
+        window = self.window
+        settings = window.reception_shop_settings_view
+        knowledge = window.knowledge_view
+        knowledge._shop_view_epoch = 1
+        target = (11, "pinduoduo", "official-shop")
+        scope = ("douyin", "official-shop")
+        request = (2, 1, scope, target)
+        with patch.object(knowledge, "show_source_cases", create=True, return_value=True) as select:
+            window.switchTo(settings)
+            settings.knowledge_source_requested.emit(request)
+            self.assertIs(window.stackedWidget.currentWidget(), knowledge)
+            self.assertEqual(select.call_args.args, (target,))
+            settings.verify_saved_knowledge_route.assert_called_once_with(request)
+            self.assertFalse(select.call_args.kwargs["request_current"]())
+            settings.knowledge_source_requested.emit(request)
+            self.assertEqual(select.call_count, 1)
+            self.assertTrue(window._page_return_bar.isVisible())
+            self.assertEqual(window._page_return_button.text(), "返回店铺 AI 配置")
+            self.assertIn("原店草稿所属店铺", window._page_return_status.text())
+            window._page_return_button.setFocus()
+            QTest.keyClick(window._page_return_button, Qt.Key.Key_Space)
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            self.assertTrue(window._page_return_bar.isHidden())
+            settings.prepare_reference_return.assert_called_once_with(scope)
+            visit = settings.restore_reference_return.call_args
+            self.assertEqual(visit.args, ((scope, 48, "原店草稿所属店铺"),))
+            self.assertTrue(visit.kwargs["request_current"]())
+            settings.select_current_shop.assert_not_called()
+
+    def test_shop_products_shortcut_opens_the_exact_shop_product_tab(self):
+        window = self.window
+        settings = window.reception_shop_settings_view
+        knowledge = window.knowledge_view
+        knowledge._shop_view_epoch = 1
+        target = (11, "douyin", "official-shop")
+        request = (2, 1, ("douyin", "official-shop"), target)
+        settings.open_products_button = QPushButton("打开本店产品知识", settings)
+        settings.open_products_button.show()
+        settings.restore_reference_return.return_value = True
+        with patch.object(knowledge, "show_shop_products", create=True, return_value=True) as select:
+            window.switchTo(settings)
+            settings.shop_products_requested.emit(request)
+            self.assertIs(window.stackedWidget.currentWidget(), knowledge)
+            self.assertEqual(select.call_args.args, (target,))
+            settings.verify_saved_knowledge_route.assert_called_once_with(request, product=True)
+            settings.shop_products_requested.emit(request)
+            self.assertEqual(select.call_count, 1)
+            self.assertTrue(window._page_return_bar.isVisible())
+            window._page_return_button.setFocus(Qt.FocusReason.TabFocusReason)
+            QTest.keyClick(window._page_return_button, Qt.Key.Key_Space)
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            settings.restore_reference_return.assert_called_once()
+            restored = settings.restore_reference_return.call_args
+            self.assertEqual(restored.args[0], (request[2], 48, "原店草稿所属店铺"))
+            self.assertTrue(restored.kwargs["request_current"]())
+            self.assertTrue(settings.open_products_button.hasFocus())
+
+    def test_shop_reference_return_is_dismissed_by_newer_navigation(self):
+        window = self.window
+        settings = window.reception_shop_settings_view
+        knowledge = window.knowledge_view
+        knowledge._shop_view_epoch = 1
+        request = (2, 1, ("douyin", "official-shop"), (11, "douyin", "official-shop"))
+        with patch.object(knowledge, "show_source_cases", create=True, return_value=True):
+            window.switchTo(settings)
+            settings.knowledge_source_requested.emit(request)
+            self.assertTrue(window._page_return_bar.isVisible())
+            window.stackedWidget.setCurrentWidget(window.reception_dashboard_view, popOut=False)
+            self.assertTrue(window._page_return_bar.isHidden())
+            window.switchTo(knowledge)
+            self.assertFalse(window._return_to_origin())
+            self.assertIs(window.stackedWidget.currentWidget(), knowledge)
+            settings.restore_reference_return.assert_not_called()
+
+    def test_source_navigation_does_not_override_a_newer_page(self):
+        window = self.window
+        settings = window.reception_shop_settings_view
+        target = (11, "douyin", "official-shop")
+        request = (2, 1, ("douyin", "official-shop"), target)
+
+        def read_source(_target, *, request_current):
+            self.assertTrue(request_current())
+            window.switchTo(window.settingInterface)
+            self.assertFalse(request_current())
+            return True
+
+        window.switchTo(settings)
+        with patch.object(window.knowledge_view, "show_source_cases", create=True, side_effect=read_source):
+            settings.knowledge_source_requested.emit(request)
+        self.assertIs(window.stackedWidget.currentWidget(), window.settingInterface)
+        settings.verify_saved_knowledge_route.assert_not_called()
+
+    def test_source_navigation_returns_to_settings_if_target_changes_on_show(self):
+        window = self.window
+        settings = window.reception_shop_settings_view
+        knowledge = window.knowledge_view
+        knowledge._shop_view_epoch = 1
+        request = (2, 1, ("douyin", "official-shop"), (11, "douyin", "official-shop"))
+        window.switchTo(settings)
+        switch_to = window.switchTo
+
+        def show(target):
+            switch_to(target)
+            if target is knowledge:
+                knowledge._shop_view_epoch += 1
+
+        with (
+            patch.object(window, "switchTo", side_effect=show),
+            patch.object(knowledge, "show_source_cases", create=True, return_value=True),
+        ):
+            self.assertFalse(window._open_shop_knowledge_source(request))
+        self.assertIs(window.stackedWidget.currentWidget(), settings)
+        self.assertIn("店铺身份已更新", settings.status_label.text())
+        self.assertTrue(window._page_return_bar.isHidden())
+
+    def test_reply_quality_followup_routes_to_the_native_reception(self):
+        from ui.reply_quality_history import ConfirmedFollowup
+
+        window = self.window
+        window.resize(880, 600)
+        reception = window.native_reception_view
+        link = ConfirmedFollowup(
+            "a" * 64, "douyin", "shop", "operator", "buyer", "conversation", "source",
+            "outgoing", "b" * 64, "generation_unavailable", False,
+        )
+        with patch.object(reception, "open_confirmed_followup", create=True) as open_followup:
+            window.switchTo(window.reply_quality_view)
+            self.app.processEvents()
+            self.assertEqual(window.width(), 880)
+            quality = window.reply_quality_view
+            dashboard = window.reception_dashboard_view
+            quality.search_edit.setText('original query')
+            window._show_page_return(dashboard, quality, window._navigation_sequence,
+                                     '返回数据概览', '', None)
+            window.reply_quality_view.followup_requested.emit(link)
+            self.assertIs(window.stackedWidget.currentWidget(), reception)
+            open_followup.assert_called_once_with(link)
+            self.assertEqual(window._page_return_button.text(), '返回质检')
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), window.reply_quality_view)
+            self.assertEqual(quality.search_edit.text(), 'original query')
+            self.assertEqual(window._page_return_button.text(), '返回数据概览')
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), dashboard)
+        reception.pause_native_auto.assert_not_called()
+        reception.pause_native_scope.assert_not_called()
+
+    def test_partial_duty_banner_opens_shop_attention_filter(self):
+        window = self.window
+        manager = window.reception_shop_manager_view
+        window.switchTo(window.native_reception_view)
+        window.titleBar._refresh_banner(3, 10, waiting_login=4, preparing=2, receive_unverified=1)
+        banner = window.titleBar._status_banner
+        self.assertIn("4 家等待平台登录核验", banner.toolTip())
+        self.assertIn("2 家正在准备接待", banner.toolTip())
+        self.assertIn("1 家接收结果待核验", banner.toolTip())
+        self.assertIn("需要核对或正在重连", banner.toolTip())
+        self.assertEqual(banner.accessibleDescription(), banner.toolTip())
+        with patch.object(manager, "show_reception_attention", create=True) as show_attention:
+            banner.click()
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            show_attention.assert_called_once_with()
+        self.assertEqual(window._page_return_button.text(), '返回客户接待')
+        window._page_return_button.click()
+        self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
+        window.native_reception_view.pause_native_auto.assert_not_called()
+
+    def test_dashboard_reception_attention_opens_the_shop_manager_with_the_status_filter(self):
+        window = self.window
+        dashboard = window.reception_dashboard_view
+        manager = window.reception_shop_manager_view
+        with patch.object(manager, "show_reception_attention", create=True) as select_attention:
+            window.switchTo(dashboard)
+            dict(dashboard.trend_range_buttons)["week"].click()
+            self.assertEqual(dashboard.trend_range, "week")
+            dashboard.shop_attention_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            select_attention.assert_called_once_with()
+            dashboard.shop_attention_button.click()
+            select_attention.assert_called_once_with()
+            self.assertEqual(window._page_return_button.text(), "返回数据概览")
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), dashboard)
+            self.assertEqual(dashboard.trend_range, "week")
+
+    def test_reception_attention_cancelled_by_newer_navigation(self):
+        window = self.window
+        dashboard = window.reception_dashboard_view
+        manager = window.reception_shop_manager_view
+        window.switchTo(dashboard)
+        with patch.object(manager, "show_reception_attention", create=True,
+                          side_effect=lambda: window.switchTo(window.settingInterface)):
+            self.assertFalse(window._open_reception_attention(dashboard))
+        self.assertIs(window.stackedWidget.currentWidget(), window.settingInterface)
+        self.assertIsNone(window._page_return)
+
+    def test_settings_reception_attention_opens_the_same_shop_filter(self):
+        window = self.window
+        manager = window.reception_shop_manager_view
+        with (patch.object(manager, "show_reception_attention", create=True) as select_attention,
+              patch.object(window.settingInterface, "show_reception_diagnostics", create=True) as resume_diagnostics):
+            window.switchTo(window.settingInterface)
+            window._open_settings_reception_attention()
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            select_attention.assert_called_once_with()
+            window._open_settings_reception_attention()
+            select_attention.assert_called_once_with()
+            self.assertEqual(window._page_return_button.text(), "返回网络诊断")
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), window.settingInterface)
+            resume_diagnostics.assert_called_once_with()
+
+    def test_network_diagnostics_followups_return_to_origin(self):
+        window = self.window
+        settings = window.settingInterface
+        reception = window.native_reception_view
+        with (patch.object(reception, "show_human_followups", create=True, return_value=True) as show_queue,
+              patch.object(reception, "dismiss_settings_human_followups", create=True) as dismiss_queue,
+              patch.object(settings, "show_reception_diagnostics", create=True) as resume_diagnostics):
+            window.switchTo(settings)
+            self.assertTrue(window._open_settings_human_followups(from_diagnostics=True))
+            self.assertIs(window.stackedWidget.currentWidget(), reception)
+            show_queue.assert_called_once_with()
+            self.assertEqual(window._page_return_button.text(), "返回网络诊断")
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            dismiss_queue.assert_called_once_with()
+            resume_diagnostics.assert_called_once_with(focus_followups=True)
+
+    def test_shop_strategy_returns_to_manager_without_reselecting_shop(self):
+        window = self.window
+        manager = window.reception_shop_manager_view
+        editor = window.reception_strategy_editor_view
+        window.switchTo(manager)
+        window.native_reception_view.strategy_session_id = "strategy-shop"
+        with patch.object(manager, "select_current_shop") as select:
+            self.assertTrue(window.open_tool("shop_strategy"))
+            self.assertIs(window.stackedWidget.currentWidget(), editor)
+            editor.show_shop_rules.assert_called_once()
+            self.assertEqual(editor.show_shop_rules.call_args.args, ("strategy-shop",))
+            self.assertTrue(editor.show_shop_rules.call_args.kwargs["request_current"]())
+            self.assertEqual(window._page_return_button.text(), "返回店铺管理")
+            with patch.object(editor, "_mutation_in_flight", True, create=True):
+                window._page_return_button.click()
+                self.assertIs(window.stackedWidget.currentWidget(), editor)
+                self.assertIn("正在处理", window._page_return_status.text())
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            select.assert_not_called()
+            self.assertFalse(window.open_tool("shop_strategy"))
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            editor.show_shop_rules.assert_called_once()
+
+    def test_shop_settings_return_keeps_the_manager_selection(self):
+        window = self.window
+        manager = window.reception_shop_manager_view
+        settings = window.reception_shop_settings_view
+        window.switchTo(manager)
+        window.native_reception_view.settings_session_id = "configured-shop"
+        with patch.object(manager, "select_current_shop") as select:
+            self.assertTrue(window.open_tool("shop_settings"))
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            settings.select_current_shop.assert_called_once()
+            self.assertEqual(settings.select_current_shop.call_args.args, ("configured-shop",))
+            scope_guard = settings.select_current_shop.call_args.kwargs["scope_guard"]
+            self.assertTrue(scope_guard())
+            self.assertEqual(window._page_return_button.text(), "返回店铺管理")
+            with patch.object(settings, "_settings_write_in_flight", True, create=True):
+                window._page_return_button.click()
+                self.assertIs(window.stackedWidget.currentWidget(), settings)
+                self.assertIn("正在提交", window._page_return_status.text())
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            self.assertFalse(scope_guard())
+            select.assert_not_called()
+            self.assertFalse(window.open_tool("shop_settings"))
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            settings.select_current_shop.assert_called_once()
+
+    def test_shop_tools_use_the_initiating_target_even_when_activation_updates_selection(self):
+        window = self.window
+        reception = window.native_reception_view
+        original_switch = window.switchTo
+        routes = (
+            ("shop_settings", "settings_session_id", window.reception_shop_settings_view.select_current_shop),
+            ("shop_strategy", "strategy_session_id", window.reception_strategy_editor_view.show_shop_rules),
+        )
+        for route, field, select in routes:
+            with self.subTest(route=route):
+                window.switchTo(window.reception_shop_manager_view)
+                setattr(reception, field, "original-shop")
+
+                def activate(view):
+                    original_switch(view)
+                    setattr(reception, field, "other-shop")
+
+                with patch.object(window, "switchTo", side_effect=activate):
+                    self.assertTrue(window.open_tool(route))
+                select.assert_called_once()
+                self.assertEqual(select.call_args.args, ("original-shop",))
+
+    def test_shop_config_opens_the_verified_target_page_from_the_current_source(self):
+        window = self.window
+        view = window.reception_shop_settings_view
+        reception = window.native_reception_view
+        target, previous = object(), object()
+        reception.browsers = {"target": target, "previous": previous}
+        reception.current_session_id = "previous"
+        reception.pages = types.SimpleNamespace(currentWidget=lambda: reception.browsers[reception.current_session_id])
+
+        def open_session(sid, guard):
+            self.assertTrue(guard())
+            reception.current_session_id = sid
+            return True
+
+        reception.open_session = Mock(side_effect=open_session)
+        window.switchTo(view)
+        view.shop_reception_requested.emit("target", lambda: True)
+        self.assertIs(window.stackedWidget.currentWidget(), reception)
+        self.assertEqual(reception.current_session_id, "target")
+        self.assertEqual(reception.open_session.call_count, 1)
+        reception.pause_native_scope.assert_not_called()
+        view.shop_reception_requested.emit("previous", lambda: True)
+        self.assertEqual(reception.open_session.call_count, 1)
+        scope = ("douyin", "official-shop")
+        view.prepare_reference_return.assert_called_once_with(scope)
+        self.assertFalse(window._page_return_bar.isHidden())
+        self.assertEqual(window._page_return_button.text(), "返回店铺 AI 配置")
+        self.assertIn("原店草稿所属店铺", window._page_return_status.text())
+        reception.current_session_id = "previous"
+        with patch.object(view.open_reception_button, "setFocus") as restore_focus:
+            window._page_return_button.click()
+        self.assertIs(window.stackedWidget.currentWidget(), view)
+        self.assertTrue(window._page_return_bar.isHidden())
+        self.assertEqual(view.restore_reference_return.call_args.args[0][:2], (scope, 48))
+        self.assertTrue(view.restore_reference_return.call_args.kwargs["request_current"]())
+        restore_focus.assert_called_once_with(Qt.FocusReason.OtherFocusReason)
+        self.assertEqual(reception.current_session_id, "previous")
+        self.assertEqual(reception.open_session.call_count, 1)
+        reception.pause_native_scope.assert_not_called()
+
+    def test_shop_config_open_does_not_override_new_navigation_or_an_unmatched_page(self):
+        window = self.window
+        view = window.reception_shop_settings_view
+        reception = window.native_reception_view
+        reception.current_session_id = "target"
+        reception.browsers = {"target": object()}
+        reception.pages = types.SimpleNamespace(currentWidget=lambda: object())
+        reception.open_session = Mock(return_value=True)
+        window.switchTo(view)
+        view.shop_reception_requested.emit("target", lambda: True)
+        self.assertIs(window.stackedWidget.currentWidget(), view)
+        self.assertIn("未能确认打开本店接待", view.status_label.text())
+        self.assertTrue(window._page_return_bar.isHidden())
+
+        def open_while_leaving(_sid, guard):
+            self.assertTrue(guard())
+            window.switchTo(window.reception_dashboard_view)
+            self.assertFalse(guard())
+            return True
+
+        reception.open_session.side_effect = open_while_leaving
+        view.shop_reception_requested.emit("target", lambda: True)
+        self.assertIs(window.stackedWidget.currentWidget(), window.reception_dashboard_view)
+        self.assertTrue(window._page_return_bar.isHidden())
+
+    def test_shop_manager_return_survives_shop_settings_followups(self):
+        window = self.window
+        manager = window.reception_shop_manager_view
+        settings = window.reception_shop_settings_view
+        reception = window.native_reception_view
+        sid = "configured-shop"
+        page = object()
+        reception.browsers = {sid: page}
+        reception.current_session_id = sid
+        reception.pages = types.SimpleNamespace(currentWidget=lambda: page)
+        reception.open_session = Mock(return_value=True)
+        reception.settings_session_id = sid
+        window.switchTo(manager)
+
+        with patch.object(manager, "select_current_shop") as reselect:
+            self.assertTrue(window.open_tool("shop_settings"))
+            self.assertEqual(window._page_return_button.text(), "返回店铺管理")
+            parent_status = window._page_return_status.text()
+            settings.shop_reception_requested.emit(sid, lambda: True)
+            self.assertIs(window.stackedWidget.currentWidget(), reception)
+            self.assertEqual(window._page_return_button.text(), "返回店铺 AI 配置")
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            self.assertFalse(window._page_return_bar.isHidden())
+            self.assertEqual(window._page_return_button.text(), "返回店铺管理")
+            self.assertEqual(window._page_return_status.text(), parent_status)
+
+            scope = settings.shop_combo.currentData()
+            workspace = window.learning_workspace_view
+            with patch.object(workspace, "show_shop_candidates", create=True, return_value=True):
+                settings.shop_candidates_requested.emit(scope, lambda: True)
+                self.assertIs(window.stackedWidget.currentWidget(), workspace)
+                window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            self.assertEqual(window._page_return_button.text(), "返回店铺管理")
+
+            knowledge = window.knowledge_view
+            knowledge._shop_view_epoch = 1
+            request = (2, 1, scope, (11, *scope))
+            with patch.object(knowledge, "show_shop_products", create=True, return_value=True):
+                settings.shop_products_requested.emit(request)
+                self.assertIs(window.stackedWidget.currentWidget(), knowledge)
+                window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            self.assertEqual(window._page_return_button.text(), "返回店铺管理")
+            self.assertTrue(window._return_to_origin())
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            reselect.assert_not_called()
+        reception.open_session.assert_called_once()
+        reception.pause_native_scope.assert_not_called()
+
+    def test_shop_learning_candidates_open_only_from_the_verified_source(self):
+        window = self.window
+        view = window.reception_shop_settings_view
+        workspace = window.learning_workspace_view
+        target = ("douyin", "official-shop")
+        workspace.show_shop_candidates = Mock(return_value=True)
+        window.switchTo(view)
+        view.shop_candidates_requested.emit(target, lambda: False)
+        workspace.show_shop_candidates.assert_not_called()
+        view.shop_candidates_requested.emit(target, lambda: True)
+        self.assertIs(window.stackedWidget.currentWidget(), workspace)
+        self.assertEqual(workspace.show_shop_candidates.call_args.args, (target,))
+        view.shop_candidates_requested.emit(target, lambda: True)
+        self.assertEqual(workspace.show_shop_candidates.call_count, 1)
+        self.assertTrue(window._page_return_bar.isVisible())
+        window._page_return_button.click()
+        self.assertIs(window.stackedWidget.currentWidget(), view)
+        self.assertEqual(view.restore_reference_return.call_args.args[0][0], target)
+        self.assertTrue(view.restore_reference_return.call_args.kwargs["request_current"]())
+
+        def switch_while_reading(_scope, *, request_current):
+            self.assertTrue(request_current())
+            window.switchTo(window.reception_dashboard_view)
+            self.assertFalse(request_current())
+            return True
+
+        workspace.show_shop_candidates.side_effect = switch_while_reading
+        view.shop_candidates_requested.emit(target, lambda: True)
+        self.assertIs(window.stackedWidget.currentWidget(), window.reception_dashboard_view)
+        self.assertTrue(window._page_return_bar.isHidden())
+
+    def test_dashboard_confirmed_replies_open_given_scope_only_from_dashboard(self):
+        from ui.reply_quality_history import ConfirmedReplyScope
+
+        window = self.window
+        dashboard = window.reception_dashboard_view
+        quality = window.reply_quality_view
+        scope = ConfirmedReplyScope(100, 200, ("douyin", "official-shop"), "support-agent")
+        window.switchTo(dashboard)
+        with (patch.object(quality, "show_dashboard_history", return_value=True) as open_history,
+              patch.object(dashboard, "focus_history_shortcut") as restore_focus):
+            dashboard.open_confirmed_replies.emit(scope)
+            self.assertIs(window.stackedWidget.currentWidget(), quality)
+            open_history.assert_called_once_with(scope)
+            dashboard.open_confirmed_replies.emit(scope)
+            open_history.assert_called_once_with(scope)
+            self.assertEqual(window._page_return_button.text(), "返回数据概览")
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), dashboard)
+            open_history.assert_called_once_with(scope)
+            restore_focus.assert_called_once_with()
+
+    def test_dashboard_scoped_review_opens_workbench_with_the_selected_scope(self):
+        from ui.reply_quality_history import ConfirmedReplyScope
+
+        window = self.window
+        dashboard = window.reception_dashboard_view
+        workspace = window.learning_workspace_view
+        scope = ConfirmedReplyScope(100, 200, ("pinduoduo", "official-shop"), "support-agent")
+        window.switchTo(dashboard)
+        with (patch.object(workspace, "show_dashboard_reconciliation", create=True, return_value=True) as open_review,
+              patch.object(dashboard, "focus_history_shortcut") as restore_focus):
+            dashboard.open_scoped_reconciliation.emit(scope)
+            self.assertIs(window.stackedWidget.currentWidget(), workspace)
+            open_review.assert_called_once_with(scope)
+            dashboard.open_scoped_reconciliation.emit(scope)
+            open_review.assert_called_once_with(scope)
+            self.assertEqual(window._page_return_button.text(), "返回数据概览")
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), dashboard)
+            restore_focus.assert_called_once_with(reconciliation=True)
+
+    def test_dashboard_pending_review_returns_to_its_shortcut(self):
+        window = self.window
+        dashboard = window.reception_dashboard_view
+        workspace = window.learning_workspace_view
+        window.switchTo(dashboard)
+        with (patch.object(workspace, "open_pending_reviews", create=True) as open_review,
+              patch.object(dashboard, "focus_pending_review_shortcut") as restore_focus):
+            dashboard.open_pending_reviews.emit()
+            open_review.assert_called_once_with()
+            self.assertIs(window.stackedWidget.currentWidget(), workspace)
+            self.assertEqual(window._page_return_button.text(), "返回数据概览")
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), dashboard)
+            restore_focus.assert_called_once_with()
+
+    def test_rejected_dashboard_history_keeps_return_control_and_reports_failure(self):
+        from ui.reply_quality_history import ConfirmedReplyScope
+
+        window = self.window
+        dashboard = window.reception_dashboard_view
+        window.switchTo(dashboard)
+        scope = ConfirmedReplyScope(100, 200)
+        with patch.object(window.reply_quality_view, "show_dashboard_history", return_value=False):
+            self.assertFalse(window._open_dashboard_confirmed_replies(scope))
+        self.assertEqual(window._page_return_button.text(), "返回数据概览")
+        self.assertIn("暂未打开所选范围的回执", window._page_return_status.text())
+        window._page_return_button.click()
+        self.assertIs(window.stackedWidget.currentWidget(), dashboard)
+
+    def test_quality_platform_answers_opens_the_exact_history_scope_from_quality(self):
+        from ui.reply_quality_history import ConfirmedReplyScope
+
+        window = self.window
+        quality = window.reply_quality_view
+        workspace = window.learning_workspace_view
+        scope = ConfirmedReplyScope(None, None, platform="pinduoduo")
+        with (patch.object(workspace, "show_reconciliation_history", create=True, return_value=True) as open_history,
+              patch.object(quality, "show_dashboard_history", return_value=True)):
+            window.switchTo(window.reception_dashboard_view)
+            quality.platform_answers_requested.emit(scope)
+            open_history.assert_not_called()
+            self.assertTrue(window._open_dashboard_confirmed_replies(scope))
+            quality.platform_answers_requested.emit(scope)
+            self.assertIs(window.stackedWidget.currentWidget(), workspace)
+            open_history.assert_called_once_with(scope, kind="answer_present", title="质检筛选")
+            self.assertEqual(window._page_return_button.text(), "返回回复质检")
+            self.assertTrue(window._return_to_origin())
+            self.assertIs(window.stackedWidget.currentWidget(), quality)
+            self.assertEqual(window._page_return_button.text(), "返回数据概览")
+            self.assertTrue(window._return_to_origin())
+            self.assertIs(window.stackedWidget.currentWidget(), window.reception_dashboard_view)
+
+    def test_shop_reconciliation_returns_without_resetting_the_manager_filters(self):
+        from ui.reply_quality_history import ConfirmedReplyScope
+
+        window = self.window
+        manager = window.reception_shop_manager_view
+        workspace = window.learning_workspace_view
+        scope = ConfirmedReplyScope(None, None, ("pinduoduo", "official-shop"))
+        return_button = Mock()
+        return_button.isVisible.return_value = True
+        with patch.object(workspace, "show_reconciliation_history", create=True) as show, \
+             patch.object(workspace, "review_history_return_manager", return_button, create=True):
+            window.switchTo(manager)
+            manager.reconciliation_button = QPushButton("本店对账", manager)
+            manager.reconciliation_button.show()
+            manager.search_edit = QPushButton("搜索店铺", manager)
+            manager.search_edit.show()
+            manager.select_current_shop.reset_mock()
+            manager.store_reconciliation_requested.emit(scope, lambda: True)
+            self.assertIs(window.stackedWidget.currentWidget(), workspace)
+            show.assert_called_once_with(scope, kind="unverified", title="店铺筛选", from_shop_manager=True)
+            workspace.return_to_shop_manager_requested.emit()
+            self.assertTrue(manager.reconciliation_button.hasFocus())
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            manager.select_current_shop.assert_not_called()
+            manager.store_reconciliation_requested.emit(scope, lambda: True)
+            self.assertIs(window.stackedWidget.currentWidget(), workspace)
+            manager.reconciliation_button.setEnabled(False)
+            workspace.return_to_shop_manager_requested.emit()
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            self.assertTrue(manager.search_edit.hasFocus())
+            manager.select_current_shop.assert_not_called()
+            show.reset_mock()
+            manager.store_reconciliation_requested.emit(scope, Mock(side_effect=[True, False]))
+            show.assert_not_called()
+            self.assertIs(window.stackedWidget.currentWidget(), manager)
+            manager.select_current_shop.assert_not_called()
+
+    def test_quality_model_diagnostics_returns_to_the_same_quality_view(self):
+        window = self.window
+        quality = window.reply_quality_view
+        settings = window.settingInterface
+        button = Mock()
+        button.isVisible.return_value = True
+        card = types.SimpleNamespace(return_to_quality_button=button)
+        with patch.object(settings, "show_reply_generation_diagnostics", create=True) as show, \
+             patch.object(settings, "saved_model_diagnostics_card", card, create=True):
+            window.switchTo(window.reception_dashboard_view)
+            quality.model_diagnostics_requested.emit()
+            show.assert_not_called()
+            window.switchTo(quality)
+            dashboard = window.reception_dashboard_view
+            window._show_page_return(dashboard, quality, window._navigation_sequence, '返回数据概览', '', None)
+            quality.search_edit.setText("待查关键词")
+            quality.model_diagnostics_requested.emit()
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            show.assert_called_once_with()
+            with patch.object(quality.search_edit, "isVisible", return_value=True), \
+                 patch.object(quality.search_edit, "setFocus") as restore_focus:
+                self.assertEqual(window._page_return_button.text(), '返回回复质检')
+                window._page_return_button.click()
+                restore_focus.assert_called_once_with(Qt.FocusReason.OtherFocusReason)
+            self.assertIs(window.stackedWidget.currentWidget(), quality)
+            self.assertEqual(quality.search_edit.text(), "待查关键词")
+            quality.table.setRowCount(1)
+            self.assertEqual(window._page_return_button.text(), '返回数据概览')
+            selected = QTableWidgetItem("需继续核对的回复")
+            quality.table.setItem(0, 4, selected)
+            quality.table.setCurrentItem(selected)
+            quality.model_diagnostics_requested.emit()
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            with patch.object(quality.table, "isVisible", return_value=True), \
+                 patch.object(quality.table, "setFocus") as restore_focus, \
+                 patch.object(quality.table, "scrollToItem") as reveal_row:
+                self.assertTrue(window._return_from_model_diagnostics())
+                restore_focus.assert_called_once_with(Qt.FocusReason.OtherFocusReason)
+                reveal_row.assert_called_once_with(selected)
+            self.assertIs(quality.table.currentItem(), selected)
+
+    def test_ledger_conversation_stays_bound_to_the_workspace_navigation(self):
+        from ui.reply_quality_history import ReconciliationConversation, ReconciliationTarget
+
+        window = self.window
+        workspace = window.learning_workspace_view
+        reception = window.native_reception_view
+        link = ReconciliationConversation(ReconciliationTarget("1" * 64, "douyin", "shop", "buyer"),
+                                          "agent", "conversation", "source")
+        resume = Mock()
+        window.switchTo(workspace)
+        self.assertTrue(window._page_return_bar.isHidden())
+        with patch("ui.reception_ledger_navigation.open_ledger_conversation") as open_original, \
+             patch.object(workspace, "prepare_ledger_return", return_value=resume, create=True):
+            workspace.reconciliation_conversation_requested.emit(link)
+            self.assertIs(window.stackedWidget.currentWidget(), reception)
+            self.assertEqual(open_original.call_args.args[:2], (reception, link))
+            current = open_original.call_args.args[2]
+            report = open_original.call_args.kwargs["report"]
+            self.assertTrue(current())
+            self.assertTrue(window._page_return_bar.isVisible())
+            self.assertEqual(window._page_return_button.text(), "返回账本")
+            report("当前平台输入框有草稿或附件，请处理后再打开原会话。")
+            self.assertIn("草稿", window._page_return_status.text())
+            window._page_return_button.setFocus()
+            QTest.keyClick(window._page_return_button, Qt.Key.Key_Space)
+            self.assertIs(window.stackedWidget.currentWidget(), workspace)
+            self.assertTrue(window._page_return_bar.isHidden())
+            resume.assert_called_once_with()
+            self.assertFalse(current())
+            window.switchTo(window.reception_dashboard_view)
+            report("过时的会话定位结果")
+            self.assertNotIn("过时", window._page_return_status.text())
+            workspace.reconciliation_conversation_requested.emit(link)
+            open_original.assert_called_once()
+
+    def test_confirmed_reply_conversation_stays_bound_to_quality_navigation(self):
+        from ui.reply_quality_history import ReconciliationConversation, ReconciliationTarget
+
+        window = self.window
+        quality = window.reply_quality_view
+        reception = window.native_reception_view
+        link = ReconciliationConversation(ReconciliationTarget("2" * 64, "pinduoduo", "shop", "buyer"),
+                                          "agent", "conversation", "source")
+        window.switchTo(window.learning_workspace_view)
+        with patch("ui.reception_ledger_navigation.open_ledger_conversation") as open_original:
+            quality.confirmed_conversation_requested.emit(link)
+            open_original.assert_not_called()
+            window.switchTo(quality)
+            quality.confirmed_conversation_requested.emit(link)
+            self.assertIs(window.stackedWidget.currentWidget(), reception)
+            self.assertEqual(open_original.call_args.args[:2], (reception, link))
+            current = open_original.call_args.args[2]
+            self.assertTrue(current())
+            self.assertEqual(window._page_return_button.text(), "返回质检")
+            self.assertTrue(window._page_return_button.isVisible())
+            quality.search_edit.setText("原查询")
+            window._page_return_button.click()
+            self.assertIs(window.stackedWidget.currentWidget(), quality)
+            self.assertEqual(quality.search_edit.text(), "原查询")
+            self.assertFalse(current())
+            self.assertTrue(window._page_return_bar.isHidden())
+            quality.confirmed_conversation_requested.emit(link)
+            later_current = open_original.call_args.args[2]
+            self.assertTrue(later_current())
+            window.switchTo(window.reception_dashboard_view)
+            self.assertFalse(later_current())
+            self.assertTrue(window._page_return_bar.isHidden())
+            self.assertFalse(window._return_to_origin())
 
     def test_dashboard_shop_opens_only_after_current_navigation_reaches_reception(self):
         window = QWidget()
@@ -349,6 +1225,12 @@ class MainNavigationTests(unittest.TestCase):
             self.assertGreaterEqual(window.stackedWidget.indexOf(page), 0)
         self.assertIn(window.reply_quality_view.objectName(),
                       window.navigationInterface.panel.items)
+        window.switchTo(window.native_reception_view)
+        for route in ("AI记录", "评价恢复", "补偿策略", "关键词", "旧版账号",
+                      "customer_workspace", "review_recovery", "compensation_policy", "keyword_manager"):
+            with self.subTest(route=route):
+                self.assertFalse(window.open_tool(route))
+                self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
         window.switchTo(window.customer_workspace_view)
         self.assertIs(window.stackedWidget.currentWidget(), window.customer_workspace_view)
         window.switchTo(window.review_recovery_view)
@@ -415,11 +1297,12 @@ class MainNavigationTests(unittest.TestCase):
         for key, page in targets.items():
             button = window.titleBar.shortcut_buttons[key]
             self.assertTrue(button.isEnabled())
-            button.click()
+            self.assertEqual(button.focusPolicy(), Qt.FocusPolicy.StrongFocus)
+            QTest.keyClick(button, Qt.Key.Key_Space)
             self.assertIs(window.stackedWidget.currentWidget(), page)
         with patch.object(window, "showQRCode") as contact:
             window.titleBar.shortcut_buttons["contact"].click()
-            contact.assert_called_once_with()
+            contact.assert_called_once_with(target=window.titleBar)
         for key, page in {**targets, "strategy": window.reception_strategy_editor_view,
                           "scope": window.auto_reply_policy_view}.items():
             window.native_reception_view.tool_requested.emit(key)
@@ -427,7 +1310,9 @@ class MainNavigationTests(unittest.TestCase):
         window.native_reception_view.strategy_session_id = "selected-store"
         window.native_reception_view.tool_requested.emit("shop_strategy")
         self.assertIs(window.stackedWidget.currentWidget(), window.reception_strategy_editor_view)
-        window.reception_strategy_editor_view.show_shop_rules.assert_called_once_with("selected-store")
+        show_rules = window.reception_strategy_editor_view.show_shop_rules
+        show_rules.assert_called_once()
+        self.assertEqual(show_rules.call_args.args, ("selected-store",))
         before = window.stackedWidget.currentWidget()
         window.native_reception_view.tool_requested.emit("review")
         self.assertEqual(window.monitor_view.review_calls, 1)
@@ -440,6 +1325,21 @@ class MainNavigationTests(unittest.TestCase):
         window.native_reception_view.pause_native_auto.assert_called_once_with()
         window.reception_shop_settings_view.changed.emit("douyin", "official-shop-a")
         window.native_reception_view.pause_native_scope.assert_called_once_with("douyin", "official-shop-a")
+
+    def test_global_fallback_shortcut_opens_section_only_from_reception(self):
+        window = self.window
+        reception = window.native_reception_view
+        settings = window.settingInterface
+        with patch.object(settings, "open_settings_section", create=True) as select:
+            window.switchTo(window.manual_view)
+            reception.tool_requested.emit("global_fallback_settings")
+            self.assertIs(window.stackedWidget.currentWidget(), window.manual_view)
+            select.assert_not_called()
+
+            window.switchTo(reception)
+            reception.tool_requested.emit("global_fallback_settings")
+            self.assertIs(window.stackedWidget.currentWidget(), settings)
+            select.assert_called_once_with("全局兜底设置")
 
     def test_jve_settings_route_keeps_pressed_shop_during_navigation(self):
         window = self.window
@@ -579,6 +1479,158 @@ class MainNavigationTests(unittest.TestCase):
         window.native_reception_view.pause_native_auto.assert_not_called()
         window.native_reception_view.pause_native_scope.assert_not_called()
 
+    def test_narrow_ai_return_restores_reception_without_pausing_it(self):
+        window = self.window
+        window.setMinimumWidth(760)
+        window.resize(780, 600)
+        window.switchTo(window.knowledge_view)
+        self.app.processEvents()
+        selector = window._compact_ai_selector
+        back = window.findChild(QPushButton, "compact-ai-return-chat")
+        self.assertTrue(selector.isVisible())
+        self.assertEqual(selector.currentData(), window.knowledge_view.objectName())
+        self.assertTrue(back.isVisible())
+        self.assertFalse(selector.geometry().intersects(back.geometry()))
+        shop_route = window._ai_workspace_routes[window.reception_shop_manager_view]
+        shop_index = selector.findData(shop_route)
+        self.assertGreaterEqual(shop_index, 0)
+        with patch.object(window, "switchTo", return_value=False):
+            selector.setCurrentIndex(shop_index)
+            selector.activated.emit(shop_index)
+        self.assertIs(window.stackedWidget.currentWidget(), window.knowledge_view)
+        self.assertEqual(selector.currentData(), window.knowledge_view.objectName())
+        selector.setCurrentIndex(shop_index)
+        selector.activated.emit(shop_index)
+        self.assertIs(window.stackedWidget.currentWidget(), window.reception_shop_manager_view)
+        self.assertEqual(selector.currentData(), shop_route)
+        window.switchTo(window.knowledge_view)
+        window.resize(960, 600)
+        self.app.processEvents()
+        self.assertIs(window.stackedWidget.currentWidget(), window.knowledge_view)
+        self.assertTrue(window.navigationInterface.isVisible())
+        self.assertFalse(back.isVisible())
+        window.switchTo(window.reception_shop_manager_view)
+        self.assertEqual(selector.currentData(), shop_route)
+        window.switchTo(window.knowledge_view)
+        self.assertEqual(selector.currentData(), window.knowledge_view.objectName())
+        window.resize(780, 600)
+        self.app.processEvents()
+        self.assertTrue(back.isVisible())
+        self.assertEqual(selector.currentData(), window.knowledge_view.objectName())
+        selector.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(selector, Qt.Key.Key_Home)
+        first_route = selector.itemData(0)
+        first_page = next(page for page, route in window._ai_workspace_routes.items() if route == first_route)
+        self.assertIs(window.stackedWidget.currentWidget(), first_page)
+        self.assertEqual(selector.currentData(), first_route)
+        QTest.keyClick(selector, Qt.Key.Key_End)
+        last_route = selector.itemData(selector.count() - 1)
+        last_page = next(page for page, route in window._ai_workspace_routes.items() if route == last_route)
+        self.assertIs(window.stackedWidget.currentWidget(), last_page)
+        self.assertEqual(selector.currentData(), last_route)
+        self.assertIn("End", selector.accessibleDescription())
+        QTest.keyClick(back, Qt.Key.Key_Space)
+        self.assertIs(window.stackedWidget.currentWidget(), window.native_reception_view)
+        self.assertFalse(back.isVisible())
+        self.assertEqual(selector.currentIndex(), -1)
+        self.assertEqual(window.stackedWidget.accessibleDescription(), "")
+        window.native_reception_view.pause_native_auto.assert_not_called()
+        window.native_reception_view.pause_native_scope.assert_not_called()
+
+    def test_ai_rail_opens_core_pages_at_minimum_window_size(self):
+        window = self.window
+        window.resize(1480, 768)
+        window.switchTo(window.settingInterface)
+        self.app.setActiveWindow(window)
+        self.app.processEvents()
+        header_return = window.titleBar.shortcut_buttons["chat"]
+        header_return.setFocus(Qt.FocusReason.TabFocusReason)
+        self.assertTrue(header_return.hasFocus())
+        window.switchTo(window.reception_pacing_view)
+        self.app.processEvents()
+        self.assertTrue(window.return_to_chat_button.hasFocus())
+        window.resize(880, 600)
+        window.switchTo(window.knowledge_view)
+        self.app.processEvents()
+        self.assertEqual(window.width(), 880)
+        self.assertTrue(window.navigationInterface.isVisible())
+        for page, route in window._ai_workspace_routes.items():
+            with self.subTest(page=page.objectName()):
+                item = window.navigationInterface.widget(route)
+                window.navigationInterface.panel.scrollArea.ensureWidgetVisible(item.itemWidget)
+                self.app.processEvents()
+                self.assertTrue(item.itemWidget.isVisible())
+                QTest.mouseClick(item.itemWidget, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertIs(window.stackedWidget.currentWidget(), page)
+                self.assertTrue(item.isSelected)
+                self.assertEqual(window._compact_ai_selector.currentData(), route)
+                stack = window.stackedWidget
+                self.assertGreaterEqual(stack.y(), window.titleBar.height())
+                self.assertLessEqual(stack.x() + stack.width(), window.width())
+        scroll = window.navigationInterface.panel.scrollArea
+        scroll.verticalScrollBar().setValue(0)
+        window.switchTo(window.reception_pacing_view)
+        self.app.processEvents()
+        route = window._ai_workspace_routes[window.reception_pacing_view]
+        self.assertTrue(window.return_to_chat_button.isVisible())
+        self.assertTrue(window.titleBar.shortcut_buttons["chat"].isHidden())
+        item = window.navigationInterface.widget(route)
+        self.assertEqual(item.itemWidget.accessibleName(), "回复节奏")
+        self.assertEqual(item.itemWidget.accessibleDescription(), "高风险复核、等待延时与未答超时兜底")
+        self.assertEqual(window.stackedWidget.accessibleDescription(), "AI 配置，当前页面：回复节奏")
+        viewport = scroll.viewport()
+        visible_rect = item.rect().translated(item.mapTo(viewport, item.rect().topLeft()))
+        self.assertTrue(viewport.rect().contains(visible_rect))
+        content = scroll.widget()
+        bar = scroll.verticalScrollBar()
+        selected_top = item.mapTo(content, item.rect().topLeft()).y()
+        layout = window.navigationInterface.panel.scrollLayout
+        rows = (layout.itemAt(index).widget() for index in range(layout.count()))
+        for row in rows:
+            if row is None or row.isHidden() or row is item:
+                continue
+            top = row.mapTo(content, row.rect().topLeft()).y()
+            if (top < selected_top and top + 1 <= bar.maximum() and row.height() > 1
+                    and selected_top + item.height() <= top + viewport.height()):
+                bar.setValue(top + 1)
+                window._sync_shell_navigation()
+                self.assertEqual(bar.value(), top)
+                break
+        else:
+            self.fail("No partially visible rail row could be staged")
+        from ui.reception_status_reporter import _reply_pacing_navigation
+        host = types.SimpleNamespace(window=lambda: window)
+        self.assertEqual(_reply_pacing_navigation(host),
+                         {"mode": "rail", "selected": True, "entry_visible": True})
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Space):
+            window.switchTo(window.knowledge_view)
+            scroll.ensureWidgetVisible(item.itemWidget)
+            item.itemWidget.setFocus(Qt.FocusReason.TabFocusReason)
+            self.app.processEvents()
+            self.assertTrue(item.itemWidget.hasFocus())
+            QTest.keyClick(item.itemWidget, key)
+            self.app.processEvents()
+            self.assertIs(window.stackedWidget.currentWidget(), window.reception_pacing_view)
+        window.setMinimumWidth(760)
+        window.resize(780, 600)
+        self.app.processEvents()
+        self.assertEqual(_reply_pacing_navigation(host),
+                         {"mode": "compact", "selected": True, "entry_visible": True})
+        self.assertTrue(window._compact_ai_navigation.findChild(QPushButton, "compact-ai-return-chat").isVisible())
+        self.assertTrue(window.titleBar.shortcut_buttons["chat"].isHidden())
+        self.assertEqual(window.stackedWidget.accessibleDescription(), "AI 配置，当前页面：回复节奏")
+        window.switchTo(window.knowledge_view)
+        self.assertEqual(window.stackedWidget.accessibleDescription(), "AI 配置，当前页面：AI产品学习")
+        self.assertEqual(_reply_pacing_navigation(host), {"mode": "inactive"})
+        self.assertEqual(_reply_pacing_navigation(types.SimpleNamespace()), {"mode": "unavailable"})
+        window.switchTo(window.settingInterface)
+        self.assertEqual(window.stackedWidget.accessibleDescription(), "")
+        window.switchTo(window.reception_pacing_view)
+        self.assertEqual(window.stackedWidget.accessibleDescription(), "AI 配置，当前页面：回复节奏")
+        window.native_reception_view.pause_native_auto.assert_not_called()
+        window.native_reception_view.pause_native_scope.assert_not_called()
+
     def test_compact_labels_fit_and_header_does_not_cover_content(self):
         window = self.window
         window.switchTo(window.knowledge_view)
@@ -586,9 +1638,7 @@ class MainNavigationTests(unittest.TestCase):
         self.assertEqual(window.titleBar.height(), 75)
         self.assertEqual(window.titleBar.geometry().x(), 0)
         self.assertEqual(window.titleBar.width(), window.width())
-        # 2026-11-17 左侧「更多功能」导航栏移除：内容从 75px 标题栏之下
-        # 开始且不被侧栏占用，功能入口在顶栏快捷按钮与更多菜单。
-        self.assertFalse(window.navigationInterface.isVisible())
+        self.assertTrue(window.navigationInterface.isVisible())
         self.assertGreaterEqual(window.stackedWidget.y(), 75)
         self.assertFalse(hasattr(window, "_sidebar_background"))
         self.assertFalse(hasattr(window, "_workbench_background"))
@@ -609,16 +1659,14 @@ class MainNavigationTests(unittest.TestCase):
                 window.resize(width, 800)
                 window.switchTo(window.knowledge_view)
                 self.app.processEvents()
-                # 2026-11-17 侧栏移除：所有页面内容区从 x=0 起全宽展开，
-                # 接待页与其他页共享同一内容区宽度。
-                self.assertTrue(window.navigationInterface.isHidden())
-                self.assertLessEqual(window.stackedWidget.x(), 0)
+                self.assertFalse(window.navigationInterface.isHidden())
+                self.assertGreater(window.stackedWidget.x(), 0)
                 management_width = window.stackedWidget.width()
                 window.switchTo(reception)
                 self.app.processEvents()
                 self.assertTrue(window.navigationInterface.isHidden())
                 self.assertEqual(window.stackedWidget.x(), 0)
-                self.assertEqual(window.stackedWidget.width(), management_width)
+                self.assertGreater(window.stackedWidget.width(), management_width)
                 self.assertEqual(window.titleBar.height(), 75)
                 self.assertIs(window.native_reception_view, reception)
         reception.pause_native_auto.assert_not_called()
@@ -626,7 +1674,8 @@ class MainNavigationTests(unittest.TestCase):
 
     def test_reference_window_size_is_normal_centered_and_fits_available_screen(self):
         window = self.window
-        for area in (QRect(0, 0, 1920, 1040), QRect(0, 0, 1280, 680), QRect(-1920, 0, 1920, 1040)):
+        for area in (QRect(0, 0, 1920, 1040), QRect(0, 0, 1280, 680), QRect(-1920, 0, 1920, 1040),
+                     QRect(0, 0, 840, 560)):
             with self.subTest(area=area):
                 screen = Mock()
                 screen.availableGeometry.return_value = area
@@ -636,7 +1685,7 @@ class MainNavigationTests(unittest.TestCase):
                 self.assertFalse(window.isMaximized())
                 self.assertEqual(window.width(), min(1480, area.width()))
                 self.assertEqual(window.height(), min(768, area.height()))
-                self.assertEqual(window.minimumWidth(), min(960, area.width()))
+                self.assertEqual(window.minimumWidth(), min(880, area.width()))
                 self.assertEqual(window.minimumHeight(), min(600, area.height()))
                 self.assertEqual(window.x(), area.x() + (area.width() - window.width()) // 2)
                 self.assertEqual(window.y(), area.y() + (area.height() - window.height()) // 2)
@@ -662,19 +1711,21 @@ class MainNavigationTests(unittest.TestCase):
         # 2026-11-25「更多功能」按钮移除：折叠路由注册保留（编程可达），
         # 但入口按钮不再显示。
         self.assertTrue(window.titleBar.more_button.isHidden())
-        ai_management_pages = {window.reception_shop_settings_view,
-                               window.reception_shop_manager_view,
-                               window.auto_reply_policy_view,
-                               window.reception_strategy_editor_view,
-                               window.reception_pacing_view}
         for page in pages:
             actions[page.objectName()].trigger()
             self.app.processEvents()
             self.assertIs(window.stackedWidget.currentWidget(), page)
-            # 2026-11-17 侧栏按页面区分：AI 配置系页面保持「AI配置」侧栏，
-            # 其余页面（说明书/轻页面等）隐藏，入口走顶栏快捷与更多菜单。
-            self.assertEqual(window.navigationInterface.isHidden(),
-                             page not in ai_management_pages, page.objectName())
+            has_ai_rail = page not in (window.manual_view, window.settingInterface)
+            self.assertEqual(window.navigationInterface.isHidden(), not has_ai_rail, page.objectName())
+            if has_ai_rail:
+                self.assertTrue(window.navigationInterface.widget(page.objectName()).isSelected)
+        for attr, route in (("power_usage_view", "quota_detail"), ("invite_reward_view", "invite_reward"),
+                            ("contact_us_view", "contact_us")):
+            page = getattr(window, attr)
+            window.switchTo(page)
+            self.app.processEvents()
+            self.assertTrue(window.navigationInterface.isVisible())
+            self.assertTrue(window.navigationInterface.widget(route).isSelected)
         # 客户接待页从"数据概览"仪表盘的"进入客户接待"入口进入，导航栏隐藏。
         window.reception_dashboard_view.enter_reception.emit()
         self.app.processEvents()
@@ -690,8 +1741,9 @@ class MainNavigationTests(unittest.TestCase):
         window.switchTo(window.knowledge_view)
         with patch("ui.main_ui.TeachingTip.create") as create:
             window.titleBar.more_actions["contact_qr"].trigger()
-        # 侧栏移除后二维码提示始终锚定标题栏。
+        self.assertTrue(window.navigationInterface.isVisible())
         self.assertIs(create.call_args.kwargs["target"], window.titleBar)
+        self.assertIs(window.stackedWidget.currentWidget(), window.knowledge_view)
 
     def test_delayed_startup_does_not_replace_selected_configuration_page(self):
         window = self.window
@@ -699,8 +1751,7 @@ class MainNavigationTests(unittest.TestCase):
         window._show_initial_reception()
         QTest.qWait(600)
         self.assertIs(window.stackedWidget.currentWidget(), window.knowledge_view)
-        # 2026-11-17 侧栏移除：配置页同样不再显示左侧导航。
-        self.assertTrue(window.navigationInterface.isHidden())
+        self.assertFalse(window.navigationInterface.isHidden())
         window.native_reception_view.pause_native_auto.assert_not_called()
 
     def test_close_waits_for_draft_before_pausing_and_defers_disposal(self):

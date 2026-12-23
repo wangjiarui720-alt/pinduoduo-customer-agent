@@ -111,7 +111,6 @@ class NativeShopActions:
                 result["unverified_dispatch"] |= pdd.get("unverified_dispatch") is True
                 result["stop_unverified"] |= pdd.get("stop_unverified") is True
         return result
-
     def _close_browser(self, sid):
         host = self.host
         browser = host.browsers.get(sid)
@@ -252,7 +251,7 @@ class NativeShopActions:
         self._deadlines[sid] = self.clock() + 10.0
         return self._delete_attempt(sid, token)
 
-    def _delete_attempt(self, sid, token):
+    def _delete_attempt(self, sid, token, *, from_timer=False):
         if self._delete_tokens.get(sid) is not token:
             return None
         if self.host._disposed:
@@ -265,6 +264,10 @@ class NativeShopActions:
             if self._delete_tokens.get(sid) is token:
                 self._log_delete_failure(sid, None, error)
                 self._release_in_progress(sid)
+                if from_timer and not self.host._disposed and sid not in self._delete_tokens:
+                    self.host.status.setText("删除结果待核验；请先检查店铺列表和接待状态")
+            if from_timer:
+                return None
             raise
         if self._delete_tokens.get(sid) is not token:
             return result
@@ -272,6 +275,15 @@ class NativeShopActions:
             self._delete_tokens.pop(sid, None)
             self._deadlines.pop(sid, None)
             return result
+        if (type(result) is not dict or type(result.get('status')) is not str
+                or result['status'] not in {'BLOCKED', 'DELETED', 'DELETED_LOCAL_CLEANUP_PENDING',
+                                            'NOT_FOUND', 'RECOVERY_REQUIRED'}
+                or type(result.get('deleted')) is not bool or type(result.get('retryable')) is not bool):
+            self._log_delete_failure(sid, None)
+            self._release_in_progress(sid)
+            if not self.host._disposed and sid not in self._delete_tokens:
+                self.host.status.setText("删除结果待核验；请先检查店铺列表和接待状态")
+            return None
         if result["deleted"] and result["status"] == "DELETED":
             self._delete_tokens.pop(sid, None)
             self._deadlines.pop(sid, None)
@@ -287,7 +299,7 @@ class NativeShopActions:
         elif result["retryable"] and self.clock() < self._deadlines[sid]:
             self.host.status.setText("正在停止该店接待并释放登录页面…")
             try:
-                QTimer.singleShot(150, lambda: self._delete_attempt(sid, token))
+                QTimer.singleShot(150, lambda: self._delete_attempt(sid, token, from_timer=True))
             except Exception as error:
                 if self._delete_tokens.get(sid) is token:
                     self._log_delete_failure(sid, result, error)

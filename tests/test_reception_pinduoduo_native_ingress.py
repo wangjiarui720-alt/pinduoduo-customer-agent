@@ -940,6 +940,16 @@ class PinduoduoIngressContractTest(unittest.TestCase):
                 self.assertEqual(len(results[-1]["requests"]), 1)
                 self.assertTrue(all(not item["out"]["events"] for item in results))
 
+    def test_visible_pending_row_without_preview_uses_verified_countdown_text(self):
+        for kind in ("unTimeout", "timeout"):
+            with self.subTest(kind=kind):
+                scenario = self._vuex_pending_text_scenario()
+                scenario["dom"] = [{"random": f"buyer1-0-{kind}", "text": ""}]
+                results = self._run(scenario)
+                events = [event for result in results for event in result["out"]["events"]]
+                self.assertEqual([event["message_id"] for event in events], ["90071992547409931"])
+                self.assertEqual(len(results[-1]["requests"]), 1)
+
     def test_new_row_without_text_is_retried_after_observer_then_poll(self):
         for kind in ("reply", "unTimeout"):
             with self.subTest(kind=kind):

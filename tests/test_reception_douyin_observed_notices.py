@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 from tests.test_reception_douyin_pending import HARNESS as PENDING
 from tests.test_reception_douyin_target import HARNESS as TARGET
@@ -44,7 +45,14 @@ class ObservedNotificationTests(unittest.TestCase):
         if staged:
             path=Path((ROOT/'temp/dy-notice-staging-path.txt').read_text('utf-8'))/('candidate-'+name)
         harness=TARGET.replace('const cfg=',SETUP+'\nconst cfg=') if target else PENDING.replace('const account=()=>',SETUP+'\nconst account=()=>')
-        p=subprocess.run([shutil.which('node'),'-e',harness],input=json.dumps({'source':path.read_text('utf-8'),'profile':PROFILE,'mode':'valid','variant':variant}),capture_output=True,text=True,encoding='utf-8',timeout=15,check=True)
+        payload = {'source': path.read_text('utf-8'), 'profile': PROFILE, 'mode': 'valid', 'variant': variant}
+        # The expanded target harness exceeds the Windows command-line limit.
+        with tempfile.TemporaryDirectory(prefix='dy-notice-test-') as folder:
+            runner = Path(folder) / 'harness.cjs'
+            runner.write_text(harness, encoding='utf-8')
+            p = subprocess.run([shutil.which('node'), str(runner)], input=json.dumps(payload),
+                               capture_output=True, text=True, encoding='utf-8', timeout=15)
+        self.assertEqual(p.returncode, 0, p.stderr)
         r=json.loads(p.stdout);self.assertEqual((r['getters'],r['actions']),(0,0))
         return r['before'] if target else r['result']
     def test_verified_order_view_preview_alias_and_welcome_unmask_original_question(self):

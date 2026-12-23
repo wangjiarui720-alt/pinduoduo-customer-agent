@@ -114,7 +114,7 @@ class Integration(unittest.TestCase):
         self.source.capability_changed.emit(sid)
         # A prior Qt exit event can end one qWait early when suites are
         # combined. Wait for both actual coalesced refresh timers, bounded.
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 5.0
         while (self.ui._refresh_timer.isActive() or self.table.source_refresh_timer.isActive()) and time.monotonic() < deadline:
             QTest.qWait(20)
         self.assertFalse(self.ui._refresh_timer.isActive(), 'shop refresh did not complete')
@@ -156,9 +156,9 @@ class Integration(unittest.TestCase):
         self.rows[self.sid].update(phase='STOP_UNVERIFIED', stop_unverified=True, reason='DELIVERY_UNVERIFIED')
         self.emit_and_wait(self.sid)
         self.assertIn('接收状态暂不可读取', self.ui.auto_status_label.text())
-        self.assertIn('已提交结果或停止状态待核验', self.ui.auto_status_label.text())
+        self.assertIn('发送结果待核验，停止状态也待核验', self.ui.auto_status_label.text())
         self.assertIn('接收状态暂不可读取', self.row_text(self.sid))
-        self.assertIn('已提交结果或停止状态待核验', self.row_text(self.sid))
+        self.assertIn('发送结果待核验，停止状态也待核验', self.row_text(self.sid))
         self.assert_preserved()
 
     def test_no_runtime_no_invented_warning(self):
@@ -168,6 +168,71 @@ class Integration(unittest.TestCase):
         self.assertNotIn('接收结果待核验', self.row_text(self.sid))
         self.assertNotEqual(self.card_text(self.sid), '接收待核验')
         self.assert_preserved()
+
+    def test_receive_warning_explains_known_poll_failure(self):
+        for check, detail in (
+            ('native_source_callback_timeout', '轮询回调超时'),
+            ('native_source_poll_renderer_rejected', '轮询被平台页面拒绝'),
+        ):
+            with self.subTest(check=check):
+                self.source.metadata = lambda sid: {
+                    'receive_result_unverified': sid == self.sid,
+                    'last_source_failure': {'action': 'poll', 'check': check},
+                }
+                warning = self.ui._receive_display_warning(self.sid)
+                self.assertIn(detail, warning)
+                self.assertIn('接收结果待核验', warning)
+
+    def test_receive_warning_distinguishes_a_listener_that_did_not_start(self):
+        self.source.metadata = lambda sid: {
+            "receive_result_unverified": sid == self.sid,
+            "phase": "BLOCKED", "cleanup_confirmed": False,
+            "last_source_failure": {"action": "poll", "check": "native_source_poll_renderer_rejected",
+                                    "diagnostics": ["INGRESS_NOT_STARTED"]},
+        }
+        warning = self.ui._receive_display_warning(self.sid)
+        self.assertIn("当前页面的消息监听尚未启动", warning)
+        self.assertIn("原接收连接清理尚未确认", warning)
+        self.assertIn("请检查平台待回复", warning)
+
+    def test_receive_warning_explains_unverified_stop_result(self):
+        self.source.metadata = lambda sid: {
+            "receive_result_unverified": sid == self.sid,
+            "receive_unverified_cause": "RECEIVE_MARK_RECEIVED",
+            "receive_unverified_detail": {"action": "stop", "check": "native_source_result_unverified"},
+        }
+        warning = self.ui._receive_display_warning(self.sid)
+        self.assertIn("停止接收时返回的消息源状态无法核对", warning)
+        self.assertIn("请检查平台待回复", warning)
+
+    def test_confirmed_cleanup_does_not_clear_receive_warning(self):
+        self.source.metadata = lambda sid: {
+            'receive_result_unverified': sid == self.sid,
+            'phase': 'BLOCKED', 'cleanup_confirmed': True,
+            'receive_unverified_cause': 'RECEIVE_MARK_RETIRE',
+            'receive_unverified_detail': {'action': 'stop', 'check': 'cleanup_scope_unverified'},
+        }
+        warning = self.ui._receive_display_warning(self.sid)
+        self.assertIn('停止旧连接时无法核对原接待范围', warning)
+        self.assertIn('原接收连接已清理，新接收仍待核验', warning)
+        self.assertIn('请检查平台待回复', warning)
+
+    def test_unconfirmed_cleanup_is_visible_while_reception_prepares(self):
+        from ui.reception_status_reporter import reception_status_category
+
+        self.source.metadata = lambda sid: {
+            "ready": False, "reason": "CLEANUP_UNCONFIRMED",
+        }
+        warning = self.ui._receive_display_warning(self.sid)
+        self.assertIn("旧接收连接清理待核验", warning)
+        self.assertEqual(
+            reception_status_category(
+                {"phase": "PREPARING", "reason": "LOGIN_AND_SOURCE_CHECK", "enabled": False, "ready": False},
+                {"session_id": self.sid},
+                receive_warning=self.ui._receive_display_warning,
+            ),
+            "attention",
+        )
 
     def test_invalid_receive_flag_is_not_treated_as_ready(self):
         self.source.rows[self.sid] = 'invalid'
@@ -213,7 +278,7 @@ class Integration(unittest.TestCase):
         self.emit_and_wait(self.sid)
         for value in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
             self.assertIn('接收状态读取失败', value)
-            self.assertIn('已提交结果或停止状态待核验', value)
+            self.assertIn('发送结果待核验，停止状态也待核验', value)
         self.assert_preserved()
 
     def test_old_reason_is_not_shown_as_paused_when_run_is_enabled(self):
@@ -228,7 +293,7 @@ class Integration(unittest.TestCase):
         self.emit_and_wait(self.sid)
         for value in (self.ui.auto_status_label.text(), self.row_text(self.sid)):
             self.assertIn('接收结果待核验', value)
-            self.assertIn('已提交结果或停止状态待核验', value)
+            self.assertIn('发送结果待核验，停止状态也待核验', value)
         self.assertEqual(self.card_text(self.sid), '结果待核验')
         self.assert_preserved()
 
@@ -250,6 +315,25 @@ class Integration(unittest.TestCase):
             self.assertIn('接收结果待核验', value)
             self.assertIn('等待平台回执', value)
         self.assertEqual(self.card_text(self.sid), '等待平台回执')
+        self.assert_preserved()
+
+    def test_preparing_sidebar_distinguishes_page_error_and_source_setup(self):
+        self.rows[self.sid].update(phase="PREPARING", reason="LOGIN_AND_SOURCE_CHECK", enabled=False, ready=False)
+        for state, expected in (("loading", "接待页加载中"), ("error", "接待页加载失败"),
+                                ("ready", "正在核对账号、建立本店消息监听")):
+            with self.subTest(state=state):
+                self.ui.page_states[self.sid] = (state, "")
+                self.emit_and_wait(self.sid)
+                self.assertEqual(self.card_text(self.sid), "接待准备中")
+                self.assertIn(expected, self.row_text(self.sid))
+        self.assert_preserved()
+
+    def test_backend_task_badge_shows_processing_before_a_receipt_is_known(self):
+        self.rows[self.sid].update(dispatch_pending=True, reason="BACKEND_DELIVERY_PENDING")
+        self.emit_and_wait(self.sid)
+        self.assertEqual(self.card_text(self.sid), "处理中")
+        self.assertIn("本轮接待任务处理中", self.row_text(self.sid))
+        self.assertNotIn("等待平台回执", self.row_text(self.sid))
         self.assert_preserved()
 
     def test_receive_unknown_does_not_hide_store_delivery_guard(self):

@@ -25,6 +25,9 @@ class UIOnlyRegression(unittest.TestCase):
         text=self.render({'phase':'PARTIAL','candidate_count':0,'diagnostics':['PENDING_LATEST_UNVERIFIED']})
         self.assertIn('部分待回复状态未核实',text); self.assertNotIn('待回复候选 0',text)
         self.assertIn('JVE 仅提供建议',text)
+        fleet_text = candidate.NativeReceptionUI._fleet_store_text(
+            {'phase': 'RUNNING', 'enabled': True, 'ready': True})
+        self.assertIn('生成及送达需另行验证', fleet_text)
     def test_partial_positive_does_not_imply_count_is_total(self):
         text=self.render({'phase':'PARTIAL','candidate_count':3,'blocked_count':5})
         self.assertIn('部分待回复状态未核实',text); self.assertNotIn('待回复候选 3',text)
@@ -81,6 +84,20 @@ class UIOnlyRegression(unittest.TestCase):
     def test_explicit_disabled_and_starting_flags_remain_distinct(self):
         self.assertIn('自动接待未开启', self.render(None, runtime_extra={'enabled': False}))
         self.assertIn('本店接待启动中', self.render(None, runtime_extra={'ready': False}))
+
+    def test_soft_pause_preserves_intent_while_listener_status_is_unverified(self):
+        text = self.render(None, ('SENT', 'old confirmation'),
+                           runtime_extra={'ready': False, 'source_started': False})
+        self.assertIn('接待已开启 · 消息监听待核验', text)
+        self.assertNotIn('正在建立消息监听', text)
+        self.assertNotIn('最近一次回复已获平台确认', text)
+        self.assertTrue(self.qt.ui.auto_reply_button.isChecked())
+
+    def test_uncertain_platform_result_still_takes_priority_over_disabled_runtime(self):
+        text = self.render(None, ('SENT', 'old confirmation'), runtime_extra={'enabled': False},
+                           fleet_extra={'phase': 'SEND_UNVERIFIED'})
+        self.assertIn('待核验', text)
+        self.assertNotIn('最近一次回复已获平台确认', text)
 
     def test_invalid_enabled_value_does_not_check_button_without_fleet_state(self):
         for value in ('false', 1, ['enabled']):

@@ -385,11 +385,16 @@ class SameUrlPagePromotion(ManagerAvatarSignalChain):
         browser._observe_main_location=MethodType(PlatformBrowser._observe_main_location,browser)
         old.deleteLater=Mock();new.setParent=Mock();new.title=lambda:'fake'
         new.fullScreenRequested=SimpleNamespace(connect=Mock())
+        new.loadingChanged = SimpleNamespace(connect=Mock())
+        browser._track_login_load = Mock()
+        browser._failed_login_load = (old, url)
         original=host._manager_avatar_versions[sid]
         with patch.object(PlatformBrowser,'_watch_page_zoom'), patch.object(PlatformBrowser,'_schedule_page_zoom'):
             PlatformBrowser._promote_popup_page(browser,new)
         self.app.processEvents()
         self.assertIs(current[0],new)
+        self.assertIsNone(browser._failed_login_load)
+        new.loadingChanged.connect.assert_called_once_with(browser._track_login_load)
         self.assertIsNot(host._manager_avatar_versions[sid],original)
         self.assertIn('平台头像',self.label().accessibleName())
         host.fleet.set_enabled.assert_not_called()

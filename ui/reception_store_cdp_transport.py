@@ -120,8 +120,21 @@ class OwnedStoreCdpTransportManager(OwnedStoreCdpSource):
         self._thread()
         if self._closing or self._disposed or session.get("session_id") in self._released_sessions:
             raise RuntimeError("owned_cdp_transport_closed")
-        browser = self._browser_class(session, parent)
-        if session.get("platform") == "douyin":
+        platform = session.get("platform")
+        browser_class = self._browser_class
+        # 白名单平台切 WebView2 内核（对齐 OneDesk）：登录二维码依赖 WebGL，
+        # QtWebEngine 在 --disable-gpu 下无法渲染，WebView2（Edge Chromium）同源
+        # 能出码。白名单判定统一走 ui.webview2_browser.webview2_browser_class_for
+        # （与 native_reception.open_session 的生产注入点同源）；小红书是外部
+        # 客户端 CDP 托管（EvaEndpoint，无 .view），本就不过此 factory。
+        from ui.webview2_browser import webview2_browser_class_for
+        webview2_class = webview2_browser_class_for(session)
+        if webview2_class is not None:
+            browser_class = webview2_class
+        browser = browser_class(session, parent)
+        # CDP observer 只托管 douyin（其余平台走 OwnedNativeStoreSource 的
+        # runJavaScript 读者，不过此 transport）；douyin 无论内核都注册。
+        if platform == "douyin":
             try:
                 self._register(session["session_id"], browser)
             except Exception:

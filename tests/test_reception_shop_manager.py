@@ -124,6 +124,309 @@ class ReceptionShopManagerTests(unittest.TestCase):
     def choose(self, sid):
         self.ui.table.selectRow(self.row(sid))
 
+    def test_reconciliation_uses_the_displayed_shop_identity_and_preserves_reception(self):
+        first, second = self.a["session_id"], self.b["session_id"]
+        self.host.open_session(second)
+        self.host.open_calls.clear()
+        requests = []
+        self.ui.store_reconciliation_requested.connect(lambda scope, guard: requests.append((scope, guard)))
+        self.choose(second)
+        self.assertFalse(self.ui.reconciliation_button.isEnabled())
+        self.choose(first)
+        self.assertTrue(self.ui.reconciliation_button.isEnabled())
+        self.assertIn("所选店铺", self.ui.reconciliation_button.accessibleDescription())
+        self.ui.reconciliation_button.click()
+        scope, guard = requests[0]
+        self.assertEqual(scope.shop, ("pinduoduo", "official-A"))
+        self.assertIsNone(scope.operator_id)
+        self.assertTrue(guard())
+
+        original = self.registry.get
+        with patch.object(self.registry, "get", side_effect=lambda sid: (
+                dict(original(first), shop_id="different-shop") if sid == first else original(sid))):
+            self.assertFalse(guard())
+            self.ui.reconciliation_button.click()
+            self.assertEqual(len(requests), 1)
+            self.assertIn("身份", self.ui.status_label.text())
+        self.choose(second)
+        self.choose(first)
+        self.assertFalse(guard())
+        self.assertEqual(self.host.current_session_id, second)
+        self.assertEqual(self.host.open_calls, [])
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+
+    def test_reload_failed_page_targets_only_the_selected_owned_browser(self):
+        from ui.native_reception import NativeReceptionUI
+
+        first, failed = self.a['session_id'], self.b['session_id']
+        self.host.open_session(first)
+        self.host.open_session(failed)
+        self.host.page_states[failed] = ('error', 'synthetic failed page')
+        self.host._shop_context_blocked = lambda: False
+        self.host.reload_page = lambda context_guard: NativeReceptionUI.reload_page(self.host, context_guard)
+        self.host.browsers[first].reload = Mock()
+        self.host.browsers[failed].reload = Mock()
+        self.ui.refresh_sessions()
+        self.choose(first)
+        self.assertTrue(self.ui.reload_button.isHidden())
+        self.choose(failed)
+        self.assertFalse(self.ui.reload_button.isHidden())
+        self.assertTrue(self.ui.reload_button.isEnabled())
+
+        def select_owned(sid, *, guard):
+            self.assertTrue(guard())
+            self.host.current_session_id = sid
+
+        with patch.object(self.host, 'open_session', side_effect=select_owned):
+            self.ui.reload_button.click()
+        self.host.browsers[first].reload.assert_not_called()
+        self.host.browsers[failed].reload.assert_called_once_with()
+        self.assertEqual(self.activated, [True])
+        self.assertEqual(self.registry.path.read_bytes(), self.before)
+
+        self.host.page_states[failed] = ('ready', 'synthetic recovered page')
+        self.ui.refresh_sessions()
+        self.assertTrue(self.ui.reload_button.isHidden())
+
+    def test_loading_page_can_reload_only_after_confirmed_idle_startup_timeout(self):
+        from ui.native_reception import NativeReceptionUI
+
+        sid = self.b['session_id']
+        self.host.open_session(sid)
+        self.host.browsers[sid].current_route_kind = 'chat_url'
+        self.host.page_states[sid] = ('loading', 'synthetic loading page')
+        self.host.reload_page = Mock()
+        self.host.fleet = Mock()
+        self.host._fleet_store_text = NativeReceptionUI._fleet_store_text
+        self.host.store_runtime = Mock()
+        fleet = dict(enabled=False, requested=False, desired=False, reconnecting=False,
+                     stop_unverified=False, dispatch_pending=False, phase='OFF', ready=False, reason='NOT_ENABLED',
+                     recovery_phase='BLOCKED', recovery_reason='STARTUP_WAIT_RETRY')
+        runtime = dict(enabled=False, in_flight=False, focus_pending=False, source_started=False, queued=0)
+        self.host.fleet.store_metadata.return_value = fleet
+        self.host.fleet.metadata.return_value = {"total": 2, "ready": 0, "preparing": 0, "reconnecting": 0}
+        self.host.store_runtime.metadata.return_value = runtime
+        with patch.object(self.host, '_receive_display_text', create=True,
+                          side_effect=lambda _sid, summary, **_: summary), patch.object(
+                              self.host, '_preserve_delivery_status', create=True, return_value=False):
+            for page, account, detail in (
+                    ('error', 'unverified', '接待页加载失败'),
+                    ('ready', 'verified', '接待页已加载，接待仍未启动'),
+                    ('ready', 'unverified', '当前账号尚未核验'),
+                    ('ready', 'mismatch', '请核对登录账号')):
+                with (self.subTest(page=page, account=account),
+                      patch.dict(self.host.page_states, {sid: (page, '')}),
+                      patch.dict(self.host.account_states, {sid: account})):
+                    self.assertIn(detail, self.ui._row_reception_text(sid, fleet))
+        self.assertIs(self.ui._reloadable_browser(sid), self.host.browsers[sid])
+        for field in ('requested', 'desired', 'stop_unverified', 'dispatch_pending'):
+            with self.subTest(field=field), patch.dict(fleet, {field: True}):
+                self.assertIsNone(self.ui._reloadable_browser(sid))
+        with patch.dict(runtime, {'queued': 1}):
+            self.assertIsNone(self.ui._reloadable_browser(sid))
+        self.host.browsers[sid].current_route_kind = 'login'
+        self.assertIsNone(self.ui._reloadable_browser(sid))
+        self.host.browsers[sid].current_route_kind = 'chat_url'
+        no_runtime = dict(enabled=False, phase='OFF', reason='NOT_ENABLED', ready=False, can_send=False)
+        self.host.store_runtime.metadata.return_value = no_runtime
+        self.assertIs(self.ui._reloadable_browser(sid), self.host.browsers[sid])
+        with patch.dict(no_runtime, {'in_flight': True}):
+            self.assertIsNone(self.ui._reloadable_browser(sid))
+        self.ui.refresh_sessions()
+        self.choose(sid)
+        self.assertTrue(self.ui.reload_button.isEnabled(), self.ui.status_label.text())
+
+        def select_owned(target, *, guard):
+            self.assertTrue(guard())
+            self.assertEqual(target, sid)
+            self.host.current_session_id = target
+
+        with patch.object(self.host, 'open_session', side_effect=select_owned):
+            self.ui.reload_button.click()
+        self.host.reload_page.assert_called_once()
+        self.assertEqual(self.activated, [True])
+
+        def connect_while_selecting(target, *, guard):
+            select_owned(target, guard=guard)
+            fleet['requested'] = True
+            self.assertFalse(guard())
+
+        self.host.reload_page.reset_mock()
+        self.activated.clear()
+        with patch.object(self.host, 'open_session', side_effect=connect_while_selecting):
+            self.ui.reload_button.click()
+        self.host.reload_page.assert_not_called()
+        self.assertEqual(self.activated, [])
+        self.ui.refresh_sessions()
+        self.assertTrue(self.ui.reload_button.isHidden())
+
+    def test_reload_does_not_act_after_the_owned_browser_or_selection_changes(self):
+        original, failed = self.a['session_id'], self.b['session_id']
+        self.host.open_session(original)
+        self.host.open_session(failed)
+        self.host.page_states[failed] = ('error', 'synthetic failed page')
+        self.host.reload_page = Mock()
+        self.ui.refresh_sessions()
+        self.choose(failed)
+
+        def replace_browser(sid, *, guard):
+            self.assertTrue(guard())
+            self.host.browsers[sid] = FakeBrowser(self.registry.get(sid))
+            self.assertFalse(guard())
+
+        with patch.object(self.host, 'open_session', side_effect=replace_browser):
+            self.ui.reload_button.click()
+        self.host.reload_page.assert_not_called()
+        self.assertEqual(self.activated, [])
+
+        with patch.object(self.host, 'open_session', side_effect=lambda sid, guard: self.choose(original)):
+            self.ui.reload_button.click()
+        self.host.reload_page.assert_not_called()
+        self.assertEqual(self.activated, [])
+        self.assertEqual(self.ui._selected_sid(), original)
+
+    def test_compact_login_hint_tracks_the_current_page(self):
+        sid = self.b["session_id"]
+        self.host.open_session(sid)
+        browser = self.host.browsers[sid]
+        browser.current_route_kind = "login"
+        self.ui.resize(480, 525)
+        self.ui.show()
+        self.app.processEvents()
+        self.ui.refresh_sessions()
+        self.choose(sid)
+        self.assertEqual(self.ui.open_button.text(), "打开登录")
+        self.assertIn("继续使用当前平台登录页", self.ui.open_button.accessibleDescription())
+        self.assertIn("重新请求平台登录", self.ui.login_button.accessibleDescription())
+        row = self.row(sid)
+        account = self.ui.table.cellWidget(row, 1).findChild(QLabel, "compact-shop-account")
+        self.assertIn("双击打开平台登录页", account.accessibleDescription())
+
+        browser.current_route_kind = "chat_url"
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.open_button.text(), "进入接待")
+        self.assertIn("为所选店铺请求平台扫码登录", self.ui.login_button.accessibleDescription())
+        row = self.row(sid)
+        account = self.ui.table.cellWidget(row, 1).findChild(QLabel, "compact-shop-account")
+        self.assertNotIn("双击打开平台登录页", account.accessibleDescription())
+        self.assertEqual(self.host.navigation_calls, [])
+
+    def test_reception_attention_filter_shows_current_blockers_and_preserves_selection(self):
+        from ui.native_reception import NativeReceptionUI
+
+        a, b = self.a["session_id"], self.b["session_id"]
+        login = self.registry.create("douyin", "Login shop")["session_id"]
+        reconnect = self.registry.create("pinduoduo", "Recovering shop")["session_id"]
+        stopped = {"phase": "OFF", "reason": "NOT_ENABLED", "enabled": False, "ready": False}
+        states = {a: stopped, b: stopped, login: dict(stopped, phase="BLOCKED", reason="LOGIN_REQUIRED"),
+                  reconnect: dict(stopped, phase="RECONNECTING", reconnecting=True, desired=True)}
+        fleet = self.host.fleet = Mock()
+        fleet.store_metadata.side_effect = states.__getitem__
+        fleet.metadata.return_value = {"total": 4, "ready": 0, "preparing": 0, "reconnecting": 1}
+        self.host._fleet_store_text = NativeReceptionUI._fleet_store_text
+        before = self.registry.path.read_bytes()
+
+        def identifiers():
+            return {self.ui.table.item(i, 0).data(Qt.ItemDataRole.UserRole) for i in range(self.ui.table.rowCount())}
+
+        self.choose(a)
+        self.ui.show_reception_attention()
+        self.assertEqual(self.ui.status_filter.currentText(), "接待待核对")
+        self.assertEqual(identifiers(), {a, login, reconnect})
+        self.assertIn('重连', self.ui.table.item(self.row(reconnect), 3).text())
+        self.assertEqual(self.ui._selected_sid(), a)
+        self.assertIn("等待平台登录核验", self.ui.table.item(self.row(login), 3).text())
+        wide = self.ui.table.cellWidget(self.row(login), 1).findChild(QLabel, "wide-shop-reception-status")
+        self.assertIn("等待平台登录核验", wide.toolTip())
+
+        self.host.browsers[login] = SimpleNamespace(current_route_kind="login")
+        self.host.page_states[login] = ("ready", "")
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.table.item(self.row(login), 7).text(), "双击打开平台登录页")
+        self.assertIn("在当前平台登录页完成店铺核验", self.ui.table.item(self.row(login), 6).text())
+        self.assertEqual(self.host.navigation_calls, [])
+
+        self.host._session_flags = lambda session: {
+            "verified": False, "login_expired": session["session_id"] == login
+        }
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.table.item(self.row(login), 7).text(), "双击打开平台登录页")
+        self.assertIn("登录过期", self.ui.table.item(self.row(login), 6).text())
+        self.assertEqual(self.host.navigation_calls, [])
+        del self.host._session_flags
+
+        self.host.browsers[login].current_route_kind = 'chat_url'
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.table.item(self.row(login), 7).text(), '双击进入接待')
+        page_status = self.ui.table.item(self.row(login), 6).text()
+        self.assertIn('接待等待登录核验', page_status)
+        self.assertIn('扫码登录', page_status)
+        self.assertNotIn('登录过期', page_status)
+        self.assertEqual(self.host.navigation_calls, [])
+
+        states[login] = dict(stopped, phase="PAUSED", reason="RECEIVE_RESULT_UNVERIFIED")
+        self.ui.refresh_sessions()
+        wide = self.ui.table.cellWidget(self.row(login), 1).findChild(QLabel, "wide-shop-reception-status")
+        self.assertIn("接收结果待核验", wide.accessibleDescription())
+
+        states[a] = dict(stopped, phase="RUNNING", reason="BACKEND_READY", enabled=True, ready=True, platform="douyin")
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.table.item(self.row(a), 3).text(), "接待状态待核验")
+        self.assertEqual(self.ui._selected_sid(), a)
+
+        self.ui.platform_filter.setCurrentIndex(self.ui.platform_filter.findData("douyin"))
+        self.assertEqual(identifiers(), {login})
+        self.choose(login)
+        self.ui.search_edit.setText("Login")
+        self.assertEqual(identifiers(), {login})
+        self.assertEqual(self.ui._selected_sid(), login)
+
+        self.registry.bind_verified_identity(login, {
+            "success": True, "platform": "douyin", "shop_id": "official-login", "user_id": "operator-login",
+        })
+        before = self.registry.path.read_bytes()
+        states[login] = dict(stopped, phase="RUNNING", reason="BACKEND_READY", enabled=True, ready=True)
+        self.ui.refresh_sessions()
+        self.assertEqual(identifiers(), set())
+        self.assertIn("当前筛选范围内没有待核对的店铺", self.ui.status_label.text())
+        self.host.account_states[login] = 'unverified'
+        self.ui.refresh_sessions()
+        self.assertEqual(identifiers(), {login})
+        self.assertIn("当前账号待核验", self.ui.table.item(self.row(login), 3).text())
+        self.host.account_states[login] = 'verified'
+        self.ui.refresh_sessions()
+        self.assertEqual(identifiers(), set())
+        self.assertEqual(self.registry.path.read_bytes(), before)
+        self.assertEqual(self.host.open_calls, [])
+
+        self.ui.show_reception_attention()
+        self.assertEqual(self.ui.platform_filter.currentIndex(), 0)
+        self.assertEqual(self.ui.search_edit.text(), "")
+        self.assertIn(reconnect, identifiers())
+        self.assertIn(f"显示 {len(identifiers())} 家待核对店铺", self.ui.status_label.text())
+
+        visible = identifiers()
+        self.host.fleet = None
+        self.ui.refresh_sessions()
+        self.assertEqual(identifiers(), visible)
+        self.assertTrue(self.ui._read_failed)
+        self.host.fleet = fleet
+
+        fleet.store_metadata.side_effect = OSError("synthetic fleet read failure")
+        self.ui.refresh_sessions()
+        self.assertEqual(identifiers(), visible)
+        self.assertTrue(self.ui._read_failed)
+        self.assertIn("店铺状态读取失败，筛选结果待核验", self.ui.status_label.text())
+        self.assertIn(f"「{self.ui.refresh_button.text()}」", self.ui.status_label.text())
+        fleet.store_metadata.side_effect = states.__getitem__
+        self.ui.refresh_button.click()
+        self.assertEqual(self.ui.status_filter.currentData(), "reception_attention")
+        self.assertFalse(self.ui._read_failed)
+        self.assertEqual(identifiers(), visible)
+
+        for name in ("start", "pause", "set_enabled", "preflight"):
+            getattr(fleet, name).assert_not_called()
+
     def test_long_shop_name_elides_and_preserves_identity_and_selection(self):
         sid = self.a['session_id']
         name = '长店铺名称用于显示验证' * 6
@@ -172,7 +475,7 @@ class ReceptionShopManagerTests(unittest.TestCase):
             self.assertGreaterEqual(self.ui.table.columnWidth(1), 200)
             box = self.ui.table.cellWidget(self.row(self.a["session_id"]), 1)
             copy = next(button for button in box.findChildren(QPushButton) if button.text() == "复制")
-            number = next(label for label in box.findChildren(QLabel) if label.text().startswith("本地ID"))
+            number = next(label for label in box.findChildren(QLabel) if label.text().startswith("本机编号："))
             self.assertGreaterEqual(copy.width(), copy.sizeHint().width())
             self.assertGreaterEqual(number.width(), number.fontMetrics().horizontalAdvance(number.text()))
             self.assertTrue(box.rect().contains(copy.rect().translated(copy.mapTo(box, QPoint()))))
@@ -221,6 +524,30 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.assertEqual(self.ui.filter_scroll.horizontalScrollBar().maximum(), 0)
         self.assertEqual(self.ui._selected_sid(), self.a["session_id"])
         self.assert_read_only()
+
+    def test_narrow_shop_table_can_reach_last_row_actions_without_switching_reception(self):
+        for index in range(12):
+            self.registry.create("douyin", f"Synthetic shop {index:02}")
+        before = self.registry.path.read_bytes()
+        self.ui.refresh_sessions()
+        self.ui.resize(480, 525)
+        self.ui.show()
+        self.app.processEvents()
+        table = self.ui.table
+        self.assertEqual(table.rowCount(), 14)
+        self.assertGreater(table.verticalScrollBar().maximum(), 0)
+        self.choose(self.a["session_id"])
+        last_row = table.rowCount() - 1
+        table.scrollToBottom()
+        self.app.processEvents()
+        actions = table.cellWidget(last_row, 1)._compact_panel
+        for name in ("compact-shop-strategy", "compact-shop-settings", "compact-shop-delete"):
+            button = actions.findChild(QPushButton, name)
+            bounds = button.rect().translated(button.mapTo(table.viewport(), QPoint()))
+            self.assertTrue(table.viewport().rect().contains(bounds), name)
+        self.assertEqual(self.ui._selected_sid(), self.a["session_id"])
+        self.assertEqual(self.host.open_calls, [])
+        self.assertEqual(self.registry.path.read_bytes(), before)
 
     def test_measured_row_controls_fit_both_switch_sizes_and_actions(self):
         self.ui.resize(1000, 525)
@@ -285,15 +612,59 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.host.tool_requested.emit.assert_called_once_with("shop_strategy")
         self.assert_read_only()
 
+    def test_strategy_dialog_close_does_not_navigate_after_selection_round_trip(self):
+        self.host.tool_requested = Mock()
+        target = self.a["session_id"]
+        self.choose(target)
+
+        def change_selection(_sid):
+            self.choose(self.b["session_id"])
+            self.choose(target)
+
+        self.ui.store_binding_requested.connect(change_selection)
+        self.ui.strategy_selected()
+        self.host.tool_requested.emit.assert_not_called()
+        self.assertEqual(self.ui._selected_sid(), target)
+        self.assert_read_only()
+
     def test_copy_local_number_uses_sidecar_not_official_identity(self):
         sid = self.a["session_id"]
+        self.registry.rename(self.b["session_id"], self.a["display_name"])
+        self.before = self.registry.path.read_bytes()
+        self.ui.refresh_sessions()
+        self.ui.search_edit.setText(self.a["display_name"])
+        self.assertEqual(self.ui.table.rowCount(), 2)
         number = self.ui._local_ids[sid]
         self.ui._copy_local_id(sid, number)
         self.assertEqual(QApplication.clipboard().text(), str(number))
+        self.assertIn(f"「{self.a['display_name']}」的本机编号 {number}", self.ui.status_label.text())
         self.assertNotEqual(QApplication.clipboard().text(), "official-A")
         self.ui.search_edit.setText(str(number))
+        QTest.keyClick(self.ui.search_edit, Qt.Key.Key_Return)
         self.assertEqual(self.ui.table.rowCount(), 1)
         self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole), sid)
+        self.assert_read_only()
+
+    def test_search_uses_exact_official_id_with_optional_platform_filter(self):
+        self.registry.bind_verified_identity(self.b['session_id'], {
+            'success': True, 'platform': 'douyin', 'shop_id': 'official-A', 'user_id': 'operator-B',
+        })
+        self.before = self.registry.path.read_bytes()
+        self.ui.refresh_sessions()
+        fleet = Mock()
+        fleet.metadata.return_value = {'total': 2, 'ready': 0, 'preparing': 0, 'reconnecting': 0}
+        with patch.object(self.host, 'fleet', fleet, create=True):
+            self.ui.search_edit.setText('official-a')
+            self.assertEqual(self.ui.table.rowCount(), 0)
+            local_result, fleet_result = self.ui.status_label.text().splitlines()
+            self.assertIn('没有符合当前筛选条件', local_result)
+            self.assertTrue(fleet_result.startswith('全部店铺：'))
+        self.ui.search_edit.setText('official-A')
+        self.assertEqual(self.ui.table.rowCount(), 2)
+        self.ui.platform_filter.setCurrentIndex(self.ui.platform_filter.findData('douyin'))
+        self.assertEqual(self.ui.table.rowCount(), 1)
+        self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole), self.b['session_id'])
+        self.assertEqual(self.host.navigation_calls, [])
         self.assert_read_only()
 
     def test_broken_number_file_does_not_hide_shops_or_overwrite_file(self):
@@ -455,8 +826,29 @@ class ReceptionShopManagerTests(unittest.TestCase):
         self.assertEqual(self.ui.table.item(0, 0).data(Qt.ItemDataRole.UserRole), self.b["session_id"])
         self.ui.status_filter.setCurrentIndex(self.ui.status_filter.findData("verified"))
         self.assertEqual(self.ui.table.rowCount(), 0)
-        self.ui.reset_filters()
+        self.ui.search_edit.setText("Store")
+        QTest.keyClick(self.ui.search_edit, Qt.Key.Key_Return)
+        self.assertEqual(self.ui.table.rowCount(), 0)
+        QTest.keyClick(self.ui.reset_button, Qt.Key.Key_Space)
         self.assertEqual(self.ui.table.rowCount(), 2)
+        self.assertEqual(self.ui.search_edit.text(), "")
+        self.assert_read_only()
+
+    def test_login_filter_requires_positive_evidence_and_does_not_open_sessions(self):
+        first, second = self.a["session_id"], self.b["session_id"]
+        self.host._session_flags = lambda session: {
+            "verified": False, "login_required": session["session_id"] == second, "pending": True,
+        }
+        self.ui.show_reception_attention(login_only=True)
+        self.assertEqual(self.ui.status_filter.currentData(), "login_required")
+        self.assertEqual(self.ui.table.rowCount(), 1)
+        self.assertEqual(self.row(second), 0)
+        self.host.account_states[second] = "mismatch"
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui.table.rowCount(), 0)
+        self.ui.status_filter.setCurrentIndex(self.ui.status_filter.findData("pending"))
+        self.assertEqual(self.ui.table.rowCount(), 2)
+        self.assertNotEqual(self.row(first), self.row(second))
         self.assert_read_only()
 
     def test_card_management_target_is_selected_without_switching_chat(self):
@@ -768,6 +1160,15 @@ class ReceptionShopManagerTests(unittest.TestCase):
             self.assertEqual(self.ui._selected_sid(), self.a["session_id"])
             self.assertEqual(self.ui.table.verticalScrollBar().value(), scroll)
             self.assertIn("当前账号已核验", self.ui.table.item(self.row(self.a["session_id"]), 6).text())
+
+            self.ui.hide()
+            self.host.account_states[self.a["session_id"]] = "unverified"
+            with patch.object(self.ui, "refresh_sessions", wraps=self.ui.refresh_sessions) as refresh:
+                self.ui.show()
+                self.app.processEvents()
+                refresh.assert_called()
+            self.assertEqual(self.ui._selected_sid(), self.a["session_id"])
+            self.assertEqual(self.ui.table.verticalScrollBar().value(), scroll)
             self.assert_read_only()
 
     def test_enter_opens_only_exact_selected_sid_and_emits_activation_without_login(self):
@@ -862,6 +1263,58 @@ class ReceptionShopManagerTests(unittest.TestCase):
             self.ui.rename_selected()
         dialog.assert_not_called()
         self.assert_read_only()
+
+    def test_newly_verified_store_requires_reselection_after_filtering_old_row(self):
+        sid = self.b["session_id"]
+        self.host.tool_requested = SimpleNamespace(emit=Mock())
+        self.choose(sid)
+        self.assertTrue(self.ui.settings_button.isEnabled())
+        with patch("core.embedded_sessions._report_shop_binding"):
+            self.registry.bind_verified_identity(sid, {
+                "success": True, "platform": "douyin", "shop_id": "official-A", "user_id": "operator-B",
+            })
+        verified_registry = self.registry.path.read_bytes()
+
+        self.ui.settings_button.click()
+        self.ui.open_button.click()
+        self.host.tool_requested.emit.assert_not_called()
+        self.assertEqual(self.host.open_calls, [])
+        self.assertIn("重新选择", self.ui.status_label.text())
+
+        self.ui.search_edit.setText("Store A")
+        self.assertEqual(self.ui.table.rowCount(), 1)
+        self.ui.search_edit.clear()
+        self.assertEqual(self.ui.table.rowCount(), 2)
+        self.assertEqual(self.ui._row_action_selected_sid(), "")
+        self.assertFalse(self.ui.settings_button.isEnabled())
+        self.assertFalse(self.ui.open_button.isEnabled())
+        self.ui.refresh_sessions()
+        self.assertEqual(self.ui._row_action_selected_sid(), "")
+
+        def visible_feedback():
+            return "\n".join(label.text() for label in self.ui.findChildren(QLabel)
+                             if label.isVisibleTo(self.ui))
+
+        self.assertIn("重新选择", visible_feedback())
+        self.assertIn("抖音飞鸽 · Store B", visible_feedback())
+        self.ui.search_edit.setText("Store A")
+        self.assertIn("不在当前筛选结果", visible_feedback())
+        self.ui.search_edit.clear()
+        self.assertIn("抖音飞鸽 · Store B", visible_feedback())
+        with patch.object(self.registry, "list_sessions", side_effect=OSError("synthetic read failure")):
+            self.ui.refresh_sessions()
+            self.assertNotIn("绑定已变化", visible_feedback())
+        self.ui.refresh_sessions()
+        self.assertIn("抖音飞鸽 · Store B", visible_feedback())
+
+        self.choose(sid)
+        self.assertNotIn("绑定已变化", visible_feedback())
+        self.ui.settings_button.click()
+        self.assertEqual(self.host.settings_session_id, sid)
+        self.host.tool_requested.emit.assert_called_once_with("shop_settings")
+        self.ui.open_button.click()
+        self.assertEqual(self.host.open_calls, [sid])
+        self.assertEqual(self.registry.path.read_bytes(), verified_registry)
 
     def test_registry_read_failure_retains_table_selection_and_disables_actions_until_retry(self):
         self.choose(self.b["session_id"])

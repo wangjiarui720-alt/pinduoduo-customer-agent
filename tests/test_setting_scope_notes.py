@@ -50,6 +50,13 @@ class SettingScopeNotesTests(unittest.TestCase):
         self.assertEqual(night.start_time_picker.getTime(), QTime(22, 30))
         self.assertEqual(night.getConfig(), {"night_mode": {"start": "22:30", "end": "07:15"}})
         shipping = ShippingPolicyCard()
+        self.assertEqual(
+            [field.accessibleName() for field in (
+                shipping.origin_edit, shipping.dispatch_hours_edit,
+                shipping.presale_rule_edit, shipping.carrier_edit,
+            )],
+            ["默认发货地", "现货发出时限（小时）", "预售发货规则", "默认快递"],
+        )
         policy = {"origin": "示例地", "dispatch_hours": 24,
                   "presale_rule": "以商品页为准", "carrier": "示例快递"}
         shipping.setConfig({"shipping_policy": policy})

@@ -101,6 +101,19 @@ class ObligationLedgerTests(unittest.TestCase):
         self.ledger.upsert_signal(signal(message_key="msg-2", observed_at=NOW + 70), now=NOW + 70)
         self.assertEqual(self.ledger.get(key).status, OBLIGATION_STATUS_OPEN)
 
+        timed_out = signal(conversation_key="pdd-timeout")
+        timeout_key = self.ledger.upsert_signal(timed_out)
+        self.assertTrue(self.ledger.needs_human(timeout_key, reason="focus_deadline_exhausted", now=NOW + 1,
+                                               message_key=timed_out.message_key, dispatch_key=""))
+        repeated = replace(timed_out, observed_at=NOW + 400)
+        self.ledger.upsert_signal(repeated)
+        self.assertFalse(self.ledger.reopen_focus_failure(repeated))
+        self.assertEqual(self.ledger.get(timeout_key).status, OBLIGATION_STATUS_NEEDS_HUMAN)
+        next_source = replace(repeated, message_key="pdd-next-message", observed_at=NOW + 401)
+        self.ledger.upsert_signal(next_source)
+        row = self.ledger.get(timeout_key)
+        self.assertEqual((row.status, row.message_key), (OBLIGATION_STATUS_OPEN, next_source.message_key))
+
         key2 = self.key(conversation_key="conv-retired")
         self.assertTrue(self.ledger.retire(key2, reason="session_closed", now=NOW))
         self.ledger.upsert_signal(signal(conversation_key="conv-retired", observed_at=NOW + 60), now=NOW + 60)
@@ -406,6 +419,8 @@ class ObligationLedgerTests(unittest.TestCase):
         self.assertTrue(self.ledger.needs_human(manual, reason="manual_review", now=NOW + 1))
         unknown = self.key(conversation_key="old-code")
         self.assertTrue(self.ledger.needs_human(unknown, reason="unknown historical code", now=NOW + 1))
+        direct_timeout = self.key(conversation_key="direct-timeout")
+        self.assertTrue(self.ledger.needs_human(direct_timeout, reason="focus_deadline_exhausted", now=NOW + 1))
         self.key(conversation_key="still-open")
 
         dy = signal(platform="douyin", signal_type="session_unread", conversation_key="timeout")
@@ -420,7 +435,7 @@ class ObligationLedgerTests(unittest.TestCase):
         empty = signal(shop_id="other-shop").store_key
         keys = (pdd.store_key, dy.store_key, empty, pdd.store_key)
         self.assertEqual(self.ledger.review_reason_counts(keys), {
-            pdd.store_key: {"delivery_unverified": 1, "manual_review": 1, "focus_timeout": 1,
+            pdd.store_key: {"delivery_unverified": 1, "manual_review": 1, "focus_timeout": 2,
                             "reason_unverified": 1},
             dy.store_key: {"processing_incomplete": 1},
             empty: {},
@@ -428,7 +443,7 @@ class ObligationLedgerTests(unittest.TestCase):
         self.ledger.upsert_signal(replace(pdd, message_key="new-source", observed_at=NOW + 20))
         self.assertTrue(self.ledger.needs_human(pdd_key, reason="manual_review", now=NOW + 21))
         self.assertEqual(self.ledger.review_reason_counts((pdd.store_key,))[pdd.store_key],
-                         {"delivery_unverified": 1, "manual_review": 2, "reason_unverified": 1})
+                         {"delivery_unverified": 1, "manual_review": 2, "focus_timeout": 1, "reason_unverified": 1})
 
 
 if __name__ == "__main__":

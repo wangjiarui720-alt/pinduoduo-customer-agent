@@ -12,45 +12,6 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QDialog, QFileDialog, QApplica
 from core.reception_routes import ReceptionHandoff, reception_page_kind, reception_page_message
 
 
-# 指纹护盾：在页面文档创建前注入，伪装成真实 Chrome，规避字节 msToken
-# 风控 SDK（mssdk.bytedance.com）对 QtWebEngine 内嵌浏览器的「非真实浏览器」
-# 判定。真实 Chrome 有 PDF 插件、有 WebGL；QtWebEngine 默认 plugins 为空、
-# --disable-gpu 下 WebGL 为 null，二维码登录会被风控拦下。
-_FINGERPRINT_SHIELD_JS = r"""
-(function () {
-    try {
-        var makeArray = function (arr) {
-            arr.item = function (i) { return this[i] || null; };
-            arr.namedItem = function (n) {
-                for (var i = 0; i < this.length; i++) {
-                    if (this[i] && this[i].name === n) return this[i];
-                }
-                return null;
-            };
-            return arr;
-        };
-        var pdfType = function (suffix, desc) {
-            return { type: 'application/pdf', suffixes: suffix, description: desc };
-        };
-        var plugins = makeArray([
-            { name: 'PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '',
-              length: 2, 0: pdfType('pdf', 'Portable Document Format'), 1: pdfType('pdf', 'Portable Document Format') },
-            { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: '',
-              length: 1, 0: pdfType('pdf', '') },
-            { name: 'Chromium PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '',
-              length: 1, 0: pdfType('pdf', '') }
-        ]);
-        var mimeTypes = makeArray([
-            { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
-            { type: 'text/pdf', suffixes: 'pdf', description: 'Portable Document Format' }
-        ]);
-        Object.defineProperty(navigator, 'plugins', { get: function () { return plugins; }, configurable: true });
-        Object.defineProperty(navigator, 'mimeTypes', { get: function () { return mimeTypes; }, configurable: true });
-    } catch (e) {}
-})();
-"""
-
-
 def _resolve_login(session):
     """解出扫码登录页：以平台定义为准，其次会话值，最后回落到入口。
 
@@ -116,14 +77,6 @@ current=next;}
 return {scroll_width:width,
 client_width:root.clientWidth,inner_width:window.innerWidth};}catch(_){return null;}})()"""
 _ZOOM_EPSILON = 0.001
-_DOUYIN_RENDERED_LOGIN = r"""(() => {
-    if (location.origin !== "https://fxg.jinritemai.com" ||
-        location.pathname.replace(/\/$/, "") !== "/login/common" ||
-        document.readyState === "loading") return false;
-    const form = document.getElementById("ecomLoginForm");
-    return !!form && form.isConnected && form.getClientRects().length > 0 &&
-        getComputedStyle(form).visibility === "visible";
-})()"""
 
 
 def initial_reception_url(session):
@@ -174,7 +127,6 @@ class PlatformBrowser(QWidget):
         self._popup_login_pages = set()
         self._disposed = False
         self._page_loading = False
-        self._failed_login_load = None
         self._avatar_page_epoch = 0
         self.current_route_kind = "other"
         self._handoff = ReceptionHandoff(self.session)
@@ -188,7 +140,6 @@ class PlatformBrowser(QWidget):
         self.profile.setHttpUserAgent(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
-        self._install_fingerprint_shield()
         self.profile.downloadRequested.connect(self._download)
         owner = self
 
@@ -234,26 +185,6 @@ class PlatformBrowser(QWidget):
         self._suspended = False
         self._setup_view()
 
-    def _install_fingerprint_shield(self):
-        """注入指纹护盾脚本：文档创建前伪装 navigator.plugins/mimeTypes。
-
-        QtWebEngine 的 navigator.plugins 恒为空、软件渲染下 WebGL 为 null，
-        字节 msToken 风控据此判「非真实浏览器」，抖店/飞鸽扫码登录二维码不生成。
-        此处只补 plugins/mimeTypes（WebGL 由 app.py 的 --enable-unsafe-swiftshader
-        提供软件上下文）。
-        """
-        try:
-            from PyQt6.QtWebEngineCore import QWebEngineScript
-            script = QWebEngineScript()
-            script.setName("fingerprint-shield")
-            script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
-            script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
-            script.setRunsOnSubFrames(True)
-            script.setSourceCode(_FINGERPRINT_SHIELD_JS)
-            self.profile.scripts().insert(script)
-        except Exception:
-            pass
-
     def _setup_view(self):
         """创建 view/page（渲染壳），保留 self.profile（登录态）。resume 时复用。"""
         from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -261,11 +192,9 @@ class PlatformBrowser(QWidget):
         self.view = QWebEngineView(self)
         self._page = self._PageClass(self.profile, self.view)
         self.view.setPage(self._page)
-        # 商业交付：普通机器（含无独显/低显存）也要跑得动。文本 DOM 完整可读，
-        # 插件仍禁用（自动回复不需要）。但 canvas/WebGL 必须保留——抖店/飞鸽
-        # 登录二维码由 account-center-sdk + mssdk.bytedance.com（msToken 风控
-        # SDK）动态生成，风控靠 canvas/WebGL 采集浏览器指纹，禁用会导致
-        # msToken 拿不到、二维码不生成（登录页只显示 App 图标、无二维码图案）。
+        # 商业交付：普通机器（含无独显/低显存）也要跑得动。把内嵌网页的渲染
+        # 开销压到最低——图片/插件/canvas 加速等都不是自动回复所需，禁用以
+        # 减轻 CPU（软件渲染下尤其明显）。文本 DOM 仍完整可读。
         settings = self.view.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
         # 图片必须加载：扫码登录的二维码、平台验证码、登录方式图标都是图片，
@@ -273,15 +202,19 @@ class PlatformBrowser(QWidget):
         settings.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, False)
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, True)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, True)
+        # 低配机渲染优化：禁用 2D canvas 加速与 WebGL。抖店登录页二维码在
+        # --disable-gpu + WebGL 禁用下不出（只有 app logo），已实测开 WebGL 无效：
+        # 进程级 --disable-gpu 会连带禁掉 WebGL；而改硬件/SwiftShader 渲染在本机
+        # 向日葵虚拟显示下会让渲染进程卡死（2026-12-22）。故保持禁用，二维码
+        # 走平台手机验证码或 OneDesk WebView2 内核方案，勿在此反复试 WebGL。
+        settings.setAttribute(QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, False)
         # 拦截网页通知，不让 Chromium 弹出通知窗口出现在任务栏
         try:
             self._page.setNotificationPresenter(lambda notification: notification.close())
         except Exception:
             pass
         self._page.fullScreenRequested.connect(self._fullscreen)
-        self._page.loadingChanged.connect(self._track_login_load)
         self.view.loadStarted.connect(self._load_started)
         self.view.loadFinished.connect(self._load_finished)
         self.view.urlChanged.connect(self._url_changed)
@@ -572,7 +505,6 @@ class PlatformBrowser(QWidget):
             pass
 
     def _render_process_terminated(self, status, code):
-        self._failed_login_load = None
         self._wave_trace("render_dead", f"status={status} exit={code}")
         self.page_state.emit("error", "平台页面进程已退出，请刷新重试")
 
@@ -589,82 +521,21 @@ class PlatformBrowser(QWidget):
 
     def _url_changed(self, url):
         if not self._disposed:
-            self._failed_login_load = None
             self._avatar_page_epoch = getattr(self, '_avatar_page_epoch', 0) + 1
             self._wave_trace("url_changed", url.toString()[:160])
             # pushState/replaceState routes do not emit loadFinished.
             self._observe_main_location(url.toString())
 
-    def _track_login_load(self, info):
-        from PyQt6.QtWebEngineCore import QWebEngineLoadingInfo
-
-        page = self.sender()
-        if self._disposed or page is not self._page:
-            return
-        self._failed_login_load = None
-        domain = QWebEngineLoadingInfo.ErrorDomain
-        if (info.status() != QWebEngineLoadingInfo.LoadStatus.LoadFailedStatus
-                or not info.isErrorPage()
-                or info.errorDomain() not in {domain.ConnectionErrorDomain,
-                                             domain.DnsErrorDomain, domain.HttpErrorDomain}):
-            return
-        url = info.url()
-        if url == page.url() and reception_page_kind(self.session, url.toString()) == "login":
-            self._failed_login_load = (page, url)
-
-    def login_page_load_failed(self):
-        """A failed login document is distinct from a loaded QR or a stopped navigation."""
-        if self._disposed or self._page_loading or self._failed_login_load is None:
-            return False
-        page, url = self._failed_login_load
-        return (page is self._page and self.view.page() is page and page.url() == url
-                and self.current_route_kind == "login")
-
-    def _check_retained_login_document(self, url, epoch):
-        """Recover the status when a failed navigation leaves a usable login form."""
-        if self.session.get("platform") != "douyin" or self.current_route_kind != "login":
-            return
-        from PyQt6.QtWebEngineCore import QWebEngineScript
-
-        view, page = self.view, self._page
-
-        def current():
-            return (not self._disposed and not self._page_loading and not getattr(self, "_suspended", False)
-                    and self.view is view
-                    and self._page is page and self._avatar_page_epoch == epoch
-                    and self.current_route_kind == "login" and view.page() is page
-                    and view.url() == url and page.url() == url
-                    and not PlatformBrowser.login_page_load_failed(self))
-
-        def checked(rendered):
-            try:
-                if rendered is True and current():
-                    self._wave_trace("retained_login_document")
-                    self.page_state.emit("ready", reception_page_message(self.session, url.toString()))
-            except RuntimeError:
-                # Qt may discard the page before invoking the script callback.
-                return
-
-        try:
-            if current():
-                page.runJavaScript(_DOUYIN_RENDERED_LOGIN, QWebEngineScript.ScriptWorldId.ApplicationWorld.value,
-                                   checked)
-        except RuntimeError:
-            return
-
     def _load_finished(self, ok):
         if self._disposed:
             return
         self._page_loading = False
-        url = self.view.url()
-        self.current_route_kind = reception_page_kind(self.session, url.toString())
+        self.current_route_kind = reception_page_kind(self.session, self.view.url().toString())
         if not ok:
-            epoch = getattr(self, "_avatar_page_epoch", 0)
             self._handoff.cancel(self._page)
             self.page_state.emit("error", "平台页面加载失败，请检查网络后刷新")
-            PlatformBrowser._check_retained_login_document(self, url, epoch)
             return
-        self._observe_main_location(url.toString())
+        self._observe_main_location(self.view.url().toString())
         # 提取店铺头像
         QTimer.singleShot(1500, self._extract_shop_avatar)
         # 2026-11-22 快手/视频号店铺名同步（pdd/douyin 各有专属识别链路，
@@ -998,12 +869,10 @@ class PlatformBrowser(QWidget):
         page.setParent(self.view)
         self._page = page
         self._page_loading = loading
-        self._failed_login_load = None
         self.view.setPage(page)
         PlatformBrowser._watch_page_zoom(self, page)
         PlatformBrowser._schedule_page_zoom(self, reset=True)
         page.fullScreenRequested.connect(self._fullscreen)
-        page.loadingChanged.connect(self._track_login_load)
         old_page.deleteLater()
         dialog.close()
         self.page_title.emit(page.title())

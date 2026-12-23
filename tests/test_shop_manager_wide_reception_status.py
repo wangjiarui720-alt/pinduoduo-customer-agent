@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PyQt6.QtWidgets import QApplication, QLabel
+from PyQt6.QtWidgets import QApplication, QCheckBox, QLabel
 
 from core.embedded_sessions import EmbeddedSessionRegistry
 from tests.test_reception_shop_manager import FakeNativeHost
@@ -112,6 +112,28 @@ class WideReceptionStatusTests(unittest.TestCase):
         self.ui.refresh_sessions()
         self.assertIn('运行中', self.label(sid).toolTip())
 
+    def test_compact_refresh_error_retires_visible_status_until_read_recovers(self):
+        sid = self.a['session_id']
+        self.ui.table.selectRow(self.row(sid))
+        self.ui.resize(480, 650)
+        self.app.processEvents()
+
+        def status_label():
+            return self.ui.table.cellWidget(self.row(sid), 1).findChild(QLabel, 'compact-shop-status')
+
+        self.assertTrue(status_label().isVisible())
+        self.assertIn('运行中', status_label().toolTip())
+        with patch.object(self.registry, 'list_sessions', side_effect=OSError('unavailable')):
+            self.ui.refresh_sessions()
+        self.assertIn('状态待核验', status_label().text())
+        self.assertNotIn('运行中', status_label().toolTip())
+        self.assertNotIn('运行中', status_label().accessibleDescription())
+
+        self.ui.refresh_sessions()
+        self.assertIn('运行中', status_label().toolTip())
+        self.assertEqual(self.ui._selected_sid(), sid)
+        self.host.fleet.set_enabled.assert_not_called()
+
     def test_no_fleet_or_invalid_fields_do_not_become_reception_status(self):
         self.host.fleet = None
         self.ui.refresh_sessions()
@@ -177,6 +199,54 @@ class WideReceptionStatusTests(unittest.TestCase):
         self.host.browsers[sid] = SimpleNamespace(current_route_kind='login')
         self.ui.refresh_sessions()
         self.assertIn('状态待核验', self.label(sid).toolTip())
+
+    def test_compact_and_switch_details_reject_running_status_after_account_mismatch(self):
+        sid = self.a['session_id']
+        self.ui.table.selectRow(self.row(sid))
+        self.ui.resize(480, 650)
+        self.app.processEvents()
+        self.host.account_states[sid] = 'mismatch'
+        self.ui.refresh_sessions()
+
+        row = self.row(sid)
+        compact = self.ui.table.cellWidget(row, 1).findChild(QLabel, 'compact-shop-status')
+        self.assertIn('状态待核验', compact.toolTip())
+        self.assertNotIn('运行中', compact.accessibleDescription())
+        self.assertNotIn('运行中', self.ui.table.item(row, 3).toolTip())
+        switch = self.ui.table.cellWidget(row, 3).findChild(QCheckBox)
+        self.assertNotIn('运行中', switch.toolTip())
+        self.assertEqual(self.ui._selected_sid(), sid)
+        self.host.fleet.set_enabled.assert_not_called()
+
+    def test_saved_startup_login_and_manual_pause_have_distinct_status(self):
+        from ui.native_reception import NativeReceptionUI
+
+        sid = self.a['session_id']
+        self.registry.set_reply_policy(sid, auto_reply_enabled=True)
+        self.host._fleet_store_text = NativeReceptionUI._fleet_store_text
+        self.host._preserve_delivery_status = NativeReceptionUI._preserve_delivery_status
+        self.host._session_flags = lambda session: {'verified': False}
+        self.ui.table.selectRow(self.row(sid))
+
+        cases = (
+            ('OFF', 'NOT_ENABLED', 'not_opened', '已保存开启偏好'),
+            ('PREPARING', 'LOGIN_AND_SOURCE_CHECK', 'chat_url', '正在核对账号'),
+            ('BLOCKED', 'LOGIN_REQUIRED', 'login', '等待平台登录核验'),
+            ('PAUSED', 'EXPLICIT_PAUSE', 'login', '本店接待已暂停'),
+        )
+        for phase, reason, route, expected in cases:
+            with self.subTest(phase=phase):
+                self.states[sid] = {'phase': phase, 'reason': reason, 'enabled': False, 'ready': False}
+                self.host.browsers[sid] = SimpleNamespace(current_route_kind=route)
+                self.host.page_states[sid] = ('not_opened' if route == 'not_opened' else 'ready', '')
+                self.ui.refresh_sessions()
+                compact = self.ui.table.cellWidget(self.row(sid), 1).findChild(QLabel, 'compact-shop-status')
+                for label in (self.label(sid), compact):
+                    self.assertIn(expected, label.toolTip())
+                    self.assertNotIn('运行中', label.accessibleName())
+                self.assertEqual(self.ui._selected_sid(), sid)
+        self.host.fleet.set_enabled.assert_not_called()
+        self.host.fleet.pause.assert_not_called()
 
     def test_unverified_account_hides_running_state(self):
         sid = self.a['session_id']

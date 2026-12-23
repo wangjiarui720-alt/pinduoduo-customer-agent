@@ -2,10 +2,11 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import unittest
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace as Row
 from unittest.mock import Mock, patch
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget, QVBoxLayout
-from PyQt6.QtCore import QRect
+from PyQt6.QtCore import QRect, Qt
 from PyQt6.QtTest import QSignalSpy
 from qfluentwidgets import PushButton
 from ui.Knowledge_ui import KnowledgeUI
@@ -33,6 +34,8 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         with patch('ui.Knowledge_ui.container.get', return_value=self.service), \
              patch('ui.Knowledge_ui.ProductSyncService'):
             self.page = KnowledgeUI()
+        self.page._shop_name_platform_map = Mock(return_value={1: ('店铺 A', 'pinduoduo'), 2: ('店铺 B', 'pinduoduo')})
+        self.page._refresh_product_table()
 
     def tearDown(self):
         self.page._product_search_timer.stop()
@@ -104,6 +107,80 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         dialog.assert_called_once_with(target, self.page)
         self.service.delete_product.assert_not_called()
 
+    def test_task_drawer_keeps_learning_bound_to_the_original_shop(self):
+        from pathlib import Path
+        from PyQt6.QtWidgets import QPlainTextEdit, QPushButton
+        from database.product_sync_tasks import ProductSyncTaskStore
+
+        self.service.get_product_by_goods_id.return_value = self.products[1][1]
+        with TemporaryDirectory() as folder:
+            store = ProductSyncTaskStore(Path(folder) / "tasks.json")
+            store.create_task(shop_db_id=2)
+            with patch.object(self.page, '_shop_name_platform_map', return_value={
+                1: ("店铺 A", "pinduoduo"), 2: ("店铺 B", "douyin"),
+            }), patch('ui.Knowledge_ui.LearnWorker') as worker_type, \
+                 patch('ui.sync_task_drawer.ProductSyncTaskStore', return_value=store):
+                self.page._refresh_product_table()
+                worker = worker_type.return_value
+                worker.isRunning.return_value = False
+                buttons = self.page.product_table.cellWidget(1, 5).findChildren(PushButton)
+                next(button for button in buttons if button.text() == '学习').click()
+                worker.start.assert_called_once()
+                self.page.task_progress_btn.click()
+                drawer = self.page._task_drawer
+                self.addCleanup(drawer.close)
+                drawer.load_tasks()
+                self.assertEqual(drawer.table.rowCount(), 2)
+                self.assertEqual(drawer.table.item(0, 3).text(), '商品学习')
+                expected_shop = '拼多多 · 店铺 A' if drawer.table.isColumnHidden(1) else '店铺 A'
+                self.assertEqual(drawer.table.item(0, 0).text(), expected_shop)
+                self.assertEqual(drawer.table.item(0, 1).text(), '拼多多')
+                drawer.table.selectRow(0)
+                task_id = drawer.table.item(0, 0).data(Qt.ItemDataRole.UserRole)
+
+                self.page.shop_combo.setCurrentIndex(1)
+                report = worker.learn_finished.connect.call_args.args[0]
+                release = worker.finished.connect.call_args_list[0].args[0]
+                report(102, True, 'synthetic outcome')
+                drawer.load_tasks()
+                self.assertEqual(drawer.table.item(0, 4).text(), '进行中')
+                release()
+                drawer.load_tasks()
+                self.assertEqual(self.page.current_shop_id, 2)
+                self.assertEqual(drawer.table.selectedItems()[0].data(Qt.ItemDataRole.UserRole), task_id)
+                self.assertEqual(drawer.table.item(0, 0).text(), expected_shop)
+                self.assertEqual(drawer.table.item(0, 1).text(), '拼多多')
+                self.assertEqual(drawer.table.item(0, 4).text(), '待核验')
+                self.assertIn('棉衣 Beta', drawer.table.item(0, 2).toolTip())
+                self.assertEqual(len(store.list_tasks()), 1)
+
+                self.products[1][1].extracted_content = '本店更新后的面料资料'
+
+                def inspect(dialog):
+                    details = dialog.findChild(QPlainTextEdit)
+                    self.assertTrue(details.isReadOnly())
+                    self.assertIn(task_id, details.toPlainText())
+                    view_product = next(button for button in dialog.findChildren(QPushButton)
+                                        if button.text() == '查看商品知识')
+                    self.service.get_product_by_goods_id.reset_mock()
+                    view_product.click()
+                    self.service.get_product_by_goods_id.assert_called_once_with(1, 102)
+                    self.assertIn('店铺  店铺 A', details.toPlainText())
+                    self.assertIn('本店更新后的面料资料', details.toPlainText())
+                    self.assertEqual(self.page.current_shop_id, 2)
+                    view_product.click()
+                    self.assertIn('状态：待核验', details.toPlainText())
+                    self.service.get_product_by_goods_id.return_value = self.products[2][0]
+                    view_product.click()
+                    self.assertIn('无法读取或核对任务原商品', details.toPlainText())
+                    self.assertNotIn('另一家店', details.toPlainText())
+                    return QDialog.DialogCode.Rejected
+
+                with patch.object(QDialog, 'exec', inspect):
+                    drawer.table.itemActivated.emit(drawer.table.item(0, 0))
+                self.assertEqual(drawer.table.selectedItems()[0].data(Qt.ItemDataRole.UserRole), task_id)
+                drawer.close()
+
     def test_product_id_requires_complete_identifier(self):
         self.page.product_id_search.setText('10')
         self.page._product_search_timer.stop()
@@ -124,6 +201,17 @@ class KnowledgeProductFilterTests(unittest.TestCase):
             self.page._view_product_identity(1, 101, 101)
         warning.assert_called_once()
         dialog.assert_not_called()
+
+    def test_delete_confirmation_distinguishes_same_named_products_by_id(self):
+        target = self.products[1][1]
+        target.goods_name = '<b>同名商品</b>'
+        self.service.get_product_by_goods_id.return_value = target
+        with patch('ui.Knowledge_ui.QMessageBox.question', return_value=QMessageBox.StandardButton.No) as confirm:
+            self.page._delete_product_identity(1, 102, 102)
+        self.assertIn('&lt;b&gt;同名商品&lt;/b&gt;', confirm.call_args.args[2])
+        self.assertIn('商品 ID：102', confirm.call_args.args[2])
+        self.assertEqual(confirm.call_args.args[4], QMessageBox.StandardButton.No)
+        self.service.delete_product.assert_not_called()
 
     def test_delete_confirmation_rechecks_shop_before_deleting(self):
         self.service.get_product_by_goods_id.return_value = self.products[1][1]
@@ -184,6 +272,9 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         with patch('ui.Knowledge_ui.QMessageBox.question', return_value=QMessageBox.StandardButton.No) as confirm:
             self.page._on_clear_clicked()
         self.assertIn('不受当前筛选限制', confirm.call_args.args[2])
+        self.assertIn('「店铺 A」', confirm.call_args.args[2])
+        self.assertIn('店铺 ID：shop-a', confirm.call_args.args[2])
+        self.assertEqual(confirm.call_args.args[4], QMessageBox.StandardButton.No)
         self.service.clear_products_by_shop.assert_not_called()
 
     def test_product_toolbar_wraps_retry_and_draft_without_losing_controls(self):
@@ -196,7 +287,7 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         layout = QVBoxLayout(host)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.page)
-        controls = (self.page.sync_btn, self.page.clear_btn,
+        controls = (self.page.product_entry_btn, self.page.clear_btn,
                     self.page.product_retry_btn, self.page.product_drafts_btn)
         try:
             for width in (1100, 320, 480, 800, 320, 1100):
@@ -208,6 +299,8 @@ class KnowledgeProductFilterTests(unittest.TestCase):
                     self.assertEqual(self.page.width(), width)
                     self.assertEqual(self.page._product_toolbar.indexOf(self.page.batch_learn_btn), -1)
                     self.assertFalse(self.page.batch_learn_btn.isVisibleTo(host))
+                    self.assertTrue(self.page.sync_btn.isHidden())
+                    self.assertFalse(self.page.clear_btn.isEnabled())
                     bounds = []
                     for control in controls:
                         self.assertTrue(control.isVisible())
@@ -241,6 +334,21 @@ class KnowledgeProductFilterTests(unittest.TestCase):
         with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=switch_shop), \
              patch.object(self.page, '_show_message') as message:
             self.page._on_clear_clicked()
+        self.service.clear_products_by_shop.assert_not_called()
+        self.assertIn('店铺已切换', message.call_args.args[1])
+
+    def test_clear_aborts_after_switching_away_and_back_to_original_shop(self):
+        page = self.page
+
+        def switch_shop(*_args):
+            page.shop_combo.setCurrentIndex(page.shop_combo.findData(2))
+            page.shop_combo.setCurrentIndex(page.shop_combo.findData(1))
+            self.assertEqual(page.current_shop_id, 1)
+            return QMessageBox.StandardButton.Yes
+
+        with patch('ui.Knowledge_ui.QMessageBox.question', side_effect=switch_shop), \
+             patch.object(page, '_show_message') as message:
+            page._on_clear_clicked()
         self.service.clear_products_by_shop.assert_not_called()
         self.assertIn('店铺已切换', message.call_args.args[1])
 

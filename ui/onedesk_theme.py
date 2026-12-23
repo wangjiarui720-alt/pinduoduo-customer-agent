@@ -60,7 +60,7 @@ COLORS = {
 
 # ---------------------------------------------------------------- 文本
 # textstyles.baml：Title 16 SemiBold / Subtitle 14 / Body 13 / Caption 12。
-FONT_FAMILY = '"Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif'
+FONT_FAMILY = '"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif'
 SIZE_TITLE = 16       # TitleText
 SIZE_SUBTITLE = 14    # SubtitleText
 SIZE_BODY = 13        # BodyText
@@ -120,4 +120,7 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 
 def apply_onedesk_theme(app) -> None:
     """启动时全局应用一次（app.py 的 setStyleSheet 替换点）。"""
+    from ui.theme import preferred_font
+
+    app.setFont(preferred_font())
     app.setStyleSheet(build_qss())

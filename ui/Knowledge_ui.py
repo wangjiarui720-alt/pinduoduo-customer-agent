@@ -10,11 +10,15 @@
 """
 from __future__ import annotations
 import os
+import re
 import subprocess
 import time
+from datetime import datetime
 from html import escape
 from PyQt6 import sip
-from collections import OrderedDict
+from collections import Counter, OrderedDict, deque
+from dataclasses import dataclass
+from uuid import uuid4
 from weakref import WeakSet
 from typing import TYPE_CHECKING, Any, Optional, List, Dict
 from PyQt6.QtWidgets import (
@@ -26,7 +30,7 @@ from PyQt6.QtWidgets import (
     QStyleOptionViewItem, QStyle, QStyleOptionButton, QStylePainter, QScrollArea,
     QProgressDialog, QLayout
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize, QBuffer, QIODevice, QItemSelectionModel
+from PyQt6.QtCore import Qt, QEvent, pyqtSignal, QThread, QTimer, QSignalBlocker, QRect, QSize, QBuffer, QIODevice, QItemSelectionModel
 from PyQt6.QtGui import QColor, QBrush, QIcon, QPainter, QPen, QImageReader, QPixmap, QTextOption, QKeySequence, QShortcut
 from qfluentwidgets import (
     PrimaryPushButton, PushButton,
@@ -41,6 +45,7 @@ from database.product_sync import ProductSyncService, SyncProgress, build_extrac
 from database.models import ProductKnowledge, CustomerServiceKnowledge, KnowledgeMetaEntry, Shop
 from utils.logger_loguru import get_logger
 from ui.knowledge_visual import apply_knowledge_dialog
+from ui.product_knowledge_entry import ProductEntryDialog, record_product_entries
 
 if TYPE_CHECKING:
     from database.knowledge_service import KnowledgeService
@@ -49,6 +54,68 @@ logger = get_logger("KnowledgeUI")
 
 # 单店案例可达 500+ 条，一次性铺满表格会明显卡顿；超出的靠搜索定位。
 CS_TABLE_ROW_LIMIT = 500
+_PRODUCT_GOODS_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+@dataclass(frozen=True)
+class CatalogProductStrategyRequest:
+    shop_id: int
+    shop_identity: tuple[int, str]
+    goods_id: int | str
+    product_id: int
+    platform: str
+    shop_name: str
+    view_context: tuple[int, int]
+
+    @property
+    def record_identity(self):
+        return self.shop_id, self.shop_identity, self.goods_id, self.product_id, self.platform
+
+
+@dataclass(frozen=True)
+class _ProductCatalogView:
+    criteria: tuple[str | None, str, str, str | None] = (None, '', '', None)
+    page: int = 0
+    sort_column: int | None = None
+    sort_descending: bool = False
+    selected_identity: tuple | None = None
+    scroll_value: int = 0
+
+
+class _ProductCatalogTable(TableWidget):
+    """Keep a readable product column when the catalog has little width."""
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_columns()
+
+    def fit_columns(self, *, refresh_rows=False):
+        if self.columnCount() != 5:
+            return
+        compact = self.width() < 460
+        if not refresh_rows and compact == self.isColumnHidden(2):
+            return
+        self.setColumnHidden(2, compact)
+        self.setColumnHidden(3, compact)
+        height = max(38, self.fontMetrics().lineSpacing() * 2 + 12) if compact else 38
+        self.verticalHeader().setDefaultSectionSize(height)
+        for row in range(self.rowCount()):
+            product, platform, shop = (self.item(row, column) for column in (1, 2, 3))
+            if product is None or platform is None or shop is None:
+                continue
+            name = product.data(Qt.ItemDataRole.UserRole)
+            identity = f'{platform.text()} · {shop.text()}'
+            product.setText(f'{name}\n{identity}' if compact else name)
+            product.setToolTip(_literal_product_tooltip(f'{name}\n{identity}'))
+
+
+def _knowledge_shop_labels(shops):
+    names = [str(shop.shop_name or shop.shop_id) for shop in shops]
+    counts = Counter(names)
+    return [
+        f"{name}（店铺 {shop.shop_id}｜记录 {shop.id}）" if counts[name] > 1 else name
+        for shop, name in zip(shops, names)
+    ]
 
 
 def _product_platform_label(key):
@@ -57,6 +124,20 @@ def _product_platform_label(key):
     if key == 'douyin':
         return '抖音飞鸽'
     return PLATFORMS.get(key, {}).get('name') or key or '待核验'
+
+
+def _confirm_batch_product_learning(parent, message):
+    dialog = QMessageBox(parent)
+    dialog.setIcon(QMessageBox.Icon.Question)
+    dialog.setWindowTitle("批量学习")
+    dialog.setTextFormat(Qt.TextFormat.RichText)
+    dialog.setText(message)
+    dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+    dialog.button(QMessageBox.StandardButton.Yes).setText("开始学习")
+    dialog.button(QMessageBox.StandardButton.No).setText("取消")
+    dialog.setDefaultButton(QMessageBox.StandardButton.No)
+    dialog.setEscapeButton(QMessageBox.StandardButton.No)
+    return dialog.exec() == QMessageBox.StandardButton.Yes
 
 
 def _product_display_learn_status(product):
@@ -103,6 +184,7 @@ class KnowledgeTabScrollArea(QScrollArea):
         self._layout_timer.setSingleShot(True)
         self._layout_timer.timeout.connect(self._sync_layout)
         self.pivot.currentItemChanged.connect(self._schedule_layout)
+        self.pivot.installEventFilter(self)
         # Prevent the layout from stretching the strip before the deferred
         # width-dependent scrollbar calculation runs on first show.
         self.setFixedHeight(self.pivot.minimumSizeHint().height())
@@ -110,12 +192,21 @@ class KnowledgeTabScrollArea(QScrollArea):
     def _schedule_layout(self, *_args):
         self._layout_timer.start(0)
 
+    def eventFilter(self, watched, event):
+        if watched is self.pivot and event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.FontChange,
+                                                     QEvent.Type.StyleChange):
+            self._schedule_layout()
+        return super().eventFilter(watched, event)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._schedule_layout()
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.pivot.ensurePolished()
+        self.pivot.layout().activate()
+        self._sync_layout()
         self._schedule_layout()
 
     def _sync_layout(self):
@@ -231,6 +322,16 @@ class ProductElidedLabel(QLabel):
 def _literal_product_tooltip(text):
     """Display user-supplied product fields literally in Qt tooltips."""
     return '<qt><span style="white-space:pre-wrap">' + escape(str(text), quote=True) + '</span></qt>'
+
+
+def _set_product_learning_action(button, online_learning, learning):
+    button.setEnabled(online_learning and not learning)
+    if learning or not online_learning:
+        notice = ('本店该商品正在学习，请核对任务进度。' if learning
+                  else '在线学习使用拼多多商家后台，商品资料可在详情中维护。')
+        button.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
+        button.setAccessibleDescription(notice)
+        button.setToolTip(_literal_product_tooltip(notice))
 
 
 class ProductActionIconButton(PushButton):
@@ -426,11 +527,68 @@ class SyncWorker(QThread):
             self.sync_finished.emit(0, 1, False)
 
 
+def _extract_success_reports(process, goods_id):
+    if process.returncode != 0:
+        return []
+    return [
+        line for line in (process.stdout or "").splitlines()
+        if line.split(maxsplit=2)[:2] == [str(goods_id), "OK"]
+    ]
+
+
 def _extract_reported_success(process, goods_id):
-    return process.returncode == 0 and any(
-        line.split(maxsplit=2)[:2] == [str(goods_id), "OK"]
-        for line in (process.stdout or "").splitlines()
-    )
+    return bool(_extract_success_reports(process, goods_id))
+
+
+def _reported_knowledge_size(process, goods_id):
+    reports = _extract_success_reports(process, goods_id)
+    if len(reports) != 1:
+        return None
+    match = re.search(r"知识([1-9][0-9]*)字\s*$", reports[0])
+    try:
+        return int(match[1]) if match else None
+    except ValueError:
+        return None
+
+
+def _count_verified_learning_writes(service, shop_id, shop_identity, baselines, started_at, reports):
+    """Check the original shop's local records even if the operator has switched shops."""
+    expected = {goods_id: size for goods_id, size in reports.items()
+                if type(size) is int and size > 0 and goods_id in baselines}
+    if service is None or shop_identity is None or not expected:
+        return 0
+    try:
+        if KnowledgeUI._identity_map(service.get_all_shops()).get(shop_id) != shop_identity:
+            return 0
+        products = service.list_products_by_shop(shop_id)
+        read_at = datetime.now()
+        if KnowledgeUI._identity_map(service.get_all_shops()).get(shop_id) != shop_identity:
+            return 0
+        matches = {goods_id: [] for goods_id in expected}
+        for product in products:
+            if product.goods_id in matches:
+                matches[product.goods_id].append(product)
+
+        verified = 0
+        for goods_id, records in matches.items():
+            if len(records) != 1:
+                continue
+            product = records[0]
+            product_id, previous = baselines[goods_id]
+            extracted_at = product.last_extracted_at
+            content = product.extracted_content
+            if (product.id == product_id and product.shop_id == shop_id
+                    and _product_display_learn_status(product) == 'learned'
+                    and isinstance(content, str) and len(content) == expected[goods_id] and content.strip()
+                    and isinstance(extracted_at, datetime) and extracted_at.tzinfo is None
+                    and started_at < extracted_at <= read_at
+                    and (previous is None or (isinstance(previous, datetime)
+                                             and previous.tzinfo is None and previous < extracted_at))):
+                verified += 1
+    except Exception as exc:
+        logger.warning(f"商品学习结果回读失败: {type(exc).__name__}")
+        return 0
+    return verified
 
 
 class LearnWorker(QThread):
@@ -445,9 +603,11 @@ class LearnWorker(QThread):
         super().__init__(parent)
         self.shop_db_id = shop_db_id
         self.goods_id = goods_id
+        self.reported_knowledge_size = None
 
     def run(self):
         goods_id = self.goods_id
+        self.reported_knowledge_size = None
         try:
             from database.learning_service import ProductLearningService
             ProductLearningService().set_learn_status(self.shop_db_id, goods_id, 'learning')
@@ -459,6 +619,7 @@ class LearnWorker(QThread):
                                      encoding="utf-8", timeout=900)
             output = (process.stdout or "") + (process.stderr or "")
             success = _extract_reported_success(process, goods_id)
+            self.reported_knowledge_size = _reported_knowledge_size(process, goods_id)
             lines = [line.strip() for line in output.splitlines() if line.strip()]
             message = lines[-1] if lines else f"退出码 {process.returncode}"
             self.learn_finished.emit(goods_id, success, message)
@@ -482,6 +643,7 @@ class BatchLearnWorker(QThread):
         self.shop_db_id = shop_db_id
         self.items = list(items)
         self._cancelled = False
+        self.reported_knowledge_sizes = {}
 
     def cancel(self):
         self._cancelled = True
@@ -491,6 +653,7 @@ class BatchLearnWorker(QThread):
                                                LEARN_STATUS_LEARNING,
                                                LEARN_STATUS_FAILED)
         service = ProductLearningService()
+        self.reported_knowledge_sizes.clear()
         total = len(self.items)
         done = success = failed = 0
         cancelled = False
@@ -509,6 +672,9 @@ class BatchLearnWorker(QThread):
                 process = subprocess.run(command, capture_output=True, text=True,
                                          encoding="utf-8", timeout=900)
                 ok = _extract_reported_success(process, goods_id)
+                size = _reported_knowledge_size(process, goods_id)
+                if size is not None:
+                    self.reported_knowledge_sizes[goods_id] = size
             except Exception:
                 ok = False
             if not ok:
@@ -1214,6 +1380,7 @@ class KnowledgeUI(QWidget):
     """知识库管理主界面"""
 
     product_strategy_requested = pyqtSignal(object)
+    shop_ai_settings_requested = pyqtSignal()
     PRODUCT_PAGE_SIZE = 50
 
     def __init__(self, parent: Optional[QWidget] = None):
@@ -1279,6 +1446,8 @@ class KnowledgeUI(QWidget):
         self._scene_read_failed = False
         # OneDesk 1:1（E03 商品学习）：正在学习的商品 ID 集合（学习按钮去抖）。
         self._learning_product_keys: set = set()
+        self._active_learning_tasks = {}
+        self._recent_learning_tasks = deque(maxlen=50)
         # 标签缓存，避免重复重建下拉框
         self._last_cs_tags: tuple = ()
         self._cs_tag_popup_pending = False
@@ -1301,7 +1470,13 @@ class KnowledgeUI(QWidget):
 
         title = QLabel("知识库", self)
         title.setObjectName("knowledge-title")
-        main_layout.addWidget(title)
+        header = QHBoxLayout()
+        header.addWidget(title)
+        header.addStretch()
+        self.content_import_button = PushButton("内容导入", self)
+        self.content_import_button.clicked.connect(self._toggle_content_import)
+        header.addWidget(self.content_import_button)
+        main_layout.addLayout(header)
 
         # 顶部店铺选择栏
         shop_bar = QHBoxLayout()
@@ -1310,6 +1485,8 @@ class KnowledgeUI(QWidget):
         shop_label = QLabel("当前店铺:")
         shop_label.setFixedWidth(60)
         self.shop_combo = ComboBox()
+        shop_label.setBuddy(self.shop_combo)
+        self.shop_combo.setAccessibleName("当前知识库店铺")
         self.shop_combo.setMinimumWidth(180)
         self.shop_combo.setMaximumWidth(320)
         self.shop_combo.currentIndexChanged.connect(self._on_shop_changed)
@@ -1318,14 +1495,37 @@ class KnowledgeUI(QWidget):
         shop_bar.addWidget(self.shop_combo)
         shop_bar.addStretch()
 
-        main_layout.addLayout(shop_bar)
+        self.knowledge_shop_controls = QWidget(self)
+        shop_controls = QVBoxLayout(self.knowledge_shop_controls)
+        shop_controls.setContentsMargins(0, 0, 0, 0)
+        shop_controls.setSpacing(main_layout.spacing())
+        shop_controls.addLayout(shop_bar)
 
-        self.shop_empty_hint = QLabel("请检查店铺接入；如尚未添加，可通过左侧＋扫码登录", self)
+        self.shop_empty_hint = QLabel(
+            '已接入的店铺可在<a href="shop-ai-settings">店铺 AI 配置</a>中点击「创建本店知识库」。'
+            '首次接入请从左侧「＋」添加店铺。', self)
         self.shop_empty_hint.setObjectName("knowledge-shop-empty-hint")
+        self.shop_empty_hint.setTextFormat(Qt.TextFormat.RichText)
+        self.shop_empty_hint.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                                     | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self.shop_empty_hint.setOpenExternalLinks(False)
+        self.shop_empty_hint.linkActivated.connect(self._open_shop_ai_settings_from_hint)
         self.shop_empty_hint.setWordWrap(True)
         self.shop_empty_hint.setStyleSheet("color: #586B89; font-size: 12px;")
         self.shop_empty_hint.hide()
-        main_layout.addWidget(self.shop_empty_hint)
+        shop_controls.addWidget(self.shop_empty_hint)
+        self.shop_setup_hint = QLabel(
+            '其他已接入店铺可在<a href="shop-ai-settings">店铺 AI 配置</a>中建立本店知识库。', self)
+        self.shop_setup_hint.setObjectName("knowledge-shop-setup-hint")
+        self.shop_setup_hint.setTextFormat(Qt.TextFormat.RichText)
+        self.shop_setup_hint.setTextInteractionFlags(self.shop_empty_hint.textInteractionFlags())
+        self.shop_setup_hint.setOpenExternalLinks(False)
+        self.shop_setup_hint.linkActivated.connect(self._open_shop_ai_settings_from_hint)
+        self.shop_setup_hint.setWordWrap(True)
+        self.shop_setup_hint.setStyleSheet(self.shop_empty_hint.styleSheet())
+        self.shop_setup_hint.hide()
+        shop_controls.addWidget(self.shop_setup_hint)
+        main_layout.addWidget(self.knowledge_shop_controls)
 
         # SegmentedWidget 标签切换
         self.pivot = SegmentedWidget(self)
@@ -1368,12 +1568,8 @@ class KnowledgeUI(QWidget):
             text="通用规则",
             onClick=lambda: self._switch_to_base_rules_tab()
         )
-        self.pivot.addItem(
-            routeKey="content_import",
-            text="内容导入",
-            onClick=lambda: self._switch_to_content_import_tab()
-        )
         self.pivot.setCurrentItem("product")
+        self.stacked_widget.currentChanged.connect(self._update_content_import_button)
 
         # Preserve all four labels at narrow widths; the scrollbar is shown
         # only when the existing segmented control cannot fit in the viewport.
@@ -1392,6 +1588,11 @@ class KnowledgeUI(QWidget):
         self._product_empty_default = self.product_table.empty_hint.text()
         self._scene_empty_default = self.scene_product_table.empty_hint.text()
         logger.info("KnowledgeUI 初始化完成")
+
+    def _open_shop_ai_settings_from_hint(self, target):
+        if target == "shop-ai-settings" and (
+                not self.shop_empty_hint.isHidden() or not self.shop_setup_hint.isHidden()):
+            self.shop_ai_settings_requested.emit()
 
     @staticmethod
     def _identity_map(shops):
@@ -1454,20 +1655,42 @@ class KnowledgeUI(QWidget):
         self._product_read_failed = self._scene_read_failed = False
         self.product_retry_btn.hide()
         self.scene_retry_btn.hide()
+        self.sync_btn.hide()
+        self.product_entry_btn.setEnabled(False)
+        self.clear_btn.setEnabled(False)
+        self._arrange_product_toolbar()
         self.product_table.empty_hint.setText(self._product_empty_default)
         self.scene_product_table.empty_hint.setText(self._scene_empty_default)
         self.cs_hint_label.clear()
         self.cs_retry_btn.hide()
         self.cs_table.empty_hint.setText(self._cs_empty_default)
 
-    def _load_shops(self):
+    def show_source_cases(self, source, *, request_current):
+        """Open the case tab for an exact local shop row and platform identity."""
+        return self._show_verified_shop_tab(source, "cs_knowledge", request_current)
+
+    def show_shop_products(self, source, *, request_current):
+        """Open products under the exact local shop row and platform identity."""
+        return self._show_verified_shop_tab(source, "product", request_current)
+
+    def _show_verified_shop_tab(self, source, tab, request_current):
+        if (not isinstance(source, tuple) or len(source) != 3 or type(source[0]) is not int
+                or source[0] <= 0 or not all(isinstance(value, str) and value for value in source[1:])
+                or not request_current()):
+            return False
+        return self._load_shops(source=source, tab=tab, request_current=request_current)
+
+    def _load_shops(self, *, source=None, tab=None, request_current=None):
         """重载店铺列表；同一店铺仍存在时保留页签、筛选与当前表格。"""
         previous_id = self.current_shop_id
         try:
             shops = self.knowledge_service.get_all_shops()
             identities = self._identity_map(shops)
         except Exception:
+            if source is not None:
+                return False
             self.shop_empty_hint.hide()
+            self.shop_setup_hint.hide()
             if self.shop_combo.count() == 0:
                 with QSignalBlocker(self.shop_combo):
                     self.shop_combo.addItem("店铺读取失败")
@@ -1477,6 +1700,7 @@ class KnowledgeUI(QWidget):
                 self.shop_combo.setItemText(0, "店铺读取失败")
             self._shop_identities = {}
             self._current_shop_identity = None
+            self._sync_shop_picker_description()
             self._invalidate_cs_draft_viewers()
             self._clear_shop_view()
             self._product_scene_read_error('product')
@@ -1485,6 +1709,14 @@ class KnowledgeUI(QWidget):
             self._sync_cs_draft_button()
             self._show_message('warning', '店铺身份读取失败，暂无法查看草稿或提交案例。')
             return
+        if source is not None:
+            source_id, platform, official_id = source
+            identity = identities.get(source_id)
+            if identity is None or identity[1] != official_id or not request_current():
+                return False
+            metadata = self._shop_name_platform_map(shop_id=source_id, identity=identity).get(source_id)
+            if not metadata or metadata[1] != platform or not request_current():
+                return False
         self._shop_identities = identities
         blocker = QSignalBlocker(self.shop_combo)
         self.shop_combo.clear()
@@ -1494,7 +1726,9 @@ class KnowledgeUI(QWidget):
             self._shop_view_epoch += 1
             self.shop_combo.addItem("暂无可用店铺")
             self.shop_combo.setItemData(0, None)
+            self._sync_shop_picker_description()
             self.shop_empty_hint.show()
+            self.shop_setup_hint.hide()
             del blocker
             self.current_shop_id = None
             self._current_shop_identity = None
@@ -1509,32 +1743,56 @@ class KnowledgeUI(QWidget):
             self._product_read_failed = self._scene_read_failed = False
             self.product_retry_btn.hide()
             self.scene_retry_btn.hide()
+            self.sync_btn.hide()
+            self.product_entry_btn.setEnabled(False)
+            self.clear_btn.setEnabled(False)
+            self.product_sync_scope_label.clear()
+            self._arrange_product_toolbar()
             self.product_table.empty_hint.setText(self._product_empty_default)
-            self.scene_product_table.empty_hint.setText(self._scene_empty_default)
+            self.scene_product_table.empty_hint.setText("暂无可显示的场景商品")
             with QSignalBlocker(self.tag_combo):
                 self.tag_combo.clear()
                 self.tag_combo.addItem("全部", None)
             for table in (self.product_table, self.cs_table, self.scene_product_table):
                 table.setRowCount(0)
-            self.cs_table.empty_hint.setText(self._cs_empty_default)
+            self.cs_table.empty_hint.setText("暂无可显示的案例")
             self.cs_hint_label.clear()
             self.cs_retry_btn.hide()
             self._sync_cs_draft_button()
             return
 
         self.shop_empty_hint.hide()
+        self.shop_setup_hint.show()
         selected_index = 0
-        for i, shop in enumerate(shops):
-            self.shop_combo.addItem(shop.shop_name)
+        desired_id = source[0] if source is not None else previous_id
+        for i, (shop, label) in enumerate(zip(shops, _knowledge_shop_labels(shops))):
+            self.shop_combo.addItem(label)
             self.shop_combo.setItemData(i, shop.id)
             self._shop_cache[shop.id] = shop.shop_name
-            if shop.id == previous_id:
+            if shop.id == desired_id:
                 selected_index = i
         self.shop_combo.setCurrentIndex(selected_index)
+        self._sync_shop_picker_description()
         selected_id = self.shop_combo.itemData(selected_index)
         del blocker
+        if source is not None:
+            target_page = self.product_tab if tab == "product" else self.cs_tab
+            self._suspend_search_timers()
+            self.pivot.setCurrentItem(tab)
+            self.stacked_widget.setCurrentWidget(target_page)
         if selected_id != previous_id or self._current_shop_identity != identities.get(selected_id):
             self._on_shop_changed(selected_index)
+        elif source is not None:
+            if tab == "product":
+                self._refresh_product_table()
+                self._product_loaded = True
+            else:
+                self._refresh_cs_table()
+                self._cs_loaded = True
+        if source is not None:
+            return (request_current() and self.current_shop_id == source_id
+                    and self._current_shop_identity == identity
+                    and self.stacked_widget.currentWidget() is target_page)
 
     def _switch_to_product_tab(self):
         """切换到产品知识标签页（懒加载）"""
@@ -1569,16 +1827,46 @@ class KnowledgeUI(QWidget):
 
     def _init_content_import_tab(self):
         """初始化内容导入标签页（导入聊天记录导出/问答文本，自动提取入库）。"""
-        self.content_import_tab = ContentImportTab(self)
+        self.content_import_tab = ContentImportTab(self, knowledge_service=self.knowledge_service)
+        self.content_import_tab.cases_changed.connect(self._invalidate_imported_cases)
+
+    def _invalidate_imported_cases(self, scope):
+        if scope == (self.current_shop_id, self._current_shop_identity):
+            self._cs_loaded = False
 
     def _switch_to_content_import_tab(self):
-        """切换到内容导入标签页（页面自管店铺选择，切换时刷新店铺列表）。"""
+        """首次打开沿用知识库店铺，之后保留独立的导入选择。"""
+        preferred_scope = (self.current_shop_id, self._current_shop_identity)
         self._suspend_search_timers()
+        self.pivot.setCurrentItem("cs_knowledge")
         self.stacked_widget.setCurrentWidget(self.content_import_tab)
-        self.content_import_tab.load_shops()
+        self.content_import_tab.load_shops(preferred_scope=preferred_scope)
+
+    def _toggle_content_import(self):
+        if self.stacked_widget.currentWidget() is self.content_import_tab:
+            self._switch_to_cs_tab()
+        else:
+            self._switch_to_content_import_tab()
+
+    def _update_content_import_button(self, _index):
+        page = self.stacked_widget.currentWidget()
+        importing = page is self.content_import_tab
+        self.content_import_button.setText("返回案例库" if importing else "内容导入")
+        self.knowledge_shop_controls.setVisible(not importing and page is not self.base_rules_tab)
+
+    def _sync_shop_picker_description(self):
+        label = self.shop_combo.currentText()
+        selected = self.shop_combo.currentData()
+        description = label
+        if selected is not None and self._shop_identities.get(selected) is None:
+            description = f"{label}（店铺身份待核验）"
+        self.shop_combo.setAccessibleName(f"当前知识库店铺：{description}" if description else "当前知识库店铺")
+        self.shop_combo.setToolTip(_literal_product_tooltip(description) if description else "")
+        self.shop_combo.setAccessibleDescription(description)
 
     def _on_shop_changed(self, index: int):
         """店铺切换（懒加载，只刷新当前可见标签页）"""
+        self._sync_shop_picker_description()
         shop_id = self.shop_combo.itemData(index)
         if shop_id is not None:
             identity = self._shop_identities.get(shop_id)
@@ -1615,8 +1903,8 @@ class KnowledgeUI(QWidget):
                 self._refresh_scene_products()
                 self._scene_loaded = True
 
-    def _shop_name_platform_map(self, *, shop_id=None, identity=None):
-        """Return display metadata, scoped to a verified shop for product rows."""
+    def _shop_name_platform_map(self, *, shop_id=None, identity=None, include_binding=False):
+        """Read task drawer metadata or resolve a verified shop for product rows."""
         try:
             with self.knowledge_service.get_session() as session:
                 from sqlalchemy import select
@@ -1629,12 +1917,18 @@ class KnowledgeUI(QWidget):
                     query = query.where(Shop.id == shop_id, Shop.channel_id == channel_id,
                                         Shop.shop_id == official_shop_id)
                 rows = session.execute(query).scalars().all()
-                return {
-                    shop.id: (shop.shop_name,
-                              getattr(getattr(shop, 'channel', None), 'channel_name', '') or '')
-                    for shop in rows
-                }
+                bindings = self._identity_map(rows) if include_binding else {}
+                result = {}
+                for shop in rows:
+                    metadata = (shop.shop_name, getattr(getattr(shop, 'channel', None), 'channel_name', '') or '')
+                    if include_binding:
+                        metadata += (bindings.get(shop.id),)
+                    result[shop.id] = metadata
+                return result
         except Exception:
+            if shop_id is None:
+                # The task drawer distinguishes read failures from an empty shop directory.
+                raise
             return {}
 
     def _open_task_drawer(self):
@@ -1642,33 +1936,91 @@ class KnowledgeUI(QWidget):
         from ui.sync_task_drawer import SyncTaskDrawer
         if self._task_drawer is None or sip.isdeleted(self._task_drawer):
             self._task_drawer = SyncTaskDrawer(
-                self, shop_lookup=self._shop_name_platform_map)
+                self, shop_lookup=lambda: self._shop_name_platform_map(include_binding=True),
+                learning_tasks=self._learning_task_records,
+                product_knowledge=self._learning_product_knowledge)
         self._task_drawer.load_tasks()
         self._task_drawer.show()
         self._task_drawer.raise_()
         self._task_drawer.activateWindow()
 
+    def _learning_task_records(self):
+        return [dict(task) for task in (
+            *reversed(self._active_learning_tasks.values()), *self._recent_learning_tasks)]
+
+    def _learning_product_knowledge(self, target):
+        """Read the task's original product independently of the selected store."""
+        shop_id, identity, goods_id, product_id = target
+        service = self.knowledge_service
+        try:
+            if identity is None or self._identity_map(service.get_all_shops()).get(shop_id) != identity:
+                return None
+            product = service.get_product_by_goods_id(shop_id, goods_id)
+            if product is None or (product.shop_id, product.goods_id, product.id) != (shop_id, goods_id, product_id):
+                return None
+            shops = service.get_all_shops()
+            if self._identity_map(shops).get(shop_id) != identity:
+                return None
+            shop = next(shop for shop in shops if shop.id == shop_id)
+            status = {
+                'pending': '未学习', 'learning': '学习中', 'learned': '已学习',
+                'failed': '学习失败', 'unknown': '待核验',
+            }[_product_display_learn_status(product)]
+            updated = getattr(product, 'updated_at', None)
+            rows = [
+                '以下为当前知识库记录。任务结果见任务详情。',
+                '',
+                f'店铺  {shop.shop_name or shop_id}',
+                f'商品  {product.goods_name or "—"}',
+                f'商品 ID  {goods_id}',
+                f'库内学习状态  {status}',
+            ]
+            if isinstance(updated, datetime):
+                rows.append(f'最近更新  {updated:%Y-%m-%d %H:%M:%S}')
+            content = (product.extracted_content or '').strip() or '暂无已保存的商品知识。'
+            return '\n'.join((*rows, '', '商品知识', content))
+        except Exception as exc:
+            logger.warning(f'学习任务商品知识回读失败: {type(exc).__name__}')
+            return None
+
     def _open_product_catalog(self):
         from sqlalchemy import func, select
+        from core.reception_reply_strategies import official_id_present
         from database.models import Channel
 
+        view_context = (self._shop_view_epoch, self._knowledge_view_epoch)
+        saved_view = getattr(self, '_product_catalog_view', None) or _ProductCatalogView()
+        criteria = saved_view.criteria
         dialog = QDialog(self)
         dialog.setWindowTitle('跨店商品总览')
-        dialog.resize(760, 480)
+        screen = dialog.screen()
+        available = screen.availableGeometry() if screen is not None else None
+        if available is not None and available.isValid():
+            dialog.resize(min(760, max(1, available.width() - 24)),
+                          min(480, max(1, available.height() - 48)))
+        else:
+            dialog.resize(760, 480)
         layout = QVBoxLayout(dialog)
         source_note = QLabel('显示各店铺已入库的商品知识。', dialog)
         source_note.setWordWrap(True)
         layout.addWidget(source_note)
         filters = QGridLayout()
         platform = ComboBox(dialog)
+        platform.setAccessibleName('按平台筛选商品')
         platform.addItem('全部平台', userData=None)
         for key in ('douyin', 'pinduoduo'):
             platform.addItem(_product_platform_label(key), userData=key)
+        if criteria[0] is not None and platform.findData(criteria[0]) < 0:
+            platform.addItem(_product_platform_label(criteria[0]), userData=criteria[0])
+        platform.setCurrentIndex(platform.findData(criteria[0]))
         search = QLineEdit(dialog)
+        search.setAccessibleName('按商品名称或完整商品 ID 搜索')
         search.setPlaceholderText('商品名称或完整商品 ID')
+        search.setText(criteria[1])
         shop_search = QLineEdit(dialog)
         shop_search.setPlaceholderText('店铺名称')
         shop_search.setAccessibleName('按店铺名称筛选')
+        shop_search.setText(criteria[2])
         state_labels = {'pending': '未学习', 'learning': '学习中',
                         'learned': '已学习', 'failed': '学习失败'}
         learning_state = ComboBox(dialog)
@@ -1677,6 +2029,7 @@ class KnowledgeUI(QWidget):
         for key, label in state_labels.items():
             learning_state.addItem(label, userData=key)
         learning_state.addItem('状态待核验', userData='unknown')
+        learning_state.setCurrentIndex(learning_state.findData(criteria[3]))
         search_button = PushButton('搜索')
         reset_button = PushButton('重置')
         filters.addWidget(search, 0, 0, 1, 2)
@@ -1688,20 +2041,31 @@ class KnowledgeUI(QWidget):
         filters.setColumnStretch(1, 1)
         filters.setColumnStretch(2, 1)
         layout.addLayout(filters)
-        table = TableWidget(dialog)
+        table = _ProductCatalogTable(dialog)
+        table.setAccessibleName('跨店商品结果')
+        table.setAccessibleDescription('选中商品后按回车打开。')
         table.setColumnCount(5)
         table.setHorizontalHeaderLabels(['商品 ID', '商品名称', '平台', '店铺', '学习状态'])
         table.verticalHeader().hide()
         table.setWordWrap(False)
         table.setTextElideMode(Qt.TextElideMode.ElideRight)
-        table.setColumnWidth(3, 140)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header = table.horizontalHeader()
+        header.setMinimumSectionSize(54)
+        for column, width in ((0, 72), (2, 74), (3, 90), (4, 82)):
+            table.setColumnWidth(column, width)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         layout.addWidget(table)
-        footer = QHBoxLayout()
+        footer = QGridLayout()
+        footer.setColumnStretch(0, 1)
         status = QLabel()
         status.setObjectName('productCatalogStatus')
         status.setWordWrap(True)
+        selection_note = CaptionLabel('', dialog)
+        selection_note.setObjectName('productCatalogSelection')
+        selection_note.setWordWrap(True)
+        selection_note.setTextFormat(Qt.TextFormat.PlainText)
+        selection_note.hide()
         previous = PushButton('上一页')
         following = PushButton('下一页')
         page_number = QSpinBox(dialog)
@@ -1714,32 +2078,98 @@ class KnowledgeUI(QWidget):
         retry.hide()
         open_button = PushButton('打开商品')
         open_button.setEnabled(False)
+        strategy_button = PushButton('新增商品策略')
+        strategy_button.setEnabled(False)
+        strategy_button.setToolTip('按所选抖音或拼多多商品的店铺和商品范围准备策略草稿。')
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        footer.addWidget(status, 1)
-        footer.addWidget(previous)
-        footer.addWidget(following)
-        footer.addWidget(page_number)
-        footer.addWidget(jump)
-        footer.addWidget(retry)
-        footer.addWidget(open_button)
+        footer.addWidget(status, 0, 0, 1, 3)
+        footer.addWidget(selection_note, 1, 0, 1, 3)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        actions.addWidget(retry)
+        actions.addWidget(open_button)
+        actions.addWidget(strategy_button)
+        close_button = PushButton('关闭总览')
+        close_button.clicked.connect(dialog.reject)
+        actions.addWidget(close_button)
+        footer.addLayout(actions, 2, 0, 1, 3)
+        pagination = QHBoxLayout()
+        pagination.addWidget(previous)
+        pagination.addWidget(following)
+        pagination.addWidget(page_number)
+        pagination.addWidget(jump)
+        pagination.addStretch()
+        footer.addLayout(pagination, 3, 0, 1, 3)
         layout.addLayout(footer)
         page = 0
+        page_count = 0
         page_size = 50
-        criteria = (None, '', '', None)
         selected_product = None
-        retry_target = 0
+        strategy_request = None
+        retry_request = (saved_view.page, True)
         load_generation = 0
         platform_options_loaded = False
-        sort_column = None
-        sort_descending = False
+        sort_column = saved_view.sort_column
+        sort_descending = saved_view.sort_descending
         sort_fields = (ProductKnowledge.goods_id, ProductKnowledge.goods_name,
                        Channel.channel_name, Shop.shop_name, ProductKnowledge.learn_status)
+        if sort_column is not None:
+            header.setSortIndicator(sort_column, Qt.SortOrder.DescendingOrder if sort_descending
+                                    else Qt.SortOrder.AscendingOrder)
+            header.setSortIndicatorShown(True)
 
-        def load(target):
-            nonlocal page, retry_target, platform_options_loaded, load_generation
+        def draft_criteria():
+            return (platform.currentData(), search.text().strip(), shop_search.text().strip(),
+                    learning_state.currentData())
+
+        def selected_row():
+            if not table.isEnabled():
+                return None
+            rows = table.selectionModel().selectedRows(0)
+            return rows[0].data(Qt.ItemDataRole.UserRole) if len(rows) == 1 else None
+
+        def update_actions():
+            selected = selected_row()
+            unapplied = draft_criteria() != criteria
+            can_page = table.isEnabled() and not unapplied
+            previous.setEnabled(can_page and page > 0)
+            following.setEnabled(can_page and page + 1 < page_count)
+            page_number.setEnabled(can_page and page_count > 1)
+            jump.setEnabled(can_page and page_count > 1)
+            retry.setEnabled(not unapplied)
+            open_button.setEnabled(selected is not None and not unapplied)
+            strategy_issue = ''
+            search_notice = '筛选条件已改动，请点击搜索更新结果。' if unapplied else ''
+            if unapplied:
+                strategy_issue = search_notice
+            elif selected is None:
+                strategy_issue = '请先选择商品。'
+            elif selected.platform not in ('douyin', 'pinduoduo'):
+                strategy_issue = '该平台暂未接入商品策略。'
+            elif (not official_id_present(selected.shop_identity[1])
+                  or type(selected.goods_id) not in (int, str)
+                  or not official_id_present(str(selected.goods_id))):
+                strategy_issue = '请先核对官方店铺 ID 和商品 ID。'
+            strategy_button.setEnabled(not strategy_issue)
+            if selected is not None:
+                description = (f'{_product_platform_label(selected.platform)} · {selected.shop_name}\n'
+                               f'官方店铺 ID {selected.shop_identity[1] or "—"} · 商品 ID {selected.goods_id}')
+            else:
+                description = ''
+            open_button.setAccessibleDescription(search_notice or description)
+            strategy_description = '\n'.join(filter(None, (description, strategy_issue)))
+            strategy_button.setAccessibleDescription(strategy_description)
+            note = search_notice or (strategy_description if selected is not None else '')
+            selection_note.setText(note)
+            selection_note.setVisible(bool(note))
+
+        def load(target, restore=False):
+            nonlocal page, page_count, retry_request, platform_options_loaded, load_generation
             load_generation += 1
             generation = load_generation
+            table.setEnabled(False)
+            update_actions()
             platform_key, keyword, shop_keyword, state = criteria
             query = (select(ProductKnowledge.goods_id, ProductKnowledge.goods_name,
                             Channel.channel_name, Shop.shop_name, Shop.id, Shop.channel_id,
@@ -1776,12 +2206,8 @@ class KnowledgeUI(QWidget):
             except Exception:
                 if generation != load_generation:
                     return
-                retry_target = target
+                retry_request = (target, restore)
                 status.setText('商品总览读取失败，请重试。')
-                table.setEnabled(False)
-                open_button.setEnabled(False)
-                for control in (previous, following, page_number, jump):
-                    control.setEnabled(False)
                 retry.show()
                 return
             if generation != load_generation:
@@ -1792,15 +2218,16 @@ class KnowledgeUI(QWidget):
                         if key and platform.findData(key) < 0:
                             platform.addItem(_product_platform_label(key), userData=key)
                 platform_options_loaded = True
+            page_count = (total + page_size - 1) // page_size
             if not rows and target > 0:
                 # Other windows can remove or update products between page requests.
-                load(0)
+                load(max(0, page_count - 1) if target >= page_count else 0, restore)
                 return
             page = target
             retry.hide()
             table.setRowCount(0)
-            table.setEnabled(True)
             table.setRowCount(min(len(rows), page_size))
+            restored_row = None
             for index, row in enumerate(rows[:page_size]):
                 for column, value in enumerate(row[:4]):
                     if column == 2:
@@ -1808,31 +2235,39 @@ class KnowledgeUI(QWidget):
                     label = str(value or '')
                     item = QTableWidgetItem(label)
                     item.setToolTip(_literal_product_tooltip(label))
+                    if column == 1:
+                        item.setData(Qt.ItemDataRole.UserRole, label)
                     table.setItem(index, column, item)
-                table.item(index, 0).setData(Qt.ItemDataRole.UserRole,
-                                            (row[4], (row[5], row[6]), row[0], row[7]))
+                request = CatalogProductStrategyRequest(
+                    shop_id=row[4], shop_identity=(row[5], row[6]), goods_id=row[0],
+                    product_id=row[7], platform=row[2], shop_name=row[3], view_context=view_context)
+                table.item(index, 0).setData(Qt.ItemDataRole.UserRole, request)
+                if restore and request.record_identity == saved_view.selected_identity:
+                    restored_row = index
                 table.setItem(index, 4, QTableWidgetItem(state_labels.get(row[8], '状态待核验')))
-            page_count = (total + page_size - 1) // page_size
+            table.fit_columns(refresh_rows=True)
             status.setText(f'第 {page + 1} / {page_count} 页 · 共 {total} 条' if rows else '暂无匹配商品')
-            previous.setEnabled(page > 0)
-            following.setEnabled(page + 1 < page_count)
             page_number.setRange(1, max(1, page_count))
             page_number.setValue(page + 1)
-            page_number.setEnabled(page_count > 1)
-            jump.setEnabled(page_count > 1)
+            table.setEnabled(True)
+            if restored_row is not None:
+                table.selectRow(restored_row)
+            if restore:
+                def restore_scroll():
+                    if not sip.isdeleted(dialog) and dialog.isVisible() and generation == load_generation:
+                        table.verticalScrollBar().setValue(saved_view.scroll_value)
+
+                # Qt scrolls the current cell into view when the modal is first laid out.
+                QTimer.singleShot(0, restore_scroll)
+            update_actions()
 
         previous.setEnabled(False)
         following.setEnabled(False)
 
         def apply_filters():
             nonlocal criteria
-            criteria = (platform.currentData(), search.text().strip(), shop_search.text().strip(),
-                        learning_state.currentData())
+            criteria = draft_criteria()
             table.setRowCount(0)
-            previous.setEnabled(False)
-            following.setEnabled(False)
-            page_number.setEnabled(False)
-            jump.setEnabled(False)
             load(0)
 
         search_button.clicked.connect(apply_filters)
@@ -1847,15 +2282,19 @@ class KnowledgeUI(QWidget):
         reset_button.clicked.connect(reset_filters)
         search.returnPressed.connect(apply_filters)
         shop_search.returnPressed.connect(apply_filters)
+        search.textChanged.connect(update_actions)
+        shop_search.textChanged.connect(update_actions)
         platform.currentIndexChanged.connect(apply_filters)
         learning_state.currentIndexChanged.connect(apply_filters)
         previous.clicked.connect(lambda: load(page - 1))
         following.clicked.connect(lambda: load(page + 1))
         jump.clicked.connect(lambda: load(page_number.value() - 1))
-        retry.clicked.connect(lambda: load(retry_target))
+        retry.clicked.connect(lambda: load(*retry_request))
 
         def sort_results(column):
             nonlocal sort_column, sort_descending
+            if draft_criteria() != criteria:
+                return
             sort_descending = sort_column == column and not sort_descending
             sort_column = column
             header = table.horizontalHeader()
@@ -1863,35 +2302,76 @@ class KnowledgeUI(QWidget):
                                     else Qt.SortOrder.AscendingOrder)
             header.setSortIndicatorShown(True)
             table.setRowCount(0)
-            previous.setEnabled(False)
-            following.setEnabled(False)
-            page_number.setEnabled(False)
-            jump.setEnabled(False)
             load(0)
 
         table.horizontalHeader().setSectionsClickable(True)
         table.horizontalHeader().sectionClicked.connect(sort_results)
 
-        def open_selected():
-            nonlocal selected_product
-            if not table.isEnabled():
+        def open_selected(*, for_strategy=False):
+            nonlocal selected_product, strategy_request
+            if draft_criteria() != criteria:
                 return
-            rows = table.selectionModel().selectedRows(0)
-            if len(rows) != 1:
+            selected = selected_row()
+            if selected is None:
                 return
-            selected_product = rows[0].data(Qt.ItemDataRole.UserRole)
-            if selected_product is not None:
-                dialog.accept()
+            if for_strategy:
+                if not strategy_button.isEnabled():
+                    return
+                if (self._shop_view_epoch, self._knowledge_view_epoch) != view_context:
+                    status.setText('知识库页面已变化，请重新打开跨店总览。')
+                    return
+                strategy_request = selected
+            else:
+                selected_product = (selected.shop_id, selected.shop_identity, selected.goods_id, selected.product_id)
+            dialog.accept()
 
-        table.itemSelectionChanged.connect(
-            lambda: open_button.setEnabled(bool(table.selectionModel().selectedRows(0))))
-        open_button.clicked.connect(open_selected)
+        table.itemSelectionChanged.connect(update_actions)
+        open_button.clicked.connect(lambda: open_selected())
+        strategy_button.clicked.connect(lambda: open_selected(for_strategy=True))
         table.itemActivated.connect(lambda *_: open_selected())
-        load(0)
-        dialog.exec()
-        dialog.deleteLater()
-        if selected_product is not None:
+        load(saved_view.page, True)
+        result = dialog.exec()
+        if not sip.isdeleted(dialog):
+            if (not sip.isdeleted(self)
+                    and (self._shop_view_epoch, self._knowledge_view_epoch) == view_context):
+                if table.isEnabled():
+                    selected = selected_row()
+                    self._product_catalog_view = _ProductCatalogView(
+                        criteria, page, sort_column, sort_descending,
+                        selected.record_identity if selected is not None else None,
+                        table.verticalScrollBar().value())
+                elif criteria != saved_view.criteria:
+                    # Keep the applied filters after a read failure, without retaining stale rows.
+                    self._product_catalog_view = _ProductCatalogView(
+                        criteria, retry_request[0], sort_column, sort_descending)
+            dialog.deleteLater()
+        if result != QDialog.DialogCode.Accepted or sip.isdeleted(self):
+            return
+        if strategy_request is not None:
+            self.product_strategy_requested.emit(strategy_request)
+        elif selected_product is not None:
             self._open_catalog_product(*selected_product)
+
+    def _catalog_strategy_request_current(self, request):
+        view_context = (self._shop_view_epoch, self._knowledge_view_epoch)
+        return (request.view_context == view_context and self._catalog_strategy_product_current(request)
+                and view_context == (self._shop_view_epoch, self._knowledge_view_epoch))
+
+    def _catalog_strategy_product_current(self, request):
+        """Check the catalog record independently of the current visible shop."""
+        from sqlalchemy import select
+        from database.models import Channel
+
+        if sip.isdeleted(self) or request.platform not in ('douyin', 'pinduoduo'):
+            return False
+        query = (select(ProductKnowledge.goods_id, Shop.channel_id, Shop.shop_id, Channel.channel_name)
+                 .join(Shop, ProductKnowledge.shop_id == Shop.id)
+                 .join(Channel, Shop.channel_id == Channel.id)
+                 .where(ProductKnowledge.id == request.product_id, Shop.id == request.shop_id))
+        with self.knowledge_service.get_session() as session:
+            row = session.execute(query).one_or_none()
+        return (row is not None and tuple(row) == (request.goods_id, *request.shop_identity, request.platform)
+                and not sip.isdeleted(self))
 
     def _open_catalog_product(self, shop_id, identity, goods_id, product_id):
         index = self.shop_combo.findData(shop_id)
@@ -1942,6 +2422,13 @@ class KnowledgeUI(QWidget):
         self._product_id_label = QLabel("产品 ID")
         self._product_name_label = QLabel("商品名")
         self._product_content_label = QLabel("学习状态")
+        for label, control in (
+            (self._product_id_label, self.product_id_search),
+            (self._product_name_label, self.product_name_search),
+            (self._product_content_label, self.product_content_filter),
+        ):
+            label.setBuddy(control)
+            control.setAccessibleName(label.text())
         filters.addWidget(self._product_id_label, 0, 0)
         filters.addWidget(self.product_id_search, 0, 1)
         filters.addWidget(self._product_name_label, 0, 2)
@@ -1955,20 +2442,12 @@ class KnowledgeUI(QWidget):
         self._product_filters_wide = False
         layout.addWidget(filter_card)
         # OneDesk 对齐（2026-11-12）：任务进度入口（TaskDrawer）。
-        task_row = QHBoxLayout()
-        task_row.addStretch(1)
-        self.task_progress_btn = PushButton("任务进度")
+        self.task_progress_btn = PushButton("任务进度", self.product_tab)
         self.task_progress_btn.clicked.connect(self._open_task_drawer)
-        task_row.addWidget(self.task_progress_btn)
-        catalog_button = PushButton('跨店总览')
+        catalog_button = self.product_catalog_btn = PushButton('跨店总览', self.product_tab)
         catalog_button.setObjectName('productCatalogButton')
         catalog_button.clicked.connect(self._open_product_catalog)
-        task_row.addWidget(catalog_button)
-        self._product_task_row = task_row
-        self._product_task_inline = False
-        layout.addLayout(task_row)
         self._arrange_product_filters()
-        self._arrange_product_task()
         self._product_search_timer = QTimer(self)
         self._product_search_timer.setSingleShot(True)
         self._product_search_timer.setInterval(300)
@@ -1982,31 +2461,43 @@ class KnowledgeUI(QWidget):
         toolbar.setHorizontalSpacing(8)
         toolbar.setVerticalSpacing(8)
         self.sync_btn = PrimaryPushButton("同步产品知识")
+        self.sync_btn.hide()
         self.sync_btn.setToolTip("现有同步流程使用拼多多商家后台；其他平台尚未验证。")
         self.sync_btn.clicked.connect(self._on_sync_clicked)
+        self.product_entry_btn = PushButton("录入商品")
+        self.product_entry_btn.setAccessibleName("录入商品知识或导入 CSV")
+        self.product_entry_btn.clicked.connect(self._on_product_entry_clicked)
         # OneDesk 1:1（E03）：批量学习按钮（原 BatchLearn，逐商品浏览器提取）
         self.batch_learn_btn = PushButton("批量学习")
-        self.batch_learn_btn.setToolTip("对本店全部未学习的商品逐个执行 AI 学习；每个商品约 1-3 分钟。")
+        self.batch_learn_btn.setToolTip("逐件学习本店未学习或学习失败的商品，包括筛选隐藏的商品。")
+        self.batch_learn_btn.setAccessibleDescription(self.batch_learn_btn.toolTip())
         self.batch_learn_btn.clicked.connect(self._on_batch_learn_clicked)
-        self.clear_btn = PushButton("清空全部")
+        self.clear_btn = PushButton("清空本店商品")
+        self.clear_btn.setEnabled(False)
+        self.clear_btn.setToolTip("清空当前店铺的全部商品知识；商品筛选不会缩小清空范围。")
+        self.clear_btn.setAccessibleDescription(self.clear_btn.toolTip())
         self.clear_btn.clicked.connect(self._on_clear_clicked)
 
         toolbar.addWidget(self.sync_btn, 0, 0)
-        toolbar.addWidget(self.clear_btn, 0, 1)
+        toolbar.addWidget(self.product_entry_btn, 0, 1)
+        toolbar.addWidget(self.clear_btn, 0, 2)
         self.product_retry_btn = PushButton("重试读取")
         self.product_retry_btn.clicked.connect(lambda: self._retry_product_scene('product'))
         self.product_retry_btn.hide()
-        toolbar.addWidget(self.product_retry_btn, 0, 2)
+        toolbar.addWidget(self.product_retry_btn, 0, 3)
         self.product_drafts_btn = PushButton("查看本店草稿")
         self.product_drafts_btn.clicked.connect(self._show_cs_drafts)
         self.product_drafts_btn.hide()
-        toolbar.addWidget(self.product_drafts_btn, 0, 3)
-        toolbar.setColumnStretch(4, 1)
+        toolbar.addWidget(self.product_drafts_btn, 0, 4)
+        toolbar.addWidget(self.task_progress_btn, 0, 5)
+        toolbar.addWidget(self.product_catalog_btn, 0, 6)
+        toolbar.setColumnStretch(7, 1)
         self._product_toolbar = toolbar
-        self._product_toolbar_wrapped = False
+        self._product_toolbar_state = None
         layout.addLayout(toolbar)
-        sync_scope = QLabel("当前商品同步流程面向拼多多；其他平台尚未验证。")
+        sync_scope = self.product_sync_scope_label = QLabel("请先选择店铺，再查看可用的商品操作。")
         sync_scope.setObjectName("product-sync-scope")
+        sync_scope.setTextFormat(Qt.TextFormat.PlainText)
         sync_scope.setWordWrap(True)
         layout.addWidget(sync_scope)
 
@@ -2027,6 +2518,8 @@ class KnowledgeUI(QWidget):
 
         # 产品表格
         self.product_table = ProductKnowledgeTable()
+        self.product_table.setAccessibleName("产品知识表")
+        self.product_table.setAccessibleDescription("选中商品后按 Enter 打开商品详情。")
         self.product_table.setIconSize(QSize(38, 38))
         self.product_table.viewportChanged.connect(self._schedule_product_thumbnails)
         self.product_table.setColumnCount(8)
@@ -2058,6 +2551,10 @@ class KnowledgeUI(QWidget):
         self.product_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
         self.product_table.setColumnWidth(5, 132)  # 四个 32px 操作按钮及左右边距
         self.product_table.verticalHeader().setDefaultSectionSize(50)  # 设置默认行高
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self.product_table)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(self._view_selected_product)
         layout.addWidget(self.product_table)
 
         pagination = QGridLayout()
@@ -2090,6 +2587,8 @@ class KnowledgeUI(QWidget):
         self.scene_product_search.setPlaceholderText("搜索商品ID或商品名")
         self.scene_product_search.setAccessibleName("搜索当前店铺的场景商品")
         self.scene_product_search.setClearButtonEnabled(True)
+        self.scene_product_search.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.scene_product_search.setMinimumWidth(100)
         self._scene_search_dirty = False
         self._scene_search_timer = QTimer(self)
         self._scene_search_timer.setSingleShot(True)
@@ -2109,6 +2608,7 @@ class KnowledgeUI(QWidget):
         layout.addLayout(toolbar)
 
         self.scene_product_table = TableWidget()
+        self.scene_product_table.setAccessibleName("场景知识商品表")
         self.scene_product_table.setColumnCount(6)
         self.scene_product_table.setHorizontalHeaderLabels(["商品ID", "商品名称", "价格", "售前", "售中", "售后"])
         self.scene_product_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -2182,6 +2682,8 @@ class KnowledgeUI(QWidget):
         self._cs_search_timer.timeout.connect(self._finish_cs_search)
         self.cs_search_edit.textChanged.connect(self._cs_search_changed)
         self.cs_hint_label = QLabel("")
+        self.cs_hint_label.setWordWrap(True)
+        self.cs_hint_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.cs_hint_label.setStyleSheet("color: #888888;")
         search_row.addWidget(self.cs_search_edit, 1)
         search_row.addWidget(self.cs_drafts_btn)
@@ -2196,6 +2698,14 @@ class KnowledgeUI(QWidget):
 
         # 客服知识表格
         self.cs_table = TableWidget()
+        self.cs_table.setAccessibleName("客服案例表")
+        case_keyboard_hint = "选中案例后按 Enter 编辑。"
+        self.cs_table.setAccessibleDescription(case_keyboard_hint)
+        self.cs_table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.cs_table.horizontalScrollBar().rangeChanged.connect(
+            lambda minimum, maximum: self.cs_table.setAccessibleDescription(
+                case_keyboard_hint + ("可横向滚动查看其余列。" if maximum > minimum else ""))
+        )
         self.cs_table.setColumnCount(6)
         self.cs_table.setHorizontalHeaderLabels(["标题", "内容", "标签", "状态", "更新时间", "操作"])
         self.cs_table.setAlternatingRowColors(True)  # 交替行颜色
@@ -2212,8 +2722,13 @@ class KnowledgeUI(QWidget):
         self.cs_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.cs_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
         self.cs_table.setColumnWidth(5, 240)  # 操作列：编辑 / 停用 / 删除
+        self._arrange_case_columns()
         self.cs_table.verticalHeader().setDefaultSectionSize(50)  # 设置默认行高
         self.cs_table.cellDoubleClicked.connect(lambda row, _column: self._on_edit_cs(row))
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            shortcut = QShortcut(QKeySequence(key), self.cs_table)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(self._edit_selected_case)
         layout.addWidget(self.cs_table)
 
     def _init_base_rules_tab(self):
@@ -2245,6 +2760,7 @@ class KnowledgeUI(QWidget):
         layout.addLayout(self._base_rules_toolbar)
 
         self.base_rules_table = TableWidget()
+        self.base_rules_table.setAccessibleName("通用规则表")
         self.base_rules_table.setColumnCount(4)
         self.base_rules_table.setHorizontalHeaderLabels(["场景", "买家问法", "处理口径", "状态"])
         self.base_rules_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -2515,7 +3031,11 @@ class KnowledgeUI(QWidget):
             self.product_table.setRowCount(0)
             self.product_table.empty_hint.setText('产品知识读取失败或店铺身份无法确认\n请点击重试读取')
             self.product_hint_label.setText('读取失败，请重试')
+            self.product_sync_scope_label.setText('商品操作待核验，请重试读取。')
             self.product_retry_btn.show()
+            self.sync_btn.hide()
+            self.product_entry_btn.setEnabled(False)
+            self.clear_btn.setEnabled(False)
             self._arrange_product_toolbar()
         else:
             self._scene_read_failed = True
@@ -2646,7 +3166,9 @@ class KnowledgeUI(QWidget):
                 continue
             if name_query and name_query not in (product.goods_name or '').casefold():
                 continue
-            status = _product_display_learn_status(product)
+            learning = ((product.shop_id, product.goods_id) in self._learning_product_keys
+                        or getattr(self, '_batch_learning_item', None) == (product.shop_id, product.goods_id))
+            status = 'learning' if learning else _product_display_learn_status(product)
             # The filter must agree with the status badge shown in each row.
             if state in ('learned', 'learning', 'failed', 'unknown') and status != state:
                 continue
@@ -2658,26 +3180,53 @@ class KnowledgeUI(QWidget):
             self._product_page_index = 0
             self._product_page_key = key
         total = len(products)
-        self.product_table.empty_hint.setText(
-            "当前筛选无匹配商品，可清空关键词或将学习状态切换为「全部」。"
-            if source and not total else self._product_empty_default
-        )
+        empty_hint = self._product_empty_default
+        context = getattr(self, '_product_shop_context', None)
+        details = context[2] if (context and context[:2] == selected_scope[:2]) else None
+        shop_name, platform = details if isinstance(details, tuple) and len(details) == 2 else ('', '')
+        self.sync_btn.setVisible(platform == 'pinduoduo')
+        self.product_entry_btn.setEnabled(bool(platform))
+        if platform == 'pinduoduo':
+            operation_note = '可从拼多多商家后台同步与学习，也可按官方商品 ID 录入。'
+        elif platform:
+            operation_note = '本店支持按官方商品 ID 录入，暂未接入在线同步。'
+        else:
+            operation_note = '店铺平台待核验，请核对店铺后操作。'
+        if shop_name and platform:
+            scope_label = shop_name
+            if self._shop_cache.get(self.current_shop_id) == shop_name:
+                scope_label = self.shop_combo.currentText() or shop_name
+            operation_note = f'商品操作范围为「{scope_label}」。{operation_note}'
+        self.product_sync_scope_label.setText(operation_note)
+        self.clear_btn.setEnabled(bool(source))
+        self._arrange_product_toolbar()
+        if source and not total:
+            empty_hint = "当前筛选无匹配商品，可清空关键词或将学习状态切换为「全部」。"
+        elif not source and context and context[:2] == selected_scope[:2]:
+            if platform == "pinduoduo":
+                empty_hint = "本店暂无商品记录，可点击「同步产品知识」或「录入商品」。"
+            elif platform:
+                empty_hint = "本店暂无商品记录，可点击「录入商品」并填写官方商品 ID。"
+            else:
+                empty_hint = "本店暂无商品记录。请先核对店铺平台，以确认可用的录入方式。"
+        self.product_table.empty_hint.setText(empty_hint)
         self._product_page_count = (total + self.PRODUCT_PAGE_SIZE - 1) // self.PRODUCT_PAGE_SIZE
         self._product_page_index = min(self._product_page_index, max(0, self._product_page_count - 1))
         first = self._product_page_index * self.PRODUCT_PAGE_SIZE
         page_products = products[first:first + self.PRODUCT_PAGE_SIZE]
-        context = getattr(self, '_product_shop_context', None)
-        details = context[2] if (context and context[:2] == selected_scope[:2]) else None
-        shop_name, platform = details if isinstance(details, tuple) and len(details) == 2 else ('', '')
         shop_name = str(shop_name or '待核验')
+        online_learning = platform == 'pinduoduo'
         platform = _product_platform_label(platform)
         verb = '匹配' if total > self.PRODUCT_PAGE_SIZE else '显示'
         self.product_hint_label.setText(f"{verb} {total} / {len(source)} 条")
         page_number = self._product_page_index + 1 if total else 0
-        self.product_page_label.setText(f'第 {page_number} / {self._product_page_count} 页 · 共 {total} 条')
+        if total:
+            self.product_page_label.setText(f'第 {page_number} / {self._product_page_count} 页 · 共 {total} 条')
+        else:
+            self.product_page_label.setText('没有匹配商品' if source else '暂无商品')
         pending_search = self._product_search_timer.isActive()
-        self.product_previous_page_button.setEnabled(not pending_search and self._product_page_index > 0)
-        self.product_next_page_button.setEnabled(not pending_search and page_number < self._product_page_count)
+        reason = "搜索结果更新中。" if pending_search else ""
+        self._update_product_page_buttons(page_number, reason)
         self._thumbnail_generation += 1
         render_generation = self._thumbnail_generation
         self._thumbnail_rows.clear()
@@ -2724,6 +3273,7 @@ class KnowledgeUI(QWidget):
             # 商品ID
             item = QTableWidgetItem(str(product.goods_id))
             item.setData(Qt.ItemDataRole.UserRole, product.id)
+            item.setData(_PRODUCT_GOODS_ROLE, product.goods_id)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.product_table.setItem(row, 0, item)
             if not current_render():
@@ -2796,7 +3346,9 @@ class KnowledgeUI(QWidget):
                     return
 
             # 学习状态徽章（OneDesk 1:1 E03：真实学习状态机，2026-11-13）
-            status = _product_display_learn_status(product)
+            learning = ((product.shop_id, product.goods_id) in self._learning_product_keys
+                        or getattr(self, '_batch_learning_item', None) == (product.shop_id, product.goods_id))
+            status = 'learning' if learning else _product_display_learn_status(product)
             status_text, status_fg, status_bg = {
                 'learned': ("已学习", "#13835A", "#E7F7EF"),
                 'learning': ("学习中", "#155EEF", "#E8F1FB"),
@@ -2826,16 +3378,9 @@ class KnowledgeUI(QWidget):
             detail_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id,
                                        generation=self._thumbnail_generation:
                                        self._product_page_action('detail', sid, gid, pid, generation))
-            learning = ((product.shop_id, product.goods_id) in self._learning_product_keys
-                        or getattr(self, '_batch_learning_item', None) == (product.shop_id, product.goods_id))
             learn_btn = ProductActionIconButton("学习中" if learning else "学习", learn_icon,
                                                 f"AI 学习商品：{product.goods_name}（商品 ID：{product.goods_id}）")
-            learn_btn.setEnabled(not learning)
-            if learning:
-                notice = '本店该商品正在学习，请核对任务进度。'
-                learn_btn.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
-                learn_btn.setAccessibleDescription(notice)
-                learn_btn.setToolTip(_literal_product_tooltip(notice))
+            _set_product_learning_action(learn_btn, online_learning, learning)
             learn_btn.clicked.connect(lambda _, sid=self.current_shop_id, gid=product.goods_id, pid=product.id,
                                       generation=self._thumbnail_generation:
                                       self._product_page_action('learn', sid, gid, pid, generation))
@@ -2861,6 +3406,7 @@ class KnowledgeUI(QWidget):
             if not current_render():
                 return
             compact_cell = self._product_compact_cell(product, identity, view_icon, delete_icon, copy_icon, learn_icon,
+                                                      online_learning,
                                                       item_description='商品图片等待加载' if valid_product_thumbnail_url(url)
                                                       else '商品图片不可用或来源未验证')
             name_label = compact_cell.findChild(QLabel, 'compact-product-name')
@@ -2892,7 +3438,8 @@ class KnowledgeUI(QWidget):
         self._arrange_product_table()
         self._schedule_product_thumbnails()
 
-    def _product_compact_cell(self, product, identity, view_icon, delete_icon, copy_icon, learn_icon, item_description):
+    def _product_compact_cell(self, product, identity, view_icon, delete_icon, copy_icon, learn_icon,
+                              online_learning, item_description):
         container = QWidget()
         wrapper = QHBoxLayout(container)
         wrapper.setContentsMargins(0, 0, 0, 0)
@@ -2939,12 +3486,7 @@ class KnowledgeUI(QWidget):
         learn = ProductActionIconButton('学习中' if learning else '学习', learn_icon,
                                         f'AI 学习商品：{product.goods_name}（商品 ID：{goods_text}）')
         learn.setFixedSize(24, 24)
-        learn.setEnabled(not learning)
-        if learning:
-            notice = '本店该商品正在学习，请核对任务进度。'
-            learn.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
-            learn.setAccessibleDescription(notice)
-            learn.setToolTip(_literal_product_tooltip(notice))
+        _set_product_learning_action(learn, online_learning, learning)
         learn.clicked.connect(lambda _, sid=identity[0], gid=identity[3], pid=identity[2],
                               generation=identity[6]: self._product_page_action('learn', sid, gid, pid, generation))
         bottom.addWidget(learn)
@@ -2954,7 +3496,7 @@ class KnowledgeUI(QWidget):
         strategy.clicked.connect(lambda _, sid=identity[0], gid=identity[3], pid=identity[2],
                                  generation=identity[6]: self._product_page_action('strategy', sid, gid, pid, generation))
         bottom.addWidget(strategy)
-        learn_status = _product_display_learn_status(product)
+        learn_status = 'learning' if learning else _product_display_learn_status(product)
         status_text, status_color, status_background = {
             'learned': ('已学习', '#13835A', '#E7F7EF'),
             'learning': ('学习中', '#155EEF', '#E8F1FB'),
@@ -3097,15 +3639,25 @@ class KnowledgeUI(QWidget):
         # 搜索防抖期间不能对旧筛选结果翻页或执行旧行操作。
         self._thumbnail_generation += 1
         if hasattr(self, 'product_previous_page_button'):
-            self.product_previous_page_button.setEnabled(False)
-            self.product_next_page_button.setEnabled(False)
+            self._update_product_page_buttons(0, "搜索结果更新中。")
 
     def _reset_product_pagination(self, error=False):
         self._product_page_count = 0
         if hasattr(self, 'product_page_label'):
-            self.product_page_label.setText('商品数量待核验' if error else '第 0 / 0 页 · 共 0 条')
-            self.product_previous_page_button.setEnabled(False)
-            self.product_next_page_button.setEnabled(False)
+            self.product_page_label.setText('商品数量待核验' if error else '暂无可分页商品')
+            self._update_product_page_buttons(0, self.product_page_label.text())
+
+    def _update_product_page_buttons(self, page_number, reason):
+        page_text = self.product_page_label.text()
+        controls = (
+            (self.product_previous_page_button, page_number > 1, "查看上一页", "已是第一页"),
+            (self.product_next_page_button, page_number < self._product_page_count, "查看下一页", "已是最后一页"),
+        )
+        for button, can_move, action, boundary in controls:
+            button.setEnabled(can_move and not reason)
+            hint = reason or (f"{page_text}。{action if can_move else boundary}。" if page_number else page_text)
+            button.setToolTip(hint)
+            button.setAccessibleDescription(hint)
 
     def _change_product_page(self, delta):
         if self._product_read_failed or self._product_search_timer.isActive():
@@ -3152,6 +3704,12 @@ class KnowledgeUI(QWidget):
                     or self._product_search_timer.isActive()):
                 self._show_message('warning', '店铺或商品身份已变化或无法确认，请刷新后重试。')
                 return
+            metadata = self._shop_name_platform_map(shop_id=shop_id, identity=identity).get(shop_id)
+            if (not metadata or metadata[1] != 'pinduoduo' or self.current_shop_id != shop_id
+                    or self._current_shop_identity != identity or self._shop_view_epoch != epoch
+                    or self._thumbnail_generation != generation or self._product_search_timer.isActive()):
+                self._show_message('warning', '请核对当前店铺平台。在线学习使用拼多多商家后台。')
+                return
             self._learn_product_identity(shop_id, goods_id, product_id, generation)
         elif action == 'delete':
             self._delete_product_identity(shop_id, goods_id, product_id)
@@ -3169,24 +3727,67 @@ class KnowledgeUI(QWidget):
         if task_key in self._learning_product_keys:
             self._show_message('warning', '该商品正在学习中，请稍候。')
             return
+        context = getattr(self, '_product_shop_context', None)
+        shop_details = context[2] if context and context[:2] == (shop_id, view_identity) else None
+        shop_name, platform = shop_details or ('', '')
+        product = next((
+            product for product in getattr(self, '_product_cache', ())
+            if (product.shop_id, product.goods_id, product.id) == (shop_id, goods_id, product_id)
+        ), None)
+        product_name = product.goods_name if product is not None else ''
+        baselines = {}
+        if product is not None:
+            baselines[goods_id] = product_id, getattr(product, 'last_extracted_at', None)
         self._learning_product_keys.add(task_key)
         self._render_product_table()
 
         worker = LearnWorker(shop_id, goods_id, self)
         self._learn_worker = worker  # 持引用，防 GC
+        task_id = f'learn-{uuid4().hex}'
+        self._active_learning_tasks[task_id] = {
+            'task_id': task_id, 'shop_db_id': shop_id,
+            'shop_name': shop_name, 'platform': _product_platform_label(platform) if platform else '',
+            'goods_id': str(goods_id), 'current_goods_name': product_name,
+            'status': 'running', 'current': 0, 'total': 1,
+            'created_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+        }
+        if view_identity is not None and product is not None:
+            self._active_learning_tasks[task_id]['product_scope'] = (shop_id, view_identity, goods_id, product_id)
         result_received = False
+        outcome = ('unverified', 0, '学习线程退出，未收到任务结果。')
+
+        def finish_task(status, current, detail):
+            task = self._active_learning_tasks.pop(task_id, None)
+            if task is not None:
+                task.update(status=status, current=current, detail=detail,
+                            finished_at=time.strftime('%Y-%m-%d %H:%M:%S'))
+                self._recent_learning_tasks.appendleft(task)
 
         def on_finished(reported_gid, ok, _message):
-            nonlocal result_received
+            nonlocal result_received, outcome
+            if result_received or task_id not in self._active_learning_tasks:
+                return
             result_received = True
             product_ref = f'知识库店铺记录 ID {shop_id} · 商品 {goods_id}'
             if reported_gid != goods_id:
+                outcome = ('unverified', 0, '学习结果与任务商品不一致。')
                 self._show_message('warning', f'{product_ref} 的学习结果与任务商品不一致，请核对商品知识。')
                 return
+            verified = ok and _count_verified_learning_writes(
+                getattr(self, 'knowledge_service', None), shop_id, view_identity, baselines, started_at,
+                {goods_id: getattr(worker, 'reported_knowledge_size', None)},
+            )
+            if verified:
+                outcome = ('succeeded', 1, '已在本地知识库核对本次更新。')
+                notice = f'{product_ref} 的学习内容已更新。'
+            elif ok:
+                outcome = ('unverified', 1, '执行器报告完成，请核对该商品的学习内容。')
+                notice = f'{product_ref} 的学习任务报告完成，请核对所属店铺和商品知识。'
+            else:
+                outcome = ('failed', 1, '执行器报告失败，请核对商品知识和运行日志。')
+                notice = f'{product_ref} 学习失败，请核对商品知识和运行日志。'
             # Keep updates tied to the shop and product that launched this worker.
             recorded_status = None
-            notice = (f'{product_ref} 的学习任务报告完成，请核对所属店铺和商品知识。' if ok
-                      else f'{product_ref} 学习失败，请核对商品知识和运行日志。')
             if (view_identity is not None and self.current_shop_id == shop_id
                     and self._current_shop_identity == view_identity):
                 if (self._knowledge_hidden or self.stacked_widget.currentWidget() is not self.product_tab
@@ -3195,7 +3796,7 @@ class KnowledgeUI(QWidget):
                 elif not self._product_read_failed:
                     previous_cache = self._product_cache
                     self._refresh_product_table()
-                    if (self._product_cache is not previous_cache and not self._product_read_failed
+                    if (not verified and self._product_cache is not previous_cache and not self._product_read_failed
                             and self.current_shop_id == self._product_cache_shop_id == shop_id
                             and self._current_shop_identity == view_identity):
                         matches = [product for product in self._product_cache
@@ -3210,6 +3811,7 @@ class KnowledgeUI(QWidget):
 
         def release_task():
             self._learning_product_keys.discard(task_key)
+            finish_task(*outcome)
             if not result_received:
                 self._show_message(
                     'warning', f'知识库店铺记录 ID {shop_id} · 商品 {goods_id} 的学习线程已退出，'
@@ -3227,11 +3829,13 @@ class KnowledgeUI(QWidget):
         worker.learn_finished.connect(on_finished)
         worker.finished.connect(release_task)
         worker.finished.connect(worker.deleteLater)
+        started_at = datetime.now()
         try:
             worker.start()
         except RuntimeError:
             if not worker.isRunning():
                 self._learning_product_keys.discard(task_key)
+                finish_task('unverified', 0, '学习启动结果待核验。')
                 worker.deleteLater()
                 if self._learn_worker is worker:
                     self._learn_worker = None
@@ -3544,6 +4148,7 @@ class KnowledgeUI(QWidget):
         for row, product in enumerate(products):
             if not current_render(): return
             gid_item = QTableWidgetItem(str(product.goods_id))
+            gid_item.setToolTip(str(product.goods_id))
             gid_item.setData(Qt.ItemDataRole.UserRole, product.id)
             gid_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             table.setItem(row, 0, gid_item)
@@ -3658,10 +4263,16 @@ class KnowledgeUI(QWidget):
         self._cs_read_generation += 1
         generation = self._cs_read_generation
         self._cs_refresh_depth += 1
+        table = self.cs_table
+        updates_were_enabled = table.updatesEnabled()
+        if updates_were_enabled:
+            table.setUpdatesEnabled(False)
         try:
             return self._refresh_cs_table_view(generation)
         finally:
             self._cs_refresh_depth -= 1
+            if updates_were_enabled and not sip.isdeleted(table):
+                table.setUpdatesEnabled(True)
 
     def _refresh_cs_table_view(self, generation):
         """刷新客服知识表格"""
@@ -3703,6 +4314,9 @@ class KnowledgeUI(QWidget):
             all_tags = tuple(sorted(self.knowledge_service.get_all_tags(shop_id)))
             if all_tags != self._last_cs_tags and self._case_tag_menu_visible():
                 if current():
+                    close_signal = getattr(self.tag_combo.dropMenu, 'closedSignal', None)
+                    if close_signal is not None and not self._cs_tag_popup_pending:
+                        close_signal.connect(self._on_case_tag_menu_closed)
                     self._cs_tag_popup_pending = True
                     self._cs_search_dirty = True
                     self.cs_table.setEnabled(False)
@@ -3758,13 +4372,10 @@ class KnowledgeUI(QWidget):
         keyword = (self.cs_search_edit.text() or "").strip()
         cs_list, total, truncated = filter_cs_rows(cs_list, keyword)
         if hasattr(self, "cs_hint_label"):
+            count = f"匹配 {total} 条" if keyword or current_selection is not None else f"共 {total} 条"
             if truncated:
-                self.cs_hint_label.setText(
-                    f"共 {total} 条，仅显示前 {CS_TABLE_ROW_LIMIT} 条，用搜索缩小范围")
-            elif keyword:
-                self.cs_hint_label.setText(f"匹配 {total} 条")
-            else:
-                self.cs_hint_label.setText(f"共 {total} 条")
+                count += f"，仅显示前 {CS_TABLE_ROW_LIMIT} 条。可用关键词或标签缩小范围。"
+            self.cs_hint_label.setText(count)
 
         table = self.cs_table
         selected = table.selectionModel().selectedRows(0)
@@ -3781,9 +4392,14 @@ class KnowledgeUI(QWidget):
 
         for row, cs in enumerate(cs_list):
             if not current_render(): return
-            # 标题（把 id 挂在单元格上，避免同标题多条目时改错行）
+            # 构建只读预览，保留案例 ID 供行操作定位。
+            status_text = {True: "启用", False: "禁用"}[cs.enabled] if type(cs.enabled) is bool else "待核验"
+            tags = cs.tags or ""
             item = QTableWidgetItem(cs.title)
             item.setData(Qt.ItemDataRole.UserRole, cs.id)
+            case_metadata = f"状态：{status_text}\n标签：{tags or '无'}"
+            item.setToolTip(_literal_product_tooltip(f"{cs.title}\n{case_metadata}"))
+            item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, case_metadata)
             self.cs_table.setItem(row, 0, item)
             if not current_render(): return
 
@@ -3797,13 +4413,14 @@ class KnowledgeUI(QWidget):
             if not current_render(): return
 
             # 标签
-            item = QTableWidgetItem(cs.tags or "")
+            item = QTableWidgetItem(tags)
+            if tags:
+                item.setToolTip(_literal_product_tooltip(tags))
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.cs_table.setItem(row, 2, item)
             if not current_render(): return
 
             # 状态
-            status_text = {True: "启用", False: "禁用"}[cs.enabled] if type(cs.enabled) is bool else "待核验"
             item = QTableWidgetItem(status_text)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.cs_table.setItem(row, 3, item)
@@ -3823,9 +4440,13 @@ class KnowledgeUI(QWidget):
             btn_layout.setSpacing(4)
 
             edit_btn = PushButton("编辑")
+            edit_btn.setAccessibleName(f"编辑案例 {cs.id}")
             edit_btn.clicked.connect(lambda _, sid=self.current_shop_id, cid=cs.id, epoch=self._shop_view_epoch:
                                      self._queue_case_edit(sid, cid, epoch))
             toggle_btn = PushButton("停用" if cs.enabled is True else "启用")
+            toggle_btn.setAccessibleName(f"{toggle_btn.text()}案例 {cs.id}")
+            if cs.enabled is True:
+                toggle_btn.setToolTip("停用后保留案例，可随时重新启用。")
             if type(cs.enabled) is not bool:
                 toggle_btn.setEnabled(False)
                 toggle_btn.setToolTip("案例状态待核验，请刷新后再操作。")
@@ -3833,12 +4454,16 @@ class KnowledgeUI(QWidget):
                                        epoch=self._shop_view_epoch:
                                        self._toggle_cs_identity(sid, cid, expected_enabled=enabled, expected_epoch=epoch))
             delete_btn = PushButton("删除")
+            delete_btn.setAccessibleName(f"删除案例 {cs.id}")
+            delete_btn.setToolTip("永久删除案例。暂时停止使用时可选择停用。")
             delete_btn.clicked.connect(lambda _, sid=self.current_shop_id, cid=cs.id, epoch=self._shop_view_epoch:
                                        self._delete_cs_identity(sid, cid, expected_epoch=epoch))
 
-            btn_layout.addWidget(edit_btn)
-            btn_layout.addWidget(toggle_btn)
-            btn_layout.addWidget(delete_btn)
+            for button in (edit_btn, toggle_btn, delete_btn):
+                button.setAccessibleDescription(
+                    "\n".join(part for part in (cs.title, case_metadata, button.toolTip()) if part))
+                button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                btn_layout.addWidget(button, 1)
             cell_widget.setLayout(btn_layout)
             self.cs_table.setCellWidget(row, 5, cell_widget)
             if not current_render(): return
@@ -3871,11 +4496,21 @@ class KnowledgeUI(QWidget):
         if current() and not self._cs_search_dirty and not self._cs_search_timer.isActive():
             self.cs_table.setEnabled(True)
 
+    def _view_selected_product(self):
+        if (self._knowledge_hidden or self.stacked_widget.currentWidget() is not self.product_tab
+                or self._product_read_failed or self._product_read_dirty or self._product_search_dirty
+                or self._product_search_timer.isActive() or not self.product_table.isEnabled()):
+            return
+        selected = self.product_table.selectionModel().selectedRows(0)
+        if len(selected) == 1:
+            self._view_product(selected[0].row())
+
     def _view_product(self, row: int):
         """查看/编辑产品详情"""
         item = self.product_table.item(row, 0)
         if item is not None:
-            self._view_product_identity(self.current_shop_id, int(item.text()), item.data(Qt.ItemDataRole.UserRole))
+            self._view_product_identity(self.current_shop_id, item.data(_PRODUCT_GOODS_ROLE),
+                                        item.data(Qt.ItemDataRole.UserRole))
 
     def _product_for_identity(self, shop_id, goods_id, product_id, identity):
         if identity is None or self._verified_shop_identity(shop_id) != identity:
@@ -3965,7 +4600,8 @@ class KnowledgeUI(QWidget):
         """删除产品"""
         item = self.product_table.item(row, 0)
         if item is not None:
-            self._delete_product_identity(self.current_shop_id, int(item.text()), item.data(Qt.ItemDataRole.UserRole))
+            self._delete_product_identity(self.current_shop_id, item.data(_PRODUCT_GOODS_ROLE),
+                                        item.data(Qt.ItemDataRole.UserRole))
 
     def _delete_product_identity(self, shop_id, goods_id, product_id):
         epoch = self._shop_view_epoch
@@ -3978,8 +4614,10 @@ class KnowledgeUI(QWidget):
 
         confirm = QMessageBox.question(
             self, "确认删除",
-            f"确定要删除产品 «{product.goods_name}» 吗？\n\n删除后无法恢复。",
+            f"<p>确定要删除产品「{escape(str(product.goods_name))}」吗？</p>"
+            f"<p>商品 ID：{escape(str(goods_id))}</p><p>删除后无法恢复。</p>",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
         if confirm == QMessageBox.StandardButton.Yes:
             current = self._product_for_identity(shop_id, goods_id, product_id, identity)
@@ -4004,18 +4642,26 @@ class KnowledgeUI(QWidget):
         if self.current_shop_id is None:
             return
         target_shop_id = self.current_shop_id
+        shop_epoch = self._shop_view_epoch
         identity = self._verified_shop_identity(target_shop_id)
-        if identity is None:
+        if identity is None or self._shop_view_epoch != shop_epoch:
             self._show_message("warning", "店铺身份无法确认，请刷新后重试。")
             return
 
+        shop_name = self.shop_combo.currentText() if self.shop_combo.currentData() == target_shop_id else ""
+        shop_label = f"「{escape(shop_name)}」" if shop_name else "当前店铺"
         confirm = QMessageBox.question(
             self, "确认清空",
-            f"确定要清空当前店铺的所有产品知识吗？\n\n此操作不受当前筛选限制，清空后无法恢复。",
+            f"<p>确定要清空{shop_label}的所有产品知识吗？</p>"
+            f"<p>店铺 ID：{escape(str(identity[1]))}</p>"
+            "<p>此操作不受当前筛选限制，清空后无法恢复。</p>",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
         if confirm == QMessageBox.StandardButton.Yes:
-            if self._verified_shop_identity(target_shop_id) != identity:
+            if (self._shop_view_epoch != shop_epoch
+                    or self._verified_shop_identity(target_shop_id) != identity
+                    or self._shop_view_epoch != shop_epoch):
                 self._show_message("warning", "店铺已切换，请重新确认清空范围")
                 return
             try:
@@ -4044,32 +4690,47 @@ class KnowledgeUI(QWidget):
             self._show_message('warning', '请刷新当前店铺商品后，再开始批量学习。')
             return
         items = []
+        baselines = {}
+        retry_count = 0
         for product in products:
             if getattr(product, 'shop_id', None) != shop_id:
                 continue
-            status = getattr(product, 'learn_status', None) or (
-                'learned' if bool((product.extracted_content or '').strip()) else 'pending')
-            if status in ('learned', 'learning'):
+            status = _product_display_learn_status(product)
+            if status not in ('pending', 'failed'):
                 continue
+            retry_count += status == 'failed'
             items.append({'goods_id': product.goods_id, 'goods_name': product.goods_name})
+            product_id = getattr(product, 'id', None)
+            if product_id is not None:
+                baselines[product.goods_id] = product_id, getattr(product, 'last_extracted_at', None)
         if not items:
             self._show_message('info', '本店没有待学习的商品（未学习或学习失败为空）。')
             return
-        answer = QMessageBox.question(
-            self, '批量学习',
-            f'知识库店铺记录 ID：{shop_id}\n'
-            f'将逐个学习本店商品列表中符合条件的 {len(items)} 件商品，包含当前筛选未显示的商品。\n'
-            '每件商品通常需要 1-3 分钟。点击停止后，当前商品处理完毕才会停止。\n\n是否开始？',
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
+        view_identity = getattr(self, '_current_shop_identity', None)
+        context = getattr(self, '_product_shop_context', None)
+        shop_details = context[2] if context and context[:2] == (shop_id, view_identity) else None
+        shop_name, platform = shop_details or ('', '')
+        shop_label = (f"{_product_platform_label(platform)} · {shop_name}" if shop_name and platform
+                      else shop_name or "当前店铺")
+        if not _confirm_batch_product_learning(
+            self,
+            f'<p>{escape(shop_label)}<br>知识库店铺记录 ID：{shop_id}</p>'
+            f'<p>将逐个学习本店商品列表中符合条件的 {len(items)} 件商品，包含当前筛选未显示的商品。'
+            f'<br>未学习 {len(items) - retry_count} 件，学习失败待重试 {retry_count} 件。</p>'
+            '<p>每件商品通常需要 1-3 分钟。点击停止后，当前商品处理完毕才会停止。</p><p>是否开始？</p>',
+        ):
             return
 
-        if (self._shop_view_epoch != shop_epoch or self.current_shop_id != shop_id
-                or self._product_read_failed
-                or self._product_cache_shop_id != shop_id or self._product_cache is not products
-                or self._learning_product_keys or getattr(self, '_batch_learn_worker', None) is not None):
-            self._show_message('warning', '店铺、商品列表或学习状态已变化，请重新核对后开始。')
+        def scope_is_current():
+            return (self._shop_view_epoch == shop_epoch and self.current_shop_id == shop_id
+                    and getattr(self, '_current_shop_identity', None) == view_identity
+                    and getattr(self, '_product_shop_context', None) == context
+                    and not self._product_read_failed and self._product_cache_shop_id == shop_id
+                    and self._product_cache is products and not self._learning_product_keys)
+
+        changed_message = '店铺、商品列表或学习状态已变化，请重新核对后开始。'
+        if not scope_is_current() or getattr(self, '_batch_learn_worker', None) is not None:
+            self._show_message('warning', changed_message)
             return
 
         progress = QProgressDialog('准备开始…', '完成当前商品后停止', 0, len(items), self)
@@ -4082,50 +4743,133 @@ class KnowledgeUI(QWidget):
         worker = BatchLearnWorker(shop_id, items, self)
         self._batch_learn_worker = worker
         self._batch_learning_item = None
-        completed = 0
+        item_names = {item['goods_id']: item['goods_name'] for item in items}
+        task_id = f'learn-{uuid4().hex}'
+        task = {
+            'task_id': task_id, 'shop_db_id': shop_id, 'shop_name': shop_name,
+            'platform': _product_platform_label(platform) if platform else '',
+            'batch': True, 'status': 'running', 'current': 0, 'total': len(items),
+            'success': 0, 'failed': 0, 'created_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+        }
+        self._active_learning_tasks[task_id] = task
         batch_result = None
+        item_results = {}
+        mismatched_items = False
+        stop_requested = False
 
         def on_started(goods_id):
+            nonlocal mismatched_items
+            if self._batch_learn_worker is not worker:
+                return
+            if goods_id not in item_names or goods_id in item_results or self._batch_learning_item is not None:
+                mismatched_items = True
+                return
             self._batch_learning_item = (shop_id, goods_id)
-            progress.setLabelText(f'正在学习商品 {goods_id}（{completed + 1}/{len(items)}）')
+            task.update(goods_id=str(goods_id), current_goods_name=item_names.get(goods_id, ''))
+            progress.setLabelText(f'正在学习商品 {goods_id}（{task["current"] + 1}/{task["total"]}）')
             if self.current_shop_id == shop_id and self._shop_view_epoch == shop_epoch:
                 self._render_product_table()
 
         def on_finished_item(goods_id, ok):
-            nonlocal completed
+            nonlocal mismatched_items
+            if self._batch_learn_worker is not worker:
+                return
+            if (goods_id in item_results or goods_id not in item_names
+                    or self._batch_learning_item != (shop_id, goods_id) or type(ok) is not bool):
+                mismatched_items = True
+                return
+            item_results[goods_id] = ok
             self._batch_learning_item = None
-            completed += 1
-            progress.setValue(completed)
-            if self.current_shop_id == shop_id and self._shop_view_epoch == shop_epoch:
-                self._render_product_table()
+            task['current'] += 1
+            task['success' if ok else 'failed'] += 1
+            task.update(goods_id='', current_goods_name='')
+            if task['current'] == task['total']:
+                progress.setLabelText('商品处理结束，正在核对批次结果…')
+            elif not stop_requested:
+                progress.setLabelText(f'已处理 {task["current"]}/{task["total"]} 件，等待下一件商品…')
+            progress.setValue(task['current'])
+            if (self.current_shop_id == shop_id and self._shop_view_epoch == shop_epoch
+                    and self._current_shop_identity == view_identity):
+                self._refresh_product_table()
 
         def on_batch_result(total, done, success, failed, cancelled):
             nonlocal batch_result
             batch_result = total, done, success, failed, cancelled
 
         def on_finished():
+            if self._batch_learn_worker is not worker:
+                return
             self._batch_learn_worker = None
             self._batch_learning_item = None
-            progress.reset()
-            progress.deleteLater()
+            status, level = 'unverified', 'warning'
+            verification_note = '请核对商品知识。'
             if batch_result is None:
-                self._show_message('warning', f'店铺 {shop_id}：批量学习线程已退出，未收到任务结果，请核对商品知识。')
+                detail = '批量学习线程已退出，未收到任务结果。'
             else:
                 total, done, success, failed, cancelled = batch_result
-                summary = (f'批量学习已取消：处理 {done}/{total}（报告成功 {success}，失败 {failed}）；请核对商品知识。'
-                           if cancelled else
-                           f'批量学习任务已结束：报告成功 {success}/{total}，失败 {failed}；请核对商品知识。')
-                self._show_message('info' if not failed else 'warning', f'店铺 {shop_id}：{summary}')
+                counts = (task['total'], task['current'], task['success'], task['failed'])
+                if (mismatched_items or (total, done, success, failed) != counts
+                        or (done != total and not cancelled)):
+                    detail = '批量学习的进度和结束记录不一致。'
+                else:
+                    sizes = getattr(worker, 'reported_knowledge_sizes', None)
+                    reports = ({gid: size for gid, size in sizes.items() if item_results.get(gid)}
+                               if isinstance(sizes, dict) else {})
+                    verified = _count_verified_learning_writes(
+                        getattr(self, 'knowledge_service', None), shop_id, view_identity, baselines, started_at, reports,
+                    )
+                    task.update(verified=verified, unverified=success - verified)
+                    if cancelled:
+                        status = 'cancelled'
+                    elif failed:
+                        status = 'failed'
+                    elif verified == total:
+                        status = 'succeeded'
+                    level = 'warning' if failed else 'info'
+                    detail = '批量学习已取消。' if cancelled else '批量学习已结束。'
+                    if verified:
+                        verification_note = f'本地已核对 {verified} 件，待核验 {success - verified} 件。'
+            task.update(status=status, detail=detail if 'verified' in task else detail + verification_note,
+                        goods_id='', current_goods_name='',
+                        finished_at=time.strftime('%Y-%m-%d %H:%M:%S'))
+            self._active_learning_tasks.pop(task_id)
+            self._recent_learning_tasks.appendleft(task)
+            progress.reset()
+            progress.deleteLater()
+            shop_label = shop_name or f'店铺 {shop_id}'
+            self._show_message(level, f'{shop_label} · {detail}已处理 {task["current"]}/{task["total"]} 件，'
+                               f'报告成功 {task["success"]} 件，失败 {task["failed"]} 件。{verification_note}')
             if self.current_shop_id == shop_id and self._shop_view_epoch == shop_epoch:
                 self._refresh_product_table()
+
+        def request_stop():
+            nonlocal stop_requested
+            if self._batch_learn_worker is not worker or stop_requested:
+                return
+            stop_requested = True
+            task['detail'] = ('正在等待当前商品处理结束。' if self._batch_learning_item is not None
+                              else '已请求停止，正在等待批次结果。')
+            worker.cancel()
 
         worker.item_started.connect(on_started)
         worker.item_finished.connect(on_finished_item)
         worker.batch_finished.connect(on_batch_result)
         worker.finished.connect(on_finished)
         worker.finished.connect(worker.deleteLater)
-        progress.canceled.connect(worker.cancel)
+        progress.canceled.connect(request_stop)
         progress.show()
+        if not scope_is_current() or self._batch_learn_worker is not worker or stop_requested:
+            if self._batch_learn_worker is worker:
+                self._batch_learn_worker = None
+                self._batch_learning_item = None
+            self._active_learning_tasks.pop(task_id, None)
+            progress.reset()
+            progress.deleteLater()
+            worker.deleteLater()
+            self._show_message('info' if stop_requested else 'warning',
+                               '已取消，批量学习尚未启动。' if stop_requested else changed_message)
+            return
+        started_at = datetime.now()
         try:
             worker.start()
         except RuntimeError:
@@ -4134,6 +4878,66 @@ class KnowledgeUI(QWidget):
                 worker.deleteLater()
             else:
                 self._show_message('warning', f'店铺 {shop_id}：批量学习启动结果待核验，请查看任务进度。')
+
+    def _on_product_entry_clicked(self):
+        if getattr(self, '_product_entry_open', False):
+            return
+        shop_id = self.current_shop_id
+        epoch = self._shop_view_epoch
+        view_epoch = self._knowledge_view_epoch
+        identity = self._current_shop_identity
+
+        def current():
+            return (not sip.isdeleted(self) and not self._knowledge_hidden
+                    and self.current_shop_id == shop_id and self._current_shop_identity == identity
+                    and self._shop_view_epoch == epoch and self._knowledge_view_epoch == view_epoch
+                    and self.stacked_widget.currentWidget() is self.product_tab
+                    and not getattr(self.window(), '_closing', False))
+
+        if shop_id is None or identity is None:
+            self._show_message('warning', '请先选择已核对的本店知识库。')
+            return
+        self._product_entry_open = True
+        try:
+            if not current():
+                return
+            verified = self._verified_shop_identity(shop_id)
+            if not current():
+                return
+            if verified != identity:
+                self._show_message('warning', '店铺身份待核对，请刷新后重新录入。')
+                return
+            details = self._shop_name_platform_map(shop_id=shop_id, identity=identity).get(shop_id)
+            if not current():
+                return
+            if not details or not details[1]:
+                self._show_message('warning', '无法核对店铺平台，请刷新后重试。')
+                return
+            shop_name, platform = details
+
+            def save(entries):
+                return record_product_entries(self.knowledge_service, shop_id, identity, platform, entries,
+                                              current=current)
+
+            dialog = ProductEntryDialog(f'{_product_platform_label(platform)} · {shop_name} · 官方店铺 {identity[1]}',
+                                        save, self)
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            counts = dialog.saved_counts
+            dialog.deleteLater()
+            if not accepted or counts is None or not current():
+                return
+            added, skipped = counts
+            self._refresh_product_table()
+            if not current():
+                return
+            message = f'已录入 {added} 件商品。'
+            if skipped:
+                message += f'已存在的 {skipped} 件保留原记录。'
+            if self._product_read_failed:
+                message += '商品列表读取失败，请重试读取。'
+            self._show_message('success' if added else 'info', message)
+        finally:
+            self._product_entry_open = False
 
     def _on_sync_clicked(self):
         """点击同步按钮，弹出选择同步模式"""
@@ -4239,8 +5043,8 @@ class KnowledgeUI(QWidget):
         identity_label.setObjectName("sync-target-shop-id")
         layout.addWidget(identity_label)
 
-        incremental_btn = PushButton("增量同步（仅同步本地不存在的商品，推荐）")
-        full_btn = PrimaryPushButton("全量同步（同步所有商品，覆盖已提取知识）")
+        incremental_btn = PrimaryPushButton("增量同步（仅同步本地不存在的商品）")
+        full_btn = PushButton("全量同步（同步所有商品，覆盖已提取知识）")
         full_btn.setAutoDefault(False)
         incremental_btn.setDefault(True)
 
@@ -4656,6 +5460,15 @@ class KnowledgeUI(QWidget):
 
         return rows, skipped
 
+    def _edit_selected_case(self):
+        if not self.cs_table.isEnabled():
+            return
+        selected = self.cs_table.selectionModel().selectedRows(0)
+        if len(selected) == 1:
+            case_id = self._get_cs_id_from_row(selected[0].row())
+            if case_id:
+                self._queue_case_edit(self.current_shop_id, case_id, self._shop_view_epoch)
+
     def _on_edit_cs(self, row: int):
         """编辑客服知识"""
         cs_id = self._get_cs_id_from_row(row)
@@ -4696,26 +5509,6 @@ class KnowledgeUI(QWidget):
             filters.addWidget(self.product_content_filter, 1, 1)
             filters.addWidget(self.product_hint_label, 1, 2, 1, 2)
 
-    def _arrange_product_task(self):
-        if not hasattr(self, '_product_task_row'):
-            return
-        inline = self.width() >= 1100
-        if inline == self._product_task_inline:
-            return
-        self._product_task_inline = inline
-        had_focus = self.task_progress_btn.hasFocus()
-        if inline:
-            self._product_task_row.removeWidget(self.task_progress_btn)
-            self._product_filters.addWidget(self.task_progress_btn, 0, 7)
-        else:
-            self._product_filters.removeWidget(self.task_progress_btn)
-            self._product_task_row.insertWidget(1, self.task_progress_btn)
-        if had_focus:
-            # Reparenting between the filter card and the separate row hides
-            # the widget in Qt and otherwise drops keyboard focus.
-            self.task_progress_btn.show()
-            self.task_progress_btn.setFocus(Qt.FocusReason.OtherFocusReason)
-
     def _arrange_product_pagination(self):
         if not hasattr(self, '_product_pagination'):
             return
@@ -4740,17 +5533,25 @@ class KnowledgeUI(QWidget):
         if not hasattr(self, '_product_toolbar'):
             return
         # Arrange only controls installed in the product toolbar.
-        buttons = (self.sync_btn, self.clear_btn, self.product_retry_btn, self.product_drafts_btn)
+        buttons = (self.sync_btn, self.product_entry_btn, self.clear_btn, self.product_retry_btn,
+                   self.product_drafts_btn, self.task_progress_btn, self.product_catalog_btn)
         visible = [button for button in buttons if not button.isHidden()]
         required = sum(button.sizeHint().width() for button in visible)
         required += max(0, len(visible) - 1) * self._product_toolbar.horizontalSpacing()
-        wrapped = required > max(0, self.width() - 32)
-        if wrapped == self._product_toolbar_wrapped:
+        available = max(0, self.width() - 32)
+        columns = max(1, len(visible))
+        if required > available:
+            spacing = self._product_toolbar.horizontalSpacing()
+            widest = max(button.sizeHint().width() for button in visible)
+            columns = max(1, (available + spacing) // (widest + spacing))
+        state = (columns, tuple(visible))
+        if state == self._product_toolbar_state:
             return
-        self._product_toolbar_wrapped = wrapped
-        for index, button in enumerate(buttons):
+        self._product_toolbar_state = state
+        for button in buttons:
             self._product_toolbar.removeWidget(button)
-            row, column = (divmod(index, 2) if wrapped else (0, index))
+        for index, button in enumerate(visible):
+            row, column = divmod(index, columns)
             self._product_toolbar.addWidget(button, row, column)
 
     def _save_cs_draft(self, shop_id, case_id, state, snapshot, shop_identity=None, draft_label=None):
@@ -5078,15 +5879,47 @@ class KnowledgeUI(QWidget):
             notice.closedSignal.connect(lambda: self._forget_case_read_notice(token))
             notice.destroyed.connect(lambda _obj=None: self._forget_case_read_notice(token))
 
+    def _arrange_case_columns(self):
+        if not hasattr(self, 'cs_table') or self.cs_table.columnCount() != 6:
+            return
+        header = self.cs_table.horizontalHeader()
+        compact = self.width() < 620
+        if getattr(self, '_case_columns_compact', None) == compact:
+            return
+        self._case_columns_compact = compact
+        header.moveSection(header.visualIndex(5), 2 if compact else 5)
+        self.cs_table.setColumnWidth(0, 105 if compact else 160)
+        self.cs_table.setColumnWidth(5, 180 if compact else 240)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed if compact else QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed if compact
+                                    else QHeaderView.ResizeMode.ResizeToContents)
+        if compact:
+            self.cs_table.setColumnWidth(1, 130)
+            self.cs_table.setColumnWidth(2, 100)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._arrange_case_columns()
+        if hasattr(self, 'scene_product_table'):
+            compact = event.size().width() < 620
+            if compact != getattr(self, '_scene_columns_compact', False):
+                self._scene_columns_compact = compact
+                table = self.scene_product_table
+                header = table.horizontalHeader()
+                header.setMinimumSectionSize(40 if compact else -1)
+                for column, width in ((0, 76), (2, 56)):
+                    header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed if compact
+                                                else QHeaderView.ResizeMode.ResizeToContents)
+                    if compact:
+                        table.setColumnWidth(column, width)
+                for column in (3, 4, 5):
+                    table.setColumnWidth(column, 64 if compact else 90)
         if hasattr(self, '_base_rules_toolbar'):
             narrow = event.size().width() < 500
             self._base_rules_toolbar.setDirection(QBoxLayout.Direction.TopToBottom if narrow
                                                   else QBoxLayout.Direction.LeftToRight)
             self._base_rules_toolbar.setStretch(0, 0 if narrow else 1)
         self._arrange_product_filters()
-        self._arrange_product_task()
         self._arrange_product_pagination()
         self._arrange_product_table()
         self._arrange_product_toolbar()
@@ -5143,6 +5976,7 @@ class KnowledgeUI(QWidget):
         # been read. Prevent stale edit/enable/delete actions during debounce.
         self.cs_table.setEnabled(False)
         if not self._knowledge_hidden and self.stacked_widget.currentWidget() is self.cs_tab:
+            self.cs_hint_label.setText("正在筛选案例…")
             self._cs_search_timer.start()
 
     def _finish_cs_search(self):
@@ -5160,6 +5994,14 @@ class KnowledgeUI(QWidget):
             return menu is not None and menu.isVisible()
         except RuntimeError:
             return False
+
+    def _on_case_tag_menu_closed(self):
+        if self._cs_tag_popup_pending:
+            QTimer.singleShot(0, self._flush_case_tag_menu_refresh)
+
+    def _flush_case_tag_menu_refresh(self):
+        if self._cs_tag_popup_pending:
+            self._finish_cs_search()
 
     def _finish_product_search(self):
         if self._knowledge_hidden or self.stacked_widget.currentWidget() is not self.product_tab:
@@ -5196,23 +6038,25 @@ class KnowledgeUI(QWidget):
 
 
 class ContentImportTab(QFrame):
-    """内容导入：选取聊天记录导出文件或问答文本，自动提取问答对入库。
+    """Preview a source file and manage customer-service cases for its shop."""
 
-    入库内容即 AI 回复时检索注入的案例库（customer_service 表，带
-    售前/售中/售后场景标签），导入完成即可被 AI 直接调用。
-    """
-
+    cases_changed = pyqtSignal(object)
     _FILE_FILTER = "文本或表格 (*.txt *.csv *.tsv *.log *.md);;所有文件 (*.*)"
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, knowledge_service=None):
         super().__init__(parent=parent)
         self.logger = get_logger("ContentImportUI")
-        self.knowledge_service = KnowledgeService()
-        self._pending_path = None
-        self._shops = []
+        self.knowledge_service = (container.get(KnowledgeService)
+                                  if knowledge_service is None else knowledge_service)
+        self._preview = None
+        self._import_results = {}
+        self._preview_generation = 0
+        self._shop_identities = {}
         self._shop_load_error = False
+        self._case_scope = None
+        self._case_load_generation = 0
+        self._shop_load_generation = 0
         self._setup_ui()
-        self.load_shops()
 
     # ---------- 布局 ----------
     def _setup_ui(self):
@@ -5222,38 +6066,52 @@ class ContentImportTab(QFrame):
 
         title = StrongBodyLabel("内容导入")
         main.addWidget(title)
-        desc = CaptionLabel(
-            "导入聊天记录导出文件或问答文本，自动提取问答对并按学习口径入库；"
-            "入库的案例会被 AI 直接检索用于回复。")
+        desc = CaptionLabel("从聊天记录或问答文件提取内容。确认店铺和预览后，写入该店案例库。")
         desc.setWordWrap(True)
         main.addWidget(desc)
 
-        toolbar = QHBoxLayout()
-        toolbar.addWidget(QLabel("店铺:"))
+        toolbar = QGridLayout()
+        toolbar.setSpacing(8)
+        toolbar.setColumnStretch(3, 1)
+        target_label = QLabel("目标店铺")
+        toolbar.addWidget(target_label, 0, 0)
         self.shop_combo = ComboBox()
-        self.shop_combo.setMinimumWidth(220)
+        self.shop_combo.setAccessibleName("导入目标店铺")
+        target_label.setBuddy(self.shop_combo)
+        self.shop_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.shop_combo.setMaximumWidth(420)
+        self.shop_combo.setEnabled(False)
         self.shop_combo.currentIndexChanged.connect(self.on_shop_changed)
-        toolbar.addWidget(self.shop_combo)
+        toolbar.addWidget(self.shop_combo, 0, 1, 1, 3)
         self.pick_btn = PushButton("选择文件")
+        self.pick_btn.setEnabled(False)
         self.pick_btn.clicked.connect(self.choose_file)
-        toolbar.addWidget(self.pick_btn)
+        toolbar.addWidget(self.pick_btn, 1, 0)
         self.import_btn = PrimaryPushButton("写入知识库")
+        self.import_btn.setToolTip("确认目标店铺与预览后，写入该店案例库。")
+        self.import_btn.setAccessibleDescription(self.import_btn.toolTip())
         self.import_btn.setEnabled(False)
         self.import_btn.clicked.connect(self.do_import)
-        toolbar.addWidget(self.import_btn)
-        self.refresh_btn = PushButton("刷新案例")
-        self.refresh_btn.clicked.connect(self.load_cases)
-        toolbar.addWidget(self.refresh_btn)
-        toolbar.addStretch()
+        toolbar.addWidget(self.import_btn, 1, 1)
+        self.refresh_btn = PushButton("刷新")
+        self.refresh_btn.setToolTip("重新读取店铺和案例")
+        self.refresh_btn.clicked.connect(self.load_shops)
+        toolbar.addWidget(self.refresh_btn, 1, 2)
         main.addLayout(toolbar)
 
         self.status = CaptionLabel("")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         main.addWidget(self.status)
 
         self.preview_table = TableWidget()
+        self.preview_table.setAccessibleName("待导入案例预览")
         self.preview_table.setColumnCount(2)
         self.preview_table.setRowCount(0)
+        self.preview_table.verticalHeader().hide()
+        self.preview_table.verticalHeader().setDefaultSectionSize(26)
+        self.preview_table.horizontalHeader().setFixedHeight(30)
+        self.preview_table.setMinimumHeight(62)
         self.preview_table.setHorizontalHeaderLabels(["提取的问句", "对应回答"])
         self.preview_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.preview_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -5262,139 +6120,261 @@ class ContentImportTab(QFrame):
         main.addWidget(self.preview_table, 2)
 
         case_bar = QHBoxLayout()
-        case_bar.addWidget(QLabel("已入库案例:"))
-        self.toggle_btn = PushButton("启用/停用")
+        case_bar.addWidget(QLabel("已入库案例"))
+        self.toggle_btn = PushButton("停用")
+        self.toggle_btn.setEnabled(False)
         self.toggle_btn.clicked.connect(self.toggle_selected_case)
         case_bar.addWidget(self.toggle_btn)
         self.delete_btn = PushButton("删除")
+        self.delete_btn.setEnabled(False)
         self.delete_btn.clicked.connect(self.delete_selected_case)
         case_bar.addWidget(self.delete_btn)
-        case_bar.addStretch()
-        self.case_count = CaptionLabel("")
-        case_bar.addWidget(self.case_count)
+        case_bar.addStretch(1)
         main.addLayout(case_bar)
+        self.case_count = CaptionLabel("")
+        self.case_count.setWordWrap(True)
+        main.addWidget(self.case_count)
 
         self.case_table = TableWidget()
         self.case_table.setColumnCount(3)
         self.case_table.setRowCount(0)
+        self.case_table.verticalHeader().hide()
         self.case_table.setHorizontalHeaderLabels(["标题", "内容", "状态"])
         self.case_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.case_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.case_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.case_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.case_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.case_table.setColumnWidth(0, 130)
         self.case_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.case_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.case_table.itemSelectionChanged.connect(self._sync_case_actions)
         main.addWidget(self.case_table, 3)
 
     # ---------- 店铺 ----------
-    def load_shops(self) -> bool:
-        from sqlalchemy import select
+    def load_shops(self, *, preferred_scope=None) -> bool:
+        self._shop_load_generation += 1
+        generation = self._shop_load_generation
         try:
-            with self.knowledge_service.get_session() as session:
-                shops = list(session.scalars(select(Shop).order_by(Shop.id)))
-            self._shops = shops
-            blocked = self.shop_combo.blockSignals(True)
-            try:
-                self.shop_combo.clear()
-                for shop in shops:
-                    label = f"{shop.shop_name or shop.shop_id}"
-                    self.shop_combo.addItem(label, userData=shop.id)
-            finally:
-                self.shop_combo.blockSignals(blocked)
-            self._shop_load_error = False
-            self.shop_combo.setEnabled(bool(shops))
-            self.pick_btn.setEnabled(bool(shops))
-            self.refresh_btn.setEnabled(bool(shops))
-            if not shops:
-                self.status.setText("暂无店铺，请先在「店铺管理」添加并登录店铺。")
-                self.case_table.setRowCount(0)
-            else:
-                self.shop_combo.setCurrentIndex(0)
-                self.load_cases()
-            return True
+            shops = self.knowledge_service.get_all_shops()
+            identities = KnowledgeUI._identity_map(shops)
         except Exception as exc:
+            if generation != self._shop_load_generation:
+                return False
             self._shop_load_error = True
-            self.logger.error(f"读取店铺失败: {exc}")
+            self.logger.warning(f"读取导入店铺失败: {type(exc).__name__}")
             self.shop_combo.setEnabled(False)
             self.pick_btn.setEnabled(False)
-            self.refresh_btn.setEnabled(False)
-            self.status.setText("店铺列表读取失败，请检查数据库后重试。")
+            self.import_btn.setEnabled(False)
+            self.case_table.setEnabled(False)
+            self._sync_case_actions()
+            self.status.setText("店铺列表读取失败，请点「刷新」重试。")
             return False
+
+        if generation != self._shop_load_generation:
+            return False
+        previous = self._shop_scope()
+        awaiting_selection = self.shop_combo.count() > 0 and self.shop_combo.currentIndex() < 0
+        self._shop_identities = identities
+        self._shop_load_error = False
+        options = [
+            shop
+            for shop in shops
+            if type(shop.id) is int and shop.id > 0 and identities.get(shop.id) is not None
+        ]
+        with QSignalBlocker(self.shop_combo):
+            self.shop_combo.clear()
+            for shop, label in zip(options, _knowledge_shop_labels(options)):
+                self.shop_combo.addItem(label, userData=shop.id)
+            desired = previous if previous is not None else preferred_scope
+            if awaiting_selection:
+                self.shop_combo.setCurrentIndex(-1)
+            elif desired is not None and desired[1] is not None and identities.get(desired[0]) == desired[1]:
+                self.shop_combo.setCurrentIndex(self.shop_combo.findData(desired[0]))
+            elif desired is not None and desired[1] is not None:
+                self.shop_combo.setCurrentIndex(-1)
+
+        scope = self._shop_scope()
+        self.shop_combo.setEnabled(bool(options))
+        self.pick_btn.setEnabled(scope is not None)
+        self._update_shop_description()
+        if scope != previous or scope is None:
+            self._clear_preview()
+        if scope is None and options:
+            self.status.setText("请重新选择导入店铺和文件。")
+        elif scope is None:
+            self.status.setText("暂无身份可核对的店铺，请检查店铺管理。")
+        elif previous is not None and scope != previous:
+            self.status.setText("店铺范围已变化，请核对店铺并重新选择文件。")
+        elif self._preview is not None:
+            self.import_btn.setEnabled(True)
+            self._show_preview_result(self._preview[1])
+        else:
+            self._show_idle_import_status()
+        self.load_cases()
+        return True
 
     def current_shop_db_id(self):
         value = self.shop_combo.currentData()
-        return int(value) if value is not None else None
+        return value if type(value) is int and value > 0 else None
 
-    def on_shop_changed(self):
-        self._pending_path = None
+    def _shop_scope(self):
+        shop_id = self.current_shop_db_id()
+        identity = self._shop_identities.get(shop_id)
+        return (shop_id, identity) if identity is not None else None
+
+    def _shop_is_current(self, scope):
+        if scope is None or self._shop_load_error or self._shop_scope() != scope:
+            return False
+        try:
+            identities = KnowledgeUI._identity_map(self.knowledge_service.get_all_shops())
+        except Exception:
+            return False
+        return self._shop_scope() == scope and identities.get(scope[0]) == scope[1]
+
+    def _clear_preview(self):
+        self._preview_generation += 1
+        self._preview = None
         self.preview_table.setRowCount(0)
         self.import_btn.setEnabled(False)
-        self.status.clear()
+
+    def _update_shop_description(self):
+        label = self.shop_combo.currentText()
+        self.shop_combo.setToolTip(_literal_product_tooltip(label) if label else "")
+        self.shop_combo.setAccessibleDescription(label)
+
+    def on_shop_changed(self):
+        self._clear_preview()
+        self.pick_btn.setEnabled(not self._shop_load_error and self._shop_scope() is not None)
+        self._update_shop_description()
+        self._show_idle_import_status()
         self.load_cases()
+
+    def _show_idle_import_status(self):
+        scope = self._shop_scope()
+        self.status.setText(self._import_results.get(scope, "请选择文件，提取的问答会显示在下方。")
+                            if scope is not None and not self._shop_load_error else "")
+
+    def _record_import_result(self, scope, generation, message):
+        self._import_results[scope] = message
+        if self._preview_generation == generation and self._shop_scope() == scope:
+            self.status.setText(message)
 
     # ---------- 导入 ----------
     def choose_file(self):
         from core.content_import import _parse_file
-        path, _ = QFileDialog.getOpenFileName(self, "选择聊天记录或问答文件", "", self._FILE_FILTER)
-        if not path:
+        scope = self._shop_scope()
+        if self._shop_load_error or scope is None:
             return
-        self._pending_path = path
+        generation = self._preview_generation
+        path, _ = QFileDialog.getOpenFileName(self, "选择聊天记录或问答文件", "", self._FILE_FILTER)
+        if not path or generation != self._preview_generation or self._shop_scope() != scope:
+            return
+        self._clear_preview()
+        generation = self._preview_generation
         try:
             parsed = _parse_file(path)
         except Exception as exc:
-            self.logger.error(f"解析文件失败: {exc}")
-            InfoBar.error(title="解析失败", content=str(exc), parent=self,
-                          position=InfoBarPosition.TOP, duration=4000)
+            self.logger.warning(f"解析导入文件失败: {type(exc).__name__}")
+            if generation == self._preview_generation:
+                detail = str(exc) if isinstance(exc, ValueError) else "请检查文件是否存在且可读。"
+                self.status.setText(f"文件解析失败。{detail}")
             return
-        self.preview_table.setRowCount(0)
-        for pair in parsed.pairs[:200]:
-            row = self.preview_table.rowCount()
-            self.preview_table.insertRow(row)
-            self.preview_table.setItem(row, 0, QTableWidgetItem(pair["title"]))
-            content = str(pair["content"]).replace("\n", " ")
-            self.preview_table.setItem(row, 1, QTableWidgetItem(content[:200]))
+        if generation != self._preview_generation:
+            return
+        current = self._shop_is_current(scope)
+        if generation != self._preview_generation:
+            return
+        if not current:
+            self.status.setText("店铺身份无法确认，请刷新店铺后重新选择文件。")
+            return
+        rows = parsed.pairs[:200]
+        self.preview_table.setRowCount(len(rows))
+        for row, pair in enumerate(rows):
+            for column, field in enumerate(("title", "content")):
+                text = str(pair[field])
+                item = QTableWidgetItem(text.replace("\n", " ")[:200])
+                item.setToolTip(_literal_product_tooltip(text))
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, text)
+                self.preview_table.setItem(row, column, item)
+        if parsed.pairs:
+            self._preview = (scope, parsed)
         self.import_btn.setEnabled(bool(parsed.pairs))
+        self._show_preview_result(parsed)
+
+    def _show_preview_result(self, parsed):
         rejected = sum(parsed.rejected.values())
         self.status.setText(
-            f"{os.path.basename(path)}：提取 {len(parsed.pairs)} 组问答"
-            + (f"，质量拦截 {rejected} 条" if rejected else "")
+            f"{parsed.source} · 提取 {len(parsed.pairs)} 组问答"
+            + (f"，解析时排除 {rejected} 条" if rejected else "")
             + ("（预览前 200 组）" if len(parsed.pairs) > 200 else "")
-            + "。确认无误后点「写入知识库」。")
+            + (f"。将全部问答写入「{self.shop_combo.currentText()}」的案例库。"
+               if parsed.pairs else "。请检查文件格式和内容。"))
 
     def do_import(self):
-        from core.content_import import import_file
-        shop_id = self.current_shop_db_id()
-        if shop_id is None or not self._pending_path:
+        preview = self._preview
+        if preview is None or self._shop_load_error:
             return
+        scope, parsed = preview
+        current = self._shop_is_current(scope)
+        if preview is not self._preview:
+            return
+        if not current:
+            self._clear_preview()
+            self.status.setText("店铺身份已变化或无法确认，请刷新店铺后重新选择文件。")
+            return
+        # Consume the approved preview before invoking the existing batch writer.
+        # The file on disk can change after the user reviews it.
+        self._preview = None
         self.import_btn.setEnabled(False)
+        generation = self._preview_generation
+        target_label = self.shop_combo.currentText()
         try:
-            report = import_file(self._pending_path, shop_id, self.knowledge_service)
+            success, skipped = self.knowledge_service.batch_import_customer_service(
+                scope[0], [dict(pair) for pair in parsed.pairs])
         except Exception as exc:
-            self.import_btn.setEnabled(True)
-            self.logger.error(f"导入失败: {exc}")
-            InfoBar.error(title="导入失败", content=str(exc), parent=self,
-                          position=InfoBarPosition.TOP, duration=5000)
+            self.logger.warning(f"导入写入结果待核验: {type(exc).__name__}")
+            self._record_import_result(
+                scope, generation,
+                f"{parsed.source} · 「{target_label}」的 {len(parsed.pairs)} 组问答导入结果待核验，请刷新并核对下方已入库案例。",
+            )
             return
-        self.status.setText(report.summary())
-        self.logger.info(f"内容导入完成: {report.summary()}")
-        InfoBar.success(title="导入完成", content=report.summary(), parent=self,
-                        position=InfoBarPosition.TOP, duration=4000)
-        self._pending_path = None
-        self.load_cases()
+        self._record_import_result(
+            scope, generation,
+            f"{parsed.source} · 「{target_label}」 · 提取 {len(parsed.pairs)} 组，写入 {success} 条，跳过 {skipped} 条。",
+        )
+        if success:
+            self.cases_changed.emit(scope)
+        if self._shop_scope() == scope:
+            self.load_cases()
 
     # ---------- 案例管理 ----------
     def load_cases(self):
-        shop_id = self.current_shop_db_id()
+        self._case_load_generation += 1
+        generation = self._case_load_generation
+        scope = self._shop_scope()
+        selected_id = self._selected_case_id()
+        scroll = self.case_table.verticalScrollBar()
+        scroll_position = scroll.value() if self._case_scope == scope else 0
+        self._case_scope = None
+        self.case_count.clear()
         self.case_table.setRowCount(0)
-        if shop_id is None or self._shop_load_error:
-            self.case_count.setText("")
+        self.case_table.setEnabled(False)
+        self._sync_case_actions()
+        if scope is None or self._shop_load_error:
+            self.case_count.setText("核对店铺后可查看已入库案例。")
             return
         try:
-            cases = self.knowledge_service.list_customer_service_with_disabled(shop_id)
+            cases = self.knowledge_service.list_customer_service_with_disabled(scope[0])
         except Exception as exc:
-            self.logger.error(f"读取案例失败: {exc}")
-            self.case_count.setText("案例读取失败")
+            self.logger.warning(f"读取导入页案例失败: {type(exc).__name__}")
+            if self._case_load_generation == generation and self._shop_scope() == scope:
+                self.case_count.setText("案例读取失败，请点击「刷新」重试。")
             return
+        if self._case_load_generation != generation or self._shop_scope() != scope:
+            return
+        self._case_scope = scope
+        self.case_table.setEnabled(True)
+        selected_row = None
         for case in cases[:CS_TABLE_ROW_LIMIT]:
             row = self.case_table.rowCount()
             self.case_table.insertRow(row)
@@ -5403,41 +6383,119 @@ class ContentImportTab(QFrame):
             self.case_table.setItem(row, 0, title_item)
             content = str(case.content or "").replace("\n", " ")
             self.case_table.setItem(row, 1, QTableWidgetItem(content[:200]))
-            self.case_table.setItem(row, 2, QTableWidgetItem("启用" if case.enabled else "已停用"))
-        enabled = sum(1 for c in cases if c.enabled)
-        self.case_count.setText(f"共 {len(cases)} 条（启用 {enabled}）")
+            state = ("启用" if case.enabled is True else "已停用" if case.enabled is False else "待核验")
+            status_item = QTableWidgetItem(state)
+            status_item.setData(Qt.ItemDataRole.UserRole, case.enabled)
+            self.case_table.setItem(row, 2, status_item)
+            if selected_id is not None and case.id == selected_id:
+                selected_row = row
+        if selected_row is not None:
+            self.case_table.selectRow(selected_row)
+        scroll.setValue(scroll_position)
+        enabled = sum(1 for c in cases if c.enabled is True)
+        unverified = sum(1 for c in cases if type(c.enabled) is not bool)
+        pending = f"，待核验 {unverified}" if unverified else ""
+        limit = f"，显示前 {CS_TABLE_ROW_LIMIT} 条" if len(cases) > CS_TABLE_ROW_LIMIT else ""
+        self.case_count.setText(
+            f"共 {len(cases)} 条（启用 {enabled}{pending}）{limit}" if cases
+            else "本店暂无已入库案例。"
+        )
+        self._sync_case_actions()
 
     def _selected_case_id(self):
         row = self.case_table.currentRow()
-        if row < 0:
+        if (row < 0 or self._shop_load_error or self._case_scope is None
+                or self._case_scope != self._shop_scope()):
             return None
         item = self.case_table.item(row, 0)
-        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        case_id = item.data(Qt.ItemDataRole.UserRole) if item is not None and item.isSelected() else None
+        return case_id if type(case_id) is int and case_id > 0 else None
+
+    def _sync_case_actions(self):
+        case_id = self._selected_case_id()
+        status = self.case_table.item(self.case_table.currentRow(), 2) if case_id is not None else None
+        enabled = status.data(Qt.ItemDataRole.UserRole) if status is not None else None
+        self.toggle_btn.setText("启用" if enabled is False else "停用")
+        self.toggle_btn.setEnabled(type(enabled) is bool)
+        self.delete_btn.setEnabled(case_id is not None)
+
+    def _case_for_action(self, scope, case_id):
+        try:
+            case = self.knowledge_service.get_customer_service_by_id(case_id)
+        except Exception:
+            case = None
+        if (case is None or case.id != case_id or case.shop_id != scope[0]
+                or not self._shop_is_current(scope) or self._selected_case_id() != case_id):
+            if self._shop_scope() == scope:
+                self.status.setText("店铺或案例已变化，请刷新并重新选择。")
+            return None
+        return case
+
+    def _show_case_action_result(self, scope, message, *, changed=False):
+        if self._shop_scope() == scope:
+            self.status.setText(message)
+        if changed:
+            self.cases_changed.emit(scope)
+            if self._shop_scope() == scope:
+                self.load_cases()
 
     def toggle_selected_case(self):
         case_id = self._selected_case_id()
         if case_id is None:
             return
-        try:
-            case = self.knowledge_service.get_customer_service_by_id(case_id)
-            if case is None:
-                return
-            self.knowledge_service.update_customer_service(case_id, enabled=not case.enabled)
-        except Exception as exc:
-            self.logger.error(f"切换案例状态失败: {exc}")
+        scope = self._case_scope
+        status = self.case_table.item(self.case_table.currentRow(), 2)
+        displayed_enabled = status.data(Qt.ItemDataRole.UserRole) if status is not None else None
+        case = self._case_for_action(scope, case_id)
+        if case is None:
             return
-        self.load_cases()
+        if type(displayed_enabled) is not bool or case.enabled is not displayed_enabled:
+            self.status.setText("案例状态已变化，请重新核对。")
+            self.load_cases()
+            return
+        target = not displayed_enabled
+        try:
+            updated = self.knowledge_service.update_customer_service(case_id, enabled=target)
+        except Exception:
+            self._show_case_action_result(scope, "案例状态修改结果待核验，请刷新后检查。")
+            return
+        if updated:
+            self._show_case_action_result(scope, "案例已启用。" if target else "案例已停用。", changed=True)
+        else:
+            self._show_case_action_result(scope, "案例状态修改未生效，请刷新后检查。")
 
     def delete_selected_case(self):
         case_id = self._selected_case_id()
         if case_id is None:
             return
-        try:
-            self.knowledge_service.delete_customer_service(case_id)
-        except Exception as exc:
-            self.logger.error(f"删除案例失败: {exc}")
+        scope = self._case_scope
+        case = self._case_for_action(scope, case_id)
+        original = _edit_fields(case, _CASE_DELETE_FIELDS) if case is not None else None
+        if original is None:
+            self._show_case_action_result(scope, "案例内容无法确认，请刷新后再操作。")
             return
-        self.load_cases()
+        answer = QMessageBox.question(
+            self, "确认删除",
+            f"<p>确定删除「{escape(str(case.title))}」吗？案例 ID：{case_id}</p>"
+            "<p>删除后无法恢复。暂时停止使用时可以选择「停用」。</p>",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        current = self._case_for_action(scope, case_id)
+        if current is None or _edit_fields(current, _CASE_DELETE_FIELDS) != original:
+            self._show_case_action_result(scope, "案例已变化，请刷新并重新核对。")
+            return
+        try:
+            deleted = self.knowledge_service.delete_customer_service(case_id)
+        except Exception:
+            self._show_case_action_result(scope, "删除结果待核验，请刷新后检查。")
+            return
+        if deleted:
+            self._show_case_action_result(scope, "案例已删除。", changed=True)
+        else:
+            self._show_case_action_result(scope, "删除未生效，请刷新后检查。")
 
     # ---------- 关闭保护接口 ----------
     def _sync_is_busy(self) -> bool:

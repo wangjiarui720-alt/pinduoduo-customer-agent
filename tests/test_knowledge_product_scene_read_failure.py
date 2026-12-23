@@ -59,6 +59,7 @@ class ProductSceneReadTests(unittest.TestCase):
         p._refresh_product_table()
         self.assertEqual(p.product_table.rowCount(), 0)
         self.assertIn('读取失败', p.product_table.empty_hint.text())
+        self.assertIn('商品操作待核验', p.product_sync_scope_label.text())
         self.assertFalse(p.product_retry_btn.isHidden())
         p.product_name_search.setText('missing')
         p._product_search_timer.stop()
@@ -66,10 +67,34 @@ class ProductSceneReadTests(unittest.TestCase):
         self.assertIn('读取失败', p.product_hint_label.text())
         self.service.list_products_by_shop.side_effect = None
         self.service.list_products_by_shop.return_value = []
-        p.product_retry_btn.click()
+        with patch.object(p, '_shop_name_platform_map', return_value={1: ('店1', 'pinduoduo')}):
+            p.product_retry_btn.click()
         self.assertEqual(p.product_table.rowCount(), 0)
-        self.assertIn('暂无可显示', p.product_table.empty_hint.text())
+        self.assertIn('商品操作范围为「店1」', p.product_sync_scope_label.text())
+        self.assertIn('可从拼多多商家后台同步', p.product_sync_scope_label.text())
+        self.assertFalse(p.sync_btn.isHidden())
+        self.assertIn('本店暂无商品记录', p.product_table.empty_hint.text())
         self.assertTrue(p.product_retry_btn.isHidden())
+
+    def test_product_scope_uses_picker_identity_for_duplicate_shop_names(self):
+        p = self.page
+        p.resize(340, 640)
+        p.show()
+        first, second = shop(1, 'old'), shop(2, 'other')
+        first.shop_name = second.shop_name = '同名店'
+        self.service.get_all_shops.return_value = [first, second]
+        with patch.object(p, '_shop_name_platform_map', return_value={
+                1: ('同名店', 'pinduoduo'), 2: ('同名店', 'pinduoduo')}):
+            p._load_shops()
+            p._refresh_product_table()
+            self.assertIn('同名店（店铺 old｜记录 1）', p.product_sync_scope_label.text())
+            p.shop_combo.setCurrentIndex(1)
+            self.assertIn('同名店（店铺 other｜记录 2）', p.product_sync_scope_label.text())
+            self.assertNotIn('店铺 old', p.product_sync_scope_label.text())
+            self.app.processEvents()
+            label = p.product_sync_scope_label
+            self.assertTrue(label.isVisible())
+            self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
 
     def test_scene_failure_retry_recovers_nonempty_and_search(self):
         p = self.page
@@ -93,6 +118,24 @@ class ProductSceneReadTests(unittest.TestCase):
         self.assertEqual(p.scene_product_table.rowCount(), 0)
         self.assertIn('未找到匹配的商品', p.scene_product_table.empty_hint.text())
         self.assertTrue(p.scene_retry_btn.isHidden())
+
+    def test_scene_retry_keeps_search_and_actions_visible_in_narrow_pane(self):
+        page = self.page
+        page.resize(340, 640)
+        page.show()
+        page._switch_to_scene_tab()
+        self.service.list_products_by_shop.side_effect = RuntimeError('fixture')
+        page._refresh_scene_products()
+        page.scene_drafts_btn.show()
+        self.app.processEvents()
+        search = page.scene_product_search
+        self.assertGreaterEqual(search.width(), 100)
+        for control in (search, page.scene_retry_btn, page.scene_drafts_btn):
+            self.assertTrue(control.isVisible())
+            point = control.mapTo(page.scene_tab, control.rect().topLeft())
+            self.assertTrue(page.scene_tab.rect().contains(control.rect().translated(point)))
+        search.setFocus()
+        self.assertTrue(search.hasFocus())
 
     def test_scene_search_can_clear_and_find_products_by_id_or_name(self):
         p = self.page
@@ -139,12 +182,14 @@ class ProductSceneReadTests(unittest.TestCase):
         self.service.get_all_shops.side_effect = RuntimeError('fixture')
         p._load_shops()
         self.assertIsNone(p._current_shop_identity)
+        self.assertIn('店铺身份待核验', p.shop_combo.accessibleDescription())
         self.assertFalse(p.product_retry_btn.isHidden())
         p._switch_to_scene_tab()
         self.assertEqual(p.scene_product_table.rowCount(), 0)
         self.assertFalse(p.scene_retry_btn.isHidden())
         self.service.get_all_shops.side_effect = None
         p.scene_retry_btn.click()
+        self.assertEqual(p.shop_combo.accessibleDescription(), p.shop_combo.currentText())
         self.assertEqual(p.scene_product_table.item(0, 1).text(), '店1商品')
         self.assertTrue(p.scene_retry_btn.isHidden())
 
@@ -156,9 +201,14 @@ class ProductSceneReadTests(unittest.TestCase):
                 return [product(1, 10, '旧店商品')]
             return [product(2, 20, '新店商品')]
         self.service.list_products_by_shop.side_effect = nested
-        p._refresh_product_table()
+        with patch.object(p, '_shop_name_platform_map', return_value={
+                1: ('旧店', 'pinduoduo'), 2: ('新店', 'douyin')}):
+            p._refresh_product_table()
         self.assertEqual(p.current_shop_id, 2)
         self.assertEqual(p.product_table.item(0, 1).text(), '新店商品')
+        self.assertIn('商品操作范围为「新店」', p.product_sync_scope_label.text())
+        self.assertNotIn('旧店', p.product_sync_scope_label.text())
+        self.assertTrue(p.sync_btn.isHidden())
         self.service.list_products_by_shop.side_effect = lambda sid: [product(sid, sid * 10, f'店{sid}商品')]
         p.shop_combo.setCurrentIndex(0)
         self.service.list_products_by_shop.side_effect = nested

@@ -15,10 +15,15 @@ set "VUTIDE_WEBENGINE_GPU=0"
 rem Page pool disabled: stores must stay online to meet the 3-minute
 rem reply-rate SLA; software rendering already avoids render_dead.
 set "VUTIDE_PAGE_POOL=0"
+rem WebView2 migration: render Douyin/Feige login (and all embedded-platform
+rem pages) with native WebView2 (Edge Chromium) instead of QtWebEngine.
+rem The login QR code needs WebGL, which QtWebEngine cannot provide under
+rem --disable-gpu. Set to 0 to fall back to the verified QtWebEngine path.
+set "VUTIDE_WEBVIEW2_ENABLED=1"
 rem Bypass the local proxy for DeepSeek and Douyin/Feige login pages:
 rem they are directly reachable, and routing them through the local
 rem proxy makes the login QR code load slowly (or fail).
-set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com,.jinritemai.com,.douyin.com,.pstatp.com,.byteimg.com,.snssdk.com,.bytecdn.cn,.iesdouyin.com,.bytedance.com,.bytedance.net,.zijieapi.com,.bytetos.com,.bytegoofy.com,.bytednsdoc.com,.ecombdstatic.com,.huoshanstatic.com"
+set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com,.jinritemai.com,.douyin.com,.pstatp.com,.byteimg.com,.snssdk.com,.bytecdn.cn,.iesdouyin.com"
 rem JEV (TypeSafe System One) is enabled only when the key is supplied by the
 rem user/system environment. Never store the credential in this script.
 rem 自建 TypeSafe 接口地址（非公网 api.typesafe.ai）。

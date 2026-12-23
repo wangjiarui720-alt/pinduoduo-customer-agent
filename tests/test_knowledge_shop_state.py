@@ -34,6 +34,36 @@ class KnowledgeShopStateTests(unittest.TestCase):
         self.page.deleteLater()
         self.app.processEvents()
 
+    def test_same_name_shop_labels_keep_selection_and_unmodified_name(self):
+        page = self.page
+        page.shop_combo.setCurrentIndex(1)
+        shops = self.service.get_all_shops.return_value
+        shops[0].shop_name = shops[1].shop_name
+        page._load_shops()
+        self.assertIn("店铺 a", page.shop_combo.itemText(0))
+        self.assertIn("店铺 b", page.shop_combo.itemText(1))
+        self.assertEqual(page.shop_combo.currentData(), 2)
+        self.assertEqual(page.current_shop_id, 2)
+        self.assertEqual(page._shop_cache[2], "演示店B")
+        self.assertIn(page.shop_combo.itemText(1), page.shop_combo.toolTip())
+        self.assertEqual(page.shop_combo.accessibleDescription(), page.shop_combo.itemText(1))
+        page.shop_combo.setCurrentIndex(0)
+        self.assertIn(page.shop_combo.itemText(0), page.shop_combo.toolTip())
+        self.assertEqual(page.shop_combo.accessibleDescription(), page.shop_combo.itemText(0))
+
+    def test_content_import_starts_at_current_shop_and_keeps_its_own_selection(self):
+        page = self.page
+        page.shop_combo.setCurrentIndex(1)
+        page._switch_to_content_import_tab()
+        import_tab = page.content_import_tab
+        self.assertIs(page.stacked_widget.currentWidget(), import_tab)
+        self.assertEqual(import_tab.current_shop_db_id(), 2)
+        import_tab.shop_combo.setCurrentIndex(import_tab.shop_combo.findData(1))
+        page._switch_to_cs_tab()
+        page._switch_to_content_import_tab()
+        self.assertEqual(import_tab.current_shop_db_id(), 1)
+        self.assertEqual(page.current_shop_id, 2)
+
     def test_switch_shop_clears_product_and_scene_queries(self):
         page = self.page
         page.product_id_search.setText('123')
@@ -116,6 +146,7 @@ class KnowledgeShopStateTests(unittest.TestCase):
         page._refresh_cs_table()
         self.assertTrue(menu.isVisible())
         self.assertFalse(page.cs_table.isEnabled())
+        page._cs_search_timer.stop()
         menu.close()
         QTest.qWait(450)
         self.assertGreater(page.tag_combo.findText('尺码'), 0)

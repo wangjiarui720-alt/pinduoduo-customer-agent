@@ -109,7 +109,12 @@ class PollFailStopSourceTests(unittest.TestCase):
         f = self.stop_after_second_numbered_poll_timeout()
         f.respond("stop", cleanup_reason="expired", exported_count=1, last_sequence=11,
                   stop_inspection="owned-expired-stop-inspection-v3")
-        self.assertTrue(f.source.metadata(f.sid)["receive_result_unverified"])
+        state = f.source.metadata(f.sid)
+        self.assertTrue(state["receive_result_unverified"])
+        detail = state["receive_unverified_detail"]
+        self.assertEqual(detail["action"], "stop")
+        self.assertEqual(detail["check"], "handoff_export_unverified")
+        self.assertEqual(detail["cleanup_reason"], "expired")
 
     def test_second_timeout_keeps_receive_uncertainty_when_stop_times_out(self):
         f = self.stop_after_second_numbered_poll_timeout()
@@ -145,7 +150,12 @@ class PollFailStopSourceTests(unittest.TestCase):
         f.source.tick()
         f.respond("poll", poll_id=2, last_sequence=11, events=[f.event_row()])
         self.assertEqual(f.events, [])
-        self.assertTrue(f.source.metadata(f.sid)["receive_result_unverified"])
+        state = f.source.metadata(f.sid)
+        self.assertTrue(state["receive_result_unverified"])
+        expected = {"action": "poll", "check": "native_source_poll_receipt_unverified", "diagnostics": []}
+        self.assertEqual(state["receive_unverified_detail"], expected)
+        f.respond("stop", cleanup_verified=False)
+        self.assertEqual(f.source.metadata(f.sid)["receive_unverified_detail"], expected)
 
     @staticmethod
     def expire_numbered_poll(f, **fields):

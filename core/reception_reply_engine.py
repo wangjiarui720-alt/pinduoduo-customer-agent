@@ -673,16 +673,24 @@ class ReceptionReplyEngine:
                     result["followup_reason"] = "answer_unclear"
             if result.get("followup_reason") in {"image_no_text", "answer_unclear"}:
                 from core.shop_fallback_config import clarification_text
-                fixed = clarification_text(options["session_id"])
-                if fixed and not _claims_unperformed_action(fixed):
-                    result["text"] = fixed
-                elif result["followup_reason"] == "answer_unclear":
-                    # 保留 AI 已生成且通过动作声明检查的非空回答，不再用固定兜底
-                    # 覆盖：「衣长是多少」「起球吗」「什么时候发货」等基础问题，
-                    # AI 的诚实回答（如「详情页未标注，帮您核实」）比「收到您的
-                    # 咨询…」更贴近问题本身，且该单例仍进入 followup 人工复核。
-                    candidate = (result.get("text") or "").strip()
-                    if not candidate:
+                candidate = (result.get("text") or "").strip()
+                if result["followup_reason"] == "image_no_text":
+                    # 图片无文字：AI 没有可读的咨询内容，用配置话术请求补充。
+                    fixed = clarification_text(options["session_id"])
+                    if fixed and not _claims_unperformed_action(fixed):
+                        result["text"] = fixed
+                else:
+                    # answer_unclear：AI 已给出诚实回答（如「详情页未标注，帮您
+                    # 核实」）时保留它——比通用兜底更贴近「带运费险吗」「少发了
+                    # 一件」等具体问题，且该单例仍进入 followup 人工复核。
+                    # 全局兜底（config.json global_fallback.content）只在该店
+                    # 配置了专属澄清话术时才优先：否则它会把 80% 的具体问答
+                    # 覆盖成同一句「你好，这边马上给你处理」。
+                    # include_global=False 只读店铺专属话术，不读全局兜底。
+                    fixed = clarification_text(options["session_id"], include_global=False)
+                    if fixed and not _claims_unperformed_action(fixed):
+                        result["text"] = fixed
+                    elif not candidate:
                         result["text"] = "收到您的咨询。您可以补充一下具体情况，方便客服进一步核实。"
         if review:
             # Generating a second candidate has no platform side effect. No fixed

@@ -25,8 +25,8 @@ class SettingCompactLayoutTests(unittest.TestCase):
         self.reset_mock = self.reset.start()
         self.widget = SettingUI()
         self.widget.show()
-        # 多页面结构（2026-11-14）：每个分页独立滚动区，findChild 只会
-        # 命中第一页；默认取 AI设置 页（llm_config_card 所在分页）。
+        # 用户信息页独立保存。模型设置所在的「更多功能」页才显示全局保存栏。
+        self.widget.open_settings_section("更多功能")
         self.scroll = self._page_scroll(self.widget.llm_config_card)
         self.app.processEvents()
 
@@ -55,6 +55,7 @@ class SettingCompactLayoutTests(unittest.TestCase):
                 self.assertEqual(self.widget.width(), width)
                 self.assertEqual(field.text(), "example draft")
                 for button in (self.widget.save_btn, self.widget.reset_btn):
+                    self.assertTrue(button.isVisible())
                     point = button.mapTo(self.widget, button.rect().topLeft())
                     self.assertTrue(self.widget.rect().contains(point))
                     self.assertTrue(self.widget.rect().contains(point + button.rect().bottomRight()))
@@ -85,9 +86,10 @@ class SettingCompactLayoutTests(unittest.TestCase):
     def test_each_configuration_field_can_be_reached_by_scrolling(self):
         self.widget.resize(320, 400)
         cards_and_fields = (
-            ("llm_config_card", ("api_base_edit", "api_key_edit", "model_name_edit")),
-            ("llm_fallback_config_card", ("timeout_edit", "fallback_enabled_combo", "fallback_api_base_edit",
-                                          "fallback_api_key_edit", "fallback_model_name_edit", "fallback_timeout_edit")),
+            ("llm_config_card", ("api_base_edit", "api_key_edit", "model_name_edit", "timeout_edit", "save_btn")),
+            ("llm_fallback_config_card", ("fallback_enabled_combo", "fallback_api_base_edit",
+                                          "fallback_api_key_edit", "fallback_model_name_edit",
+                                          "fallback_timeout_edit", "save_btn")),
             ("prompt_config_card", ("instructions_edit",)),
             ("scene_prompt_config_card", ("presale_edit", "insale_edit", "aftersale_edit")),
             ("business_hours_card", ("start_time_picker", "end_time_picker")),
@@ -98,10 +100,14 @@ class SettingCompactLayoutTests(unittest.TestCase):
         for card_name, names in cards_and_fields:
             card = getattr(self.widget, card_name)
             scroll = self._page_scroll(card)  # 字段所属分页的独立滚动区
+            index = self.widget._settings_stack.indexOf(scroll)
+            self.widget.show_settings_section(index)
+            self.app.processEvents()
             for name in names:
                 with self.subTest(field=f"{card_name}.{name}"):
                     field = getattr(card, name)
-                    scroll.ensureWidgetVisible(field, 0, 0)
+                    self.assertTrue(field.isVisible())
+                    self.widget._focus_settings_field(index, field)
                     self.app.processEvents()
                     point = field.mapTo(scroll.viewport(), field.rect().topLeft())
                     rect = field.rect().translated(point)

@@ -59,6 +59,7 @@ class ProductPaginationTests(unittest.TestCase):
         reads = self.service.list_products_by_shop.call_count
         self.assertEqual(p.product_table.rowCount(), 50)
         self.assertEqual(p.product_page_label.text(), '第 1 / 3 页 · 共 123 条')
+        self.assertIn('已是第一页', p.product_previous_page_button.accessibleDescription())
         self.assertEqual(p.product_hint_label.text(), '匹配 123 / 123 条')
         self.assertIn('缓存', p.product_page_label.toolTip())
         p.product_next_page_button.click()
@@ -67,6 +68,7 @@ class ProductPaginationTests(unittest.TestCase):
         p.product_next_page_button.click()
         self.assertEqual(p.product_table.rowCount(), 23)
         self.assertEqual(p.product_page_label.text(), '第 3 / 3 页 · 共 123 条')
+        self.assertIn('已是最后一页', p.product_next_page_button.accessibleDescription())
         self.assertFalse(p.product_next_page_button.isEnabled())
         p.product_previous_page_button.click()
         self.assertEqual(p.product_table.item(0, 0).text(), '51')
@@ -76,6 +78,7 @@ class ProductPaginationTests(unittest.TestCase):
         p = self.page
         p.product_next_page_button.click()
         p.product_name_search.setText('123')
+        self.assertIn('搜索结果更新中', p.product_next_page_button.accessibleDescription())
         self.assertFalse(p.product_next_page_button.isEnabled())
         self.assertEqual(p._product_search_timer.interval(), 300)
         signal = QSignalSpy(p._product_search_timer.timeout)
@@ -83,6 +86,12 @@ class ProductPaginationTests(unittest.TestCase):
         self.assertEqual(p.product_table.rowCount(), 1)
         self.assertEqual(p.product_table.item(0, 0).text(), '123')
         self.assertEqual(p.product_page_label.text(), '第 1 / 1 页 · 共 1 条')
+        p.product_name_search.setText('no-matching-product')
+        self.assertFalse(p.product_next_page_button.isEnabled())
+        self.assertTrue(QSignalSpy(p._product_search_timer.timeout).wait(1500))
+        self.assertEqual(p.product_table.rowCount(), 0)
+        self.assertEqual(p.product_page_label.text(), '没有匹配商品')
+        self.assertIn('筛选无匹配', p.product_table.empty_hint.text())
         p.product_name_search.clear()
         p._product_search_timer.stop()
         p._render_product_table()
@@ -201,8 +210,18 @@ class ProductPaginationTests(unittest.TestCase):
         self.assertEqual(p.product_table.item(0, 0).text(), '51')
         self.products[1] = []
         p._refresh_product_table()
-        self.assertEqual(p.product_page_label.text(), '第 0 / 0 页 · 共 0 条')
+        self.assertEqual(p.product_page_label.text(), '暂无商品')
         self.assertFalse(p.product_previous_page_button.isEnabled())
+        with patch.object(p, '_shop_name_platform_map') as shop_map:
+            for mapping, hint, sync_visible in (
+                ({1: ('示例店', 'pinduoduo')}, '同步产品知识', True),
+                ({1: ('示例店', 'douyin')}, '官方商品 ID', False),
+                ({}, '先核对店铺平台', False),
+            ):
+                shop_map.return_value = mapping
+                p._refresh_product_table()
+                self.assertIn(hint, p.product_table.empty_hint.text())
+                self.assertEqual(not p.sync_btn.isHidden(), sync_visible)
         p._product_scene_read_error('product')
         self.assertEqual(p.product_page_label.text(), '商品数量待核验')
         self.assertFalse(p.product_next_page_button.isEnabled())

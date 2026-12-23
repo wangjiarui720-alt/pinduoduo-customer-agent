@@ -21,12 +21,111 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def _ranking_dashboard(self, sessions):
+        registry = Mock()
+        registry.list_sessions.return_value = sessions
+        with patch.object(ReceptionDashboard, "refresh"), \
+             patch("core.quota_client.quota_client", side_effect=RuntimeError("isolated")):
+            page = ReceptionDashboard(SimpleNamespace(registry=registry))
+            page.resize(320, 600)
+            page.show()
+        self.addCleanup(page.deleteLater)
+        self.addCleanup(page.close)
+        page._refresh_timer.stop()
+        page._refresh_shop_filter(sessions)
+        return page, registry
+
     def test_history_window_includes_start_and_excludes_end(self):
         rows = [{'ts': 100, 'alias': 'synthetic', 'candidates': 1},
                 {'ts': 199, 'alias': 'synthetic', 'candidates': 2},
                 {'ts': 200, 'alias': 'synthetic', 'candidates': 4}]
         self.assertEqual(sum(value for _label, value in _watchdog_series(window=(100, 200), rows=rows)), 3)
         self.assertEqual(sum(value for _label, value in _watchdog_series(window=(200, 300), rows=rows)), 4)
+
+    def test_today_drilldown_keeps_displayed_date_until_the_next_refresh(self):
+        page, _ = self._ranking_dashboard([])
+        routes = []
+        page.open_confirmed_replies.connect(routes.append)
+        previous = (datetime(2026, 12, 15).timestamp(), datetime(2026, 12, 16).timestamp())
+        current = (previous[1], datetime(2026, 12, 17).timestamp())
+        with patch("ui.reception_dashboard._history_interval", return_value=previous) as interval, \
+                patch("ui.reception_dashboard._day_stats", return_value={"by_hour": [0] * 24, "by_shop": []}):
+            page._refresh_chart_rank()
+            interval.return_value = current
+            page.confirmed_history_button.click()
+            self.assertEqual((routes[-1].start, routes[-1].end), previous)
+            self.assertIn("2026-12-15", page.rank_date_range.text())
+            page._refresh_chart_rank()
+            page.confirmed_history_button.click()
+            self.assertEqual((routes[-1].start, routes[-1].end), current)
+            self.assertIn("2026-12-16", page.rank_date_range.text())
+
+    def test_confirmed_reply_drilldown_uses_applied_day_and_rechecks_operator(self):
+        same_id = dict(shop_id="same-shop", display_name="同名店铺", identity_verified=True)
+        sessions = [
+            dict(same_id, session_id="source", platform="douyin", user_id="operator-A"),
+            dict(same_id, session_id="another", platform="pinduoduo", user_id="operator-A"),
+        ]
+        page, registry = self._ranking_dashboard(sessions)
+        routes, scoped_reviews, pending_reviews = [], [], []
+        page.open_confirmed_replies.connect(routes.append)
+        page.open_scoped_reconciliation.connect(scoped_reviews.append)
+        page.open_pending_reviews.connect(lambda: pending_reviews.append(True))
+        with patch("ui.reception_dashboard._day_stats", return_value={"by_hour": [0] * 24, "by_shop": []}) as stats:
+            page._refresh_chart_rank()
+            page.confirmed_history_button.click()
+            page.scoped_review_button.click()
+            self.assertEqual((routes[-1].start, routes[-1].end), stats.call_args.args[1:])
+            self.assertIsNone(routes[-1].shop)
+            self.assertEqual(scoped_reviews, routes)
+            page.shop_filter.setCurrentIndex(page.shop_filter.findData("source"))
+            operator = ("douyin", "same-shop", "operator-A")
+            index = next(i for i in range(page.phase_filter.count()) if page.phase_filter.itemData(i) == operator)
+            page.phase_filter.setCurrentIndex(index)
+            day = QDate(2026, 10, 28)
+            page.history_date_picker.setDate(day)
+            page._apply_history_date()
+            page.history_date_picker.setDate(day.addDays(1))
+            page.confirmed_history_button.click()
+            page.scoped_review_button.click()
+            self.assertEqual(scoped_reviews, routes)
+
+            scope = routes[-1]
+            self.assertEqual((scope.shop, scope.operator_id), (("douyin", "same-shop"), "operator-A"))
+            self.assertEqual((scope.start, scope.end), stats.call_args.args[1:])
+            self.assertIn("2026-10-28", scope.description())
+            self.assertNotIn("2026-10-29", scope.description())
+
+            registry.list_sessions.return_value = [dict(sessions[0], user_id="new-account"), sessions[1]]
+            page.confirmed_history_button.click()
+            page.scoped_review_button.click()
+            self.assertEqual(len(routes), 2)
+            self.assertEqual(scoped_reviews, routes)
+            self.assertIn("绑定待核验", page.rank_action_note.text())
+            self.assertIn("绑定待核验", page.review_action_note.text())
+            page.review_button.click()
+            self.assertEqual(pending_reviews, [True])
+
+    def test_history_routes_wait_for_a_successful_stats_read(self):
+        page, _ = self._ranking_dashboard([])
+        routes = []
+        page.open_confirmed_replies.connect(routes.append)
+        page.open_scoped_reconciliation.connect(routes.append)
+
+        with patch("ui.reception_dashboard._day_stats", side_effect=OSError):
+            page._refresh_chart_rank()
+        page.confirmed_history_button.click()
+        page.scoped_review_button.click()
+        self.assertEqual(routes, [])
+        self.assertIn("请刷新看板", page.rank_action_note.text())
+        self.assertIn("请刷新看板", page.review_action_note.text())
+
+        with patch("ui.reception_dashboard._day_stats", return_value={"by_hour": [0] * 24, "by_shop": []}):
+            page._refresh_chart_rank()
+        page.confirmed_history_button.click()
+        page.scoped_review_button.click()
+        self.assertEqual(len(routes), 2)
+        self.assertEqual(routes[0], routes[1])
 
     def test_rank_rows_show_shop_identity_and_both_counts(self):
         host = QWidget()
@@ -43,6 +142,110 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         self.assertIn('回 3', labels)
         self.assertIsNone(row._on_click)
         host.deleteLater()
+
+    def test_full_ranking_uses_the_current_snapshot_and_preserves_date(self):
+        sessions = [dict(session_id=f"s-{i}", platform="pinduoduo", shop_id=f"shop-{i}",
+                         display_name="同名店铺" if i in (0, 11) else f"示例店铺{i}", identity_verified=True)
+                    for i in range(12)]
+        page, _ = self._ranking_dashboard(sessions)
+        rows = [(("pinduoduo", s["shop_id"]), 30 - i, 20 - i) for i, s in enumerate(sessions)]
+        with patch("ui.reception_dashboard._day_stats", return_value=dict(by_shop=rows, by_day={})) as request:
+            dict(page.trend_range_buttons)["week"].click()
+            period = page.rank_date_range.text()
+            self.assertEqual(page.rank_rows.count(), 8)
+            self.assertIn("12 家", page.rank_more_button.text())
+            first_label = page.rank_rows.itemAt(0).widget()._name_label.text()
+            self.assertIn("编号", first_label)
+            page.dashboard_scroll.ensureWidgetVisible(page.rank_more_button)
+            page.rank_more_button.setFocus()
+            QTest.keyClick(page.rank_more_button, Qt.Key.Key_Space)
+            QTest.qWait(60)
+            self.assertEqual(page.rank_rows.count(), 12)
+            self.assertEqual(page.rank_rows.itemAt(0).widget()._name_label.text(), first_label)
+            self.assertEqual(page.rank_rows.itemAt(11).widget()._rank_shop, rows[-1][0])
+            self.assertEqual(page.rank_date_range.text(), period)
+            self.assertEqual(page.dashboard_scroll.horizontalScrollBar().maximum(), 0)
+            for index in range(page.rank_rows.count()):
+                row = page.rank_rows.itemAt(index).widget()
+                for label in row._count_labels:
+                    self.assertLess(label.geometry().bottom(), row.height(), label.text())
+                    self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()), label.text())
+            self.assertTrue(page.rank_more_button.hasFocus())
+            self.assertIn("当前显示 12 家，共 12 家", page.rank_more_button.accessibleDescription())
+            QTest.keyClick(page.rank_more_button, Qt.Key.Key_Space)
+            self.assertEqual(page.rank_rows.count(), 8)
+            request.assert_called_once()
+
+    def test_rank_keyboard_activation_filters_exact_platform_without_opening_reception(self):
+        sessions = [dict(session_id=sid, platform=platform, shop_id="same-shop-id",
+                         display_name="同名店铺", identity_verified=True)
+                    for sid, platform in (("pdd", "pinduoduo"), ("dy", "douyin"))]
+        page, registry = self._ranking_dashboard(sessions)
+        rows = [(("pinduoduo", "same-shop-id"), 7, 5), (("douyin", "same-shop-id"), 6, 4)]
+        reception = Mock()
+        page.enter_reception.connect(reception)
+        page.open_shop.connect(reception)
+        with patch("ui.reception_dashboard._day_stats", return_value=dict(by_shop=rows, by_hour=[0] * 24)) as read:
+            dict(page.trend_range_buttons)["yesterday"].click()
+            row = page.rank_rows.itemAt(1).widget()
+            period = page.rank_date_range.text()
+            read.reset_mock()
+            registry.list_sessions.reset_mock()
+            page.dashboard_scroll.ensureWidgetVisible(row)
+            row.setFocus()
+            QTest.keyClick(row, Qt.Key.Key_Return)
+            self.assertEqual(page.shop_filter.currentData(), "dy")
+            self.assertEqual(read.call_args.kwargs["shop_id"], ("douyin", "same-shop-id"))
+            self.assertEqual(page.rank_rows.count(), 1)
+            self.assertEqual(page.rank_date_range.text(), period)
+            registry.list_sessions.assert_called_once()
+            reception.assert_not_called()
+
+    def test_rank_never_selects_a_rebound_or_ambiguous_account(self):
+        session = dict(session_id="saved", platform="pinduoduo", shop_id="old-shop",
+                       display_name="示例店铺", identity_verified=True)
+        page, registry = self._ranking_dashboard([session])
+        stats = dict(by_shop=[(("pinduoduo", "old-shop"), 3, 2)])
+        page._refresh_rank(stats)
+        row = page.rank_rows.itemAt(0).widget()
+        for changed in ([dict(session, shop_id="new-shop")], [session, dict(session, session_id="same-shop")]):
+            with self.subTest(session_count=len(changed)):
+                registry.list_sessions.return_value = changed
+                page.dashboard_scroll.ensureWidgetVisible(row)
+                self.app.processEvents()
+                QTest.mouseClick(row, Qt.MouseButton.LeftButton)
+                QTest.qWait(15)
+                self.assertIsNone(page.shop_filter.currentData())
+                self.assertIn("绑定待核验", page.rank_action_note.text())
+                self.app.processEvents()
+                viewport = page.dashboard_scroll.viewport()
+                self.assertTrue(viewport.rect().contains(
+                    page.rank_action_note.mapTo(viewport, page.rank_action_note.rect().center())))
+        page._refresh_shop_filter(registry.list_sessions())
+        page._refresh_rank(stats)
+        self.assertIsNone(page.rank_rows.itemAt(0).widget()._on_click)
+
+    def test_ranking_refresh_restores_focus_by_shop_during_reorder(self):
+        sessions = [dict(session_id=f"s-{i}", platform="douyin", shop_id=f"shop-{i}",
+                         display_name=f"示例店铺{i}", identity_verified=True) for i in range(2)]
+        page, _ = self._ranking_dashboard(sessions)
+        page._refresh_rank(dict(by_shop=[(("douyin", "shop-0"), 6, 5), (("douyin", "shop-1"), 4, 3)]))
+        self.app.processEvents()
+        original = page.rank_rows.itemAt(0).widget()
+        page.dashboard_scroll.ensureWidgetVisible(original)
+        original.setFocus()
+        self.app.processEvents()
+        self.assertTrue(original.hasFocus())
+        page._refresh_rank(dict(by_shop=[(("douyin", "shop-1"), 8, 7), (("douyin", "shop-0"), 7, 6)]))
+        self.assertTrue(page.rank_rows.itemAt(1).widget().hasFocus())
+        self.assertEqual(page.rank_rows.itemAt(1).widget()._rank_shop, ("douyin", "shop-0"))
+        page._refresh_rank(dict(by_shop=[(("douyin", "shop-1"), 8, 7)]))
+        self.app.processEvents()
+        self.assertTrue(page.shop_filter.hasFocus())
+        self.assertIsNone(page.shop_filter.currentData())
+        viewport = page.dashboard_scroll.viewport()
+        self.assertTrue(viewport.rect().contains(
+            page.shop_filter.mapTo(viewport, page.shop_filter.rect().center())))
 
     def test_rank_uses_verified_store_names_within_each_platform(self):
         registry = Mock()
@@ -252,6 +455,28 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             self.assertEqual(dashboard.trend_chart._points[0][1], 12)
             dashboard.close()
 
+    def test_a_late_date_read_cannot_replace_the_last_selected_day(self):
+        page, _ = self._ranking_dashboard([])
+        dates = dict(page.trend_range_buttons)
+        today = datetime(2026, 12, 11).timestamp()
+        yesterday = datetime(2026, 12, 10).timestamp()
+        ranges = {'today': (today, today + 60), 'yesterday': (yesterday, today)}
+
+        def stats_for_day(_root, start, _end):
+            if start == yesterday:
+                dates['today'].click()
+                return dict(by_shop=[(('pinduoduo', 'yesterday-shop'), 8, 6)],
+                            by_hour=[8] + [0] * 23)
+            return dict(by_shop=[(('douyin', 'today-shop'), 2, 2)], by_hour=[2] + [0] * 23)
+
+        with patch('ui.reception_dashboard._day_range', side_effect=ranges.__getitem__), \
+             patch('ui.reception_dashboard._day_stats', side_effect=stats_for_day):
+            dates['yesterday'].click()
+        self.assertTrue(dates['today'].isChecked())
+        self.assertEqual(page.trend_chart._points, [('00:00', 2)])
+        self.assertEqual(page.rank_rows.itemAt(0).widget()._rank_shop, ('douyin', 'today-shop'))
+        self.assertEqual(page.rank_date_range.text(), '统计日期 2026-12-11')
+
     def test_custom_date_applies_to_trend_and_ranking_together(self):
         stats = {"by_shop": [(("pinduoduo", "A"), 7, 7)], "by_hour": [0] * 24,
                  "received": 7, "replied": 7, "ai_avg_seconds": None}
@@ -312,6 +537,26 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         self.assertEqual(first_chart, second_chart)
         self.assertEqual(first_chart.args[0], [("11:00", 7)])
 
+    def test_calendar_uses_the_earliest_supported_ledger_day(self):
+        from datetime import timedelta
+
+        with patch.object(ReceptionDashboard, "refresh"), patch(
+                "core.quota_client.quota_client", side_effect=RuntimeError("fake")):
+            dashboard = ReceptionDashboard(SimpleNamespace(registry=Mock()))
+        self.addCleanup(dashboard.deleteLater)
+        first = dashboard.history_date_picker.minimumDate()
+        self.assertEqual(first.toPyDate(), datetime.fromtimestamp(0).date())
+        dashboard.history_date_picker.setDate(first)
+        stats = dict(by_shop=[], by_hour=[0] * 24, received=0, replied=0)
+        with patch("ui.reception_dashboard._day_stats", return_value=stats) as read:
+            dashboard._apply_history_date()
+        args = read.call_args.args
+        self.assertEqual(args[1], 0.0)
+        self.assertEqual(datetime.fromtimestamp(args[2]), datetime.combine(
+            first.toPyDate() + timedelta(days=1), datetime.min.time()))
+        self.assertIn(first.toString("yyyy-MM-dd"), dashboard.trend_note.text())
+        self.assertIn("买家消息 0 条 · 已确认有答复 0 条", dashboard.trend_note.text())
+
     def test_rank_shows_applied_date_after_scrolling_and_updates_at_midnight(self):
         stats = {"by_shop": [(("pinduoduo", "示例店铺"), 5, 3)], "by_hour": [0] * 24, "received": 5}
         midnight = datetime(2026, 1, 1)
@@ -345,11 +590,16 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             self.assertEqual(caption.text(), "统计日期 2025-12-29")
 
         self.app.processEvents()
-        dashboard.dashboard_scroll.ensureWidgetVisible(caption, 0, 12)
+        scroll = dashboard.dashboard_scroll
+        vertical = scroll.verticalScrollBar()
+        vertical.setValue(caption.mapTo(scroll.widget(), caption.rect().topLeft()).y() - 12)
         self.app.processEvents()
-        viewport = dashboard.dashboard_scroll.viewport()
-        self.assertTrue(viewport.rect().contains(caption.mapTo(viewport, caption.rect().center())))
-        self.assertEqual(dashboard.dashboard_scroll.horizontalScrollBar().maximum(), 0)
+        viewport = scroll.viewport()
+        caption_bounds = caption.rect().translated(caption.mapTo(viewport, caption.rect().topLeft()))
+        self.assertTrue(viewport.rect().contains(caption_bounds),
+                        f"Rank calendar {caption_bounds} is outside {viewport.rect()} "
+                        f"with scroll {vertical.value()}/{vertical.maximum()}")
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
 
         with patch("ui.reception_dashboard._day_stats", side_effect=FileNotFoundError):
             dashboard._refresh_chart_rank()
@@ -527,7 +777,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         client = Mock()
         client.logged_in.return_value = True
         dashboard = SimpleNamespace(
-            _quota=client, power_remaining=Mock(), power_used=Mock(), power_plan=Mock(),
+            _quota=client, power_remaining=Mock(), power_used=Mock(), power_plan=Mock(), power_status=Mock(),
         )
         client.snapshot.return_value = {"plan": "pro", "daily_limit": 100}
         ReceptionDashboard._refresh_power(dashboard)
@@ -554,20 +804,24 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         with patch("ui.reception_dashboard.time.time", return_value=now), patch(
             "core.reception_dashboard_stats.overview_message_stats", return_value={
             "received": 1, "replied": 0, "ai_avg_seconds": 20.0, "source": "ready",
-        }) as day_stats:
+        }) as day_stats, patch("ui.reception_dashboard.confirmation_response_stats", return_value={
+            "source": "ready", "samples_by_platform": {"pinduoduo": 0, "douyin": 0},
+            "average_seconds": None,
+        }):
             ReceptionDashboard._refresh_totals(page)
         self.assertEqual(day_stats.call_args.args[1:], (0.0, math.nextafter(now, math.inf)))
         self.assertEqual(page.total_replied.set_value.call_args.args, (0,))
-        self.assertEqual(page.ai_avg_latency.set_value.call_args.args, ("20.0秒",))
-        self.assertEqual(page.ai_avg_latency.set_subtitle.call_args.args, ("拼多多 · 已核验发送 · 首见至提交",))
+        self.assertEqual(page.ai_avg_latency.set_value.call_args.args, ("—",))
+        self.assertEqual(page.ai_avg_latency.set_subtitle.call_args.args, ("累计确认样本 · 拼多多暂无样本 · 飞鸽暂无样本",))
 
-    def test_response_time_card_explains_the_submission_timestamp(self):
+    def test_response_time_card_explains_the_confirmation_timestamp(self):
         with patch.object(ReceptionDashboard, "refresh"), patch(
                 "core.quota_client.quota_client", side_effect=RuntimeError("no quota in fixture")):
             dashboard = ReceptionDashboard(SimpleNamespace(registry=Mock()))
         self.addCleanup(dashboard.deleteLater)
-        self.assertEqual(dashboard.ai_avg_latency.toolTip(),
-                         "统计拼多多已核验的本机发送，从本地首次看到买家消息计时，到提交回复为止。")
+        self.assertEqual(dashboard.ai_avg_latency.title_label.text(), "平均确认耗时")
+        self.assertIn("从首次收到买家消息到平台确认出站", dashboard.ai_avg_latency.toolTip())
+        self.assertIn("也包含符合条件的兜底回复", dashboard.ai_avg_latency.toolTip())
 
     def test_shop_summary_uses_saved_identity_and_rejects_invalid_data(self):
         registry = Mock()
@@ -575,7 +829,8 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             {'platform': 'douyin', 'identity_verified': True},
             {'platform': 'pinduoduo', 'identity_verified': False}]
         fake = SimpleNamespace(_reception=SimpleNamespace(registry=registry), shop_total=Mock(),
-                               shop_verified=Mock(), platform_total=Mock(), refresh_note=Mock())
+                               shop_verified=Mock(), platform_total=Mock(), refresh_note=Mock(),
+                               shop_attention_button=Mock())
         ReceptionDashboard._refresh_shops(fake, _read_dashboard_sessions(registry))
         fake.shop_total.set_value.assert_called_with(2)
         fake.shop_verified.set_value.assert_called_with(1)
@@ -588,26 +843,76 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
     def test_shop_total_shows_only_current_verified_fleet_readiness(self):
         registry = Mock()
         registry.list_sessions.return_value = [
-            {'session_id': 'dy-shop', 'platform': 'douyin', 'identity_verified': True},
-            {'session_id': 'pdd-shop', 'platform': 'pinduoduo', 'identity_verified': True},
+            {'session_id': 'dy-shop', 'platform': 'douyin', 'identity_verified': True, 'auto_reply_enabled': False},
+            {'session_id': 'pdd-shop', 'platform': 'pinduoduo', 'identity_verified': True, 'auto_reply_enabled': False},
         ]
         fleet = Mock()
         page = SimpleNamespace(_reception=SimpleNamespace(registry=registry, fleet=fleet),
                                shop_total=Mock(), shop_verified=Mock(), platform_total=Mock(),
-                               refresh_note=Mock())
+                               refresh_note=Mock(), shop_attention_button=Mock())
+        running = {'phase': 'RUNNING', 'reason': 'BACKEND_READY', 'enabled': True, 'ready': True}
+        off = {'phase': 'OFF', 'reason': 'NOT_ENABLED', 'enabled': False, 'ready': False}
         report = {'phase': 'PARTIAL', 'total': 2, 'ready': 1, 'reconnecting': 1,
-                  'stores': {'dy-shop': {}, 'pdd-shop': {}}}
+                  'stores': {'dy-shop': running, 'pdd-shop': dict(off, phase='RECONNECTING', reconnecting=True)}}
         fleet.metadata.return_value = report
 
         ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
 
         page.shop_total.set_value.assert_called_with(2)
         page.shop_total.set_subtitle.assert_called_with('接待就绪 1 店 · 重连中 1 店')
-        page.shop_verified.set_value.assert_called_with(2)
-
-        fleet.metadata.return_value = dict(report, phase='OFF', ready=0, reconnecting=0)
+        page.shop_attention_button.setText.assert_called_with('核对 1 家店铺')
+        for live_identity in ('mismatch', 'unverified'):
+            with self.subTest(live_identity=live_identity):
+                page._reception.account_states = {'dy-shop': live_identity}
+                ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
+                page.shop_total.set_subtitle.assert_called_with('接待就绪 0 店 · 重连中 1 店 · 待核对 1 店')
+                page.shop_attention_button.setText.assert_called_with('核对 2 家店铺')
+        page._reception.account_states['dy-shop'] = 'verified'
+        running.update(in_flight=True, dispatch_pending=True)
         ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
-        page.shop_total.set_subtitle.assert_called_with('接待就绪 0 店')
+        page.shop_total.set_subtitle.assert_called_with('接待就绪 1 店 · 重连中 1 店\n有接待任务处理中 1 店')
+        running.pop('in_flight')
+        running.pop('dispatch_pending')
+        page.shop_verified.set_value.assert_called_with(2)
+        page.shop_attention_button.setVisible.assert_called_with(True)
+
+        waiting = dict(off, phase='BLOCKED', reason='LOGIN_REQUIRED', platform='douyin')
+        fleet.metadata.return_value = dict(report, stores={'dy-shop': waiting, 'pdd-shop': running})
+        page._reception.account_states['dy-shop'] = 'unverified'
+        ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
+        page.shop_total.set_subtitle.assert_called_with('接待就绪 1 店 · 待核对 1 店\n其中 1 店等待平台登录核验')
+        page.shop_attention_button.setText.assert_called_with('核对 1 家店铺')
+        page._reception.account_states['dy-shop'] = 'mismatch'
+        ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
+        page.shop_total.set_subtitle.assert_called_with('接待就绪 1 店 · 待核对 1 店')
+        page._reception.account_states['dy-shop'] = 'verified'
+
+        fleet.metadata.return_value = dict(report, phase='OFF', ready=0, reconnecting=0,
+                                           stores={'dy-shop': off, 'pdd-shop': off})
+        ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
+        page.shop_total.set_subtitle.assert_called_with('接待就绪 0 店 · 未接待 2 店')
+        page.shop_attention_button.setVisible.assert_called_with(False)
+
+        preparing = dict(off, phase='PREPARING', reason='LOGIN_AND_SOURCE_CHECK')
+        page._reception._receive_display_warning = lambda sid: '接收结果待核验' if sid == 'dy-shop' else ''
+        fleet.metadata.return_value = dict(report, ready=0, reconnecting=0,
+                                           stores={'dy-shop': preparing, 'pdd-shop': preparing})
+        ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
+        page.shop_total.set_subtitle.assert_called_with('接待就绪 0 店 · 准备中 1 店 · 待核对 1 店')
+        page.shop_attention_button.setVisible.assert_called_with(True)
+        page._reception._receive_display_warning = lambda sid: ''
+        ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
+        page.shop_total.set_subtitle.assert_called_with('接待就绪 0 店 · 准备中 2 店')
+        page.shop_attention_button.setVisible.assert_called_with(False)
+
+        fleet.metadata.return_value = dict(report, total=1, ready=1, reconnecting=0,
+                                           stores={'dy-shop': dict(running, enabled=False)})
+        fleet.store_metadata.return_value = dict(off, phase="PAUSED", reason="RECEIVE_RESULT_UNVERIFIED")
+        ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
+        fleet.store_metadata.assert_called_once_with("pdd-shop")
+        page.shop_total.set_subtitle.assert_called_with("接待就绪 0 店 · 待核对 2 店\n其中 1 店接收结果待核验")
+        page.shop_attention_button.setText.assert_called_with('核对 2 家店铺')
+        page.shop_attention_button.setVisible.assert_called_with(True)
 
         invalid_reports = (
             dict(report, stores={'dy-shop': {}, 'removed-shop': {}}),
@@ -623,6 +928,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
                 ReceptionDashboard._refresh_shops(page, _read_dashboard_sessions(registry))
                 page.shop_total.set_value.assert_called_with(2)
                 page.shop_total.set_subtitle.assert_called_with('接待状态待核验')
+                page.shop_attention_button.setVisible.assert_called_with(False)
 
         fleet.metadata.side_effect = RuntimeError('fleet unavailable')
         page.shop_total.reset_mock()
@@ -706,11 +1012,13 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         fake.shop_filter.currentData.return_value = None
         fake.phase_filter.currentText.return_value = "全部客服"
         stats = dict(by_shop=[], by_hour=[0] * 24, received=0, replied=0, ai_avg_seconds=None)
-        with patch("core.reception_dashboard_stats.overview_message_stats") as read_stats:
+        with patch("core.reception_dashboard_stats.overview_message_stats") as read_stats, \
+             patch("ui.reception_dashboard.confirmation_response_stats") as read_timing:
             for source, message in (("missing", "回执账本尚未建立"), ("error", "读取失败"),
                                     ("ready", "暂无可显示的回执记录")):
                 with self.subTest(source=source):
                     read_stats.return_value = {**stats, "source": source}
+                    read_timing.return_value = {"source": source, "samples_by_platform": {}, "average_seconds": None}
                     ReceptionDashboard._refresh_chart_rank(fake)
                     ReceptionDashboard._refresh_totals(fake)
                     self.assertIn(message, fake.trend_chart.set_series.call_args.args[1])
@@ -718,12 +1026,15 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
                         fake._refresh_rank.assert_called_with(read_stats.return_value)
                         fake.total_replied.set_value.assert_called_with(0)
                         fake.total_received.set_value.assert_called_with(0)
-                        fake.ai_avg_latency.set_subtitle.assert_called_with("拼多多 · 暂无响应时长样本")
+                        fake.ai_avg_latency.set_value.assert_called_with("—")
                     else:
                         self.assertIn(message, fake._refresh_rank.call_args.kwargs["error"])
-                        for card in (fake.total_replied, fake.total_received, fake.ai_avg_latency):
+                        for card in (fake.total_replied, fake.total_received):
                             card.set_value.assert_called_with("—")
                             self.assertIn(message, card.set_subtitle.call_args.args[0])
+                        fake.ai_avg_latency.set_value.assert_called_with("—")
+                        self.assertIn("尚未建立" if source == "missing" else "读取失败",
+                                      fake.ai_avg_latency.set_subtitle.call_args.args[0])
 
     def test_overview_distinguishes_platform_answer_from_our_send(self):
         view = SimpleNamespace(registry=Mock())
@@ -758,6 +1069,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             read.return_value = {**stats, "missing_platforms": ("douyin",)}
             dashboard._refresh_chart_rank()
             self.assertIn(note, dashboard.trend_note.text())
+            self.assertIn("统计日期 2026-01-10", dashboard.trend_note.text())
             self.assertIn(note, dashboard.rank_date_range.text())
             self.assertIn("统计日期 2026-01-10", dashboard.rank_date_range.text())
             row = dashboard.rank_rows.itemAt(0).widget()
@@ -802,6 +1114,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             self.assertIn(outcome, dashboard.reply_failed.toolTip())
             self.assertIn(outcome, dashboard.reply_confirm.toolTip())
         self.assertIn('不含发送结果待核验', dashboard.reply_pending.toolTip())
+        self.assertIn('按账本更新时间', dashboard.findChild(QLabel, 'dashboardSummaryScope').text())
         dashboard.close()
         dashboard.deleteLater()
 
@@ -816,6 +1129,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             self.assertIn('不含待核验', card.set_subtitle.call_args.args[0])
         fake.reply_confirm.set_value.assert_called_once_with('50%')
         self.assertIn('1 / 2 条', fake.reply_confirm.set_subtitle.call_args.args[0])
+        self.assertIn('待处理记录', fake.reply_confirm.set_subtitle.call_args.args[0])
         with patch('core.reception_dashboard_stats.reply_send_stats', return_value=dict(sent=0, pending=0, failed=0, total=0)):
             ReceptionDashboard._refresh_reply_stats(fake)
         self.assertIn('全部店铺', fake.reply_sent.set_subtitle.call_args.args[0])
@@ -850,12 +1164,19 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         fake.reply_sent.set_value.assert_called_with(0)
         fake.reply_confirm.set_value.assert_called_with("—")
 
+        self.assertIn("2 条待核验", fake.reply_confirm.set_subtitle.call_args.args[0])
+        with patch("core.reception_dashboard_stats.reply_send_stats",
+                   return_value=dict(base, pending=3, total=3, unverified=2)):
+            ReceptionDashboard._refresh_reply_stats(fake)
+        fake.reply_confirm.set_value.assert_called_with("—")
+        self.assertIn("3 条待处理、2 条待核验", fake.reply_confirm.set_subtitle.call_args.args[0])
+
     def test_reply_metrics_distinguish_an_empty_ledger_from_unavailable_data(self):
         fake = SimpleNamespace(reply_sent=Mock(), reply_pending=Mock(), reply_failed=Mock(),
                                reply_confirm=Mock(), reply_unverified=Mock(), _refresh_totals=Mock())
         base = dict(sent=0, pending=0, failed=0, total=0, unverified=0)
         for source, value, subtitle in (
-                ("ready", 0, "不含待核验"),
+                ("ready", 0, "暂无发送账本记录"),
                 ("missing", "—", "发送账本尚未建立"),
                 ("error", "—", "数据读取失败")):
             with self.subTest(source=source), patch("core.reception_dashboard_stats.reply_send_stats",
@@ -865,6 +1186,8 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
                 fake.reply_unverified.set_value.assert_called_with(value)
                 fake.reply_confirm.set_value.assert_called_with("—")
                 self.assertIn(subtitle, fake.reply_sent.set_subtitle.call_args.args[0])
+                if source == "ready":
+                    self.assertIn("暂无待核验发送", fake.reply_unverified.set_subtitle.call_args.args[0])
         self.assertEqual(fake._refresh_totals.call_count, 3)
 
     def test_shop_filter_keeps_same_named_accounts_and_retains_selection_on_failure(self):
@@ -932,6 +1255,49 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             self.assertEqual(dashboard.shop_filter.currentData(), 'first')
             self.assertEqual(query.call_args.kwargs, {'shop_id': ('douyin', '10001')})
 
+    def test_open_shop_filter_keeps_rebound_account_out_of_the_previous_scope(self):
+        original = dict(session_id='saved', display_name='旧店铺', platform='douyin',
+                        identity_verified=True, shop_id='old-shop', user_id='seller-a')
+        rebound = dict(original, display_name='新店铺', shop_id='new-shop', user_id='seller-b')
+        page, registry = self._ranking_dashboard([original])
+
+        def stats_for_scope(_root, _start, _end, *, shop_id):
+            count = 3 if shop_id == ('douyin', 'old-shop') else 9
+            return dict(by_hour=[count] + [0] * 23, by_shop=[(shop_id, count, count)])
+
+        with patch('ui.reception_dashboard._day_stats', side_effect=stats_for_scope) as query, \
+             patch.object(page, '_refresh_learned_products'), patch.object(page, '_refresh_reply_stats'):
+            page.shop_filter.setCurrentIndex(page.shop_filter.findData('saved'))
+            self.assertEqual(page.trend_chart._points, [('00:00', 3)])
+            page.shop_filter.showPopup()
+            self.assertTrue(page.shop_filter.view().isVisible())
+            try:
+                registry.list_sessions.return_value = [rebound]
+                query.reset_mock()
+                page.refresh()
+                self.assertEqual(page.shop_filter.currentText(), '旧店铺 · 飞鸽')
+                query.assert_not_called()
+                self.assertEqual(page.trend_chart._points, [])
+                self.assertIn('绑定', page.rank_rows.itemAt(0).widget().text())
+                notice = page.findChild(QLabel, 'dashboardShopBindingNotice')
+                self.assertIsNotNone(notice)
+                self.assertTrue(notice.isVisible())
+                self.assertIn('重新选择', notice.text())
+            finally:
+                page.shop_filter.hidePopup()
+
+            page.refresh()
+            self.assertIn('新店铺', page.shop_filter.currentText())
+            query.assert_not_called()
+            page.shop_filter.showPopup()
+            view = page.shop_filter.view()
+            index = page.shop_filter.model().index(page.shop_filter.findData('saved'), 0)
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.visualRect(index).center())
+            query.assert_called_once()
+            self.assertEqual(query.call_args.kwargs['shop_id'], ('douyin', 'new-shop'))
+            self.assertEqual(page.trend_chart._points, [('00:00', 9)])
+            self.assertFalse(notice.isVisible())
+
     def test_dashboard_keeps_all_shops_option_when_first_shop_read_fails(self):
         registry = Mock()
         registry.list_sessions.side_effect = RuntimeError("unavailable")
@@ -989,10 +1355,11 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         dashboard.shop_filter.addItem('模拟店', 'fake-session')
         with patch.object(dashboard, '_refresh_chart_rank'):
             dashboard.shop_filter.setCurrentIndex(dashboard.shop_filter.findData('fake-session'))
+        self.app.processEvents()
         scroll.ensureWidgetVisible(dashboard.enter_button)
         self.app.processEvents()
         point = dashboard.enter_button.mapTo(scroll.viewport(), dashboard.enter_button.rect().center())
-        self.assertTrue(scroll.viewport().rect().contains(point))
+        self.assertTrue(scroll.viewport().rect().contains(point), (point, scroll.viewport().rect()))
         self.assertEqual(dashboard.shop_filter.currentData(), 'fake-session')
         dashboard.close()
         dashboard.deleteLater()
@@ -1050,7 +1417,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         generic, selected = Mock(), Mock()
         dashboard.enter_reception.connect(generic)
         dashboard.open_shop.connect(selected)
-        dashboard.shop_filter.addItem("示例店铺", "shop-2")
+        dashboard._refresh_shop_filter(registry.list_sessions())
         dashboard.enter_button.click()
         generic.assert_called_once_with()
         dashboard.shop_filter.setCurrentIndex(1)
@@ -1071,6 +1438,29 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         dashboard.shop_filter.setCurrentIndex(0)
         self.assertTrue(dashboard.reception_note.isHidden())
 
+    def test_enter_reception_rechecks_the_operator_even_when_the_shop_name_is_unchanged(self):
+        first = dict(session_id='saved', platform='douyin', shop_id='shop-100',
+                     display_name='同一家店', user_id='first-operator', identity_verified=True)
+        page, registry = self._ranking_dashboard([first])
+        open_shop = Mock()
+        page.open_shop.connect(open_shop)
+        with patch('ui.reception_dashboard._day_stats', return_value=dict(by_hour=[0] * 24, by_shop=[])):
+            page.shop_filter.setCurrentIndex(page.shop_filter.findData('saved'))
+            page.enter_button.click()
+            open_shop.assert_called_once_with('saved')
+            registry.list_sessions.return_value = [dict(first, user_id='second-operator')]
+            page.enter_button.click()
+            open_shop.assert_called_once_with('saved')
+            self.assertIn('绑定待核验', page.reception_note.text())
+            self.assertEqual(page.shop_filter.currentData(), 'saved')
+
+            page.shop_filter.showPopup()
+            view = page.shop_filter.view()
+            index = page.shop_filter.model().index(page.shop_filter.findData('saved'), 0)
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.visualRect(index).center())
+            page.enter_button.click()
+            self.assertEqual(open_shop.call_count, 2)
+
     def test_restore_all_shops_keeps_selected_history_date(self):
         with patch.object(ReceptionDashboard, "refresh"), \
              patch("core.quota_client.quota_client", side_effect=RuntimeError("fake")), \
@@ -1086,6 +1476,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             self.assertEqual(dashboard.phase_filter.currentText(), "全部客服")
             dict(dashboard.trend_range_buttons)["yesterday"].click()
             self.assertFalse(dashboard.reset_history_scope_button.isHidden())
+            self.assertEqual(dashboard.reset_history_scope_button.text(), "重置店铺和客服")
             day_stats.reset_mock()
             dashboard.reset_history_scope_button.click()
             day_stats.assert_called_once()
@@ -1137,7 +1528,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
             ReceptionDashboard._refresh_learned_products(dashboard)
         resolve.assert_called_once_with(KnowledgeService)
         dashboard.learned_products.set_value.assert_called_once_with(2)
-        dashboard.learned_products.set_subtitle.assert_called_once_with("当前知识库 · 共 6 件")
+        dashboard.learned_products.set_subtitle.assert_called_once_with("全部日期 · 知识库共 6 件")
 
     def test_learned_products_card_distinguishes_zero_from_read_failure(self):
         from core.di_container import container
@@ -1168,6 +1559,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
                                     _reception=SimpleNamespace(registry=Mock()),
                                     _refresh_shops=Mock(), _refresh_learned_products=Mock(),
                                     _refresh_power=Mock(), _refresh_shop_filter=Mock(),
+                                    _refresh_operator_filter=Mock(),
                                     _refresh_chart_rank=Mock(), _refresh_reply_stats=Mock())
         ReceptionDashboard.refresh(dashboard)
         picker.setMaximumDate.assert_called_once_with(today)
@@ -1334,6 +1726,8 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         dashboard.show()
         self.app.processEvents()
         self.assertLessEqual(dashboard.width(), 520)
+        self.assertLess(dashboard.shop_filter.geometry().top(), dashboard.phase_filter.geometry().top())
+        self.assertIs(dashboard._power_grid.itemAtPosition(1, 1).widget(), dashboard.power_plan)
         viewport = dashboard.dashboard_scroll.viewport()
         rank_row = dashboard.rank_rows.itemAt(0).widget()
         self.assertLess(rank_row.mapTo(viewport, rank_row.rect().topRight()).x(), viewport.width())
@@ -1354,6 +1748,20 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         review_requested.assert_called_once_with()
         self.assertEqual(dashboard.dashboard_scroll.horizontalScrollBar().maximum(), 0)
         self.assertGreater(dashboard.rank_panel.geometry().top(), dashboard.trend_panel.geometry().top())
+        def sample_week_stats(_root, start, _end):
+            return {"by_day": {datetime.fromtimestamp(start).date().isoformat(): 7},
+                    "by_shop": [], "received": 7}
+
+        with patch("ui.reception_dashboard._day_stats", side_effect=sample_week_stats):
+            dict(dashboard.trend_range_buttons)["week"].click()
+        chart = dashboard.trend_chart
+        self.assertEqual(len(chart._points), 7)
+        dashboard.dashboard_scroll.ensureWidgetVisible(chart, 0, 12)
+        chart.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(chart, Qt.Key.Key_End)
+        self.app.processEvents()
+        self.assertLess(dashboard.trend_chart.geometry().bottom(), dashboard.trend_panel.height())
+        self.assertLess(dashboard.trend_panel.geometry().bottom(), dashboard.rank_panel.geometry().top())
         self.assertIs(dashboard._reply_grid.itemAtPosition(1, 0).widget(), dashboard.reply_unverified)
         self.assertIs(dashboard._reply_grid.itemAtPosition(1, 1).widget(), dashboard.reply_failed)
         self.assertIs(dashboard._reply_grid.itemAtPosition(2, 0).widget(), dashboard.reply_confirm)
@@ -1385,6 +1793,7 @@ class DashboardHistoryPresentationTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(dashboard.rank_panel.geometry().top(), dashboard.trend_panel.geometry().top())
         self.assertEqual(dashboard.shop_filter.geometry().top(), dashboard.phase_filter.geometry().top())
+        self.assertIs(dashboard._power_grid.itemAtPosition(0, 2).widget(), dashboard.power_plan)
         self.assertIs(dashboard._metric_grid.itemAtPosition(0, 3).widget(), dashboard.learned_products)
         self.assertIs(dashboard._reply_grid.itemAtPosition(0, 2).widget(), dashboard.reply_unverified)
         self.assertIs(dashboard._reply_grid.itemAtPosition(0, 3).widget(), dashboard.reply_failed)

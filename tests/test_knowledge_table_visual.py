@@ -4,7 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
 from unittest.mock import Mock, patch
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication, QAbstractItemView, QTableWidgetItem
+from PyQt6.QtWidgets import QApplication, QAbstractItemView, QHeaderView, QTableWidgetItem
 from ui.Knowledge_ui import KnowledgeUI
 
 
@@ -29,9 +29,14 @@ class KnowledgeTableVisualTests(unittest.TestCase):
         self.app.processEvents()
 
     def test_all_four_tables_have_read_only_cells_and_model_driven_empty_hints(self):
-        for table in (self.page.product_table, self.page.cs_table,
-                      self.page.scene_product_table, self.page.base_rules_table):
+        for table, name in (
+            (self.page.product_table, "产品知识表"),
+            (self.page.cs_table, "客服案例表"),
+            (self.page.scene_product_table, "场景知识商品表"),
+            (self.page.base_rules_table, "通用规则表"),
+        ):
             with self.subTest(table=table):
+                self.assertEqual(table.accessibleName(), name)
                 self.assertEqual(table.editTriggers(), QAbstractItemView.EditTrigger.NoEditTriggers)
                 self.assertFalse(table.empty_hint.isHidden())
                 table.setRowCount(1)
@@ -84,3 +89,32 @@ class KnowledgeTableVisualTests(unittest.TestCase):
             _t.sleep(0.01)
         self.service.reset_mock()
         self.assertEqual(self.service.mock_calls, [])
+
+    def test_compact_case_table_scrolls_to_metadata_without_losing_selection(self):
+        table = self.page.cs_table
+        self.page.stacked_widget.setCurrentWidget(self.page.cs_tab)
+        self.page.resize(480, 600)
+        self.page.show()
+        table.setRowCount(1)
+        item = QTableWidgetItem("同名案例")
+        item.setData(Qt.ItemDataRole.UserRole, 71)
+        table.setItem(0, 0, item)
+        tags = "物流商品标签" * 20
+        table.setItem(0, 2, QTableWidgetItem(tags))
+        table.selectRow(0)
+        self.app.processEvents()
+        bar = table.horizontalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        self.assertIn("横向滚动", table.accessibleDescription())
+        bar.setValue(bar.maximum())
+        updated = table.columnViewportPosition(4)
+        self.assertGreaterEqual(updated, 0)
+        self.assertLessEqual(updated + table.columnWidth(4), table.viewport().width())
+        self.assertIn(item, table.selectedItems())
+        self.assertEqual(item.data(Qt.ItemDataRole.UserRole), 71)
+        self.assertEqual(table.columnWidth(2), 100)
+        self.assertEqual(table.item(0, 2).text(), tags)
+        self.page.resize(880, 600)
+        self.app.processEvents()
+        self.assertEqual(table.horizontalHeader().sectionResizeMode(2), QHeaderView.ResizeMode.ResizeToContents)
+        self.assertIn(item, table.selectedItems())

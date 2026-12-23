@@ -176,6 +176,15 @@ class TitlebarResponsiveRoutesTests(unittest.TestCase):
         finally:
             fixture.tearDown()
 
+    def test_keyboard_can_open_visible_general_settings(self):
+        self.resize(1100)
+        button = self.bar.shortcut_buttons['settings']
+        self.assertTrue(button.isVisible())
+        button.setFocus(Qt.FocusReason.TabFocusReason)
+        self.assertTrue(button.hasFocus())
+        QTest.keyClick(button, Qt.Key.Key_Space)
+        self.parent.open_tool.assert_called_once_with('settings')
+
     def test_keyboard_can_activate_hidden_shortcut(self):
         self.resize(400)
         self.bar.more_menu.popup(QPoint(0, 0))

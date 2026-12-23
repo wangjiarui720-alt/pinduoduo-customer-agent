@@ -13,17 +13,23 @@ behaviour and tells the operator instead of silently switching protection off.
 """
 from html import escape
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QEvent, QSignalBlocker
+from PyQt6.QtCore import Qt, QEvent, QSignalBlocker, pyqtSignal
 from PyQt6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QComboBox,
-                             QSpinBox, QPlainTextEdit, QScrollArea, QWidget, QLayout, QPushButton, QLabel, QSizePolicy, QMessageBox)
-from qfluentwidgets import (SubtitleLabel, CaptionLabel, CheckBox, PrimaryPushButton,
-                            InfoBar, InfoBarPosition)
+                             QPlainTextEdit, QScrollArea, QWidget, QLayout, QPushButton, QLabel, QSizePolicy, QMessageBox)
+from qfluentwidgets import SubtitleLabel, CaptionLabel, CheckBox, PrimaryPushButton, PushButton, SpinBox
+from ui.reception_visual import PALETTE
 
 from core.auto_reply_policy import AutoReplyPolicyError, load_handoff_policy, save_handoff_policy
 from core.reception_reply_timing import (DEFAULT_TIMING, MAX_DELAY_SECONDS, MAX_FALLBACK_CHARS,
                                          MAX_HUMAN_WAIT_SECONDS, MAX_TIMEOUT_SECONDS,
                                          MIN_HUMAN_WAIT_SECONDS, MIN_TIMEOUT_SECONDS,
-                                         ReceptionReplyTimingStore, ReceptionReplyTimingError)
+                                         ReceptionReplyTimingStore, ReceptionReplyTimingError,
+                                         delay_seconds, fallback_text, human_wait_seconds)
+from core.reception_settings import global_fallback, human_coop, reply_time
+
+
+_SHOP_NAME_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+_PLATFORM_NAMES = {"douyin": "抖音", "pinduoduo": "拼多多"}
 
 
 def _literal_tooltip(text):
@@ -55,6 +61,21 @@ def _known_timing_before_write(exc):
         f"追问延时必须是0到{MAX_DELAY_SECONDS}的整数秒",
         f"未答超时必须是{MIN_TIMEOUT_SECONDS}到{MAX_TIMEOUT_SECONDS}的整数秒",
     })
+
+
+class _FooterStatusLabel(CaptionLabel):
+    def setText(self, text):
+        super().setText(text)
+        self._fit_text()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_text()
+
+    def _fit_text(self):
+        height = self.heightForWidth(self.width()) if self.text() and self.width() else 0
+        if self.minimumHeight() != max(0, height):
+            self.setMinimumHeight(max(0, height))
 
 
 class WrappedCheckBox(CheckBox):
@@ -97,7 +118,25 @@ class WrappedCheckBox(CheckBox):
             self.updateGeometry()
 
 
+class _PacingShopCombo(QComboBox):
+    def wheelEvent(self, event):
+        if self.hasFocus() or self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
+class _PacingSecondsField(SpinBox):
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
 class ReceptionPacingUI(QFrame):
+    global_settings_requested = pyqtSignal(str)
+
     def __init__(self, parent=None, *, config_store=None, timing_store=None, shop_lister=None,
                  reception_host=None):
         super().__init__(parent)
@@ -142,12 +181,13 @@ class ReceptionPacingUI(QFrame):
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(12)
         root.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        self.setStyleSheet("""
-            QFrame#回复节奏, QWidget#pacing-content { background:#FFFFFF; color:#19365B; }
-            QFrame#pacing-separator { background:#E6ECF4; border:0; }
-            QLabel#pacing-section-title { color:#172D4D; }
-            QComboBox, QSpinBox, QPlainTextEdit { background:#FFFFFF; color:#142235;
-                border:1px solid #D7E3F0; border-radius:4px; padding:6px; }
+        self.setStyleSheet(f"""
+            QFrame#回复节奏, QWidget#pacing-content {{ background:{PALETTE['BgPrimary']}; color:{PALETTE['TextPrimary']}; }}
+            QFrame#pacing-footer {{ background:{PALETTE['BgSecondary']}; border-top:1px solid {PALETTE['BorderColor']}; }}
+            QFrame#pacing-separator {{ background:{PALETTE['BorderColor']}; border:0; }}
+            QLabel#pacing-section-title {{ color:{PALETTE['TextPrimary']}; }}
+            QComboBox, QPlainTextEdit {{ background:{PALETTE['BgSecondary']}; color:{PALETTE['TextPrimary']};
+                border:1px solid {PALETTE['BorderColor']}; border-radius:4px; padding:6px; }}
         """)
 
         risk_title = SubtitleLabel("高风险复核")
@@ -169,6 +209,8 @@ class ReceptionPacingUI(QFrame):
         risk_examples.setWordWrap(True)
         risk_form.addRow("", risk_examples)
         self.risk_words = QPlainTextEdit()
+        self.risk_words.setAccessibleName("追加风险词")
+        self.risk_words.setAccessibleDescription("每行输入一个词")
         self.risk_words.setPlaceholderText("可选，每行一个追加风险词；普通退款、退货不在默认词表内")
         self.risk_words.setMaximumHeight(84)
         risk_form.addRow("追加风险词", self.risk_words)
@@ -181,43 +223,42 @@ class ReceptionPacingUI(QFrame):
         pacing_title = SubtitleLabel("回复节奏")
         pacing_title.setObjectName("pacing-section-title")
         root.addWidget(pacing_title)
-        pacing_note = CaptionLabel("店铺来源包括知识库和接待历史绑定；历史绑定不代表当前登录，请在接待页核对。默认关闭，关闭时保持当前的即时回复行为。" if reception_host is not None else
-                                   "店铺列表来自知识库，登录状态请在接待页核对。默认关闭，关闭时保持当前的即时回复行为。")
+        pacing_note = CaptionLabel("店铺来源包括知识库和接待历史绑定。登录状态可在接待页核对。" if reception_host is not None else
+                                   "店铺列表来自知识库。登录状态可在接待页核对。")
         pacing_note.setWordWrap(True)
         root.addWidget(pacing_note)
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.shop_combo = QComboBox()
+        self.shop_combo = _PacingShopCombo()
+        self.shop_combo.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.shop_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.shop_combo.setMinimumContentsLength(12)
+        self.shop_combo.setAccessibleName("回复节奏适用店铺")
         self.shop_combo.setMaximumWidth(340)
         shop_controls = QWidget()
+        shop_controls.setMaximumWidth(460)
         shop_row = QHBoxLayout(shop_controls)
         shop_row.setContentsMargins(0, 0, 0, 0)
         shop_row.addWidget(self.shop_combo, 1)
         self.refresh_shops_button = QPushButton("刷新店铺")
-        self.refresh_shops_button.setToolTip("重新读取店铺来源，不保存当前修改。")
-        self.refresh_shops_button.clicked.connect(lambda: self._load_shops())
+        self.refresh_shops_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.refresh_shops_button.setToolTip("刷新店铺来源和已保存配置，保留当前草稿。")
+        self.refresh_shops_button.clicked.connect(self._refresh_shop_configuration)
         shop_row.addWidget(self.refresh_shops_button)
         form.addRow("店铺", shop_controls)
         self.shop_source_status = CaptionLabel("")
         self.shop_source_status.setWordWrap(True)
         self.shop_source_status.hide()
         form.addRow("", self.shop_source_status)
-        self.enabled_check = WrappedCheckBox("启用节奏控制（人工优先等待 + 拟人延时）")
+        self.enabled_check = WrappedCheckBox("使用本店节奏（人工优先等待和延时）")
         form.addRow("节奏控制", self.enabled_check)
-        self.human_wait = QSpinBox()
-        self.human_wait.setMaximumWidth(160)
-        self.human_wait.setRange(MIN_HUMAN_WAIT_SECONDS, MAX_HUMAN_WAIT_SECONDS)
-        self.human_wait.setSuffix(" 秒")
+        self.pacing_source_note, self.global_pacing_button = self._add_source_row(form, "全局节奏设置", "AI设置")
+        self.human_wait = self._seconds_field("人工优先等待", MIN_HUMAN_WAIT_SECONDS, MAX_HUMAN_WAIT_SECONDS)
+        self.human_wait.setToolTip("开启本店节奏后使用此人工优先等待时间。")
         form.addRow("人工优先等待", self.human_wait)
-        self.first_delay = QSpinBox()
-        self.first_delay.setMaximumWidth(160)
-        self.first_delay.setRange(0, MAX_DELAY_SECONDS)
-        self.first_delay.setSuffix(" 秒")
-        self.followup_delay = QSpinBox()
-        self.followup_delay.setMaximumWidth(160)
-        self.followup_delay.setRange(0, MAX_DELAY_SECONDS)
-        self.followup_delay.setSuffix(" 秒")
+        self.first_delay = self._seconds_field("首问延时", 0, MAX_DELAY_SECONDS)
+        self.followup_delay = self._seconds_field("追问延时", 0, MAX_DELAY_SECONDS)
         delays = QWidget()
         self._delays_layout = QGridLayout(delays)
         self._delays_layout.setContentsMargins(0, 0, 0, 0)
@@ -230,54 +271,105 @@ class ReceptionPacingUI(QFrame):
         self._delays_wide = None
         self._arrange_delays()
         form.addRow(delays)
-        self.fallback_check = WrappedCheckBox("未答超时后发送兜底回复（每条消息最多一次）")
+        self.fallback_check = WrappedCheckBox("使用本店超时兜底（每条消息最多一次）")
         form.addRow("超时兜底", self.fallback_check)
+        self.fallback_source_note, self.global_fallback_button = self._add_source_row(
+            form, "全局兜底设置", "全局兜底设置",
+        )
         self.fallback_scope_note = CaptionLabel(
-            "此配置只保存至所选店铺。关闭本项会停止未答超时兜底。"
-            "生成失败时，接待仍可能使用默认确认语，请在平台会话中核对实际回复。"
+            "此配置只保存至所选店铺。本店未启用超时兜底或没有固定话术时，是否触发由全局兜底设置决定。"
+            "生成失败时，接待仍可能使用默认确认语。"
         )
         self.fallback_scope_note.setWordWrap(True)
         form.addRow("", self.fallback_scope_note)
-        self.fallback_seconds = QSpinBox()
-        self.fallback_seconds.setMaximumWidth(160)
-        self.fallback_seconds.setRange(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
-        self.fallback_seconds.setSuffix(" 秒")
+        self.fallback_seconds = self._seconds_field("未答超时", MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
         form.addRow("未答超时", self.fallback_seconds)
         self.fallback_text = QPlainTextEdit()
+        self.fallback_text.setAccessibleName("本店超时兜底回复")
         self.fallback_text.setPlaceholderText(f"例如：抱歉让您久等，我帮您核实后马上回复（最多{MAX_FALLBACK_CHARS}字）")
         self.fallback_text.setMaximumHeight(80)
         form.addRow("兜底回复", self.fallback_text)
+        self.fallback_length = CaptionLabel("")
+        self.fallback_length.setWordWrap(True)
+        form.addRow("", self.fallback_length)
+        self.fallback_text.textChanged.connect(self._update_fallback_length)
+        self._update_fallback_length()
         root.addLayout(form)
 
         self.timing_read_notice = CaptionLabel(
-            "节奏配置读取异常时可能显示默认值，请先核对原配置；保存时会先提交全局高风险设置。")
+            "读取异常时可能显示默认值，请核对原配置。")
         self.timing_read_notice.setObjectName("timingReadNotice")
+        self.timing_read_notice.setTextFormat(Qt.TextFormat.PlainText)
         self.timing_read_notice.setWordWrap(True)
         self.timing_read_notice.setContentsMargins(24, 0, 24, 0)
-        outer.addWidget(self.timing_read_notice)
+        footer_panel = QFrame(self)
+        footer_panel.setObjectName("pacing-footer")
+        footer_content = QVBoxLayout(footer_panel)
+        footer_content.setContentsMargins(0, 8, 0, 0)
+        footer_content.setSpacing(0)
+        footer_content.addWidget(self.timing_read_notice)
 
-        self.status = CaptionLabel("")
+        self.status = _FooterStatusLabel("")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         footer = QGridLayout()
         self._footer_layout = footer
-        self._footer_wide = None
+        self._footer_mode = None
         footer.setContentsMargins(24, 8, 24, 12)
         footer.setHorizontalSpacing(6)
         footer.setVerticalSpacing(8)
         footer.setColumnStretch(0, 1)
         self.reload_button = QPushButton("重读（放弃修改）")
-        self.reload_button.setToolTip("重新读取配置会丢弃本页未保存的修改")
-        self.reload_button.clicked.connect(self._discard_and_reload)
+        self.reload_button.clicked.connect(self._retry_configuration_read)
         self.save_button = PrimaryPushButton("保存设置")
         self.save_button.setMinimumSize(120, 40)
         self.reload_button.setMinimumHeight(40)
         self.save_button.clicked.connect(self.save)
         self._arrange_footer()
-        outer.addLayout(footer)
+        footer_content.addLayout(footer)
+        outer.addWidget(footer_panel)
         self.shop_combo.currentIndexChanged.connect(self._shop_changed)
         root.addStretch(1)
         self._load_shops(initial=True)
         self.load_settings()
+
+    def _update_fallback_length(self):
+        length = len(self.fallback_text.toPlainText())
+        detail = f"{length} / {MAX_FALLBACK_CHARS} 字"
+        if length > MAX_FALLBACK_CHARS:
+            detail += f" · 超出 {length - MAX_FALLBACK_CHARS} 字"
+        self.fallback_length.setText(detail)
+        self.fallback_text.setAccessibleDescription(detail)
+
+    @staticmethod
+    def _seconds_field(label, minimum, maximum):
+        field = _PacingSecondsField()
+        field.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        field.setMinimumWidth(122)
+        field.setMaximumWidth(160)
+        field.setRange(minimum, maximum)
+        field.setSuffix(" 秒")
+        field.setAccessibleName(label)
+        field.upButton.setAccessibleName(f"增加{label}")
+        field.downButton.setAccessibleName(f"减少{label}")
+        return field
+
+    def _add_source_row(self, form, action, section):
+        row = QWidget(self)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        note = CaptionLabel("", row)
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{PALETTE['TextSecondary']};")
+        layout.addWidget(note, 1)
+        button = PushButton(action, row)
+        button.setAccessibleName("打开通用设置中的" + section)
+        button.clicked.connect(lambda: self.global_settings_requested.emit(section))
+        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignTop)
+        form.addRow(row)
+        return note, button
 
     def _arrange_delays(self):
         if not hasattr(self, '_delays_layout'):
@@ -299,16 +391,34 @@ class ReceptionPacingUI(QFrame):
     def _arrange_footer(self):
         if not hasattr(self, '_footer_layout') or not hasattr(self, 'save_button'):
             return
-        wide = self.width() >= 600
-        if wide == self._footer_wide:
-            return
-        self._footer_wide = wide
         footer = self._footer_layout
+        margins = footer.contentsMargins()
+        button_width = (self.reload_button.sizeHint().width() + self.save_button.sizeHint().width()
+                        + footer.horizontalSpacing() + margins.left() + margins.right())
+        if self.width() < button_width + 24:
+            mode = "stacked"
+        elif self.width() >= 600:
+            mode = "wide"
+        else:
+            mode = "compact"
+        if mode == self._footer_mode:
+            return
+        self._footer_mode = mode
         for widget in (self.status, self.reload_button, self.save_button):
             footer.removeWidget(widget)
-        footer.addWidget(self.status, 0, 0, 1, 1 if wide else 3)
-        footer.addWidget(self.reload_button, 0 if wide else 1, 1)
-        footer.addWidget(self.save_button, 0 if wide else 1, 2)
+        footer.addWidget(self.status, 0, 0, 1, 1 if mode == "wide" else 3)
+        if mode == "stacked":
+            footer.addWidget(self.reload_button, 1, 0, 1, 3)
+            footer.addWidget(self.save_button, 2, 0, 1, 3)
+        else:
+            row = 0 if mode == "wide" else 1
+            footer.addWidget(self.reload_button, row, 1)
+            footer.addWidget(self.save_button, row, 2)
+        panel = footer.parentWidget()
+        if panel is not None:
+            panel.updateGeometry()
+            self.layout().invalidate()
+            self.layout().activate()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -319,7 +429,20 @@ class ReceptionPacingUI(QFrame):
         super().showEvent(event)
         # The main window constructs this page at startup; a shop can be
         # added before the first visit, so every visit needs a fresh read.
-        self._load_shops()
+        self._refresh_shop_configuration()
+
+    def _refresh_shop_configuration(self):
+        epoch = self._timing_load_epoch
+        if self._load_shops() and not sip.isdeleted(self) and self._timing_load_epoch == epoch:
+            self.load_timing()
+
+    def _retry_configuration_read(self):
+        if self._save_in_flight or self._shop_refresh_active:
+            return
+        if self._shop_source_failed:
+            self._refresh_shop_configuration()
+        else:
+            self._discard_and_reload()
 
     # ---- shops -----------------------------------------------------------
     def _set_shop_source_status(self, message):
@@ -471,7 +594,7 @@ class ReceptionPacingUI(QFrame):
                                '知识库、接待历史绑定' if scope in knowledge_scopes and scope in reception_bindings else
                                '知识库' if scope in knowledge_scopes else '接待历史绑定')
                     label = f"{name}（{scope[0]} · {origins}）"
-                entries.append((label, scope))
+                entries.append((label, scope, name))
             if epoch != self._shop_source_epoch or selection_epoch != self._shop_selection_epoch:
                 if epoch == self._shop_source_epoch:
                     self._shop_source_failed = True
@@ -485,7 +608,7 @@ class ReceptionPacingUI(QFrame):
                     self._timing_binding_conflicts.add(scope)
             missing = selected is not None and selected not in seen
             missing_label = self._shop_source_labels.get(selected, old_label)
-            self._shop_source_labels.update((scope, label) for label, scope in entries)
+            self._shop_source_labels.update((scope, label) for label, scope, _ in entries)
             with QSignalBlocker(self.shop_combo):
                 self.shop_combo.clear()
                 if missing:
@@ -493,9 +616,11 @@ class ReceptionPacingUI(QFrame):
                     item = self.shop_combo.model().item(0)
                     if item is not None:
                         item.setEnabled(False)
-                for label, scope in entries:
+                for label, scope, name in entries:
                     self.shop_combo.addItem(label, scope)
-                    self.shop_combo.setItemData(self.shop_combo.count() - 1,
+                    item_index = self.shop_combo.count() - 1
+                    self.shop_combo.setItemData(item_index, name, _SHOP_NAME_ROLE)
+                    self.shop_combo.setItemData(item_index,
                                                 _literal_tooltip(f"{label}\n店铺 ID：{scope[1]}"),
                                                 Qt.ItemDataRole.ToolTipRole)
                     if scope in unverified_legacy:
@@ -741,16 +866,30 @@ class ReceptionPacingUI(QFrame):
                     or (shop in self._timing_unverified) != pending_timing):
                 self.status.setText("未完成核对或页面已变化；原有草稿和待核验状态仍保留。")
                 return
+        global_draft = (self.risk_check.isChecked(), self.risk_words.toPlainText())
         self._capture_timing_draft()
-        if not self.load_handoff(discard_unverified=pending_handoff or pending_timing):
+        if not self.load_handoff(discard_unverified=pending_handoff or pending_timing, guard_current=True):
             if not sip.isdeleted(self):
                 self.status.setText("高风险设置读取失败，草稿仍保留；请检查后重新读取。")
             return
         if pending_handoff:
             self._handoff_unverified = False
+        reloaded_global = (self.risk_check.isChecked(), self.risk_words.toPlainText())
+        expected_epochs = (self._handoff_epoch, self._timing_load_epoch + 1,
+                           self._shop_selection_epoch, self._shop_source_epoch)
         loaded = self.load_timing(discard=True)
         if sip.isdeleted(self):
             return
+        # A failed shop read must not discard the global draft, or overwrite a newer edit.
+        if (not loaded and global_draft != reloaded_global and self._current_shop() == shop
+                and expected_epochs == (self._handoff_epoch, self._timing_load_epoch,
+                                        self._shop_selection_epoch, self._shop_source_epoch)
+                and reloaded_global == (self.risk_check.isChecked(), self.risk_words.toPlainText())):
+            with QSignalBlocker(self.risk_check), QSignalBlocker(self.risk_words):
+                self.risk_check.setChecked(global_draft[0])
+                self.risk_words.setPlainText(global_draft[1])
+            if self._timing_load_failed and shop not in self._timing_unverified:
+                self.status.setText("店铺节奏读取失败。全局高风险设置和本店草稿已保留。")
         if loaded and pending_timing and self._current_shop() == shop:
             self._timing_unverified.discard(shop)
         self._update_save_availability()
@@ -776,7 +915,7 @@ class ReceptionPacingUI(QFrame):
         else:
             self._timing_drafts.pop(scope, None)
 
-    def load_handoff(self, *, discard_unverified=False):
+    def load_handoff(self, *, discard_unverified=False, guard_current=False):
         if self._handoff_unverified and not discard_unverified:
             self.status.setText("高风险设置写入结果待核验；草稿仍保留，请先核对配置和接待状态。")
             self._update_save_availability()
@@ -785,7 +924,7 @@ class ReceptionPacingUI(QFrame):
         epoch = self._handoff_epoch
         context = (self._current_shop(), self._shop_selection_epoch, self._shop_source_epoch,
                    self._timing_load_epoch, self.risk_check.isChecked(), self.risk_words.toPlainText(),
-                   self._timing_values()) if discard_unverified else None
+                   self._timing_values()) if discard_unverified or guard_current else None
         try:
             policy = load_handoff_policy(config_store=self.config_store)
         except AutoReplyPolicyError as exc:
@@ -865,7 +1004,8 @@ class ReceptionPacingUI(QFrame):
         self.followup_delay.setValue(int(values["followup_reply_delay_seconds"]))
         self.fallback_check.setChecked(values["timeout_fallback_enabled"] is True)
         self.fallback_seconds.setValue(int(values["timeout_fallback_seconds"]))
-        self.fallback_text.setPlainText(values["fallback_text"])
+        if self.fallback_text.toPlainText() != values["fallback_text"]:
+            self.fallback_text.setPlainText(values["fallback_text"])
         self._loaded_scope = shop
         if shop is not None and shop not in self._timing_drafts:
             self._timing_editor_baselines[shop] = self._timing_values()
@@ -886,12 +1026,62 @@ class ReceptionPacingUI(QFrame):
         elif shop is None:
             self.status.setText("未选择店铺；节奏设置需要先选择店铺。")
         else:
-            self.status.clear()
+            self.status.setText("")
         self._update_save_availability()
         return not self._timing_load_failed
 
+    def _saved_pacing_summary(self, values):
+        if values["enabled"]:
+            source = "本店节奏"
+            wait = human_wait_seconds(values)
+            first = delay_seconds(values)
+            followup = delay_seconds(values, is_first=False)
+        else:
+            source = "全局节奏"
+            try:
+                coop = human_coop(self.config_store)
+                timing = reply_time(self.config_store)
+            except Exception:
+                return "全局回复节奏待核对。"
+            wait = coop["wait"] if coop["enabled"] else 0
+            first, followup = timing["first"], timing["normal"]
+        waiting = f"人工等待 {wait} 秒" if wait else "人工等待关闭"
+        return f"当前使用{source}。{waiting}，首问延时 {first} 秒，追问延时 {followup} 秒。"
+
+    def _saved_fallback_summary(self, values):
+        if fallback_text(values):
+            return f"当前使用本店兜底。未答超时 {values['timeout_fallback_seconds']} 秒。"
+        try:
+            fallback = global_fallback(self.config_store)
+        except Exception:
+            return "全局超时兜底待核对。"
+        if not fallback["enabled"]:
+            return "当前超时兜底关闭。"
+        if not fallback["content"]:
+            return "全局兜底已开启，填写固定回复后可用。"
+        return f"当前使用全局兜底。未答超时 {fallback['delay']} 秒，使用全局固定话术。"
+
+    def _refresh_saved_sources(self, shop, timing_available):
+        values = self._timing_baselines.get(shop)
+        epoch = self._timing_load_epoch
+        selection = self._shop_selection_epoch
+        if (not timing_available or shop != self._loaded_scope or values is None or self._timing_load_failed
+                or self._timing_conflict or shop in self._timing_binding_conflicts or shop in self._timing_unverified
+                or getattr(self, '_shop_navigation_unresolved', False)):
+            pacing, fallback = "本店回复节奏来源待核对。", "本店超时兜底来源待核对。"
+        else:
+            pacing, fallback = self._saved_pacing_summary(values), self._saved_fallback_summary(values)
+        if (sip.isdeleted(self) or epoch != self._timing_load_epoch
+                or selection != self._shop_selection_epoch or shop != self._current_shop()):
+            return
+        self.pacing_source_note.setText(pacing)
+        self.fallback_source_note.setText(fallback)
+        for note in (self.pacing_source_note, self.fallback_source_note):
+            note.parentWidget().setVisible(shop is not None)
+
     def _update_save_availability(self):
-        timing_available = (not self._shop_source_failed and self._current_shop() in self._shop_sources)
+        shop = self._current_shop()
+        timing_available = not self._shop_source_failed and shop in self._shop_sources
         failed = (getattr(self, '_shop_navigation_unresolved', False)
                   or self._handoff_load_failed or self._handoff_conflict or self._handoff_unverified
                   or self._current_shop() in self._timing_unverified
@@ -902,6 +1092,42 @@ class ReceptionPacingUI(QFrame):
                                     and not getattr(self, '_shop_navigation_in_progress', False)
                                     and getattr(self, '_shop_route_token', None) is None)
         self.save_button.setText("保存设置" if timing_available else "仅保存高风险设置")
+        if failed:
+            save_hint = "当前无法确认配置，请核对页面提示后重新读取。"
+        elif timing_available:
+            save_hint = "保存当前店铺的回复节奏和全局高风险设置。"
+        else:
+            save_hint = "仅保存全局高风险设置。更新店铺节奏需先选择已核验的店铺。"
+        if timing_available:
+            platform, shop_id = shop
+            name = self.shop_combo.currentData(_SHOP_NAME_ROLE) or shop_id
+            short_name = self.timing_read_notice.fontMetrics().elidedText(
+                " ".join(name.split()), Qt.TextElideMode.ElideRight, 150)
+            platform_name = _PLATFORM_NAMES[platform]
+            scope_note = (f"先提交全局高风险设置，再保存{platform_name}「{short_name}」"
+                          f"（ID 末位 {shop_id[-8:]}）的节奏和兜底。")
+            scope_detail = f"{platform_name}「{name}」\n店铺 ID：{shop_id}"
+        else:
+            scope_note = "仅保存全局高风险设置。"
+            scope_detail = scope_note
+        if self._shop_source_failed:
+            scope_note = "店铺来源读取失败。" + scope_note
+        self.timing_read_notice.setText(f"读取异常时可能显示默认值，请核对原配置。{scope_note}")
+        self.timing_read_notice.setToolTip(_literal_tooltip(scope_detail))
+        self.timing_read_notice.setAccessibleDescription(scope_detail)
+        self.save_button.setToolTip(save_hint)
+        self.save_button.setAccessibleDescription(save_hint)
+        if self._shop_source_failed:
+            self.reload_button.setText("刷新店铺列表")
+            reload_hint = "刷新店铺来源和已保存配置，保留全局与本店草稿。"
+        else:
+            self.reload_button.setText("重读（放弃修改）")
+            reload_hint = "重读会放弃本页全局高风险设置及当前店铺的未保存修改。"
+        self.reload_button.setToolTip(reload_hint)
+        self.reload_button.setAccessibleDescription(reload_hint)
+        self.reload_button.setEnabled(not self._shop_refresh_active and not self._save_in_flight)
+        self.reload_button.setVisible(failed or self._shop_source_failed)
+        self._arrange_footer()
         # With no loaded shop these fields would be unscoped; allowing edits
         # would silently discard them when the first source is selected.
         editing_scope = self._current_shop()
@@ -911,7 +1137,7 @@ class ReceptionPacingUI(QFrame):
         for control in (self.enabled_check, self.human_wait, self.first_delay, self.followup_delay,
                         self.fallback_check, self.fallback_seconds, self.fallback_text):
             control.setEnabled(timing_editable)
-        self.reload_button.setVisible(failed)
+        self._refresh_saved_sources(editing_scope, timing_available)
 
     # ---- saving ----------------------------------------------------------
     def save(self):
@@ -1032,9 +1258,7 @@ class ReceptionPacingUI(QFrame):
             self.status.setText("高风险识别设置已保存；店铺已变化，节奏设置未改动。")
             return False
         if shop is None or not timing_available:
-            self.status.setText("高风险识别设置已保存；店铺来源不可用或未选择，节奏设置未改动。")
-            InfoBar.warning("部分保存", "高风险识别设置已保存；请先核对店铺来源再保存节奏设置。",
-                            position=InfoBarPosition.TOP, parent=self)
+            self.status.setText("高风险识别设置已保存。店铺节奏设置未改动，请刷新店铺列表并核对所选店铺。")
             return False
         if self._source_binding_for_save(shop, expected_binding, selection_epoch, source_epoch, source_epochs) is None:
             if not sip.isdeleted(self):
@@ -1052,6 +1276,15 @@ class ReceptionPacingUI(QFrame):
                     self.status.setText(f"高风险设置已保存；店铺 «{origin_label}» 节奏写入结果未确认、待核验，草稿保留。请核对配置和接待状态，避免重复操作。{exc}")
             elif not sip.isdeleted(self):
                 self.status.setText(f"高风险识别设置已保存；店铺 «{origin_label}» 节奏设置未保存：{exc}")
+                if (self.isVisible() and self._current_shop() == shop and self._shop_selection_epoch == selection_epoch
+                        and self._loaded_scope == shop and self._timing_values() == payload
+                        and str(exc) in {f"兜底回复为空或超过{MAX_FALLBACK_CHARS}字",
+                                         "启用未答超时兜底时必须填写兜底回复"}):
+                    self.fallback_text.setFocus(Qt.FocusReason.OtherFocusReason)
+                    scroll = self.settings_scroll
+                    self.layout().activate()
+                    editor_top = self.fallback_text.mapTo(scroll.widget(), self.fallback_text.rect().topLeft()).y()
+                    scroll.verticalScrollBar().setValue(editor_top)
             return False
         except Exception:
             self._timing_unverified.add(shop)
@@ -1076,7 +1309,5 @@ class ReceptionPacingUI(QFrame):
         elif current_values != payload:
             self.status.setText(f"店铺 «{origin_label}» 已保存提交时的内容；当前新修改尚未保存。")
         else:
-            self.status.setText("已保存；不会自动启用任何店铺，其他发送条件仍须通过。")
-        InfoBar.success("已保存", f"高风险识别与店铺 «{origin_label}» 的回复节奏已写入配置。",
-                        position=InfoBarPosition.TOP, parent=self)
+            self.status.setText(f"全局高风险识别和「{origin_label}」的回复节奏已保存。请在客户接待页查看店铺运行状态。")
         return True

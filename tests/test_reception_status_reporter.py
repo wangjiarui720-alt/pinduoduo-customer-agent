@@ -5,10 +5,76 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
 
+from PyQt6.QtCore import QRect, Qt
+from PyQt6.QtGui import QRegion
+
 from ui.reception_status_reporter import reception_health_snapshot, ReceptionStatusReporter
 
 
 class ReceptionStatusReporterTests(unittest.TestCase):
+    def test_compact_reply_pacing_reports_clipped_and_minimized_separately_from_selection(self):
+        from ui.reception_status_reporter import _reply_pacing_navigation
+
+        page = object()
+        bounds = QRect(0, 0, 180, 32)
+        selector = NS(isVisible=lambda: True, currentData=lambda: "pacing", rect=lambda: bounds,
+                      visibleRegion=lambda: QRegion(bounds))
+        window = NS(reception_pacing_view=page, stackedWidget=NS(currentWidget=lambda: page),
+                    _ai_workspace_routes={page: "pacing"}, _compact_ai_selector=selector,
+                    isMinimized=lambda: False)
+        host = NS(window=lambda: window)
+        self.assertTrue(_reply_pacing_navigation(host)["entry_visible"])
+        selector.visibleRegion = lambda: QRegion(QRect(0, 0, 90, 32))
+        self.assertEqual(_reply_pacing_navigation(host),
+                         {"mode": "compact", "selected": True, "entry_visible": False})
+        selector.visibleRegion = lambda: QRegion(bounds).subtracted(QRegion(QRect(80, 0, 20, 32)))
+        self.assertEqual(_reply_pacing_navigation(host),
+                         {"mode": "compact", "selected": True, "entry_visible": False})
+        selector.visibleRegion = lambda: QRegion(bounds)
+        window.isMinimized = lambda: True
+        self.assertEqual(_reply_pacing_navigation(host),
+                         {"mode": "minimized", "page_active": True, "entry_visible": False})
+        window.stackedWidget.currentWidget = lambda: object()
+        self.assertEqual(_reply_pacing_navigation(host),
+                         {"mode": "minimized", "page_active": False, "entry_visible": False})
+
+    def test_sidebar_observation_preserves_badge_and_accessibility_mismatch(self):
+        names = ("值班中 0", "已登录 10", "PRIVATE-TAB-LABEL")
+        self.host.session_filter = NS(
+            count=lambda: 3,
+            tabData=("duty", "verified", "pending").__getitem__,
+            accessibleTabName=names.__getitem__,
+            _counts={0: 10, 1: 10, 2: 0},
+        )
+        snapshot = reception_health_snapshot(self.host)
+        self.assertEqual(snapshot["sidebar"], {
+            "duty": {"badge": 10, "accessible": 0},
+            "verified": {"badge": 10, "accessible": 10},
+            "pending": {"badge": 0, "accessible": None},
+        })
+        self.assertNotIn("PRIVATE-TAB-LABEL", json.dumps(snapshot))
+
+    def test_sidebar_avatar_observation_only_reports_aggregate_states(self):
+        rows = self.host.registry.list_sessions()
+        sid = rows[0]["session_id"]
+        platform = rows[0]["platform"]
+        items = [
+            NS(data={Qt.ItemDataRole.UserRole: sid,
+                     Qt.ItemDataRole.AccessibleTextRole: "PRIVATE-SHOP · 头像占位"}.get),
+            NS(data={Qt.ItemDataRole.UserRole: "group:header",
+                     Qt.ItemDataRole.AccessibleTextRole: "头像图片已载入"}.get),
+        ]
+        self.host.shop_list = NS(count=lambda: len(items), item=items.__getitem__)
+        self.host.session_filter = NS(currentIndex=lambda: 1, tabData=lambda index: "verified")
+        snapshot = reception_health_snapshot(self.host)
+        self.assertEqual(snapshot["sidebar_avatars"], {
+            platform: {"loaded": 0, "placeholder": 1, "unknown": 0},
+        })
+        self.assertNotIn("PRIVATE-SHOP", json.dumps(snapshot))
+        self.assertEqual(snapshot["sidebar_selected_filter"], "verified")
+        self.host.session_filter.tabData = lambda index: "PRIVATE-FILTER"
+        self.assertNotIn("sidebar_selected_filter", reception_health_snapshot(self.host))
+
     def test_runtime_recheck_reason_is_fixed_vocabulary_only(self):
         from ui.reception_status_reporter import _fixed_state
         self.assertEqual(_fixed_state({'last_recheck_failure': 'STORE_RUNTIME_SOURCE_UNVERIFIED'})[
@@ -110,6 +176,39 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.assertEqual(data["selected_shop"], "shop-1")
         self.assertEqual(data["stores"][1]["alias"], "shop-2")
 
+    def test_snapshot_distinguishes_suspended_renderer_from_loading_metadata(self):
+        sid = self.host.current_session_id
+        self.host.page_states[sid] = ("loading", "PRIVATE-TEXT")
+        self.host.browsers[sid]._suspended = True
+        row = reception_health_snapshot(self.host)["stores"][0]
+        self.assertTrue(row["renderer_suspended"])
+        self.assertEqual(row["page_state"], "loading")
+
+    def test_workspace_observation_distinguishes_current_page_and_last_rendered_heading(self):
+        host = self.host
+        sid = host.current_session_id
+        active = host.browsers[sid]
+        active.title = Mock(return_value="PRIVATE-PAGE-TITLE")
+        host.pages = NS(currentWidget=Mock(return_value=active))
+        host.isVisible = Mock(return_value=True)
+        host._embedded_page_epoch = 3
+        host._workspace_heading_state = (sid, 3, "unverified", "merchant")
+        self.assertEqual(reception_health_snapshot(host)["workspace"], {
+            "widget_visible": True, "shows_selected_browser": True, "page_route": "chat_url",
+            "heading_state": "unverified", "heading_route": "merchant",
+        })
+        # A view change invalidates the old label as evidence for the new page.
+        host.pages.currentWidget.return_value = NS(current_route_kind="PRIVATE-URL")
+        host._embedded_page_epoch += 1
+        host.isVisible.return_value = False
+        snapshot = reception_health_snapshot(host)
+        self.assertEqual(snapshot["workspace"], {
+            "widget_visible": False, "shows_selected_browser": False, "page_route": None,
+            "heading_state": "unobserved", "heading_route": None,
+        })
+        active.title.assert_not_called()
+        self.assertNotIn("PRIVATE-", json.dumps(snapshot))
+
     def test_reception_state_is_normalized_single_discrete_state(self):
         from ui.reception_status_reporter import _reception_state
         self.assertEqual(_reception_state({"phase": "RUNNING", "reason": "BACKEND_READY"}), "LISTENING")
@@ -118,6 +217,13 @@ class ReceptionStatusReporterTests(unittest.TestCase):
         self.assertEqual(_reception_state({"phase": "PAUSED", "reason": "RECEIVE_RESULT_UNVERIFIED"}), "FAILED")
         self.assertEqual(_reception_state({"phase": "BLOCKED", "reason": "INITIALIZING"}), "INITIALIZING")
         self.assertEqual(_reception_state({"phase": "PREPARING", "reason": "LOGIN_AND_SOURCE_CHECK"}), "INITIALIZING")
+        starting = {"phase": "STARTING", "reason": "EXPLICIT_START"}
+        blocked_source = {"phase": "BLOCKED", "reason": "RECEIVE_RESULT_UNVERIFIED"}
+        self.assertEqual(_reception_state(starting, blocked_source), "FAILED")
+        running = {"phase": "RUNNING", "reason": "BACKEND_READY"}
+        self.assertEqual(_reception_state(running, blocked_source), "FAILED")
+        self.assertEqual(_reception_state(running, dict(blocked_source, phase="READY")), "LISTENING")
+        self.assertEqual(_reception_state(starting, dict(blocked_source, phase="READY")), "INITIALIZING")
         self.assertEqual(_reception_state({"phase": "PAUSED", "reason": "EXPLICIT_PAUSE"}), "PAUSED")
         self.assertEqual(_reception_state({"phase": "OFF", "reason": "NOT_ENABLED"}), "OFF")
         self.assertEqual(_reception_state(None), "UNAVAILABLE")
@@ -127,6 +233,57 @@ class ReceptionStatusReporterTests(unittest.TestCase):
             "enabled": True, "ready": True}
         store = reception_health_snapshot(self.host)["stores"][0]
         self.assertEqual(store["reception_state"], "LISTENING")
+
+    def test_failed_startup_and_reconnect_are_visible_in_the_snapshot(self):
+        self.fleet.store_metadata.return_value = {
+            "phase": "OFF", "reason": "NOT_ENABLED", "enabled": False, "ready": False,
+            "recovery_phase": "BLOCKED", "recovery_reason": "STARTUP_WAIT_RETRY",
+        }
+        store = reception_health_snapshot(self.host)["stores"][0]
+        self.assertEqual(store["reception_state"], "BLOCKED")
+        self.assertEqual(store["fleet"]["reason"], "NOT_ENABLED")
+        self.assertEqual(store["fleet"]["recovery_reason"], "STARTUP_WAIT_RETRY")
+        self.fleet.store_metadata.return_value = {
+            "phase": "RECONNECTING", "reason": "LOGIN_AND_SOURCE_CHECK",
+            "enabled": False, "ready": False, "reconnecting": True, "recovery_phase": "PREPARING",
+        }
+        store = reception_health_snapshot(self.host)["stores"][0]
+        self.assertEqual(store["reception_state"], "RECONNECTING")
+
+    def test_overview_category_distinguishes_requests_recovery_and_current_readiness(self):
+        from ui.reception_status_reporter import reception_status_category
+
+        session = {"platform": "pinduoduo", "auto_reply_enabled": False, "identity_verified": True}
+        ready = {"phase": "RUNNING", "reason": "BACKEND_READY", "enabled": True, "ready": True}
+        stopped = {"phase": "OFF", "reason": "NOT_ENABLED", "enabled": False, "ready": False}
+        cases = (
+            (ready, "ready"),
+            (dict(ready, dispatch_pending=True, unverified_dispatch=True), "ready"),
+            (dict(ready, stop_unverified=True), "attention"),
+            (dict(ready, last_reply_phase="SENT_UNVERIFIED"), "attention"),
+            (dict(ready, enabled=False), "attention"),
+            (dict(ready, ready=1), "attention"),
+            (dict(ready, platform="douyin"), "attention"),
+            (dict(ready, reason="RECEIVE_RESULT_UNVERIFIED"), "attention"),
+            (dict(stopped, preflight_phase="CHECKING"), "preparing"),
+            (dict(stopped, phase="PREPARING", reason="LOGIN_AND_SOURCE_CHECK"), "preparing"),
+            (dict(stopped, phase="RECONNECTING", reconnecting=True), "reconnecting"),
+            (dict(stopped, phase="BLOCKED", reason="LOGIN_REQUIRED"), "attention"),
+            (dict(stopped, recovery_phase="BLOCKED"), "attention"),
+            (dict(stopped, phase="PAUSED", reason="EXPLICIT_PAUSE"), "off"),
+            (dict(stopped, phase="BLOCKED", reason="PILOT_OTHER_STORE_DISABLED"), "off"),
+            (dict(stopped, phase="BLOCKED", reason="SHOP_ALREADY_ACTIVE"), "off"),
+            (dict(stopped, desired=True), "attention"),
+            (stopped, "off"),
+        )
+        for state, expected in cases:
+            with self.subTest(state=state):
+                self.assertEqual(reception_status_category(state, session), expected)
+        self.assertEqual(reception_status_category(stopped, dict(session, auto_reply_enabled=True)), "attention")
+        self.assertEqual(reception_status_category(ready, dict(session, identity_verified=False)), "attention")
+        self.assertEqual(reception_status_category(dict(ready, platform="douyin"),
+                         dict(session, platform="douyin"), account_state="unverified"), "attention")
+        self.assertEqual(reception_status_category(None, session), "attention")
 
     def test_cached_decision_has_fixed_reason_scores_without_source_or_identifiers(self):
         from core.reception_auto_reply import ReplyOutcome
@@ -501,6 +658,39 @@ class ReceptionStatusReporterTests(unittest.TestCase):
                 self.assertEqual(state["receive_unverified_cause"], expected)
                 self.assertEqual(state["receive_unverified_marked_seconds"], 17)
                 self.assertNotIn("PRIVATE", json.dumps(state))
+
+    def test_receive_unverified_detail_only_reports_bounded_evidence_while_blocked(self):
+        source = self.host.store_source.metadata
+        source.return_value = {"phase": "BLOCKED", "receive_result_unverified": True,
+            "receive_unverified_cause": "RECEIVE_MARK_RECEIVED", "receive_unverified_detail": {
+                "action": "stop", "check": "handoff_sequence_unverified", "cleanup_reason": "expired",
+                "pending_count": 2, "cleanup_verified": True, "start_acknowledged": False,
+                "diagnostics": ["INGRESS_JOIN_EXPIRED", "PRIVATE-DIAGNOSTIC"], "shop_id": "PRIVATE-SHOP",
+            }}
+        state = reception_health_snapshot(self.host)["stores"][0]["source"]
+        self.assertEqual(state["receive_unverified_detail"], {
+            "action": "stop", "check": "handoff_sequence_unverified", "cleanup_reason": "expired",
+            "pending_count": 2, "cleanup_verified": True, "start_acknowledged": False,
+            "diagnostics": ["INGRESS_JOIN_EXPIRED"],
+        })
+        self.assertNotIn("PRIVATE", json.dumps(state))
+        source.return_value["receive_result_unverified"] = False
+        self.assertNotIn("receive_unverified_detail", reception_health_snapshot(self.host)["stores"][0]["source"])
+
+    def test_receive_retire_reports_safe_scope_classification(self):
+        for check in ("scope_changed", "cleanup_scope_unverified", "shop-private-value"):
+            with self.subTest(check=check):
+                self.host.store_source.metadata.return_value = {
+                    "phase": "BLOCKED",
+                    "receive_result_unverified": True,
+                    "receive_unverified_cause": "RECEIVE_MARK_RETIRE",
+                    "receive_unverified_detail": {"action": "stop", "check": check},
+                }
+                state = reception_health_snapshot(self.host)["stores"][0]["source"]
+                if check == "shop-private-value":
+                    self.assertNotIn("receive_unverified_detail", state)
+                else:
+                    self.assertEqual(state["receive_unverified_detail"], {"action": "stop", "check": check})
 
     def test_missing_or_malformed_decoder_metadata_does_not_invent_readiness(self):
         for malformed in (None, [], "PRIVATE-TEXT", True):

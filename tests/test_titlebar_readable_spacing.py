@@ -20,6 +20,9 @@ class TitlebarReadableSpacingTests(unittest.TestCase):
             with self.subTest(width=width):
                 fx.resize(width)
                 buttons = [b for b in fx.bar.shortcut_buttons.values() if not b.isHidden()]
+                fx.check_geometry(width)
+                if width == 960:
+                    self.assertEqual(len(buttons), len(fx.bar.shortcut_buttons))
                 for first, second in zip(buttons, buttons[1:]):
                     first_left = first.mapTo(fx.bar, QPoint()).x()
                     second_left = second.mapTo(fx.bar, QPoint()).x()

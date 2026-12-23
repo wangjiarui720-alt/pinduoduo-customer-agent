@@ -304,15 +304,19 @@ class IdentityTimeoutTests(unittest.TestCase):
     def test_periodic_background_probe_reuses_a_fresh_same_page_poll(self):
         self.host._identity_fail_streak['a'] = 1
         self.host._probe_account_identity = Mock()
+        self.host._probe_douyin_shop_avatar = Mock()
+        self.browser.session = {"platform": "douyin"}
         self.host.store_source = NS(has_fresh_account_poll=Mock(return_value=True))
         NativeReceptionUI._probe_open_accounts(self.host)
         self.host.store_source.has_fresh_account_poll.assert_called_once_with('a', 97.)
         self.host._probe_account_identity.assert_not_called()
+        self.host._probe_douyin_shop_avatar.assert_called_once_with('a', self.browser)
         self.assertNotIn('a', self.host._identity_fail_streak)
 
         self.host.store_source.has_fresh_account_poll.return_value = False
         NativeReceptionUI._probe_open_accounts(self.host)
         self.host._probe_account_identity.assert_called_once_with('a', self.browser)
+        self.host._probe_douyin_shop_avatar.assert_called_once_with('a', self.browser)
 
     def test_periodic_background_probe_waits_for_pending_start_without_resetting_failures(self):
         token = object()

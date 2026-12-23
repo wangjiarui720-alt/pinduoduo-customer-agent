@@ -7,6 +7,7 @@ function (cfg, action) {
     const ENDPOINT = "https://pigeon.jinritemai.com/backstage/currentuser";
     const SLOT = Symbol.for("vutide.douyinAvatarProbe.v1");
     const BRAND = "vutide.douyinAvatarProbe.v1";
+    const DEFAULT_REQUEST_TIMEOUT_MS = 8000;
     const own = (object, key) => {
         if (!object || (typeof object !== "object" && typeof object !== "function")) return undefined;
         const descriptor = Object.getOwnPropertyDescriptor(object, key);
@@ -45,7 +46,10 @@ function (cfg, action) {
     try {
         if (!cfg || !/^[0-9a-f]{32}$/.test(cfg.nonce) || !/^[0-9a-f]{32}$/.test(cfg.session_id) ||
             !safeId(cfg.shop_id) || !safeId(cfg.user_id) || typeof cfg.page_url !== "string" ||
-            !(cfg.mode === undefined || cfg.mode === "extract"))
+            !(cfg.mode === undefined || cfg.mode === "extract") ||
+            (cfg.request_timeout_ms !== undefined && (cfg.mode !== "extract" ||
+                !Number.isInteger(cfg.request_timeout_ms) ||
+                cfg.request_timeout_ms < 100 || cfg.request_timeout_ms > 18000)))
             return reply("BLOCKED", "DY_AVATAR_ARGUMENTS_INVALID");
         const descriptor = Object.getOwnPropertyDescriptor(window, SLOT);
         let state = descriptor && "value" in descriptor ? descriptor.value : undefined;
@@ -74,6 +78,12 @@ function (cfg, action) {
                 item.root !== current.instance || item.shop !== current.shop || item.self !== current.self ||
                 cfg.document_epoch !== epoch || item.cancelled)
                 return reply("BLOCKED", "DY_AVATAR_CONTEXT_CHANGED");
+            // Hidden pages can delay their timers. Enforce the same deadline on read.
+            if (!item.result && performance.now() >= item.deadline) {
+                item.result = reply("BLOCKED", "DY_AVATAR_REQUEST_TIMEOUT");
+                clearTimeout(item.timeout);
+                item.abort.abort();
+            }
             return item.result || reply("PENDING", "DY_AVATAR_PENDING");
         }
         if (action !== "start") return reply("BLOCKED", "DY_AVATAR_ARGUMENTS_INVALID");
@@ -84,15 +94,17 @@ function (cfg, action) {
             Object.defineProperty(window, SLOT, {value: state, configurable: true});
         }
         if (state.requests.size >= 16) return reply("BLOCKED", "DY_AVATAR_REQUEST_LIMIT");
+        const requestTimeout = cfg.request_timeout_ms ?? DEFAULT_REQUEST_TIMEOUT_MS;
         const item = {epoch, sessionId: cfg.session_id, shopId: cfg.shop_id, operatorId: cfg.user_id,
             mode: cfg.mode || "classify",
             root: current.instance, shop: current.shop, self: current.self,
-            cancelled: false, result: null, abort: new AbortController(), timeout: null};
+            cancelled: false, result: null, abort: new AbortController(), timeout: null,
+            deadline: performance.now() + requestTimeout};
         Map.prototype.set.call(state.requests, cfg.nonce, item);
         const active = () => !item.cancelled && Map.prototype.get.call(state.requests, cfg.nonce) === item &&
             String(performance.timeOrigin) === epoch;
         const fail = reason => { if (active() && !item.result) item.result = reply("BLOCKED", reason); };
-        item.timeout = setTimeout(() => { fail("DY_AVATAR_REQUEST_TIMEOUT"); item.abort.abort(); }, 8000);
+        item.timeout = setTimeout(() => { fail("DY_AVATAR_REQUEST_TIMEOUT"); item.abort.abort(); }, requestTimeout);
         (async () => {
             try {
                 const response = await fetch(ENDPOINT, {method: "GET", mode: "cors", credentials: "include",

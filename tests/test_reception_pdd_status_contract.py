@@ -1,6 +1,7 @@
 """Pure AST/fake contracts: no Qt/UI imports, DB, credentials or network."""
 import ast
 import copy
+from functools import lru_cache
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 import unittest
@@ -10,8 +11,13 @@ from unittest.mock import Mock
 SOURCE = Path(__file__).resolve().parents[1] / "ui/native_reception.py"
 
 
+@lru_cache(maxsize=1)
+def _source_tree():
+    return ast.parse(SOURCE.read_text(encoding="utf-8"), filename=str(SOURCE))
+
+
 def method(name):
-    tree = ast.parse(SOURCE.read_text(encoding="utf-8"), filename=str(SOURCE))
+    tree = _source_tree()
     ui = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "NativeReceptionUI")
     # Execute the source method with its actual pure dependencies. The narrow
     # class supplies static helper lookup without importing Qt, UI or the DB.
@@ -252,7 +258,8 @@ class PddControlsContractTests(unittest.TestCase):
             pdd=SimpleNamespace(metadata=metadata)), _disposed=False, auto_candidates={},
             auto_reply_button=FakeButton(), ai_generation_button=FakeButton(),
             auto_status_label=FakeButton(), auto_review_button=FakeButton(), reception_review_button=Mock(),
-            _fleet_store_text=method("_fleet_store_text"), _refresh_risk_review_badge=Mock())
+            _fleet_store_text=method("_fleet_store_text"), _refresh_risk_review_badge=Mock(),
+            _sync_auto_review_button=Mock())
         self.fake._fleet_desired = MethodType(method("_fleet_desired"), self.fake)
         self.fake._fleet_terminal_unknown = method("_fleet_terminal_unknown")
         self.session = {"session_id": "synthetic-session", "platform": "pinduoduo",

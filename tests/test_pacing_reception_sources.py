@@ -31,10 +31,8 @@ class PacingReceptionSourcesTests(unittest.TestCase):
         self.load = patch('ui.reception_pacing_ui.load_handoff_policy',
                           return_value={'risk_handoff': True, 'risk_words': []})
         self.global_patch = patch('ui.reception_pacing_ui.save_handoff_policy')
-        self.notice = patch('ui.reception_pacing_ui.InfoBar')
         self.load.start()
         self.global_save = self.global_patch.start()
-        self.notice.start()
         self.page = ReceptionPacingUI(timing_store=self.store, shop_lister=lambda: copy.deepcopy(self.db_rows),
                                       reception_host=self.host)
 
@@ -42,7 +40,6 @@ class PacingReceptionSourcesTests(unittest.TestCase):
         self.page.close()
         self.page.deleteLater()
         self.app.processEvents()
-        self.notice.stop()
         self.global_patch.stop()
         self.load.stop()
 

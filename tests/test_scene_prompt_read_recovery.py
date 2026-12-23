@@ -8,6 +8,7 @@ import unittest
 
 
 CHILD_TESTS = r'''
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ from unittest.mock import patch
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox
 from qfluentwidgets import InfoBar
+from config import Config
 from ui.setting_ui import SettingUI, ScenePromptSaveError
 
 
@@ -26,33 +28,25 @@ class SceneReadRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.root = Path(self.folder.name)
+        config_path = self.root / 'settings-test.json'
+        config_path.write_text(json.dumps({
+            'llm': {'api_key': 'test', 'model_name': 'test'},
+            'shipping_policy': {'origin': 'test', 'dispatch_hours': 24, 'presale_rule': 'test', 'carrier': 'test'},
+        }), encoding='utf-8')
+        self.config = Config(config_path, auto_create=False)
+        self.config_patch = patch('ui.setting_ui.config', self.config)
+        self.config_patch.start()
         self.path_patch = patch('ui.setting_ui.get_resource_path', side_effect=lambda path: self.root / path)
         self.path_patch.start()
-        self.load_patch = patch.object(SettingUI, 'loadConfig')
-        self.load_patch.start()
         self.widget = SettingUI()
-        # loadConfig 被 patch 后保存守卫（_settings_load_ok/digest/指纹）
-        # 从未写入——不 stub 会在 onSaveConfig 前置校验弹出真模态
-        # QMessageBox（子进程无人点击 → 挂死 90s 超时）。
-        self.widget._settings_load_ok = True
-        self.widget._settings_disk_digest = b'stub-digest'
-        self.widget._settings_other_fingerprints = {}
-        self.widget._settings_parity_fingerprints = {}
-        self.widget._settings_llm_fingerprints = {}
-        self.digest_stub = patch('ui.setting_ui._read_verified_config_file',
-                                 return_value=(b'stub-digest', {}))
-        self.digest_stub.start()
-        self.widget.llm_config_card.setConfig({'api_key': 'test', 'model_name': 'test'})
-        self.widget.shipping_policy_card.setConfig({'shipping_policy': {
-            'origin': 'test', 'dispatch_hours': 24, 'presale_rule': 'test', 'carrier': 'test'}})
+        self.assertTrue(self.widget._settings_load_ok)
         self.card = self.widget.scene_prompt_config_card
 
     def tearDown(self):
         self.widget.close()
         self.widget.deleteLater()
         self.app.processEvents()
-        self.digest_stub.stop()
-        self.load_patch.stop()
+        self.config_patch.stop()
         self.path_patch.stop()
         self.folder.cleanup()
 
@@ -178,8 +172,7 @@ class SceneReadRecoveryTests(unittest.TestCase):
             target = self.root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding='utf-8')
-        with patch('ui.setting_ui.config.update') as update, \
-             patch('ui.setting_ui.config.get', return_value=''), \
+        with patch.object(self.config, 'update', wraps=self.config.update) as update, \
              patch.object(self.card, '_write_prompt', side_effect=write), \
              patch.object(QMessageBox, 'critical') as critical, \
              patch.object(InfoBar, 'success') as success:

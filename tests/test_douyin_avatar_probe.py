@@ -45,11 +45,63 @@ class DouyinProbeTests(unittest.TestCase):
         self.page.reply('STARTED', 'DY_AVATAR_REQUEST_STARTED')
         self.probe._poll(self.probe._pending[self.sid])
 
+    def test_early_watchdog_does_not_read_before_start_callback(self):
+        self.assertTrue(self.probe.probe(self.sid, self.browser))
+        item = self.probe._pending[self.sid]
+        self.f.now[0] = item.deadline - 0.01
+        item.timer.stop()
+        self.probe._poll(item)
+        self.assertTrue(item.timer.isActive())
+        self.assertEqual(self.page.calls, ["start"])
+
+        self.f.now[0] = item.deadline
+        self.probe._poll(item)
+        self.assertNotIn(self.sid, self.probe._pending)
+        self.assertTrue(self.probe._attempted[self.sid]["retryable"])
+        self.assertEqual(self.statuses, ['start_callback_deadline'])
+
+    def test_early_watchdog_rearms_while_read_is_in_flight(self):
+        self.begin()
+        item = self.probe._pending[self.sid]
+        self.f.now[0] = item.deadline - 0.01
+        item.timer.stop()  # A single-shot timer is inactive when its slot runs.
+        self.probe._poll(item)
+        self.assertTrue(item.timer.isActive())
+        self.assertEqual(self.page.calls.count("read"), 1)
+
+        self.f.now[0] = item.deadline
+        self.probe._poll(item)
+        self.assertNotIn(self.sid, self.probe._pending)
+        self.assertTrue(self.probe._attempted[self.sid]["retryable"])
+
     def test_only_fixed_category_emitted(self):
         self.begin(); self.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED', classification='HTTPS_BYTEIMG')
         self.assertEqual(self.results, ['HTTPS_BYTEIMG'])
         self.assertEqual(self.statuses, ['started'])
         self.assertFalse(self.probe.probe(self.sid, self.browser))
+
+    def test_capacity_defers_first_attempt_without_using_retry_budget(self):
+        self.probe._pending.update(one=object(), two=object())
+        try:
+            self.assertFalse(self.probe.probe(self.sid, self.browser))
+            self.assertEqual(self.page.calls, [])
+            self.assertNotIn(self.sid, self.probe._attempted)
+        finally:
+            self.probe._pending.clear()
+        self.begin()
+        self.assertEqual(self.page.calls, ['start', 'read'])
+
+    def test_distinguishes_platform_timeout_from_probe_deadline(self):
+        self.begin()
+        self.page.reply('BLOCKED', 'DY_AVATAR_REQUEST_TIMEOUT')
+        self.assertEqual(self.statuses, ['started', 'request_timeout'])
+
+        self.f.now[0] += 30
+        self.begin()
+        item = self.probe._pending[self.sid]
+        self.f.now[0] = item.deadline
+        self.probe._poll(item)
+        self.assertEqual(self.statuses[-2:], ['started', 'read_callback_deadline'])
 
     def test_extra_payload_and_unknown_category_are_discarded(self):
         self.begin(); self.page.reply('READY', 'DY_AVATAR_OFFICIAL_VERIFIED', classification='HTTPS_OTHER', logo_url='private')

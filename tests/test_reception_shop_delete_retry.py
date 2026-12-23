@@ -30,6 +30,22 @@ class RetryTests(unittest.TestCase):
   self.assertNotIn('one',a._deadlines);self.assertNotIn('one',a._delete_tokens);self.assertFalse(t.heap)
   self.assertIn('尚未完成',a.host.status.setText.call_args.args[0])
   self.assertIn('请先核对平台状态',a.host.status.setText.call_args.args[0])
+ def test_retried_delete_exception_marks_unknown_and_stops(self):
+  a,clock=self.action([result(), RuntimeError('synthetic callback failure')])
+  a.delete('one')
+  clock.until(0.2)
+  self.assertEqual(a.lifecycle.delete.call_count, 2)
+  self.assertNotIn('one', a._delete_tokens)
+  self.assertFalse(clock.heap)
+  self.assertIn('删除结果待核验', a.host.status.setText.call_args.args[0])
+ def test_retried_delete_invalid_result_marks_unknown_and_stops(self):
+  a,clock=self.action([result(), {'status': 'DELETED'}])
+  a.delete('one')
+  clock.until(0.2)
+  self.assertEqual(a.lifecycle.delete.call_count, 2)
+  self.assertNotIn('one', a._delete_tokens)
+  self.assertFalse(clock.heap)
+  self.assertIn('删除结果待核验', a.host.status.setText.call_args.args[0])
  def test_old_timer_cannot_affect_new_attempt_or_success(self):
   a,t=self.action(lambda sid:result());a.delete('one');old=t.heap[0][2];t.until(10.2)
   a.lifecycle.delete.side_effect=lambda sid:result('DELETED',False,True)

@@ -10,7 +10,7 @@ echo shutdown> "runtime\graceful_shutdown.request"
 rem 2) wait for the app to exit (up to 60s)
 set /a waited=0
 :wait_loop
-timeout /t 2 /nobreak >nul
+powershell.exe -NoProfile -Command "Start-Sleep -Seconds 2" >nul
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\detect_running_app.ps1" "%ROOT%" >nul 2>&1
 if errorlevel 1 (
     set /a waited+=2

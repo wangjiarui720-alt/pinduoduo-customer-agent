@@ -12,9 +12,8 @@
 顶栏头像共用；avatar_changed 信号供 main_ui 同步顶栏）。
 """
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                             QVBoxLayout)
-from qfluentwidgets import CaptionLabel, CardWidget, PrimaryPushButton, PushButton, StrongBodyLabel
+from PyQt6.QtWidgets import QFormLayout, QHBoxLayout, QLabel, QVBoxLayout
+from qfluentwidgets import CaptionLabel, CardWidget, LineEdit, PrimaryPushButton, PushButton, StrongBodyLabel
 
 from core.quota_client import quota_client
 from ui.avatar_prefs import (apply_avatar_to, load_custom_avatar,
@@ -23,6 +22,7 @@ from ui.avatar_prefs import (apply_avatar_to, load_custom_avatar,
 from ui.membership_avatar import MemberAvatar
 
 _AVATAR_NOTE = "头像更换后立即保存，仅用于本机当前账号，不上传服务器。"
+_PASSWORD_LOGIN_REQUIRED = "登录后才能设置密码，请在「更多功能」的会员账户卡登录。"
 
 
 class UserProfileCard(CardWidget):
@@ -62,24 +62,27 @@ class UserProfileCard(CardWidget):
         right.addWidget(title)
         nick_label = CaptionLabel("用户昵称")
         right.addWidget(nick_label)
-        self.nickname_edit = QLineEdit(self)
-        self.nickname_edit.setPlaceholderText("未登录（本地模式）")
+        self.nickname_edit = LineEdit(self)
+        self.nickname_edit.setPlaceholderText("输入本机显示的昵称")
+        self.nickname_edit.setAccessibleName("用户昵称")
+        nick_label.setBuddy(self.nickname_edit)
         self.nickname_edit.setText(load_nickname())
         self.nickname_edit.setFixedHeight(34)
         self.nickname_edit.editingFinished.connect(self._save_nickname)
         right.addWidget(self.nickname_edit)
+        nickname_note = CaptionLabel("按回车或离开输入框后保存到本机。")
+        nickname_note.setWordWrap(True)
+        self.nickname_edit.setAccessibleDescription(nickname_note.text())
+        right.addWidget(nickname_note)
         phone_label = CaptionLabel("绑定手机号")
         right.addWidget(phone_label)
-        try:
-            client = quota_client()
-            logged = client.logged_in()
-            phone = client.phone() or ""
-        except Exception:
-            logged, phone = False, ""
-        self.phone_value = QLabel(phone if logged else "未登录（本地模式）")
+        self.phone_value = QLabel()
+        self.phone_value.setTextFormat(Qt.TextFormat.PlainText)
+        self.phone_value.setWordWrap(True)
         self.phone_value.setStyleSheet("font-size:13px;color:#142235;border:none;")
         right.addWidget(self.phone_value)
         note = CaptionLabel(_AVATAR_NOTE)
+        note.setWordWrap(True)
         right.addWidget(note)
         self._profile_errors = set()
         self.profile_message = CaptionLabel("")
@@ -88,6 +91,7 @@ class UserProfileCard(CardWidget):
         right.addWidget(self.profile_message)
         right.addStretch(1)
         root.addLayout(right, 1)
+        self.refresh_profile()
 
     def _change_avatar(self):
         from PyQt6.QtWidgets import QDialog
@@ -130,22 +134,29 @@ class UserProfileCard(CardWidget):
         apply_avatar_to(self.avatar, name)
         self._set_profile_error("avatar", False)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh_profile()
+
     def refresh_profile(self):
         """登录态变化后刷新手机号行（重新进入设置页时调用）。"""
+        unavailable = "账号状态待核验"
         try:
             client = quota_client()
-            logged = client.logged_in()
-            phone = client.phone() or ""
+            if client.logged_in():
+                phone = client.phone()
+                label = phone.strip() if isinstance(phone, str) and phone.strip() else unavailable
+            else:
+                label = "未登录（本地模式）"
         except Exception:
-            logged, phone = False, ""
-        self.phone_value.setText(phone if logged else "未登录（本地模式）")
-        if not self.nickname_edit.text().strip():
-            self.nickname_edit.setPlaceholderText(
-                phone if logged else "未登录（本地模式）")
+            label = unavailable
+        self.phone_value.setText(label)
 
 
 class PasswordChangeCard(CardWidget):
     """设置密码卡（OneDesk 1:1）。服务端 /api/auth/change_password。"""
+
+    membership_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -157,16 +168,20 @@ class PasswordChangeCard(CardWidget):
         title = StrongBodyLabel("设置密码")
         root.addWidget(title)
 
-        form = QGridLayout()
+        form = QFormLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(8)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
-        def _add(row, label, edit):
+        def _add(label, edit):
             caption = CaptionLabel(label)
-            form.addWidget(caption, row, 0)
-            form.addWidget(edit, row, 1)
+            caption.setBuddy(edit)
+            edit.setAccessibleName(label)
+            edit.setMinimumWidth(120)
+            form.addRow(caption, edit)
 
-        self.account_edit = QLineEdit(self)
+        self.account_edit = LineEdit(self)
         self.account_edit.setFixedHeight(34)
         self.account_edit.setReadOnly(True)
         self.account_edit.setToolTip("显示当前已登录账号；密码修改仅作用于该账号。")
@@ -176,14 +191,14 @@ class PasswordChangeCard(CardWidget):
         except Exception:
             pass
         self.account_edit.setPlaceholderText("登录后显示绑定手机号")
-        _add(0, "账号/手机号", self.account_edit)
+        _add("账号/手机号", self.account_edit)
 
         self.old_edit = self._password_edit("旧密码（首次设置可不填）")
-        _add(1, "旧密码（首次设置可不填）", self.old_edit)
+        _add("旧密码（首次设置可不填）", self.old_edit)
         self.new_edit = self._password_edit("8-64 位")
-        _add(2, "新密码", self.new_edit)
+        _add("新密码", self.new_edit)
         self.confirm_edit = self._password_edit("再次输入新密码")
-        _add(3, "确认密码", self.confirm_edit)
+        _add("确认密码", self.confirm_edit)
         root.addLayout(form)
 
         self.message_label = QLabel("")
@@ -198,11 +213,46 @@ class PasswordChangeCard(CardWidget):
         button_row.addWidget(self.submit_button)
         button_row.addStretch(1)
         root.addLayout(button_row)
+        self.membership_button = PushButton("前往会员账户", self)
+        self.membership_button.setFixedHeight(34)
+        self.membership_button.clicked.connect(self.membership_requested.emit)
+        self.membership_button.hide()
+        root.addWidget(self.membership_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        unavailable = "当前登录账号暂无法核验，请稍后重试。"
+        try:
+            client = quota_client()
+            logged_in = client.logged_in()
+            phone = client.phone() if logged_in else ""
+            if logged_in and (not isinstance(phone, str) or not phone.strip()):
+                self._set_password_editable(False)
+                self._set_message(unavailable)
+                return
+        except Exception:
+            self._set_password_editable(False)
+            self._set_message(unavailable)
+            return
+        self._set_password_editable(bool(logged_in))
+        phone = phone.strip()
+        if phone != self.account_edit.text().strip():
+            self.account_edit.setText(phone)
+            self._clear_password_fields()
+            self._set_message("" if logged_in else _PASSWORD_LOGIN_REQUIRED)
+        elif not logged_in:
+            self._set_message(_PASSWORD_LOGIN_REQUIRED)
+        elif self.message_label.text() in (unavailable, _PASSWORD_LOGIN_REQUIRED):
+            self._set_message("")
+
+    def _set_password_editable(self, editable):
+        for control in (self.old_edit, self.new_edit, self.confirm_edit, self.submit_button):
+            control.setEnabled(editable)
 
     @staticmethod
     def _password_edit(placeholder):
-        edit = QLineEdit()
-        edit.setEchoMode(QLineEdit.EchoMode.Password)
+        edit = LineEdit()
+        edit.setEchoMode(LineEdit.EchoMode.Password)
         edit.setPlaceholderText(placeholder)
         edit.setFixedHeight(34)
         return edit
@@ -211,7 +261,9 @@ class PasswordChangeCard(CardWidget):
         try:
             client = quota_client()
             if client is None or not client.logged_in():
-                self._set_message("登录后才能设置密码；请先在上方会员账户登录。")
+                self.account_edit.clear()
+                self._clear_password_fields()
+                self._set_message(_PASSWORD_LOGIN_REQUIRED)
                 return
             phone = client.phone()
             if not isinstance(phone, str) or not phone.strip():
@@ -223,7 +275,8 @@ class PasswordChangeCard(CardWidget):
             return
         if self.account_edit.text().strip() != phone:
             self.account_edit.setText(phone)
-            self._set_message("登录账号已变化，请确认显示的账号后再次提交。")
+            self._clear_password_fields()
+            self._set_message("登录账号已变化，请核对新账号并重新输入密码。")
             return
         new_password = self.new_edit.text()
         if not (8 <= len(new_password) <= 64):
@@ -240,7 +293,9 @@ class PasswordChangeCard(CardWidget):
             if (not client.logged_in() or not isinstance(current_phone, str)
                     or current_phone.strip() != phone):
                 self.submit_button.setEnabled(True)
-                self._set_message("登录账号已变化，请重新确认后再提交。")
+                self.account_edit.clear()
+                self._clear_password_fields()
+                self._set_message("登录账号已变化，请核对新账号并重新输入密码。")
                 return
         except Exception:
             self.submit_button.setEnabled(True)
@@ -256,12 +311,16 @@ class PasswordChangeCard(CardWidget):
         if result is not True:
             self._set_message("未能确认密码修改结果，请先核对账户状态后再决定是否重试。")
             return
+        self._clear_password_fields()
+        self._set_message("密码已更新。", ok=True)
+
+    def _clear_password_fields(self):
         self.old_edit.clear()
         self.new_edit.clear()
         self.confirm_edit.clear()
-        self._set_message("密码已更新。", ok=True)
 
     def _set_message(self, text, ok=False):
         self.message_label.setText(text)
+        self.membership_button.setVisible(text == _PASSWORD_LOGIN_REQUIRED)
         self.message_label.setStyleSheet(
             "font-size:12px;color:%s;border:none;" % ("#197A67" if ok else "#9A6414"))

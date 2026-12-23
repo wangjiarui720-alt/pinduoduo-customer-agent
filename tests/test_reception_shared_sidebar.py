@@ -4,7 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 from PyQt6.QtCore import QCoreApplication, QEvent, Qt, QPoint
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
@@ -24,7 +24,12 @@ class SharedShopSidebarTests(unittest.TestCase):
         self.registry = EmbeddedSessionRegistry(Path(self.folder.name) / "sessions.json")
         self.a = self.registry.create("douyin", "演示服装店")
         self.b = self.registry.create("pinduoduo", "演示家居店")
-        self.window = PreviewWindow(self.registry)
+        knowledge = Mock()
+        knowledge.get_all_shops.return_value = []
+        knowledge.get_all_tags.return_value = []
+        with patch("ui.Knowledge_ui.container.get", return_value=knowledge), \
+                patch("ui.chat_learning_ui.ChatLearningUI._load_auto_pref", return_value=False):
+            self.window = PreviewWindow(self.registry)
         self.native = self.window.native_reception_view
         self.native.open_session(self.a["session_id"])
         self.window.resize(1480, 768)
@@ -49,8 +54,8 @@ class SharedShopSidebarTests(unittest.TestCase):
             self.window.switchTo(target)
             QTest.qWait(600)
             self.assertTrue(shop_list.isVisible())
-            return_button = (self.window.titleBar.shortcut_buttons["chat"]
-                             if target is self.window.knowledge_view else self.window.return_to_chat_button)
+            self.assertTrue(self.window.titleBar.shortcut_buttons["chat"].isHidden())
+            return_button = self.window.return_to_chat_button
             self.assertTrue(return_button.isVisible())
             self.assertIs(native.shop_list, shop_list)
             self.assertEqual(native.current_session_id, self.a["session_id"])

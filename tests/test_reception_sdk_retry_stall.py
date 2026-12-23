@@ -161,12 +161,20 @@ class SdkRetryScriptTests(unittest.TestCase):
 
 
 class SdkFocusEpochTests(unittest.TestCase):
-    def test_qt_focus_notifications_revoke_previous_foreground_observation(self):
+    @classmethod
+    def setUpClass(cls):
         import os
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-        from PyQt6.QtWidgets import QApplication, QWidget
+        from PyQt6.QtWidgets import QApplication
+
+        # The batch runner imports later UI modules in this process.
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_qt_focus_notifications_revoke_previous_foreground_observation(self):
+        from PyQt6.QtWidgets import QWidget
         from ui.reception_sdk_health import _focus_epoch
-        app = QApplication.instance() or QApplication([])
+
+        app = self.app
         first = _focus_epoch()
         self.assertEqual(_focus_epoch(), first)  # Installs the listeners once.
         old, new = QWidget(), QWidget()

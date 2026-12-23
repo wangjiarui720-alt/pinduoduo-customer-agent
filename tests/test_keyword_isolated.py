@@ -38,6 +38,10 @@ dark=types.ModuleType("darkdetect"); dark.theme=lambda:"Light";sys.modules["dark
 core=types.ModuleType('core'); core.__path__=[]
 quota=types.ModuleType('core.quota_client'); quota.quota_client=object()
 sys.modules['core']=core;sys.modules['core.quota_client']=quota
+config=types.ModuleType('config');config.config={};sys.modules['config']=config
+spec=importlib.util.spec_from_file_location('core.reception_settings',root/'reception_settings.py')
+reader=importlib.util.module_from_spec(spec);spec.loader.exec_module(reader)
+sys.modules['core.reception_settings']=reader
 spec=importlib.util.spec_from_file_location('candidate',root/'ui'/'onedesk_settings_cards.py')
 mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
 from PyQt6.QtCore import Qt,QEvent,QCoreApplication,QTimer
@@ -69,6 +73,8 @@ class KeywordTests(unittest.TestCase):
   chip=self.card._keywords_box.itemAt(index).widget()
   return chip,chip.findChild(QPushButton)
  def test_preset_does_not_clear_unsubmitted_keyword(self):
+  self.assertEqual(self.card.add_preset.text(),'添加「发货慢」')
+  self.assertIn('草稿',self.card.add_preset.accessibleDescription())
   self.card.add_edit.setText('还未添加的关键词')
   QTest.mouseClick(self.card.add_preset,Qt.MouseButton.LeftButton)
   self.assertEqual(self.words(),['发货慢'])
@@ -76,6 +82,13 @@ class KeywordTests(unittest.TestCase):
   QTest.mouseClick(self.card.add_key,Qt.MouseButton.LeftButton)
   self.assertEqual(self.words(),['发货慢','还未添加的关键词'])
   self.assertEqual(self.card.add_edit.text(),'')
+  self.card.add_edit.setText(' 发货慢 ')
+  QTest.keyClick(self.card.add_edit,Qt.Key.Key_Return)
+  self.assertEqual(self.words(),['发货慢','还未添加的关键词'])
+  self.assertEqual(self.card.add_edit.text(),'')
+  self.assertIn('已在列表中',self.card.add_edit.accessibleDescription())
+  self.card.add_edit.setText('新输入')
+  self.assertTrue(self.card.keyword_input_feedback.isHidden())
  def test_card_config_loading_alone_preserves_unsubmitted_keyword(self):
   self.card.add_edit.setText('未提交草稿')
   self.card.setConfig({'keyword_handoff':{'keywords':[]}})
@@ -210,6 +223,13 @@ class KeywordTests(unittest.TestCase):
    self.card.setConfig({'keyword_handoff':{'keywords':[f'fake-{i}' for i in range(100)]}})
   self.assertEqual(len(calls),200)
   self.assertEqual(len(self.card.getConfig()['keyword_handoff']['keywords']),100)
+ def test_keyword_limit_warns_before_saving_and_updates_after_removal(self):
+  words=[f'fake-{i}' for i in range(201)]
+  self.card.setConfig({'keyword_handoff':{'keywords':words}})
+  self.assertIn('前 200 个',self.card.draft_limit_note.text())
+  self.assertEqual(self.card.getConfig()['keyword_handoff']['keywords'],words)
+  self.card._remove(words[0])
+  self.assertTrue(self.card.draft_limit_note.isHidden())
 if __name__=='__main__':unittest.main(verbosity=2)
 '''
 
@@ -220,6 +240,7 @@ class KeywordHandoffIsolatedTests(unittest.TestCase):
             root = Path(tmp)
             (root / "ui").mkdir()
             shutil.copy2(source, root / "ui" / "onedesk_settings_cards.py")
+            shutil.copy2(source.parents[1] / "core" / "reception_settings.py", root / "reception_settings.py")
             script = root / "run_keyword_tests.py"
             script.write_text(_RUNNER, encoding="utf-8")
             env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH", "COMSPEC")
@@ -236,7 +257,7 @@ class KeywordHandoffIsolatedTests(unittest.TestCase):
                                             env=env, capture_output=True, text=True,
                                             encoding="utf-8", errors="replace", timeout=45)
                     self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
-                    self.assertIn("Ran 18 tests", result.stderr)
+                    self.assertIn("Ran 19 tests", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()
