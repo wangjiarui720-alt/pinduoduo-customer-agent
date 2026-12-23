@@ -1,0 +1,6 @@
+# Byte-pinned resources: SHA256 is frozen over LF bytes in the repo.
+# Windows git with core.autocrlf=true must check these out as LF, otherwise
+# core/reception_binary_resources.py fails verification and the app cannot start.
+core/reception_binary_worker.cjs text eol=lf
+core/reception_binary_codec.cjs text eol=lf
+core/reception_binary_metadata.cjs text eol=lf

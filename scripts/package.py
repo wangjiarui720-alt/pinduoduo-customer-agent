@@ -108,6 +108,14 @@ def main():
 
     print("[2/5] copying app code ...")
     _copy_tree(ROOT, DIST, APP_EXCLUDE_DIRS, APP_EXCLUDE_FILES)
+    # 字节级 SHA256 校验的资源必须保持 LF：即便打包机 core.autocrlf=true 把
+    # 源文件检出成 CRLF，交付包里也要还原成 git 中冻结的 LF 字节，否则
+    # core/reception_binary_resources.py 校验失败、应用无法启动。
+    for name in ("reception_binary_worker.cjs", "reception_binary_codec.cjs",
+                 "reception_binary_metadata.cjs"):
+        res = DIST / "core" / name
+        if res.is_file():
+            res.write_bytes(res.read_bytes().replace(b"\r\n", b"\n"))
 
     print("[3/5] copying portable Python (runtime only) ...")
     _copy_tree(PYBASE, DIST / "python", PYTHON_EXCLUDE_DIRS, PYTHON_EXCLUDE_FILES)
