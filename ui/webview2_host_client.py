@@ -42,6 +42,10 @@ class WebView2HostClient:
             [exe, url, profile_dir, str(cdp_port), title or ""],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
+            # host 是 OutputType=Exe（console 子系统），Popen 会额外弹一个空
+            # 控制台窗口（标题=exe 路径）堆叠干扰；CREATE_NO_WINDOW 抑制它，
+            # WinForms 表单窗口不受影响（stdio 走管道，与控制台窗口无关）。
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self.url = url
         self.profile_dir = profile_dir
