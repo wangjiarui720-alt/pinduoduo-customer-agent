@@ -247,7 +247,10 @@ class ImageEngineTests(unittest.IsolatedAsyncioTestCase):
         self.engine.image_resolver = Mock(return_value=ImageRecognition(self.reference, 'NO_TEXT', 'OCR_NO_TEXT'))
         self.client.chat.return_value = SimpleNamespace(content='我看到了图片的破损，这件是纯棉，我已经给您退款。')
         self.engine.shop_settings_loader = lambda *_: {'reply_prefix': '我已经看懂图片了，'}
-        result = await self.engine(self.job)
+        # 图片无文字时走默认澄清话术；隔离本机 config.json 的 global_fallback.content
+        # （实测被配置成「您好，已收到您的消息…」），确保验证的是默认行为而非本地配置。
+        with patch("core.shop_fallback_config.clarification_text", return_value=""):
+            result = await self.engine(self.job)
         self.assertTrue(result['may_auto_send'], result)
         self.assertEqual(result['text'], '请您用文字说明一下想咨询的问题，我帮您确认。')
         self.assertEqual(self.gate.evaluate.await_args.kwargs['candidate_reply'], result['text'])

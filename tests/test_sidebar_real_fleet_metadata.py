@@ -51,7 +51,7 @@ class SidebarRealFleetMetadataTests(unittest.TestCase):
                                      if x.full_text.startswith('待核验'))
                         return card.findChild(QPushButton, 'receptionCardState').text(), label.full_text
 
-                    self.assertEqual(display()[0], '自动回复未开')
+                    self.assertEqual(display()[0], '自动未开')
                     coordinator._blocked[sid] = 'SOURCE_OR_PAGE_NOT_READY'
                     state, detail = display()
                     self.assertEqual(state, '接待受阻')

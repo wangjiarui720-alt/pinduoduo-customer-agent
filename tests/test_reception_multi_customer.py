@@ -137,3 +137,9 @@ def setUpModule():
         _p = patch.object(ReceptionAutoReply, _gate, staticmethod(_allow))
         _p.start()
         unittest.addModuleCleanup(_p.stop)
+    # JEV 拒绝兜底回复默认走 DEFAULT_FALLBACK_REPLY（"好的，收到～"）；隔离本机
+    # config.json 的 global_fallback.content（实测被配成「您好，已收到您的消息…」），
+    # 否则兜底文本与测试期望的 outgoing 对不上、SENT 回执无法确认、in_flight 卡住。
+    _p = patch("core.shop_fallback_config.clarification_text", return_value="")
+    _p.start()
+    unittest.addModuleCleanup(_p.stop)

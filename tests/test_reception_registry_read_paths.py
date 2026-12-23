@@ -30,7 +30,7 @@ class RegistryReadPathTests(unittest.TestCase):
             self.assertEqual(len(self.registry.list_sessions()), 2)
         self.assertEqual(self.registry.path.read_bytes(), original)
 
-    def test_nonidentical_equivalent_spelling_is_freshly_resolved_on_every_read(self):
+    def test_nonidentical_equivalent_spelling_is_resolved_on_full_read(self):
         payload = self.payload()
         record = payload["sessions"][self.first["session_id"]]
         expected = Path(record["profile_dir"])
@@ -44,11 +44,13 @@ class RegistryReadPathTests(unittest.TestCase):
             return original(path, *args, **kwargs)
 
         with patch.object(Path, "resolve", observed):
+            # 签名变化触发全量重读：等价拼写走 Path.resolve 校验（profile_dir 2 次）。
             self.assertEqual(self.registry.get(self.first["session_id"])["profile_dir"], record["profile_dir"])
             first_count = len(calls)
             self.assertEqual(first_count, 2)
+            # 签名未变的缓存读不再重复解析；等价拼写已在全量重读时校验过。
             self.registry.get(self.first["session_id"])
-            self.assertEqual(len(calls), first_count * 2)
+            self.assertEqual(len(calls), first_count)
 
     def test_outside_or_other_store_paths_and_non_strings_remain_rejected(self):
         for value in (str(self.folder / "outside"), self.second["profile_dir"], 42, None, True):

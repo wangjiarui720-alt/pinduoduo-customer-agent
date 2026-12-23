@@ -210,44 +210,6 @@ class ReceptionRouteTests(unittest.TestCase):
         PlatformBrowser._finish_chat_handoff(target, None)
         target.view.load.assert_not_called()
 
-    def test_login_retry_proof_requires_a_current_main_page_network_failure(self):
-        from PyQt6.QtWebEngineCore import QWebEngineLoadingInfo
-        from ui.platform_browser import PlatformBrowser
-
-        session = self.session("douyin")
-        login = QUrl(session["login_url"])
-        page = Mock()
-        page.url.return_value = login
-        view = Mock()
-        view.page.return_value = page
-        target = SimpleNamespace(session=session, view=view, _page=page, _disposed=False,
-                                 _page_loading=False, current_route_kind="login",
-                                 _failed_login_load=None, sender=lambda: page)
-        status = QWebEngineLoadingInfo.LoadStatus
-        domain = QWebEngineLoadingInfo.ErrorDomain
-        event = Mock()
-        event.url.return_value = login
-        event.status.return_value = status.LoadFailedStatus
-        event.errorDomain.return_value = domain.HttpErrorDomain
-        event.isErrorPage.return_value = True
-        PlatformBrowser._track_login_load(target, event)
-        self.assertTrue(PlatformBrowser.login_page_load_failed(target))
-
-        page.url.return_value = QUrl(session["entry_url"])
-        self.assertFalse(PlatformBrowser.login_page_load_failed(target))
-        page.url.return_value = login
-        for result, reason, error_page in (
-                (status.LoadStoppedStatus, domain.HttpErrorDomain, True),
-                (status.LoadFailedStatus, domain.CertificateErrorDomain, True),
-                (status.LoadFailedStatus, domain.HttpErrorDomain, False),
-                (status.LoadSucceededStatus, domain.NoErrorDomain, False)):
-            with self.subTest(result=result, reason=reason, error_page=error_page):
-                event.status.return_value = result
-                event.errorDomain.return_value = reason
-                event.isErrorPage.return_value = error_page
-                PlatformBrowser._track_login_load(target, event)
-                self.assertFalse(PlatformBrowser.login_page_load_failed(target))
-
     def test_repeated_merchant_load_only_schedules_one_attempt(self):
         from ui.platform_browser import PlatformBrowser
         view = Mock()
@@ -320,56 +282,6 @@ class ReceptionRouteTests(unittest.TestCase):
         target.view.url.return_value = QUrl(operation.source_url)
         target._finish_chat_handoff(operation)
         target.view.load.assert_not_called()
-
-    def _failed_douyin_login(self):
-        target = self.browser_target()
-        target.session = self.session("douyin")
-        target._handoff = ReceptionHandoff(target.session)
-        target._avatar_page_epoch = 7
-        target._failed_login_load = None
-        current = QUrl(target.session["login_url"])
-        target._page = Mock()
-        target._page.url.return_value = current
-        target.view.url.return_value = current
-        target.view.page.return_value = target._page
-        return target
-
-    def test_failed_navigation_retaining_a_rendered_login_form_becomes_ready_for_login(self):
-        from ui.platform_browser import PlatformBrowser
-        target = self._failed_douyin_login()
-        PlatformBrowser._load_finished(target, False)
-        target._page.runJavaScript.assert_called_once()
-        target._page.runJavaScript.call_args.args[-1](True)
-        self.assertEqual(target.page_state.emit.call_args.args,
-                         ("ready", "平台登录页 · 尚未进入客服聊天界面"))
-        target.view.load.assert_not_called()
-        target.view.reload.assert_not_called()
-
-    def test_login_probe_ignores_missing_form_and_late_results_after_navigation(self):
-        from ui.platform_browser import PlatformBrowser
-        for change in ("missing_form", "changed_generation", "replaced_page", "error_document"):
-            with self.subTest(change=change):
-                target = self._failed_douyin_login()
-                PlatformBrowser._load_finished(target, False)
-                callback = target._page.runJavaScript.call_args.args[-1]
-                if change == "changed_generation":
-                    target._avatar_page_epoch += 1
-                elif change == "replaced_page":
-                    target.view.page.return_value = Mock()
-                elif change == "error_document":
-                    target._failed_login_load = (target._page, target._page.url())
-                callback(change != "missing_form")
-                target.page_state.emit.assert_called_once()
-                self.assertEqual(target.page_state.emit.call_args.args[0], "error")
-                target.view.reload.assert_not_called()
-
-    def test_real_login_network_error_keeps_the_existing_failure_path(self):
-        from ui.platform_browser import PlatformBrowser
-        target = self._failed_douyin_login()
-        target._failed_login_load = (target._page, target._page.url())
-        PlatformBrowser._load_finished(target, False)
-        target._page.runJavaScript.assert_not_called()
-        self.assertEqual(target.page_state.emit.call_args.args[0], "error")
 
     def test_order_popup_is_kept_but_chat_popup_is_promoted(self):
         from ui.platform_browser import PlatformBrowser

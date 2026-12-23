@@ -83,6 +83,9 @@ class IntentFleet:
     def set_ai_enabled(self, sid, enabled):
         self.calls.append(("ai", sid, enabled))
 
+    def identity_probe_verified(self, sid):
+        self.calls.append(("identity_probe_verified", sid))
+
     def dispose(self):
         self.calls.append(("dispose",))
         return True
@@ -227,7 +230,7 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         self.assertTrue(self.fleet.desired(self.other))
         self.assert_surface_preserved()
 
-    def test_identity_mismatch_revokes_intent_and_retains_verified_binding(self):
+    def test_identity_mismatch_rebinds_to_scanned_account_and_keeps_intent(self):
         self.fleet.reconnect(self.sid)
         self.ui._identity_probe_enabled = True
         callbacks = []
@@ -239,10 +242,11 @@ class ReconnectNativeIntentTests(unittest.TestCase):
             self.ui._probe_account_identity(self.sid, self.page)
             self.assertEqual(len(callbacks), 1)
             callbacks[0]({})
-        self.assertEqual(self.calls[:2], [("pause", [self.sid]), ("backend", self.sid, False)])
-        self.assertFalse(self.fleet.desired(self.sid))
-        self.assertEqual(self.ui.account_states[self.sid], "mismatch")
-        self.assertEqual(self.registry.get(self.sid)["shop_id"], "shared-raw-shop")
+        # 以扫码为准（32575fc）：换号直接重绑，不 pause 不判 mismatch，重连意图保留。
+        self.assertEqual(self.calls, [("identity_probe_verified", self.sid)])
+        self.assertTrue(self.fleet.desired(self.sid))
+        self.assertEqual(self.ui.account_states[self.sid], "verified")
+        self.assertEqual(self.registry.get(self.sid)["shop_id"], "another-official-shop")
         self.assert_surface_preserved()
 
     def test_identity_mismatch_does_not_claim_an_unconfirmed_stop(self):
@@ -260,6 +264,7 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         with patch("core.reception_dom.build_account_identity_script", return_value="readonly"), \
              patch("core.reception_dom.normalize_account_identity", return_value={"verified": True,
                    "shop_id": "another-official-shop", "user_id": "another-operator"}), \
+             patch.object(self.registry, "rebind_identity", side_effect=ValueError("rebind failed")), \
              patch("ui.reception_native_input.run_owned_page_script",
                    side_effect=lambda _page, _script, callback, **_kw: callback({})):
             self.ui._probe_account_identity(self.sid, self.page)
@@ -282,6 +287,7 @@ class ReconnectNativeIntentTests(unittest.TestCase):
         with patch("core.reception_dom.build_account_identity_script", return_value="readonly"), \
              patch("core.reception_dom.normalize_account_identity", return_value={"verified": True,
                    "shop_id": "another-official-shop", "user_id": "another-operator"}), \
+             patch.object(self.registry, "rebind_identity", side_effect=ValueError("rebind failed")), \
              patch("ui.reception_native_input.run_owned_page_script",
                    side_effect=lambda _page, _script, callback, **_kw: callback({})):
             self.ui._probe_account_identity(self.sid, self.page)

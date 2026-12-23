@@ -268,7 +268,7 @@ class NativeShopFlowTests(unittest.TestCase):
         # 身份探测不改写回复偏好（create() 现默认在线）。
         self.assertTrue(after["auto_reply_enabled"])
 
-    def test_pdd_mismatched_dom_identity_cannot_replace_official_binding(self):
+    def test_pdd_mismatched_dom_identity_rebinds_to_scanned_account(self):
         a = self.ui.create_shop("pinduoduo")
         sid = a["session_id"]
         self.finish_scan(sid)
@@ -280,12 +280,13 @@ class NativeShopFlowTests(unittest.TestCase):
              patch("ui.reception_native_input.run_owned_page_script", side_effect=lambda page, script, callback, **kw: callback({})):
             self.ui._probe_account_identity(sid, self.ui.browsers[sid])
         after = self.registry.get(sid)
-        self.assertEqual((after["shop_id"], after["user_id"], after["legacy_account"]),
-                         (before["shop_id"], before["user_id"], before["legacy_account"]))
-        self.assertEqual(self.ui.account_states[sid], "mismatch")
+        # 以扫码为准（32575fc）：换号重登直接重绑 shop_id/user_id，不判 mismatch。
+        self.assertEqual((after["shop_id"], after["user_id"]),
+                         (identity["shop_id"], identity["user_id"]))
+        self.assertEqual(self.ui.account_states[sid], "verified")
         self.assertEqual(after["auto_reply_enabled"], before["auto_reply_enabled"])
         flags = self.ui._session_flags(after)
-        self.assertFalse(flags["verified"])
+        self.assertTrue(flags["verified"])
         self.assertFalse(flags["duty"])
 
     def test_pdd_identity_mismatch_requests_runtime_stop_without_changing_saved_preference(self):
@@ -298,6 +299,7 @@ class NativeShopFlowTests(unittest.TestCase):
         fleet = SimpleNamespace(pause=Mock())
         with patch("core.reception_dom.build_account_identity_script", return_value="synthetic-read"), \
              patch("core.reception_dom.normalize_account_identity", return_value=identity), \
+             patch.object(self.registry, "rebind_identity", side_effect=ValueError("rebind failed")), \
              patch("ui.reception_native_input.run_owned_page_script", side_effect=lambda page, script, callback, **kw: callback({})), \
              patch.object(self.ui, 'fleet', fleet), patch.object(self.ui, 'auto_controller', object()), \
              patch.object(self.ui, '_set_auto_enabled') as stop, \

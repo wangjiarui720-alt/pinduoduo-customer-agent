@@ -22,6 +22,10 @@ class ManagerAvatarMismatch(unittest.TestCase):
                     before=list(received);f.app.processEvents()
                     checks.append((f.ui.account_states[f.sid],f.sid not in f.ui._manager_avatar_cache,before,list(received)))
                 f.ui.fleet=SimpleNamespace(pause=pause,dispose=lambda:True)
-                f._identity();self.assertEqual(checks,[('mismatch',True,[],[f.sid])])
+                # 以扫码为准（32575fc）：mismatch 先 rebind_identity，重绑成功走
+                # verified 不 pause；只有重绑失败才退回旧 mismatch→pause 语义。
+                with patch.object(f.registry,'rebind_identity',side_effect=ValueError('rebind failed')):
+                    f._identity()
+                self.assertEqual(checks,[('mismatch',True,[],[f.sid])])
             finally:
                 f.tearDown()
