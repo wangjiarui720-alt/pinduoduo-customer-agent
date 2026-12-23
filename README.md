@@ -212,6 +212,32 @@ python scripts/build_win_exe.py --clean
 - `config.json` 不包含要提交到公开仓库的真实密钥
 - 数据库、日志、cookies、浏览器用户数据不要打进公开发布包
 
+## 解压即用交付包（推荐，对齐 OneDesk AI 免安装）
+
+面向「发给其他用户，解压就能跑」的场景，提供自包含打包脚本，目标机**免装 Python、免装 .NET**：
+
+```bash
+python -X utf8 scripts/package.py
+```
+
+产出 `dist/vutide-lite/`（约 1.3GB），内容：
+
+| 目录/文件 | 说明 |
+| --- | --- |
+| `python/` | 便携 Python 3.11（仅运行时必需的解释器 + site-packages） |
+| `native/webview2_host/bin/publish/` | 自包含 WebView2 宿主（内置 .NET 运行时） |
+| 应用代码 + `启动.bat` | 双击 `启动.bat` 即可运行 |
+
+**构建前提**（仅在打包机上需要）：
+- Python 3.11（默认读 `C:\Program Files\Python311`，可用 `PYTHON_BASE` 环境变量覆盖）
+- 已装好依赖的 `.venv/`
+- .NET 8 SDK（用于编译 `native/webview2_host`；若 `bin/publish/WebView2Host.exe` 已存在，可加 `--skip-build` 跳过编译）
+
+**交付流程**：把 `dist/vutide-lite/` 打成 zip 发给用户 → 用户解压 → 双击 `启动.bat`。
+唯一前提是 **WebView2 Runtime**（Win10/11 大多已预装，缺失时应用会提示安装链接）。
+
+**安全处理**：打包时排除 `config.json`（含开发者 API Key）、`user_data/`（店铺浏览器登录态、cookies、扫码目录）、`runtime/`、运行日志和 `.ade/` 等私有运行数据；用户拿到包后参照 `config.example.json` 填自己的模型 API Key 即可。
+
 ## 项目结构
 
 ```text
