@@ -77,3 +77,6 @@ CLAUDE.md
 native/webview2_host/bin/
 native/webview2_host/obj/
 native/webview2_host/*.user
+
+# 某依赖误建的字面量 %SystemDrive% 目录（Windows 缓存残留）
+%SystemDrive%/
