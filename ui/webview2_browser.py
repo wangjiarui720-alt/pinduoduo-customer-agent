@@ -44,6 +44,7 @@ import os
 import queue
 import socket
 import threading
+import time
 
 from PyQt6.QtCore import QObject, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel
@@ -104,6 +105,20 @@ def _free_port() -> int:
         return sock.getsockname()[1]
     finally:
         sock.close()
+
+
+# host 启动重试上限：多店并发启动时 WebView2 环境初始化可能因资源竞争抛
+# 0x8007139F（ERROR_GROUP_NOT_AVAILABLE，组或资源状态不正确），属瞬态失败。
+_HOST_START_ATTEMPTS = 3
+
+
+def _retryable_host_error(exc):
+    """判定 host 启动失败是否值得重试（瞬态资源竞争/超时/致命启动错误）。"""
+    text = str(exc)
+    return ("0x8007139F" in text
+            or "webview2_host_fatal" in text
+            or "webview2_host_timeout" in text
+            or "webview2_host_closed" in text)
 
 
 class WebView2Profile:
@@ -250,6 +265,7 @@ class WebView2Browser(QWidget):
         self._callbacks = {}            # req_id -> callback
         self._next_req = 0
         self._client = None
+        self._host_attempts = 0
         self._cdp_ws = None            # 懒建立的 CDP ws（键盘注入用）
         self._worker = threading.Thread(target=self._worker_loop, daemon=True)
         self._closed = False
@@ -279,6 +295,12 @@ class WebView2Browser(QWidget):
                 self.session.get("profile_dir") or os.environ.get("TEMP", "."), "_wv2")
         os.makedirs(profile_dir, exist_ok=True)
         self._profile_dir = profile_dir
+        self._spawn_client()
+        self._worker.start()
+        self._pending.put(("wait_ready", None))
+        self._pending.put(("refresh_target", None))
+
+    def _spawn_client(self):
         # 窗口标题带上店铺显示名 + shop_id，让 10 个独立窗口能区分开，
         # 避免登录时错号（此前标题全同导致用户登录到错误账号）。
         name = str(self.session.get("display_name") or "")
@@ -286,14 +308,22 @@ class WebView2Browser(QWidget):
         title = f"{name}（{sid}）" if name and sid else (name or sid or "")
         self._client = WebView2HostClient(
             self._initial_url or DOUYIN_LOGIN_URL,
-            profile_dir,
+            self._profile_dir,
             self._cdp_port,
             title=title,
             timeout=60.0,
         )
-        self._worker.start()
-        self._pending.put(("wait_ready", None))
-        self._pending.put(("refresh_target", None))
+
+    def _respawn_client(self):
+        """关闭失败的 host 进程，退避后重新拉起（0x8007139F 瞬态资源竞争重试）。"""
+        if self._client is not None:
+            try:
+                self._client.shutdown(timeout=3)
+            except Exception:
+                pass
+        # 退避：让其它并发 host 先完成 WebView2 环境初始化，降低再次竞争。
+        time.sleep(3.0 * self._host_attempts)
+        self._spawn_client()
 
     def _worker_loop(self):
         """唯一后台线程：串行处理命令 + 消费 host 事件，投递到 _done。"""
@@ -324,12 +354,22 @@ class WebView2Browser(QWidget):
                     self._client.shutdown(timeout=5)
                     break
             except Exception as exc:
-                if kind == "eval":
-                    self._done.put(("eval_result", payload["req_id"], None))
-                elif kind == "refresh_target":
-                    self._done.put(("target", None, None))
-                elif kind == "wait_ready":
-                    self._done.put(("ready", None, str(exc)))
+                # 多店并发启动时 host 可能因资源竞争抛 0x8007139F（瞬态），
+                # 重试通常能成功——退避后重新拉起，而不是直接判停。
+                retried = False
+                if (kind == "wait_ready" and self._host_attempts < _HOST_START_ATTEMPTS
+                        and _retryable_host_error(exc)):
+                    self._host_attempts += 1
+                    self._respawn_client()
+                    self._pending.put(("wait_ready", None))
+                    retried = True
+                if not retried:
+                    if kind == "eval":
+                        self._done.put(("eval_result", payload["req_id"], None))
+                    elif kind == "refresh_target":
+                        self._done.put(("target", None, None))
+                    elif kind == "wait_ready":
+                        self._done.put(("ready", None, str(exc)))
             self._drain_host_events()
 
     def _fetch_target(self):
