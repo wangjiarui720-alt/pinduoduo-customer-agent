@@ -65,8 +65,15 @@ set "PDD_TITAN_REGISTER_SHOPS=*"
 set "VUTIDE_WEBENGINE_GPU=0"
 set "VUTIDE_PAGE_POOL=0"
 set "VUTIDE_WEBVIEW2_ENABLED=1"
-set "NO_PROXY=%NO_PROXY%,api.deepseek.com,.deepseek.com,.jinritemai.com,.douyin.com,.pstatp.com,.byteimg.com,.snssdk.com,.bytecdn.cn,.iesdouyin.com"
-set "PDD_JEV_API_BASE=https://43.143.48.9/typesafe"
+rem Bypass the local proxy for DeepSeek and Douyin/Feige login pages.
+rem Guard NO_PROXY with `if defined` so an unset value does not create a
+rem leading comma in the list.
+set "VUTIDE_NO_PROXY=api.deepseek.com,.deepseek.com,.jinritemai.com,.douyin.com,.pstatp.com,.byteimg.com,.snssdk.com,.bytecdn.cn,.iesdouyin.com"
+if defined NO_PROXY (set "NO_PROXY=%NO_PROXY%,%VUTIDE_NO_PROXY%") else (set "NO_PROXY=%VUTIDE_NO_PROXY%")
+rem JEV (TypeSafe System One) is opt-in via the user's own TYPESAFE_API_KEY.
+rem Do not hardcode a private API endpoint here: an end user's key must not be
+rem sent to a third-party server. Absent PDD_JEV_API_BASE, jev_client defaults
+rem to the official https://api.typesafe.ai; users may set their own override.
 if defined TYPESAFE_API_KEY (set "PDD_JEV_ENABLED=1") else (set "PDD_JEV_ENABLED=0")
 
 start "" "%ROOT%python\\pythonw.exe" -X utf8 app.py
